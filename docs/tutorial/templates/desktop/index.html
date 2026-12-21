@@ -316,7 +316,7 @@
 
     /* Virtual OpenAI Server Bar for pi coding agent */
     .llm-bar {
-      display: flex; align-items: center; gap: .42rem; flex-wrap: wrap;
+      display: flex; align-items: center; gap: .42rem;
       padding: .36rem .6rem; background: var(--deck-surface-2); border-bottom: 1px solid var(--deck-line);
       font: 11.5px/1.2 var(--mono); color: var(--deck-muted);
     }
@@ -325,15 +325,27 @@
       background: rgba(110, 211, 159, .14); border: 1px solid rgba(110, 211, 159, .3);
       color: var(--mint); font-weight: 650; font-size: 10.5px;
     }
-    .llm-bar select, .llm-bar input, .llm-bar button {
+    .llm-bar select, .llm-bar input, .llm-bar button,
+    .llm-settings select, .llm-settings input, .llm-settings button {
       padding: .18rem .42rem !important; font: 11px/1.2 var(--mono) !important;
     }
+    .llm-gear { margin-left: auto; flex: none; line-height: 1 !important; }
+    .llm-gear.attention { color: var(--coral) !important; border-color: var(--coral) !important; }
+    .llm-settings {
+      display: flex; align-items: center; gap: .42rem; flex-wrap: wrap;
+      padding: .36rem .6rem; background: var(--deck-surface-2); border-bottom: 1px solid var(--deck-line);
+      font: 11.5px/1.2 var(--mono); color: var(--deck-muted);
+    }
+    .llm-settings[hidden] { display: none; }
+    .llm-next { flex-basis: 100%; margin: 0; color: var(--deck-ink); overflow-wrap: anywhere; }
+    .llm-next[hidden] { display: none; }
+    .llm-detail { font-size: 11px; overflow-wrap: anywhere; }
     .llm-ep { display: inline-flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
     .llm-ep[hidden] { display: none; }
-    .llm-status { margin-left: auto; font-size: 11px; color: var(--deck-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
+    .llm-status { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--deck-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .llm-status[data-phase="ready"] { color: var(--mint); }
     .llm-status[data-phase="loading"], .llm-status[data-phase="busy"] { color: var(--accent); }
-    .llm-status[data-phase="error"] { color: var(--coral); white-space: normal; overflow-wrap: anywhere; max-height: 3.6em; overflow-y: auto; }
+    .llm-status[data-phase="error"] { color: var(--coral); }
 
     /* Packages & Environment Explorer */
     .pkg-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--deck-bg); }
@@ -415,10 +427,12 @@
       border-top: 1px solid var(--deck-line); background: var(--deck-surface);
       font-family: var(--mono); font-size: 11px; color: var(--deck-muted);
     }
-    /* Reserve the live scrubber before the first job frame. Showing it after
-       the first resize used to resize the TTY again and clip Nano's prompt. */
-    .wm-window[data-win-kind="terminal"] .scrubber-bar[hidden] { display: flex !important; visibility: hidden; }
-    .wm-window[data-win-kind="terminal"] .scrubber-bar[hidden] button { display: none; }
+    /* History stays hidden until asked for (scrubber.mjs). In terminals it floats over the last
+       row instead of taking one: a resize when it shows would resize the TTY and clip Nano's prompt. */
+    .wm-window:is([data-win-kind="terminal"], [data-win-kind="tui"]) .scrubber-bar {
+      position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; box-shadow: 0 -4px 12px rgba(0, 0, 0, .18);
+    }
+    .scrubber-bar .scrubber-close { padding: 0 .35rem; line-height: 1; }
     .scrubber-bar input[type="range"] { flex: 1; padding: 0 !important; height: 18px; accent-color: var(--mint); border: 0 !important; background: transparent !important; }
     .scrubber-bar.historical { border-top-color: rgba(243, 181, 68, .55); color: var(--accent); }
 
@@ -649,7 +663,7 @@
       .btn-hero-primary, .btn-hero-sec { justify-content: center; min-height: 44px; }
       .hero-pill {line-height:1.3}
       .llm-bar { padding: .36rem .48rem; }
-      .llm-status { max-width: 100%; width: 100%; margin-left: 0; }
+      .llm-settings { padding: .36rem .48rem; }
     }
     .sample-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.35rem; align-items:center; }
     .sample-actions button { padding:.42rem .78rem; background:var(--surface-2); color:var(--ink); border-radius:9px; border:1px solid var(--line-strong); font-size:.82rem; font-weight:650; }
@@ -828,8 +842,10 @@
     .observed-preview figcaption { font-size: 11px; color: var(--os-muted); margin-top: 4px; }
     .sim-view .sim-tools,.sim-view .sim-timeline {display:flex;flex-wrap:wrap;align-items:center;gap:4px 5px;padding:5px 10px;}
     .sim-view .sim-tool-list {display:flex;flex-wrap:wrap;gap:4px;margin-right:auto;}
-    .sim-view .sim-tools button,.sim-view .sim-tools select {padding:3px 7px;font-size:11.5px;}
-    .sim-view .sim-tools select {border:1px solid var(--deck-line-strong);background:var(--deck-surface);border-radius:6px;color:var(--deck-ink);font-family:var(--sans);font-weight:600;cursor:pointer;}
+    .sim-view .sim-tools button,.sim-view :is(.sim-tools,.sim-board-options) select {padding:3px 7px;font-size:11.5px;}
+    .sim-view .sim-board-options {display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:5px 10px;font-family:var(--sans);}
+    .sim-view .sim-board-options label {display:flex;align-items:center;gap:4px;}
+    .sim-view :is(.sim-tools,.sim-board-options) select {border:1px solid var(--deck-line-strong);background:var(--deck-surface);border-radius:6px;color:var(--deck-ink);font-family:var(--sans);font-weight:600;cursor:pointer;}
     .sim-view [data-tool][aria-pressed=true] {background:var(--mint);color:var(--on-mint);}
     .sim-view .sim-live[data-input=on] {cursor:crosshair;touch-action:none;}
     .sim-view .sim-timeline input {flex:1;min-width:12ch;}
@@ -847,7 +863,6 @@
     .sim-view .sim-offer {color:var(--os-info);font-weight:var(--os-weight-medium);}
     .sim-view .sim-invite {display:flex;margin:0;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);flex-basis:100%;font-weight:var(--os-weight-medium);color:var(--os-ink);}
     .sim-view .sim-invite[hidden] {display:none;}
-    .sim-view .sim-board-by {color:var(--os-muted);}
     .sim-view .sim-scene {position:relative;}
     .sim-view .sim-ghost {pointer-events:none;opacity:.55;}
     .sim-view .sim-watching {align-self:start;justify-self:end;margin:var(--os-space-2);padding:2px var(--os-space-2);border-radius:var(--os-r-pill);
@@ -857,8 +872,9 @@
     .sim-view .sim-net[data-level=good] .sim-net-dot {background:var(--os-ok);}
     .sim-view .sim-net[data-level=fair] .sim-net-dot {background:var(--os-warn);}
     .sim-view .sim-net[data-level=poor] .sim-net-dot {background:var(--os-danger);}
-    .sim-view .sim-feed {display:flex;flex-wrap:wrap;gap:var(--os-space-1) var(--os-space-3);margin:0;padding:0 var(--os-space-3) var(--os-space-1);list-style:none;font-size:var(--os-text-xs);color:var(--os-ink);}
-    .sim-view .sim-feed li {border-left:3px solid var(--seat);padding-left:var(--os-space-1);}
+    /* Who did what: one line, newest first (the board's one place for it) */
+    .sim-view .sim-feed {display:flex;flex-wrap:nowrap;overflow:hidden;gap:var(--os-space-1) var(--os-space-3);margin:0;padding:0 var(--os-space-3) var(--os-space-1);list-style:none;font-size:var(--os-text-xs);color:var(--os-ink);}
+    .sim-view .sim-feed li {flex:none;white-space:nowrap;border-left:3px solid var(--seat);padding-left:var(--os-space-1);}
     .sim-view .sim-touch {display:flex;align-self:end;justify-content:space-between;width:100%;padding:var(--os-space-3);pointer-events:none;}
     .sim-view .sim-stick {width:112px;height:112px;border-radius:50%;background:var(--os-glass);border:1px solid var(--os-line-strong);display:grid;place-items:center;touch-action:none;pointer-events:auto;}
     .sim-view .sim-stick span {width:44px;height:44px;border-radius:50%;background:var(--os-accent);opacity:.8;}
@@ -1075,6 +1091,10 @@
     .wm-badge.shared::before { background: var(--accent); }
     .wm-viewers { margin-right: 4px; font: 600 11px var(--sans); color: var(--deck-muted); white-space: nowrap; }
     .wm-viewers[hidden] { display: none; }
+    /* "Saving…" only while the shared log is slow to confirm a window's input (saving-status.mjs) */
+    .wm-saving { display: inline-flex; align-items: center; gap: 5px; margin-right: 4px; font: 600 11px var(--sans); color: var(--deck-muted); white-space: nowrap; }
+    .wm-saving[hidden] { display: none; }
+    .wm-saving::before { content: ""; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; animation: os-progress-spin .9s linear infinite; }
     .wm-titlebar button {
       height: 28px; min-width: 28px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
       border: 0; border-radius: 8px; background: transparent; color: var(--deck-muted); font-size: 12px; font-weight: 600;
@@ -1187,12 +1207,22 @@
     #taskbar #open-palette:hover:not(:disabled) { background: var(--deck-surface); color: var(--deck-ink); }
     #open-palette kbd { margin-left: auto; font: 600 10.5px var(--sans); padding: 3px 6px; border-radius: 6px; background: var(--hover); }
     .tb-pinned { display: flex; gap: 2px; flex: none; padding: 0 6px; border-right: 1px solid var(--glass-line); }
-    #taskbar .tb-pinned button, #taskbar .tb-pinned button:hover:not(:disabled) { width: 42px; height: 42px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 11px; background: transparent; }
-    #taskbar .tb-pinned button:hover:not(:disabled) { background: var(--hover); }
-    #taskbar .tb-pinned button.active { background: color-mix(in srgb, var(--mint) 18%, transparent); box-shadow: inset 0 -2px 0 var(--mint); }
+    /* A pinned app is an icon until it runs; then it is that app's window button (task-stacks.mjs) */
+    #taskbar .tb-pinned button:not(.wtab), #taskbar .tb-pinned button:not(.wtab):hover:not(:disabled) { width: 42px; height: 42px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 11px; background: transparent; }
+    #taskbar .tb-pinned button:not(.wtab):hover:not(:disabled) { background: var(--hover); }
     #taskbar .tb-pinned button:disabled { opacity: .45; }
     .tb-pinned .app-icon { --s: 30px; transition: transform .15s; }
-    .tb-pinned button:hover:not(:disabled) .app-icon { transform: translateY(-2px); }
+    .tb-pinned button { position: relative; }
+    .tb-badge { position: absolute; top: 3px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; box-sizing: border-box;
+      background: var(--os-danger, #d33); color: var(--os-surface, #fff); font: 700 10px/16px var(--sans); text-align: center; pointer-events: none; }
+    .tb-badge:empty { display: none; }
+    .tb-pinned button:not(.wtab):hover:not(:disabled) .app-icon { transform: translateY(-2px); }
+    #window-tabs .tb-pinned { align-self: stretch; align-items: center; margin-right: 2px; }
+    /* Asked for before the workspace opened: it opens once it does (launch-queue.mjs) */
+    @keyframes launch-queued { 50% { opacity: .45; transform: scale(.92); } }
+    [data-launch][data-queued] .app-icon, button[id^="open-"][data-queued] .app-icon { animation: launch-queued 1.1s ease-in-out infinite; }
+    [data-launch][data-queued], button[id^="open-"][data-queued] { box-shadow: inset 0 -2px 0 var(--mint); cursor: progress; }
+    @media (prefers-reduced-motion: reduce) { [data-launch][data-queued] .app-icon, button[id^="open-"][data-queued] .app-icon { animation: none; opacity: .6; } }
     #window-tabs { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; padding: 0 2px; }
     #window-stack { position:fixed; inset:auto; margin:0; width:min(312px, 100vw - 16px); box-sizing:border-box;
       padding:8px; border:1px solid var(--glass-line); border-radius:16px; color:var(--deck-ink);
@@ -1261,7 +1291,7 @@
     #computer-chassis .dock-grid > button:disabled { opacity: .4; }
     .dock-grid > button .app-icon { --s: 44px; }
     .dock-grid .app-name { max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-    .app-badge { position: absolute; top: 4px; right: 14px; padding: 1px 6px; border-radius: 99px; background: var(--coral); color: #fff; font: 700 10px/1.4 var(--sans); }
+    .app-badge { position: absolute; top: 4px; right: 14px; padding: 1px 6px; border-radius: 99px; background: var(--os-danger); color: var(--os-surface); font: 700 10px/1.4 var(--sans); }
     .app-badge:empty, .app-badge:is(:not(:empty)):where([data-quiet]) { display: none; }
     #room-packages { display: flex; flex-direction: column; gap: 4px; margin: 0 4px; }
     #package-note, .drawer-empty { margin: 4px 8px; font-size: 12px; line-height: 1.45; color: var(--deck-muted); }
@@ -1280,7 +1310,9 @@
       #status { max-width: 22ch; }
       .sb-brand span, .sb-session-share, #sb-agent .sb-chip-text { display: none; }
       #topbar h1 { max-width: 16ch; }
-      .tb-pinned { display: none; }
+      /* Phones launch from the Apps drawer: a pinned app shows only while it runs */
+      .tb-pinned { padding: 0; border-right: 0; gap: 4px; }
+      .tb-pinned > button:not(.wtab) { display: none !important; }
       #sidebar { left: 6px; right: 6px; width: auto; }
       #split-resizer { display: none !important; }
       .desk-widget { display: none; }
@@ -1648,7 +1680,7 @@
 .os-toast { pointer-events: auto; display: flex; align-items: center; gap: var(--os-space-3); width: 100%; padding: 10px 12px 10px 14px;
   border: 1px solid var(--os-line-strong); border-radius: var(--os-r-md); background: var(--os-surface); color: var(--os-ink); box-shadow: var(--os-shadow-lg);
   font: var(--os-weight-medium) var(--os-text-sm)/1.4 var(--os-font-sans); animation: os-toast-in var(--os-motion-base) var(--os-motion-ease); }
-.os-toast[data-tone=danger] { border-left: 4px solid var(--os-danger-soft); }
+.os-toast[data-tone=danger] { border-left: 4px solid var(--os-danger); }
 .os-join { position: fixed; z-index: var(--os-z-toast); right: 18px; bottom: calc(var(--tb-h, 60px) + 16px);
   display: flex; align-items: center; gap: 8px; max-width: min(250px, 80vw); padding: 7px 12px; border-radius: 99px;
   pointer-events: none; user-select: none; background: var(--os-surface); color: var(--os-ink); border: 1px solid var(--os-line);
@@ -1841,7 +1873,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   border: 1px solid var(--os-line-strong); background: color-mix(in srgb, var(--os-surface) 72%, transparent);
   color: var(--os-ink); font: 640 12px/1 var(--os-font-sans);
 }
-#topbar .sb-chip:hover:not(:disabled), #topbar .sb-chip:focus-visible, #topbar .sb-chip:popover-open { background: var(--os-surface-2); border-color: color-mix(in srgb, var(--os-ink) 30%, transparent); }
+#topbar .sb-chip:hover:not(:disabled), #topbar .sb-chip:focus-visible, #topbar .sb-chip[aria-expanded=true] { background: var(--os-surface-2); border-color: color-mix(in srgb, var(--os-ink) 30%, transparent); }
 #topbar .sb-chip[hidden] { display: none; }
 .sb-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .sb-session-dot { width: 7px; height: 7px; border-radius: 99px; flex: none; background: var(--os-muted); }
@@ -1851,7 +1883,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .sb-avatars { display: inline-flex; align-items: center; flex: none; }
 .sb-avatars:empty, #sb-session[data-mode=private] .sb-avatars { display: none; }
 .sb-avatar { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: -5px; border-radius: 50%;
-  background: var(--who, var(--os-muted)); color: #fff; font: 700 8.5px/1 var(--os-font-sans); border: 1.5px solid var(--os-surface); }
+  background: color-mix(in srgb, var(--who, var(--os-muted)) 62%, #000); color: #fff; font: 700 8.5px/1 var(--os-font-sans); border: 1.5px solid var(--os-surface); }
 .sb-avatar:first-child { margin-left: 0; }
 .sb-avatar.more { background: var(--os-surface-3); color: var(--os-ink); }
 .sb-net-warn { display: none; width: 7px; height: 7px; border-radius: 99px; flex: none; background: var(--os-warn); }
@@ -1877,6 +1909,27 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .sb-coach button { pointer-events: auto; }
 .sb-coach p { margin: 0 0 8px; }
 .sb-coach-actions { display: flex; gap: 6px; justify-content: flex-end; }
+/* Attention dots (Page options on the gear and its Settings row, page-options.mjs) */
+.sb-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--os-accent); flex: none; }
+#sb-settings .sb-dot { position: absolute; top: 7px; right: 4px; box-shadow: 0 0 0 2px var(--deck-surface, #fff); }
+.sb-dot[data-tone=danger] { background: var(--os-danger); }
+.sb-dot[data-tone=busy] { background: var(--os-warn); }
+#settings-pop .pop-link-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 8px 9px; text-align: left;
+  border: 1px solid var(--deck-line); border-radius: var(--os-r-sm, 9px); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+#settings-pop .pop-link-row:hover { background: var(--hover); }
+#settings-pop .pop-link-row small { display: block; color: var(--deck-muted); font-size: 11.5px; font-weight: 500; }
+/* OS update: a clear action, its popover says what updating does (os-update.mjs) */
+#topbar #sb-os-update { color: var(--os-accent); border-color: color-mix(in srgb, var(--os-accent) 45%, transparent); }
+#topbar #sb-os-update svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#os-update-pop p { margin: 0 0 8px; }
+#os-update-pop code { font: 12px var(--os-font-mono); padding: 1px 5px; border-radius: 5px; background: var(--hover); }
+/* Refused changes: the count says what it counts */
+#topbar .sb-refused .sb-refused-word { font: 600 11.5px var(--sans); color: var(--os-danger); margin-left: 3px; }
+@media (max-width: 600px) { #topbar .sb-refused .sb-refused-word, #topbar #sb-os-update .sb-chip-text { display: none; } }
+/* The first-join name hint under the session chip (name-prompt.mjs): its arrow points at the chip */
+.sb-coach.name-hint { pointer-events: auto; }
+.sb-coach.name-hint::before { right: auto; left: var(--coach-arrow-left, 18px); }
+#session-name .nl { font-size: var(--os-text-sm, 12.5px); }
 /* Session and agent popovers */
 .pop-section { display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--deck-line); }
 .pop-section > h4 { margin: 0; font: 650 11.5px/1.2 var(--os-font-sans); color: var(--deck-muted); text-transform: uppercase; letter-spacing: .04em; }
@@ -1984,6 +2037,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   padding: 7px 10px; border: 0; border-radius: var(--os-r-sm); background: transparent; color: var(--os-ink);
   font: 560 13px/1.2 var(--os-font-sans); text-align: left; cursor: pointer; }
 .desk-context-menu button:hover, .desk-context-menu button:focus-visible { background: var(--os-accent-soft); color: var(--os-ink); outline: none; }
+.desk-context-menu button:focus-visible { outline: 2px solid var(--os-focus); outline-offset: -2px; }
 .desk-context-menu button kbd { font: 600 11px/1 var(--os-font-mono); color: var(--os-muted); }
 .desk-context-menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--os-line); }
 /* Unified >1s progress HUD (activity-progress.mjs) */
@@ -2046,6 +2100,43 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 @media (max-width: 860px) { .desk-widget { display: none; } }
 @media (max-width: 720px) { #topbar .sb-chip { max-width: 168px; } }
 @media (max-width: 540px) { #taskbar { padding-right: max(10px, var(--tray-reserve, 72px)); } }
+/* Small screens, touch and keyboard across the shell. Phones (≤520 px) and tablets (≤860 px) keep
+   one row in each bar; what steps aside stays reachable: the desktop name in Settings → Customize,
+   full screen and the rest in Search (dock.mjs). Popover focus and keys: desktop-a11y.mjs. */
+.sb-pop { top: calc(var(--sb-h) + env(safe-area-inset-top, 0px) + 6px); max-height: min(740px, calc(100dvh - var(--sb-h) - env(safe-area-inset-top, 0px) - 16px));
+  overscroll-behavior: contain; overflow-wrap: break-word; }
+.sb-coach { top: calc(var(--sb-h) + env(safe-area-inset-top, 0px) + 8px); }
+@media (max-width: 520px) { .sb-pop:not(#http-prompt) { left: 8px !important; right: 8px !important; width: auto; } }
+/* Focus rings in scrolling strips are drawn inside the control, so the strip never clips them */
+#window-tabs button:focus-visible, #taskbar .tb-pinned button:focus-visible, #computer-chassis .dock-grid > button:focus-visible,
+#room-packages button:focus-visible, #app-copies button:focus-visible, .welcome-nav a:focus-visible { outline-offset: -2px; }
+/* The palette's selected result stands for focus (aria-activedescendant): ring it like focus */
+.palette-item.selected { border-color: var(--os-focus); box-shadow: inset 0 0 0 1px var(--os-focus); }
+/* An empty taskbar tray takes no room */
+#taskbar .tb-tray:not(:has(*)) { display: none; }
+@media (max-width: 1100px) { #taskbar #open-palette:hover:not(:disabled) { width: auto; } }
+@media (max-width: 860px) {
+  /* One window at a time (page.mjs), also before the window manager first lays out */
+  #desktop { grid-template-columns: minmax(0, 1fr); }
+  #welcome { top: calc(var(--sb-h) + env(safe-area-inset-top, 0px)); bottom: calc(var(--tb-h) + env(safe-area-inset-bottom, 0px)); }
+}
+@media (max-width: 600px) {
+  /* Search stays, as an icon */
+  #taskbar #open-palette, #taskbar #open-palette:hover:not(:disabled) { display: inline-flex; width: 40px; padding: 0; justify-content: center; }
+}
+@media (max-width: 400px) { #sb-session .sb-avatar ~ .sb-avatar { display: none; } }
+@media (max-width: 359px) { #topbar #open-tour { display: none; } }
+/* Touch: each status-bar control is at least 40 px (the bar grows to 44 px), and so are popover controls */
+@media (pointer: coarse) {
+  :root { --sb-h: 44px; }
+  #topbar button, #topbar button:hover:not(:disabled) { height: 40px; min-width: 40px; justify-content: center; }
+  #topbar .sb-chip, #topbar .sb-chip:hover:not(:disabled) { position: relative; height: 32px; min-width: 40px; }
+  #topbar .sb-chip::after { content: ""; position: absolute; inset: -4px 0; }
+  .sb-pop button:not(.accent-dot), .sb-pop select, .pop-seg label, .palette-item, .desk-context-menu button { min-height: 40px; }
+  .sb-pop .accent-dot { width: 40px; height: 40px; }
+  .wm-ctl { width: 40px; height: 40px; }
+  .os-toast .os-btn { min-width: 44px; }
+}
   </style>
 <style>
 </style></head>
@@ -2069,8 +2160,12 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <span class="app-icon" data-icon="agent"></span>
             <span class="sb-chip-text" id="agent-activity-text">Agent</span>
           </button>
-          <button type="button" class="sb-icon sb-refused" id="sb-refused" popovertarget="refused-pop" aria-label="Refused changes" hidden><svg viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3zM12 10v5M12 18v.5"/></svg><b id="refused-count">0</b></button>
-          <button type="button" class="sb-icon" id="sb-settings" popovertarget="settings-pop" title="Settings &amp; customize" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+          <button type="button" class="sb-chip sb-update" id="sb-os-update" popovertarget="os-update-pop" hidden title="A newer Chronolog OS is available for this desktop: see what updating does">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+            <span class="sb-chip-text">OS update</span>
+          </button>
+          <button type="button" class="sb-icon sb-refused" id="sb-refused" popovertarget="refused-pop" aria-label="Refused changes" hidden><svg viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3zM12 10v5M12 18v.5"/></svg><b id="refused-count">0</b><span class="sb-refused-word">refused</span></button>
+          <button type="button" class="sb-icon" id="sb-settings" popovertarget="settings-pop" title="Settings &amp; customize" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="sb-dot" id="sb-settings-dot" aria-hidden="true" hidden></span></button>
           <button type="button" class="sb-icon" id="expand-deck" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
           <time class="sb-clock" id="sb-clock"></time>
         </div>
@@ -2080,12 +2175,18 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <h3>Refused changes</h3>
         <p class="refused-note">The page refused these changes, so they were not applied anywhere.</p>
         <ul id="refused-list" class="refused-list"></ul>
+        <div class="pop-actions"><button type="button" id="refused-clear">Clear list</button></div>
       </div>
+      <div id="os-update-pop" class="sb-pop" popover aria-labelledby="os-update-title"></div>
       <div id="people-pop" class="sb-pop" popover aria-labelledby="session-pop-title">
         <h3 id="session-pop-title"><span id="session-pop-name">Private VM</span><small id="session-pop-sub">Saved in this browser. Only you see it.</small></h3>
         <div class="pop-actions" data-private-only>
           <button type="button" class="primary" id="session-share">Share: launch or join a Shared VM</button>
         </div>
+        <section class="pop-section" id="session-name" aria-labelledby="session-name-title" hidden>
+          <h4 id="session-name-title">Your name</h4>
+          <div id="session-name-line"></div>
+        </section>
         <section class="pop-section" data-shared-only aria-labelledby="session-people-title">
           <h4 id="session-people-title">People here</h4>
           <div id="presence-list">Just you so far</div>
@@ -2168,6 +2269,12 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <span>Internet access<small>Sites your programs may reach without asking. Requests go from this browser; only an origin that refuses it is fetched through this page's host.</small></span>
           <ul id="http-origins" role="list"></ul>
           <small id="http-origins-empty">No sites allowed yet. Programs ask first.</small>
+        </div>
+        <div class="pop-row pop-stack" id="page-options-row" hidden>
+          <button type="button" class="pop-link-row" id="settings-page-options">
+            <span><strong>Page options</strong><small>Share, agents, voice, sync, offline &amp; diagnostics</small></span>
+            <span class="sb-dot" id="page-options-dot" aria-hidden="true" hidden></span>
+          </button>
         </div>
         <details id="workspace-inspector" data-panel-only="settings">
           <summary>Debug details</summary>
@@ -2301,14 +2408,16 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
       <footer id="taskbar">
         <button type="button" id="dock-toggle" aria-label="Apps" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h3v3H5zM10.5 4h3v3h-3zM16 4h3v3h-3zM5 10.5h3v3H5zM10.5 10.5h3v3h-3zM16 10.5h3v3h-3zM5 17h3v3H5zM10.5 17h3v3h-3zM16 17h3v3h-3z"/></svg><span>Apps</span></button>
         <button type="button" id="open-palette" title="Search apps, windows and files (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM20 20l-4-4"/></svg><span>Search</span><kbd data-kbd="mod-k">⌘K</kbd></button>
-        <div class="tb-pinned" aria-label="Pinned apps">
-          <button type="button" id="tb-welcome" data-toggle-welcome title="Welcome" aria-label="Welcome" aria-pressed="false"><span class="app-icon" data-icon="home"></span></button>
-          <button type="button" data-launch="open-local-shell" title="Terminal" aria-label="Terminal"><span class="app-icon" data-icon="terminal"></span></button>
-          <button type="button" data-launch="open-files" title="Files" aria-label="Files"><span class="app-icon" data-icon="folder"></span></button>
-          <button type="button" data-launch="open-pi" title="Pi Agent" aria-label="Pi Agent"><span class="app-icon" data-icon="pi"></span></button>
-          <button type="button" data-launch="open-room-chat" data-shared-only title="Chat" aria-label="Chat"><span class="app-icon" data-icon="chat"></span></button>
+        <div id="window-tabs" aria-label="Apps and open windows">
+          <div class="tb-pinned" role="group" aria-label="Pinned apps">
+            <button type="button" id="tb-welcome" data-toggle-welcome title="Welcome" aria-label="Welcome" aria-pressed="false"><span class="app-icon" data-icon="home"></span></button>
+            <button type="button" data-launch="open-local-shell" title="Terminal" aria-label="Terminal"><span class="app-icon" data-icon="terminal"></span></button>
+            <button type="button" data-launch="open-files" title="Files" aria-label="Files"><span class="app-icon" data-icon="folder"></span></button>
+            <button type="button" data-launch="open-pi" title="Pi Agent" aria-label="Pi Agent"><span class="app-icon" data-icon="pi"></span></button>
+            <button type="button" data-launch="open-room-chat" data-shared-only title="Chat" aria-label="Chat"><span class="app-icon" data-icon="chat"></span><span class="tb-badge" id="tb-chat-tag" aria-hidden="true"></span></button>
+          </div>
+          <span class="wtab-empty">No open windows</span>
         </div>
-        <div id="window-tabs" aria-label="Open windows"><span class="wtab-empty">No open windows</span></div>
         <div class="tb-tray">
         </div>
       </footer>

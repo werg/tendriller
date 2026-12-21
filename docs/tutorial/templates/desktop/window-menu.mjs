@@ -43,11 +43,13 @@ export function windowMenuItems(win) {
 }
 
 const STYLE = `.wm-menu{position:fixed;z-index:var(--os-z-popover,1000);min-width:12rem;display:grid;padding:var(--os-space-1);border-radius:var(--os-r-sm);
-  background:var(--os-surface);color:var(--os-ink);border:1px solid var(--os-line);box-shadow:var(--os-shadow-2)}
+  max-width:calc(100vw - 8px);max-height:calc(100dvh - 8px);overflow:auto;
+  background:var(--os-surface);color:var(--os-ink);border:1px solid var(--os-line-strong);box-shadow:var(--os-shadow-lg)}
 .wm-menu [role=menuitem]{all:unset;box-sizing:border-box;padding:var(--os-space-2) var(--os-space-3);border-radius:var(--os-r-xs);cursor:pointer;font:var(--os-text-sm)/1.3 var(--os-font-sans)}
 .wm-menu [role=menuitem]:hover,.wm-menu [role=menuitem]:focus-visible{background:var(--os-hover);outline:2px solid var(--os-focus);outline-offset:-2px}
 .wm-menu [role=menuitem]{display:flex;justify-content:space-between;gap:var(--os-space-4)}
-.wm-menu kbd{font:var(--os-text-xs)/1.3 var(--os-font-sans);color:var(--os-muted)}`;
+.wm-menu kbd{font:var(--os-text-xs)/1.3 var(--os-font-sans);color:var(--os-muted)}
+@media (pointer:coarse){.wm-menu [role=menuitem]{min-height:44px;align-items:center}}`;
 
 function installStyle(doc) {
   if (doc.getElementById('wm-menu-style')) return;

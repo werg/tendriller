@@ -506,6 +506,35 @@ export interface RuntimeChat {
   open(): void;
   close(): void;
 }
+/** A Page options dialog `RuntimeHostUi.openPageOptions` can open directly. */
+export type RuntimePageOptionsSection = "share" | "agents" | "voice" | "sync" | "app" | "diagnostics";
+/** Whether Page options wants a look (a new version, guest requests, errors or a notice), and why. */
+export interface RuntimePageOptionsStatus {
+  readonly attention: boolean;
+  /** `danger`: errors or an urgent notice; `busy`: guests waiting or a notice; `update`: a new version. */
+  readonly tone: "danger" | "busy" | "update" | null;
+  /** The reason in words ("New version available"), or null. */
+  readonly reason: string | null;
+}
+export interface RuntimeHostUiOptions {
+  /** `page`: the page shows its own Page options entry (calling `openPageOptions`), so the runtime floats no button for it. Default `floating`. */
+  readonly pageOptions?: "floating" | "page";
+  /** `page`: the page asks a new member for their name itself (`name.state`, `name.choose`), so the runtime shows no first-connect name notice. Default `runtime`. */
+  readonly nameNotice?: "runtime" | "page";
+}
+/**
+ * What the page shows of the runtime's own chrome. A page with its own status bar gives Page options
+ * and the name question one home there; floating cards (new version, urgent notices, sign-in) stay.
+ */
+export interface RuntimeHostUi {
+  /** Merge options; returns a function that removes what this call set. */
+  configure(options: RuntimeHostUiOptions): () => void;
+  readonly settings: Readonly<{ pageOptions: "floating" | "page"; nameNotice: "runtime" | "page" }>;
+  /** Open the Page options menu, or one of its dialogs. */
+  openPageOptions(section?: RuntimePageOptionsSection): void;
+  status(): RuntimePageOptionsStatus;
+  onStatus(listener: (status: RuntimePageOptionsStatus) => void): () => void;
+}
 export interface HostedMcpConnectInput {
   readonly grantId: string;
   readonly wrapPublicKey: string;
@@ -567,6 +596,8 @@ export interface RuntimeServices {
   readonly agents: RuntimeAgents;
   /** Shared reactive chat state bridged to the floating Talk/Assistant modal. */
   readonly chat?: RuntimeChat;
+  /** What the page shows of the runtime's own chrome (Page options button, name notice); the hosted runtime only. */
+  readonly hostUi?: RuntimeHostUi;
   /** Local authenticated-link observation; explicit refresh never opens network work. */
   readonly transport: import("./transport-diagnostics.mjs").RuntimeTransport;
   /** Bounded boot-to-runtime error ring buffer; zero network work. */

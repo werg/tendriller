@@ -795,6 +795,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     // The forked window is usable on provisional state: the input shows at once and the pill
     // clears as soon as it is signed into the session (saved, so it survives the reload below).
     // Nothing waits for settlement, and the pill never says so.
+    // History stays hidden until asked for: its ⋯ menu offers it once the fork has two steps
+    await windowMenu(forkedWinB, 'history');
     await forkedWinB.locator('.scrubber-bar:not([hidden])').waitFor({ timeout: 15_000 });
     await forkedWinB.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 15_000 });
     assert.ok(!(await tabB.evaluate(() => window.fixtureNotices)).some(text => /settlement/u.test(text)),
@@ -806,6 +808,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await tabB.reload();
     const reloadedFork = tabB.locator(`.wm-window.shared[data-pid="${forkedPid}"]`);
     const scrubberB = reloadedFork.locator('.scrubber-bar:not([hidden])');
+    await windowMenu(reloadedFork, 'history');
     await scrubberB.waitFor({ timeout: 15_000 });
     await scrubberB.locator('input[type="range"]').evaluate(el => {
       el.value = '0';
@@ -902,6 +905,11 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await launch(tabA, '#open-forks');
     const forksWin = tabA.locator('[data-win-kind="forks-gallery"]').first();
     await forksWin.waitFor({ timeout: 15_000 });
+    // A short flow: a filled-in name and Fork; description and listing wait under Options
+    await expect(forksWin.getByLabel('New page name')).not.toHaveValue('', { timeout: 15_000 });
+    await expect(forksWin.getByRole('button', { name: 'Fork', exact: true })).toBeVisible();
+    await expect(forksWin.locator('input[placeholder*="description" i]')).toBeHidden();
+    await forksWin.locator('details.options > summary').click();
     await forksWin.locator('input[placeholder*="description" i]').waitFor({ timeout: 15_000 });
     const publicForkLabel = forksWin.locator('label', { hasText: 'List as a public fork on this page' });
     await publicForkLabel.waitFor({ timeout: 15_000 });
@@ -1108,6 +1116,12 @@ async function exercisePeers(owner,visitor) {
 const simWindows = {};
 const simSelector = app => (simWindows[app] ? '.wm-window[data-win-id="' + simWindows[app] + '"]'
   : '.wm-window[data-app-name="' + app + '"]') + ' .sim-view';
+// Life's Clear board sits behind the board's ⋯ (More options), with Speed
+async function clearLife(view) {
+  const clear = view.locator('[data-sim="clear"]');
+  if (!await clear.isVisible()) await view.getByRole('button', { name: 'More options' }).click();
+  await clear.click();
+}
 function simView(t, app) { return t.locator(simSelector(app)).first(); }
 const simData = (t, app) => simView(t, app).evaluate(v => ({ ...v.dataset }));
 // Life's engine state as a view shows it: every seat reads the same board
@@ -1250,7 +1264,7 @@ async function checkLifeTogether(a, b) {
   await view(b).locator('[data-seat="1"]').filter({ hasText: 'Leave' }).waitFor();
   await view(a).locator('[data-sim="pause"]').click();
   await b.waitForFunction((at) => document.querySelector(at).dataset.paused === 'true', at, { timeout: 20000 });
-  await view(b).locator('[data-sim="clear"]').click();
+  await clearLife(view(b));
   // A draws a line while B stamps a glider at the same time
   const box = await view(a).locator('canvas.sim-live').boundingBox();
   await a.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.5);
@@ -1265,7 +1279,8 @@ async function checkLifeTogether(a, b) {
   await b.mouse.move(target.x + target.width * 0.4, target.y + target.height * 0.6);
   await a.locator('.wm-window.shared[data-app-name="life"] .live-cursor').first().waitFor({ timeout: 20000 });
   await view(a).locator('.sim-feed li', { hasText: 'stamped a glider' }).waitFor({ timeout: 20000 });
-  await view(b).locator('.sim-board-by', { hasText: 'paused it' }).waitFor({ timeout: 20000 });
+  // The feed is the board's one place for who did what: B hears that A paused it
+  await view(b).locator('.sim-feed li', { hasText: / paused$/u }).waitFor({ timeout: 20000 });
   const sealed = Number((await simData(a, app)).tick);
   await expect.poll(async () => JSON.parse((await simData(b, app)).players ?? '[{}]')[0].alive, { timeout: 20000 }).toBeGreaterThan(5);
   const agreed = await agreeOnFinal(a, b, app, sealed + 48);
@@ -1285,7 +1300,7 @@ async function checkLife(a, b) {
   if (await view(a).evaluate(v => v.dataset.paused) !== 'true') await view(a).locator('[data-sim="pause"]').click();
   for (const tab of [a, b]) await tab.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'true', life, { timeout: 20000 });
   // A glider gun stamped by B: both boards hold exactly its 36 cells, and A's feed names B
-  await view(b).locator('[data-sim="clear"]').click();
+  await clearLife(view(b));
   for (const tab of [a, b]) await expect.poll(async () => (await lifeState(tab, life).catch(() => ({}))).alive, { timeout: 30000 }).toBe(0);
   await view(b).locator('[data-tool="gun"]').click();
   const board = await view(b).locator('canvas.sim-live').boundingBox();
@@ -1404,7 +1419,7 @@ async function checkLiveCanvas(a, b, reconnect) {
   await view(a).locator('[data-seat="0"]').filter({ hasText: 'Leave' }).waitFor();
   await view(a).locator('[data-sim="pause"]').click();
   for (const page of [a, b]) await page.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'true', life, { timeout: 20000 });
-  await view(a).locator('[data-sim="clear"]').click();
+  await clearLife(view(a));
   for (const page of [a, b]) await alive(page, 0);
   // The seat's inputs cross as group signals over a peer link's live lane, not as saved steps
   const liveBefore = directTest ? await a.evaluate(()=>window.peerTraffic.live) : 0;
@@ -1949,10 +1964,17 @@ async function checkPi(tabA){
       await route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: { id: 'chatcmpl-e2e', object: 'chat.completion', model: body.model,
         choices: [{ index: 0, finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }] } });
     });
-    await piWin.locator('.llm-bar select').selectOption('endpoint');
+    // Pi opens on a one-line status and its terminal; the provider settings sit behind the gear
+    await expect(piWin.locator('.llm-bar .llm-status')).toHaveText(/^LFM3-1\.7B · /);
+    await expect(piWin.locator('.llm-settings')).toBeHidden();
+    await piWin.getByRole('button', { name: 'Pi model settings' }).click();
+    await piWin.getByRole('combobox', { name: 'Pi model provider' }).selectOption('endpoint');
+    await expect(piWin.locator('.llm-bar .llm-status')).toHaveText('qwen2.5-coder:1.5b · via 127.0.0.1:11434');
     await piWin.locator('.xterm').click();
     await tabA.waitForTimeout(150);
     await tabA.keyboard.type('create /mnt/shared/pi-e2e.txt', { delay: 10 });
     await tabA.keyboard.press('Enter');
     await piWin.locator('.cterm-screen', { hasText: /wrote .* bytes to \/mnt\/shared\/pi-e2e\.txt/i }).waitFor({ state: 'attached', timeout: 45_000 });
+    await expect(piWin.locator('.llm-bar .llm-status')).toHaveText('qwen2.5-coder:1.5b · ready', { timeout: 30_000 });
+    await expect(piWin.locator('.llm-settings .llm-detail')).toHaveText('Endpoint ready (200)');
 }

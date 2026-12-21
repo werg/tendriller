@@ -89,15 +89,20 @@ export async function checkA11y(a) {
   await a.keyboard.press('End');
   assert.equal((await focusOf(a)).inTabs, true);
 
-  // The command palette is a modal: the desktop behind it is inert, Escape returns to its button
+  // The command palette is a modal: the desktop behind it is inert, Tab stays in its search field,
+  // and Escape returns focus to what had it (here the taskbar button)
+  const beforePalette = await focusOf(a);
   await a.keyboard.press('Control+KeyK');
   await expect(a.locator('#cmd-palette')).toBeVisible();
   assert.equal(await a.evaluate(() => document.getElementById('computer-chassis').inert), true);
   await expect(a.locator('#palette-input')).toBeFocused();
+  await expect(a.locator('#palette-input')).toHaveAttribute('aria-activedescendant', /^palette-option-/u);
+  await a.keyboard.press('Tab');
+  await expect(a.locator('#palette-input')).toBeFocused();
   await a.keyboard.press('Escape');
   await expect(a.locator('#cmd-palette')).toBeHidden();
   assert.equal(await a.evaluate(() => document.getElementById('computer-chassis').inert), false);
-  await expect(a.locator('#open-palette')).toBeFocused();
+  assert.deepEqual(await focusOf(a), beforePalette, 'Escape returns focus to what had it before the palette');
 
   // A second window: Files, next to the Terminal
   await a.keyboard.press('Alt+Shift+KeyA');

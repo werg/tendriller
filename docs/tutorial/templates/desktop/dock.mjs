@@ -138,9 +138,17 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
     try { items.push(...commands().filter(Boolean)); } catch (error) { reportError(error); }
     if (allWins.length > 0 && showDesktop) items.push({ cat: 'Action', icon: 'home', label: 'Show Desktop (Minimize all windows)', hint: 'Windows', run: () => showDesktop() });
     if (allWins.length > 1 && toggleLayout) items.push({ cat: 'Action', icon: 'app', label: 'Switch Side-by-Side / Focus Layout', hint: 'Layout', run: () => toggleLayout() });
+    // Small screens hide the full-screen button in the status bar; it stays one search away here.
+    if (document.fullscreenEnabled) {
+      items.push({ cat: 'Action', icon: 'app', label: document.fullscreenElement ? 'Exit full screen' : 'Full screen', hint: 'View', keepWelcome: true, run: () => $('expand-deck')?.click() });
+    }
     items.push({ cat: 'Help', icon: 'home', label: 'Welcome to Chronolog OS', hint: '', run: () => openWelcome() });
-    allWins.forEach((w, idx) => {
-      items.push({ cat: 'Window', icon: iconKey(w), label: displayTitle(w), hint: idx < 9 ? keyLabel(`Alt+${idx + 1}`) : w.kind, run: () => focusAnyWindow(w) });
+    // Alt+N is the Nth window button in the taskbar (desktop-a11y.mjs)
+    const taskbarOrder = [...document.querySelectorAll('#window-tabs .wtab[data-tab-win-id]')]
+      .map(tab => tab.dataset.tabWinId).filter(id => id !== 'welcome');
+    allWins.forEach(w => {
+      const at = taskbarOrder.indexOf(w.id);
+      items.push({ cat: 'Window', icon: iconKey(w), label: displayTitle(w), hint: at >= 0 && at < 9 ? keyLabel(`Alt+${at + 1}`) : w.kind, run: () => focusAnyWindow(w) });
     });
     return items;
   }
@@ -156,12 +164,18 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       empty.className = 'palette-empty';
       empty.textContent = `No apps, windows, or files match “${paletteInput.value.trim()}”.`;
       paletteList.replaceChildren(empty);
+      paletteInput.removeAttribute('aria-activedescendant');
       return;
     }
     paletteList.replaceChildren(...filtered.slice(0, 24).map((item, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `palette-item${idx === paletteIdx ? ' selected' : ''}`;
+      // An option of the search field's listbox: focus stays in the field (desktop-a11y.mjs)
+      btn.id = `palette-option-${idx}`;
+      btn.tabIndex = -1;
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', String(idx === paletteIdx));
       const ico = createIcon(item.icon || 'app', item.label);
       const cat = document.createElement('span');
       cat.className = 'palette-cat';
@@ -180,11 +194,18 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       };
       return btn;
     }));
-    paletteList.querySelector('.palette-item.selected')?.scrollIntoView?.({ block: 'nearest' });
+    const selected = paletteList.querySelector('.palette-item.selected');
+    if (selected) paletteInput.setAttribute('aria-activedescendant', selected.id);
+    else paletteInput.removeAttribute('aria-activedescendant');
+    selected?.scrollIntoView?.({ block: 'nearest' });
   }
+  // Where focus goes back to when the palette closes: what had it when it opened
+  let paletteReturn = null;
+  const shown = node => node?.isConnected && node !== document.body && node.getClientRects().length > 0 && !node.closest('[inert], [hidden]');
 
   function openPalette() {
     const seq = ++paletteSeq;
+    if (paletteEl.hidden) paletteReturn = document.activeElement;
     paletteEl.hidden = false;
     // A modal: the desktop behind it takes no focus or clicks (desktop-a11y.mjs keeps Tab inside).
     $('computer-chassis').inert = true;
@@ -213,14 +234,24 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   function closePalette() {
     paletteEl.hidden = true;
     $('computer-chassis').inert = false;
-    $('open-palette').focus();
+    // Back to what had focus (a terminal, a window), else the Search button, else Apps (Search hides on a phone)
+    const back = [paletteReturn, $('open-palette'), $('dock-toggle')].find(shown);
+    paletteReturn = null;
+    back?.focus({ preventScroll: true });
   }
 
   $('open-palette').onclick = () => void openPalette();
   paletteEl.addEventListener('click', ev => { if (ev.target === paletteEl) closePalette(); });
+  // Escape closes from anywhere inside, also after a click focused a result
+  paletteEl.addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    closePalette();
+  });
   paletteInput.addEventListener('input', () => { paletteIdx = 0; renderPalette(); });
   paletteInput.addEventListener('keydown', ev => {
-    if (ev.key === 'Escape') { ev.preventDefault(); closePalette(); return; }
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closePalette(); return; }
     const buttons = paletteList.querySelectorAll('.palette-item');
     if (ev.key === 'ArrowDown') { ev.preventDefault(); paletteIdx = Math.min(buttons.length - 1, paletteIdx + 1); renderPalette(); }
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); paletteIdx = Math.max(0, paletteIdx - 1); renderPalette(); }

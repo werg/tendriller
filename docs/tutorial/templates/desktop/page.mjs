@@ -14,6 +14,7 @@ import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-
 import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
 import { windowClosePlan } from './window-close.mjs';
+import { deliveryProblem, slowConfirmation } from './saving-status.mjs';
 import { reducedMotion, sound, toast } from './desktop-design.mjs';
 import { builtin, warmLinkedApp } from './app-assets.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
@@ -48,7 +49,10 @@ import { guestName } from './guest-name.mjs';
 import { createTimeTravel } from './time-travel.mjs';
 import { addWindowMenuItem, openMenu, refreshWindowMenus, windowMenuButton } from './window-menu.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
-import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
+import { osUpdateAvailable, mountOsUpdate } from './os-update.mjs';
+import { mountNameHome } from './name-prompt.mjs';
+import { mountPageOptions } from './page-options.mjs';
+import { createLaunchQueue } from './launch-queue.mjs';
 import { desktopBuildClaims } from './build-note.mjs';
 import { mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar } from './key-bar.mjs';
@@ -130,6 +134,12 @@ const bytesToBase64 = bytes => {
 
 // Tokens and accent for the kit parts inside the desktop; the desktop keeps its own chrome.
 adoptTokens(document, { page: false });
+// The runtime's own chrome gets one home each in the status bar: Page options in Settings (with its
+// attention dot on the gear) and the name question in the session popover (name-prompt.mjs).
+globalThis.tendril?.hostUi?.configure({ pageOptions: 'page', nameNotice: 'page' });
+mountPageOptions({ hostUi: globalThis.tendril?.hostUi, row: $('page-options-row'), button: $('settings-page-options'),
+  dot: $('page-options-dot'), gear: $('sb-settings'), gearDot: $('sb-settings-dot'),
+  closeSettings: () => { try { $('settings-pop').hidePopover(); } catch { /* Not open */ } } });
 const appearance = mountAppearance();
 mountDesktopShell();
 // A first visitor chooses a scene in Welcome. Don't start a second scene
@@ -147,7 +157,14 @@ const boot = async () => {
   let terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
-  const startup = new Map();
+  // Launches asked for before the workspace opens: their controls pulse and a toast offers Cancel (launch-queue.mjs)
+  const startup = createLaunchQueue({
+    notify(id, button, cancel) {
+      const name = button.querySelector('.app-name')?.textContent?.trim() || button.getAttribute('aria-label') || button.textContent.trim() || 'The app';
+      return toast(`${name} opens as soon as the workspace is ready.`, { tone: 'info', duration: 10_000,
+        actions: [{ text: 'Cancel', id: 'cancel-launch', onClick: () => { cancel(); showOpening(); } }] });
+    },
+  });
   // While an earlier moment is shown, the session the page writes through refuses shared writes
   const timeTravel = createTimeTravel();
   const applicationId = globalThis.__TENDRIL__?.application?.id;
@@ -198,6 +215,8 @@ const boot = async () => {
   let roomFullNotified = false;
   // An administrator sees when the log's OS is older than the image this page ships.
   let osUpdate = false;
+  // …shown as the status bar's "OS update" button, whose popover says what updating does (os-update.mjs)
+  const osUpdateUi = mountOsUpdate({ button: $('sb-os-update'), pop: $('os-update-pop') });
   let publicWorkspace = false;
   let anonymousWrite = false;
   let pageAccess = null;
@@ -557,14 +576,26 @@ const boot = async () => {
     renderFork(win);
   };
 
-  const scrubberFor = (win, body, render) => mountProcessScrubber(body, {
-    render,
-    loadFullHistory: () => (win.isLocal ? procOf(win) : readDesktopProcess(session, win.pid, win.procTopic)),
-    onSelect: step => {
-      if (step) historicalSteps.set(win.id, step); else historicalSteps.delete(win.id);
-      renderFork(win);
-    },
+  // A process window's history bar (scrubber.mjs) stays hidden until its ⋯ menu's History opens
+  // it, as in app windows (app-timeline.mjs); it shows by itself while an earlier step is on screen.
+  const processHistories = new Map();
+  addWindowMenuItem(win => {
+    const history = processHistories.get(win?.id);
+    return history?.available
+      ? { id: 'history', text: history.open ? 'Hide history' : 'History', run: () => history.setOpen(!history.open) } : null;
   });
+  const scrubberFor = (win, body, render) => {
+    const history = mountProcessScrubber(body, {
+      render,
+      loadFullHistory: () => (win.isLocal ? procOf(win) : readDesktopProcess(session, win.pid, win.procTopic)),
+      onSelect: step => {
+        if (step) historicalSteps.set(win.id, step); else historicalSteps.delete(win.id);
+        renderFork(win);
+      },
+    });
+    processHistories.set(win.id, history);
+    return history;
+  };
 
   const previewProvisional = params => session.extensions.call('sandbox.previewProvisional', [{ domain: resolveDesktopDomain(session), ...params }]);
   const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: resolveDesktopDomain(session), ...params }]);
@@ -811,7 +842,7 @@ const boot = async () => {
   // Others show their latest signed step without loading the app (observed-window.mjs).
   const openedHere = rememberedOpens({ storage: () => processStorage?.storage ?? null, viewer: () => session?.publicKeyHex ?? null });
   const refusals = refusalLog();
-  mountRefusals({ log: refusals, button: $('sb-refused'), count: $('refused-count'), list: $('refused-list'), toast });
+  mountRefusals({ log: refusals, button: $('sb-refused'), count: $('refused-count'), list: $('refused-list'), clear: $('refused-clear'), toast });
   const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
   let privateWorkspaceHydrated = false;
   const partHere = win => partOfWindow(win, { opened: openedHere, inlineApps: INLINE_APP_IDS,
@@ -1149,7 +1180,9 @@ const boot = async () => {
         entry.presenceUi?.destroy();
         entry.processGroup?.close();
         entry.group?.close();
+        entry.slowSave?.dispose();
         removeWindowAnimated(entry.el);
+        processHistories.delete(id);
         mounted.delete(id);
       }
     }
@@ -1240,15 +1273,17 @@ const boot = async () => {
           if (syncPill.dataset.refused === 'true' && controller?.dismissRefusal?.()) return;
           void controller?.flush?.();
         };
+        // Input is saved once this device holds it: the title bar says nothing while the shared log
+        // confirms it, and a quiet "Saving…" only if that takes noticeably long (saving-status.mjs)
+        const savingEl = document.createElement('span');
+        savingEl.className = 'wm-saving';
+        savingEl.setAttribute('role', 'status');
+        savingEl.title = 'Saved on this device. The Shared VM is still confirming it; you can keep working.';
+        savingEl.textContent = 'Saving…';
+        savingEl.hidden = true;
+        const slowSave = slowConfirmation(shown => { savingEl.hidden = !shown; });
         const onSyncStatus = st => {
-          if (!win.isLocal && !tool) {
-            const confirming = st?.phase === 'idle' && st.awaitingConfirmation;
-            const label = confirming ? 'Shared · Confirming' : 'Shared';
-            if (badge.textContent !== label) {
-              badge.textContent = label;
-              badge.title = confirming ? 'Input saved on this device. Waiting for the shared log to confirm it.' : scopeTitle;
-            }
-          }
+          if (!win.isLocal && !tool) slowSave.update(Boolean(st?.phase === 'idle' && st.awaitingConfirmation));
           if (!st || st.phase === 'idle' || !st.text) {
             syncPill.hidden = true;
             syncPill.textContent = '';
@@ -1259,11 +1294,14 @@ const boot = async () => {
           syncPill.hidden = false;
           syncPill.dataset.phase = st.phase;
           const line = st.phase === 'provisional' && st.heldLine;
-          const hint = st.receiptUnknown ? 'Check and retry the original operation' :
+          // A failure in plain words: what happened and what a click does
+          const problem = deliveryProblem(st);
+          const text = problem?.text ?? st.text;
+          const hint = problem ? problem.title :
             st.refused ? 'Dismiss this notice' : line ? 'This line is on your device. Press Enter to run it.' :
             st.canFlushNow ? 'Submit the current draft' : '';
-          syncPill.title = hint ? st.text + ' · ' + hint : st.text;
-          if (syncPill.textContent !== st.text) syncPill.textContent = st.text;
+          syncPill.title = problem ? hint : hint ? st.text + ' · ' + hint : st.text;
+          if (syncPill.textContent !== text) syncPill.textContent = text;
           // Sending only part of a line is different from pressing Enter.
           syncPill.disabled = line || (!st.canFlushNow && !st.refused);
           if (st.refused) syncPill.dataset.refused = 'true';
@@ -1366,7 +1404,7 @@ const boot = async () => {
         const agentBadge = document.createElement('span');
         agentBadge.className = 'wm-agent-badge';
         agentBadge.hidden = true;
-        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, agentBadge, badge, viewersEl, syncPill, ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), minBtn, maxBtn, closeBtn);
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, agentBadge, badge, savingEl, viewersEl, syncPill, ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), minBtn, maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -1511,7 +1549,7 @@ const boot = async () => {
           banner.append(pill, msg, dismiss);
           body.prepend(banner);
         }
-        entry = { el, titleSpan, agentBadge, controller, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl };
+        entry = { el, titleSpan, agentBadge, controller, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl, slowSave };
         mounted.set(win.id, entry);
       }
 
@@ -1669,14 +1707,21 @@ const boot = async () => {
   let closeLaunchMenu = null;
   function launchMenu(event) {
     const button = event.target.closest?.('#sidebar .dock-grid > button[id^="open-"], .tb-pinned [data-launch]');
-    if (!button || !sharedScope() || button.disabled || !privateLaunch(button)) return;
+    if (!button || button.disabled) return;
+    // A pinned app that runs is its window button (task-stacks.mjs): its launcher opens another
+    const launcher = button.dataset.launch ? $(button.dataset.launch) : button;
+    const running = button.classList.contains('running');
+    const shared = sharedScope() && Boolean(privateLaunch(button));
+    if (!launcher || (!shared && !running)) return;
     event.preventDefault();
     closeLaunchMenu?.({ refocus: false });
-    const name = button.querySelector('.app-name')?.textContent?.trim() || button.getAttribute('aria-label') || 'this app';
+    const name = button.querySelector('.app-name')?.textContent?.trim() || button.dataset.pinTitle || button.getAttribute('aria-label') || 'this app';
     const anchor = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : button.getBoundingClientRect();
-    closeLaunchMenu = openMenu([
-      { id: 'open-shared', text: 'Open in this Shared VM', run: () => button.click() },
-      { id: 'open-private', text: 'Open privately', run: () => launchPrivately(button) },
+    closeLaunchMenu = openMenu(shared ? [
+      { id: 'open-shared', text: running ? 'New window in this Shared VM' : 'Open in this Shared VM', run: () => launcher.click() },
+      { id: 'open-private', text: running ? 'New private window' : 'Open privately', run: () => launchPrivately(button) },
+    ] : [
+      { id: 'open-new', text: `New ${name} window`, run: () => launcher.click() },
     ], { anchor, label: `Open ${name}`, returnFocus: button, onClose: () => { closeLaunchMenu = null; } });
   }
   $('sidebar').addEventListener('contextmenu', launchMenu);
@@ -1770,7 +1815,7 @@ const boot = async () => {
       // Who you are shows in the session popover; the status bar keeps no standing text.
       statusEl.replaceChildren();
     }
-    if (osUpdate) statusEl.append(statusEl.textContent ? ' · ' : '', osUpdateNote());
+    osUpdateUi.set(osUpdate);
     const apps = snapshot.wm?.apps ?? {};
     const bindAppBtn = (id, appName, optional = false) => {
       const btn = $(id);
@@ -2245,6 +2290,11 @@ const boot = async () => {
       agents.length ? cmd('history', 'Review & rewind the agent\'s changes', 'Agent', openTimeTravel) : null,
       cmd('agent', agents.length ? 'Connect another agent' : 'Connect an agent', 'Agent', () => openConnectAgent()),
       cmd('palette', 'Settings', 'Settings', () => { setSettingsPanel('settings'); openPopover('settings-pop'); }),
+      !$('session-name')?.hidden ? cmd('rooms', 'Your name · How others see you', 'Session', () => {
+        openPopover('people-pop');
+        queueMicrotask(() => $('session-name-line')?.querySelector('[data-action="edit"]')?.click());
+      }) : null,
+      globalThis.tendril?.hostUi ? cmd('palette', 'Page options · Share, agents, voice, sync, offline, diagnostics', 'Settings', () => globalThis.tendril.hostUi.openPageOptions()) : null,
     ];
   }
 
@@ -2293,7 +2343,8 @@ const boot = async () => {
     }
     requestAnimationFrame(() => {
       if (pop) pop.scrollTop = 0;
-      $('instance-name')?.focus?.({ preventScroll: true });
+      // A touch screen would raise its keyboard over the popover: there focus stays on the tab (desktop-a11y.mjs)
+      if (!matchMedia('(pointer: coarse)').matches) $('instance-name')?.focus?.({ preventScroll: true });
     });
   };
   const minimizeWindow = id => {
@@ -2687,7 +2738,10 @@ const boot = async () => {
     const chat = window.tendril?.chat ?? null;
     roomAgent = roomAgents({ configuration, onChange(relays) { chat?.configure({ relays }); } });
     let cloudChecked = false;
+    // The taskbar's Chat (and the session popover's Open chat) is the one way in: the runtime floats
+    // no chat button of its own over the Desktop (`hidden` hides only that trigger; open() still works)
     chat?.configure({
+      hidden: true,
       title: 'Chat',
       relays: roomAgent.relays(),
       saveFile: reviewedSharedFile({session, submit: submitShared, canWrite}),
@@ -2722,7 +2776,6 @@ const boot = async () => {
       if (next === roomNotice) return;
       roomNotice = next;
       chat?.configure({
-        hidden: false,
         notice: next === 'loading'
           ? { message: 'Loading Shared VM…', disableComposer: true }
           : next === 'signin'
@@ -2738,8 +2791,15 @@ const boot = async () => {
     };
     syncRoomChat();
     let customPageTitle = document.title;
-    const showRoomPings = ({ pingIds }) => {
+    const showRoomPings = ({ pingIds, unreadCount }) => {
       const count = sharedScope() ? (pingIds?.length ?? 0) : 0;
+      // The taskbar's Chat is the one way in, so it carries what the floating button did: pings, else unread
+      const unread = sharedScope() ? Math.max(0, unreadCount ?? 0) : 0;
+      const pin = $('tb-chat-tag');
+      if (pin) {
+        pin.textContent = count ? '@' + (count > 1 ? count : '') : unread ? (unread > 9 ? '9+' : String(unread)) : '';
+        pin.closest('button')?.setAttribute('aria-label', count ? `Chat, ${count} mention${count === 1 ? '' : 's'} or replies` : unread ? `Chat, ${unread} unread` : 'Chat');
+      }
       const label = count === 1 ? '1 ping' : count + ' pings';
       const title = count ? '(' + label + ') ' + customPageTitle : customPageTitle;
       if (document.title !== title) document.title = title;
@@ -2816,6 +2876,20 @@ const boot = async () => {
     let accessRefreshInFlight = null;
     let accessRefreshPending = false;
     let announcedLabel;
+    // Your name: one home in the session popover, and a short hint under the chip the first time
+    const nameHome = $('session-name') ? mountNameHome({
+      section: $('session-name'), line: $('session-name-line'), chip: $('sb-session'),
+      call: (name, ...args) => session.extensions.call(name, args),
+      openPopover: () => openPopover('people-pop'),
+      onChange(next) {
+        names = next ?? names;
+        renderStatus();
+        if (announcedLabel !== shortWho()) {
+          announcedLabel = shortWho();
+          announceSelf('online', { summary: 'in workspace' });
+        }
+      },
+    }) : null;
     live.subscribe(snap => {
       if (snap?.value) {
         const changedAuthority = workspaceReady && snapshot.authorityRoot !== snap.value.authorityRoot;
@@ -2866,8 +2940,7 @@ const boot = async () => {
           // Launches asked for before the workspace opened stay private across the handoff;
           // later ones open in the default scope. A link or a queued launch decides what opens.
           if (startup.size || arrivingLink) autoDemoStarted = true;
-          const launches = [...startup.values()];
-          startup.clear();
+          const launches = startup.take();
           queueMicrotask(() => {
             for (const button of launches) {
               if (button.disabled) reportError(Error('A queued app is unavailable on the current machine.'));
@@ -2998,6 +3071,7 @@ const boot = async () => {
         ]);
         if (accessRefreshPending) return;
         names = pageName ?? null;
+        nameHome?.update(names);
         egress?.setOwner(names?.account || session.publicKeyHex);
         administrator = Boolean(admission?.administrator);
         welcomeCopy?.syncRole();

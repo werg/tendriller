@@ -2,6 +2,7 @@ import type { InstallationStatus, RuntimeLocalCopy, RuntimeInstallation } from "
 import type { Bus, TendrilConfig } from "./types";
 import { runtimeMark } from "./perf";
 import { watchNameNotice } from "./name-notice";
+import type { HostUiView } from "./host-ui";
 import { watchBuiltinLoading } from "./builtin-loading";
 import { attachDirectP2pExtensions } from "./direct-p2p-bridge";
 
@@ -117,7 +118,7 @@ export interface DeviceController {
   attach(source: unknown): void;
 }
 
-export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: Bus; installation: RuntimeInstallation }): DeviceController {
+export function createDevice(cfg: TendrilConfig, { bus, installation, hostUi = null }: { bus: Bus; installation: RuntimeInstallation; hostUi?: HostUiView | null }): DeviceController {
   let session: "active" | "expired" = "active", hostReachable = true, forgetting: Promise<void> | undefined;
   let noticeVisible = false;
   const sessionListeners = new Set<(value: "active" | "expired") => void>();
@@ -485,7 +486,8 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
         void Promise.resolve(extensions.call?.("delivery.pending", [])).then(value => { if (!pushed) setPending((value as { pending?: unknown } | null)?.pending); }, () => {});
       } catch { /* An owner without admission has no removal to observe. */ }
       // The first time this person is a member here: how others see them, editably (name-notice.ts)
-      try { watchNameNotice(extensions); } catch { /* No notice. */ }
+      // (unless the page asks itself: `tendril.hostUi.configure({ nameNotice: "page" })`)
+      try { watchNameNotice(extensions, hostUi); } catch { /* No notice. */ }
       // While the page waits on SQL or the Linux machine to load: a small line saying so (builtin-loading.ts)
       try { watchBuiltinLoading(extensions); } catch { /* No line. */ }
       // Enable Zero-Server Direct P2P pairing in Sync & Connections on every page with an owner

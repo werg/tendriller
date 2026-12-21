@@ -360,10 +360,12 @@ const COACH_SEEN = 'chronolog-desktop.trust-coach-seen';
 
 export function createDesktopTrust({ session, demand, windows = () => [], doc = document }) {
   const me = () => session()?.publicKeyHex ?? null;
-  let tray = null, coach = null;
+  let tray = null, coach = null, coachKeys = null;
   const coachSeen = () => { try { return globalThis.localStorage?.getItem(COACH_SEEN) === '1'; } catch { return true; } };
   function closeCoach(remember) {
     if (remember) { try { globalThis.localStorage?.setItem(COACH_SEEN, '1'); } catch { /* Private mode: this view only */ } }
+    if (coachKeys) doc.removeEventListener('keydown', coachKeys);
+    coachKeys = null;
     coach?.remove();
     coach = null;
   }
@@ -493,10 +495,22 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
         button('Got it', { size: 'sm', doc, onClick: () => closeCoach(true) }),
       ]);
       coach.append(text, actions);
-      const right = Math.max(8, doc.documentElement.clientWidth - rect.right - 8);
+      // Under the shield, kept 8 px inside a narrow view; the arrow points at the shield's middle
+      const view = doc.documentElement.clientWidth, width = Math.min(280, view - 16);
+      const right = Math.max(8, Math.min(view - rect.right - 8, view - width - 8));
+      const toMiddle = view - (rect.left + rect.width / 2) - right - 5;
       coach.style.right = right + 'px';
-      coach.style.setProperty('--coach-arrow', Math.max(10, rect.width / 2 + 8 - 5) + 'px');
-      coach.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); closeCoach(true); tray.focus(); } });
+      coach.style.setProperty('--coach-arrow', Math.max(10, Math.min(width - 20, toMiddle)) + 'px');
+      // Escape dismisses it wherever focus is (it never takes focus itself); from inside, focus goes to the shield
+      // (bubbling, and passed on: a terminal or app that handles Escape itself keeps it)
+      coachKeys = event => {
+        if (event.key !== 'Escape' || !coach) return;
+        const inside = coach.contains(doc.activeElement);
+        if (inside) event.stopPropagation();
+        closeCoach(true);
+        if (inside) tray.focus();
+      };
+      doc.addEventListener('keydown', coachKeys);
       (doc.getElementById('computer-chassis') ?? doc.body).append(coach);
       // Any click elsewhere puts it away for this visit; only Got it or the shield remember it
       const away = event => { if (!coach?.contains(event.target)) closeCoach(false); };

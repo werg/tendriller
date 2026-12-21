@@ -76,14 +76,142 @@ function mountSplit(desktop, wm) {
   return value => set(nextSplit(splitPercent(desktop), value));
 }
 
+/**
+ * Where an arrow key moves focus in a row (`orientation: 'horizontal'`: tabs, a toolbar) or a
+ * column (`'vertical'`: a menu) of `count` items, from index `at` (-1: none focused yet). Wraps at
+ * the ends; Home and End jump to them. Null when `key` moves nothing.
+ */
+export function rovingTarget(key, at, count, { orientation = 'horizontal' } = {}) {
+  if (!(count > 0)) return null;
+  const [back, forward] = orientation === 'vertical' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  if (key === forward) return at < 0 ? 0 : (at + 1) % count;
+  if (key === back) return at < 0 ? count - 1 : (at - 1 + count) % count;
+  return null;
+}
+
+/**
+ * The `right` offset (px) of a status-bar popover `width` px wide in a view `viewport` px wide:
+ * under its trigger's right edge (`triggerRight`, or the view's edge when the trigger is hidden),
+ * moved left no further than keeps the whole popover `margin` inside the view.
+ */
+export function popoverRight({ viewport, triggerRight, width, margin = 8 }) {
+  const under = Number.isFinite(triggerRight) && triggerRight > 0 ? viewport - triggerRight - margin : margin;
+  const most = Math.max(margin, viewport - width - margin);
+  return Math.round(Math.max(margin, Math.min(under, most)));
+}
+
+// What a popover focuses when it opens: its first button or link, never a text field (a phone
+// would raise its keyboard over the popover). Its [autofocus] element, if any, comes first.
+const FIRST_FOCUS = '[autofocus], button, [href], select, summary, [role=tab][aria-selected=true], [tabindex="0"]';
+function firstFocusable(root) {
+  return [...root.querySelectorAll(FIRST_FOCUS)].find(node => !node.disabled && node.tabIndex >= 0
+    && !node.closest('[hidden], [inert]') && node.getClientRects().length > 0) ?? null;
+}
+
+/**
+ * The status bar's popovers (session, agent, settings, refused changes): announced as dialogs,
+ * their triggers say whether they are open (aria-expanded, also on a button that opens one from
+ * script, like the desktop name), focus moves inside on open, and returns to the trigger when a
+ * popover closes with focus inside it. Escape and a click outside close them (native popover).
+ */
+export function mountStatusPopovers(doc = document) {
+  for (const pop of doc.querySelectorAll('.sb-pop[popover]:not([popover=manual])')) {
+    if (pop.dataset.a11y) continue;
+    pop.dataset.a11y = 'on';
+    if (!pop.hasAttribute('role')) pop.setAttribute('role', 'dialog');
+    const triggers = () => [...doc.querySelectorAll(`[popovertarget="${CSS.escape(pop.id)}"]`)];
+    for (const trigger of triggers()) {
+      trigger.setAttribute('aria-haspopup', 'dialog');
+      trigger.setAttribute('aria-expanded', 'false');
+    }
+    let opener = null, expanded = [];
+    pop.addEventListener('beforetoggle', event => {
+      if (event.newState === 'open') opener = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null;
+    });
+    pop.addEventListener('toggle', event => {
+      const open = event.newState === 'open';
+      if (open) expanded = [...new Set([...triggers(), opener?.matches?.('[aria-haspopup]') ? opener : null].filter(Boolean))];
+      for (const trigger of expanded) trigger.setAttribute('aria-expanded', String(open));
+      if (open) {
+        if (!pop.contains(doc.activeElement)) firstFocusable(pop)?.focus({ preventScroll: true });
+        return;
+      }
+      // Escape and light dismiss restore focus natively; a popover closed from script with focus inside does
+      // not. Back to the opener, or its status-bar button when the opener has gone (a menu item, say).
+      const active = doc.activeElement;
+      if (!active || active === doc.body || pop.contains(active)) {
+        const shown = node => node?.isConnected && node.getClientRects().length > 0;
+        [opener, ...triggers()].find(shown)?.focus({ preventScroll: true });
+      }
+      opener = null;
+      expanded = [];
+    });
+  }
+}
+
+/**
+ * A tab list (role=tablist): one Tab stop, the selected tab; Left and Right (Home, End) select the
+ * next tab and focus it. Selecting is the tab's click, so the page's own handler shows its panel;
+ * whoever changes aria-selected, the Tab stop follows it.
+ */
+export function mountTablist(list, doc = document) {
+  if (!list || list.dataset.keys) return;
+  list.dataset.keys = 'on';
+  const tabs = () => [...list.querySelectorAll('[role=tab]')].filter(tab => !tab.hidden && !tab.disabled);
+  const sync = () => { for (const tab of tabs()) tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1; };
+  list.addEventListener('keydown', event => {
+    const all = tabs();
+    const to = rovingTarget(event.key, all.indexOf(doc.activeElement), all.length, { orientation: list.getAttribute('aria-orientation') ?? 'horizontal' });
+    if (to === null) return;
+    event.preventDefault();
+    all[to].click();
+    all[to].focus();
+  });
+  new MutationObserver(sync).observe(list, { subtree: true, attributes: true, attributeFilter: ['aria-selected', 'hidden', 'disabled'] });
+  sync();
+}
+
+/**
+ * A menu shown by toggling `hidden` (role=menu with menuitems): Up and Down (Home, End) move
+ * between items, focus leaving the menu closes it, and when it closes with focus inside or lost,
+ * focus returns to where it was before the menu took it.
+ */
+export function mountMenuKeys(menu, doc = document) {
+  if (!menu || menu.dataset.keys) return;
+  menu.dataset.keys = 'on';
+  let before = null;
+  menu.addEventListener('focusin', event => {
+    if (event.relatedTarget && !menu.contains(event.relatedTarget)) before = event.relatedTarget;
+  });
+  menu.addEventListener('focusout', event => {
+    if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.hidden = true;
+  });
+  menu.addEventListener('keydown', event => {
+    const items = [...menu.querySelectorAll('[role^=menuitem]')].filter(item => !item.hidden && !item.disabled);
+    const to = rovingTarget(event.key, items.indexOf(doc.activeElement), items.length, { orientation: 'vertical' });
+    if (to === null) return;
+    event.preventDefault();
+    items[to].focus();
+  });
+  new MutationObserver(() => {
+    if (!menu.hidden) return;
+    const active = doc.activeElement;
+    if (before?.isConnected && (!active || active === doc.body || menu.contains(active))) before.focus({ preventScroll: true });
+    before = null;
+  }).observe(menu, { attributes: true, attributeFilter: ['hidden'] });
+}
+
 // Left and Right move along the taskbar's window buttons; Home and End jump to the ends.
 function mountTaskbarArrows() {
   const bar = $('window-tabs');
   if (!bar) return;
   bar.setAttribute('role', 'toolbar');
-  bar.setAttribute('aria-label', 'Open windows');
+  bar.setAttribute('aria-label', 'Apps and open windows');
   bar.addEventListener('keydown', event => {
-    const tabs = [...bar.querySelectorAll('button')];
+    // Pinned apps and window buttons alike; hidden ones (Chat outside a Shared VM, idle pins on a phone) are skipped
+    const tabs = [...bar.querySelectorAll('button')].filter(button => !button.hidden && button.getClientRects().length > 0);
     const at = tabs.indexOf(document.activeElement);
     if (at < 0) return;
     const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: tabs.length - 1 }[event.key];
@@ -124,16 +252,23 @@ function mountPaletteModal() {
   if (!palette) return;
   palette.setAttribute('aria-modal', 'true');
   const input = $('palette-input');
+  // A combobox: focus stays in the search field, the arrow keys move the selected result
+  // (dock.mjs sets aria-activedescendant), and the results are options, not Tab stops.
+  input?.setAttribute('role', 'combobox');
+  input?.setAttribute('aria-expanded', 'true');
+  input?.setAttribute('aria-autocomplete', 'list');
   input?.setAttribute('aria-controls', 'palette-list');
+  input?.setAttribute('aria-label', input.getAttribute('aria-label') ?? 'Search apps, windows, actions and files');
   $('palette-list')?.setAttribute('role', 'listbox');
   $('palette-list')?.setAttribute('aria-label', 'Results');
   palette.addEventListener('keydown', event => {
     if (event.key !== 'Tab') return;
-    const items = [...palette.querySelectorAll('input, button')].filter(n => !n.hidden && !n.disabled);
+    const items = [...palette.querySelectorAll('input, button')].filter(n => !n.hidden && !n.disabled && n.tabIndex >= 0);
     if (!items.length) return;
-    const first = items[0], last = items.at(-1);
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    // Tab cycles inside, also from a result a click focused
+    event.preventDefault();
+    const at = items.indexOf(document.activeElement);
+    items[at < 0 ? 0 : (at + (event.shiftKey ? -1 : 1) + items.length) % items.length].focus();
   });
 }
 
@@ -183,6 +318,9 @@ export function mountDesktopA11y(wm) {
   mountSkipLinks();
   mountPaletteModal();
   mountWelcomeFocus();
+  mountStatusPopovers();
+  mountTablist(document.querySelector('#settings-pop [role=tablist]'));
+  mountMenuKeys($('desk-context-menu'));
   const withFocused = fn => () => {
     const id = wm.focusedId();
     if (!id) { announce('No window is open'); return; }
@@ -216,6 +354,13 @@ export function mountDesktopA11y(wm) {
     }),
     'window-close': withFocused(id => { if (wm.close(id) === false) announce('You cannot close this window'); }),
   };
-  for (let n = 1; n <= 9; n++) actions[`window-${n}`] = () => { const win = wm.list()[n - 1]; if (win) wm.focus(win.id); };
+  // Alt+N is the Nth window button in the taskbar (a running pinned app counts where its pin is)
+  const taskbarWindow = n => {
+    const ids = [...document.querySelectorAll('#window-tabs .wtab[data-tab-win-id]')]
+      .map(tab => tab.dataset.tabWinId).filter(id => id !== 'welcome');
+    const known = new Set(wm.list().map(win => win.id));
+    return ids.length ? (known.has(ids[n - 1]) ? ids[n - 1] : null) : wm.list()[n - 1]?.id ?? null;
+  };
+  for (let n = 1; n <= 9; n++) actions[`window-${n}`] = () => { const id = taskbarWindow(n); if (id) wm.focus(id); };
   return registerDesktopKeys(keys, actions);
 }

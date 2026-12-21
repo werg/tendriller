@@ -1025,7 +1025,7 @@ test('Python holds a locally echoed line across resize and history until Enter o
     const calls=window.calls=[];
     const views=Views.desktopProcessViews({
       session:{applicationId:'test'},shortWho:()=>'',isFocused:()=>false,procOf:()=>proc,
-      scrubberFor:(win,body,render)=>Views.mountProcessScrubber(body,{render}),
+      scrubberFor:(win,body,render)=>Views.mountProcessScrubber(body,{render,open:true}),
       jobFor:()=>({submitBatch:async updates=>{
         calls.push(['submit',updates[0].input.arguments.data ?? updates[0].command]);
         Object.assign(proc,project(updates));

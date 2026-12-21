@@ -5,6 +5,7 @@ import { parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { parseRouteHash } from '@tendriller/kit/helpers/router';
 import { hydrateIcons } from './desktop-icons.mjs';
 import { keyLabel } from './desktop-keys.mjs';
+import { popoverRight } from './desktop-a11y.mjs';
 import { WELCOME_ANCHORS as ANCHORS, arrivalPlan, desktopLink } from './desktop-links.mjs';
 
 const $ = id => document.getElementById(id);
@@ -246,6 +247,12 @@ function mountDrawer() {
     if (drawer.contains(event.target) || toggle.contains(event.target)) return;
     closeDrawer();
   });
+  // Tabbing out of the drawer closes it, as a click outside does (a click on its own background moves focus nowhere)
+  drawer.addEventListener('focusout', event => {
+    const next = event.relatedTarget;
+    if (!next || drawer.contains(next) || toggle.contains(next)) return;
+    closeDrawer();
+  });
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     if (drawer.classList.contains('dock-open')) { closeDrawer(); toggle.focus(); }
@@ -262,15 +269,25 @@ function mountStatusBar() {
   };
   new MutationObserver(people).observe($('presence-list'), { childList: true, subtree: true });
   people();
-  // Popovers open under their status bar button (or at the right edge when it is hidden).
+  // Popovers open under their status bar button (or at the right edge when it is hidden), moved
+  // left only as far as keeps them inside a narrow view. Under 520 px CSS spans them edge to edge.
+  // The desktop name opens Settings from script: it is a popup trigger too (desktop-a11y.mjs).
+  $('sb-desktop-name')?.setAttribute('aria-haspopup', 'dialog');
+  $('sb-desktop-name')?.setAttribute('aria-expanded', 'false');
+  const place = (pop, width) => {
+    const button = document.querySelector(`[popovertarget="${pop.id}"]`);
+    const rect = button?.getBoundingClientRect();
+    const viewport = document.documentElement.clientWidth || innerWidth;
+    pop.style.right = popoverRight({ viewport, triggerRight: rect?.width ? rect.right : NaN, width }) + 'px';
+  };
   for (const pop of document.querySelectorAll('.sb-pop')) {
     pop.addEventListener('beforetoggle', event => {
       if (event.newState !== 'open') return;
-      const button = document.querySelector(`[popovertarget="${pop.id}"]`);
-      const rect = button?.getBoundingClientRect();
-      pop.style.right = rect?.width ? Math.max(8, innerWidth - rect.right - 8) + 'px' : '8px';
+      // Not laid out yet: assume the CSS width, min(364px, 100vw - 16px)
+      place(pop, Math.min(364, (document.documentElement.clientWidth || innerWidth) - 16));
       closeDrawer();
     });
+    pop.addEventListener('toggle', event => { if (event.newState === 'open' && pop.offsetWidth) place(pop, pop.offsetWidth); });
   }
 }
 

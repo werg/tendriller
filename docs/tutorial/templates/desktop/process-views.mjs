@@ -10,7 +10,7 @@ import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 import { registerTerminal } from './key-bar.mjs';
-import { createLocalLlmServer } from '@tendriller/kit/helpers/local-llm-server';
+import { createLocalLlmServer, llmSummary } from '@tendriller/kit/helpers/local-llm-server';
 import { createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect } from '@tendriller/kit/helpers/virtual-http-effects';
 import {
   createProcOutbox, createProvisionalProcController, planProcOperation,
@@ -238,8 +238,8 @@ export function desktopProcessViews({
       },
       update(st) {
         bar.hidden = !st.hasDraft && !st.receiptUnknown && !st.canCancelCommit;
-        label.textContent = st.staleDraft ? 'Shared state changed' : st.receiptUnknown ? 'Receipt unknown' : st.canCancelCommit ? (st.text || 'Committing…') : 'Local preview';
-        done.textContent = st.receiptUnknown ? 'Check receipt' : 'Done';
+        label.textContent = st.staleDraft ? 'Shared state changed' : st.receiptUnknown ? 'Not saved yet' : st.canCancelCommit ? (st.text || 'Committing…') : 'Local preview';
+        done.textContent = st.receiptUnknown ? 'Retry' : 'Done';
         done.disabled = !st.canFlushNow;
         done.hidden = Boolean(st.canCancelCommit);
         cancel.hidden = !st.canCancelCommit;
@@ -273,12 +273,39 @@ export function desktopProcessViews({
     const termMount = document.createElement('div');
     termMount.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
     if (isPiAgent) {
+      // One header row: the Pi badge, a one-line status ("LFM3-1.7B · ready") and a gear. The
+      // provider, endpoint and model settings live in the panel the gear opens; it opens by itself
+      // only when Pi has no working model, and then says what to do next.
       const llmBar = document.createElement('div');
       llmBar.className = 'llm-bar';
       const tag = document.createElement('span');
       tag.className = 'llm-tag';
       tag.textContent = 'Pi';
       tag.title = 'Sandbox model endpoint · http://llm.local/v1';
+
+      llmStatusEl = document.createElement('span');
+      llmStatusEl.className = 'llm-status';
+      llmStatusEl.setAttribute('role', 'status');
+
+      const settings = document.createElement('div');
+      settings.className = 'llm-settings';
+      settings.id = 'llm-settings-' + String(win.id).replace(/[^\w-]/gu, '_');
+      settings.hidden = true;
+      settings.setAttribute('role', 'group');
+      settings.setAttribute('aria-label', 'Pi model settings');
+
+      const gear = document.createElement('button');
+      gear.type = 'button';
+      gear.className = 'llm-gear';
+      gear.textContent = '⚙';
+      gear.title = 'Model settings';
+      gear.setAttribute('aria-label', 'Pi model settings');
+      gear.setAttribute('aria-controls', settings.id);
+      gear.setAttribute('aria-expanded', 'false');
+
+      const nextStep = document.createElement('p');
+      nextStep.className = 'llm-next';
+      nextStep.hidden = true;
 
       const modeSel = document.createElement('select');
       modeSel.setAttribute('aria-label', 'Pi model provider');
@@ -316,8 +343,17 @@ export function desktopProcessViews({
       keyIn.setAttribute('aria-label', 'Tab-only bearer token');
       epWrap.append(urlIn, modelIn, keyIn);
 
-      llmStatusEl = document.createElement('span');
-      llmStatusEl.className = 'llm-status';
+      // The provider's own words ("Endpoint ready (200)", "Downloading … (42%)"), next to its controls
+      const detailEl = document.createElement('span');
+      detailEl.className = 'llm-detail';
+
+      let autoOpened = false, neededSetup = false;
+      const openSettings = (open, { auto = false } = {}) => {
+        settings.hidden = !open;
+        gear.setAttribute('aria-expanded', String(open));
+        autoOpened = open && auto;
+      };
+      gear.onclick = () => openSettings(settings.hidden);
 
       const showModel = st => {
         if (!llmStatusEl) return;
@@ -330,8 +366,19 @@ export function desktopProcessViews({
         preloadBtn.hidden = st.mode === 'endpoint';
         preloadBtn.disabled = busy || st.phase === 'ready';
         preloadBtn.textContent = st.phase === 'ready' ? '✓ Ready' : st.phase === 'loading' ? 'Loading…' : 'Load Model';
-        llmStatusEl.title = llmStatusEl.textContent = st.detail;
-        llmStatusEl.dataset.phase = st.phase;
+        detailEl.textContent = detailEl.title = st.detail ?? '';
+        const summary = llmSummary(st, llmServer?.getConfig() ?? { mode: st.mode, baseUrl: urlIn.value, endpointModel: modelIn.value });
+        llmStatusEl.textContent = summary.text;
+        llmStatusEl.title = st.detail ?? '';
+        llmStatusEl.dataset.phase = summary.needsSetup ? 'error' : st.phase;
+        gear.classList.toggle('attention', summary.needsSetup);
+        nextStep.hidden = !summary.needsSetup;
+        nextStep.textContent = summary.nextStep;
+        // Open by itself when Pi just lost its working model; close again once it works, unless
+        // the person opened it themselves
+        if (summary.needsSetup && !neededSetup && settings.hidden) openSettings(true, { auto: true });
+        else if (!summary.needsSetup && neededSetup && autoOpened && st.phase === 'ready') openSettings(false);
+        neededSetup = summary.needsSetup;
       };
       llmServer = createLocalLlmServer({
         onStatus: showModel,
@@ -345,7 +392,12 @@ export function desktopProcessViews({
 
       const syncConfig = () => {
         const mode = modeSel.value;
-        llmServer.setConfig({ mode, baseUrl: urlIn.value, endpointModel: modelIn.value, apiKey: keyIn.value });
+        try {
+          llmServer.setConfig({ mode, baseUrl: urlIn.value, endpointModel: modelIn.value, apiKey: keyIn.value });
+        } catch (error) {
+          showModel(llmServer.getStatus());
+          detailEl.textContent = error.message;
+        }
       };
       modeSel.onchange = syncConfig;
       urlIn.onchange = syncConfig;
@@ -353,8 +405,9 @@ export function desktopProcessViews({
       keyIn.onchange = syncConfig;
       preloadBtn.onclick = () => void llmServer.preload().catch(() => {});
 
-      llmBar.append(tag, modeSel, preloadBtn, epWrap, llmStatusEl);
-      body.replaceChildren(llmBar, termMount);
+      llmBar.append(tag, llmStatusEl, gear);
+      settings.append(nextStep, modeSel, preloadBtn, epWrap, detailEl);
+      body.replaceChildren(llmBar, settings, termMount);
     } else {
       body.replaceChildren(termMount);
     }

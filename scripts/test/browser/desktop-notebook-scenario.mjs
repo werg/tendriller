@@ -69,11 +69,18 @@ export async function checkNotebook(a, b, { launch }) {
   // Ada starts the kernel; Bob runs the next cell on the same kernel state.
   await run(original(a), 'load');
   await expect(output(original(a), 'load')).toHaveText('6', { timeout: 120_000 });
-  // The kernel line is a few words; the process, its state and fork source are its details (ⓘ)
+  // The kernel line is a few words; its details (ⓘ) are plain words, and the raw process id and
+  // state are only the tooltip, data-pid and the "Copy process id" action. Starting the kernel is
+  // news on the kernel line, not output of the cell.
   await expect(book(original(a)).locator('#kernel')).toHaveAttribute('data-pid', /^nb-/);
   await expect(book(original(a)).locator('#kernel')).toContainText(/^Python( \d+\.\d+)? · /);
+  await expect(book(original(a)).locator('#kernel')).toHaveAttribute('title', /process nb-\S+ · state \d+/);
   await book(original(a)).getByRole('button', { name: 'Kernel details' }).click();
-  await expect(book(original(a)).locator('#kernel-more')).toContainText(/process nb-\S+ · state \d+/);
+  await expect(book(original(a)).locator('#kernel-more')).toContainText(/Python [\d.]+ · \d+ runs?\b/);
+  await expect(book(original(a)).locator('#kernel-more')).not.toContainText(/process nb-|state \d+/);
+  await expect(book(original(a)).locator('#kernel-facts')).toHaveAttribute('title', /process nb-\S+ · state \d+/);
+  await expect(book(original(a)).getByRole('button', { name: 'Copy process id' })).toBeVisible();
+  await expect(cell(original(a), 'load')).not.toContainText(/Started a kernel|Forked the kernel/);
   await described(original(a), 'Ran cell 2');
   await expect(output(original(b), 'load')).toHaveText('6', { timeout: 45_000 });
   await run(original(b), 'regions');

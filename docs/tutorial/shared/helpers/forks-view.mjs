@@ -1,5 +1,6 @@
 // A small page-level fork UI: make an independent copy of this page (with its current data or
-// clean) and download its blueprint. Allocation stays with the caller's authenticated page
+// clean) and download its blueprint. It is short: a name (filled in) and Fork; the other choices
+// wait under Options with the same defaults, and the blueprint under Export…. Allocation stays with the caller's authenticated page
 // provider; this view never receives credentials, private keys or the copy's data. A copy may be
 // listed on this page (announced); the copies listed here show below. A copy of a public page may
 // follow it: while the copy is open its owner's device takes this page's later public changes.
@@ -37,6 +38,13 @@ const STYLE = `
 .bv .page-fork .field{display:grid;gap:.3rem}.bv .page-fork .field>label{font-size:.82rem;font-weight:650;color:var(--ds-muted)}
 .bv .page-fork .hint{margin:0;font-size:.82rem;color:var(--ds-muted)}
 .bv .page-fork .suggest{display:flex;gap:.35rem;flex-wrap:wrap}
+.bv .page-fork .actions{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.bv .page-fork details.options{display:grid;gap:.75rem}
+.bv .page-fork details.options>summary{cursor:pointer;width:max-content;max-width:100%;font-size:.86rem;font-weight:650;color:var(--ds-muted)}
+.bv .page-fork details.options>summary .chosen{font-weight:500;margin-left:.4rem}
+.bv .page-fork details.options[open]>summary{margin-bottom:.75rem}
+.bv .page-fork details.options>.field+.field{margin-top:.75rem}
+.bv .blueprint{display:grid;gap:.6rem;padding:1rem 1.1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface)}
 .bv .created{margin:0;padding:.7rem .85rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 8%,var(--ds-surface));border:1px solid color-mix(in srgb,var(--ds-accent) 30%,var(--ds-line))}
 .bv .created:empty{display:none}
 .bv .bv-status{margin:0;font-size:.86rem;color:var(--ds-muted)}.bv .bv-status:empty{display:none}
@@ -68,9 +76,11 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const status = element('p', { role: 'status', className: 'bv-status' });
   const forkForm = element('form', { className: 'page-fork' });
   const prefix = root.id || `page-forks-${crypto.randomUUID()}`;
-  const name = element('input', { id: `${prefix}-name`, required: true, maxLength: 100, placeholder: 'For example: “Trying a new layout”', className: 'ds-input' });
-  const description = element('input', { id: `${prefix}-description`, maxLength: 240, placeholder: 'Optional description of what you built or changed…', className: 'ds-input' });
   const baseTitle = (document.title || 'this page').replace(/\s+[·|–-]\s+.*$/, '');
+  // Filled in, so Fork works at once; the person may rename it first
+  const defaultName = `${baseTitle} (my copy)`.slice(0, 100);
+  const name = element('input', { id: `${prefix}-name`, required: true, maxLength: 100, value: defaultName, placeholder: 'For example: “Trying a new layout”', className: 'ds-input' });
+  const description = element('input', { id: `${prefix}-description`, maxLength: 240, placeholder: 'Optional description of what you built or changed…', className: 'ds-input' });
   const suggest = element('div', { className: 'suggest', ariaLabel: 'Suggested names' }, ...[`${baseTitle} (my copy)`, `${baseTitle} — experiment`, `${baseTitle} — draft`].map(text =>
     element('button', { type: 'button', className: 'ds-chip', textContent: text, onclick: () => { name.value = text; name.focus(); } })));
   const starter = element('select', { id: `${prefix}-starter`, className: 'ds-input' },
@@ -108,7 +118,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   });
   const copiesList = element('ul', { className: 'copies' });
   const copies = element('section', { hidden: true }, element('h3', {}, icon('branch'), 'Public forks listed on this page'), copiesList);
-  const create = element('button', { type: 'submit', className: 'ds-btn' }, icon('branch'), 'Fork this page');
+  const create = element('button', { type: 'submit', className: 'ds-btn' }, icon('branch'), 'Fork');
   const created = element('p', { role: 'status', className: 'created' });
   const retained = element('p', { hidden: true, className: 'hint', textContent: 'This request’s choices are locked. Retry this copy to finish the same page, with the original target browser profile.' });
   const restart = button('Choose a different copy', () => void run(async () => {
@@ -119,26 +129,46 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   }));
   const restartHelp = element('div', { hidden: true }, element('p', { className: 'hint',
     textContent: 'Preparation was rejected before a package was sent. You can choose a different copy. The allocated page remains; this does not delete it.' }), restart);
-  forkForm.append(
-    element('div', { className: 'field' }, element('label', { htmlFor: name.id, textContent: 'New page name' }), name, suggest),
+  // Everything but the name, collapsed: its summary says what Fork will do
+  const chosen = element('span', { className: 'chosen' });
+  const describeChoices = () => {
+    const data = { state: 'current data', clean: 'starts clean', follow: 'follows this page' }[starter.value] ?? 'current data';
+    chosen.textContent = `· ${data} · ${publicFork.checked ? (publicWrite.checked ? 'listed, anyone can join in' : 'listed, read-only') : 'private'}`;
+  };
+  const options = element('details', { className: 'options' },
+    element('summary', {}, 'Options', chosen),
+    element('div', { className: 'field' }, element('span', { className: 'hint', textContent: 'Other names' }), suggest),
     element('div', { className: 'field' }, element('label', { htmlFor: description.id, textContent: 'Description (optional)' }), description),
     element('div', { className: 'field' }, element('label', { htmlFor: starter.id, textContent: 'Starting data' }), starter, starterHelp),
     keepWritersField,
     publicForkField,
-    publicWriteField,
-    element('div', {}, create), retained, restartHelp, created);
+    publicWriteField);
+  for (const control of [starter, publicFork, publicWrite]) control.addEventListener('change', describeChoices);
+  describeChoices();
+  // The blueprint is an export, not part of forking: Export… shows it
+  const exportToggle = button('Export…', () => {
+    blueprint.hidden = !blueprint.hidden;
+    exportToggle.setAttribute('aria-expanded', String(!blueprint.hidden));
+    if (!blueprint.hidden) blueprint.scrollIntoView?.({ block: 'nearest' });
+  }, { iconName: 'download', className: 'ds-btn secondary' });
+  exportToggle.setAttribute('aria-expanded', 'false');
+  forkForm.append(
+    element('div', { className: 'field' }, element('label', { htmlFor: name.id, textContent: 'New page name' }), name),
+    element('div', { className: 'actions' }, create, ...(onFork ? [exportToggle] : [])),
+    options, retained, restartHelp, created);
   if (!onFork) {
     forkForm.hidden = true;
     created.textContent = 'Your workspace can fork this page with tendril page fork SOURCE NEW-SLUG.';
   }
   const sharePrivate = element('input', { id: `${prefix}-share-private`, type: 'checkbox' });
-  const blueprint = element('section', {}, element('h3', {}, 'Portable app blueprint'),
+  const blueprint = element('section', { className: 'blueprint', hidden: true, id: `${prefix}-blueprint` }, element('h3', {}, 'Portable app blueprint'),
     element('p', { className: 'hint', textContent: 'Download the app programs and empty schemas. Application rows, history, and encryption keys are excluded.' }),
     element('label', { htmlFor: sharePrivate.id }, sharePrivate, ' Include private source and configuration'),
     element('p', { className: 'hint', textContent: 'Including private programs intentionally shares their source and configuration, which can contain secrets. Review the file before sharing it.' }));
   const exportBlueprint = onBlueprintExport ?? (session.extensions?.call
     ? options => session.extensions.call('page.blueprint.export', [options], { timeoutMs: 120_000 }) : null);
-  blueprint.hidden = !exportBlueprint;
+  exportToggle.hidden = !exportBlueprint;
+  exportToggle.setAttribute('aria-controls', blueprint.id);
   blueprint.append(button('Download blueprint', () => void run(async () => {
     const value = await exportBlueprint({ title: baseTitle, includePrivatePrograms: sharePrivate.checked });
     const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + '\n'], { type: 'application/json' }));
@@ -148,8 +178,8 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     toast('Blueprint downloaded');
   })));
   root.replaceChildren(title, lineage,
-    element('section', {}, element('h3', {}, icon('plus'), 'Make your own copy'), forkForm, ...(!onFork ? [created] : [])),
-    copies, blueprint, status);
+    element('section', {}, element('h3', {}, icon('plus'), 'Make your own copy'), forkForm, ...(!onFork ? [created, element('div', {}, exportToggle)] : [])),
+    blueprint, copies, status);
   let closed = false, busy = false, request = null, known = null, retryOnly = false, restartAllowed = false;
   try {
     request = JSON.parse(storage?.getItem('page-fork-pending') ?? 'null');
@@ -166,9 +196,11 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       publicWrite.checked = request.publicWrite !== false;
       publicWriteField.hidden = !publicFork.checked;
       keepWriters.checked = request.keepParentWriters === true; keepWritersField.hidden = request.starter !== 'follow';
+      starterHelp.textContent = STARTER_HELP[starter.value] ?? STARTER_HELP.state;
+      describeChoices();
     }
     for (const control of [name, description, starter, publicFork, publicWrite, keepWriters, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
-    create.replaceChildren(icon('branch'), request ? 'Retry this copy' : 'Fork this page');
+    create.replaceChildren(icon('branch'), request ? 'Retry this copy' : 'Fork');
     retained.hidden = !request;
     restartHelp.hidden = !request || !restartAllowed;
     for (const control of root.querySelectorAll('button,input,select')) control.disabled = value || control.dataset.fixed === 'true';
@@ -235,7 +267,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       lineageSub.textContent = lineage.dataset.text;
       followNow.hidden = current.follows !== true;
       followOption.hidden = followOption.disabled = current.canFollow !== true;
-      if (followOption.disabled && starter.value === 'follow' && !request) { starter.value = 'state'; starterHelp.textContent = STARTER_HELP.state; keepWritersField.hidden = true; }
+      if (followOption.disabled && starter.value === 'follow' && !request) { starter.value = 'state'; starterHelp.textContent = STARTER_HELP.state; keepWritersField.hidden = true; describeChoices(); }
       if (includeCopies || !copiesLoaded) await listCopies();
     })();
     try { return await inFlight; } finally { inFlight = null; }

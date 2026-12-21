@@ -9,6 +9,7 @@ import { createChatModal, type TalkDockState } from "./utility/chat-modal";
 import { extractDirectP2pToken, getDirectP2pExtensions, onDirectP2pReady, parseDirectP2pHash } from "./utility/direct-p2p";
 import { onDirectP2pOpenRequest } from "./direct-p2p-bridge";
 import { chatView } from "./chat";
+import { hostUiView } from "./host-ui";
 import {
   createAgentsModal,
   createAppModal,
@@ -211,6 +212,19 @@ export function mountUtility(api: RuntimeApi): () => void {
   optionsBtn.append(optionsDot);
 
   nav.append(activeSensors, stopSensors, recChip, talkPill, optionsBtn);
+  // A page with its own Page options entry (`tendril.hostUi.configure({ pageOptions: "page" })`,
+  // host-ui.ts) floats no options button; the page opens the menu and shows its dot itself. With
+  // nothing else in it (chat hidden, no sensors) the dock is not drawn at all.
+  const hostUi = hostUiView(api.hostUi);
+  let pageOpener: HTMLElement | null = null;
+  const syncNav = () => {
+    optionsBtn.hidden = hostUi?.settings.pageOptions === "page";
+    nav.hidden = [activeSensors, stopSensors, recChip, talkPill, optionsBtn].every(node => node.hidden);
+  };
+  const offHostUi = hostUi?.onSettings(() => syncNav()) ?? (() => {});
+  syncNav();
+  /** Where focus returns when the menu or a dialog closes: the page's own entry when it has one. */
+  const menuHome = (): HTMLElement => (optionsBtn.hidden && pageOpener?.isConnected ? pageOpener : optionsBtn);
 
   // ── Compact Options Popover Menu (Launches Dedicated Modals) ──────────
   const panel = el("section", undefined, "popover");
@@ -428,24 +442,29 @@ export function mountUtility(api: RuntimeApi): () => void {
 
     const hasAlert = Boolean(updatePending || pendingCount > 0 || errCount > 0 || broadcasts.length > 0);
     optionsDot.hidden = !hasAlert;
-    setData(optionsDot, "tone", errCount > 0 || urgentBroadcast ? "danger"
-      : pendingCount > 0 || broadcasts.length > 0 ? "busy" : "update");
+    const tone = errCount > 0 || urgentBroadcast ? "danger"
+      : pendingCount > 0 || broadcasts.length > 0 ? "busy" : "update";
+    setData(optionsDot, "tone", tone);
     // The dot is visual; the accessible name says why it is there.
-    optionsBtn.setAttribute("aria-label", updatePending
-      ? "Page options, new version available"
+    const reason = updatePending
+      ? "New version available"
       : pendingCount > 0
-        ? "Page options, guest requests waiting"
+        ? "Guest requests waiting"
         : errCount > 0
-          ? "Page options, diagnostics need attention"
+          ? "Diagnostics need attention"
           : broadcasts.length > 0
-            ? "Page options, system notice"
-            : "Page options");
+            ? "System notice"
+            : null;
+    optionsBtn.setAttribute("aria-label", reason ? `Page options, ${reason.toLowerCase()}` : "Page options");
+    // A page's own Page options entry shows the same dot (host-ui.ts)
+    hostUi?.setStatus({ attention: hasAlert, tone: hasAlert ? tone : null, reason: hasAlert ? reason : null });
   };
 
   let lastVoiceRecording = false;
   let lastDockErrorKind: "voice" | "chat" = "voice";
   const applyTalkDockState = (st: TalkDockState) => {
     talkPill.hidden = Boolean(st.hideTalkPill);
+    syncNav();
     setData(talkPill, "glow", String(st.glowing));
     setData(talkPill, "recording", String(st.recording));
     setData(talkPill, "working", String(st.working && !st.recording));
@@ -554,7 +573,7 @@ export function mountUtility(api: RuntimeApi): () => void {
   const closeMenu = (restoreFocus = false) => {
     panel.hidden = true;
     optionsBtn.setAttribute("aria-expanded", "false");
-    if (restoreFocus) optionsBtn.focus();
+    if (restoreFocus) menuHome().focus();
     updateKeyboardLayout();
   };
 
@@ -575,7 +594,7 @@ export function mountUtility(api: RuntimeApi): () => void {
     const target = modalOpener;
     modalOpener = null;
     renderSensors();
-    if (restoreFocus) (target ?? optionsBtn).focus();
+    if (restoreFocus) (target ?? menuHome()).focus();
     updateKeyboardLayout();
   };
 
@@ -974,6 +993,7 @@ export function mountUtility(api: RuntimeApi): () => void {
     stopSensors.hidden = !summary.visible || modalOpen;
     modalStopSensors.hidden = !summary.visible || !modalOpen;
     setData(nav, "sensors", String(summary.visible && !modalOpen));
+    syncNav();
     activeSensors.textContent = summary.message;
     activeSensors.title = summary.message;
     stopSensors.disabled = modalStopSensors.disabled = !summary.canStop;
@@ -1069,6 +1089,17 @@ export function mountUtility(api: RuntimeApi): () => void {
   const offP2pReady = api.on?.("application_ready", openDirectP2pHash) ?? (() => {});
   const offDirectP2pReady = onDirectP2pReady(openDirectP2pHash);
   // A page's own control (the desktop's Network popover) opens the same card: `api.openDirectP2p`
+  // `tendril.hostUi.openPageOptions(section?)`: the page's own entry opens the menu or one dialog
+  hostUi?.setOpener(section => {
+    const active = document.activeElement;
+    pageOpener = active instanceof HTMLElement && active !== document.body ? active : null;
+    if (!section) { openMenu(); return; }
+    const opener = menuHome();
+    if (section === "share") {
+      const pendingCount = shared.pendingGuests.length || (api.agents?.snapshot?.().pending_guests ?? 0);
+      openModal("share", opener, pendingCount > 0 ? "links" : undefined);
+    } else openModal(section, opener);
+  });
   const offDirectP2pOpen = onDirectP2pOpenRequest(token => openModal("sync", optionsBtn, extractDirectP2pToken(token) || undefined));
   queueMicrotask(openDirectP2pHash);
 
@@ -1160,6 +1191,8 @@ export function mountUtility(api: RuntimeApi): () => void {
     offP2pReady();
     offDirectP2pReady();
     offDirectP2pOpen();
+    offHostUi();
+    hostUi?.setOpener(null);
     offTheme();
     cancelSuggestion();
     observer.disconnect();

@@ -37,11 +37,13 @@ test('the owner copies a notes page with its notes into a new page that goes on 
     await page.getByRole('button', { name: 'More' }).click();
     await page.getByRole('menuitem', { name: /Versions & forks/ }).click();
     await page.getByLabel('New page name').fill('Field Notes copy');
+    // The other choices wait under Options, with their defaults
+    await page.locator('details.options > summary').click();
     await expect(page.getByLabel('Starting data')).toHaveValue('state');
     // Listed on this page: its name and origin, never its keyed link
     await page.getByLabel('List as a public fork on this page').check();
     const popup = ctx.waitForEvent('page');
-    await page.getByRole('button', { name: 'Fork this page' }).click();
+    await page.getByRole('button', { name: 'Fork', exact: true }).click();
     const copy = await popup;
     await expect(page.getByRole('status').filter({ hasText: 'Your copy is ready' }).first()).toBeVisible({ timeout: 150_000 });
     // The copy's shell boots the app from the copy's own release: without it the notes never show
