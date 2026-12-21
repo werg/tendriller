@@ -1140,6 +1140,17 @@ async function clearLife(view) {
 }
 function simView(t, app) { return t.locator(simSelector(app)).first(); }
 const simData = (t, app) => simView(t, app).evaluate(v => ({ ...v.dataset }));
+// Which seat the log gave this tab: `data-seat` on the view is its slot, -1 while it watches.
+// Nobody presses a seat button to sit: opening a window joins without a slot, which takes any free seat
+const sitsAt = (t, app, slot) => t.waitForFunction(([at, slot]) => document.querySelector(at)?.dataset.seat === String(slot),
+  [simSelector(app), slot], { timeout: 30000 });
+// The seats, Verify and the connection readout sit behind the bar's ⋯ (More options). It toggles,
+// so press it only while it is closed
+async function openMore(view) {
+  const more = view.getByRole('button', { name: 'More options', exact: true });
+  if (await more.getAttribute('aria-expanded') === 'false') await more.click();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+}
 // Life's engine state as a view shows it: every seat reads the same board
 async function lifeState(tab, selector) {
   return JSON.parse(await tab.locator(selector).first().evaluate(view => view.dataset.players ?? '[{}]'))[0];
@@ -1177,44 +1188,63 @@ async function checkCoop(a, b) {
   console.log('Both signed in');
   await a.locator('#open-freedoom').evaluate((el) => el.click());
   simWindows[app] = await a.locator('.wm-window[data-app-name="freedoom"]').first().getAttribute('data-win-id');
-  await expect(view(a).getByRole('button', { name: 'Play now' })).toBeVisible();
-  await view(a).getByRole('button', { name: 'Players', exact:true }).click();
-  await seat(a, 0).click();
+  const at0 = simSelector(app);
+  // Opening the window sat its opener down: there is no button to press, and a join without a slot takes
+  // any free seat (simulation-view `claimSeatAutomatically`), here P1. The match waits for Play
+  await sitsAt(a, app, 0);
+  await expect(control(a, 'play')).toBeVisible({ timeout: 60000 });
+  await openMore(view(a));
   await seat(a, 0).filter({ hasText: 'Leave' }).waitFor();
+  await expect(view(a).locator('.sim-seat[data-slot="0"]')).toHaveAttribute('data-state', 'mine');
   await a.evaluate((key) => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
   await b.waitForFunction(() => window.fixtureReader());
   await checkFabric(a, b);
   await checkDirectApps(a, b);
-  // The lobby: B watches until it sits; A's seat is not B's to take; a free seat has an invite link
-  const at0 = simSelector(app);
+  // B's window opened the same way: A's P1 is held, so the log gave B the first free seat, P2.
+  // The join is visible to both players, and neither can take the other's seat
+  await sitsAt(b, app, 1);
+  await openMore(view(b));
+  await openMore(view(a));
+  await expect(seat(b, 1)).toHaveText('Leave P2');
+  await expect(seat(a, 1)).toHaveText('● P2', { timeout: 30000 });
+  assert.ok(await seat(a, 1).isDisabled(), "a player cannot take a held seat");
+  await expect(view(a).locator('.sim-seat[data-slot="1"]')).toHaveAttribute('data-state', 'taken');
+  await expect(seat(b, 0)).toHaveText('● P1');
+  assert.ok(await seat(b, 0).isDisabled(), "a player cannot take a held seat");
+  await expect(view(b).locator('.sim-seat[data-slot="0"]')).toHaveAttribute('data-state', 'taken');
+  // The lobby: B steps aside to watch until it sits again; A's seat is not B's to take; a free seat has an invite link
+  await seat(b, 1).click();
   await b.waitForFunction((at) => document.querySelector(at)?.dataset.role === 'spectator', at0, { timeout: 30000 });
   await view(b).locator('.sim-role', { hasText: 'Watching' }).waitFor();
   assert.ok(await seat(b, 0).isDisabled(), "a spectator cannot take a held seat");
   await expect(seat(b, 0)).toHaveText('● P1');
   await expect(view(b).locator('.sim-seat[data-slot="1"] [data-invite-seat]')).toHaveCount(1);
   // Before the match starts the empty lobby asks for friends, with one prominent Invite
-  await expect(view(a).locator('.sim-invite')).toContainText('Invite up to 3 friends to play together in real time');
+  await expect(view(a).locator('.sim-invite')).toContainText('Invite up to 3 friends to play together in real time', { timeout: 30000 });
   await expect(control(a, 'invite')).toHaveText('Invite friends');
   await expect(view(b).locator('.sim-invite')).toContainText('Invite up to 2 friends');
   // Sound: on for the seated player, off for the spectator until it turns it on (doom-sound.mjs)
   await expect(control(a, 'sound')).toHaveAttribute('aria-pressed', 'true', { timeout: 30000 });
   await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'false', { timeout: 30000 });
-  await view(b).getByRole('button', { name: 'Players', exact:true }).click();
   await seat(b, 1).click();
   await seat(b, 1).filter({ hasText: 'Leave' }).waitFor();
   await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'true');
   await control(b, 'sound').click();
   await expect(control(b, 'sound')).toHaveText('Sound off');
   console.log('Seats OK');
-  // A new match waits until both are ready; nothing advances before that
-  await view(a).locator('.sim-role', { hasText: 'Waiting for' }).waitFor({ timeout: 30000 });
+  // A new match holds its clock until a player presses Play: nothing advances, and no input is taken, before that
+  for (const t of [a, b]) {
+    await expect(control(t, 'play')).toBeVisible({ timeout: 30000 });
+    await expect(view(t).locator('canvas.sim-live')).toHaveAttribute('data-input', 'off');
+  }
   const heldAt = Number((await simData(a, app)).tick ?? 0);
   await a.waitForTimeout(1500);
-  assert.equal(Number((await simData(a, app)).tick ?? 0), heldAt, 'the clock holds before everyone is ready');
-  for (const t of [a, b]) await control(t, 'ready').click();
+  assert.equal(Number((await simData(a, app)).tick ?? 0), heldAt, 'the clock holds until a player presses Play');
+  for (const t of [a, b]) await control(t, 'play').click();
+  for (const t of [a, b]) await expect(view(t).locator('canvas.sim-live')).toHaveAttribute('data-input', 'on', { timeout: 30000 });
   for (const t of [a, b]) await t.waitForFunction((at) => Number(document.querySelector(at)?.dataset.tick) > 35, at0, { timeout: 30000 });
-  await expect(control(a, 'ready')).toBeHidden({ timeout: 30000 });
-  console.log('Ready OK');
+  await expect(control(a, 'play')).toBeHidden({ timeout: 30000 });
+  console.log('Play OK');
   // Both play at once; nobody starts the match
   await view(b).locator('canvas.sim-live').click();
   await b.keyboard.down('ArrowLeft');
@@ -1239,7 +1269,7 @@ async function checkCoop(a, b) {
   assert.ok(JSON.parse(p.players)[0].x !== -192, 'P1 moved');
   assert.ok(JSON.parse(p.players)[1].angle !== 0, 'P2 turned');
   // Verify: a separate engine rebuilds the sealed stretch and checks every recorded digest
-  await view(b).getByRole('button', { name: 'More', exact:true }).click();
+  await openMore(view(b));
   await control(b, 'verify').click();
   await b.waitForFunction((at) => document.querySelector(at).dataset.verified ||
     /Mismatch/.test(document.querySelector(at + ' .sim-readout').textContent), at, { timeout: 120000 });
@@ -1255,6 +1285,8 @@ async function checkCoop(a, b) {
   console.log('Take over OK');
   await checkLifeTogether(a, b);
   // P2 leaves its seat mid-match: P1 is told, and the seat is free again
+  await openMore(view(b));
+  await openMore(view(a));
   await seat(b, 1).click();
   await view(a).locator('.sim-feed li', { hasText: /left P2/ }).waitFor({ timeout: 30000 });
   await seat(a, 1).filter({ hasText: 'Join P2' }).waitFor({ timeout: 30000 });
