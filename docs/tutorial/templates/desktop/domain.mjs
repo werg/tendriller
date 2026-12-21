@@ -1181,7 +1181,8 @@ const desktopDrivePolicy = Object.freeze({
   accountsTopic: 'os/desktop',
   homePrefix: '/home',
   adminPaths: ['/system'],
-  maxFileBytes: 256 * 1024,
+  // No per-file size cap: the drive keeps large files by reference (CAS) and peers fetch them
+  // lazily, so a cap would only stop people saving a photo, a dataset or a wheel.
 });
 
 /**

@@ -137,11 +137,12 @@ test('desktop native VFS enforces admin paths, home ownership and byte/CAS limit
   assert.equal(homeWrite.outcome, 'accepted', JSON.stringify(homeWrite));
   assert.equal((await write(owner, '/shared/app/page.tsx', { text: 'admin edit' })).outcome, 'accepted');
   assert.equal((await write(reader, '/shared/notes', { text: 'z' })).outcome, 'accepted');
-  assert.equal((await write(owner, '/shared/big', { text: 'é'.repeat(140 * 1024) })).rejectionCode, 'vfs:file_too_large');
+  // No per-file size cap: a 300 KiB file kept by reference lands like any other file
   const blob = await putBlobDag(owner.cas, new Uint8Array(300 * 1024).fill(42), 'public');
   await owner.session.publishContent([blob.hash]);
   await reader.session.fetchContent([blob.hash]);
-  assert.equal((await write(reader, '/shared/big', { casRef: `cas:sha256-${blob.hash}`, size: 1 })).rejectionCode, 'vfs:file_too_large');
+  const big = await write(reader, '/shared/big', { casRef: `cas:sha256-${blob.hash}`, size: 300 * 1024 });
+  assert.equal(big.outcome, 'accepted', JSON.stringify(big));
   const staged = await result(reader,
     update('os/desktop', 'stage', { commands: [{ command: 'writeFile', arguments: { path: '/system/config', text: 'blocked' } }] }),
     update('vfs', 'applyFrom', { topic: 'os/desktop' }));
