@@ -6,11 +6,19 @@
 // other's ballots: they are private to the group, not secret among voters.
 //
 // The tally is a proved export (`observations`): a page program (Chronolog's page-fact guests,
-// docs/PAGE_OBSERVATIONS.md) that counts each voter key's last ballot per choice. The owner's agent
-// proves it over the signed ballots (MCP `page_observation_prove`: native proving, minutes) and
-// delivers the proof certificate through the page's own outbox to the page itself, with the log's
-// signed consent to share it with anyone. Every visitor's device then verifies the tally with the
-// pinned verifier, as does any page that follows this one and the static verifier at /verify/.
+// docs/PAGE_OBSERVATIONS.md) that counts each voter key's last ballot per choice. It is shared two
+// ways, both through the page's own outbox to the page itself, with the log's signed consent to
+// share it with anyone:
+// - at once, attested by members: every member device evaluates the program over the ballots it
+//   holds and signs the result; once `TALLY_QUORUM` (2) members signed the same result, a member
+//   device delivers the attested certificate. Receivers check the signatures and that the signers
+//   may read the ballots, and trust that quorum. It is never a replay (that would hand over the
+//   ballots);
+// - when it is ready, proved: the owner's agent proves it over the signed ballots (MCP
+//   `page_observation_prove`: native proving, minutes) and delivers the proof certificate, which
+//   trusts no member.
+// Nothing waits for the proof. Every visitor's device verifies what it receives with the pinned
+// verifiers, as does any page that follows this one and the static verifier at /verify/.
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 
@@ -106,12 +114,18 @@ export const TALLY_PROGRAM = Object.freeze({
 });
 export const TALLY_PROJECTION = Object.freeze({ kind: 'page-sequence', program: TALLY_PROGRAM });
 
+/** How many members of the ballots group attest a tally before it is delivered (declared in the log's signed consent). */
+export const TALLY_QUORUM = 2;
+
 /**
  * The page's verified observations (session/log-observations.mjs): the tally as a proved export of
- * the ballots domain, consented on the log to anyone (`to: '*'`), and an outbox in the public domain.
+ * the ballots domain, consented on the log to anyone (`to: '*'`) with a quorum of `TALLY_QUORUM`
+ * attesting members, the attested result delivered to the page itself (`deliver: 'self'`), and an
+ * outbox in the public domain.
  */
 export const observations = Object.freeze({
-  // evidence: 'proof': shared with its proof only, never by a replay (which would hand over the ballots)
-  exports: Object.freeze([Object.freeze({ name: 'tally', topic: 'ballots', projection: TALLY_PROJECTION, evidence: 'proof', to: '*' })]),
+  // evidence: 'proof': shared with its proof (or members' attestations) only, never by a replay
+  // (which would hand over the ballots)
+  exports: Object.freeze([Object.freeze({ name: 'tally', topic: 'ballots', projection: TALLY_PROJECTION, evidence: 'proof', to: '*', quorum: TALLY_QUORUM, deliver: 'self' })]),
   outbox: true,
 });

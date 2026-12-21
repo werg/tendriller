@@ -1,22 +1,24 @@
-// Verified poll page: a public question, private ballots, a proved tally anyone can verify.
+// Verified poll page: a public question, private ballots, a verified tally anyone can check.
 //
 // - The question is public (`poll`); ballots are in the `ballots` key group, which only the page's
 //   writers hold: the log service, visitors and other pages never read one.
-// - The tally visitors see is the proved one: the owner's agent proves the `tally` export over the
-//   signed ballots (MCP `page_observation_prove`, `to: 'self'`) and delivers the proof certificate
-//   through the page's outbox to the page itself. This page follows its own outbox
-//   (`verified-tally`) and every device verifies the proof with the pinned verifier, with the log's
-//   signed consent, without seeing a ballot.
-// - "Download certificate" saves that proof certificate: the static verifier (`<service>/verify/`)
-//   or any page checks it in its own browser.
+// - The tally visitors see is verified on their device, never read from a ballot: at once, attested
+//   by `TALLY_QUORUM` members (each member's device signs the tally it computes and the page's
+//   session delivers it when enough agree), and later proved, when the owner's agent proves the
+//   `tally` export over the signed ballots (MCP `page_observation_prove`, `to: 'self'`). Both arrive
+//   through the page's outbox at the page itself. This page follows its own outbox
+//   (`verified-tally`) and every device checks what arrives (the attestation quorum, or the proof
+//   with the pinned verifier) with the log's signed consent, without seeing a ballot.
+// - "Download certificate" saves the certificate this device verified: the static verifier
+//   (`<service>/verify/`) or any page checks it in its own browser.
 // - "Follow a poll" connects to another verified poll's tally and shows this device's verdict.
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { downloadObservation, mountObservation, verifierUrl, watchObservation } from '@tendriller/kit/helpers/verified-observations';
-import { TALLY_PROJECTION } from './domain.mjs';
-import { readPoll, readVoterCount } from './view.mjs';
+import { TALLY_PROJECTION, TALLY_QUORUM } from './domain.mjs';
+import { readPoll, readVoterCount, tallyLine } from './view.mjs';
 
 const SELF = 'verified-tally';
 
@@ -34,6 +36,9 @@ const say = (text, tone = '') => { $('#notice').textContent = text; $('#notice')
 $('#ask').addEventListener('toggle', () => { $('#ask-form').hidden = !$('#ask').open; });
 const failed = error => say(error?.message ?? String(error), 'danger');
 
+// The evidence to share: the attested tally this device verified, otherwise the proof
+const tallyEvidence = () => verified?.evidence === 'attested' ? 'attested' : 'proof';
+
 function renderTally() {
   const box = $('#tally');
   box.replaceChildren();
@@ -45,7 +50,7 @@ function renderTally() {
   }
   $('#ask').hidden = true;
   $('#question').textContent = poll.question;
-  // The proved tally: counts of each voter key's last ballot, verified on this device
+  // The verified tally (attested or proved): counts of each voter key's last ballot, checked on this device
   const counts = verified?.status && verified.result?.present ? verified.result.value : null;
   const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
   for (const option of poll.options) {
@@ -61,7 +66,7 @@ function renderTally() {
     box.append(row);
   }
   $('#ballots').textContent = [
-    counts ? `Proved tally of ${total} ballot${total === 1 ? '' : 's'} (${verified.coverage?.count ?? '?'} signed ballots covered)` : 'No proved tally yet: the owner\'s agent proves it (page_observation_prove).',
+    tallyLine(verified, TALLY_QUORUM),
     ballotCount === null ? '' : `${ballotCount} voter${ballotCount === 1 ? '' : 's'} so far (your group\'s own count)`,
   ].filter(Boolean).join(' · ');
 }
@@ -105,16 +110,16 @@ $('#ask-form').addEventListener('submit', async event => {
   catch (error) { failed(error); }
 });
 $('#download').addEventListener('click', async () => {
-  // The proof certificate this device verified: it carries receipts and the log's consent, no ballot
-  try { const shared = await downloadObservation(session, 'tally'); say(`Certificate ${shared.certificate.slice(11, 23)}… saved: anyone can verify it.`); }
-  catch (error) { failed(String(error?.message).includes('PAGE_OBSERVATION_PROOF_UNAVAILABLE') ? new Error('No proof yet: the owner\'s agent proves the tally first (page_observation_prove).') : error); }
+  // The certificate of the tally this device verified: receipts or members' signatures, and the log's consent, no ballot
+  try { const shared = await downloadObservation(session, 'tally', { evidence: tallyEvidence() }); say(`Certificate ${shared.certificate.slice(11, 23)}… saved: anyone can verify it.`); }
+  catch (error) { failed(String(error?.message).includes('PAGE_OBSERVATION_PROOF_UNAVAILABLE') ? new Error(`No verified tally to save yet: ${TALLY_QUORUM} members attest it, or the owner\'s agent proves it (page_observation_prove).`) : error); }
 });
 $('#deliver-form').addEventListener('submit', async event => {
   event.preventDefault();
   try {
     const target = $('#deliver-target').value.trim().toLowerCase();
-    await session.outbox.send('tally', target, { evidence: 'proof' });
-    say('Delivered: that page verifies the proof when it next checks this page.');
+    await session.outbox.send('tally', target, { evidence: tallyEvidence() });
+    say('Delivered: that page verifies the tally when it next checks this page.');
   } catch (error) { failed(error); }
 });
 $('#follow-form').addEventListener('submit', async event => {

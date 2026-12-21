@@ -7,7 +7,8 @@ import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandle
 import { bindApplicationSession } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
 import * as poll from '../../docs/tutorial/templates/verified-poll/domain.mjs';
-import { readBallotCount, readPoll, readVoterCount } from '../../docs/tutorial/templates/verified-poll/view.mjs';
+import { readBallotCount, readPoll, readVoterCount, tallyLine } from '../../docs/tutorial/templates/verified-poll/view.mjs';
+import { observationStatusLabel } from '../../docs/tutorial/shared/helpers/verified-observations.mjs';
 
 test('the verified-poll page reads the asked question and the ballot count through its definition session', { timeout: 120_000 }, async () => {
   const identity = createLogIdentity();
@@ -48,4 +49,17 @@ test('a device votes once it can author and fold the ballots: before that, and w
   assert.equal(await readVoterCount(session), null, 'admitted, but without the ballots key yet');
   keyed = true;
   assert.equal(await readVoterCount(session), 2, 'read again on the status change: it votes');
+});
+
+test('the page says by which evidence this device verified the tally, or what it waits for', () => {
+  const state = (evidence, extra = {}) => ({ status: 'verified', evidence, result: { present: true, value: { Pizza: 2, Soup: 1 } }, coverage: { count: 3 }, consent: { quorum: 2 }, ...extra });
+  assert.equal(tallyLine(null, 2), 'No verified tally yet: 2 members attest it once they hold the same ballots, or the owner\'s agent proves it (page_observation_prove).');
+  assert.equal(tallyLine({ status: 'pending', result: null }, 2), tallyLine(null, 2));
+  assert.equal(tallyLine(state('attested'), 5), 'Attested by 2 members: 3 ballots counted (3 signed ballots covered)', 'the quorum the log declares, not the template\'s');
+  assert.equal(tallyLine(state('page-proof'), 2), 'Proved: 3 ballots counted (3 signed ballots covered)');
+  assert.equal(tallyLine(state('replay', { result: { present: true, value: { Pizza: 1 } }, coverage: { count: 1 } }), 2), 'Replayed from the signed ballots: 1 ballot counted (1 signed ballots covered)');
+  assert.equal(observationStatusLabel(state('attested')), 'Attested by 2 members');
+  assert.equal(observationStatusLabel(state('attested', { consent: { quorum: 1 } })), 'Attested by 1 member');
+  assert.equal(observationStatusLabel(state('page-proof')), 'Verified by proof');
+  assert.equal(observationStatusLabel(state('replay')), 'Verified by replay');
 });

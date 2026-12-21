@@ -15,6 +15,20 @@ export async function readBallotCount(session) {
 }
 
 /**
+ * The words under the tally: which evidence this device verified it by, or what it waits for.
+ * `verified` is the connection's state (`session.observations.get`), `quorum` how many members the
+ * log declares attest the tally (`TALLY_QUORUM`).
+ */
+export function tallyLine(verified, quorum) {
+  const counts = verified?.status && verified.result?.present ? verified.result.value : null;
+  if (!counts) return `No verified tally yet: ${quorum} members attest it once they hold the same ballots, or the owner's agent proves it (page_observation_prove).`;
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const kind = verified.evidence === 'attested' ? `Attested by ${verified.consent?.quorum ?? quorum} members`
+    : verified.evidence === 'replay' ? 'Replayed from the signed ballots' : 'Proved';
+  return `${kind}: ${total} ballot${total === 1 ? '' : 's'} counted (${verified.coverage?.count ?? '?'} signed ballots covered)`;
+}
+
+/**
  * The ballot count this device can fold, or null when it cannot vote (yet): a device votes once it
  * can author and holds the ballots group's key, which an admitted device receives after the page
  * opened. Read it again whenever the session's status changes.
