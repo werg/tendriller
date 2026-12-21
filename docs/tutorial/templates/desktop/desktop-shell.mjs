@@ -13,8 +13,15 @@ const $ = id => document.getElementById(id);
 const seenKey = () => 'chronolog.desktop.welcome-dismissed:' + location.pathname;
 const WELCOME_ANCHORS = new Set(ANCHORS);
 
-function remember() { try { localStorage.setItem(seenKey(), '1'); } catch {} }
-function seen() { try { return localStorage.getItem(seenKey()) === '1'; } catch { return false; } }
+function remember(state = 'minimized') { try { localStorage.setItem(seenKey(), state); } catch {} }
+function rememberedState() {
+  try {
+    const value = localStorage.getItem(seenKey());
+    if (value === 'closed') return 'closed';
+    if (value === 'minimized' || value === '1') return 'minimized';
+    return null;
+  } catch { return null; }
+}
 
 function syncWelcomeTaskbar(open) {
   const btn = $('tb-welcome');
@@ -53,7 +60,7 @@ export function minimizeWelcome() {
   welcome.hidden = true;
   $('desktop').inert = false;
   syncWelcomeTaskbar(false);
-  remember();
+  remember('minimized');
   welcome.dispatchEvent(new Event('welcomechange'));
 }
 
@@ -65,7 +72,7 @@ export function closeWelcome() {
   welcome.hidden = true;
   $('desktop').inert = false;
   syncWelcomeTaskbar(false);
-  remember();
+  remember('closed');
   if (wasChanged) welcome.dispatchEvent(new Event('welcomechange'));
 }
 
@@ -182,10 +189,17 @@ function mountWelcome() {
   addEventListener('hashchange', () => {
     const next = link();
     if (next?.kind === 'welcome') openWelcome(next.anchor);
-    else if (next) closeWelcome();
+    else if (next) minimizeWelcome();
   });
-  const { welcome: anchor } = arrivalPlan(link(), { seen: seen() });
+  const saved = rememberedState();
+  const { welcome: anchor } = arrivalPlan(link(), { seen: saved !== null });
   if (anchor) openWelcome(anchor);
+  else if (saved !== 'closed') {
+    // Returning visitor (minimized) or deep-link arrival: keep Welcome tucked in the taskbar.
+    welcome.dataset.state = 'minimized';
+    welcome.hidden = true;
+    syncWelcomeTaskbar(false);
+  }
 }
 
 function mountDrawer() {

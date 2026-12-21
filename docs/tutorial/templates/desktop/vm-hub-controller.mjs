@@ -3,7 +3,7 @@
 
 import { loadCachedPrivateMeta, saveCachedPrivateMeta } from './appearance.mjs';
 import { closeDesktopDock } from './dock.mjs';
-import { closeWelcome, minimizeWelcome } from './desktop-shell.mjs';
+import { minimizeWelcome } from './desktop-shell.mjs';
 import { toast } from './desktop-design.mjs';
 import { clearSavedPrivateWindows } from './private-windows.mjs';
 
@@ -352,9 +352,8 @@ export function createVmHubController(ctx) {
     });
   }
 
-  // Entering a transitory shared room fork skips the welcome splash and lands directly in the live room.
+  // Apply initial room styling/metadata for a transitory Shared VM without yanking Welcome away.
   if (isTransitoryRoom()) {
-    closeWelcome();
     if (configuration?.params?.roomStyle || configuration?.params?.title || configuration?.params?.description) {
       applyDesktopMeta({
         name: configuration.params.title,
