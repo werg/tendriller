@@ -13,6 +13,7 @@ import { setGlobalDispatcher } from 'undici';
 import {
   createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
+import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 
 // End-to-end Chromium verification of the unified declarative Worker & SDK surface:
 // 1. Public declarative page with `worker-extensions.mjs` (zero custom worker.mjs) loads and invokes
@@ -29,15 +30,8 @@ const PORT = Number(process.env.UNIFIED_WORKER_TEST_PORT ?? 8783);
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 setGlobalDispatcher(createLocalDispatcher());
 
-async function chronologArchives() {
-  const out = {};
-  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
-    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
-    const base = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}`);
-    out[role] = existsSync(`${base}.tgz`) ? `${base}.tgz` : `${base}-dirty.tgz`;
-  }
-  return out;
-}
+// The pinned Chronolog archives (scripts/lib/chronolog-archives.mjs)
+const chronologArchives = async () => resolveChronologArchives(root);
 
 async function setupWorld(directory) {
   const version = (await jsonFile(join(root, 'package.json'))).version;

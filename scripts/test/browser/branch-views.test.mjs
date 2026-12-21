@@ -12,6 +12,7 @@ import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
+import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 
 // End-to-end browser verification of Published Branch Views (`P~<branch>/`) over one shared Chronolog state:
 // 1. Owner deploys `main` worker UI, checks out self-hosted source, branches `supervisor` with a distinct
@@ -28,14 +29,8 @@ const PORT = Number(process.env.BRANCH_VIEWS_TEST_PORT ?? 8781);
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 setGlobalDispatcher(createLocalDispatcher());
 
-async function chronologArchives() {
-  const out = {};
-  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
-    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
-    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`);
-  }
-  return out;
-}
+// The pinned Chronolog archives (scripts/lib/chronolog-archives.mjs)
+const chronologArchives = async () => resolveChronologArchives(root);
 
 async function world(directory) {
   const version = (await jsonFile(join(root, 'package.json'))).version;

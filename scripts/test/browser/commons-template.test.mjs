@@ -30,6 +30,7 @@ import {
   chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 import { DIAGNOSTICS_MS, FILL_BOUND_MS, fillHostImages, hostImages, steps, within } from './e2e-steps.mjs';
+import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -53,14 +54,8 @@ const BOB = Object.freeze({
 
 setGlobalDispatcher(createLocalDispatcher());
 
-async function chronologArchives() {
-  const out = {};
-  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
-    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
-    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`);
-  }
-  return out;
-}
+// The pinned Chronolog archives (scripts/lib/chronolog-archives.mjs)
+const chronologArchives = async () => resolveChronologArchives(root);
 
 async function seedGuestAccount(accounts, user) {
   const now = Date.now();
