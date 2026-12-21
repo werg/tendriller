@@ -260,10 +260,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
   // bucket under _tendril/assets, as on a deployment: put them in this host's own bucket, once
   await seedDesktopAssets(fixture.host, { root, directory });
   if (!seed) return fixture;
-  for (const migration of (await readdir(join(engine, 'package/migrations')))
-    .filter(name => /^\d+_[a-z0-9_]+\.sql$/.test(name)).sort())
-    for (const query of unstable_splitSqlQuery(await readFile(join(engine, 'package/migrations', migration), 'utf8')))
-      await accounts.prepare(query).run();
+  await applyMigrations(accounts, engine);
   const now = Date.now(), ownerToken = FIXTURE_OWNER.token;
   const oauthGrant = crypto.randomUUID(), oauthJti = crypto.randomUUID();
   const jwtPart = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -290,6 +287,27 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
       .bind(sha256(oauthToken), oauthGrant, oauthJti, 'tendrils:create tendrils:list', now, now + 86_400_000),
   ]);
   return fixture;
+}
+
+/** The packed engine's account migrations (`package/migrations/NNNN_name.sql`), statement by statement, in order. */
+export async function migrationStatements(engine) {
+  const statements = [];
+  for (const migration of (await readdir(join(engine, 'package/migrations')))
+    .filter(name => /^\d+_[a-z0-9_]+\.sql$/.test(name)).sort())
+    statements.push(...unstable_splitSqlQuery(await readFile(join(engine, 'package/migrations', migration), 'utf8')));
+  return statements;
+}
+
+/**
+ * Apply the engine's migrations to a fresh ACCOUNTS database as one batch: one transaction and one
+ * call through Miniflare's binding proxy. The schema is the same as statement by statement (some
+ * 300 of them), which took 4-5 s against 0.5 s.
+ */
+export async function applyMigrations(accounts, engine) {
+  const statements = await migrationStatements(engine);
+  if (statements.length === 0) throw Error(`The packed engine has no migrations in ${join(engine, 'package/migrations')}`);
+  await accounts.batch(statements.map(query => accounts.prepare(query)));
+  return statements.length;
 }
 
 async function syntheticWrapPublicKey() {
