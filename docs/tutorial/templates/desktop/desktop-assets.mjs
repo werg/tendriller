@@ -2,9 +2,9 @@
 // and served from /_tendril/assets/<sha256>/<name> with client-side SHA-256 verification.
 export const EXTERNAL_DESKTOP_ASSETS = Object.freeze({
   "chess.json": {
-    "sha256": "63d55aee91a5904a544ae5012cb5709d0eafca7fcd4aa17e607930e1c49c0330",
-    "size": 2765060,
-    "etag": "554cf7accd9c6eaa609abe799c577efb"
+    "sha256": "091854ace6cb0f5443d9cd586120a7ea8f7c110656fce0a1d26a8e9e584d9023",
+    "size": 2765056,
+    "etag": "f122e28a766496018a899d61a8845aac"
   },
   "doom-engine.json": {
     "sha256": "922fa75a2305aed9397066bfc51077aa1639c2ad785345156a31b1cb7bba95a1",
