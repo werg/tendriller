@@ -21,11 +21,13 @@ test('a raw mkdtemp under the temporary directory is found, in each of its spell
     `const scratch = tmpdir();\nmkdirSync(scratch);\nconst root = ${make('mkdtempSync', "join(scratch, 'release-test-')")};`,
   ];
   for (const source of sources) assert.equal(rawTempDirCalls(source).length, 1, source);
-  assert.equal(rawTempDirCalls(sources[7])[0].line, 3);
+  assert.equal(rawTempDirCalls(`// ${make('mkdtemp', 'tmpdir()')}\n\n${sources[7]}`)[0].line, 5);
 });
 
-test('owned directories and directories under another base are not', () => {
+test('owned directories, directories under another base and comments are not', () => {
   for (const source of [
+    `// a raw \`${make('mkdtemp', "join(tmpdir(), …)")}\` outlives a killed process`,
+    ` * fails on a raw ${make('mkdtempSync', "join(tmpdir(), prefix)")}`,
     "const dir = ownedTempDir('tdesktop-');",
     "const dir = tempDir(t, 'tbc-');",
     `const cwd = ${make('mkdtempSync', "join(root, '.desktop-mutations-')")};`,
