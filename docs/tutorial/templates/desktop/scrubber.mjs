@@ -30,27 +30,31 @@ export function mountProcessScrubber(container, { render, onSelect = () => {}, l
 
   const keyOf = entry => `${entry.step}:${entry.stepId ?? entry.checkpointRoot ?? ''}`;
   let proc, history = [], pinned = null, selected = null, historyOpen = Boolean(open);
-  let hydratedStep = -1, hydratedHistory = null, hydrating = false;
+  // The bounded history strips older screens; the full history (loadFullHistory) holds them
+  let fullHistory = null, loading = false;
+  // Steps whose screen a full load did not bring back (or could not): not kept on this device
+  const unavailable = new Set();
 
-  const mergeHydrated = list => {
-    if (!hydratedHistory?.length || !Array.isArray(list)) return list;
-    const byKey = new Map(hydratedHistory.map(e => [keyOf(e), e]));
+  const withFullHistory = list => {
+    if (!fullHistory?.length || !Array.isArray(list)) return list;
+    const byKey = new Map(fullHistory.map(e => [keyOf(e), e]));
     return list.map(entry => (stepHasContent(entry) ? entry : (byKey.get(keyOf(entry)) ?? entry)));
   };
 
-  const hydrateIfNeeded = entry => {
-    if (!entry || stepHasContent(entry) || typeof loadFullHistory !== 'function' || hydrating) return;
-    if (hydratedStep === (proc?.step ?? -1)) return;
-    hydrating = true;
-    const targetStep = proc?.step ?? -1;
-    void Promise.resolve(loadFullHistory()).then(fullProc => {
-      if (Array.isArray(fullProc?.stepHistory)) {
-        hydratedStep = fullProc.step ?? targetStep;
-        hydratedHistory = fullProc.stepHistory;
-        history = mergeHydrated(history);
-        if (pinned !== null) show();
-      }
-    }).catch(() => {}).finally(() => { hydrating = false; });
+  // Load the full history once for `entry`, a step without its screen; then show it, or say why not
+  const load = entry => {
+    if (loading) return;
+    loading = true;
+    const key = keyOf(entry);
+    void Promise.resolve().then(loadFullHistory).then(full => {
+      if (!Array.isArray(full?.stepHistory)) return;
+      fullHistory = full.stepHistory;
+      history = withFullHistory(history);
+    }).catch(() => {}).finally(() => {
+      loading = false;
+      if (!stepHasContent(history.find(e => keyOf(e) === key))) unavailable.add(key);
+      if (pinned !== null) show();
+    });
   };
 
   const show = () => {
@@ -62,16 +66,17 @@ export function mountProcessScrubber(container, { render, onSelect = () => {}, l
     bar.hidden = count < 2 || !(historyOpen || selected);
     range.max = String(Math.max(0, count - 1));
     range.value = String(idx === -1 ? Math.max(0, count - 1) : idx);
-    label.textContent = selected ? `Step ${selected.step} of ${proc.step}` : `Live · Step ${proc.step}`;
+    // A step whose screen this device lacks: the window shows Live, and the label says so and why
+    const missing = Boolean(selected) && !stepHasContent(selected);
+    const waiting = missing && typeof loadFullHistory === 'function' && !unavailable.has(keyOf(selected));
+    if (waiting) load(selected);
+    label.textContent = !selected ? `Live · Step ${proc.step}`
+      : `Step ${selected.step} of ${proc.step}` + (waiting ? ' · loading, showing Live' : missing ? ' · not kept on this device, showing Live' : '');
     // The slider says the step, not its index in the bounded history
     range.setAttribute('aria-valuetext', label.textContent);
     bar.classList.toggle('historical', Boolean(selected));
     live.hidden = !selected;
-    if (selected && !stepHasContent(selected)) {
-      hydrateIfNeeded(selected);
-    } else {
-      render(selected ? { ...proc, ...selected } : proc);
-    }
+    render(selected && !missing ? { ...proc, ...selected } : proc);
     onSelect(selected);
   };
   range.oninput = () => {
@@ -100,7 +105,7 @@ export function mountProcessScrubber(container, { render, onSelect = () => {}, l
     update(next) {
       if (!next) return;
       proc = next;
-      history = mergeHydrated(next.stepHistory ?? []);
+      history = withFullHistory(next.stepHistory ?? []);
       show();
     },
   };
