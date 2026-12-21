@@ -3,7 +3,7 @@
 // background; a new device syncs before it returns; housekeeping that fails is reported.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { LogApplicationSession, MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { onTimeline } from '../../session/timeline.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
 import { lendSandbox } from '../../session/log-page.mjs';
@@ -99,9 +99,23 @@ test('housekeeping that fails after a warm open is reported, not thrown or dropp
   } finally { stop(); }
 });
 
-test('a warm open the host answers for another account keeps the page\'s one sandbox alive', { timeout: 120_000 }, async () => {
-  // The device opens from what it kept while it asks the host; the host answers for another
-  // account, so that guess is closed. Its close must not dispose the sandbox the page goes on using
+/** Counts the application sessions opened while `run` runs. */
+async function countingSessions(run) {
+  const open = LogApplicationSession.open;
+  let opened = 0;
+  LogApplicationSession.open = function (...args) { opened += 1; return open.apply(this, args); };
+  try { return { result: await run(), opened: () => opened }; } finally { LogApplicationSession.open = open; }
+}
+
+/** A write's outcome, or `stalled` when its fold never ends (a disposed sandbox stalls every fold). */
+const writeOutcome = (page, text) => Promise.race([
+  page.background.then(() => page.app.write('notes', 'add', { command: 'add', arguments: { text } })).then(op => op.materialized()),
+  new Promise(resolve => setTimeout(() => resolve({ outcome: 'stalled' }), 30_000).unref()),
+]);
+
+test('a warm open the host answers for another account opens one session, signed in as that account', { timeout: 120_000 }, async () => {
+  // The device kept the page as its owner; the host now names another account (a sign-in on this
+  // device). The session it opened from what it kept is the page's: only its account changes
   const host = pageHost();
   const builtins = createBuiltinRuntime();
   const store = new MemoryBytesStore();
@@ -110,17 +124,42 @@ test('a warm open the host answers for another account keeps the page\'s one san
   await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
   await owner.app.close();
   const sandbox = new QuickJsSandbox({ builtins });
-  const guest = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:guest'), builtins, sandbox, syncIntervalMs: 0 });
+  const { result: guest, opened } = await countingSessions(() =>
+    openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:guest'), builtins, sandbox, syncIntervalMs: 0 }));
   try {
-    // A disposed sandbox stalls every fold: give the write a bound so that shows as a failure
-    const stalled = new Promise(resolve => setTimeout(() => resolve({ outcome: 'stalled' }), 30_000).unref());
-    const write = guest.background.then(() => guest.app.write('notes', 'add', { command: 'add', arguments: { text: 'after the guess' } }))
-      .then(op => op.materialized());
-    const done = await Promise.race([write, stalled]);
+    assert.equal(opened(), 1, 'one session per page open');
+    assert.equal(guest.identity.accountId, 'acct:guest');
+    assert.equal(guest.app.identity.accountId, 'acct:guest', 'the session is signed in as the account the host names');
+    const done = await writeOutcome(guest, 'after sign-in');
     assert.equal(done.outcome, 'accepted', `the page folds with its sandbox (${done.rejectionCode ?? ''})`);
-    assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['kept', 'after the guess']);
+    assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['kept', 'after sign-in']);
   } finally {
     await guest.app.close();
+  }
+});
+
+test('a warm open of a log the page replaced opens the page\'s log and keeps its one sandbox alive', { timeout: 120_000 }, async () => {
+  // The device kept one log; the page's host now names another (the page was reset). The session
+  // opened from what it kept is closed, and its close must not dispose the sandbox the page goes on using
+  const builtins = createBuiltinRuntime();
+  const store = new MemoryBytesStore();
+  const before = pageHost();
+  const old = await openLogPage({ base: BASE, store, imports, topics, fetch: before.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  assert.deepEqual(await old.background, { failures: [] });
+  await old.app.close();
+  const host = pageHost();
+  const other = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  await other.app.close();
+  const sandbox = new QuickJsSandbox({ builtins });
+  const page = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, sandbox, syncIntervalMs: 0 });
+  try {
+    assert.equal(page.app.logId, host.logId);
+    assert.notEqual(page.app.logId, old.app.logId);
+    const done = await writeOutcome(page, 'on the new log');
+    assert.equal(done.outcome, 'accepted', `the page folds with its sandbox (${done.rejectionCode ?? ''})`);
+    assert.deepEqual(page.app.topic('notes').map(n => n.text), ['on the new log']);
+  } finally {
+    await page.app.close();
   }
 });
 
