@@ -443,6 +443,43 @@ test('closed process trees invalidate once and stay idle until their window reop
   assert.ok(reopened.changedTopics.has(tree));
 });
 
+test('an ended process keeps its record and history while a window shows it, and leaves the snapshot with its last window', async () => {
+  // Closing a shared program window ends its process (the reducer keeps the ended record and its
+  // history: desktop-domain.test.mjs). The Desktop reads only the trees open windows show, so
+  // Process Manager's "ended processes are not listed" counts the ended processes of open windows.
+  const reader = createDesktopSnapshotReader();
+  const tree = 'proc-tree/pi-1';
+  const reads = [];
+  const ended = { pid: 'pi-1', status: 'killed', exitCode: 137, checkpointRoot: null, stepHistory: [
+    { step: 1, stepId: 'a', checkpointRoot: 'cas:sha256-cp1', stdout: 'big' },
+    { step: 2, stepId: 'b', checkpointRoot: 'cas:sha256-cp2', stdout: 'big' },
+  ] };
+  const view = (root, windows) => ({
+    stateRoot: root, bindingsRoot: 'b', authorityRoot: 'a',
+    topics: ['wm', 'os/desktop', 'os/journals', tree],
+    topicLastOpId: topic => topic === 'wm' ? `wm-${windows.length}` : topic === tree ? 'ended' : 'fixed',
+    async query(topic) {
+      if (topic === 'wm') return { windows: {}, apps: {}, list: windows.map(id => ({ id, pid: 'pi-1', procTopic: tree })) };
+      if (topic === tree) { reads.push(root); return { procs: { 'pi-1': ended } }; }
+      return topic === 'os/desktop' ? { packages: {} } : {};
+    },
+  });
+  // A window still shows the ended process: its record and the checkpoints a fork starts from stay
+  const shown = await reader.read(view('1', ['win-pi-1']));
+  const record = shown.trees[tree]['pi-1'];
+  assert.equal(record.status, 'killed');
+  assert.deepEqual(record.stepHistory.map(entry => [entry.step, entry.checkpointRoot]), [[1, 'cas:sha256-cp1'], [2, 'cas:sha256-cp2']]);
+  // The window closed: the snapshot holds no tree, so Process Manager lists nothing of it, and a
+  // later read neither queries it nor reports it changed again
+  const closed = await reader.read(view('2', []));
+  assert.equal(tree in closed.trees, false);
+  assert.ok(closed.changedTopics.has(tree), 'the page hears the tree left');
+  const reads1 = reads.length;
+  const idle = await reader.read(view('3', []));
+  assert.equal(reads.length, reads1);
+  assert.equal(idle.changedTopics.has(tree), false);
+});
+
 test('app-manifest unifies simulations, document/puzzle apps, and interactive processes', async () => {
   const { APP_MANIFEST, INLINE_APP_IDS, appManifestOf, processManifestOf } = await import('../../docs/tutorial/templates/desktop/app-manifest.mjs');
   assert.ok(APP_MANIFEST.length >= 10);

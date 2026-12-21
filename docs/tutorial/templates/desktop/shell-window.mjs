@@ -914,7 +914,9 @@ export function createProcsWindowMounter(ctx) {
           ...sharedProcesses().map(p => ({ ...p, isLocal: false })),
           ...localProcesses().map(p => ({ ...p, isLocal: true })),
         ];
-        // Ended processes keep their history for forks, but are no longer running
+        // Ended processes keep their history for forks, but are no longer running. The snapshot holds
+        // only the trees open windows show: once its last window closes, a process leaves this table
+        // and this count, though its ended record stays in the log (desktop-store.test.mjs)
         const procs = all.filter(procRunning);
         const done = all.length - procs.length;
         ended.textContent = done ? `${done} ended ${done === 1 ? 'process is' : 'processes are'} not listed.` : '';

@@ -325,6 +325,72 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal((await result(owner, update('proc-tree/shared-copy', 'fork', { pid: 'shared-copy', childPid: 'missing', fromStep: 9999 }))).rejectionCode, 'proc:unknown_checkpoint');
 });
 
+test('closing a shared program window ends its process for everyone and the ended record stays for forks', async t => {
+  const { owner, open } = await newFixture(t);
+  const std = await seedStandardModules(owner.cas);
+  const bytes = await readFile(resolveWasmArtifact('pi.continuation.wasm'));
+  const manifest = JSON.parse(await readFile(resolveWasmArtifact('pi.continuation.json'), 'utf8'));
+  const program = await putWasmContinuationProgram(owner.cas, { ...manifest, bytes }, 'public');
+  const descriptorRef = await putWasiProcV3Descriptor(owner.cas, {
+    format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
+    maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000,
+  });
+  const topic = 'proc-tree/shared-copy';
+  assert.equal((await owner.session.bindTopic({ domain: 'app', topic, module: await putProcTreeProgram(owner.cas), imports: std,
+    config: { derive: { descriptors: [descriptorRef] } } })).ok, true);
+  const procQuery = pid => ({ query: 'get', arguments: { pid } });
+  const spawn = update(topic, 'spawn', { pid: 'shared-copy', descriptorRef, lifecycle: 'resident', argv: ['pi'],
+    halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 30_000_000, quantumFuel: 20_000_000 },
+    // The permissions a shared window's process has on a page where guests write
+    permissions: { compute: 'anyone', deliver: 'anyone', signal: 'owner', fork: 'anyone' },
+    tty: { cols: 80, rows: 24, raw: true }, entry: '_start', wasi: true });
+  const opened = update('wm', 'openWindow', { id: 'win-shared-copy', pid: 'shared-copy', kind: 'tui', appName: 'pi', title: 'Pi' });
+  assert.equal((await result(owner, spawn, opened)).outcome, 'accepted');
+  assert.equal((await result(owner, update(topic, 'deliver', { pid: 'shared-copy', kind: 'stdin', data: '/model Oslo\r', step: true }))).outcome, 'accepted');
+  const running = await owner.query(topic, procQuery('shared-copy'));
+  assert.notEqual(running.status, 'killed');
+  assert.match(running.stdout, /Oslo/);
+  const win = (await owner.query('wm', null)).windows['win-shared-copy'];
+  assert.equal(win.procTopic, topic, 'the window names the tree its process lives in');
+
+  // What the page submits when a window's owner closes it: the window and its job in one fact
+  // (closeWindowAndProcess)
+  const close = guard => [
+    update('wm', 'closeWindow', { id: win.id, order: win.order, pid: guard }),
+    update(topic, 'signal', { pid: 'shared-copy', signal: 'SIGKILL' }),
+  ];
+  // Nearest rejected close: a window that was replaced under the click ends nothing, the
+  // refusal takes its signal with it
+  assert.equal((await result(owner, ...close('another-pid'))).rejectionCode, 'wm:window_changed');
+  assert.ok((await owner.query('wm', null)).windows[win.id], 'the stale close left the window');
+  assert.notEqual((await owner.query(topic, procQuery('shared-copy'))).status, 'killed', 'and its process runs on');
+
+  assert.equal((await result(owner, ...close('shared-copy'))).outcome, 'accepted');
+  assert.equal((await owner.query('wm', null)).windows[win.id], undefined, 'the window is gone');
+  // The record is not deleted: the reducer keeps the ended process with its history. Only the
+  // Desktop's snapshot stops reading its tree once no window shows it (desktop-store.test.mjs),
+  // which is why Process Manager lists no ended process of a closed window.
+  const ended = await owner.query(topic, procQuery('shared-copy'));
+  assert.equal(ended.status, 'killed');
+  assert.match(ended.stdout, /Oslo/, 'the output stays');
+  // Its history keeps every step's checkpoint, so a fork starts from any of them
+  const step = ended.stepHistory.findLast(entry => entry.checkpointRoot);
+  assert.ok(step && step.step >= 1, 'with the history a fork starts from');
+  assert.equal(step.checkpointRoot, running.checkpointRoot, 'including the state it ended in');
+  // A peer that opens afterwards, cold, finds the same ended record and no window
+  const late = await open();
+  assert.equal((await late.query(topic, procQuery('shared-copy'))).status, 'killed', 'it ended for everyone');
+  assert.equal((await late.query('wm', null)).windows[win.id], undefined);
+  // The ended process still forks: from a step of its history
+  const forked = await result(owner, update(topic, 'fork', { pid: 'shared-copy', childPid: 'after-close', fromStep: step.step, fromCheckpointRoot: step.checkpointRoot }));
+  assert.equal(forked.outcome, 'accepted', `an ended process forks from its history: ${forked.rejectionCode}`);
+  const child = await owner.query(topic, procQuery('after-close'));
+  assert.equal(child.checkpointRoot, step.checkpointRoot);
+  assert.notEqual(child.status, 'killed', 'the copy runs on its own');
+  // A second close of the gone window is stale: refused, and it signals nothing
+  assert.equal((await result(owner, ...close('shared-copy'))).rejectionCode, 'wm:window_changed');
+});
+
 test('desktop signed mail is attributed to the signer, and sudo passes only by votes of distinct accounts', async t => {
   const { owner, open } = await newFixture(t);
   const guest = await open();
