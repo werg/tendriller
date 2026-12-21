@@ -51,44 +51,15 @@ export function pinnedTasks(windows, pins) {
   return { pinned, rest: taskStacks(windows.filter(win => !claimed.has(win.id))) };
 }
 
-// A native popover escapes the scrolling taskbar, supports light dismissal
-// and keeps the window buttons separate from the taskbar arrow-key handler.
-function showStack(anchor, heading, rows, create) {
-  const menu = document.getElementById('window-stack');
-  if (menu.matches(':popover-open')) menu.hidePopover();
-  const title = document.createElement('strong');
-  title.textContent = heading;
-  const list = document.createElement('div');
-  list.append(...rows);
-  menu.replaceChildren(title, list);
-  if (create) menu.append(create);
-  menu.setAttribute('aria-label', heading);
-  menu.showPopover({source:anchor});
-  const rect = anchor.getBoundingClientRect();
-  const bottom = innerHeight - document.getElementById('taskbar').getBoundingClientRect().top + 8;
-  menu.style.bottom = bottom + 'px';
-  menu.style.maxHeight = Math.max(100, innerHeight - bottom - 8) + 'px';
-  menu.style.left = Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8)) + 'px';
-  anchor.setAttribute('aria-expanded', 'true');
-  menu.onbeforetoggle = event => {
-    if (event.newState === 'closed') anchor.setAttribute('aria-expanded', 'false');
-  };
-  menu.onkeydown = event => {
-    const buttons = [...menu.querySelectorAll('button')];
-    const to = rovingTarget(event.key, buttons.indexOf(document.activeElement), buttons.length, { orientation: 'vertical' });
-    if (to === null) return;
-    event.preventDefault();
-    event.stopPropagation();
-    buttons[to].focus();
-  };
-  rows[0].focus({preventScroll:true});
-}
-
 export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, minimized,
   running, bindDrag, select, sharedScope, createTerminal, welcomeState = 'closed'}) {
   if (!tabBar) return;
+  // The stack menu (#window-stack), a native popover: it escapes the scrolling taskbar, closes on
+  // a click outside and keeps its rows apart from the taskbar's arrow keys. `data-stack-menu`
+  // says which stack it lists, so a re-render updates it in place and closes it only when that
+  // stack has gone.
   const menu = document.getElementById('window-stack');
-  if (menu.matches(':popover-open')) menu.hidePopover();
+  const stacks = new Map();
   const tabs = new Map();
   function choose(id) {
     if (reconnecting) {
@@ -101,13 +72,22 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
     }
     select(id);
   }
-  const openStack = (anchor, group, more = null) => {
+  // `more`: a row that opens another window ({ attribute, value, text, run }), or null
+  const showStack = (key, anchor, group, more = null, { refresh = false } = {}) => {
     const terminal = group[0].kind === 'terminal';
+    const hadFocus = menu.contains(document.activeElement);
+    // Rows are kept by what they stand for, so the one with focus keeps it
+    const old = new Map([...menu.querySelectorAll('button')].map(row => [row.dataset.row, row]));
+    const rowFor = rowKey => {
+      const row = old.get(rowKey) ?? document.createElement('button');
+      row.type = 'button';
+      row.dataset.row = rowKey;
+      return row;
+    };
     // Put the current window and idle shells within easy reach.
     const priority = win => win.id === focused ? 0 : terminal && running(win) ? 2 : 1;
     const rows = [...group].sort((a,b) => priority(a) - priority(b)).map(win => {
-      const row = document.createElement('button');
-      row.type = 'button';
+      const row = rowFor('window:' + win.id);
       row.dataset.tabWinId = win.id;
       const text = document.createElement('span');
       const ordinal = win.order ?? group.indexOf(win) + 1;
@@ -118,32 +98,68 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
       detail.textContent = reconnecting ? 'Focus when connected' : [win.isLocal ? 'Private' : 'Shared',
         terminal ? running(win) ? win.appName || 'Running' : 'Shell' : '', state].filter(Boolean).join(' · ');
       text.append(detail);
-      row.append(createIcon(iconKey(win), label), text);
-      if (win.id === focused) row.setAttribute('aria-current','true');
+      row.replaceChildren(createIcon(iconKey(win), label), text);
+      if (win.id === focused) row.setAttribute('aria-current', 'true'); else row.removeAttribute('aria-current');
       row.onclick = () => {
         menu.hidePopover();
         choose(win.id);
       };
-      if (!reconnecting) bindDrag(row, win);
+      if (reconnecting) unbindDrag(row); else bindDrag(row, win);
       return row;
     });
-    const newRow = (text, attribute, run) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.setAttribute(attribute, '');
-      row.textContent = text;
+    const newRow = ({ attribute, value = '', text, run }) => {
+      const row = rowFor(attribute);
+      row.setAttribute(attribute, value);
+      if (row.textContent !== text) row.textContent = text;
       row.onclick = () => { menu.hidePopover(); run(); };
       return row;
     };
-    let create = null;
+    const extra = [];
     if (terminal && !reconnecting) {
       // In a Shared VM a terminal may still open privately: the scope is chosen per window, at launch
       const shared = sharedScope();
-      create = document.createDocumentFragment();
-      create.append(newRow(shared ? '+ New shared terminal' : '+ New private terminal', 'data-new-terminal', () => createTerminal(shared)));
-      if (shared) create.append(newRow('+ New private terminal', 'data-new-private-terminal', () => createTerminal(false)));
-    } else if (more && !reconnecting) create = more();
-    showStack(anchor, terminal ? 'Switch terminal' : 'Switch window', rows, create);
+      extra.push(newRow({ attribute: 'data-new-terminal', text: shared ? '+ New shared terminal' : '+ New private terminal', run: () => createTerminal(shared) }));
+      if (shared) extra.push(newRow({ attribute: 'data-new-private-terminal', text: '+ New private terminal', run: () => createTerminal(false) }));
+    } else if (more && !reconnecting) extra.push(newRow(more));
+    const heading = terminal ? 'Switch terminal' : 'Switch window';
+    const title = menu.querySelector('strong') ?? document.createElement('strong');
+    if (title.textContent !== heading) title.textContent = heading;
+    const list = menu.querySelector('div') ?? document.createElement('div');
+    placeChildren(list, rows);
+    placeChildren(menu, [title, list, ...extra]);
+    menu.setAttribute('aria-label', heading);
+    menu.dataset.stackMenu = key;
+    if (!refresh) {
+      if (menu.matches(':popover-open')) menu.hidePopover();
+      menu.showPopover({source:anchor});
+    }
+    const rect = anchor.getBoundingClientRect();
+    const bottom = innerHeight - document.getElementById('taskbar').getBoundingClientRect().top + 8;
+    menu.style.bottom = bottom + 'px';
+    menu.style.maxHeight = Math.max(100, innerHeight - bottom - 8) + 'px';
+    menu.style.left = Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+    anchor.setAttribute('aria-expanded', 'true');
+    menu.onbeforetoggle = event => {
+      if (event.newState !== 'closed') return;
+      // A button that no longer opens a menu (an idle pin now) says nothing about one
+      if (anchor.hasAttribute('aria-expanded')) anchor.setAttribute('aria-expanded', 'false');
+      delete menu.dataset.stackMenu;
+    };
+    menu.onkeydown = event => {
+      const buttons = [...menu.querySelectorAll('button')];
+      const to = rovingTarget(event.key, buttons.indexOf(document.activeElement), buttons.length, { orientation: 'vertical' });
+      if (to === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      buttons[to].focus();
+    };
+    // Opening focuses the first row; updating keeps focus, unless its row went with its window
+    if (!refresh || (hadFocus && !menu.contains(document.activeElement))) rows[0].focus({preventScroll:true});
+  };
+  // A stack its button can open: kept for the open menu's update
+  const stack = (key, anchor, group, more = null) => {
+    stacks.set(key, () => showStack(key, anchor, group, more, { refresh: true }));
+    return () => showStack(key, anchor, group, more);
   };
   const welcomeVisible = welcomeState === 'open';
   const pick = group => group.find(w => w.id === focused) ?? group.find(w => visibleIds.has(w.id)) ?? group[0];
@@ -197,20 +213,15 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
     for (const w of group) tabs.set(w.id, pin);
     if (reconnecting) unbindDrag(pin); else bindDrag(pin, win);
     // Another window of a multi-window app: its launcher (the stack's "+ New …" row does the same)
-    const another = multi && win.kind !== 'terminal' ? () => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.dataset.newWindow = pin.dataset.launch;
-      row.textContent = '+ New ' + name;
-      row.onclick = () => { menu.hidePopover(); launcherOf(pin)?.click(); };
-      return row;
-    } : null;
+    const another = multi && win.kind !== 'terminal'
+      ? { attribute: 'data-new-window', value: pin.dataset.launch, text: '+ New ' + name, run: () => launcherOf(pin)?.click() } : null;
+    const openStack = stack('pin:' + pin.dataset.launch, pin, group, another);
     pin.onclick = event => {
       // Shift+click opens another: the click reaches the launcher (desktop-shell.mjs's shortcuts)
       if (event.shiftKey && multi) return;
       event.stopPropagation();
       // A second click on the current window offers the others and a new one
-      if (task.count || (task.active && multi)) openStack(pin, group, another);
+      if (task.count || (task.active && multi)) openStack();
       else choose(win.id);
     };
   });
@@ -238,7 +249,8 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
     paintTask(tab, { ...task, title: task.base, ariaLabel: task.base + (task.minimized ? ' · minimized' : '') });
     for (const w of group) tabs.set(w.id, tab);
     if (reconnecting) unbindDrag(tab); else bindDrag(tab, win);
-    tab.onclick = () => task.count ? openStack(tab, group) : choose(win.id);
+    const openStack = task.count ? stack('tab:' + key, tab, group) : null;
+    tab.onclick = () => openStack ? openStack() : choose(win.id);
     return tab;
   });
   let empty = tabBar.querySelector('.wtab-empty');
@@ -252,14 +264,21 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
   placeChildren(tabBar, [...(pinBox ? [pinBox] : []), ...nodes, empty]);
 
   // Other Terminal shortcuts (the desktop's icon) offer the open terminals and a new one
-  for (const anchor of document.querySelectorAll('[data-launch="open-local-shell"]')) {
-    if (pinBox?.contains(anchor)) continue;
+  const terminals = all.filter(w => w.kind === 'terminal');
+  [...document.querySelectorAll('[data-launch="open-local-shell"]')].forEach((anchor, index) => {
+    if (pinBox?.contains(anchor)) return;
+    const openStack = terminals.length ? stack('terminals:' + index, anchor, terminals) : null;
     anchor.onclick = event => {
-      const terminals = all.filter(w => w.kind === 'terminal');
-      if (!terminals.length) return;
+      if (!openStack) return;
       event.stopPropagation();
-      openStack(anchor, terminals);
+      openStack();
     };
+  });
+
+  // The open menu follows its stack: updated in place, closed once the stack has gone
+  if (menu.matches(':popover-open')) {
+    const update = stacks.get(menu.dataset.stackMenu);
+    if (update) update(); else menu.hidePopover();
   }
 }
 
