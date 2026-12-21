@@ -181,7 +181,7 @@ This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.re
 - **Ephemeral shared real-time apps:** high-frequency interactive games (`Freedoom`, `Game of Life`) auto-assign seats and exchange real-time inputs over Chronolog's ephemeral peer signals rather than saturating the durable log.
 
 Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
-- Window bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner or administrator close by default, collaborative close on new demo pages, `/system/*` admin-only, 256 KiB per-file VFS cap)
+- Window bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner or administrator close by default, collaborative close on new demo pages, `/system/*` admin-only, no per-file size cap: large files live in the drive by reference)
 
 ## MCP tools
 

@@ -292,6 +292,6 @@ export const topics = Object.freeze({
   // The drive and shared machines (`os/<name>` Wasm-native OS, bound at setup) fold in their own
   // domain: a machine command one device waits on never holds up the wall
   vfs: Object.freeze({ module: 'app/drive', domain: 'os', config: { policy: {
-    accountsTopic: 'os/commons', homePrefix: '/home', adminPaths: ['/system'], maxFileBytes: 256 * 1024,
+    accountsTopic: 'os/commons', homePrefix: '/home', adminPaths: ['/system'],
   } } }),
 });
