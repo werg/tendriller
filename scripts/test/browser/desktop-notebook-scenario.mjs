@@ -28,13 +28,15 @@ export async function checkNotebook(a, b, { launch }) {
   const cell = (window, id) => book(window).locator(`.cell[data-id="${id}"]`);
   // The latest history entry, as the history slider announces it (the bar stays hidden until asked for)
   const described = (window, text) => expect(window.locator('.local-history input[type=range]')).toHaveAttribute('aria-valuetext', new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')} · `), { timeout: 60_000 });
-  // Replace a cell's source as a person would, then leave the cell to share it.
+  // Replace a cell's source as a person would (pasting it), then leave the cell to share it.
   const edit = async (window, id, from, to) => {
     const editor = cell(window, id).locator('.cm-content');
     await editor.click();
     await expect(editor).toContainText(from);
     await editor.press('ControlOrMeta+a');
-    await editor.pressSequentially(to);
+    // As a paste: typed key by key, the editor's auto-indent would add to the source's own
+    // indentation (a Python IndentationError, not the edit a person makes)
+    await editor.page().keyboard.insertText(to);
     await editor.press('Escape');
   };
   const run = async (window, id) => {
