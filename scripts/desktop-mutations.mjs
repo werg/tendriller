@@ -237,6 +237,12 @@ export const sites = [
       ['  return !active || active === body || Boolean(container?.contains?.(active));', '  return true;',
         'the person moved to the taskbar: the caret stays there'],
     ]],
+  // A closed dialog never pulls focus from where the person went since (desktop-design.mjs openDialog)
+  ['scripts/test/desktop-dialog-focus.test.mjs', 'a closed dialog gives focus back to its opener only when focus went nowhere',
+    'docs/tutorial/templates/desktop/desktop-design.mjs', [
+      ['    if (nowhere && opener?.isConnected)', '    if (opener?.isConnected)', 'the person went to the taskbar: focus stays there'],
+      ['active === doc.body || dialog.contains(active);', 'active === doc.body;', 'focus left in the dialog goes back to the opener'],
+    ]],
   // On a touch screen only the person's tap puts the caret in a terminal (touch-wm.mjs)
   ['scripts/test/desktop-touch.test.mjs', 'showing a window puts the caret in its terminal with a mouse or keyboard, never on a touch screen',
     'docs/tutorial/templates/desktop/touch-wm.mjs', [
