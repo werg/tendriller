@@ -21,8 +21,7 @@
 // loaded, file read, directory listed and path probed, by the test and every process it started)
 // all hash as they did. See docs/DEVELOPMENT.md#incremental-checks.
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { inputContext } from './inputs.mjs';
@@ -30,6 +29,7 @@ import { fileOutcomes } from './reporter.mjs';
 import { ResultStore, fileKey, runKey, writeEntry } from './store.mjs';
 import { SUITES, allUnits, neverCached, suiteByName, suiteFiles } from './suites.mjs';
 import { inputsFromTrace, readTraces } from './traces.mjs';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const here = import.meta.dirname;
@@ -128,7 +128,7 @@ export async function runNodeSuite(context, suite, units, options = {}) {
   if (toRun.length === 0) return { rows, code: 0 };
   const tracing = context.settings.enabled;
   const at = context.root;
-  const traceDir = mkdtempSync(join(tmpdir(), 'tendriller-test-trace-'));
+  const traceDir = ownedTempDir('tendriller-test-trace-');
   try {
     const events = join(traceDir, 'events.jsonl');
     const cwd = join(at, suite.cwd);
@@ -137,7 +137,7 @@ export async function runNodeSuite(context, suite, units, options = {}) {
     const env = tracing
       ? childEnv({ TENDRILLER_TEST_TRACE_DIR: traceDir, TENDRILLER_TEST_TRACE_ROOT: at, NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${TRACER}`].filter(Boolean).join(' ') })
       : childEnv();
-    const { code } = await run(process.execPath, [PRIVATE_TMP, process.execPath, '--test', ...suite.flags, ...reporters, ...files], { cwd, env, stdio: options.stdio });
+    const { code } = await run(process.execPath, [PRIVATE_TMP, '--strict', process.execPath, '--test', ...suite.flags, ...reporters, ...files], { cwd, env, stdio: options.stdio });
     if (!tracing) {
       for (const { unit, decision } of toRun) rows.push({ ...unit, status: code === 0 ? 'passed' : 'unknown', cache: 'off', reasons: [decision.why] });
       return { rows, code };
@@ -190,7 +190,8 @@ async function runCommandSuite(suite, unit) {
   const [command, ...args] = suite.command;
   const bin = command === 'node' ? process.execPath : join(root, command);
   const partArgs = unit.part ? [suite.shardFlag(unit.part)] : [];
-  const { code, seconds } = await run(bin, [...args, ...partArgs], { cwd: root, env: childEnv() });
+  // (under its own TMPDIR, so what workerd and Miniflare leave there goes with it)
+  const { code, seconds } = await run(process.execPath, [PRIVATE_TMP, bin, ...args, ...partArgs], { cwd: root, env: childEnv() });
   return { rows: [{ ...unit, status: code === 0 ? 'ran' : 'failed', cache: 'never', reasons: ['runs as a whole (not traced)'], seconds }], code };
 }
 

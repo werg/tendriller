@@ -1,9 +1,9 @@
 // The Node test suites of `npm run check`, as the runner (scripts/test-cache/run.mjs) runs them.
 //
-// Each `node` suite is one `node --test` invocation under scripts/private-tmp.mjs, with the same
-// flags and files the npm scripts used before the cache existed. `command` suites are run as a
-// whole and never cached: the Worker suite runs in workerd and the consumer check installs
-// archives with npm, neither of which the tracer can follow.
+// Each `node` suite is one `node --test` invocation under `scripts/private-tmp.mjs --strict`, with
+// the same flags and files the npm scripts used before the cache existed. `command` suites are run
+// as a whole under scripts/private-tmp.mjs and never cached: the Worker suite runs in workerd and
+// the consumer check installs archives with npm, neither of which the tracer can follow.
 import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
