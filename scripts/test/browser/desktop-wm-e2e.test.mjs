@@ -593,7 +593,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       // The primary scene for a visitor who cannot write here: a private terminal runs the example
       // program from this browser's own copy, with no shared writes
       await anon.locator('#launch-demo').click();
-      await anon.locator('.wm-window.local[data-win-kind="terminal"] .cterm-screen', { hasText: 'Bug reproduced at req #48' })
+      await anon.locator('.wm-window.local[data-win-kind="terminal"] .cterm-screen', { hasText: 'total = 100  # live in memory' })
         .waitFor({ state: 'attached', timeout: 60_000 });
       assert.equal(await anon.locator('.wm-window.shared').count(), 0);
       // Close demo windows so the Pi fork proof starts clean: each goes at once (a closing window
@@ -905,7 +905,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     // 10. Signed-in owner clicks #launch-demo: the fork scene opens a shared terminal that the
     // other browser sees running the seeded program, without CODEC_ASSERTION_NON_LOG_TARGET.
     await (await inWelcome(tabA, '#launch-demo')).click();
-    await tabB.locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: 'Bug reproduced at req #48' })
+    await tabB.locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: 'total = 100  # live in memory' })
       .waitFor({ state: 'attached', timeout: 60_000 });
     // TENDRIL_SCREENSHOTS=<dir> saves how the desktop looks, for design review.
     if (process.env.TENDRIL_SCREENSHOTS) for (const [i, tab] of [tabA, tabB].entries()) await tab.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/desktop-${i}.png` });
@@ -1812,8 +1812,8 @@ async function checkAnonymous(browser, w, contexts, logs) {
   // 1. The primary scene opens a shared terminal that runs the seeded program
   await (await inWelcome(a, '#launch-demo')).click();
   const shell = '.wm-window.shared[data-win-kind="terminal"]';
-  await a.locator(shell + ' .cterm-screen', { hasText: 'Bug reproduced at req #48' }).waitFor({ state: 'attached', timeout: 90_000 });
-  await a.locator(shell + ' .cterm-screen', { hasText: 'Try fix [flush/retry]?' }).waitFor({ state: 'attached', timeout: 15_000 });
+  await a.locator(shell + ' .cterm-screen', { hasText: 'total = 100  # live in memory' }).waitFor({ state: 'attached', timeout: 90_000 });
+  await a.locator(shell + ' .cterm-screen', { hasText: '>>>' }).waitFor({ state: 'attached', timeout: 15_000 });
   const winId = await a.locator(shell).first().getAttribute('data-win-id');
 
   // A plain arrival in an occupied room keeps Welcome through sync and
@@ -1845,7 +1845,7 @@ async function checkAnonymous(browser, w, contexts, logs) {
   await b.locator(`.wm-window.focused[data-win-id="${winId}"]`).waitFor({ timeout: 60_000 });
   await b.waitForFunction(() => !location.hash.includes('/window/'));
   await expect(b.locator('#welcome')).toBeHidden();
-  await b.locator(shell + ' .cterm-screen', { hasText: 'Bug reproduced at req #48' }).waitFor({ state: 'attached', timeout: 60_000 });
+  await b.locator(shell + ' .cterm-screen', { hasText: 'total = 100  # live in memory' }).waitFor({ state: 'attached', timeout: 60_000 });
   const nameB = (await b.locator('#status').textContent()).split(' · ')[0];
   assert.notEqual(nameA, nameB);
 
