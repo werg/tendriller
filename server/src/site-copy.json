@@ -3,8 +3,8 @@
     "hero": {
       "pill": "",
       "title": "Let your agent use your phone sensors",
-      "lead": "A live artifact page that your agent can shape to your liking, with information flowing back and forth to your agent session. Tendriller is encrypted, p2p multi-user, multi-agent and has a shared database, device sensors, and a built-in Unix sandbox.",
-      "sub": "Like giving your agent **eyes, ears, and a form of expression**.",
+      "lead": "A live editable artifact page, with bidirectional information flow to your agent session. Tendriller is private, multi-user/agent sharing database, device sensors, and a built-in Unix sandbox.",
+      "sub": "Like giving your agent a face: **eyes, ears, and expression**.",
       "ctaPrimary": "Try it with your agent",
       "ctaAgent": "Agent instructions",
       "ribbonLabel": "A live page you can talk to",
