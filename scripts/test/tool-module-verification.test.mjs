@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadToolModule } from '../../docs/tutorial/shared/helpers/hub-tools.mjs';
 
-const verifiedRevision = { basis: { state: 'replayed', control: 'replayed' } };
+const verifiedRevision = { basis: { state: 'settled' } };
 const approved = { id: 'editor', topic: 'tool/editor', facetModule: 'verified.mjs', executableApproved: true };
 const candidate = { ...approved, topic: '$admission', facetModule: 'forged.mjs', viewRef: { cas: 'forged' }, viewSha: 'ff'.repeat(32) };
 
@@ -16,7 +16,7 @@ test('tool code and bridge metadata come from an explicitly verified descriptor,
     paths.push(path); return 'data:text/javascript,export function mount(){return "verified"}';
   } } } });
   try {
-    assert.deepEqual(queries, [['hubView', null, { provisional: false }]]);
+    assert.deepEqual(queries, [['hubView', null]]);
     assert.deepEqual(paths, ['verified.mjs']);
     assert.deepEqual(contentReads, []);
     assert.equal(result.mod.mount(), 'verified');
@@ -24,8 +24,8 @@ test('tool code and bridge metadata come from an explicitly verified descriptor,
   } finally { result.dispose(); }
 });
 
-test('a facade returning a provisional or unlabelled descriptor cannot load code even when approval is claimed', async () => {
-  for (const revision of [{ basis: { state: 'provisional', control: 'replayed' } }, {}]) {
+test('a facade returning a provisional, legacy, or unlabelled descriptor cannot load code even when approval is claimed', async () => {
+  for (const revision of [{ basis: { state: 'provisional' } }, { basis: { state: 'replayed', control: 'replayed' } }, {}]) {
     let loaded = false;
     await assert.rejects(loadToolModule({ async query() { return { revision, value: { tools: [approved] } }; } }, candidate,
       { runtime: { publication: { assetUrl() { loaded = true; return 'data:text/javascript,export function mount(){}'; } } } }), /TOOL_VERIFIED_DESCRIPTOR_REQUIRED/);

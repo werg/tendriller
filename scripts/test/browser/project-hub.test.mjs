@@ -343,8 +343,8 @@ p{margin:0;color:#4f5954;font-size:17px}
                 async query(name, input) {
                   if (name === 'hubView') {
                     const { deriveHubView } = await import(${JSON.stringify(root + 'docs/tutorial/shared/helpers/project-hub.mjs')});
-                    const view = await this.readView({ provisional: false });
-                    try { return { revision: { ...revision(), basis: { state: 'replayed', control: 'replayed' } }, value: await deriveHubView(view) }; }
+                    const view = await this.readView();
+                    try { return { revision: revision(), value: await deriveHubView(view) }; }
                     finally { view.release(); }
                   }
                   if (name === 'agentFeed') return { value: buildFeed() };

@@ -1347,7 +1347,7 @@ function renderTools(root, toolIdParam, queryObj = {}) {
   $('#view-title').textContent = `${active.icon ? `${active.icon} ` : ''}${active.title}`;
   $('#view-sub').textContent = active.description || `Interactive repo tool · topic ${active.topic || 'hub'}`;
 
-  const moduleKey = isBuiltinTunnel ? `builtin-tunnel:${active.id}` : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}:${active.executableApproved === true}:${live?.snapshot?.revision?.basis?.state || 'replayed'}`;
+  const moduleKey = isBuiltinTunnel ? `builtin-tunnel:${active.id}` : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}:${active.executableApproved === true}:${live?.snapshot?.revision?.basis?.state || 'settled'}`;
   const reuse = mountedTool && mountedTool.key === moduleKey && root.contains(mountedTool.wrap);
 
   const buildCtx = () => ({

@@ -243,8 +243,8 @@ export async function loadToolModule(session, tool, { runtime = typeof window !=
   // A candidate can show a tool card, but cannot select executable bytes or forge the
   // publisher approval stored in ordinary application data. Ignore caller-supplied code fields.
   if (typeof session?.query !== 'function') throw Error('TOOL_VERIFIED_DESCRIPTOR_REQUIRED');
-  const verified = await session.query('hubView', null, { provisional: false });
-  if (verified?.revision?.basis?.state !== 'replayed' || verified.revision.basis.control !== 'replayed') throw Error('TOOL_VERIFIED_DESCRIPTOR_REQUIRED');
+  const verified = await session.query('hubView', null);
+  if (verified?.revision?.basis?.state !== 'settled') throw Error('TOOL_VERIFIED_DESCRIPTOR_REQUIRED');
   tool = verified.value?.tools?.find(item => item.id === tool.id);
   if (!tool) throw Error('This tool is still syncing. Its view will open after it has been checked.');
   if (tool.executableApproved !== true) throw Error('A page publisher must sync this tool before its view can run.');

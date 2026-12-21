@@ -2803,7 +2803,7 @@ const boot = async () => {
     live = createLiveView({
       onChange: listener => session.onChange(listener),
       onStatus: listener => session.onStatus(listener),
-      readView: options => session.readView(workspaceReady ? options : { ...options, provisional: false }),
+      readView: () => session.readView(),
     }, derive, {
       pauseWhenHidden: true,
       onError(err) {
