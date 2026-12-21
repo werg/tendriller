@@ -25,7 +25,6 @@ import { createSlsaBuildProvenance, SLSA_PROVENANCE_FORMAT, verifySlsaBuildProve
 import { runSandboxTestSuite, TEST_RECEIPT_FORMAT } from '../contract/sandbox-test-runner.mjs';
 import { MACHINE_FORK_COMPARE_FORMAT, runSpeculativeMachineForks } from '../contract/machine-fork-compare.mjs';
 import { buildProcExecutionTimeline, createProcDebugger, replayProcFromFrame } from '../contract/proc-debugger.mjs';
-import { BURST_JOB_FORMAT, classifyComputeTarget, createBurstJobRequest, dispatchBurstCommand } from '../contract/burst-compute.mjs';
 import {
   BUILD_ATTESTATION_FORMAT,
   STANDARD_SANDBOX_SPEC,
@@ -40,17 +39,13 @@ import {
 export { auditPageBuild, verifyPageBuild } from './page-compute.mjs';
 export {
   BUILD_ATTESTATION_FORMAT,
-  BURST_JOB_FORMAT,
   MACHINE_FORK_COMPARE_FORMAT,
   SLSA_PROVENANCE_FORMAT,
   TEST_RECEIPT_FORMAT,
   buildProcExecutionTimeline,
-  classifyComputeTarget,
-  createBurstJobRequest,
   createIncrementalHmrSession,
   createProcDebugger,
   createSlsaBuildProvenance,
-  dispatchBurstCommand,
   replayProcFromFrame,
   runSandboxTestSuite,
   runSpeculativeMachineForks,

@@ -351,27 +351,6 @@ export function createShellWindowMounter(ctx) {
             term.appendBlock({ command: cmd, text, meta: 'virtual ports', promptLabel: beforePrompt });
             return;
           }
-          if (/^(?:burst|@burst|offload)\s+/u.test(cmd)) {
-            const { classifyComputeTarget, createSignalBurstClient, dispatchBurstCommand } = await import('@tendriller/core/burst-compute');
-            const cls = classifyComputeTarget(cmd);
-            const activeSession = typeof getSession === 'function' ? getSession() : null;
-            const out = await dispatchBurstCommand({
-              session: activeSession,
-              os,
-              cmd: cls.cleanCmd,
-              cwd: cwd || '/shared',
-              runner: createSignalBurstClient(activeSession),
-              onProgress: msg => report(msg),
-            });
-            term.appendBlock({
-              command: cmd,
-              text: out.ok ? (out.stdout || '(completed)') : (out.stderr || 'Burst runner unavailable.'),
-              error: !out.ok,
-              meta: out.ok ? `burst (${out.runnerId ?? 'native'})` : 'burst unavailable',
-              promptLabel: beforePrompt,
-            });
-            return;
-          }
           const npmMatch = /^npm\s+(?:i|install|add)\s+(.+)$/u.exec(cmd);
           if (npmMatch && !/\s(?:--help|-h)\b/u.test(cmd)) {
             if (win.isLocal) {
