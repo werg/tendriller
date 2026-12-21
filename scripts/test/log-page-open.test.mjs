@@ -3,9 +3,10 @@
 // background; a new device syncs before it returns; housekeeping that fails is reported.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { onTimeline } from '../../session/timeline.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
+import { lendSandbox } from '../../session/log-page.mjs';
 
 /** A fetch that holds every log service request (all but the host's `log/page` answer) while `held`. */
 function gate(fetcher) {
@@ -96,4 +97,41 @@ test('housekeeping that fails after a warm open is reported, not thrown or dropp
     assert.deepEqual(marks.map(m => m.step).sort(), ['definition', 'sync']);
     await again.app.close();
   } finally { stop(); }
+});
+
+test('a warm open the host answers for another account keeps the page\'s one sandbox alive', { timeout: 120_000 }, async () => {
+  // The device opens from what it kept while it asks the host; the host answers for another
+  // account, so that guess is closed. Its close must not dispose the sandbox the page goes on using
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const store = new MemoryBytesStore();
+  const owner = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  assert.deepEqual(await owner.background, { failures: [] });
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
+  await owner.app.close();
+  const sandbox = new QuickJsSandbox({ builtins });
+  const guest = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:guest'), builtins, sandbox, syncIntervalMs: 0 });
+  try {
+    // A disposed sandbox stalls every fold: give the write a bound so that shows as a failure
+    const stalled = new Promise(resolve => setTimeout(() => resolve({ outcome: 'stalled' }), 30_000).unref());
+    const write = guest.background.then(() => guest.app.write('notes', 'add', { command: 'add', arguments: { text: 'after the guess' } }))
+      .then(op => op.materialized());
+    const done = await Promise.race([write, stalled]);
+    assert.equal(done.outcome, 'accepted', `the page folds with its sandbox (${done.rejectionCode ?? ''})`);
+    assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['kept', 'after the guess']);
+  } finally {
+    await guest.app.close();
+  }
+});
+
+test('a lent sandbox is disposed only by the session that keeps it', () => {
+  let disposed = 0;
+  const sandbox = { dispose() { disposed++; }, run(x) { return [this === sandbox, x]; } };
+  const lent = lendSandbox(sandbox);
+  assert.deepEqual(lent.sandbox.run(1), [true, 1], 'its methods are the sandbox\'s own');
+  lent.sandbox.dispose();
+  assert.equal(disposed, 0, 'a guess thrown away leaves the sandbox alone');
+  lent.keep();
+  lent.sandbox.dispose();
+  assert.equal(disposed, 1, 'kept, its session\'s close disposes it');
 });
