@@ -30,6 +30,26 @@ test("a result's badge reads its own fact, never its topic's counts: a run that 
   assert.deepEqual(asked, []);
 });
 
+test("a cell's badge names the run's signer from its key and says whether the output is what the run printed", async () => {
+  const { createDesktopTrust } = await import('../../docs/tutorial/templates/desktop/trust-ui.mjs');
+  const ADA = 'a'.repeat(64);
+  const demand = { factAttestation: async id => (id === F ? { executed: 0, claimed: 0, proven: 0, verified: 1, overturned: 0, pending: 0, claimers: [], basis: 'verified', factId: F } : null) };
+  const trust = createDesktopTrust({ session: () => null, demand, doc: {} });
+  const matches = await trust.runBadge({ signerKey: ADA, output: 'matches' });
+  assert.match(matches.text, /^Signed by Nimble Tiger aa · output matches their run$/u, "the signer is named from the run's key");
+  assert.equal(matches.state, 'signed');
+  const differs = await trust.runBadge({ signerKey: ADA, factId: F, output: 'differs' });
+  assert.deepEqual([differs.state, differs.tone], ['differs', 'danger'], 'a forged output is flagged, whatever the run itself checked');
+  assert.match(differs.text, /^Output differs from Nimble Tiger aa's run$/u);
+  assert.equal(differs.canVerify, false, 'running the run again would not vouch for this output');
+  const checked = await trust.runBadge({ signerKey: ADA, factId: F, output: 'matches' });
+  assert.match(checked.text, /checked in your browser · output matches$/u);
+  const earlier = await trust.runBadge({ signer: 'Ada', output: 'earlier' });
+  assert.equal(earlier.text, 'Signed by Ada · output of an earlier version');
+  assert.equal((await trust.runBadge({ mine: true, output: 'matches' })).text, 'Ran in your browser', 'a run this tab made needs no comparison words');
+  assert.equal((await trust.runBadge({ signer: 'Ada' })).text, 'Signed by Ada · not checked', 'no comparison leaves the badge as it was');
+});
+
 test('the trust words say only what is known: a direct drive entry may be an old command, and not everything ran here', async () => {
   const { COACH_TEXT, madeByText } = await import('../../docs/tutorial/templates/desktop/trust-ui.mjs');
   assert.doesNotMatch(madeByText({ source: 'direct' }), /not a shell command/u, 'a direct entry may be a command older than the kept runs');

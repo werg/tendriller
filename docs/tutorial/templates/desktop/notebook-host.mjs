@@ -37,9 +37,12 @@ export function kernelRequest(request) {
     return { op: 'output', mime, ref: { path, sha256, bytes } };
   }
   if (request.op === 'trust') {
-    if (typeof request.operationId !== 'string' || request.operationId.length > 128)
+    // A cell's run: the kernel and request it names, and digests of what the cell shows now
+    const name = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
+    const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value) ? value : null;
+    if (!name(request.pid) || !name(request.request))
       throw refusal('kernel:invalid_request', 'The notebook names no run.');
-    return { op: 'trust', operationId: request.operationId, by: typeof request.by === 'string' ? request.by.slice(0, 64) : null };
+    return { op: 'trust', pid: request.pid, request: request.request, outputs: digest(request.outputs), source: digest(request.source) };
   }
   if (request.op === 'end-comparisons' || request.op === 'sweep-comparisons' || request.op === 'warm-template') return { op: request.op };
   if (request.op === 'end-as-of') {
@@ -95,7 +98,10 @@ export function kernelRequest(request) {
  *   writeFiles(mode, files)        write { path, bytes, mediaType } files to the shared drive
  *   readFile(mode, path)           a drive file's bytes (fetched from a peer when need be), or null
  *   who(mode)                      the display name of the person running cells here
- *   trust(mode, { operationId, by, mine })  the Desktop's trust badge of a signed run: { state, label, tone?, detail? }
+ *   trust(mode, { signerKey, factId, mine, output })  the Desktop's trust badge of a signed run: { state, label, tone?, detail? }.
+ *                                  The run is the process tree's record of it (kernel-runs.mjs), never the notebook's
+ *                                  word; `output` compares the cell with the run's reply: matches, earlier, differs,
+ *                                  unchecked (a plot is not on the drive) or pending (no reply yet)
  *   now()                          the time, for "as of" (Date.now)
  *   list(mode)                     every process, { [pid]: proc } (to find comparisons left running)
  *   deviceKey(mode)                this device's signing key, as forks record it in `ownerKey`
@@ -865,16 +871,25 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         if (!bytes) throw refusal('kernel:no_output', 'The plot is not on the shared drive (it may have been deleted).');
         return { value: await outputValue(request.mime, request.ref, bytes) };
       }
-      const resolveTrust = async (operationId, by) => {
-        if (!operationId) return null;
-        const mine = signedHere.has(operationId);
-        const answer = typeof trust === 'function' ? await trust(mode, { operationId, by, mine }) : null;
-        if (!answer) return mine ? { state: 'ran-here', label: 'Ran here' } : { state: 'unknown', label: 'Not checked here' };
+      const badge = async run => {
+        const answer = typeof trust === 'function' ? await trust(mode, run) : null;
+        if (!answer) return run.mine ? { state: 'ran-here', label: 'Ran here' } : { state: 'unknown', label: 'Not checked here' };
         return { state: String(answer.state), label: String(answer.label),
-          ...(typeof answer.tone === 'string' && { tone: answer.tone }), ...(typeof answer.detail === 'string' && { detail: answer.detail }) };
+          ...(typeof answer.tone === 'string' && { tone: answer.tone }), ...(typeof answer.detail === 'string' && { detail: answer.detail }),
+          ...(typeof answer.signer === 'string' && answer.signer && { signer: answer.signer }) };
       };
       if (request.op === 'trust') {
-        return (await resolveTrust(request.operationId, request.by)) ?? { state: 'unknown', label: 'Not checked here' };
+        // Who ran a cell, and what it printed, is the process tree's record of the run (kernel-runs.mjs):
+        // the notebook only names the run, and its outputs are compared with the run's reply
+        const proc = (await read(mode, request.pid))?.proc ?? null;
+        const run = (Array.isArray(proc?.kernelRuns) ? proc.kernelRuns : []).find(item => item?.id === request.request) ?? null;
+        if (!run) return { state: 'unknown', label: 'No signed run found', tone: 'warning',
+          detail: 'The notebook names a run its kernel does not record (it may not have reached this browser yet).' };
+        const myKey = typeof deviceKey === 'function' ? await deviceKey(mode) : null;
+        const mine = signedHere.has(run.operation) || (myKey !== null && run.author === myKey);
+        const output = typeof run.reply !== 'string' ? 'pending' : request.outputs === null ? 'unchecked'
+          : request.outputs !== run.reply ? 'differs' : request.source !== run.source ? 'earlier' : 'matches';
+        return badge({ signerKey: run.author, factId: typeof run.fact === 'string' ? run.fact : null, mine, output });
       }
       if (request.op === 'status') {
         return liveStatus(mode, request.pid, win?.id ?? null);
@@ -890,10 +905,11 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           maxQuanta: request.maxQuanta, signal, onProgress: progress,
         });
         const ran = runs.at(-1);
-        const run = ran ? { by: (await who(mode)) ?? 'someone', at: ran.at, operationId: ran.operationId } : null;
+        // The cell names the run (its kernel and request); who ran it is read from the run's record
+        const run = ran && typeof request.requestId === 'string' ? { pid: request.pid, request: request.requestId, at: ran.at } : null;
         const [replyOut, trustOut] = await Promise.all([
           result.reply ? stored(mode, result.reply) : Promise.resolve(null),
-          run ? resolveTrust(run.operationId, run.by).catch(() => null) : Promise.resolve(null),
+          run ? badge({ signerKey: null, factId: null, mine: true, output: 'matches' }).catch(() => null) : Promise.resolve(null),
         ]);
         return {
           kernel: result.kernel,
@@ -976,6 +992,8 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       const pidKey = named?.pid ?? null;
       const winId = typeof win?.id === 'string' && win.id ? win.id : null;
       const runnerName = (await who(mode)) ?? 'someone';
+      // The run's name in its kernel's record (kernel-runs.mjs), which the cell keeps
+      const requestId = globalThis.crypto.randomUUID();
       const startedAt = now();
       const starting = !pidKey;
       const runRecord = { by: runnerName, cell, at: startedAt, starting };
@@ -993,7 +1011,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           await waitForProcessCatchup(mode, named, signal);
         }
         result = await kernelSession.execute({
-          named, cell, source, intent, signal, onProgress: progress,
+          named, cell, source, intent, signal, onProgress: progress, requestId,
           ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),
           ...(stream === true && { stream: true }),
         });
@@ -1008,10 +1026,12 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         }
       }
       const ran = runs.at(-1);
-      const run = ran ? { by: runnerName, at: ran.at, operationId: ran.operationId } : null;
+      const run = ran && typeof result.kernel?.pid === 'string' ? { pid: result.kernel.pid, request: requestId, at: ran.at } : null;
+      // This tab signed the run and the cell shows its reply as stored here: it ran here and matches.
+      // Others read the run's record (the trust request).
       const [replyOut, trustOut] = await Promise.all([
         stored(mode, result.reply),
-        run ? resolveTrust(run.operationId, run.by).catch(() => null) : Promise.resolve(null),
+        run ? badge({ signerKey: null, factId: null, mine: true, output: 'matches' }).catch(() => null) : Promise.resolve(null),
       ]);
       return {
         kernel: result.kernel, reply: replyOut, decision: result.decision === 'spawn' && result.kernel?.forkedFromTemplate ? 'fork' : result.decision, requeued: result.requeued,

@@ -473,6 +473,20 @@ export const sites = [
   [ipynbTest, 'merge: edits, runs and adds in different cells always merge, the same for either argument order', formatLens, [
     ['  const shared = item => spec.keep || T.get(item[key]) === item ? 0 : 1;', '  const shared = item => T.get(item[key]) === item ? 0 : 1;', 'either argument order gives the same bytes'],
   ]],
+  // A cell's run is the process tree's record of it (kernel-runs.mjs): the notebook names the run, the host
+  // reads its signer and fact there and compares the cell's outputs with the run's reply (notebook-host.mjs)
+  ['scripts/test/notebook-host.test.mjs', "a cell's badge reads its run's record: the signer and fact come from the process tree, and its outputs are compared with the run's reply",
+    'docs/tutorial/templates/desktop/notebook-host.mjs', [
+      [": request.outputs !== run.reply ? 'differs' : ", ' : ', "a cell claiming Ada's run with other outputs is flagged"],
+      [": request.source !== run.source ? 'earlier' : ", ' : ', 'the run\'s output, of an earlier version of the source'],
+      ["factId: typeof run.fact === 'string' ? run.fact : null, mine, output });", 'factId: null, mine, output });', "the signer and fact are the run's, and the output is what it printed"],
+      ['(myKey !== null && run.author === myKey)', 'false', "the run's signer is this device"],
+    ]],
+  ['scripts/test/desktop-trust-ui.test.mjs', "a cell's badge names the run's signer from its key and says whether the output is what the run printed",
+    'docs/tutorial/templates/desktop/trust-ui.mjs', [
+      ["  if (output === 'differs') {", "  if (output === 'differ') {", 'a forged output is flagged, whatever the run itself checked'],
+      ['const who = signer ?? (signerKey ? name(signerKey) : null);', 'const who = signer;', "the signer is named from the run's key"],
+    ]],
   [ipynbTest, 'a notebook has one canonical spelling, keyed by cell id', ipynbLens, [
     ['    for (let k = i; k < j; k++) out.push({ ...cells[k], order: fresh[k - i] });', '    for (let k = i; k < j; k++) out.push(cells[k]);', 'a file without order keys is placed in page order'],
   ]],

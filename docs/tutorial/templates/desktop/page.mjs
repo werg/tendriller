@@ -2801,12 +2801,13 @@ const boot = async () => {
       onContentProgress: (mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
       signals: session.signals ?? null,
       autoCoprocess: () => canWrite(),
-      // A cell's badge, as the terminal's: who signed it, whether this tab ran it, and what was
-      // checked of that run. The run is one fact in its kernel's process tree: no topic's counts
-      // speak for it (trust-ui.mjs `runBadge`); a private kernel runs here.
-      async trust(mode, { by, mine }) {
-        const b = await desktopTrust.runBadge({ signer: by, mine: mine || mode === 'private' });
-        return { state: b.state, label: b.text, tone: b.tone, detail: b.detail };
+      // A cell's badge, as the terminal's: who signed it, whether this tab ran it, what was checked
+      // of that run and whether the cell shows what it printed. The run is one fact in its kernel's
+      // process tree (notebook-host.mjs reads its record): no topic's counts speak for it
+      // (trust-ui.mjs `runBadge`); a private kernel runs here.
+      async trust(mode, { signerKey, factId, mine, output }) {
+        const b = await desktopTrust.runBadge({ signerKey, factId, mine: mine || mode === 'private', output });
+        return { state: b.state, label: b.text, tone: b.tone, detail: b.detail, signer: b.signers };
       },
       async read(mode, pid) {
         const readOne = async (topic, queryFn) => {

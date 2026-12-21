@@ -9,6 +9,7 @@ import { fromIpynb } from '../../docs/tutorial/shared/helpers/ipynb-lens.mjs';
 // A process tree that answers each delivered request with a kernel reply frame.
 // A cell whose source is `plot` displays a 12 KB PNG.
 const PLOT = Buffer.alloc(12 * 1024, 7).toString('base64');
+const digest = text => createHash('sha256').update(text).digest('hex');
 const root = (pid, step) => 'cas:sha256-' + createHash('sha256').update(pid + '/' + step).digest('hex');
 function fakeDesktop({ drive = false } = {}) {
   const procs = {};
@@ -16,7 +17,8 @@ function fakeDesktop({ drive = false } = {}) {
   const log = { simulated: [], submitted: [] };
   const frame = body => '\x1echronolog-kernel/1 ' + JSON.stringify(body) + '\n';
   const kept = proc => proc.stepHistory.push({ step: proc.step, stepId: proc.step, checkpointRoot: proc.checkpointRoot, timeMs: clock.now, stdout: proc.stdout });
-  function apply(state, updates, opId = 'preview') {
+  // A stand-in for the digest of a reply (kernel-runs.mjs replyText; the Desktop's view computes the cell's)
+  function apply(state, updates, opId = 'preview', operation = null) {
     const next = structuredClone(state);
     for (const { command, input: { arguments: args } } of updates) {
       if (command === 'spawn') {
@@ -56,6 +58,9 @@ function fakeDesktop({ drive = false } = {}) {
           ? [{ output_type: 'display_data', data: { 'image/png': PLOT, 'text/plain': '<Figure 1>' }, metadata: {} }]
           : [{ output_type: 'stream', name: 'stdout', text: request.source + ' #' + proc.count + '\n' }];
         proc.stdoutDelta = frame({ type: 'execute_reply', id: request.id, cell: request.cell, status: 'ok', execution_count: proc.count, outputs });
+        // The process tree's record of the run (kernel-runs.mjs): its fact, signer, source and reply
+        proc.kernelRuns = [...(proc.kernelRuns ?? []), { id: request.id, cell: request.cell, source: digest(request.source),
+          fact: digest(opId), author: desk.author, operation, at: clock.now, reply: digest(JSON.stringify(outputs)), count: proc.count, status: 'ok' }];
         proc.stdout += proc.stdoutDelta;
         kept(proc);
         proc.stepHistory.at(-1).count = proc.count;
@@ -84,7 +89,7 @@ function fakeDesktop({ drive = false } = {}) {
         // A refused write (the process tree threw, or a topic moved under an assumption) is not in the log
         for (const { topic, lastOpId } of options.assumes ?? [])
           if (topic === 'procs' && lastOpId !== desk.procsLast) throw Object.assign(Error('ASSUMPTION_FAILED:procs'), { code: 'ASSUMPTION_FAILED' });
-        const next = apply(procs, updates, 'op-' + (log.submitted.length + 1));
+        const next = apply(procs, updates, 'op-' + (log.submitted.length + 1), options.operationId);
         log.submitted.push({ mode, updates, options });
         Object.assign(procs, next);
         desk.procsLast = 'op-' + log.submitted.length;
@@ -242,7 +247,9 @@ test('a run names who ran it and its signed operation, and a large plot is store
   const run = notebookKernels(deps)({ id: 'w1' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'plot' });
   const signed = desk.log.submitted.at(-1).options;
-  assert.deepEqual(first.run, { by: 'Ana', at: signed.authorTimeMs, operationId: signed.operationId });
+  const request = JSON.parse(desk.log.submitted.at(-1).updates.at(-1).input.arguments.data).id;
+  assert.deepEqual(first.run, { pid: first.kernel.pid, request, at: signed.authorTimeMs },
+    'the cell names its run in the process tree, and nothing about who ran it');
   const sha = createHash('sha256').update(Buffer.from(PLOT, 'base64')).digest('hex');
   const ref = { path: `/shared/.notebook-outputs/${sha}.png`, sha256: sha, bytes: 12 * 1024 };
   assert.deepEqual(first.reply.outputs, [{ output_type: 'display_data', data: { 'text/plain': '<Figure 1>' }, metadata: { 'chronolog/files': { 'image/png': ref } } }]);
@@ -260,13 +267,9 @@ test('a run names who ran it and its signed operation, and a large plot is store
   const local = notebookKernels(deps)({ id: 'w2', isLocal: true }, 'private');
   const privateRun = await local({ op: 'execute', cell: 'a', source: 'plot' }).catch(error => error);
   assert.equal(privateRun.reply?.outputs?.[0]?.data?.['image/png'], PLOT, 'a private window keeps its plots in its notebook');
-  assert.deepEqual(await run({ op: 'trust', operationId: signed.operationId }), { state: 'ran-here', label: 'Ran here' }, 'this tab signed it');
-  assert.deepEqual(await run({ op: 'trust', operationId: 'someone-else' }), { state: 'unknown', label: 'Not checked here' });
-  const asked = [];
-  const badged = notebookKernels({ ...deps, trust: async (mode, run) => { asked.push(run); return { state: 'signed', label: 'Signed by Ana · not checked', tone: 'neutral', detail: 'x', extra: 1 }; } });
-  assert.deepEqual(await badged({ id: 'w1' }, 'shared')({ op: 'trust', operationId: 'op-9', by: 'Ana' }),
-    { state: 'signed', label: 'Signed by Ana · not checked', tone: 'neutral', detail: 'x' });
-  assert.deepEqual(asked, [{ operationId: 'op-9', by: 'Ana', mine: false }]);
+  const named = { op: 'trust', pid: first.kernel.pid, request };
+  assert.deepEqual(await run(named), { state: 'ran-here', label: 'Ran here' }, 'this tab signed it');
+  assert.equal((await run({ ...named, request: 'someone-else' })).label, 'No signed run found');
 });
 
 test('as of a time runs the cell on a fork of the kernel from then, and the present kernel stays as it is', async () => {
@@ -813,22 +816,64 @@ test('a lost submission response retains its original error when the kernel adva
 
 test('execute returns inline trust badge directly in the reply without requiring a follow-up trust RPC', async () => {
   const desk = fakeDesktop();
-  let trustCalls = 0;
+  const asked = [];
   const run = notebookKernels({
     ...desk.deps,
     trust: async (_mode, info) => {
-      trustCalls++;
-      return { state: 'ran-here', label: 'Ran here', tone: 'ok', detail: `Signed by ${info.by}` };
+      asked.push(info);
+      return { state: 'ran-here', label: 'Ran in your browser', tone: 'ok', detail: 'You made this.' };
     },
   })({ id: 'w1' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: '1+1' });
-  assert.equal(trustCalls, 1);
-  assert.deepEqual(first.trust, {
-    state: 'ran-here',
-    label: 'Ran here',
-    tone: 'ok',
-    detail: 'Signed by someone',
-  });
+  assert.deepEqual(asked, [{ signerKey: null, factId: null, mine: true, output: 'matches' }],
+    'this tab signed the run, and the cell shows its reply as stored here');
+  assert.deepEqual(first.trust, { state: 'ran-here', label: 'Ran in your browser', tone: 'ok', detail: 'You made this.' });
+});
+
+test("a cell's badge reads its run's record: the signer and fact come from the process tree, and its outputs are compared with the run's reply", async () => {
+  const desk = fakeDesktop();
+  const asked = [];
+  const deps = { ...desk.deps, trust: async (_mode, info) => { asked.push(info); return { state: 'signed', label: 'Signed', signer: 'Ada', extra: 1 }; } };
+  // Ada's device runs a cell; Bo's Desktop opens the notebook
+  desk.author = 'ada-key';
+  const ada = await notebookKernels(deps)({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'a', source: 'hello' });
+  const record = desk.procs[ada.kernel.pid].kernelRuns.at(-1);
+  desk.author = 'bo-key';
+  const bo = notebookKernels(deps)({ id: 'w1' }, 'shared');
+  const outputs = digest(JSON.stringify([{ output_type: 'stream', name: 'stdout', text: 'hello #1\n' }]));
+  const check = async (cell, label) => {
+    asked.length = 0;
+    const answer = await bo({ op: 'trust', pid: ada.run.pid, request: ada.run.request, ...cell });
+    assert.equal(asked.length, 1, label);
+    return [asked[0], answer];
+  };
+
+  const [honest, answer] = await check({ outputs, source: digest('hello') }, 'an honest cell');
+  assert.deepEqual(honest, { signerKey: 'ada-key', factId: record.fact, mine: false, output: 'matches' },
+    "the signer and fact are the run's, and the output is what it printed");
+  assert.deepEqual(answer, { state: 'signed', label: 'Signed', signer: 'Ada' }, 'the answer carries its words and the signer only');
+
+  const [forged] = await check({ outputs: digest('20600'), source: digest('hello') }, 'a forged output');
+  assert.deepEqual([forged.signerKey, forged.output], ['ada-key', 'differs'], "a cell claiming Ada's run with other outputs is flagged");
+  const [earlier] = await check({ outputs, source: digest('hello!') }, 'an edited source');
+  assert.equal(earlier.output, 'earlier', "the run's output, of an earlier version of the source");
+  const [unchecked] = await check({ outputs: null, source: digest('hello') }, 'a plot not on the drive');
+  assert.equal(unchecked.output, 'unchecked');
+
+  // A document names the runner's words, never who ran: a `by` it carries is not read
+  const claimed = await bo({ op: 'trust', pid: ada.run.pid, request: ada.run.request, outputs, source: digest('hello'), by: 'Mallory', signerKey: 'mallory-key' });
+  assert.deepEqual(asked.at(-1).signerKey, 'ada-key', "the document's claims about the signer are not read");
+  assert.equal(claimed.signer, 'Ada');
+  const missing = await bo({ op: 'trust', pid: ada.run.pid, request: 'made-up', outputs, source: digest('hello') });
+  assert.deepEqual([missing.state, missing.label], ['unknown', 'No signed run found'], 'a run the kernel does not record is no run');
+  assert.throws(() => kernelRequest({ op: 'trust', operationId: 'op-1', by: 'Ada' }), error => error.code === 'kernel:invalid_request',
+    'a run is named by its kernel and request');
+
+  // Ada's own Desktop knows the run as its own
+  desk.author = 'ada-key';
+  asked.length = 0;
+  await notebookKernels(deps)({ id: 'w1' }, 'shared')({ op: 'trust', pid: ada.run.pid, request: ada.run.request, outputs, source: digest('hello') });
+  assert.equal(asked[0].mine, true, "the run's signer is this device");
 });
 
 test('window-level subscription pushes live running status even on the very first run before any kernel pid exists', async () => {

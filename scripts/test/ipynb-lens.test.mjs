@@ -22,10 +22,11 @@ const cell = (doc, id) => doc.cells.find(item => item.id === id);
 const edit = (doc, id, change) => lens.document({ ...doc, cells: doc.cells.map(item => item.id === id ? { ...item, ...change } : item) });
 const kernel = (step, extra = {}) => ({ pid: 'nb-win-1-a', window: 'win-1', incarnation: 1, step,
   checkpointRoot: 'cas:sha256-' + String(step).padStart(64, '0'), count: step, implementation: 'python', python: '3.13.17', ...extra });
-// A run records who ran it, when, and which source it executed (run.of).
+// A run names its record in the kernel's process tree (pid and request: who ran it is read there,
+// never from the document), when it ran, and which source it executed (run.of).
 const ran = (doc, id, count, text, step = count, by = 'Ada', at = 1765700000000 + step) => lens.document({
   ...edit(doc, id, { execution_count: count, outputs: [{ output_type: 'execute_result', execution_count: count, data: { 'text/plain': text }, metadata: {} }],
-    run: { by, at, operationId: 'op-' + by + '-' + step, of: sourceStamp(cell(doc, id).source) } }),
+    run: { pid: 'nb-w-1', request: 'r-' + by + '-' + step, at, of: sourceStamp(cell(doc, id).source) } }),
   kernel: kernel(step),
 });
 const bytes = doc => new TextEncoder().encode(canonicalText(doc));
@@ -212,16 +213,19 @@ test('merge: runs follow their outputs; a run of a source changed meanwhile is k
   assert.equal(total.source, 'len(rows)');
   assert.equal(total.outputs[0].data['text/plain'], '20600', 'the run is not lost');
   assert.notEqual(total.run.of, sourceStamp(total.source), 'and it reads as stale');
+  assert.equal(total.run.request, 'r-Ada-1', 'still naming the run that printed it');
   assert.equal(total.run.of, sourceStamp(cell(doc, 'total').source));
   // Both ran the same cell: the later run and the later kernel step
   const runs = await both(doc, ran(doc, 'total', 1, '20600', 1, 'Ada'), ran(doc, 'total', 2, '20601', 2, 'Bob'));
   assert.equal(cell(runs.value, 'total').outputs[0].data['text/plain'], '20601', 'the later run');
-  assert.equal(cell(runs.value, 'total').run.by, 'Bob');
+  assert.deepEqual(cell(runs.value, 'total').run, cell(ran(doc, 'total', 2, '20601', 2, 'Bob'), 'total').run, 'with the reference to its run, whole');
   assert.deepEqual(runs.value.kernel, kernel(2), 'the later kernel step');
   // Runs of different cells: both outputs, the later kernel step
   const cells = await both(doc, ran(doc, 'load', 1, '', 1), ran(doc, 'total', 2, '20600', 2));
   assert.equal(cell(cells.value, 'load').execution_count, 1);
   assert.equal(cell(cells.value, 'total').outputs[0].data['text/plain'], '20600');
+  assert.deepEqual([cell(cells.value, 'load').run.request, cell(cells.value, 'total').run.request], ['r-Ada-1', 'r-Ada-2'],
+    'merged cells keep the references to their runs');
   assert.deepEqual(cells.value.kernel, kernel(2));
   // A run of the merged source beats a later run of the old one
   const edited = ran(edit(doc, 'total', { source: 'len(rows)' }), 'total', 1, '6', 1);

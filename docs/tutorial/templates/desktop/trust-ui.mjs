@@ -373,6 +373,35 @@ const COACH_SEEN = 'chronolog-desktop.trust-coach-seen';
  */
 export const COACH_TEXT = 'See what your browser ran, trusted and checked — open to see how each result is known.';
 
+/**
+ * A run's badge `b` with how the cell's output compares with the run's recorded reply: `matches`,
+ * `earlier` (the run's reply, of an earlier version of the cell's source), `differs` (not what the
+ * run printed: changed afterwards, or another run's), `unchecked` (a plot is not on this drive
+ * yet) or `pending` (the run has no reply yet); null leaves `b` as it is.
+ */
+export function runOutput(b, output, who = null) {
+  if (!output) return b;
+  const theirs = who ? `${who}'s run` : 'the run';
+  if (output === 'differs') {
+    return Object.freeze({ ...b, state: 'differs', tone: 'danger', text: `Output differs from ${theirs}`, canVerify: false,
+      detail: `${b.text}. This cell's output is not what ${theirs} printed: it was changed after the run, or the cell names another run's output.` });
+  }
+  const signed = b.state === 'signed' ? b.text.replace(/ · not checked$/u, '') : b.text;
+  if (output === 'matches') {
+    if (b.state === 'ran-here' && !who) return b;
+    return Object.freeze({ ...b, text: b.state === 'signed' ? `${signed} · output matches their run` : `${b.text} · output matches`,
+      detail: `${b.detail} The cell's output is what the signed run printed.` });
+  }
+  const suffix = { earlier: 'output of an earlier version', unchecked: 'output not compared', pending: 'run not finished' }[output];
+  const why = { earlier: 'The output is what the signed run printed, for an earlier version of this cell\'s source.',
+    unchecked: 'A plot in this output is not on the drive here yet, so it was not compared with the run.',
+    pending: 'The run has not printed its reply yet.' }[output];
+  return suffix ? Object.freeze({ ...b, text: `${signed} · ${suffix}`, detail: `${b.detail} ${why}` }) : b;
+}
+
+/**
+ * @param {{ session?: any, demand?: any, windows?: (...args: any[]) => any, doc?: Document }} options
+ */
 export function createDesktopTrust({ session, demand, windows = () => [], doc = document }) {
   const me = () => session()?.publicKeyHex ?? null;
   let tray = null, coach = null, coachKeys = null;
@@ -424,11 +453,15 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
   return {
     name,
     /**
-     * A run's badge (a Notebook cell's): who signed it, whether this tab ran it (`mine`), and its own
-     * fact's evidence when it names one (`factId`). Never another run's: a topic's counts are not.
+     * A run's badge (a Notebook cell's): who signed it (`signerKey`, the run fact's author, or a
+     * `signer` name), whether this tab ran it (`mine`), its own fact's evidence when it names one
+     * (`factId`), and how the cell's output compares with the run's reply (`output`, `runOutput`).
+     * Never another run's: a topic's counts are not.
      */
-    runBadge: async ({ signer = null, mine = false, factId = null } = {}) =>
-      trustBadge({ signer, mine, attestation: await evidenceOf(factId) }, { name }),
+    runBadge: async ({ signer = null, signerKey = null, mine = false, factId = null, output = null } = {}) => {
+      const who = signer ?? (signerKey ? name(signerKey) : null);
+      return runOutput(trustBadge({ signer: who, signerKey, mine, attestation: await evidenceOf(factId) }, { name }), output, who);
+    },
     /** This tab submitted `operationId` (its device ran it). */
     submitted: operationId => { submitted.add(operationId); },
     /** The strip under a shared terminal; `rows()` its journal rows. Returns `{ update }`. */
