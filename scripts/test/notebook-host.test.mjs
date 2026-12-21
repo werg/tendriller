@@ -702,6 +702,7 @@ test('ensureWarmNotebookKernel pre-boots tpl-python-kernel once and reuses it on
           const a = u.input.arguments;
           procs[a.pid] = {
             pid: a.pid, descriptorRef: a.descriptorRef, status: 'waiting', waitReason: 'stdin',
+            sharedTemplate: a.pid.startsWith('tpl-'), argv: a.argv, env: a.env, cwd: a.cwd, permissions: a.permissions,
             step: 1, checkpointRoot: 'cas:sha256-' + '1'.repeat(64),
             stdout: '\x1echronolog-kernel/1 ' + JSON.stringify({ type: 'ready', implementation: 'python', python: '3.13' }) + '\n',
           };

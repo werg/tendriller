@@ -380,9 +380,19 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     bound = true;
     return done;
   }
-  const put = async (bytes, mediaType) => session.content.put(bytes, (await isPrivateLog())
-    ? { visibility: 'private', deduplicate: true, mediaType }
-    : { visibility: 'public', mediaType });
+  const put = async (bytes, mediaType) => {
+    const privateLog = await isPrivateLog();
+    if (!privateLog) return session.content.put(bytes, { visibility: 'public', mediaType });
+    const m = await sourceMeta();
+    const domains = session?.session?.domains ?? session?.domains ?? session?.genesis?.domains ?? null;
+    const domainSpec = Array.isArray(domains)
+      ? (domains.find(d => d?.domain === m.domain) ?? domains.find(d => d?.isDefaultDomain))
+      : null;
+    const group = (typeof m.group === 'string' && m.group) ? m.group
+      : (typeof domainSpec?.privacy?.content?.group === 'string' && domainSpec.privacy.content.group) ? domainSpec.privacy.content.group
+      : undefined;
+    return session.content.put(bytes, { visibility: 'private', ...(group ? { group } : {}), deduplicate: true, mediaType });
+  };
 
   async function fetchVerified(ref, type, sha) {
     if (!ref) throw failure('source_object_unavailable', `No content reference for ${type} ${sha}`);

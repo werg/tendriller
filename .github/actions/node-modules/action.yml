@@ -56,17 +56,14 @@ runs:
         path: ${{ steps.identity.outputs.npm-cache }}
         key: npm-cache-v1-${{ runner.os }}-${{ steps.identity.outputs.lock }}
         restore-keys: npm-cache-v1-${{ runner.os }}-
-    # The image tarballs package.json installs from test/artifacts/external/ (not in git), as
-    # .github/actions/external-artifacts fetches them. Inline, not that action: a local action's
-    # path resolves against the workspace, which is not this checkout when a job checks out into
-    # a subdirectory (agent-onboarding's core/)
-    - if: steps.restore.outputs.cache-hit != 'true'
-      uses: actions/cache@v4
+    # The image and upstream tarballs package.json installs from test/artifacts/external/ (not in git),
+    # as .github/actions/external-artifacts fetches them. Run even on a node_modules cache hit because
+    # packaging and pin-verification tests read test/artifacts/external/*.tgz directly.
+    - uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/tendriller-artifacts
         key: tendriller-artifacts-v1-${{ hashFiles(format('{0}/test/artifacts/external.json', inputs.directory)) }}
-    - if: steps.restore.outputs.cache-hit != 'true'
-      shell: bash
+    - shell: bash
       working-directory: ${{ inputs.directory }}
       env:
         TENDRILLER_ARTIFACT_CACHE: ${{ runner.temp }}/tendriller-artifacts

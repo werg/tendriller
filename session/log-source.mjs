@@ -24,8 +24,12 @@ export function sourceState(app, topic = PAGE_SOURCE_TOPIC) {
   const available = known.has(topic) || (topic.startsWith('repo.') && app.genesis.domains.some(d => d.isDefaultDomain));
   const binding = app.session.authority?.latest().registers.bindings?.get(topic);
   const bound = Boolean(binding && binding.exportName === SOURCE_BINDING.export);
+  const topicDomain = app.genesis.domains.find(d => d.topics.includes(topic)) ?? app.genesis.domains.find(d => d.isDefaultDomain) ?? null;
+  const label = topicDomain ? domainLabel(topicDomain) : null;
   return {
     log: true, topic,
+    ...(topicDomain ? { domain: topicDomain.domain } : {}),
+    ...(label && label !== 'public' ? { group: label } : {}),
     sealed: app.session.authority?.latest().registers.isSealed?.('bind', topic) === true,
     repositories: [...known].filter(t => t === PAGE_SOURCE_TOPIC || t.startsWith('repo.')).sort(),
     logId: app.genesis.logId,
