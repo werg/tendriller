@@ -98,13 +98,16 @@ test('a phone swipe may start on a title-bar button: it switches windows and the
   const source = { dataset: { winId: 'terminal' }, classList: { add() {}, remove() {} }, style: { setProperty() {}, removeProperty() {} } };
   const bar = { closest: s => (s === '.wm-window' ? source : null), setPointerCapture() {} };
   const maximise = { closest: s => (s === '.wm-titlebar' ? bar : s.includes('button') ? maximise : null) };
-  mountTouchWm({ desktop, swap() {}, doc, win });
+  const focused = [];
+  mountTouchWm({ desktop, swap() {}, focus: id => focused.push(id), doc, win });
   const pointer = (type, x) => Object.defineProperties(Object.assign(new Event(type), { pointerType: 'touch', isPrimary: true, pointerId: 1, clientX: x, clientY: 100 }),
     { target: { value: maximise } });
   desktop.dispatchEvent(pointer('pointerdown', 300));
   desktop.dispatchEvent(pointer('pointermove', 200));
   desktop.dispatchEvent(pointer('pointerup', 100));
-  assert.deepEqual(pressed, ['agent'], 'the swipe went to the next window, never to Welcome');
+  // It focuses the window, never clicks its button: a stacked button (two terminals) opens a menu
+  assert.deepEqual(focused, ['agent'], 'the swipe went to the next window, never to Welcome');
+  assert.deepEqual(pressed, [], 'no taskbar button is pressed');
   // The click the browser sends after the swipe, to the button it started on, is swallowed
   const late = new Event('click', { cancelable: true });
   doc.dispatchEvent(late);

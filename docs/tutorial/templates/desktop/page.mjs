@@ -2165,7 +2165,7 @@ const boot = async () => {
   renderScenes();
   desktop.addEventListener('pointerdown', () => closeDesktopDock());
   // Touch: drag a title bar to swap panes, swipe it to switch windows on a phone, the soft keyboard, the terminal key bar.
-  mountTouchWm({ desktop, swap: placeWindowIntoSlot });
+  mountTouchWm({ desktop, swap: placeWindowIntoSlot, focus: id => wmFocus(id) });
   mountKeyBar();
   // Draggable split divider between the two visible panes
   const splitResizer = $('split-resizer');
