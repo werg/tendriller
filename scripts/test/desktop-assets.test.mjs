@@ -5,7 +5,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { assetUrl, pageScopeBase } from '../../docs/tutorial/templates/desktop/app-assets.mjs';
+import { assetUrl, pageScopeBase, unpackAsset } from '../../docs/tutorial/templates/desktop/app-assets.mjs';
+import { EXTERNAL_DESKTOP_ASSETS } from '../../docs/tutorial/templates/desktop/desktop-assets.mjs';
 import { declaredDesktopAssets, ensureLocalDesktopAssets, publishDesktopAssets } from '../publish-runtime.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -72,6 +73,18 @@ test('pageScopeBase and assetUrl resolve content-addressed _tendril/assets URLs 
     assetUrl('fifteen', { externalAssets, moduleUrl: 'https://chronolog-os.tendriller.site/_publications/3/runtime-chunk-ABC.mjs' }),
     'https://chronolog-os.tendriller.site/_publications/3/fifteen.json',
   );
+});
+
+test('an external app bundle the host lacks is asked for once, at its content address, and named in the error', async t => {
+  // Chess's bundle is never in the release (build.mjs leaves it out): a second try at the release's
+  // own path could only answer 404 too
+  const asked = [];
+  const fetch = globalThis.fetch;
+  globalThis.fetch = async url => { asked.push(String(url)); return new Response('missing', { status: 404 }); };
+  t.after(() => { globalThis.fetch = fetch; });
+  await assert.rejects(unpackAsset('chess', 0), /This page's host does not hold the app bundle chess\.json \(404\)/u);
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].endsWith(`/_tendril/assets/${EXTERNAL_DESKTOP_ASSETS['chess.json'].sha256}/chess.json`), asked[0]);
 });
 
 test('publishDesktopAssets uploads only missing or mismatched objects and fails closed on integrity mismatch', async t => {
