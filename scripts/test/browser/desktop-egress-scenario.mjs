@@ -142,6 +142,12 @@ export async function checkNotebookPip(a, b, { window, book }) {
     await editor.pressSequentially(source);
     await editor.press('Shift+Enter');
   };
+  // Bob adds his cell to the notebook as Ada left it (her `import matplotlib` and its output). A save made at
+  // an older checkpoint is refused as stale; the Desktop merges it only while nothing was typed since, and
+  // keeps one typed over for recovery ("Edit kept in Apps → Resume"). Then the cell never joins the
+  // notebook, Bob's %pip never runs and Ada is never asked.
+  await expect(book(window(b)).locator('.outputs').filter({ hasText: 'matplotlib is not installed in this OS' }))
+    .toHaveCount(1, { timeout: 60_000 });
   await runNew(b, '%pip install tinyhello');
   await expect(dialog(a)).toContainText('Allow the Python notebook to use the network?', { timeout: 120_000 });
   await expect(dialog(a).locator('.egress-url')).toHaveText(INDEX_URL);
