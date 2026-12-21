@@ -613,6 +613,10 @@
         "kind": "opt-in",
         "why": "background (void): after a reload, re-attaches the settlement listener of an unsettled shared save so its device copy is dropped or offered back in Resume; the window opens and shows the save at once"
       },
+      "docs/tutorial/shared/helpers/hub-tools.mjs: const finalized = await session.queryFinal('hub', { query: 'hubView', arguments: null });": {
+        "kind": "opt-in",
+        "why": "security boundary: executable hub tool descriptors require a finalized hub prefix so provisional/offline writes on sibling topics never block or spoof approved tool views"
+      },
       "docs/tutorial/templates/desktop/shared-points.mjs: if (onSettled) void Promise.resolve().then(() => op.finalized()).then(onSettled, () => {});": {
         "kind": "opt-in",
         "why": "background (void) and opt-in by onSettled: the save returns on materialized(); only a caller keeping a device copy listens for settlement"
