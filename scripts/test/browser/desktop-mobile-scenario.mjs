@@ -74,7 +74,9 @@ export async function checkMobile(owner, phone, { launch }) {
   // program waits (here for a line). Its handler exits with status 7: SIGINT, not the Stop button's kill.
   await phone.keyboard.type(`python3 -c 'import signal; signal.signal(signal.SIGINT, lambda *a: exit(7)); print("waiting", flush=True); input()'`);
   await phone.keyboard.press('Enter');
-  await shell.locator('.cterm-screen', { hasText: 'waiting' }).waitFor({ state: 'attached', timeout: 120_000 });
+  // The program's own line, not the typed command (which says "waiting" too): a Ctrl-C before the
+  // program runs stops the command instead ("^C Stopped. Nothing was recorded.")
+  await shell.locator('.cterm-screen', { hasText: /(?:^|\n)waiting\r?(?:\n|$)/u }).waitFor({ state: 'attached', timeout: 120_000 });
   await phone.locator('.term-key[data-key="ctrl-c"]').tap();
   await shell.locator('.cterm-screen', { hasText: /\[python3-\w+\] exited with status 7/u }).waitFor({ state: 'attached', timeout: 60_000 });
   // Ada sees the same stop on her desktop.
