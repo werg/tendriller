@@ -387,7 +387,11 @@ export function createShellWindowMounter(ctx) {
           if (effect.mode === 'job' && effect.argv) {
             const program = effect.program || effect.argv[0].split('/').pop();
             const needsHttp = effect.effects?.includes('http');
-            if (win.isLocal && needsHttp) {
+            // Pure network commands (`curl`, `wget`, `git-https`, `pip`, `npm`) require a Shared terminal
+            // so network approvals and receipts are recorded in the log; interactive interpreters (`python`)
+            // declare optional `'http'` alongside `'tty'` and must run locally in Private mode too.
+            const httpOnly = needsHttp && !effect.effects?.includes('tty');
+            if (win.isLocal && httpOnly) {
               term.appendBlock({
                 command: raw,
                 text: `Network commands (${program}) run in a Shared terminal so approvals and responses are recorded in the workspace log.\nOpen a Shared terminal to run: ${cmd}`,
@@ -396,7 +400,7 @@ export function createShellWindowMounter(ctx) {
               });
               return;
             }
-            report(needsHttp
+            report(needsHttp && !win.isLocal
               ? `Starting ${program} (network approval if needed)…`
               : (win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`));
             return await startJob(effect.argv, raw, beforePrompt, { signal: stop.signal });

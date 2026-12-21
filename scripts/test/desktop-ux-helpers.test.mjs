@@ -334,6 +334,8 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(simSrc, /Play 4-player multiplayer/u);
   assert.doesNotMatch(html, />[^<]*(?:Freedoom|co-op)[^<]*</iu, 'Doom Clone copy replaces Freedoom and co-op text in index.html');
   assert.doesNotMatch(simSrc, /Enter Co-op|Join Co-op|P2P CO-OP|Play 4-player co-op|Play Freedoom/u, 'Doom Clone copy removes Freedoom/co-op wording in simulation-view.mjs');
+  const shellWinSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shell-window.mjs', import.meta.url), 'utf8');
+  assert.match(shellWinSrc, /const httpOnly = needsHttp && !effect\.effects\?\.includes\('tty'\);/u, 'Private terminal allows interactive tty+http jobs like python (including #launch-demo)');
   assert.match(simSrc, /uploadCooldownUntil/u, 'simulation snapshots/tapes back off calmly on rate limit');
   const simCatSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-catalog.mjs', import.meta.url), 'utf8');
   assert.match(simCatSrc, /segment:\s*525\b/u, 'Freedoom durable log segment is 15s (525 ticks) for 10-15x lighter log use');
