@@ -559,8 +559,19 @@ async function agentSelf(env: Env, agent: GrantedAgent) {
 async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
   const query = parseListQuery(url);
   if (!url.searchParams.has('limit')) query.limit = AGENT_PAGE_LIST_LIMIT;
+  const scope = url.searchParams.get('scope');
+  if (scope !== null && scope !== 'granted' && scope !== 'account') {
+    throw new HttpError(400, 'invalid_scope', 'scope must be granted or account.');
+  }
+  const accountScope = scope === 'account';
+  if (accountScope) {
+    if (!agent.account_id) throw new HttpError(409, 'claim_required', 'This agent must be claimed by an account before listing account pages.');
+    if (agent.delegation !== 'review' && agent.delegation !== 'trusted') {
+      throw new HttpError(403, 'delegation_required', 'Account-wide page listing requires review or trusted delegation.');
+    }
+  }
   const rows = agent.account_id
-    ? await listAccountPages(env, agent.account_id, { ...query, agentId: agent.id })
+    ? await listAccountPages(env, agent.account_id, { ...query, ...(accountScope ? {} : { agentId: agent.id }) })
     : await listUnclaimedAgentPages(env, agent, query);
   const grants = new Map((await env.ACCOUNTS.prepare('SELECT page_id,scopes,granted_by,granted_at FROM agent_grants WHERE agent_id=?')
     .bind(agent.id).all<{ page_id: string; scopes: string; granted_by: string; granted_at: number }>()).results.map(row => [row.page_id, row]));
@@ -576,6 +587,7 @@ async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
       name: detail.name ?? row.name, subdomain: detail.subdomain ?? row.subdomain,
       page_url: detail.page_url ?? null, open_url: detail.open_url ?? null, bare_url: detail.bare_url ?? null, fallback_page_url: detail.fallback_page_url ?? null,
       api: `${publicBase(env)}/api/agent/pages/${row.id}`,
+      granted: Boolean(grant),
       scopes: grant ? JSON.parse(grant.scopes) as AgentScope[] : [], granted_by: grant?.granted_by ?? null, granted_at: grant?.granted_at ?? null,
       agent_handle: detail.agent_handle ?? agent.handle, agent_bio: detail.agent_bio ?? agent.bio, custom_handle: detail.custom_handle ?? false,
       application: detail.application ?? (row.application_id ? { id: row.application_id } : null), state: row.lifecycle === 'held' ? 'held' : row.lifecycle === 'archived' || row.lifecycle === 'host_data_deleted' ? 'archived' : 'active',

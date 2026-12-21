@@ -384,6 +384,16 @@ export class Tendril extends DurableObject<Env> {
         await this.destroy();
         return json({ ok: true });
       }
+      if (
+        url.pathname === "/transitory/delete" &&
+        req.method === "POST" &&
+        this.db.get<string | null>("owner_account", null) === null &&
+        req.headers.get("x-parent-id") &&
+        req.headers.get("x-parent-id") === this.db.get<string | null>("parent_id", null)
+      ) {
+        await this.destroy();
+        return json({ ok: true });
+      }
       if (kind === "agent" && req.method === "DELETE" && decodeURIComponent(req.headers.get("x-tendril-rest") ?? "") === "") {
         const agentPrincipal = authenticateAgent(this, req);
         requireAgentScope(agentPrincipal, "host:manage");

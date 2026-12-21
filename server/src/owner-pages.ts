@@ -362,3 +362,44 @@ export async function findAllocatedPage(env: Env, accountId: string, application
     version: summary.version, application: summary.application,
     lifetime: summary.lifetime === 'ephemeral' ? 'ephemeral' : 'ad_hoc', expires_at: summary.expires_at ?? null };
 }
+
+/**
+ * Permanently delete all unowned anonymous transitory shared rooms (`owner_account IS NULL`)
+ * forked from `parentId`. Only the owner of `parentId` may invoke this.
+ */
+export async function purgeTransitoryChildren(
+  env: Env,
+  accountId: string,
+  parentId: string,
+): Promise<{ parentId: string; deleted: string[]; failed: string[] }> {
+  if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
+  const owned = await env.ACCOUNTS.prepare('SELECT 1 FROM tendrils WHERE id = ? AND owner_account = ?')
+    .bind(parentId, accountId)
+    .first();
+  if (!owned) throw new HttpError(404, 'not_found', 'No such page');
+  const deleted: string[] = [];
+  const failed: string[] = [];
+  const seen = new Set<string>();
+  for (;;) {
+    const rows = await env.ACCOUNTS.prepare(
+      `SELECT id FROM tendrils WHERE owner_account IS NULL AND json_extract(summary_json, '$.parent_id') = ? LIMIT 100`,
+    ).bind(parentId).all<{ id: string }>();
+    const batch = rows.results.map(r => r.id).filter(id => !seen.has(id));
+    if (batch.length === 0) break;
+    for (const id of batch) seen.add(id);
+    await Promise.all(batch.map(async id => {
+      try {
+        const res = await pageStub(env, id).fetch(new Request('https://tendril.internal/transitory/delete', {
+          method: 'POST',
+          headers: { 'x-parent-id': parentId },
+        }));
+        await res.body?.cancel();
+        if (res.ok) deleted.push(id);
+        else failed.push(id);
+      } catch {
+        failed.push(id);
+      }
+    }));
+  }
+  return { parentId, deleted, failed };
+}

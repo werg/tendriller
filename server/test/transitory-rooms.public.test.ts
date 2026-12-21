@@ -398,3 +398,69 @@ it('a released 24-hour tryout page is not a transitory room: no anonymous visito
   });
   expect(seen).toEqual({ room: true, released: false, owned: false });
 });
+
+it('owner and trusted agent can purge all anonymous transitory child rooms on demand', async () => {
+  const { newAgentId, newAgentToken } = await import('../src/ids');
+  const { agentReq } = await import('./helpers');
+  const parent = await publishPublicDemoPage();
+  const parentOrigin = new URL(parent.page_url).origin;
+
+  const createRoom = async (requestId: string, name: string, visibility: 'open' | 'closed') => {
+    const res = await req(`${parentOrigin}/_tendril/forks`, {
+      method: 'POST',
+      anonymous: true,
+      headers: { Origin: parentOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId, name, mode: 'closed', announce: visibility === 'open', keepParentWriters: false, transitory: true, visibility }),
+    });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return res.json<{ id: string }>();
+  };
+
+  const openRoom = await createRoom('purge-open-1', 'Open Room', 'open');
+  const closedRoom = await createRoom('purge-closed-1', 'Closed Room', 'closed');
+
+  // Anonymous visitor cannot purge the parent's transitory rooms.
+  const anonPurge = await req(`${parentOrigin}/_tendril/transitory-rooms`, {
+    method: 'DELETE',
+    anonymous: true,
+    headers: { Origin: parentOrigin },
+  });
+  expect(anonPurge.status).toBe(403);
+
+  // Page owner purges both open and closed anonymous rooms via DELETE _tendril/transitory-rooms.
+  const ownerPurge = await req(`${parentOrigin}/_tendril/transitory-rooms`, {
+    method: 'DELETE',
+    headers: { Origin: parentOrigin, ...ownerHeaders(parent.page_url) },
+  });
+  expect(ownerPurge.status, await ownerPurge.clone().text()).toBe(200);
+  const purged = await ownerPurge.json<{ parentId: string; deleted: string[]; failed: string[] }>();
+  expect(purged.parentId).toBe(parent.id);
+  expect(purged.failed).toEqual([]);
+  expect(purged.deleted.sort()).toEqual([openRoom.id, closedRoom.id].sort());
+
+  // Both child rows are gone from D1 and removed from parent's announced forks list.
+  const remaining = await env.ACCOUNTS.prepare(
+    `SELECT id FROM tendrils WHERE owner_account IS NULL AND json_extract(summary_json, '$.parent_id') = ?`,
+  ).bind(parent.id).all<{ id: string }>();
+  expect(remaining.results).toEqual([]);
+  const forksRes = await req(`${parentOrigin}/_tendril/forks`, { anonymous: true });
+  const forks = await forksRes.json<{ forks: { id: string }[] }>();
+  expect(forks.forks).toEqual([]);
+
+  // Trusted delegated agent can also purge via POST /api/agent/actions page.purge_transitory_rooms.
+  const thirdRoom = await createRoom('purge-agent-3', 'Agent Purged Room', 'open');
+  const token = newAgentToken();
+  const agentId = newAgentId();
+  await env.ACCOUNTS.prepare(
+    'INSERT INTO agents(id,account_id,handle,token_hash,public_key,wrap_key,delegation,created_at,claimed_at) VALUES (?,?,?,?,?,?,?,?,?)',
+  ).bind(agentId, parent.account, 'purger-' + agentId.slice(-6), await sha256Hex(token), 'A'.repeat(2603), 'a'.repeat(2368), 'trusted', Date.now(), Date.now()).run();
+  const actionRes = await agentReq(token, 'POST', '/api/agent/actions', {
+    action: 'page.purge_transitory_rooms',
+    params: { pageId: parent.id },
+  });
+  expect(actionRes.status, await actionRes.clone().text()).toBe(200);
+  const actionBody = await actionRes.json<{ state: string; result: { deleted: string[]; failed: string[] } }>();
+  expect(actionBody.state).toBe('completed');
+  expect(actionBody.result.failed).toEqual([]);
+  expect(actionBody.result.deleted).toEqual([thirdRoom.id]);
+});

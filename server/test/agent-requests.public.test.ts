@@ -285,3 +285,33 @@ it('decline, expiry, revocation and missing GitHub identity guard pending action
   expect((await decide(rev.reviewUrl, 'approve')).status).toBe(404);
   expect((await ask({ action: 'team.create', params: { slug: 'after-rev' } })).status).toBe(401);
 });
+
+it('GET /api/agent/pages?scope=account lists all account pages for review/trusted agents only', async () => {
+  const owner = await createAccountSession('scope-list@tendriller.example');
+  const creator = await fixture(owner, 'scoped');
+  const manager = await fixture(owner, 'trusted');
+  const reviewer = await fixture(owner, 'review');
+
+  // Creator creates a page (granted only to creator, NOT to manager or reviewer).
+  const created = await createOwnedPage(creator.token, 'Ungranted Browser Page');
+  const mgrOwn = await createOwnedPage(manager.token, 'Manager Own Page');
+
+  // Scoped agent cannot use scope=account.
+  expect((await agentReq(creator.token, 'GET', '/api/agent/pages?scope=account')).status).toBe(403);
+  expect((await agentReq(manager.token, 'GET', '/api/agent/pages?scope=bogus')).status).toBe(400);
+
+  // Default scope remains granted-only so `tendril agent run` never attaches to ungranted pages.
+  const defaultList = await (await agentReq(manager.token, 'GET', '/api/agent/pages')).json<{ pages: { id: string; granted: boolean }[] }>();
+  expect(defaultList.pages.map(p => p.id)).toEqual([mgrOwn.id]);
+  expect(defaultList.pages[0]?.granted).toBe(true);
+
+  // `scope=account` returns every page owned by the account for both `trusted` and `review` agents.
+  for (const agent of [manager, reviewer]) {
+    const accountList = await (await agentReq(agent.token, 'GET', '/api/agent/pages?scope=account')).json<{ pages: { id: string; granted: boolean; scopes: string[] }[] }>();
+    const byId = new Map(accountList.pages.map(p => [p.id, p]));
+    expect(byId.has(created.id)).toBe(true);
+    expect(byId.has(mgrOwn.id)).toBe(true);
+    expect(byId.get(created.id)?.granted).toBe(false);
+    expect(byId.get(created.id)?.scopes).toEqual([]);
+  }
+});
