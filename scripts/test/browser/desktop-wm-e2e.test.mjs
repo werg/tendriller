@@ -1215,8 +1215,18 @@ async function checkCoop(a, b) {
   await b.waitForFunction(() => window.fixtureReader());
   await checkFabric(a, b);
   await checkDirectApps(a, b);
-  // B became a writer with the game's window open (it arrives with the admission, before B may write):
-  // the page made B a player as it makes an opener one (sim-lobby `seatsItself`), pressing nothing
+  // B sees A's game as a card first: a 14 MB bundle downloads only when B opens it. The card says who
+  // plays and that there is room, never places; one ▶ Join Game loads it, and opening the view makes
+  // B a player as it makes an opener one (sim-lobby `seatsItself`, mounting), with no further press.
+  // The other half of that rule, gaining write access while the view is already mounted, cannot
+  // happen here (B reads nothing of the private room before it is admitted): sim-lobby.test.mjs covers it
+  const card = b.locator('.wm-window.shared[data-app-name="freedoom"] .observed-card');
+  await card.waitFor({ state: 'attached', timeout: 60000 });
+  await expect(card.locator('.observed-facts')).toContainText(/ is playing · room for 3 more/u, { timeout: 30000 });
+  assert.doesNotMatch(await card.textContent(), /\bP\d+\b|\bseats?\b/iu, 'the card never names places');
+  const join = card.locator('[data-action="open-observed"]');
+  await expect(join).toHaveText('▶ Join Game');
+  await join.evaluate(el => el.click());
   await sitsAt(b, app, 1);
   await expect(view(b).locator('.sim-role')).toContainText("You're playing");
   await openMore(view(b));
