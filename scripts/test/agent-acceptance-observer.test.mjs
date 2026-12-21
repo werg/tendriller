@@ -7,6 +7,7 @@ import { sessionMeasurement, verifyOperationHistory, verifiedAuthority, nativeMe
 import { StarterObserver, verifyBrowserPublication, verifyPublicationLineage, browserLocalMeasurement } from '../agent-acceptance/observer.mjs';
 import { loadObserverConfig, publicationAddress } from '../agent-acceptance/observer-data.mjs';
 import { Evidence } from '../agent-acceptance/evidence.mjs';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 // The observer's native proof verifies a page log's exported history (`exportHistory`, `verifyLogHistory`):
 // the agent's signed write and the sequencer's statement that settled it, against the pinned genesis.
@@ -17,11 +18,11 @@ const notesProgram = { hash: 'n'.repeat(64), reduce: (state, _command, input) =>
 
 /** A page log with a sealed `notes` domain: the agent's device (its creator) and the browser's (a writer). */
 async function pageLog() {
-  const service = new p.LogService({ identity: p.createLogIdentity({ accountId: 'svc' }), store: new p.MemoryBytesStore() });
-  const agent = p.createLogIdentity({ accountId: 'acct:agent' }), browser = p.createLogIdentity({ accountId: 'acct:owner' });
+  const service = new p.LogService({ identity: p.createLogIdentity(), store: new p.MemoryBytesStore() });
+  const agent = p.createLogIdentity(), browser = p.createLogIdentity();
   const group = 'e'.repeat(64), key = p.generateEpochKey();
   const genesis = await p.createLog(service, {
-    creator: agent, domains: [{ domain: 'notes', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    ...creatorOptions(agent, 'acct:agent'), domains: [{ domain: 'notes', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     initialGroups: [p.groupEpoch(group, key)],
   });
   const lockbox = await p.sealGroupLockbox({ logId: genesis.logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: browser.publicKeyHex, recipientWrapPublicKey: browser.wrapPublicKey });

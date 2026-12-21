@@ -24,6 +24,7 @@ import {
 import { create, createPage, inDO, req, type Handle } from '../helpers';
 import { sha256Hex } from '../../src/ids';
 import type { Tendril } from '../../src/tendril';
+import { creatorOptions } from '../../../contract/log-creator.mjs';
 
 declare module 'vitest' {
   interface ProvidedContext { benchScenarios: string }
@@ -178,14 +179,14 @@ const holdTimers = (id: string, hold: boolean) => inDO(id, async () => {
 const flushUsage = (ids: readonly string[]) => Promise.all(ids.map(id => inDO(id, async t => (await import('../../src/do-quotas')).flushDoUsageNow(t))));
 
 /** A private page log made on the page's own service, as its owner's device would (no HTTP round trips). */
-async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity) {
+async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity, accountId: string) {
   const { logServiceHost } = await import('../../src/log-service');
   const service = logServiceHost(t).service;
   const group = HEX(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
   const { issuerPublicKeyHex } = await service.info();
   const genesis = await createLog(service, {
-    creator: owner,
+    ...creatorOptions(owner, accountId),
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     trustedIssuers: [issuerPublicKeyHex], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
@@ -233,7 +234,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
     return { genesis: await service.genesisOf(rosterLogId), cut: cut.cut, cutTimeMs: cut.cutTimeMs, grants: parseDelegationViewEntries(entries as never) };
   });
   // Pages of the team, each following the roster with the host's central keyring
-  const follower = createLogIdentity({ accountId: owner });
+  const follower = createLogIdentity();
   const pageIds: string[] = [];
   const handles: Handle[] = [];
   const setup0 = performance.now();
@@ -247,7 +248,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
     await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(teamId, p.id).run();
     await inDO(p.id, async t => {
       const { centralAccessOffer } = await import('../../src/central-access');
-      const { service, session, logId } = await ownPrivateLog(t, follower);
+      const { service, session, logId } = await ownPrivateLog(t, follower, owner);
       const offer = (await centralAccessOffer(t))!;
       await submit(session, [
         { relation: 'admit', principalHex: offer.keyring, keyringScope: 'central' },
@@ -357,12 +358,13 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
 
 async function deliveryScenario(members: number) {
   const h = await create();
-  const owner = createLogIdentity({ accountId: h.account! });
-  const devices = Array.from({ length: members }, (_, i) => createLogIdentity({ accountId: `${i}-${crypto.randomUUID()}` }));
+  const owner = createLogIdentity();
+  // Each member device signs in as its own account
+  const devices = Array.from({ length: members }, (_, i) => ({ keys: createLogIdentity(), accountId: `${i}-${crypto.randomUUID()}` }));
   const setup0 = performance.now();
   await inDO(h.id, async t => {
     const { keyringPublicKeys } = await import('../../src/log-service');
-    const { session, logId, group, key } = await ownPrivateLog(t, owner);
+    const { session, logId, group, key } = await ownPrivateLog(t, owner, h.account!);
     session.setGroupKey(group, 1, key);
     // The central keyring, with its lockbox, and the members (no lockboxes: the keyring seals them)
     const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
@@ -375,8 +377,8 @@ async function deliveryScenario(members: number) {
     ], [box]);
     for (let i = 0; i < devices.length; i += 40) {
       await submit(session, devices.slice(i, i + 40).flatMap(d => [
-        { relation: 'admit', principalHex: d.publicKeyHex, role: 'writer', accountId: d.accountId },
-        { relation: 'member_wrap_key', principalHex: d.publicKeyHex, wrapKeyHex: HEX(d.wrapPublicKey) },
+        { relation: 'admit', principalHex: d.keys.publicKeyHex, role: 'writer', accountId: d.accountId },
+        { relation: 'member_wrap_key', principalHex: d.keys.publicKeyHex, wrapKeyHex: HEX(d.keys.wrapPublicKey) },
       ]));
     }
     t.db.set('central_access', { state: 'on', logId, secret, keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex });
@@ -392,7 +394,7 @@ async function deliveryScenario(members: number) {
   const idle = await measure(deliver);
   const idleCalls = await serviceCalls(h.id);
   // One more member joins
-  const newcomer = createLogIdentity({ accountId: 'newcomer' });
+  const newcomer = createLogIdentity();
   await inDO(h.id, async t => {
     const record = t.db.get('central_access', null);
     t.db.del('central_access');

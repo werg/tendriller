@@ -47,6 +47,7 @@ import {
   localCertificatePin,
   startPackedHost,
 } from '../../first-app-fixture.mjs';
+import { creatorOptions } from '../../../contract/log-creator.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const execute = promisify(execFile);
@@ -74,9 +75,9 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
 
     // 2. Build a TypeScript/TSX Tendriller page 100% on-sandbox via `tendril-build.wasm` (ZERO esbuild!)
     const logHost = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-    const alice = createLogIdentity({ accountId: 'alice' });
+    const alice = createLogIdentity();
     const genesis = await createLog(logHost, {
-      creator: alice,
+      ...creatorOptions(alice, 'alice'),
       domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/commons'] }],
     });
     const app = await LogApplicationSession.open({
@@ -150,7 +151,7 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
     assert.ok(workerSrc.includes('/_tendril/sdk/kit-page-worker.mjs'), `Expected rewritten worker import: ${workerSrc}`);
 
     // 3. Register an agent & create a real page on the packed host, then publish our on-sandbox build via `publishSandboxBuild`!
-    const agentIdentity = createLogIdentity({ accountId: FIXTURE_OWNER.email });
+    const agentIdentity = createLogIdentity();
     const agentPubB64u = Buffer.from(agentIdentity.publicKey).toString('base64url');
     const agentWrapHex = bytesToHex(generateMlKemKeyPair().publicKey);
     const regRes = await fetch(`${host.service}/api/agents`, {

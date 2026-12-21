@@ -12,6 +12,7 @@ import { sha256Hex } from '../src/ids';
 import { createOwnerPage } from '../src/owner-pages';
 import { provisionHomeWithSteward } from '../src/steward';
 import { inDO, req } from './helpers';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();
@@ -145,8 +146,8 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     // The owner's device opens the page log and makes it paranoid
     const host = connectLogService(`${pageBase}_tendril/log`, { fetch: (input, init) => req(String(input), {
       ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Cookie: pageCookie, Origin: pageOrigin } }) });
-    const device = createLogIdentity({ accountId: owner.accountId });
-    const genesis = await createLog(host, { creator: device });
+    const device = createLogIdentity();
+    const genesis = await createLog(host, { ...creatorOptions(device, owner.accountId) });
     const app = await LogApplicationSession.open({ genesis, identity: device, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
       sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
     try { await app.setAdmissionMode('approval'); } finally { await app.close(); }

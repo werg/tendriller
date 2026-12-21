@@ -55,7 +55,7 @@ export default {
     const environment = { importMetaUrl: import.meta.url ?? null, node: globalThis.process?.versions?.node ?? null };
     try {
       // A page log service in this Worker, as a page's Durable Object serves it
-      const sequencer = createLogIdentity({ accountId: 'page-sequencer' });
+      const sequencer = createLogIdentity();
       const service = new LogService({ identity: sequencer, store: new MemoryBytesStore() });
       const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
       let logId = null;
@@ -138,7 +138,7 @@ ${install ? "import './server/src/mldsa65.ts';" : ''}
 import { createLogIdentity } from '@chronolog/peer-session/log-service';
 export default {
   fetch() {
-    try { return Response.json({ signer: typeof createLogIdentity({ accountId: 'page-sequencer' }) }); }
+    try { return Response.json({ signer: typeof createLogIdentity() }); }
     catch (error) { return Response.json({ error: String(error) }, { status: 500 }); }
   },
 };

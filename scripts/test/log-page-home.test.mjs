@@ -294,7 +294,7 @@ test('a page with stray Home keyrings keeps only the one the host\'s seal names 
   assert.deepEqual(keyrings(agent.app), [sealed]);
   assert.equal(agent.app.can('admin'), false, 'the agent handed the page to its owner');
   // Each open of the owner's laptop links the page to Home as its housekeeping, once it holds the keys
-  const laptopStore = new MemoryBytesStore(), laptopIdentity = createLogIdentity({ accountId: 'acct:owner' });
+  const laptopStore = new MemoryBytesStore(), laptopIdentity = createLogIdentity();
   const openLaptop = async () => {
     const opened = await openLogPage({ base: BASE, store: laptopStore, imports, topics, builtins, syncIntervalMs: 0,
       fetch: host.fetchAs('acct:owner'), identity: laptopIdentity });

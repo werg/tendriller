@@ -17,7 +17,7 @@ async function open(t, kind) {
   t.after(() => host.close());
   const store = new MemoryBytesStore();
   // The intake pins its respondent (this device) into the log's topics, so the device key comes first
-  const respondent = (await deviceLogIdentity(store, { accountId: 'acct:owner' })).publicKeyHex;
+  const respondent = (await deviceLogIdentity(store)).publicKeyHex;
   const definition = kind === 'intake' ? intake(log, respondent) : checklist(log);
   const topics = kind === 'intake' ? intakeTopics(respondent) : CHECKLIST_TOPICS;
   const create = async () => pageClient(await host.open({ imports: SQL_SPECIMEN_IMPORTS, topics, definition, store }), definition);

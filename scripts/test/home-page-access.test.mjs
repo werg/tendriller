@@ -19,7 +19,7 @@ const PAGE_ID = 'abcdefghijkl';
 
 /** A page host: the log service under `_tendril/log/*`, the host's page routes, and Home's route to the page. */
 function pageHost({ owner = 'acct:owner' } = {}) {
-  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null, homeInbox = null, central = null, centralOff = false;
@@ -44,7 +44,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       return Response.json({ inviteId, email, link: `https://service.test/invite/${PAGE_ID}/${inviteId}` });
     }
     if (sub === 'central-access') {
-      if (request.method === 'PUT') { centralOff = false; central = createLogIdentity({ accountId: 'keyring:central' }); return Response.json({ state: 'on', offer: offer() }); }
+      if (request.method === 'PUT') { centralOff = false; central = createLogIdentity(); return Response.json({ state: 'on', offer: offer() }); }
       if (request.method === 'DELETE') { centralOff = true; central = null; }
       return Response.json({ state: centralOff ? 'off' : 'on' });
     }
@@ -78,7 +78,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     return handler(new Request(new URL(`/_tendril/log/${match[1]}${url.search}`, PAGE), { method: init.method, headers: init.headers, ...(init.method === 'GET' ? {} : { body: init.body }) }));
   };
   return { fetchAs, homeFetch, emailBindings, setHomeInbox: key => { homeInbox = key; }, get logId() { return logId; }, get central() { return central; },
-    putCentral: () => { centralOff = false; central = createLogIdentity({ accountId: 'keyring:central' }); }, offCentral: () => { centralOff = true; central = null; } };
+    putCentral: () => { centralOff = false; central = createLogIdentity(); }, offCentral: () => { centralOff = true; central = null; } };
 }
 
 const imports = {

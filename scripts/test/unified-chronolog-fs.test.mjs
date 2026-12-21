@@ -19,15 +19,16 @@ import { createSourceRepo } from '../../contract/source.mjs';
 import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
 import { pageLogDomains } from '../../session/log-page.mjs';
 import { resolveDesktopDomain, topics as desktopTopics, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
 
 test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite, Git source, wm ctl, and in-VM page_build', { timeout: 120_000 }, async (t) => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const identity = createLogIdentity({ accountId: 'unified-tester' });
+  const identity = createLogIdentity();
   const genesis = await createLog(host, {
-    creator: identity,
+    ...creatorOptions(identity, 'unified-tester'),
     domains: [{
       domain: 'os',
       isDefaultDomain: true,
@@ -352,11 +353,11 @@ test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDo
 
 test('Private encrypted page: /src read/write auto-seals convergent ContentReferences and builds & publishes in-log via pageDir="auto"', { timeout: 120_000 }, async (t) => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const owner = createLogIdentity({ accountId: 'private-src-owner' });
+  const owner = createLogIdentity();
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
-    creator: owner,
+    ...creatorOptions(owner, 'private-src-owner'),
     domains: [{
       domain: 'app',
       privacy: { content: { group: groupId } },

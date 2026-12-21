@@ -28,7 +28,7 @@ const topics = { book: { module: 'app/book', initialState: [] } };
 
 /** A page host with accounts' names: `names.set(account, { confirmed, suggested })`. */
 function namesHost({ owner = 'acct:owner' } = {}) {
-  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createProcessTimers } from '../lib/proc-timers.mjs';
+import { creatorOptions } from '../../../contract/log-creator.mjs';
 
 function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'accepted', readable = true } = {}) {
   const calls = [], writes = [], reports = [];
@@ -140,8 +141,8 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   // The service anchors the log, as a page's host does; nothing below waits for it
   const service = createLogIdentity();
   const host = new LogService({ identity: service, store: new MemoryBytesStore() });
-  const identity = createLogIdentity({ accountId: 'worker' });
-  const genesis = await createLog(host, { creator: identity, finality: { signers: { keys: [service.publicKeyHex] }, quorum: 1, slackMs: 180_000, intervalMs: 5_000 }, domains: [
+  const identity = createLogIdentity();
+  const genesis = await createLog(host, { ...creatorOptions(identity, 'worker'), finality: { signers: { keys: [service.publicKeyHex] }, quorum: 1, slackMs: 180_000, intervalMs: 5_000 }, domains: [
     { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs'] },
   ] });
   const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,

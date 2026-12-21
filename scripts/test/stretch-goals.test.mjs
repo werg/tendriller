@@ -15,6 +15,7 @@ import {
 } from '../../docs/tutorial/shared/helpers/customize-panel.mjs';
 import { resolveEncryptedBranch } from '../../contract/private-publication.mjs';
 import { dispatchSandboxMcpTool, isSandboxMcpTool, sandboxMcpToolAccess } from '../../contract/sandbox-mcp.mjs';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const encoder = new TextEncoder();
@@ -135,11 +136,11 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
   ]);
 
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const owner = createLogIdentity({ accountId: 'owner-stretch' });
+  const owner = createLogIdentity();
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
-    creator: owner,
+    ...creatorOptions(owner, 'owner-stretch'),
     domains: [{
       domain: 'app',
       privacy: { content: { group: groupId } },

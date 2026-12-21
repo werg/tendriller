@@ -28,13 +28,13 @@ const PAGE = 'https://notes.test/', HOME = 'https://home.test/', PAGE_ID = 'abcd
  * server/src/team-roster.ts does; a team's page (`home` with a team) reaches it through its host.
  */
 function host({ owner = 'acct:owner', home = null, team = false } = {}) {
-  const identity = createLogIdentity({ accountId: 'sequencer' });
+  const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null, central = null, homeInbox = null;
   const homeSeal = homeSealSlot();
   // The team's roster log: its only member is a keyring the host keeps; the host publishes its view
-  const rosterKeyring = team ? createLogIdentity({ accountId: 'host:team-roster' }) : null;
+  const rosterKeyring = team ? createLogIdentity() : null;
   let rosterLogId = null;
   const rosterOf = () => (home ? home.rosterLogId : rosterLogId);
   const offer = () => (central ? { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) } : null);
@@ -44,7 +44,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
     get logId() { return logId; },
     get central() { return central; },
     get homeSeal() { return homeSeal.seal; },
-    putCentral: () => { central = createLogIdentity({ accountId: 'keyring:central' }); },
+    putCentral: () => { central = createLogIdentity(); },
     setHomeInbox: key => { homeInbox = key; },
     fetchAs: account => async (input, init = {}) => {
       const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
@@ -385,7 +385,7 @@ test('a page an agent opens follows Home before the owner\'s browser opens it', 
   const pageHost = host({ home: homeHost });
   const agentFetch = pageHost.fetchAs('agent:a1');
   const agent = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: agentFetch,
-    identity: createLogIdentity({ accountId: 'agent:a1' }),
+    identity: createLogIdentity(),
     pageInfo: async () => ({ logId: pageHost.logId, issuerPublicKeyHex: pageHost.issuerPublicKeyHex, anchorKeyHex: pageHost.anchorKeyHex, finality: 'host', accountId: 'agent:a1', role: 'agent',
       mayCreate: pageHost.logId === null, owner: 'acct:owner', agents: [{ accountId: 'agent:a1', role: 'admin' }], homeLogId: homeDevice.app.logId }),
     homeSource: connectLogService(new URL('_tendril/log', HOME).href, { fetch: homeHost.fetchAs('agent:a1'), signals: false }) });

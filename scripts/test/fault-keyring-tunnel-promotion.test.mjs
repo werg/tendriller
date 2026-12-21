@@ -64,7 +64,7 @@ async function startEchoServer() {
 
 /** In-process signal-relaying LogService host supporting live guest->member promotion and tunnel signals. */
 function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
-  const seqIdentity = createLogIdentity({ accountId: 'page-sequencer' });
+  const seqIdentity = createLogIdentity();
   const service = new LogService({ identity: seqIdentity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   const signalSockets = memorySignalSockets(service);

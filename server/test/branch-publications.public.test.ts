@@ -12,6 +12,7 @@ import { createAuthorityFact } from '@chronolog/peer-session';
 import { servedVersion } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { create, inDO, req, type Handle } from './helpers';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const encoder = new TextEncoder();
 const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
@@ -21,8 +22,8 @@ async function pageWithLog() {
   const h = await create();
   const logBase = `${h.page_url}_tendril/log`;
   const host = connectLogService(logBase, { fetch: (input, init) => req(String(input), init) });
-  const owner = createLogIdentity({ accountId: h.account! });
-  const genesis = await createLog(host, { creator: owner });
+  const owner = createLogIdentity();
+  const genesis = await createLog(host, { ...creatorOptions(owner, h.account!) });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
   /** Store `html` as the page's files, then release it on `branch`. */
@@ -172,7 +173,7 @@ describe('published branches from the page log', () => {
           VALUES ('google', ?, ?, ?, 'Acme', ?, ?)`).bind(g.account, g.account, group, now, now + 86_400_000).run();
         const fetchAs = (input: RequestInfo | URL, init: RequestInit = {}) => req(String(input), { ...init, headers: { ...(init.headers as Record<string, string> ?? {}), ...g.headers }, anonymous: true });
         const host = connectLogService(`${g.url}_tendril/log`, { fetch: fetchAs, signals: false });
-        const device = createLogIdentity({ accountId: g.account });
+        const device = createLogIdentity();
         const session = await LogApplicationSession.open({ genesis: app.genesis, identity: device, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
           sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
         const attested = await fetchAs(`${g.url}_tendril/log/attest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: device.publicKeyHex }) });

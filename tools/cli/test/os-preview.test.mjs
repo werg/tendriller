@@ -8,11 +8,12 @@ import { join } from 'node:path';
 import { importWasmOsModule, resolveWasmArtifact } from '../lib/wasm-os-runtime.mjs';
 const { createOs, runOnOs } = await importWasmOsModule('os.mjs');
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
+import { creatorOptions } from '../../../contract/log-creator.mjs';
 
 test('shell preview through stdio reviews and publishes only an exact, public, non-default tree', async t => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const identity = createLogIdentity({ accountId: 'builder' });
-  const genesis = await createLog(host, { creator: identity, domains: [
+  const identity = createLogIdentity();
+  const genesis = await createLog(host, { ...creatorOptions(identity, 'builder'), domains: [
     { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/dev'] },
   ] });
   const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,

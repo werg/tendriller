@@ -35,7 +35,7 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
  * names it as the log to restore, as a deleted host copy's tombstone does).
  */
 function pageHost({ owner = 'acct:owner', pageOwner = null } = {}) {
-  const identity = createLogIdentity({ accountId: 'page-notary' });
+  const identity = createLogIdentity();
   let service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null, restoreLogId = null, deletedLogId = null;
