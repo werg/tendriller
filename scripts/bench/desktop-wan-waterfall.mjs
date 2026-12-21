@@ -944,7 +944,7 @@ try {
       await winB.locator('canvas').first().waitFor({ state: 'visible', timeout: 20_000 });
       const peerMs = { [peerB.label]: Math.round(performance.now() - t0) };
       const openGate = await winB.locator('button:has-text("Open")').isVisible().catch(() => false);
-      const lobbyHidden = await winA.evaluate(el => el.querySelector('.sim-lobby')?.hidden ?? true).catch(() => null);
+      const lobbyHidden = await winA.evaluate(el => el.querySelector('.sim-people')?.hidden ?? true).catch(() => null);
       return { actorMs, peerMs, note: `lobbyHidden=${lobbyHidden} openGateOnPeer=${openGate}` };
     }));
     if (lifeId) {

@@ -744,10 +744,10 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     const life = simSelector('life');
     const lifeView = tab => tab.locator(life);
     // Game of Life is an inline open-canvas simulation: Bob sees it live right away without an
-    // Open gate, and Ada auto-claims a seat on open with no P1..P4 seat lobby shown.
+    // Open gate, and Ada plays from the moment she opens it, with no players panel shown.
     await lifeView(tabB).waitFor({ timeout: 60_000 });
     await tabA.waitForFunction(at => Number(document.querySelector(at)?.dataset.seat) >= 0, life, { timeout: 30_000 });
-    await expect(lifeView(tabA).locator('.sim-lobby')).toBeHidden();
+    await expect(lifeView(tabA).locator('.sim-people')).toBeHidden();
     await lifeView(tabA).locator('[data-sim="pause"]').click();
     for (const tab of [tabA, tabB]) await tab.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'true', life, { timeout: 30_000 });
     const before = (await lifeState(tabA, life)).generation;
@@ -1140,8 +1140,8 @@ async function clearLife(view) {
 }
 function simView(t, app) { return t.locator(simSelector(app)).first(); }
 const simData = (t, app) => simView(t, app).evaluate(v => ({ ...v.dataset }));
-// Which seat the log gave this tab: `data-seat` on the view is its slot, -1 while it watches.
-// Nobody presses a seat button to sit: opening a window joins without a slot, which takes any free seat
+// Which place the log gave this tab: `data-seat` on the view is a test hook for it, -1 while it watches.
+// People never see places: opening a window joins without naming one, and the log picks any free one
 const sitsAt = (t, app, slot) => t.waitForFunction(([at, slot]) => document.querySelector(at)?.dataset.seat === String(slot),
   [simSelector(app), slot], { timeout: 30000 });
 // Life is an open canvas: it has no seat buttons (its lobby stays hidden). Opening the window sits its
@@ -1149,7 +1149,7 @@ const sitsAt = (t, app, slot) => t.waitForFunction(([at, slot]) => document.quer
 // `ensureOpenCanvasSeat`). `selector` is the view; its `data-seat` is the slot, -1 while it watches
 const holdsSeat = (t, selector) => t.waitForFunction(at => Number(document.querySelector(at)?.dataset.seat) >= 0, selector,
   { timeout: 30000 });
-// The seats, Verify and the connection readout sit behind the bar's ⋯ (More options). It toggles,
+// The players, Stop playing, Verify and the connection readout sit behind the bar's ⋯ (More options). It toggles,
 // so press it only while it is closed
 async function openMore(view) {
   const more = view.getByRole('button', { name: 'More options', exact: true });
@@ -1184,59 +1184,59 @@ async function checkCoop(a, b) {
   const app = 'freedoom';
   const view = (t) => simView(t, app);
   const control = (t, k) => view(t).locator('[data-sim="' + k + '"]');
-  const seat = (t, i) => view(t).locator('[data-seat="' + i + '"]');
+  // The ⋯ panel's roster: one entry per person playing, by name and colour; no buttons
+  const players = (t) => view(t).locator('.sim-people .sim-roster .sim-player');
   const states = async () => {
     for (const t of [a, b])
-      console.log(await t.locator('#local-app-status,.sim-readout,.sim-seats,.wm-sync-pill').allTextContents());
+      console.log(await t.locator('#local-app-status,.sim-readout,.sim-people .sim-roster,.wm-sync-pill').allTextContents());
+  };
+  // What a person reads or hears of the game never names a place: no seat, no P1 or P2
+  const NO_PLACES = /\bP\d+\b|\bseats?\b/iu;
+  const noPlaces = async (t) => {
+    for (const text of await view(t).locator('.sim-bar, .sim-people, .sim-overlay, .sim-feed').allInnerTexts())
+      assert.doesNotMatch(text, NO_PLACES, text);
+    const labels = await view(t).locator('[aria-label], [title]').evaluateAll(els =>
+      els.map(e => (e.getAttribute('aria-label') ?? '') + ' ' + (e.getAttribute('title') ?? '')));
+    for (const label of labels) assert.doesNotMatch(label, NO_PLACES, label);
+    await expect(view(t).locator('[data-seat], [data-invite-seat], [data-sim="ready"], [data-sim="start"]')).toHaveCount(0);
   };
 
   console.log('Both signed in');
   await a.locator('#open-freedoom').evaluate((el) => el.click());
   simWindows[app] = await a.locator('.wm-window[data-app-name="freedoom"]').first().getAttribute('data-win-id');
   const at0 = simSelector(app);
-  // Opening the window sat its opener down: there is no button to press, and a join without a slot takes
-  // any free seat (simulation-view `claimSeatAutomatically`), here P1. The match waits for Play
+  // Opening the window made its opener a player: there is no button to press, and a join that names no
+  // place takes any free one (simulation-view `claimSeatAutomatically`). The match waits for Play
   await sitsAt(a, app, 0);
   await expect(control(a, 'play')).toBeVisible({ timeout: 60000 });
-  await openMore(view(a));
-  await seat(a, 0).filter({ hasText: 'Leave' }).waitFor();
-  await expect(view(a).locator('.sim-seat[data-slot="0"]')).toHaveAttribute('data-state', 'mine');
+  await expect(view(a).locator('.sim-role')).toContainText("You're playing");
+  await expect(view(a).locator('.sim-overlay-roster .sim-player[data-you="true"] .sim-player-name')).toHaveText('You');
   await a.evaluate((key) => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
   await b.waitForFunction(() => window.fixtureReader());
   await checkFabric(a, b);
   await checkDirectApps(a, b);
-  // B's window opened the same way: A's P1 is held, so the log gave B the first free seat, P2.
-  // The join is visible to both players, and neither can take the other's seat
+  // B became a writer with the game's window open (it arrives with the admission, before B may write):
+  // the page made B a player as it makes an opener one (sim-lobby `seatsItself`), pressing nothing
   await sitsAt(b, app, 1);
+  await expect(view(b).locator('.sim-role')).toContainText("You're playing");
   await openMore(view(b));
   await openMore(view(a));
-  await expect(seat(b, 1)).toHaveText('Leave P2');
-  await expect(seat(a, 1)).toHaveText('● P2', { timeout: 30000 });
-  assert.ok(await seat(a, 1).isDisabled(), "a player cannot take a held seat");
-  await expect(view(a).locator('.sim-seat[data-slot="1"]')).toHaveAttribute('data-state', 'taken');
-  await expect(seat(b, 0)).toHaveText('● P1');
-  assert.ok(await seat(b, 0).isDisabled(), "a player cannot take a held seat");
-  await expect(view(b).locator('.sim-seat[data-slot="0"]')).toHaveAttribute('data-state', 'taken');
-  // The lobby: B steps aside to watch until it sits again; A's seat is not B's to take; a free seat has an invite link
-  await seat(b, 1).click();
-  await b.waitForFunction((at) => document.querySelector(at)?.dataset.role === 'spectator', at0, { timeout: 30000 });
-  await view(b).locator('.sim-role', { hasText: 'Watching' }).waitFor();
-  assert.ok(await seat(b, 0).isDisabled(), "a spectator cannot take a held seat");
-  await expect(seat(b, 0)).toHaveText('● P1');
-  await expect(view(b).locator('.sim-seat[data-slot="1"] [data-invite-seat]')).toHaveCount(1);
-  // Before the match starts the empty lobby asks for friends, with one prominent Invite
-  await expect(view(a).locator('.sim-invite')).toContainText('Invite up to 3 friends to play together in real time', { timeout: 30000 });
+  // Both see both people playing, by name and colour, with no buttons and no places
+  for (const t of [a, b]) {
+    await expect(players(t)).toHaveCount(2, { timeout: 30000 });
+    await expect(view(t).locator('.sim-people .sim-player[data-you="true"] .sim-player-name')).toHaveText('You');
+    await expect(players(t).locator('button')).toHaveCount(0);
+    await expect(players(t).first()).toHaveAttribute('title', /^green/);
+    await expect(players(t).nth(1)).toHaveAttribute('title', /^indigo/);
+    await noPlaces(t);
+  }
+  // One invite to the game, never one per place: before the match starts it asks for friends
+  await expect(view(a).locator('.sim-invite')).toContainText('Invite up to 2 friends to play together in real time', { timeout: 30000 });
   await expect(control(a, 'invite')).toHaveText('Invite friends');
-  await expect(view(b).locator('.sim-invite')).toContainText('Invite up to 2 friends');
-  // Sound: on for the seated player, off for the spectator until it turns it on (doom-sound.mjs)
-  await expect(control(a, 'sound')).toHaveAttribute('aria-pressed', 'true', { timeout: 30000 });
-  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'false', { timeout: 30000 });
-  await seat(b, 1).click();
-  await seat(b, 1).filter({ hasText: 'Leave' }).waitFor();
-  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'true');
-  await control(b, 'sound').click();
-  await expect(control(b, 'sound')).toHaveText('Sound off');
-  console.log('Seats OK');
+  await expect(view(a).locator('.sim-people button', { hasText: /Invite/ })).toHaveCount(1);
+  // Sound: on for a player (doom-sound.mjs)
+  for (const t of [a, b]) await expect(control(t, 'sound')).toHaveAttribute('aria-pressed', 'true', { timeout: 30000 });
+  console.log('Players OK');
   // A new match holds its clock until a player presses Play: nothing advances, and no input is taken, before that
   for (const t of [a, b]) {
     await expect(control(t, 'play')).toBeVisible({ timeout: 30000 });
@@ -1289,13 +1289,34 @@ async function checkCoop(a, b) {
   await control(a, 'live').click();
   console.log('Take over OK');
   await checkLifeTogether(a, b);
-  // P2 leaves its seat mid-match: P1 is told, and the seat is free again
+  // B stops playing mid-match: A is told and B watches: no input, sound off until B turns it on, A
+  // alone in the roster, B counted among the watchers
   await openMore(view(b));
   await openMore(view(a));
-  await seat(b, 1).click();
-  await view(a).locator('.sim-feed li', { hasText: /left P2/ }).waitFor({ timeout: 30000 });
-  await seat(a, 1).filter({ hasText: 'Join P2' }).waitFor({ timeout: 30000 });
-  console.log('Leave mid-match OK');
+  await control(b, 'stop').click();
+  await b.waitForFunction((at) => document.querySelector(at)?.dataset.role === 'spectator', at, { timeout: 30000 });
+  await expect(view(b).locator('.sim-role')).toHaveText(/^Watching/);
+  await expect(view(b).locator('canvas.sim-live')).toHaveAttribute('data-input', 'off');
+  await expect(control(b, 'stop')).toBeHidden();
+  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'false');
+  await view(a).locator('.sim-feed li', { hasText: /left/ }).waitFor({ timeout: 30000 });
+  for (const t of [a, b]) await expect(players(t)).toHaveCount(1, { timeout: 30000 });
+  await expect(view(b).locator('.sim-people .sim-watchers')).toHaveText(/^\d+ watching$/);
+  for (const t of [a, b]) await noPlaces(t);
+  // Nothing makes B a player again by itself: it watches until it presses Join
+  await b.waitForTimeout(1500);
+  assert.equal((await simData(b, app)).seat, '-1', 'a watcher who stopped playing stays a watcher');
+  console.log('Stop playing OK');
+  // ▶ Join Game: B plays again at once (the match is on, so input goes straight in), both in the roster
+  await expect(control(b, 'join')).toHaveText('▶ Join Game');
+  await control(b, 'join').click();
+  await b.waitForFunction((at) => Number(document.querySelector(at)?.dataset.seat) >= 0, at, { timeout: 30000 });
+  await expect(view(b).locator('canvas.sim-live')).toHaveAttribute('data-input', 'on', { timeout: 30000 });
+  for (const t of [a, b]) await expect(players(t)).toHaveCount(2, { timeout: 30000 });
+  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'true');
+  await control(b, 'sound').click();
+  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'false');
+  console.log('Join again OK');
   // No host: when P2's browser goes, P1's match keeps running
   const before = Number((await simData(a, app)).tick);
   await b.close();
@@ -1475,9 +1496,9 @@ async function checkLiveCanvas(a, b, reconnect) {
   for (const page of [a, b]) await view(page).waitFor({ timeout: 60000 });
   // Opening the window is joining its group: no button, each sees the other as a viewer
   for (const page of [a, b]) await win(page).locator('.wm-viewers[data-count="1"]').waitFor({ timeout: 60000 });
-  // Opening the window sat its opener down: an open canvas has no seat buttons
+  // Opening the window made its opener a player: an open canvas has no players panel
   await holdsSeat(a, life);
-  await expect(view(a).locator('.sim-lobby')).toBeHidden();
+  await expect(view(a).locator('.sim-people')).toBeHidden();
   await view(a).locator('[data-sim="pause"]').click();
   for (const page of [a, b]) await page.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'true', life, { timeout: 20000 });
   await clearLife(view(a));
