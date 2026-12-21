@@ -307,13 +307,14 @@ const implementation = {
       for (const f of Object.values(cur.forks)) if (f.maker === principal || (account === null && f.author === subject)) delete cur.forks[f.id];
       return {ok:true,state:cur};
     }
-    if (input.action === 'simInput' || input.action === 'simTape' || input.action === 'simSnapshot') {
-      // A seat's inputs for one segment, a compacted tape, or a final-state snapshot
+    if (input.action === 'simInput' || input.action === 'simTape' || input.action === 'simMerge' || input.action === 'simSnapshot') {
+      // A seat's inputs for one segment, a compacted tape, merged tapes, or a final-state snapshot
       const w = cur.windows[input.id];
       if (!w?.sim) return {ok:false,code:'wm:sim_missing'};
       if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
       const r = input.action === 'simInput' ? simLedger.input(w, input, tx.author)
         : input.action === 'simTape' ? simLedger.tape(w, input, tx.author)
+        : input.action === 'simMerge' ? simLedger.merge(w, input, tx.author)
         : simLedger.snapshot(w, input, tx.author, at, tx.opId);
       if (!r.ok) return r;
       cur.windows[w.id] = {...r.w,updatedAtMs:at};
@@ -786,13 +787,14 @@ export const definition = defineApplication({
       command: 'setSeat',
     }),
     simInput: defineCommand({
-      description: 'Commit one seat\'s run-length encoded input events for segment k of a shared real-time simulation (Game of Life, Doom Clone).',
+      description: 'Commit one seat\'s run-length encoded input events for segment k of a shared real-time simulation (Game of Life, Doom Clone), standing for the seat\'s idle segments [from, k) too.',
       input: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Target simulation window ID.' },
           seat: { type: 'integer', minimum: 0, description: 'Seat index submitting input.' },
           k: { type: 'integer', minimum: 0, description: 'Simulation segment index.' },
+          from: { type: 'integer', minimum: 0, description: 'Optional first of the seat\'s idle segments before k (no input there); defaults to k.' },
           runs: { type: 'array', items: true, description: 'Run-length encoded input vectors [[count, vector], ...] totaling one segment.' },
           mark: { type: 'array', items: true, description: 'Optional [tick, stateDigest] finality mark.' },
         },
@@ -826,6 +828,31 @@ export const definition = defineApplication({
       },
       topic: 'wm',
       command: 'simTape',
+    }),
+    simMerge: defineCommand({
+      description: 'Merge the consecutive simulation tape records covering [from, to) into one content-addressed index file a level up.',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Target simulation window ID.' },
+          from: { type: 'integer', minimum: 0, description: 'First segment of the first record merged.' },
+          to: { type: 'integer', minimum: 1, description: 'Exclusive end segment of the last record merged.' },
+          point: {
+            type: 'object',
+            description: 'Index file metadata ({ file, digest, size, content }).',
+            properties: {
+              file: { type: 'string' },
+              digest: { type: 'string' },
+              size: { type: 'integer', minimum: 1 },
+            },
+            additionalProperties: true,
+          },
+        },
+        required: ['id'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'simMerge',
     }),
     simSnapshot: defineCommand({
       description: 'Record a final-state simulation snapshot staged as a content-addressed point.',
