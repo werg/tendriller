@@ -1,4 +1,6 @@
 {
+  "scripts/test/cargo-add-check.test.mjs › cargo add says what it checked: the index checksum it compared, the store entry it linked, or that the index had none › docs/tutorial/shared/helpers/pkg-registry.mjs": 5,
+  "scripts/test/cargo-add-check.test.mjs › cargo add says what it checked: the index checksum it compared, the store entry it linked, or that the index had none › docs/tutorial/templates/desktop/shell-window.mjs": 1,
   "scripts/test/desktop-determinism.test.mjs › a derived step records a runner code, never the engine’s words for a failure › docs/tutorial/shared/helpers/derived-command.mjs": 1,
   "scripts/test/desktop-determinism.test.mjs › provisional batches from several authors fold in code-unit order, the same in every locale › docs/tutorial/shared/helpers/provisional-proc.mjs": 1,
   "scripts/test/desktop-dialog-focus.test.mjs › a closed dialog gives focus back to its opener only when focus went nowhere › docs/tutorial/templates/desktop/desktop-design.mjs": 2,
