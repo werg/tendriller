@@ -25,7 +25,7 @@ import { branchExtensions } from '@tendriller/core/publication';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { builtinExtensions } from '@tendriller/core/log-builtins';
 import { logPeerExtensions } from '@tendriller/core/log-peers';
-import { mark, span } from '@tendriller/core/timeline';
+import { mark, measure, now, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { pageApiBase } from './page-api.mjs';
 import { countingFetch, lazyCounters } from './lazy-counters.mjs';
@@ -166,7 +166,8 @@ function lazyLocalSandbox({ app, names }) {
   const ensure = () => {
     if (instance) return Promise.resolve(instance);
     pending ??= importOptionalHelper('kit-local-sandbox.mjs', './local-sandbox.mjs').then(({ localSandboxExtensions }) => {
-      instance = localSandboxExtensions({ app, names });
+      // Each private run on the session's timeline, with the work Chronolog did for it
+      instance = localSandboxExtensions({ app, names, trace: { now, measure, counters: perfCounters } });
       return instance;
     });
     return pending;

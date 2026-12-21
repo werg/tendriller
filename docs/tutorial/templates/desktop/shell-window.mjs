@@ -690,8 +690,19 @@ export function createShellWindowMounter(ctx) {
       if (transfer) view.focusFromShell();
     }
 
+    // The first output of a job this window started: `desktop.job.output` on the Performance timeline
+    const outputSeen = new Set();
+    function markFirstOutput(pid) {
+      if (!pid || outputSeen.has(pid) || !startedLocally.has(pid)) return;
+      const proc = jobProc(pid);
+      if (typeof proc?.stdout !== 'string' || !proc.stdout) return;
+      outputSeen.add(pid);
+      performance.mark('desktop.job.output', { detail: { program: String(proc.argv?.[0] ?? '').slice(0, 64), local: win.isLocal } });
+    }
+
     function followJob() {
       const pid = jobPid();
+      markFirstOutput(pid);
       if (pid && jobRunning(pid) && !detached.has(pid)) {
         if (job?.pid !== pid) openJobView(pid);
         job.updateJobLabel?.(jobProc(pid));
@@ -753,6 +764,7 @@ export function createShellWindowMounter(ctx) {
       focusJobPid = pid;
       startedLocally.add(pid);
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
+      const starting = performance.now();
       if (win.isLocal) {
         // Private terminals can also O(1) CoW-fork clean inherited warm templates (e.g. `python3`)
         // into the isolated local branch overlay, falling back cleanly to a cold spawn if none exists.
@@ -836,6 +848,8 @@ export function createShellWindowMounter(ctx) {
         }
         await getLive().refresh();
       }
+      performance.measure('desktop.job.start', { start: starting,
+        detail: { program: String(argv[0]).slice(0, 64), local: win.isLocal, forked: procTopic !== jobSpec.procTopic } });
       followJob();
     }
     followJob();
