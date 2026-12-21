@@ -160,6 +160,11 @@
     .try-list .app-icon { --s: 26px; }
     .try-list strong { display: block; font-size: .9rem; font-weight: 700; }
     .try-list small { display: block; margin-top: .12rem; font-size: .8rem; line-height: 1.35; color: var(--muted); }
+    .build-own { border-top: 1px solid var(--line); padding-top: 1.1rem; }
+    .build-own-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: .7rem 0 .8rem; }
+    .build-own-actions > * { min-height: 40px; display: inline-flex; align-items: center; text-decoration: none; }
+    .build-own-links { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
+    .build-own-links span { color: var(--muted); }
     .try-list button[data-tried=true] strong::after { content: " ✓"; color: var(--green); }
 
     /* Compact 3-pillar technical proof strip under the hero */
@@ -2461,6 +2466,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                   <li><button type="button" data-try="invite"><span class="app-icon" data-icon="rooms"></span><span><strong>Invite</strong><small>Share this VM with a friend or another browser.</small></span></button></li>
                   <li><button type="button" id="hero-agent" data-try="agent" data-quick-exp="connect"><span class="app-icon" data-icon="agent"></span><span><strong>Connect an agent</strong><small>Pair Claude Code, Codex or Antigravity.</small></span></button></li>
                   <li><button type="button" data-try="verify"><span class="app-icon" data-icon="shield"></span><span><strong>Verify</strong><small>See what your browser ran and checked.</small></span></button></li>
+                  <li><button type="button" data-try="build"><span class="app-icon" data-icon="remix"></span><span><strong>Make your own</strong><small>Remix this page or build an app with Tendriller.</small></span></button></li>
                 </ol>
               </section>
               <section class="proof-strip" aria-label="Core architecture">
@@ -2653,15 +2659,27 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <p><span data-copy="welcome.run.p2.lead">Thanks to</span> <a class="inline-anchor" href="https://github.com/pithings/unkernel">Unkernel</a> <span data-copy="welcome.run.p2.body">for showing how to run a Linux kernel compiled to WebAssembly in a browser. Chronolog OS focuses on sharing and replaying processes. Most tools run directly as WebAssembly. For Linux compatibility, it also emulates RISC-V and ARM64 machines.</span></p>
         </div>
       </section>
+      <section id="build-your-own" class="explain-block build-own" aria-labelledby="build-own-heading">
+        <h3 id="build-own-heading" data-copy="welcome.own.title">Build your own</h3>
+        <p data-copy="welcome.own.p1">Everything here is open source. Start from a copy of this desktop, or make your own app or page with Tendriller: an agent writes the reducer and the page, and the people you invite share it live.</p>
+        <div class="build-own-actions">
+          <button type="button" class="btn-hero-sec" data-build="remix">Remix this page</button>
+          <a class="btn-hero-sec" href="https://github.com/werg/tendriller/blob/main/docs/BUILD_AN_APP.md" target="_blank" rel="noopener">Build an app with Tendriller ↗</a>
+        </div>
+        <ul class="build-own-links">
+          <li><a class="inline-anchor" href="https://github.com/werg/chronolog-os" target="_blank" rel="noopener">Chronolog OS on GitHub ↗</a> <span data-copy="welcome.own.os">the OS, its apps and its tools</span></li>
+          <li><a class="inline-anchor" href="https://github.com/werg/chronolog" target="_blank" rel="noopener">Chronolog on GitHub ↗</a> <span data-copy="welcome.own.chronolog">the replicated, verifiable log underneath</span></li>
+          <li><a class="inline-anchor" href="https://tendriller.dev/" target="_blank" rel="noopener">Tendriller ↗</a> <span data-copy="welcome.own.tendriller">hosting, sign-in, sharing and agents for your pages</span></li>
+        </ul>
+      </section>
       <div class="crdt-foot">
-        <a class="inline-anchor" href="https://github.com/werg/chronolog-os">Explore Chronolog OS on GitHub ↗</a>
         <button type="button" class="btn-hero-sec" data-close-welcome>Back to the desktop</button>
       </div>
     </div>
   </section>
 
             <footer class="site-foot">
-              <span data-copy="welcome.footer.left">Chronolog OS · Built on Chronolog and Tendriller</span>
+              <span>Chronolog OS · Built on <a class="inline-anchor" href="https://github.com/werg/chronolog" target="_blank" rel="noopener">Chronolog</a> and <a class="inline-anchor" href="https://tendriller.dev/" target="_blank" rel="noopener">Tendriller</a> · <a class="inline-anchor" href="#build-your-own">Build your own</a></span>
               <span data-copy="welcome.footer.right">Shared windows sync across the VM. Private windows stay in your browser.</span>
             </footer>
           </div>
