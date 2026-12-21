@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
+import { rawTempDirs } from './lib/temp-dir-guard.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const walk = directory => readdirSync(directory, { withFileTypes: true }).flatMap(entry =>
@@ -139,4 +140,8 @@ for (const name of ['composition.lock.json', 'composition', 'server/src/archives
   assert.ok(!existsSync(join(root, name)), `Prescribed application surface remains: ${name}`);
 for (const path of walk(join(root, 'dist/sdk')))
   assert.ok(!/\/server\/|\/runtime\/|\/tools\/|\/test\//.test(path), 'SDK contains private implementation');
+// Tests, scripts, benches and fixtures own their temporary directories (scripts/lib/owned-temp-dir.mjs)
+const raw = rawTempDirs(root);
+assert.deepEqual(raw.map(({ path, line, call }) => `${path}:${line} ${call}`), [],
+  'A raw temporary directory outlives a killed process: use ownedTempDir (scripts/lib/owned-temp-dir.mjs) or tempDir(t, prefix) (scripts/test/helpers/temp-dir.mjs)');
 console.log('Public API, headless runtime, Worker and optional tool boundaries passed.');
