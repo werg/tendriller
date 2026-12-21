@@ -890,7 +890,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await windowMenu(privatePi, 'share-copy');
     const sharedCopy = tabB.locator('.wm-window.shared[data-app-name="pi"]').filter({ hasText: 'shared copy' });
     await sharedCopy.waitFor({ timeout: 45_000 });
-    await sharedCopy.locator('.xterm').click();
+    await sharedCopy.locator('.xterm:visible').click();
     await tabB.keyboard.type('/model', { delay: 10 });
     await tabB.keyboard.press('Enter');
     await sharedCopy.locator('.cterm-screen', { hasText: 'Current model: gamma' }).waitFor({ state: 'attached', timeout: 45_000 });
@@ -1455,7 +1455,7 @@ async function checkDirectApps(a, b, reconnect = false) {
   const win = page => page.locator('.wm-window.shared[data-win-kind="terminal"]').first();
   // Both have the window open: each is in its group and sees the other as a viewer
   for (const page of [a,b]) await win(page).locator('.wm-viewers[data-count="1"]').waitFor({timeout:60000});
-  await win(a).locator('.xterm').click();
+  await win(a).locator('.xterm:visible').click();
   await a.keyboard.type('echo direct-42');
   await a.keyboard.press('Enter');
   await win(b).locator('.cterm-screen', {hasText:/\ndirect-42\r?\n/u}).waitFor({state:'attached'});
@@ -1954,7 +1954,7 @@ async function checkAnonymous(browser, w, contexts, logs) {
 
   // 3. Both are in the window's group: each sees the other, and B's command reaches A
   for (const tab of [a, b]) await tab.locator(shell + ' .wm-viewers[data-count="1"]').waitFor({ timeout: 60_000 });
-  await b.locator(shell + ' .xterm').click();
+  await b.locator(shell + ' .xterm:visible').click();
   await b.keyboard.type('echo anon-b-42');
   await b.keyboard.press('Enter');
   await a.locator(shell + ' .cterm-screen', { hasText: /\nanon-b-42\r?\n/u }).waitFor({ state: 'attached', timeout: 45_000 });
@@ -2001,7 +2001,7 @@ async function checkAnonymous(browser, w, contexts, logs) {
 // Type `/model <name>` into a Pi window; its header then names that model
 async function piModel(page, win, name) {
   await win.locator('.cterm-screen', { hasText: /pi\s+model:/u }).waitFor({ state: 'attached', timeout: 60_000 });
-  await win.locator('.xterm').click();
+  await win.locator('.xterm:visible').click();
   await page.keyboard.type('/model ' + name, { delay: 10 });
   await page.keyboard.press('Enter');
   await win.locator('.cterm-screen', { hasText: 'model:' + name }).waitFor({ state: 'attached', timeout: 60_000 });
@@ -2039,7 +2039,7 @@ async function checkPi(tabA){
     await piWin.getByRole('button', { name: 'Pi model settings' }).click();
     await piWin.getByRole('combobox', { name: 'Pi model provider' }).selectOption('endpoint');
     await expect(piWin.locator('.llm-bar .llm-status')).toHaveText('qwen2.5-coder:1.5b · via 127.0.0.1:11434');
-    await piWin.locator('.xterm').click();
+    await piWin.locator('.xterm:visible').click();
     await tabA.waitForTimeout(150);
     await tabA.keyboard.type('create /mnt/shared/pi-e2e.txt', { delay: 10 });
     await tabA.keyboard.press('Enter');
