@@ -26,7 +26,7 @@ registerTourStep({
 
 registerTourStep({
   id: 'life', order: 30, title: 'Draw together in the Game of Life',
-  body: 'Take a free seat (Join P1 to P4), then drag to draw, or pick Glider gun and click to stamp one; R turns it. ' +
+  body: 'Drag to draw, or pick Glider gun and click to stamp one; R turns it. ' +
     'Everyone with the board open sees your pointer, your cells, and who paused, stamped or changed the speed.',
   available: ctx => ctx.has('life'),
   run: ctx => ctx.openScene('life'),

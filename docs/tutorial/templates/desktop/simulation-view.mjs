@@ -7,10 +7,9 @@ import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router'
 import { assetUrl, unpackAsset, simulationData } from './app-assets.mjs';
 import { desktopLinkPath } from './desktop-links.mjs';
 import { showInvite } from './invite.mjs';
-import { onSeatOffer, takeSeatOffer } from './seat-invites.mjs';
 import {
   LIFE_SPEEDS, LIFE_STAMPS, WATCHER_COLOUR, clockHeld, lifeActivity, lobbyView, matchStarted, netStats, seatChanges,
-  seatColour, stampCells, stampInput, touchVector, quickPlaySeat, sampledKeys, needsStep, seatClaimRetryMs, lifePauseEnd,
+  seatColour, stampCells, stampInput, touchVector, sampledKeys, needsStep, seatClaimRetryMs, lifePauseEnd, seatsItself,
 } from './sim-lobby.mjs';
 import { decodePoint, encode, fingerprint } from './app-saves.mjs';
 import { readChunks, writeChunked } from './shared-points.mjs';
@@ -23,10 +22,12 @@ import { recordingButtons } from './recording-ui.mjs';
 import { linkTapes, simTape } from './sim-tape.mjs';
 import { myLabel } from './presence-ui.mjs';
 import { releaseUrl } from './release-url.mjs';
+import { addWindowCommand } from './window-menu.mjs';
 
-// A shared real-time simulation without a host: every viewer runs the engine, every seat sends
+// A shared real-time simulation without a host: every viewer runs the engine, every player sends
 // its own inputs to the window's group and commits them to the log a segment at a time
-// (kit `simulation-runtime` explains the freeze rule). Anyone who may write takes a free seat.
+// (kit `simulation-runtime` explains the freeze rule). Anyone who may write plays while there is
+// room; people see players and watchers, never the places (seats) underneath.
 // The match is the log's facts: a viewer joins from the newest snapshot and the tape since, the
 // timeline rebuilds any sealed moment, and "Take over from here" forks the match at that moment.
 
@@ -250,10 +251,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       <button data-sim="rewind" title="Scrub through the match">Rewind</button>
       <button data-sim="verify" title="Replay the latest sealed stretch in a separate engine and compare digests">Verify</button>
     </div>
-    <div class="sim-lobby" hidden><p class="sim-invite" hidden><span></span></p><ul class="sim-seats" aria-label="Seats"></ul>
-      <span class="sim-offer" hidden></span>
-      <button data-sim="ready" hidden>I'm ready</button>
-      <button data-sim="start" hidden title="Start the match without waiting for the others; they join as they come">Start now</button>
+    <div class="sim-people" hidden><ul class="sim-roster" aria-label="Players"></ul>
+      <button data-sim="stop" hidden title="Watch instead; your character leaves the game">Stop playing</button>
+      <button data-sim="join" hidden></button>
+      <p class="sim-invite" hidden><span></span></p>
     </div>
     <div class="sim-tools" hidden><span class="sim-tool-list"></span>
       <button data-sim="pause">Pause</button><button data-sim="step" title="Advance one generation">Step</button></div>
@@ -266,7 +267,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           <span class="sim-overlay-kicker"></span>
           <h3 class="sim-overlay-title"></h3>
           <p class="sim-overlay-sub"></p>
-          <div class="sim-overlay-seats"></div>
+          <ul class="sim-roster sim-overlay-roster" aria-label="Players"></ul>
           <div class="sim-overlay-actions">
             <button type="button" class="os-btn primary sim-overlay-play" data-sim="play">▶ Play</button>
             <button type="button" class="os-btn sim-overlay-invite" data-sim="overlay-invite">Invite friends</button>
@@ -335,20 +336,24 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     readoutRow.hidden = false;
   };
 
-  // The lobby: seats with names and colours, ready flags (catalog `lobby`), seat invites, who plays
-  // and who watches. Names come from the window group's presence, else from the device key.
+  // The lobby: who plays (names and colours), who watches, and one invite to the game. Names come
+  // from the window group's presence, else from the device key.
   const me = { author: session.identity.publicKey, client: tabId };
   const gated = Boolean(app.lobby);
   const openCanvas = app.inputModel === 'open-canvas';
-  let labels = new Map(), labelsAt = -Infinity, viewersOf = () => [];
+  let labels = new Map(), labelsAt = -Infinity, viewersOf = () => [], viewers = [];
   const refreshLabels = () => {
     if (performance.now() - labelsAt < 1000) return;
     labelsAt = performance.now();
-    try { labels = new Map(viewersOf().filter(v => v.label).map(v => [v.device, v.label])); } catch { /* No presence here */ }
+    try {
+      const present = viewersOf();
+      labels = new Map(present.filter(v => v.label).map(v => [v.device, v.label]));
+      viewers = present.map(v => v.device);
+    } catch { /* No presence here */ }
   };
-  let liveSeats = new Set(), startOverride = false, offered = takeSeatOffer(win.id), offerFocused = false;
+  let liveSeats = new Set(), startOverride = false;
   const lobby = () => lobbyView({ seats: current.seats, sim: current.sim, me, canWrite: canWrite(),
-    stale: holder => ledgerView.stale(current, holder), labels, live: liveSeats, gated });
+    stale: holder => ledgerView.stale(current, holder), labels, live: liveSeats, gated, viewers });
   const [boardW, boardH] = app.pointer === 'life' ? [app.fields[1][2] + 1, app.fields[2][2] + 1] : [0, 0];
 
   // The board's feed: who did what (Life's control ops and stamps) and who came and went
@@ -449,7 +454,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // The canvas in words for screen readers, from the heads-up values and the lobby (game-descriptions.mjs, UX8b)
   const described = mountCanvasDescription(canvas, { kind: app.pointer === 'life' ? 'life' : 'doom', read: () => {
     const players = root.dataset.players && JSON.parse(root.dataset.players);
-    return players && { values: players[Math.max(seat, 0)], seat, cards: lobby().cards,
+    return players && { values: players[Math.max(seat, 0)], seat, players: lobby().players,
       cursor: hoverCell && { ...hoverCell, alive: app.pointer === 'life' ? lifeAlive(hoverCell.x, hoverCell.y) : undefined } };
   } });
 
@@ -523,32 +528,30 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     return result;
   }
 
-  // A seat's invite link: this window, offering that seat (desktop-links.mjs, seat-invites.mjs);
-  // without a slot, the window itself
-  function seatLinkUrl(slot) {
+  // The invite link: this window (desktop-links.mjs). Whoever opens it plays while there is room
+  function gameLinkUrl() {
     const url = new URL(location.href);
     url.searchParams.delete('demo');
     const { branch } = parseRouteHash(location.hash, { defaultPath: '/' });
-    url.hash = formatRouteHash(desktopLinkPath({ kind: 'window', id: current.id, ...(slot != null && { seat: slot }) }), { branch, defaultPath: '/' });
+    url.hash = formatRouteHash(desktopLinkPath({ kind: 'window', id: current.id }), { branch, defaultPath: '/' });
     return url.href;
   }
-  // Automatic seat claim + sleek Start Overlay for real-time games (Freedoom), and
+  // Automatic place claim + sleek Start Overlay for real-time games (Freedoom), and
   // zero-ceremony instant play for open-canvas simulations (Game of Life).
-  let joining = false, focusOnBoot = false, userLeftSeat = false, overlayDismissed = !gated;
+  let joining = false, leaving = false, focusOnBoot = false, userLeftSeat = false, overlayDismissed = !gated;
   let claimRetry = null, claimTries = 0;
   async function claimSeatAutomatically({ start = false } = {}) {
     clearTimeout(claimRetry);
     claimRetry = null;
     if (!canWrite() || seat >= 0 || joining || closed || userLeftSeat) return false;
-    const slot = quickPlaySeat(lobby(), offered);
-    if (slot < 0) return false;
+    if (lobby().place < 0) return false;
     joining = joined = true;
     if (start) startOverride = focusOnBoot = true;
     renderLobby();
     try {
-      // An invite's seat by name; otherwise any free seat (this device's own first), picked by the
-      // log in its order, so people who open the window together each sit down
-      await setSeat({ id: current.id, client: tabId, join: true, ...(offered !== null && slot === offered && { slot }) });
+      // Any free place (this device's own first), picked by the log in its order, so people who
+      // open the window together each play
+      await setSeat({ id: current.id, client: tabId, join: true });
       claimTries = 0;
       return true;
     } catch (e) {
@@ -568,6 +571,45 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     if (!openCanvas) return;
     await claimSeatAutomatically({ start: true });
   }
+  // What a writer gets without pressing anything (sim-lobby `seatsItself`): a gated game seats it,
+  // an open canvas only for its opener or on an empty board (anyone else sits by drawing)
+  function seatAutomatically() {
+    if (openCanvas) {
+      if (current.owner === me.author || current.seats.every(s => !s)) void ensureOpenCanvasSeat();
+    } else if (gated) void claimSeatAutomatically({ start: false });
+  }
+  // Join (the ⋯ panel, the palette): play again after stopping, or once there is room
+  function joinGame() {
+    userLeftSeat = false;
+    return claimSeatAutomatically({ start: true });
+  }
+  // Stop playing (the ⋯ panel, the palette): release this tab's place and watch. Nothing seats it
+  // again by itself; Join or the overlay's Play does
+  async function stopPlaying() {
+    if (seat < 0 || leaving) return;
+    leaving = true;
+    userLeftSeat = true;
+    joined = false;
+    renderLobby();
+    try {
+      await setSeat({ id: current.id, slot: seat, client: tabId, join: false, epoch: current.epoch });
+      announce('You stopped playing and are watching');
+    } catch (e) {
+      userLeftSeat = false;
+      joined = true;
+      report(e);
+    } finally {
+      leaving = false;
+      renderLobby();
+    }
+  }
+  // The palette (Ctrl+K) offers the same while this window is focused (window-menu.mjs)
+  const offCommand = addWindowCommand(w => {
+    if (closed || !gated || w?.id !== current.id) return null;
+    if (seat >= 0) return { id: 'stop-playing', text: 'Stop playing', run: () => void stopPlaying() };
+    const view = lobby();
+    return view.place >= 0 ? { id: 'join-game', text: view.returning ? 'Resume playing' : 'Join the game', run: () => void joinGame() } : null;
+  });
   const options = button('⋯', { size: 'sm', label: 'More options',
     title: app.pointer === 'life' ? 'Speed, clear the board, verification and details' : 'Players, verification, recordings and details' });
   const extra = document.createElement('div');
@@ -577,7 +619,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   function setMore(open) {
     moreOpen = open;
     extra.hidden = !open;
-    if (gated) el('.sim-lobby').hidden = !open;
+    if (gated) el('.sim-people').hidden = !open;
     el('.sim-help').hidden = !open;
     readoutRow.hidden = !open && !status.textContent;
     options.setAttribute('aria-expanded', String(open));
@@ -611,12 +653,14 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       if (!canvas.hidden) canvas.focus({ preventScroll: true });
     };
     btn('play').onclick = e => { e.stopPropagation(); void startFromOverlay(); };
+    btn('stop').onclick = () => { void stopPlaying(); };
+    btn('join').onclick = () => { void joinGame(); };
     btn('overlay-invite').onclick = e => {
       e.stopPropagation();
       showInvite({
-        url: seatLinkUrl(null),
+        url: gameLinkUrl(),
         title: app.title,
-        note: 'Share this link to play together in real time — each friend automatically gets a free seat.',
+        note: 'Share this link to play together in real time. Whoever opens it joins the game while there is room.',
       });
     };
     overlay.addEventListener('click', e => {
@@ -630,96 +674,82 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       }
     });
   }
+  // Who plays (name, colour, a live dot when heard just now) and how many watch; no actions
+  function renderRoster(list, view) {
+    const items = view.players.map(player => {
+      const li = document.createElement('li');
+      li.className = 'sim-player';
+      li.dataset.you = String(player.here);
+      li.dataset.live = String(player.live && !player.here);
+      if (player.away) li.dataset.away = 'true';
+      li.style.setProperty('--player', player.colour);
+      const state = player.away ? 'away' : player.live && !player.here ? 'heard just now' : '';
+      li.title = player.colourName + (state ? ' · ' + state : '');
+      const name = document.createElement('span');
+      name.className = 'sim-player-name';
+      name.textContent = player.name;
+      const detail = document.createElement('span');
+      detail.className = 'os-sr-only';
+      detail.textContent = ', ' + player.colourName + (state ? ', ' + state : '');
+      li.append(name, detail);
+      return li;
+    });
+    if (view.watching) {
+      const li = document.createElement('li');
+      li.className = 'sim-watchers';
+      li.textContent = `${view.watching} watching`;
+      items.push(li);
+    }
+    list.replaceChildren(...items);
+  }
   function renderLobby() {
     refreshLabels();
     const view = lobby();
+    const watching = view.role === 'spectator';
     if (gated) {
-      const slot = quickPlaySeat(view, offered);
-      const watching = view.role === 'spectator';
       const showOverlay = !overlayDismissed && !canvas.hidden && !scrubbing;
       overlay.hidden = !showOverlay;
       if (showOverlay) {
         const playBtn = btn('play');
-        playBtn.disabled = joining;
-        const previous = view.cards[slot]?.action === 'reclaim';
+        playBtn.disabled = joining || leaving;
         playBtn.textContent = joining
           ? 'Joining…'
           : !watching
             ? (view.started ? '▶ Enter Game' : '▶ Play')
-            : previous
+            : view.returning
               ? '▶ Resume Game'
-              : slot >= 0
+              : view.place >= 0
                 ? (view.started ? '▶ Join Game' : '▶ Play')
                 : '▶ Watch Live';
         btn('overlay-invite').hidden = !canWrite() && view.free === 0;
-        const seatsStrip = el('.sim-overlay-seats');
-        seatsStrip.replaceChildren(...view.cards.map(card => {
-          const chip = document.createElement('span');
-          chip.className = 'sim-seat-chip';
-          chip.dataset.state = card.state;
-          chip.style.setProperty('--seat', card.colour);
-          chip.textContent = card.state === 'mine'
-            ? `${card.label} · You`
-            : card.name
-              ? `${card.label} · ${card.name}`
-              : `${card.label} · Open`;
-          return chip;
-        }));
+        renderRoster(el('.sim-overlay-roster'), view);
       }
       btn('touch').hidden = !app.touch || watching;
       el('.sim-help span').textContent = 'Click the view for controls · ' + app.help;
+      // The ⋯ panel: the same roster, Stop playing or Join, and the invite
+      renderRoster(el('.sim-people .sim-roster'), view);
+      const stopBtn = btn('stop'), joinBtn = btn('join');
+      stopBtn.hidden = watching;
+      stopBtn.disabled = leaving;
+      joinBtn.hidden = !watching || view.place < 0;
+      joinBtn.disabled = joining;
+      joinBtn.textContent = joining ? 'Joining…' : view.returning ? '▶ Resume Game' : view.started ? '▶ Join Game' : '▶ Play';
     }
     root.dataset.role = view.role;
     root.dataset.started = String(view.started);
     if (openCanvas) {
-      el('.sim-lobby').hidden = true;
+      el('.sim-people').hidden = true;
       const liveText = view.role === 'player' ? 'Live' : canWrite() ? 'Click to draw' : 'Watching';
       el('.sim-role').replaceChildren(badge(liveText, view.role === 'player' ? 'accent' : 'info', { dot: view.role === 'player' }));
       el('.sim-watching').hidden = true;
     } else {
-      const seatColor = view.seat >= 0 ? seatColour(view.seat) : null;
-      const roleText = view.seat >= 0 ? `P${view.seat + 1}` : view.free > 0 && canWrite() ? 'Joining…' : 'Watching';
-      const roleBadge = badge(roleText, view.seat >= 0 ? 'accent' : 'info', { dot: view.seat >= 0, title: view.headline });
-      if (seatColor) roleBadge.style.setProperty('--os-accent', seatColor.hex);
+      const playing = view.role === 'player';
+      const roleBadge = badge(playing ? "You're playing" : joining ? 'Joining…' : 'Watching', playing ? 'accent' : 'info',
+        { dot: playing, title: view.headline });
+      if (playing) roleBadge.style.setProperty('--os-accent', seatColour(view.seat).hex);
       el('.sim-role').replaceChildren(roleBadge);
-      el('.sim-watching').hidden = view.role !== 'spectator' || canvas.hidden || !overlayDismissed;
+      el('.sim-watching').hidden = !watching || canvas.hidden || !overlayDismissed;
     }
-    el('.sim-seats').replaceChildren(...view.cards.map(card => {
-      const li = document.createElement('li');
-      li.className = 'sim-seat' + (offered === card.slot ? ' offered' : '');
-      li.dataset.state = card.state;
-      li.dataset.slot = String(card.slot);
-      li.dataset.ready = String(card.ready);
-      li.style.setProperty('--seat', card.colour);
-      const who = document.createElement('span');
-      who.className = 'sim-seat-who';
-      who.textContent = card.state === 'mine' ? 'You' : card.name ?? 'Free';
-      who.title = card.label + ' · ' + card.colourName;
-      li.append(who);
-      if (card.live && card.state !== 'mine') li.append(badge('live', 'ok', { title: 'Heard live just now' }));
-      const b = button(card.button, { size: 'sm', variant: card.action === 'leave' ? 'secondary' : 'primary',
-        disabled: card.disabled, title: card.title || undefined });
-      b.dataset.seat = String(card.slot);
-      if (joining) b.disabled = true;
-      b.onclick = async () => {
-        b.disabled = true;
-        try {
-          joined = card.action !== 'leave';
-          userLeftSeat = !joined;
-          startOverride = joined && overlayDismissed;
-          await setSeat({ id: current.id, slot: card.slot, client: tabId, join: joined, epoch: current.epoch });
-        } catch (e) { report(e); renderLobby(); }
-      };
-      li.append(b);
-      if (card.state === 'free' || card.state === 'idle') {
-        const invite = button('Invite', { size: 'sm', variant: 'ghost', title: 'Invite someone to ' + card.label });
-        invite.dataset.inviteSeat = String(card.slot);
-        invite.onclick = () => showInvite({ url: seatLinkUrl(card.slot), title: app.title + ' as ' + card.label,
-          note: `This link opens this window and offers ${card.label}. Whoever takes a free seat first gets it.` });
-        li.append(invite);
-      }
-      return li;
-    }));
     const inviting = el('.sim-invite');
     inviting.hidden = !view.invite;
     if (view.invite) {
@@ -727,20 +757,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       if (!inviting.querySelector('button')) {
         const all = button('Invite friends', { variant: 'primary', title: 'Show a link and a QR code for this game' });
         all.dataset.sim = 'invite';
-        all.onclick = () => showInvite({ url: seatLinkUrl(null), title: app.title,
-          note: 'This link opens this game. Each friend takes a free seat and plays at once, from their own browser.' });
+        all.onclick = () => showInvite({ url: gameLinkUrl(), title: app.title,
+          note: 'This link opens this game. Whoever opens it joins while there is room and plays at once, from their own browser.' });
         inviting.append(all);
       }
     }
-    const offer = el('.sim-offer'), card = offered === null ? null : view.cards[offered];
-    offer.hidden = !card;
-    if (card?.state === 'mine') { offered = null; offer.hidden = true; }
-    else if (card) {
-      offer.textContent = card.action === 'join' || card.action === 'take' ? `You were invited to ${card.label}.`
-        : `${card.label} is taken now` + (view.free ? '; pick another free seat.' : '.');
-    }
-    btn('ready').hidden = true;
-    btn('start').hidden = true;
     showTouch();
   }
 
@@ -1130,7 +1151,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       status.textContent = 'Ready · click Play to start';
       return;
     }
-    status.textContent = (seat >= 0 ? 'P' + (seat + 1) : 'Watching') + ' · Tick ' + step.tick +
+    status.textContent = (seat >= 0 ? 'Playing' : 'Watching') + ' · Tick ' + step.tick +
       ' · sealed ' + step.sealed + ' · ' + (peers ? peers + (peers === 1 ? ' player' : ' players') + ' live' : 'solo') +
       (current.sim.split !== null ? ' · replicas disagree at tick ' + current.sim.split : '');
   }
@@ -1211,7 +1232,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         : basePlan(sim, 0);
       const result = await rebuild(until, base);
       const replayed = new Map(result.finals);
-      const expected = [...sim.snaps.map(s => [s.tick, s.state, 'snapshot']), ...sim.marks.map(m => [m[0], m[1], 'P' + (m[2] + 1)]),
+      const expected = [...sim.snaps.map(s => [s.tick, s.state, 'snapshot']), ...sim.marks.map(m => [m[0], m[1], 'the ' + seatColour(m[2]).name + ' player']),
         ...[...finals].map(([t, d]) => [t, d, 'this replica'])].filter(([t]) => replayed.has(t));
       const wrong = expected.find(([t, d]) => replayed.get(t) !== d);
       if (wrong) {
@@ -1269,12 +1290,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   function update(w) {
     const prior = current;
     current = w;
-    // Who came and went; a player who leaves mid-match stands still until someone takes the seat
+    // Who came and went; a player who leaves mid-match stands still until someone else joins
     if (w.seats !== prior.seats) {
       refreshLabels();
       const started = matchStarted(w.sim);
       for (const change of seatChanges(prior.seats, w.seats, labels))
-        notice(change.text + (change.kind === 'left' && started && !activity ? '; that player stands still until someone takes the seat' : ''),
+        notice(change.text + (change.kind === 'left' && started && !activity ? '; their character stands still until someone else joins' : ''),
           change.slot);
     }
     const next = w.seats.findIndex(mine);
@@ -1290,24 +1311,16 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     else if (live?.update && w.seats !== prior.seats) live.update(w);
     renderLobby();
     if (!timeline.hidden) refreshTimeline();
+    // Someone who gains write access while the window is open plays as an opener does
+    const can = canWrite();
+    if (seatsItself({ canWrite: can, could: couldWrite, playing: seat >= 0, stopped: userLeftSeat })) seatAutomatically();
+    couldWrite = can;
   }
-  const stopOffers = onSeatOffer((id, slot) => {
-    if (id !== current.id) return;
-    takeSeatOffer(id);
-    offered = slot;
-    offerFocused = false;
-    renderLobby();
-  });
   renderLobby();
   root.dataset.seat = '-1';
-  if (canWrite()) {
-    if (openCanvas && (current.owner === me.author || current.seats.every(s => !s))) {
-      void ensureOpenCanvasSeat();
-    } else if (gated) {
-      // Automatically claim the first free seat (or offered invite seat) in the background!
-      void claimSeatAutomatically({ start: false });
-    }
-  }
+  // Opening the window plays at once, in any free place, in the background
+  let couldWrite = canWrite();
+  if (seatsItself({ canWrite: couldWrite, mounting: true })) seatAutomatically();
   if (parked) status.textContent = 'Paused while the window is hidden';
   else void play();
   // Lazy by default: a spectator's engine stops while the window is off stage and boots again from
@@ -1336,7 +1349,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     destroy() {
       closed = true;
       clearTimeout(claimRetry);
-      stopOffers();
+      offCommand();
       for (const off of unregister.splice(0)) off();
       document.removeEventListener('visibilitychange', apply);
       for (const stop of thumbStops.splice(0)) stop();

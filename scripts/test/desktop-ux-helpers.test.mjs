@@ -53,6 +53,22 @@ test('desktop-icons provides dedicated glyphs for live-preview, rooms, and palet
   }
 });
 
+test('a window\'s own actions reach the palette while it is focused, never as another title-bar menu item', async () => {
+  const { addWindowCommand, windowCommands, windowMenuItems } = await import('../../docs/tutorial/templates/desktop/window-menu.mjs');
+  let playing = true;
+  const off = addWindowCommand(win => win?.id !== 'game' ? null
+    : playing ? { id: 'stop-playing', text: 'Stop playing', run() { playing = false; } } : { id: 'join-game', text: 'Join the game', run() {} });
+  assert.deepEqual(windowCommands({ id: 'game' }).map(item => item.text), ['Stop playing']);
+  assert.deepEqual(windowCommands({ id: 'notes' }), [], 'only the window it belongs to');
+  assert.equal(windowMenuItems({ id: 'game' }).length, 0, 'the title-bar ⋯ menu does not grow');
+  windowCommands({ id: 'game' })[0].run();
+  assert.deepEqual(windowCommands({ id: 'game' }).map(item => item.text), ['Join the game'], 'read afresh each time the palette opens');
+  off();
+  assert.deepEqual(windowCommands({ id: 'game' }), [], 'gone once the view is');
+  const page = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
+  assert.match(page, /windowCommands\(focusedWin\)/u, 'the palette lists the focused window\'s actions');
+});
+
 test('private-windows serializes local restorable windows, drops shared/ephemeral ones, and caps count', () => {
   const wins = [
     { id: 'sh-shared', kind: 'terminal', title: 'Shared', isLocal: false },
@@ -348,6 +364,11 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(simSrc, /Play 4-player multiplayer/u);
   assert.doesNotMatch(html, />[^<]*(?:Freedoom|co-op)[^<]*</iu, 'Doom Clone copy replaces Freedoom and co-op text in index.html');
   assert.doesNotMatch(simSrc, /Enter Co-op|Join Co-op|P2P CO-OP|Play 4-player co-op|Play Freedoom/u, 'Doom Clone copy removes Freedoom/co-op wording in simulation-view.mjs');
+  // People see players and watchers, never places: no seat buttons, seat invites, numbered players or ready buttons
+  assert.doesNotMatch(simSrc, /(?:Leave|Join|Take|Reclaim) P|`P\$\{|'P' \+|seatLinkUrl|sim-offer|sim-seats?\b|sim-seat-chip|data-sim="(?:ready|start)"|inviteSeat|aria-label="Seats"/u,
+    'simulation-view.mjs shows no seats or numbered players');
+  assert.match(simSrc, /data-sim="stop"[^>]*>Stop playing</u, 'one Stop playing action in the ⋯ panel');
+  assert.match(simSrc, /id: 'stop-playing', text: 'Stop playing'/u, 'Stop playing is in the palette too');
   const shellWinSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shell-window.mjs', import.meta.url), 'utf8');
   assert.match(shellWinSrc, /const httpOnly = needsHttp && !effect\.effects\?\.includes\('tty'\);/u, 'Private terminal allows interactive tty+http jobs like python (including #launch-demo)');
   assert.match(simSrc, /uploadCooldownUntil/u, 'simulation snapshots/tapes back off calmly on rate limit');

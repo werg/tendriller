@@ -111,7 +111,7 @@ export function readRecording(value, { profiles }) {
     if (!Array.isArray(entry) || entry.length !== 2 || !int(entry[0]) || entry[0] <= last || entry[0] >= until / S) fail('Recording segments out of order');
     last = entry[0];
     const perSeat = entry[1];
-    if (!Array.isArray(perSeat) || perSeat.length !== profile.seats) fail('A recording segment with the wrong seats');
+    if (!Array.isArray(perSeat) || perSeat.length !== profile.seats) fail('A recording segment with the wrong number of players');
     for (const runs of perSeat) {
       if (runs === null) continue;
       let vectors = null;

@@ -23,6 +23,26 @@ export function addWindowMenuItem(fn) {
   return () => { items.delete(key); refreshWindowMenus(); };
 }
 
+// Actions on a window that its own view shows in its content (a game's Stop playing), listed in
+// the command palette (Ctrl+K) while that window is focused, never as another title-bar item
+const commands = new Map();
+
+/** Add `fn(win) → { id, text, run } | null` to the palette's actions for the focused window. Returns its removal. */
+export function addWindowCommand(fn) {
+  const key = ++seq;
+  commands.set(key, fn);
+  return () => { commands.delete(key); };
+}
+
+/** The palette's actions for `win` now. */
+export function windowCommands(win) {
+  const out = [];
+  for (const fn of commands.values()) {
+    try { const item = fn(win); if (item?.text && typeof item.run === 'function') out.push(item); } catch { /* one part's action never hides the rest */ }
+  }
+  return out;
+}
+
 /** Show or hide each window's ⋯ button for the items that apply to it now (call when an item's availability changes). */
 export function refreshWindowMenus() {
   for (const entry of triggers) {

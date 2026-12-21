@@ -1,25 +1,26 @@
-// What a shared simulation's lobby shows: seats, who holds them, who is ready, whether this tab
-// plays or watches, what changed, how far the match is predicted and rolled back, and who did
-// what on a shared board. Pure (no DOM, no kit imports), so every rule here is tested in Node
-// (scripts/test/sim-lobby.test.mjs); simulation-view.mjs renders it.
+// What a shared simulation's lobby shows: who plays (name, colour, heard live just now), how
+// many watch, whether this tab plays or watches, what changed, how far the match is predicted and
+// rolled back, and who did what on a shared board. Pure (no DOM, no kit imports), so every rule
+// here is tested in Node (scripts/test/sim-lobby.test.mjs); simulation-view.mjs renders it.
 //
-// The seats themselves are log facts (`setSeat`, kit simulation-runtime `seat()`): a seat is
-// free, held, or held by someone idle for IDLE sealed segments (anyone may take it). `ready` is
-// the holder's own flag on its seat. Before a match has any input fact, a seated player's clock
-// holds at the start until every seated player is ready or one of them starts anyway; nothing
-// waits once the match has begun, and a spectator never holds anything.
+// Underneath, a match has places: log facts (`setSeat`, kit simulation-runtime `seat()`), each
+// free, held, or held by someone idle for IDLE sealed segments (anyone may take it). People never
+// see them: opening the window sits a writer down in any free place, the log picking in its order,
+// and the colour a player shows is its place's. `ready` is the holder's own flag on its place.
+// Before a match has any input fact, a player's clock holds at the start until every player is
+// ready or one of them starts anyway; nothing waits once the match has begun, and a watcher never
+// holds anything.
 import { guestName } from './guest-name.mjs';
 
-/** Seat colours: Doom's four multiplayer colours first (the engine paints each player so), then more. */
+/** Player colours: Doom's four multiplayer colours first (the engine paints each player so), then more. */
 export const SEAT_COLOURS = Object.freeze([
   ['green', '#4caf50'], ['indigo', '#7272e8'], ['brown', '#b5803f'], ['red', '#e0524f'],
   ['teal', '#27a9a1'], ['gold', '#d4a72c'], ['pink', '#d9609f'], ['grey', '#9a9a9a'],
 ].map(([name, hex]) => Object.freeze({ name, hex })));
-/** The colour of a viewer who holds no seat. */
+/** The colour of a viewer who does not play. */
 export const WATCHER_COLOUR = Object.freeze({ name: 'white', hex: '#d8dee6' });
 
 export const seatColour = slot => SEAT_COLOURS[slot % SEAT_COLOURS.length];
-export const seatLabel = slot => 'P' + (slot + 1);
 
 const keyAlias = key => {
   const hex = String(key ?? '').toLowerCase().replace(/[^0-9a-f]/g, '');
@@ -39,81 +40,84 @@ export function matchStarted(sim) {
 }
 
 /**
- * The lobby for `seats` (the window's seat records) seen from tab `me` ({ author, client }).
- * `stale(holder)` says whether a holder has been idle long enough that anyone may take its seat;
- * `labels` maps a device to its presence name; `live` is the set of seats heard live just now.
+ * The lobby for `seats` (the window's places) seen from tab `me` ({ author, client }).
+ * `stale(holder)` says whether a holder has been idle long enough that anyone may take its place;
+ * `labels` maps a device to its presence name; `live` is the set of places heard live just now;
+ * `viewers` the devices that have the window open (presence), for the watcher count.
  * `gated` apps (the catalog's `lobby`) wait for ready players before their first input; others
  * count as started from the first moment.
+ *
+ * - `players`: who plays, in place order: `name` ("You" for this tab), `colour`, `colourName`,
+ *   `live` (heard just now), `away` (idle long enough that anyone may take over). No actions.
+ * - `place`: where Play sits this tab: this device's own place from another tab first, else the
+ *   first free one, never an idle player's; -1 while it plays, may not write, or the game is full.
+ *   `returning` says it is this device's own.
+ * - `watching`: how many people watch, this tab included while it watches.
  */
 export function lobbyView({ seats = [], sim = null, me, canWrite = false, stale = () => false, labels = null, live = new Set(),
-  gated = true }) {
+  gated = true, viewers = [] }) {
   const mine = holder => Boolean(holder) && holder.author === me?.author && holder.client === me?.client;
   const seat = seats.findIndex(mine);
-  const held = seats.findIndex(h => h && h.author === me?.author);
+  const own = seats.findIndex(h => h && h.author === me?.author);
   const started = !gated || matchStarted(sim);
-  const cards = seats.map((holder, slot) => {
-    const colour = seatColour(slot), label = seatLabel(slot);
-    const here = mine(holder);
-    const idle = Boolean(holder) && !here && stale(holder);
-    const reclaim = Boolean(holder) && !here && holder.author === me?.author;
-    const state = !holder ? 'free' : here ? 'mine' : reclaim ? 'reclaim' : idle ? 'idle' : 'taken';
-    const action = { free: 'join', mine: 'leave', reclaim: 'reclaim', idle: 'take', taken: null }[state];
-    const verb = { join: 'Join', leave: 'Leave', reclaim: 'Reclaim', take: 'Take' }[action];
-    const disabled = !canWrite || !action || (held >= 0 && held !== slot);
-    const name = holder ? personName(holder.author, labels) : null;
-    const title = state === 'idle' ? `${name} has been idle; anyone may take ${label}`
-      : state === 'reclaim' ? `You hold ${label} in another tab; take it here`
-      : state === 'free' && !canWrite ? 'Only people who may change this page can play'
-      : held >= 0 && held !== slot && seat < 0 ? 'Resume ' + seatLabel(held) + ' first'
-      : state === 'free' && seat >= 0 ? `Leave ${seatLabel(seat)} first` : '';
-    return Object.freeze({
-      slot, label, colour: colour.hex, colourName: colour.name, state, action, disabled, title, name,
-      button: verb ? verb + ' ' + label : '● ' + label,
-      ready: Boolean(holder?.ready), live: Boolean(holder) && (here || live.has(slot)),
-    });
-  });
-  const seated = cards.filter(c => c.state !== 'free' && c.state !== 'idle');
-  const allReady = seated.length > 0 && seated.every(c => c.ready);
-  const waitingFor = seated.filter(c => !c.ready);
-  const free = cards.filter(c => c.state === 'free' || c.state === 'idle').length;
+  const players = Object.freeze(seats.flatMap((holder, slot) => {
+    if (!holder) return [];
+    const here = mine(holder), you = holder.author === me?.author, colour = seatColour(slot);
+    return [Object.freeze({
+      slot, here, you, colour: colour.hex, colourName: colour.name,
+      name: here ? 'You' : you ? 'You, in another tab' : personName(holder.author, labels),
+      live: here || live.has(slot), away: !you && Boolean(stale(holder)), ready: Boolean(holder.ready),
+    })];
+  }));
+  const present = players.filter(p => !p.away);
+  const allReady = present.length > 0 && present.every(p => p.ready);
+  const free = seats.filter(h => !h || (h.author !== me?.author && stale(h))).length;
+  const place = !canWrite || seat >= 0 ? -1 : own >= 0 ? own : seats.findIndex(h => !h);
   const role = seat >= 0 ? 'player' : 'spectator';
-  let headline;
-  if (role === 'spectator') {
-    headline = 'Watching' + (seated.length ? ` · ${seated.length} ${seated.length === 1 ? 'player' : 'players'}` : '') +
-      (!canWrite ? ' · you can watch only' : free ? ' · take a free seat to play' : ' · every seat is taken');
-  } else if (started) headline = `Playing as ${seatLabel(seat)} (${seatColour(seat).name})`;
-  else if (allReady) headline = 'Everyone is ready';
-  else headline = 'Waiting for ' + waitingFor.map(c => (c.slot === seat ? 'you' : `${c.name} (${c.label})`)).join(', ') +
-    ' to be ready';
-  // Before a gated match starts, a writer is asked to bring friends: every free seat but its own
+  const playing = new Set(seats.filter(Boolean).map(h => h.author));
+  const others = new Set(viewers.filter(device => device && device !== me?.author && !playing.has(device)));
+  const watching = others.size + (role === 'spectator' ? 1 : 0);
+  const count = present.length;
+  const headline = role === 'player' ? `You're playing in ${seatColour(seat).name}`
+    : 'Watching' + (count ? ` · ${count} ${count === 1 ? 'player' : 'players'}` : '') +
+      (!canWrite ? ' · you can watch only' : place >= 0 ? ' · there is room to join' : ' · the game is full');
+  // Before a gated match starts, a writer is asked to bring friends: as many as there is room for
   const friends = free - (seat >= 0 ? 0 : 1);
   const invite = gated && !started && canWrite && friends > 0
     ? `Invite up to ${friends} ${friends === 1 ? 'friend' : 'friends'} to play together in real time` : null;
-  return Object.freeze({ seat, role, started, allReady, free, headline, invite, cards: Object.freeze(cards),
-    waitingFor: Object.freeze(waitingFor.map(c => c.slot)) });
+  return Object.freeze({ seat, role, started, allReady, free, place, returning: place >= 0 && place === own, players,
+    watching, headline, invite });
 }
 
 /**
- * Whether this tab holds the match clock at its start: only a seated player, only before the
- * match has any input fact, only while someone seated is not ready, and never after this player
- * chose to start anyway or once a live peer runs ahead of the start (the match has begun there).
+ * Whether the page seats this tab by itself now, so the person presses nothing to play: when the
+ * window mounts for someone who may write, and when someone gains write access while it is open
+ * (`could` is whether they could write before). Never while they play or cannot write, and never
+ * after they chose to stop playing: a watcher joins again only by pressing Join.
+ */
+export function seatsItself({ canWrite, could = false, mounting = false, playing = false, stopped = false }) {
+  return Boolean(canWrite) && !playing && !stopped && (mounting || !could);
+}
+
+/**
+ * Whether this tab holds the match clock at its start: only a player, only before the match has
+ * any input fact, only while someone playing is not ready, and never after this player chose to
+ * start anyway or once a live peer runs ahead of the start (the match has begun there).
  */
 export function clockHeld({ seat, started, allReady, override = false, peerAhead = false }) {
   return seat >= 0 && !started && !allReady && !override && !peerAhead;
 }
 
-/** What changed between two seat tables: joins, departures, take-overs and ready flips. */
+/** Who came, went or took over between two place tables, as plain notices. */
 export function seatChanges(before = [], after = [], labels = null) {
   const out = [];
   const length = Math.max(before.length, after.length);
   for (let slot = 0; slot < length; slot++) {
-    const p = before[slot] ?? null, n = after[slot] ?? null, label = seatLabel(slot);
-    if (!p && n) out.push({ slot, kind: 'joined', text: `${personName(n.author, labels)} took ${label}` });
-    else if (p && !n) out.push({ slot, kind: 'left', text: `${personName(p.author, labels)} left ${label}` });
+    const p = before[slot] ?? null, n = after[slot] ?? null;
+    if (!p && n) out.push({ slot, kind: 'joined', text: `${personName(n.author, labels)} joined` });
+    else if (p && !n) out.push({ slot, kind: 'left', text: `${personName(p.author, labels)} left` });
     else if (p && n && p.author !== n.author)
-      out.push({ slot, kind: 'replaced', text: `${personName(n.author, labels)} took ${label} from ${personName(p.author, labels)}` });
-    else if (p && n && Boolean(p.ready) !== Boolean(n.ready))
-      out.push({ slot, kind: n.ready ? 'ready' : 'unready', text: `${personName(n.author, labels)} (${label}) is ${n.ready ? 'ready' : 'not ready'}` });
+      out.push({ slot, kind: 'replaced', text: `${personName(n.author, labels)} took over from ${personName(p.author, labels)}` });
   }
   return out;
 }
@@ -124,7 +128,7 @@ const seconds = (ticks, hz) => (ticks / hz).toFixed(1) + ' s';
 /**
  * The connection readout, from numbers the engine and the live link report: `tick` (this
  * replica's tick), `sealed` (the newest sealed tick), `peers` (`createLiveLink().peers()` minus
- * this seat), `rollbacks` (ticks rolled back by each correction in the last `span` ms).
+ * this player), `rollbacks` (ticks rolled back by each correction in the last `span` ms).
  */
 export function netStats({ seat, tick, sealed, hz, delay, peers = [], rollbacks = [] }) {
   const rollback = rollbacks.length ? Math.max(...rollbacks) : 0;
@@ -170,8 +174,8 @@ export function lifeActivity({ seats = () => [], labels = () => null, limit = 8 
         const key = seat + ':' + tick;
         if (!what || seen.has(key)) continue;
         const holder = seats()[seat];
-        seen.set(key, Object.freeze({ seat, tick, op, label: seatLabel(seat), colour: seatColour(seat).hex,
-          text: (holder ? personName(holder.author, labels()) : seatLabel(seat)) + ' ' + what }));
+        seen.set(key, Object.freeze({ seat, tick, op, colour: seatColour(seat).hex,
+          text: (holder ? personName(holder.author, labels()) : 'Someone') + ' ' + what }));
         added++;
       }
       if (seen.size > limit * 4) {
@@ -244,23 +248,14 @@ export function stampCells(name, x, y, facing, width, height) {
 }
 
 /**
- * After a seat claim the page made for the person failed: how long until it tries again, or null
+ * After a place claim the page made for the person failed: how long until it tries again, or null
  * when the log refused it (a `wm:` code, the log's answer, final). Anything else (the workspace
  * still opening, the network) never reached the log: it is tried again, sooner first, so an opener
- * ends up seated, or watching because every seat is taken, without waiting for anything to redraw.
+ * ends up playing, or watching because the game is full, without waiting for anything to redraw.
  */
 export function seatClaimRetryMs(error, tries) {
   if (/^wm:/u.test(String(error?.message ?? error ?? ''))) return null;
   return Math.min(250 * 2 ** tries, 8000);
-}
-
-// Quick play never takes over another player's seat, even an idle one.
-export function quickPlaySeat(view, offered = null) {
-  const previous = view.cards.find(card => card.action === 'reclaim' && !card.disabled);
-  if (previous) return previous.slot;
-  const available = card => card?.action === 'join' && !card.disabled;
-  if (offered !== null) return available(view.cards[offered]) ? offered : -1;
-  return view.cards.findIndex(available);
 }
 
 // Keep a short press through the next sample. Releasing a key already sampled

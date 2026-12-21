@@ -778,7 +778,6 @@
     .sim-view { display:flex; flex:1; min-height:0; flex-direction:column; background:var(--deck-bg); color:var(--deck-ink); font:12px/1.5 var(--mono); }
     .sim-view :is(.sim-bar,.sim-help,.sim-readout) {display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 12px;}
     .sim-view strong,.sim-view output,.sim-view .sim-help span {margin-right:auto;}
-    .sim-view .sim-seats {display:flex;gap:4px;}
     .sim-view button,.sim-view a {border:1px solid var(--deck-line-strong); background:var(--deck-surface); padding:4px 8px; border-radius:6px; color:var(--deck-ink); cursor:pointer;}
     .sim-view button:enabled:hover,.sim-view button[data-sim=play] {background:var(--mint); color:var(--on-mint);}
     .sim-view button:disabled {opacity:.65;cursor:default}
@@ -792,7 +791,7 @@
     .sim-view .sim-help {font-size:11px;color:var(--deck-muted);border-top:1px solid var(--deck-line-strong);}
     .sim-view [hidden] {display:none!important}
     .sim-compact .sim-bar { padding: 6px 10px; gap: 6px; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface); }
-    .sim-compact .sim-bar, .sim-compact .sim-help, .sim-compact .sim-lobby { font-family: var(--sans); }
+    .sim-compact .sim-bar, .sim-compact .sim-help, .sim-compact .sim-people { font-family: var(--sans); }
     .sim-compact .sim-role { flex: none; }
     .sim-compact .sim-hud { margin-right: auto; font: 600 12px/1 var(--mono); color: var(--mint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sim-compact .sim-scene { background: #0c1211; color: #fff; }
@@ -820,17 +819,20 @@
     }
     .sim-overlay-title { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -.03em; line-height: 1.1; color: var(--os-ink); }
     .sim-overlay-sub { margin: 0; font-size: 13px; line-height: 1.45; color: var(--os-muted); max-width: 34ch; }
-    .sim-overlay-seats { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
-    .sim-overlay-seats:empty { display: none; }
-    .sim-seat-chip {
-      display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
-      font: 600 11.5px/1.2 var(--sans); background: var(--os-surface-2); border: 1px solid var(--os-line);
-      color: var(--os-ink);
+    /* Who plays: name, colour and a live dot; how many watch (the overlay and the ⋯ panel) */
+    .sim-roster { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
+    .sim-roster:empty { display: none; }
+    .sim-overlay-roster { justify-content: center; }
+    .sim-roster :is(.sim-player, .sim-watchers) {
+      display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 20ch; padding: 3px 9px; border-radius: 999px;
+      font: 600 11.5px/1.2 var(--sans); background: var(--os-surface-2); border: 1px solid var(--os-line); color: var(--os-ink);
     }
-    .sim-seat-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--seat); }
-    .sim-seat-chip[data-state=free] { color: var(--os-muted); opacity: .75; }
-    .sim-seat-chip[data-state=free]::before { background: transparent; border: 1.5px solid var(--seat); }
-    .sim-seat-chip[data-state=mine] { border-color: var(--seat); background: color-mix(in srgb, var(--seat) 16%, var(--os-surface-2)); }
+    .sim-roster .sim-player::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--player); }
+    .sim-roster .sim-player-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sim-roster .sim-player[data-you=true] { border-color: var(--player); background: color-mix(in srgb, var(--player) 16%, var(--os-surface-2)); }
+    .sim-roster .sim-player[data-live=true]::after { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--os-ok); }
+    .sim-roster .sim-player[data-away=true] { opacity: .65; }
+    .sim-roster .sim-watchers { color: var(--os-muted); font-weight: 500; }
     .sim-overlay-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; width: 100%; }
     .sim-overlay-play { min-width: 150px; min-height: 40px; font-size: 14.5px; padding: 0 22px; border-radius: 10px; }
     .sim-overlay-keys { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; font: 500 11.5px/1.5 var(--sans); color: var(--os-muted); padding-top: 4px; border-top: 1px solid var(--os-line); width: 100%; }
@@ -856,16 +858,8 @@
     .sim-view .sim-timeline input {flex:1;min-width:12ch;}
     .sim-view .sim-thumbs {display:flex;gap:4px;overflow-x:auto;width:100%;}
     .sim-view .sim-thumb {padding:0;width:64px;height:44px;flex:none;}
-    /* sim-lobby:begin (UX5: seats, ready, watching, connection readout, stamp preview, feed, touch controls) */
-    .sim-view .sim-lobby {display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-1) var(--os-space-3);}
-    .sim-view .sim-seats {display:flex;flex-wrap:wrap;gap:var(--os-space-2);margin:0;padding:0;list-style:none;}
-    .sim-view .sim-seat {display:flex;align-items:center;gap:var(--os-space-1);padding:2px var(--os-space-1) 2px var(--os-space-2);
-      border:1px solid var(--os-line-strong);border-left:6px solid var(--seat);border-radius:var(--os-r-sm);background:var(--os-surface-2);color:var(--os-ink);}
-    .sim-view .sim-seat[data-state=free] .sim-seat-who {color:var(--os-muted);}
-    .sim-view .sim-seat[data-state=mine] {box-shadow:0 0 0 2px var(--seat);}
-    .sim-view .sim-seat.offered {outline:2px dashed var(--os-focus);outline-offset:2px;}
-    .sim-view .sim-seat-who {max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-    .sim-view .sim-offer {color:var(--os-info);font-weight:var(--os-weight-medium);}
+    /* sim-lobby:begin (UX5: players, watching, connection readout, stamp preview, feed, touch controls) */
+    .sim-view .sim-people {display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-1) var(--os-space-3);}
     .sim-view .sim-invite {display:flex;margin:0;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);flex-basis:100%;font-weight:var(--os-weight-medium);color:var(--os-ink);}
     .sim-view .sim-invite[hidden] {display:none;}
     .sim-view .sim-scene {position:relative;}

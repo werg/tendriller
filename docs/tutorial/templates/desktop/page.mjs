@@ -49,7 +49,7 @@ import { trustBadge } from '@tendriller/kit/helpers/trust';
 import { guestName } from './guest-name.mjs';
 // Time travel (UX1): the machine timeline, its write guard and deep links
 import { createTimeTravel } from './time-travel.mjs';
-import { addWindowMenuItem, openMenu, refreshWindowMenus, windowMenuButton } from './window-menu.mjs';
+import { addWindowMenuItem, openMenu, refreshWindowMenus, windowCommands, windowMenuButton } from './window-menu.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, mountOsUpdate } from './os-update.mjs';
 import { mountNameHome } from './name-prompt.mjs';
@@ -76,7 +76,6 @@ const loadTogether = lazyModule(() => import('./together.mjs'));
 const loadModeration = lazyModule(() => import('./moderation.mjs'));
 const loadEgress = lazyModule(() => import('./egress-approval.mjs'));
 const loadInvite = lazyModule(() => import('./invite.mjs'));
-const loadSeatInvites = lazyModule(() => import('./seat-invites.mjs'));
 
 function mountLazyController(body, loader, label = 'Loading…', activity = null) {
   let destroyed = false;
@@ -2161,8 +2160,6 @@ const boot = async () => {
       else if (link.kind === 'window') {
         const win = allWindows().find(w => w.id === link.id);
         if (!win) throw Error('That shared window has been closed. Its apps are still on the desktop.');
-        // A seat invite: the window's match offers that seat; taking it is still a click
-        if (link.seat !== undefined) void loadSeatInvites().then(({ offerSeat }) => offerSeat(win.id, link.seat));
         focusAnyWindow(win);
       }
     } catch (error) { reportError(error); }
@@ -2311,7 +2308,11 @@ const boot = async () => {
     const shared = sharedScope();
     const agents = people.filter(p => p.kind === 'agent');
     const cmd = (icon, label, hint, run, extra = {}) => ({ cat: 'Action', icon, label, hint, run, ...extra });
+    // The focused window's own actions (a game's Stop playing), named with the window's title
+    const focusedWin = allWindows().find(w => w.id === activeWindowId(allWindows()));
+    const windowActions = focusedWin ? windowCommands(focusedWin).map(item => cmd(iconKey(focusedWin), item.text, displayTitle(focusedWin), item.run)) : [];
     return [
+      ...windowActions,
       cmd('history', 'Time travel · Rewind this computer', 'History', openTimeTravel),
       cmd('shield', 'Verified locally · What my browser did', 'Trust', () => $('sb-browser-work')?.click()),
       cmd('rooms', shared ? 'Shared VM · People, invite & connection' : 'Private VM · Share it', 'Session', () => openPopover('people-pop')),

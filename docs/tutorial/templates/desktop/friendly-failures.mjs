@@ -69,9 +69,9 @@ export function pendingSync(syncError) {
 export function friendlyError(error) {
   let text = typeof error === 'string' ? error : error?.code ?? error?.rejectionCode ?? error?.message ?? '';
   for (const [pattern, map] of PAGE_CODES) { const m = pattern.exec(String(text)); if (m) text = map(m); }
-  if (text === 'wm:already_seated') return { title: 'You already have a seat.', next: 'Choose Resume to play here.', code: text, kind: 'conflict' };
+  if (text === 'wm:already_seated') return { title: "You're already playing in another tab.", next: 'Choose Resume to play here.', code: text, kind: 'conflict' };
   if (text === 'wm:seat_changed' || text === 'wm:seat_taken') return {
-    title: 'The seat selection changed.', next: 'Open Players and choose an available seat.', code: text, kind: 'conflict',
+    title: 'Someone else joined first.', next: 'Open Players to see who plays, or keep watching.', code: text, kind: 'conflict',
   };
   // The process tree prefixes the runner's failure. Keep the complete code for reports.
   if (typeof text === 'string' && text.startsWith('proc:wasi:')) {
