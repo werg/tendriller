@@ -172,7 +172,8 @@ export function mountLocalApp(body, win, focus) {
     range.disabled = locked || count < 2;
     range.max = String(Math.max(0,count - 1));
     range.value = String(Math.max(0,position));
-    range.setAttribute('aria-valuetext', entry ? entry.label + ' · ' + (position+1) + ' of ' + count : 'No saves');
+    // The slider announces what the history shows for a save: its action's summary, else its label
+    range.setAttribute('aria-valuetext', entry ? (entry.action?.summary || entry.label) + ' · ' + (position+1) + ' of ' + count : 'No saves');
     counter.textContent = count ? (position+1) + ' / ' + count : '0';
     detail.classList.toggle('is-error', !!(warning || recovery));
     const label = entry ? (entry.action?.summary || entry.label) + ' · ' + new Date(entry.time).toLocaleTimeString() : '';
