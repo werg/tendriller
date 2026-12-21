@@ -58,7 +58,7 @@ import { mountPageOptions } from './page-options.mjs';
 import { createLaunchQueue } from './launch-queue.mjs';
 import { hasAccount, mayAuthor, showSignIn } from './visitor-access.mjs';
 import { desktopBuildClaims } from './build-note.mjs';
-import { mountTouchWm, tileDropSide } from './touch-wm.mjs';
+import { focusesInput, mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar } from './key-bar.mjs';
 import { formatBytes, friendlyError, pendingSync, procFailureReason, showFailure, wheelhouseReader } from './friendly-failures.mjs';
 import { createActivityTracker, mountActivityHud } from '@tendriller/kit/helpers/activity-progress';
@@ -853,11 +853,13 @@ const boot = async () => {
     return all.findLast(w => !minimized.has(w.id))?.id ?? null;
   }
 
+  // A touch screen's caret goes in a terminal only when the person taps it (touch-wm.mjs focusesInput)
+  const touchScreen = () => Boolean(globalThis.matchMedia?.('(pointer: coarse)')?.matches);
   function revealWindow(id, { focusInput = false } = {}) {
     const entry = mounted.get(id);
     if (!entry?.el) return;
     entry.el.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
-    if (focusInput) entry.controller?.focus?.();
+    if (focusesInput(focusInput, { touch: touchScreen() })) entry.controller?.focus?.();
   }
 
   // Shared app windows this visitor chose to open here (a tab, Open, a link), kept across reloads.
@@ -2620,7 +2622,7 @@ const boot = async () => {
     focusAnyWindow(win);
     const entry = mounted.get(id);
     if (!entry) return;
-    entry.controller?.focus?.();
+    if (focusesInput(true, { touch: touchScreen() })) entry.controller?.focus?.();
     if (!entry.el.contains(document.activeElement)) entry.el.focus({ preventScroll: true });
   };
   mountDesktopA11y({
