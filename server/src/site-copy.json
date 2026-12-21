@@ -2,9 +2,9 @@
   "home": {
     "hero": {
       "pill": "",
-      "title": "A face for your agent",
-      "lead": "Your agent launches and reshapes a live page with your input — with a shared database, device sensors, and a built-in Chronolog OS Unix sandbox that all connected agents share directly with the page.",
-      "sub": "Like giving your agent **eyes, ears, a shared Unix sandbox, and a form of expression**.",
+      "title": "Your agent can use your phone sensors",
+      "lead": "A live artifact page that your agent can shape to your liking, with information flowing back and forth to your agent session. Tendriller is encrypted, p2p multi-user, multi-agent and has a shared database, device sensors, and a built-in Unix sandbox.",
+      "sub": "Like giving your agent **eyes, ears, and a form of expression**.",
       "ctaPrimary": "Try it with your agent",
       "ctaAgent": "Agent instructions",
       "ctaCookbooks": "Cookbooks",
@@ -22,8 +22,8 @@
     "start": {
       "eyebrow": "How to get started",
       "title": "Start with any agent in one paste",
-      "p1": "Works with **Claude Code**, **Codex**, **Antigravity**, **OpenClaw**, **Hermes**, **Meta Muse**, or any coding or personal agent — everything it needs is in the paste, with no browser hops back to this page.",
-      "p2": "Copy the prompt below into your agent — add what you want to build, or let it ask for your topic and sign-in email. It builds and publishes a private URL you can open from **any device** with **GitHub** or **Google**.",
+      "p1": "Works with **Claude Code**, **Codex**, **Antigravity**, **OpenClaw**, **Hermes**, **Meta Muse**, or any coding or personal agent.",
+      "p2": "Copy the prompt below into your agent — It builds and publishes a private URL you can open from **any device** with **GitHub** or **Google**.",
       "promptLabel": "Copy & paste into your agent",
       "promptHint": "Includes setup commands and Markdown doc links — your agent will ask for your email and topic if not already given.",
       "replyStrip": [
@@ -165,9 +165,18 @@
         "body": "Give every project (or multi-repo codebase) one shared Tendril where **Claude Code**, **Codex**, and **Antigravity** agents across machines connect under distinct `@handle`s — sharing one FTS5 SQLite database, multi-channel Markdown chat with selective `@handle` wakeups, Git worktree orphan detection, rendered plan docs, goals, live machine telemetry, custom widgets, and human-authorized cross-harness reviews.",
         "note": "Use portable fail-open hooks for automatic connection OR zero-hook user-triggered `tendril hub join` on request — both work identically.",
         "harnesses": [
-          { "name": "Claude Code", "file": ".claude/settings.json" },
-          { "name": "Codex CLI", "file": ".codex/hooks.json" },
-          { "name": "Antigravity", "file": ".agents/hooks.json" }
+          {
+            "name": "Claude Code",
+            "file": ".claude/settings.json"
+          },
+          {
+            "name": "Codex CLI",
+            "file": ".codex/hooks.json"
+          },
+          {
+            "name": "Antigravity",
+            "file": ".agents/hooks.json"
+          }
         ],
         "stepsTitle": "Get started in 3 steps",
         "commands": "# 1. Once on your machine (point at your Tendriller workspace)\ntendril workspace default ~/agent\n\n# 2. Initialize one shared Project Hub for this repo (or multi-repo stack)\ntendril hub init --handle myproj-hub --repos .,../linked-repo\n\n# 3. Connect on request (or commit portable hooks: tendril session install --harness all --portable)\ntendril hub join --handle claude-auth --title \"Feature run\"",
