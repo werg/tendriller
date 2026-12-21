@@ -102,7 +102,10 @@ export interface OpenedLogPage {
   readonly ice: import('./ice-policy.mjs').IcePolicy;
   readonly created: boolean;
   readonly joined: boolean;
+  /** The device's keys. */
   readonly identity: LogPrincipalIdentity;
+  /** The account the host signs this device in as on the page (`page.accountId`); null for a visitor. */
+  readonly accountId: string | null;
   readonly page: PageLogInfo;
   /** Opened from what the device kept, because the host was unreachable; syncs once it is back. */
   readonly offline?: boolean;
@@ -122,7 +125,8 @@ export interface OpenedLogPage {
   readonly names: import('./log-names.mjs').PageNames;
 }
 
-export function deviceLogIdentity(store: BytesStore, options?: { readonly accountId?: string }): Promise<LogPrincipalIdentity>;
+/** The device's keys, made once and kept in `store`. */
+export function deviceLogIdentity(store: BytesStore): Promise<LogPrincipalIdentity>;
 export function fetchPageLog(base: string, options?: { readonly fetch?: typeof fetch; readonly signal?: AbortSignal }): Promise<PageLogInfo>;
 export const PAGE_HOST_SETTLEMENT: { readonly slackMs: number; readonly intervalMs: number };
 /** The checkpoint cadence of a page's owner devices (session/log-page-checkpoints.mjs). */

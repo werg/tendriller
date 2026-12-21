@@ -41,6 +41,7 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
 import { keyringIdentity } from '../../contract/keyring.mjs';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 import { notifyPageLogWrite } from './mcp-wait';
 import type { Tendril } from './tendril';
 import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
@@ -715,9 +716,9 @@ export async function keyringPublicKey(secret: Uint8Array, logId: string): Promi
 }
 
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-export async function keyringOf(secretHex: string, logId: string, accountId?: string): Promise<LogPrincipalIdentity> {
+export async function keyringOf(secretHex: string, logId: string): Promise<LogPrincipalIdentity> {
   const secret = Uint8Array.from(secretHex.match(/../gu) ?? [], b => parseInt(b, 16));
-  try { return keyringIdentity(secret, logId, accountId ? { accountId } : {}); } finally { secret.fill(0); }
+  try { return keyringIdentity(secret, logId); } finally { secret.fill(0); }
 }
 export const wipeIdentity = (identity: LogPrincipalIdentity) => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
 
@@ -882,10 +883,10 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: st
  * it (settlement `'none'`). Returns its id.
  */
 export async function createKeyringLog(tendril: Tendril, secretHex: string, saltHex: string, accountId: string, domain: string): Promise<string> {
-  const identity = await keyringOf(secretHex, saltHex, accountId);
+  const identity = await keyringOf(secretHex, saltHex);
   try {
     const genesis = await createLog(logServiceHost(tendril).service, {
-      creator: identity,
+      ...creatorOptions(identity, accountId),
       domains: [{ domain, isDefaultDomain: true, topics: [domain] }],
       // Its one member is the host-kept keyring and nothing reads its finality: its views' cuts are
       // signed by their creator (the keyring), which is what an importing page checks
@@ -905,7 +906,7 @@ export async function createKeyringLog(tendril: Tendril, secretHex: string, salt
  */
 export async function publishDelegationAsKeyring(
   tendril: Tendril,
-  log: { logId: string; secretHex: string; saltHex: string; accountId: string; domain: string; viewName: string },
+  log: { logId: string; secretHex: string; saltHex: string; domain: string; viewName: string },
   grants: readonly { accountId: string; role: 'admin' | 'writer' | 'reader'; expiresAtMs?: number }[],
 ): Promise<{ cutTimeMs: number; published: boolean; since: number | null }> {
   const host = logServiceHost(tendril);
@@ -922,7 +923,7 @@ export async function publishDelegationAsKeyring(
   const body = cut
     ? { domain: log.domain, viewName: log.viewName, changes: { set, removed }, keyMode: 'order-keyed' as const }
     : { domain: log.domain, viewName: log.viewName, entries: wanted, keyMode: 'order-keyed' as const };
-  const identity = await keyringOf(log.secretHex, log.saltHex, log.accountId);
+  const identity = await keyringOf(log.secretHex, log.saltHex);
   try {
     // The keyring created the log, so it signs the cut importers check
     const view = await publishSignedView(host.service, log.logId, identity, body, { nowMs: () => tendril.now() });

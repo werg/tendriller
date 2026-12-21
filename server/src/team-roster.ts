@@ -140,7 +140,7 @@ async function publishLocked(t: Tendril): Promise<{ logId: string; cutTimeMs: nu
   // A team that is gone (or a Home that serves another team now) lists nobody
   const grants = rosterGrants(roster && roster.team.id === current.teamId ? roster.members : []);
   const out = await publishDelegationAsKeyring(t, {
-    logId: current.logId, secretHex: current.secret, saltHex: await rosterSalt(), accountId: TEAM_ROSTER_ACCOUNT, domain: ROSTER_DOMAIN, viewName: TEAM_ROSTER_VIEW,
+    logId: current.logId, secretHex: current.secret, saltHex: await rosterSalt(), domain: ROSTER_DOMAIN, viewName: TEAM_ROSTER_VIEW,
   }, grants);
   if (revision !== null) {
     await t.env.ACCOUNTS.prepare(`UPDATE teams SET roster_published_revision = MAX(roster_published_revision, ?1),

@@ -19,6 +19,7 @@ import {
   supersededStandardModule as knownSuperseded,
 } from '@chronolog/peer-session/log-service';
 import { domainLabel } from './log-primitives.mjs';
+import { creatorOptions } from '../contract/log-creator.mjs';
 import { classifyLimitError, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
@@ -38,14 +39,18 @@ const PAGE_GROUP_KEY = 'tendriller/log-page-group';
 const PAGE_OPENED_KEY = 'tendriller/log-page-opened';
 const textEncoder = new TextEncoder();
 
-/** The device's log identity in its store: made once, kept with the device's other state. */
-export async function deviceLogIdentity(store, { accountId } = {}) {
+/**
+ * The device's log identity in its store: made once, kept with the device's other state. It is the
+ * device's keys alone; the account it signs in as is the page's (`openLogPage`'s `accountId`).
+ */
+export async function deviceLogIdentity(store) {
   const stored = await store.get(IDENTITY_KEY);
   if (stored) {
-    const identity = decodeLogWire(new TextDecoder().decode(stored));
-    return accountId && identity.accountId !== accountId ? { ...identity, accountId } : identity;
+    // A device that kept an account with its keys (an earlier build) keeps only the keys
+    const { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey } = decodeLogWire(new TextDecoder().decode(stored));
+    return { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey };
   }
-  const identity = createLogIdentity(accountId ? { accountId } : undefined);
+  const identity = createLogIdentity();
   await store.put(IDENTITY_KEY, textEncoder.encode(encodeLogWire(identity)));
   return identity;
 }
@@ -541,7 +546,8 @@ export function lendSandbox(sandbox) {
  *   result; `fetchIce` overrides the page origin's `_tendril/peers/ice`). `presenceTtlMs` sets how
  *   long a published presence lives (`app.presence`).
  *
- * Returns `{ app, ice, created, joined, page, bindTopics, names, background }`. A signed-in device that is not a member yet
+ * Returns `{ app, ice, created, joined, identity, accountId, page, bindTopics, names, background }`: `identity` is the
+ * device's keys, `accountId` the account the host signs it in as on the page (null for a visitor). A signed-in device that is not a member yet
  * joins with the host's sign-in attestation (and its name); a visitor without an account opens outside the log
  * (`app.isMember()` false) and joins by redeeming an invite. A member device that kept the page's log
  * opens from its store with no log service round trip and catches up in the background. Keeping the
@@ -626,16 +632,9 @@ export async function openLogPage({
   const retained = () => keptAtOpen;
   const storedIdentity = givenIdentity ? null : deviceLogIdentity(store);
   storedIdentity?.catch(() => {});
-  const [kept, baseIdentity] = await Promise.all([keptAtOpen, givenIdentity ? Promise.resolve(givenIdentity) : storedIdentity]);
-  // The device's identity on this page: its keys, and the account the host signs it in as. The
-  // session holds this one object (`app.identity`); Chronolog signs with its keys and never reads
-  // its account, so the account the host names is set on it in place (`signInAs`) once it answers.
-  const identity = { ...baseIdentity, ...(kept?.page?.accountId ? { accountId: kept.page.accountId } : {}) };
-  const signInAs = accountId => {
-    const account = accountId || baseIdentity.accountId;
-    if (account) identity.accountId = account;
-    else delete identity.accountId;
-  };
+  // The device's identity: its keys alone. The account it signs in as is the page's, which the
+  // host names in its answer (`page.accountId`); the session never needs it to open.
+  const [kept, identity] = await Promise.all([keptAtOpen, givenIdentity ? Promise.resolve(givenIdentity) : storedIdentity]);
   // The warm open: a device that kept the page's log opens it from its store (IndexedDB restore,
   // fold snapshot install) while the host is asked for the page (`GET _tendril/log/page`), so the
   // two overlap. The session depends on nothing else the host says, so it is the page's one session
@@ -654,7 +653,8 @@ export async function openLogPage({
     warming = null;
     await opening?.then(a => a.close().catch(() => {}), () => {});
   };
-  let page, offlineGenesis = null;
+  // `accountId`: the account the host signs this device in as on the page, if any
+  let page, accountId = null, offlineGenesis = null;
   let createdKeys = [];
   let genesis, created = false, joined = false, seed = null, restoring = false, restored = null, restoreError = null;
   try {
@@ -664,7 +664,7 @@ export async function openLogPage({
     if (!unreachable(error) || !kept) throw error;
     ({ page, genesis: offlineGenesis } = kept);
   }
-  signInAs(page.accountId);
+  accountId = page.accountId || null;
   // `restoring`: the host lost the page's log (its host copy deleted, or its store lost) and this
   // device kept it: an administrator's device that holds the whole history gives it back
   // The log this device kept for the page, if it trusts this page's host for its sign-ins
@@ -718,19 +718,19 @@ export async function openLogPage({
     // (its own sign-ins, `trustedIssuers`) writes. A declared group's readers by role are named
     // from these grants (session/log-groups.mjs).
     const grants = [{ subject: '@signed-in', role: 'writer', target: 'page' }];
-    const isAgentCreator = Boolean(identity.accountId && (AGENT_ACCOUNT.test(identity.accountId) || HOSTED_ACCOUNT.test(identity.accountId)));
+    const isAgentCreator = Boolean(accountId && (AGENT_ACCOUNT.test(accountId) || HOSTED_ACCOUNT.test(accountId)));
     const hasAgentExcludedGroup = !layout && Object.values(groups).some(decl => decl.agents === false);
     // When an agent creates a page for an already-known owner and the page declares `agents: false`
     // key groups, hand over `owner` to `page.owner` inside the genesis fact itself (keeping `admin`
     // for the agent) and omit every group the agent will not hold from `initialGroups`. The agent
     // never generates, sees or caches an epoch key for those groups; Chronolog's `#rotateStale` on
     // the owner's first open mints epoch 1 locally.
-    const immediateHandover = Boolean(isAgentCreator && hasAgentExcludedGroup && !deferHandover && typeof page.owner === 'string' && page.owner && page.owner !== identity.accountId);
+    const immediateHandover = Boolean(isAgentCreator && hasAgentExcludedGroup && !deferHandover && typeof page.owner === 'string' && page.owner && page.owner !== accountId);
     const pageGrants = [
       ...grants,
       ...(immediateHandover
-        ? [{ subject: OWNERS_GROUP, role: 'owner', target: 'page' }, { subject: accountSubject(identity.accountId), role: 'admin', target: 'page' }]
-        : (identity.accountId ? [{ subject: accountSubject(identity.accountId), role: 'owner', target: 'page' }] : [])),
+        ? [{ subject: OWNERS_GROUP, role: 'owner', target: 'page' }, { subject: accountSubject(accountId), role: 'admin', target: 'page' }]
+        : (accountId ? [{ subject: accountSubject(accountId), role: 'owner', target: 'page' }] : [])),
     ];
     const policies = layout
       ? layout.policies
@@ -738,7 +738,7 @@ export async function openLogPage({
     const agentHoldsPolicy = p => {
       if (p.agents === false) return false;
       if (p.policy === null) return true;
-      return p.policy.some(g => g.subject === AGENTS_GROUP || g.subject === accountSubject(identity.accountId));
+      return p.policy.some(g => g.subject === AGENTS_GROUP || g.subject === accountSubject(accountId));
     };
     // The creator governs the page, so it keys the page's group and every declared group it holds.
     // With `immediateHandover`, the agent drops `owner` in the genesis fact itself and leaves every
@@ -771,9 +771,9 @@ export async function openLogPage({
       ...(immediateHandover ? [
         { relation: 'group_member', group: OWNERS_GROUP, member: accountSubject(page.owner) },
         { relation: 'grant', subject: OWNERS_GROUP, role: 'owner', target: PAGE },
-        { relation: 'group_member', group: AGENTS_GROUP, member: accountSubject(identity.accountId) },
-        { relation: 'grant', subject: accountSubject(identity.accountId), role: 'admin', target: PAGE },
-        { relation: 'revoke_grant', subject: accountSubject(identity.accountId), role: 'owner', target: PAGE },
+        { relation: 'group_member', group: AGENTS_GROUP, member: accountSubject(accountId) },
+        { relation: 'grant', subject: accountSubject(accountId), role: 'admin', target: PAGE },
+        { relation: 'revoke_grant', subject: accountSubject(accountId), role: 'owner', target: PAGE },
       ] : []),
     ];
     // Include the creator's wrap key in genesis `initialAuthority` so boot never submits a
@@ -786,7 +786,7 @@ export async function openLogPage({
       if (chosen && name !== null) initialAuthority.push({ relation: 'display_name', displayName: name });
     }
     genesis = await createLog(opener, {
-      creator: identity,
+      ...creatorOptions(identity, accountId),
       // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out
       finality: pageSettlement(page, settlement),
       ...(track !== undefined ? { track } : {}),
@@ -853,7 +853,7 @@ export async function openLogPage({
       // Opened from the device: its state is here; the background sync catches up once online
       await app.sync().catch(() => {});
       const noop = async () => {};
-      return { app, ice, created, joined, identity, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
+      return { app, ice, created, joined, identity, accountId, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
         bindTopics: noop, refreshRoles: noop, inviteEmail, names, background: Promise.resolve({ failures: [] }) };
     }
     // A device that kept this very log and is a member opens from its own store, with no round trip
@@ -1091,7 +1091,7 @@ export async function openLogPage({
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, names, background, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

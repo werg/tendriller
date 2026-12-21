@@ -95,7 +95,7 @@ export async function createNodeLogServiceHandler(options = {}) {
   if (stored) {
     identity = decodeLogWire(stored.v);
   } else {
-    identity = createLogIdentity({ accountId: 'tendriller-node-service' });
+    identity = createLogIdentity();
     db.prepare("INSERT INTO log_service_meta (k, v) VALUES ('identity', ?)").run(encodeLogWire(identity));
   }
   const host = openLogServiceHost({

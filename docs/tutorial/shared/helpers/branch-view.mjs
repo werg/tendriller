@@ -36,9 +36,8 @@ export async function ensurePersonalBranch(session, {
   runtime = typeof window !== 'undefined' ? window.tendril : null,
 } = {}) {
   const selfKey = publicKey ?? session?.identity?.publicKey ?? null;
-  const selfAccount = accountId ?? runtime?.identity?.accountId ?? null;
-  const branch = personalBranchName(selfAccount || selfKey);
-  const routeKey = selfAccount ? `account:${selfAccount}` : (selfKey ? `pk:${selfKey}` : null);
+  const branch = personalBranchName(accountId || selfKey);
+  const routeKey = accountId ? `account:${accountId}` : (selfKey ? `pk:${selfKey}` : null);
   let created = false;
   let routed = false;
 

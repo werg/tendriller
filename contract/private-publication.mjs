@@ -191,8 +191,8 @@ export function selfAdmissionContext(app) {
     ? app.publicKeyHex
     : (typeof app?.identity?.publicKey === 'string' && app.identity.publicKey ? app.identity.publicKey : null);
   const registers = app?.session?.authority?.latest?.()?.registers ?? null;
-  const selfAccountId = (selfPublicKey ? (registers?.accounts?.get?.(selfPublicKey) ?? registers?.settledJoins?.get?.(selfPublicKey)) : null)
-    ?? (typeof app?.identity?.accountId === 'string' && app.identity.accountId ? app.identity.accountId : null);
+  // The account the log binds this device's key to, if any
+  const selfAccountId = (selfPublicKey ? (registers?.accounts?.get?.(selfPublicKey) ?? registers?.settledJoins?.get?.(selfPublicKey)) : null) ?? null;
   const directActive = [], directRevoked = [], accountActive = [], accountRevoked = [];
   if (registers?.invites && typeof registers.invites.entries === 'function') {
     for (const [inviteId, inv] of registers.invites.entries()) {

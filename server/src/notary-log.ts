@@ -43,7 +43,7 @@ export function serviceIdentityForPage(env: Env, pageId: string): LogPrincipalId
   const seed = hmac(sha256, encoder.encode(secret), encoder.encode(info));
   const key = btoa(String.fromCharCode(...sha256(seed)));
   let id = identities.get(key);
-  if (!id) id = deriveLogPrincipal(seed, info, { accountId: 'tendriller-notary' });
+  if (!id) id = deriveLogPrincipal(seed, info);
   seed.fill(0);
   identities.delete(key);
   if (identities.size === 256) identities.delete(identities.keys().next().value!);

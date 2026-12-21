@@ -158,7 +158,7 @@ export async function withHostedLogSession<T>(
   }
   const accountId = `${MCP_ACCOUNT_PREFIX}${row.grant_id}`;
   const signingSeed = parseHex(normalizeSigningSeedHex(material.signingSeedHex));
-  const identity = createLogIdentity({ signingSeed, wrapSeed: wrapPrivateKey.slice(), accountId });
+  const identity = createLogIdentity({ signingSeed, wrapSeed: wrapPrivateKey.slice() });
   signingSeed.fill(0);
   const context = (key: string) => `${t.tid}:${logId}:${row.grant_id}:${row.public_key}:device:${key}`;
 

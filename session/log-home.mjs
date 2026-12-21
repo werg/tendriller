@@ -358,8 +358,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   async function removeHomeDevice(publicKey) {
     if (!app.can('admit')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
     const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId ?? null;
+    // This device's own account (the one the log binds its key to) is never removed from Home here
+    const own = registersOf(app)?.accounts.get(app.publicKeyHex) ?? null;
     const home = await governed(app, () => app.removeMember(publicKey));
-    const accountGone = home.applied && accountId && accountId !== identity?.accountId
+    const accountGone = home.applied && accountId && accountId !== own
       && !app.members().some(m => m.accountId === accountId && m.role)
       // An owner account of Home stays on its list with no device left (homeRoster); a member the
       // team's roster names keeps what the roster gives (pages follow the roster themselves)

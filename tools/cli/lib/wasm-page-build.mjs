@@ -17,7 +17,7 @@ async function startBuilder(root, workspaceRoot) {
     { createOs }, { readStarterPackageBytes }, { putBlobDag },
   ] = await Promise.all([import('@chronolog/peer-session/log-service'), os('os.mjs'), os('packages.mjs'), import('@chronolog/peer-session/kernel')]);
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const identity = createLogIdentity({ accountId: 'builder' });
+  const identity = createLogIdentity();
   const genesis = await createLog(host, { creator: identity, domains: [
     { domain: 'build', isDefaultDomain: true, topics: ['os/build', 'vfs'] },
   ] });
