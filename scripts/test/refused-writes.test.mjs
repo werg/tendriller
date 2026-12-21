@@ -151,7 +151,9 @@ test('the tray counter says what it counts, and Clear empties it without a toast
   const log = refusalLog();
   const doc = fakeDocument();
   const attrs = {};
-  const button = { ...doc.node('button'), setAttribute(name, value) { attrs[name] = value; } };
+  // The popover the button opens (popovertarget): whatever its id, clearing closes it
+  const pop = { open: true, matches: selector => selector === ':popover-open' && pop.open, hidePopover() { pop.open = false; } };
+  const button = { ...doc.node('button'), popoverTargetElement: pop, setAttribute(name, value) { attrs[name] = value; } };
   const count = doc.node('b'), list = doc.node('ul'), clear = doc.node('button');
   const toasts = [];
   mountRefusals({ log, button, count, list, clear, doc, toast: message => toasts.push(message) });
@@ -160,6 +162,7 @@ test('the tray counter says what it counts, and Clear empties it without a toast
   assert.equal(attrs['aria-label'], '1 change refused: show which and why');
   clear.onclick();
   assert.equal(button.hidden, true, 'cleared: the tray entry goes');
+  assert.equal(pop.open, false, 'and the emptied list with it');
   assert.equal(count.textContent, '0');
   assert.equal(toasts.length, 1, 'clearing tells nothing');
 });
