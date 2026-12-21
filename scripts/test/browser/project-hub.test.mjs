@@ -214,8 +214,9 @@ p{margin:0;color:#4f5954;font-size:17px}
               const delayedSearch = new Map(), finishedSearches = [];
               let nextMessageFailure;
               let version = 0;
+              let basisState = 'settled';
               const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
-              const revision = () => ({ digest: 'rev-' + version, basis: { state: 'settled' } });
+              const revision = () => ({ digest: 'rev-' + version, basis: { state: basisState } });
               const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); };
               const buildFeed = () => {
                 const rooms = {};
@@ -409,6 +410,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                 calls,
                 raw,
                 changed,
+                setBasisState(next) { basisState = next; changed(); },
                 failMessage(mode) { nextMessageFailure = mode; },
                 delaySearch(query, ms) { delayedSearch.set(query.toLowerCase(), ms); },
                 finishedSearches,
@@ -761,6 +763,8 @@ test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view
   assert.equal((await headline.textContent()).trim(), 'A face for your agent');
 
   // 3. Click-to-edit inline inside the iframe and blur -> records durable `putEdit` on `tool/copy-editor`.
+  // Simulate a real LogApplicationSession where pending local writes transiently flip `basis.state` to 'provisional'.
+  await page.evaluate(() => window.fixture.setBasisState('provisional'));
   await headline.click();
   await headline.evaluate(el => {
     el.textContent = 'A live command center for your agents';
@@ -768,6 +772,9 @@ test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view
     el.blur();
   });
   await page.waitForSelector('.ce-edit-row');
+  assert.equal(await page.locator('.tool-error-card').count(), 0, 'provisional write must never unmount an already-verified tool');
+  assert.equal(await page.locator('.ce-frame').count(), 1, 'copy-editor iframe stays mounted across provisional write');
+  await page.evaluate(() => window.fixture.setBasisState('settled'));
   assert.match(await page.locator('.ce-tray').textContent(), /home\.hero\.title/);
   assert.match(await page.locator('.ce-tray').textContent(), /A live command center for your agents/);
 

@@ -1347,8 +1347,14 @@ function renderTools(root, toolIdParam, queryObj = {}) {
   $('#view-title').textContent = `${active.icon ? `${active.icon} ` : ''}${active.title}`;
   $('#view-sub').textContent = active.description || `Interactive repo tool · topic ${active.topic || 'hub'}`;
 
-  const moduleKey = isBuiltinTunnel ? `builtin-tunnel:${active.id}` : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}:${active.executableApproved === true}:${live?.snapshot?.revision?.basis?.state || 'settled'}`;
-  const reuse = mountedTool && mountedTool.key === moduleKey && root.contains(mountedTool.wrap);
+  const codeKey = isBuiltinTunnel
+    ? `builtin-tunnel:${active.id}`
+    : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}:${active.executableApproved === true}`;
+  const basisState = live?.snapshot?.revision?.basis?.state || 'settled';
+  const moduleKey = isBuiltinTunnel ? codeKey : `${codeKey}:${basisState}`;
+  const reuse = mountedTool
+    && root.contains(mountedTool.wrap)
+    && (mountedTool.verified ? mountedTool.codeKey === codeKey : mountedTool.key === moduleKey);
 
   const buildCtx = () => ({
     tool: mountedTool?.verifiedTool ?? active,
@@ -1439,7 +1445,7 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     defaultTargetHandle: pinnedSession?.handle ?? null,
   });
   const gen = ++toolMountSeq;
-  mountedTool = { key: moduleKey, toolId: active.id, wrap, workspace, host, chatDrawer, chatBtn, tabsEl, bridge, loaded: null, instance: null };
+  mountedTool = { key: moduleKey, codeKey, verified: isBuiltinTunnel, toolId: active.id, wrap, workspace, host, chatDrawer, chatBtn, tabsEl, bridge, loaded: null, instance: null };
   if (toolSplitChatOpen) renderChat(chatDrawer, toolRoom, { embedded: true });
 
   if (isBuiltinTunnel) {
@@ -1477,10 +1483,18 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     return;
   }
 
+  if (basisState === 'provisional') {
+    const waiting = el('p', 'empty', `Syncing changes before opening ${active.title}…`);
+    waiting.style.padding = '22px 24px';
+    host.replaceChildren(waiting);
+    return;
+  }
+
   void (async () => {
     try {
       const loaded = await loadToolModule(session, active);
       if (gen !== toolMountSeq || !mountedTool) { loaded.dispose?.(); return; }
+      mountedTool.verified = true;
       mountedTool.verifiedTool = loaded.tool;
       mountedTool.bridge = createToolSessionBridge(session, {
         toolId: loaded.tool.id,
