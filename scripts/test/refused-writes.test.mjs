@@ -2,7 +2,8 @@
 // this device refused it as it folded it or showed it first and the service refused it later.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alreadyTold, describeWrite, followRefusals, mountRefusals, refusalLog, refusalTrayLabel, refusalWords, refusedError } from '../../docs/tutorial/templates/desktop/refused-writes.mjs';
+import { alreadyTold, describeWrite, followRefusals, mountRefusals, refusalLog, refusalTrayLabel, refusalWords } from '../../docs/tutorial/templates/desktop/refused-writes.mjs';
+import { submitProcessWindow, writeRefusal } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
 import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
@@ -163,24 +164,65 @@ test('the tray counter says what it counts, and Clear empties it without a toast
   assert.equal(toasts.length, 1, 'clearing tells nothing');
 });
 
-test('a refused desktop command is told once: its caller throws an error the page\'s error report leaves to the tray', async () => {
-  // Regression: closing someone else's window told the refusal twice, the tray's toast and then
-  // the close button's error report, both read out assertively
-  const { session } = fakeSession(() => ({ materialized: { outcome: 'rejected', rejectionCode: 'wm:not_owner' } }));
+test('a refused desktop write is told once, by the tray: its caller\'s error, a command\'s or a launch\'s, is recognised as told', async () => {
+  // Regression: closing someone else's window told the refusal twice (the tray's toast and the
+  // close button's error report), and a refused shared launch did the same through processRefusal
+  const { session } = fakeSession(submission => ({ materialized: { outcome: 'rejected', rejectionCode: submission.updates.some(u => u.command === 'spawn') ? 'proc:spawn_denied' : 'wm:not_owner' } }));
   session.command = async (name, args, options) => session.submit({ ...options, updates: [update(undefined, name, args)] });
   const told = [], reported = [];
-  const followed = followRefusals(session, { onRefused: refusal => told.push(refusal.label) });
-  // As page.mjs's wmCommand and reportError do
-  const wmCommand = async (name, args) => {
-    const done = await (await followed.command(name, args, { operationId: `wm.${name}.1` })).materialized();
-    if (done.outcome !== 'accepted') throw refusedError(done.rejectionCode);
-  };
+  const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => told.push(refusal.label) });
   const reportError = error => { if (!alreadyTold(error)) reported.push(error.message); };
+  // As page.mjs's wmCommand does
+  const wmCommand = async (name, args) => {
+    const op = await followed.command(name, args, { operationId: `wm.${name}.1` });
+    const done = await op.materialized();
+    if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op, fallback: 'wm_refused' });
+  };
   await wmCommand('closeWindow', { id: 'chess' }).catch(reportError);
+  // A shared launch: the process and its window in one write (proc-operation.mjs)
+  await submitProcessWindow(followed, update('proc-tree/pi', 'spawn', { pid: 'pi' }), { id: 'win-pi', title: 'pi' }, 'proc.spawn.pi').catch(reportError);
   await settle();
-  assert.deepEqual(told, ['Closing a window']);
-  assert.deepEqual(reported, [], 'not told a second time');
-  const error = refusedError('wm:not_owner');
-  assert.equal(error.message, 'wm:not_owner', 'its message stays the code, for callers that look at it');
+  assert.deepEqual(told, ['Closing a window', 'Open “pi”']);
+  assert.deepEqual(reported, [], 'neither is told a second time');
+  // Its message is still the refusal code, for callers that look at it
+  const error = writeRefusal({ outcome: 'rejected', rejectionCode: 'wm:not_owner' });
+  assert.deepEqual([error.message, error.outcome], ['wm:not_owner', 'rejected']);
+  assert.equal(alreadyTold(error), false, 'a refusal of a write this tab did not follow is reported');
   assert.equal(alreadyTold(Error('network down')), false, 'other failures are still reported');
+  // Typed input refused at once is its terminal's to tell, so its caller reports it
+  const typed = await followed.submit({ updates: [update('proc-tree/pi', 'deliver', { pid: 'pi', data: 'x' })] });
+  assert.equal(alreadyTold(writeRefusal(await typed.materialized(), { operation: typed })), false);
+});
+
+test('a refusal its caller expects is not told: closing a window whose process is someone else\'s ends in one quiet close', async () => {
+  // Regression: the close tried to end the process too, was denied, closed the window alone, and
+  // still toasted the denial it had handled
+  const { session } = fakeSession(submission => submission.updates.some(u => u.command === 'signal')
+    ? { materialized: { outcome: 'rejected', rejectionCode: 'proc:signal_denied' } }
+    : { materialized: { outcome: 'accepted' }, finalized: { outcome: 'accepted' } });
+  const told = [];
+  const followed = followRefusals(session, { onRefused: refusal => told.push(refusal.code) });
+  const denied = code => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');
+  // As page.mjs's closeWindowAndProcess does, through submitShared
+  const submitShared = async (updates, { expected = null } = {}) => {
+    const op = await followed.submit({ updates }, { expected });
+    const done = await op.materialized();
+    if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op });
+  };
+  const closed = [];
+  try {
+    await submitShared([update('wm', 'closeWindow', { id: 'term' }), update('proc-tree/sh', 'signal', { pid: 'sh', signal: 'SIGKILL' })], { expected: denied });
+  } catch (error) {
+    assert.equal(denied(error.message), true);
+    assert.equal(alreadyTold(error), false, 'not told, so a caller that rethrows it still reports it');
+    await submitShared([update('wm', 'closeWindow', { id: 'term' })]);
+    closed.push('term');
+  }
+  await settle();
+  assert.deepEqual(closed, ['term']);
+  assert.deepEqual(told, [], 'the handled denial is no news');
+  // An unexpected refusal of the same write is still told
+  await followed.submit({ updates: [update('proc-tree/sh', 'signal', { pid: 'sh', signal: 'SIGKILL' })] }, { expected: code => code === 'other' });
+  await settle();
+  assert.deepEqual(told, ['proc:signal_denied']);
 });

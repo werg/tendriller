@@ -408,10 +408,11 @@ export function createShellWindowMounter(ctx) {
           if (Object.hasOwn(snapshot.wm?.apps ?? {}, cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
             const existing = allWindows().find(w => w.isLocal === win.isLocal && w.appName === cmd && w.kind === 'tui');
             if (existing) return focusAnyWindow(existing);
+            // A failure is told once (a refusal of the log by its tray, anything else here)
             const launched = await startProcApp(cmd, {
               kind: 'tui', tty: { cols: 72, rows: 16, raw: true },
               args: [cmd], forceLocal: win.isLocal, forceShared: !win.isLocal,
-            }, report);
+            }, report).catch(error => { reportError(error); return null; });
             if (!launched) say('Could not start this terminal app.');
             return;
           }
