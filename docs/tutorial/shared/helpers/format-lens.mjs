@@ -34,6 +34,93 @@ function hash32(text) {
   return (h >>> 1);
 }
 
+// A 64-bit stamp of a text (two 32-bit lanes, base 36). Names which text a derived value
+// came from, e.g. the source a run executed; the same on every peer.
+export function textStamp(text) {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (b >>> 0).toString(36).padStart(7, '0') + (a >>> 0).toString(36).padStart(7, '0');
+}
+
+// Three-way text merge: diff3 over lines, then a character merge inside a hunk both sides
+// changed. Two insertions at one place both stay, in text order (the same for either
+// argument order). Returns {value, conflict}; a conflict keeps the shared text unless
+// `ordered`, when the later edit (mine) owns the hunk.
+const textLines = text => text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
+function lineMatches(a, b) {
+  const map = new Array(a.length).fill(-1);
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) { map[start] = start; start++; }
+  let ea = a.length, eb = b.length;
+  while (ea > start && eb > start && a[ea - 1] === b[eb - 1]) map[--ea] = --eb;
+  const n = ea - start, m = eb - start;
+  // A very long changed middle stays one hunk rather than a quadratic table.
+  if (!n || !m || n * m > 1 << 20) return map;
+  const width = m + 1, table = new Uint32Array((n + 1) * width);
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+    table[i * width + j] = a[start + i] === b[start + j] ? table[(i + 1) * width + j + 1] + 1
+      : Math.max(table[(i + 1) * width + j], table[i * width + j + 1]);
+  }
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[start + i] === b[start + j]) { map[start + i] = start + j; i++; j++; }
+    else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) i++;
+    else j++;
+  }
+  return map;
+}
+function textSplice(base, text) {
+  let start = 0, end = 0;
+  const limit = Math.min(base.length, text.length);
+  while (start < limit && base[start] === text[start]) start++;
+  while (end < limit - start && base[base.length - 1 - end] === text[text.length - 1 - end]) end++;
+  return { start, end: base.length - end, text: text.slice(start, text.length - end) };
+}
+function bothInserted(x, y) {
+  const [first, second] = [x, y].sort();
+  return first && second && !first.endsWith('\n') && !second.startsWith('\n') ? first + '\n' + second : first + second;
+}
+function mergeHunk(b, m, t, ordered) {
+  if (m === b || m === t) return { value: t, conflict: false };
+  if (t === b) return { value: m, conflict: false };
+  if (!b) return { value: ordered ? t + m : bothInserted(m, t), conflict: false };
+  const [first, second] = [textSplice(b, m), textSplice(b, t)].sort((x, y) => x.start - y.start || x.end - y.end);
+  if (first.start === first.end && second.start === second.end && first.start === second.start)
+    return { value: b.slice(0, first.start) + (ordered ? second.text + first.text : bothInserted(first.text, second.text)) +
+      b.slice(first.start), conflict: false };
+  if (first.end > second.start || first.start === second.start || (first.end === second.start && second.start === second.end))
+    return { value: ordered ? m : t, conflict: !ordered };
+  return { value: b.slice(0, first.start) + first.text + b.slice(first.end, second.start) + second.text + b.slice(second.end),
+    conflict: false };
+}
+export function mergeText(base, mine, theirs, { ordered = false } = {}) {
+  if (mine === base || mine === theirs) return { value: theirs, conflict: false };
+  if (theirs === base) return { value: mine, conflict: false };
+  const B = textLines(base), M = textLines(mine), T = textLines(theirs);
+  const toMine = lineMatches(B, M), toTheirs = lineMatches(B, T);
+  const out = [];
+  let conflict = false, i = 0, mi = 0, ti = 0;
+  const hunk = (bEnd, mEnd, tEnd) => {
+    const merged = mergeHunk(B.slice(i, bEnd).join(''), M.slice(mi, mEnd).join(''), T.slice(ti, tEnd).join(''), ordered);
+    conflict ||= merged.conflict;
+    out.push(merged.value);
+  };
+  for (;;) {
+    while (i < B.length && toMine[i] === mi && toTheirs[i] === ti) { out.push(B[i]); i++; mi++; ti++; }
+    let k = i;
+    while (k < B.length && (toMine[k] < 0 || toTheirs[k] < 0)) k++;
+    if (k >= B.length) { hunk(B.length, M.length, T.length); break; }
+    hunk(k, toMine[k], toTheirs[k]);
+    i = k; mi = toMine[k]; ti = toTheirs[k];
+  }
+  return { value: out.join(''), conflict };
+}
+
 // Fractional order keys, base 62, as in the fractional-indexing package
 // (David Greenspan's algorithm, CC0) that Excalidraw uses for `index`.
 const DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -127,9 +214,61 @@ function describeCollections(collections) {
       sets: spec.sets && Object.keys(spec.sets).length ? {...spec.sets} : undefined,
       parent: spec.parent ?? undefined,
       quiet: spec.quiet?.length ? [...spec.quiet] : undefined,
+      text: spec.text?.length ? [...spec.text] : undefined,
+      derived: spec.derived ? { ...spec.derived, fields: [...spec.derived.fields] } : undefined,
+      keep: spec.keep ?? undefined,
     });
   }
   return keyed;
+}
+
+const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+const optionalString = value => value === undefined || typeof value === 'string';
+// A collection spec may also say:
+//   text: [field]   merged as text (mergeText) when both sides change it
+//   derived: {from, fields, stamp, latest?}  fields produced together from `from` (a run's
+//     outputs from a cell's source). They move as one group from one side: the side whose
+//     `stamp` path names the merged `from` text, then the larger `latest` path, then the
+//     larger spelling. A group whose stamp names an older text is kept, and reads as stale.
+//   keep: field     never refuse an item: an item both sides changed in one place stays as the
+//     shared copy, with mine beside it under a new id whose `keep` field is {of: id}; an
+//     item deleted on one side and edited on the other stays; a move on both takes the
+//     larger order key. Requires `order`.
+function validDerived(value) {
+  return value === undefined || (record(value) && typeof value.from === 'string' && strings(value.fields) &&
+    value.fields.length > 0 && typeof value.stamp === 'string' && optionalString(value.latest));
+}
+
+// Document fields outside the collections can name their own merge in `merge`:
+//   'keys'           merge a record key by key
+//   {latest: path}   both changed: the value with the larger number at path, then the larger spelling
+function mergeRules(doc) {
+  if (doc?.merge === undefined) return {};
+  if (!record(doc.merge)) return null;
+  for (const rule of Object.values(doc.merge))
+    if (rule !== 'keys' && !(record(rule) && typeof rule.latest === 'string')) return null;
+  return doc.merge;
+}
+const valueAt = (value, path) => path.split('.').reduce((item, key) => record(item) ? item[key] : undefined, value);
+function larger(a, b, path) {
+  const x = path ? valueAt(a, path) : undefined, y = path ? valueAt(b, path) : undefined;
+  if (typeof x === 'number' && typeof y === 'number' && x !== y) return x > y ? a : b;
+  return (spelling(a) ?? '') >= (spelling(b) ?? '') ? a : b;
+}
+function mergeByRule(rule, b, m, t, ordered) {
+  if (ordered) return { value: m };
+  if (rule !== 'keys') return { value: larger(m, t, rule.latest) };
+  if (![b ?? {}, m, t].every(record)) return null;
+  const out = {};
+  for (const key of new Set([...Object.keys(b ?? {}), ...Object.keys(m), ...Object.keys(t)])) {
+    const [bv, mv, tv] = [b?.[key], m[key], t[key]];
+    let value;
+    if (same(mv, bv) || same(mv, tv)) value = tv;
+    else if (same(tv, bv)) value = mv;
+    else return null;
+    if (value !== undefined) out[key] = value;
+  }
+  return { value: out };
 }
 
 export function keyedDescriptor(doc) {
@@ -144,21 +283,25 @@ export function keyedDescriptor(doc) {
         (spec.quiet !== undefined && !(Array.isArray(spec.quiet) && spec.quiet.every(f => typeof f === 'string'))) ||
         (spec.sets !== undefined && !(record(spec.sets) && Object.values(spec.sets).every(f => typeof f === 'string'))) ||
         (spec.parent !== undefined && typeof spec.parent !== 'string') ||
+        (spec.text !== undefined && !strings(spec.text)) || !validDerived(spec.derived) ||
+        (spec.keep !== undefined && (typeof spec.keep !== 'string' || typeof spec.order !== 'string')) ||
         (doc[name] !== undefined && !Array.isArray(doc[name]))) return null;
   }
   return doc.keyed;
 }
 
-export function defineLens({ type, version = 1, collections, persist = doc => doc, labels = {}, verbs = [],
+export function defineLens({ type, version = 1, collections, fields, persist = doc => doc, labels = {}, verbs = [],
   fieldLabel, title = 'Document', scope = title }) {
   if (typeof type !== 'string' || !type) throw Error('A lens needs a document type.');
   const keyed = describeCollections(collections);
+  const merge = fields && Object.keys(fields).length ? canonical(fields) : undefined;
+  if (!keyedDescriptor({ keyed }) || (merge && !mergeRules({ merge }))) throw Error('Invalid merge description.');
   // Canonical document: stable key order, volatile state removed by `persist`,
   // and each collection in its declared order.
   function document(scene) {
     const body = canonical(persist(scene));
     if (!record(body)) throw Error('A lens document is an object.');
-    const doc = {...body, type, version, keyed};
+    const doc = {...body, type, version, keyed, merge};
     for (const [name, spec] of Object.entries(keyed)) {
       const items = doc[name] ?? [];
       if (!Array.isArray(items)) throw Error('Expected a list of ' + name);
@@ -171,7 +314,7 @@ export function defineLens({ type, version = 1, collections, persist = doc => do
   }
   function parse(text) {
     const doc = typeof text === 'string' ? JSON.parse(text) : text;
-    if (!record(doc) || doc.type !== type || doc.version !== version || !same(doc.keyed, keyed))
+    if (!record(doc) || doc.type !== type || doc.version !== version || !same(doc.keyed, keyed) || !same(doc.merge, merge))
       throw Error('This is not a ' + title.toLowerCase() + ' checkpoint.');
     for (const name of Object.keys(keyed)) {
       const spec = keyed[name];
@@ -182,7 +325,7 @@ export function defineLens({ type, version = 1, collections, persist = doc => do
     }
     return doc;
   }
-  return Object.freeze({ type, version, keyed, labels, verbs, fieldLabel, title, scope, document, parse });
+  return Object.freeze({ type, version, keyed, merge, labels, verbs, fieldLabel, title, scope, document, parse });
 }
 
 function compareKeys(a, b) {
@@ -249,9 +392,24 @@ function setMerge(base, mine, theirs, key) {
   return Array.isArray(theirs) ? theirs.filter(() => false) : theirs === null || theirs === undefined ? theirs : [];
 }
 
+// A derived group (spec.derived) moves whole from one side: see validDerived.
+function derivedGroup(b, m, t, from, derived, ordered) {
+  const pick = side => Object.fromEntries(derived.fields.map(field => [field, side[field]]));
+  const [gb, gm, gt] = [b, m, t].map(pick);
+  if (same(gm, gb) || same(gm, gt)) return gt;
+  if (same(gt, gb)) return gm;
+  if (ordered) return gm;
+  const want = typeof from === 'string' ? textStamp(from) : null;
+  const fresh = group => want !== null && valueAt(group, derived.stamp) === want;
+  if (fresh(gm) !== fresh(gt)) return fresh(gm) ? gm : gt;
+  return larger(gm, gt, derived.latest);
+}
+
 function mergeItem(b, m, t, spec, ordered, at, reject) {
-  const skip = new Set(spec.bookkeeping ?? []);
+  const derived = spec.derived;
+  const skip = new Set([...(spec.bookkeeping ?? []), ...(derived?.fields ?? [])]);
   const sets = spec.sets ?? {};
+  const text = new Set(spec.text ?? []);
   const out = {};
   let clean = true;
   for (const field of new Set([...Object.keys(b), ...Object.keys(m), ...Object.keys(t)])) {
@@ -260,12 +418,29 @@ function mergeItem(b, m, t, spec, ordered, at, reject) {
     let value;
     if (same(mv, bv) || same(mv, tv)) value = tv;
     else if (same(tv, bv)) value = mv;
+    else if (text.has(field) && [bv, mv, tv].every(item => typeof item === 'string')) {
+      const merged = mergeText(bv, mv, tv, { ordered });
+      if (merged.conflict) { clean = false; reject(at + ' · both changed ' + field); }
+      value = merged.value;
+    } else if (spec.keep && field === spec.order && validOrderKey(mv) && validOrderKey(tv)) value = ordered || mv > tv ? mv : tv;
     else if (Object.hasOwn(sets, field)) value = setMerge(bv, mv, tv, sets[field]);
     else if (ordered) value = mv;
     else { clean = false; reject(at + ' · both changed ' + field); value = tv; }
     if (value !== undefined) out[field] = value;
   }
+  if (derived) {
+    for (const [field, value] of Object.entries(derivedGroup(b, m, t, out[derived.from], derived, ordered)))
+      if (value !== undefined) out[field] = value;
+  }
   return clean ? out : null;
+}
+
+// Under `keep`, my version of an item both sides changed in one place stays beside the shared
+// one: the same content under an id named for it, marked {of: id}.
+function keptBeside(id, mine, spec) {
+  const body = content({ ...mine, [spec.key]: null, [spec.keep]: null, ...(spec.order && { [spec.order]: null }) }, spec);
+  const copy = String(id).slice(0, 52) + '-' + textStamp(body).slice(0, 11);
+  return { ...mine, [spec.key]: copy, [spec.keep]: { of: id } };
 }
 
 // Keep exact items when the result equals a side. A new combination gets the
@@ -297,7 +472,9 @@ function mergeCollection(name, spec, bases, mines, theirs, ordered, reject) {
     }
   }
   const B = index(bases, key), M = index(mines, key), T = index(theirs, key);
-  const result = new Map(), overlap = [];
+  const result = new Map(), overlap = [], beside = [];
+  // Under `keep` an item conflict is resolved, never refused.
+  const refuse = spec.keep ? () => {} : reject;
   const ids = [...theirs.map(item => item[key]), ...mines.map(item => item[key]).filter(id => !T.has(id)),
     ...bases.map(item => item[key]).filter(id => !T.has(id) && !M.has(id))];
   for (const id of ids) {
@@ -306,43 +483,62 @@ function mergeCollection(name, spec, bases, mines, theirs, ordered, reject) {
     const edited = side => side && b && content(side, spec) !== content(b, spec);
     // A new order key alone (a reorder, or a merge moving an insert) never
     // keeps a deleted item alive.
-    const kept = side => edited(side) && (!spec.order ||
-      content({...side, [spec.order]: null}, spec) !== content({...b, [spec.order]: null}, spec));
+    // Under `keep` a run alone (a derived group) does not keep it alive either.
+    const plain = side => {
+      const copy = {...side};
+      if (spec.order) copy[spec.order] = null;
+      if (spec.keep) for (const field of spec.derived?.fields ?? []) delete copy[field];
+      return content(copy, spec);
+    };
+    const kept = side => edited(side) && plain(side) !== plain(b);
     if (b) {
       if (!m && !t) continue;
       if (!m) {
-        if (kept(t) && !ordered) { overlap.push(id); reject(at + ' · deleted here, edited in the shared copy'); result.set(id, t); }
+        if (kept(t) && !ordered) { overlap.push(id); refuse(at + ' · deleted here, edited in the shared copy'); result.set(id, t); }
         else if (kept(t)) overlap.push(id);
         continue;
       }
       if (!t) {
-        if (kept(m)) { overlap.push(id); reject(at + ' · edited here, deleted in the shared copy'); }
+        if (kept(m)) {
+          overlap.push(id);
+          refuse(at + ' · edited here, deleted in the shared copy');
+          if (spec.keep) result.set(id, m);
+        }
         continue;
       }
       if (!edited(m)) { result.set(id, t); continue; }
       if (!edited(t) || content(m, spec) === content(t, spec)) { result.set(id, stamp(m, [b, m, t], spec)); continue; }
       overlap.push(id);
-      const merged = mergeItem(b, m, t, spec, ordered, at, reject);
+      const merged = mergeItem(b, m, t, spec, ordered, at, refuse);
       result.set(id, merged ? stamp(merged, [b, m, t], spec) : t);
+      if (!merged && spec.keep) beside.push(keptBeside(id, m, spec));
     } else if (m && t) {
-      if (content(m, spec) !== content(t, spec)) { overlap.push(id); reject(at + ' · added twice with different content'); }
+      if (content(m, spec) !== content(t, spec)) {
+        overlap.push(id);
+        refuse(at + ' · added twice with different content');
+        if (spec.keep) beside.push(keptBeside(id, m, spec));
+      }
       result.set(id, t);
     } else result.set(id, m ?? t);
   }
+  for (const item of beside) if (!result.has(item[key])) result.set(item[key], item);
   let value;
   if (spec.order) value = orderByKey([...result.values()], spec, T);
   else if (spec.sorted) value = [...result.values()].sort((a, b) => compareKeys(a[key], b[key]));
   else value = orderByAnchor(result, bases, mines, theirs, key, ordered, name, reject);
-  return { value, overlap };
+  return { value, overlap, kept: spec.keep ? overlap.length > 0 && (beside.length > 0 ||
+    overlap.some(id => result.has(id) && (!M.has(id) || !T.has(id)))) : false };
 }
 
 // Sort by fractional key. Equal or invalid keys (two peers inserting at the
-// same place) get a fresh key between their neighbours, shared copy first.
+// same place) get a fresh key between their neighbours, shared copy first;
+// under `keep`, by id, so either argument order gives the same document.
 function orderByKey(items, spec, T) {
   const at = spec.order, key = spec.key;
   const valid = item => validOrderKey(item[at]);
+  const shared = item => spec.keep || T.get(item[key]) === item ? 0 : 1;
   const sorted = items.filter(valid).sort((a, b) => compareKeys(a[at], b[at]) ||
-    (T.get(a[key]) === a ? 0 : 1) - (T.get(b[key]) === b ? 0 : 1) || compareKeys(a[key], b[key]));
+    shared(a) - shared(b) || compareKeys(a[key], b[key]));
   const unordered = items.filter(item => !valid(item));
   const out = [];
   let previous = null;
@@ -393,35 +589,45 @@ function orderByAnchor(result, bases, mines, theirs, key, ordered, name, reject)
 
 // Three-way merge of a lens document. Returns {value, conflicts, decision}:
 // decision 'disjoint' when the two edits touch different items and fields,
-// 'fields' when they share items but not fields, 'conflict' otherwise.
+// 'fields' when they share items but not fields, 'kept' when a `keep`
+// collection kept both versions of an item (or an edited item the other side
+// deleted), 'conflict' otherwise.
 export function mergeKeyedDocument(base, mine, theirs, { ordered = false } = {}) {
   const conflicts = [];
   const reject = reason => { if (conflicts.length < conflictLimit) conflicts.push(reason); };
   const keyed = keyedDescriptor(base);
   if (!keyed || !same(keyed, keyedDescriptor(mine)) || !same(keyed, keyedDescriptor(theirs)))
     return { value: theirs, conflicts: ['Keyed document description changed'], decision: 'conflict' };
-  for (const field of ['type', 'version'])
+  for (const field of ['type', 'version', 'merge'])
     if (!same(base[field], mine[field]) || !same(base[field], theirs[field]))
       return { value: theirs, conflicts: ['Document format changed'], decision: 'conflict' };
+  const rules = mergeRules(base);
+  if (!rules) return { value: theirs, conflicts: ['Document merge description is invalid'], decision: 'conflict' };
   const value = {};
-  let overlapping = false;
+  let overlapping = false, kept = false;
   for (const field of new Set([...Object.keys(base), ...Object.keys(mine), ...Object.keys(theirs)])) {
     if (Object.hasOwn(keyed, field)) {
       const merged = mergeCollection(field, keyed[field], base[field] ?? [], mine[field] ?? [], theirs[field] ?? [], ordered, reject);
       value[field] = merged.value;
       if (merged.overlap.length) overlapping = true;
+      if (merged.kept) kept = true;
       continue;
     }
     const [b, m, t] = [base[field], mine[field], theirs[field]];
     let chosen;
     if (same(m, b) || same(m, t)) chosen = t;
     else if (same(t, b)) chosen = m;
-    else if (ordered) { chosen = m; overlapping = true; }
-    else { reject(field + ' · both changed'); chosen = t; overlapping = true; }
+    else {
+      overlapping = true;
+      const ruled = Object.hasOwn(rules, field) ? mergeByRule(rules[field], b, m, t, ordered) : null;
+      if (ruled) chosen = ruled.value;
+      else if (ordered) chosen = m;
+      else { reject(field + ' · both changed'); chosen = t; }
+    }
     if (chosen !== undefined) value[field] = chosen;
   }
   return { value: canonical(value), conflicts,
-    decision: conflicts.length ? 'conflict' : overlapping ? 'fields' : 'disjoint' };
+    decision: conflicts.length ? 'conflict' : kept ? 'kept' : overlapping ? 'fields' : 'disjoint' };
 }
 
 // Apply the change from `before` to `after` onto `doc`, item by item and field

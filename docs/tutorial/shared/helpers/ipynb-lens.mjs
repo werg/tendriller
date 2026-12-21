@@ -1,10 +1,18 @@
-// Jupyter notebooks as a format lens. Cells are keyed by their nbformat 4.5
-// id, so concurrent edits to different cells merge and two edits to one cell's
-// source go to review or a fork. A run changes a cell's outputs and execution
-// count; the document's `kernel` record names the kernel process state those
-// outputs came from (notebook-kernel.mjs in Chronolog OS). Exported .ipynb
-// files keep that record under metadata.chronolog.
-import { canonical, canonicalText, defineLens, describeChange, keyedDelta } from './format-lens.mjs';
+// Jupyter notebooks as a format lens. Each cell is its own unit of change:
+// keyed by its nbformat 4.5 id and placed by a fractional order key, so
+// concurrent adds, deletes, moves, edits and runs of different cells always
+// merge. Two edits to one cell's source merge line by line, then character by
+// character; only an edit of the same place on both sides keeps both versions,
+// the other one as a new cell beside it marked `conflict: {of: id}`.
+// A run changes a cell's outputs, execution count and `run` record; the record
+// names the source it ran (`run.of`, a textStamp), so a run whose source changed
+// meanwhile is kept and reads as stale. Concurrent runs of one cell keep the one
+// of the merged source, then the later one. The document's `kernel` record names
+// the kernel process state the outputs came from (notebook-kernel.mjs in
+// Chronolog OS); concurrent runs keep the one with the later step. Exported
+// .ipynb files keep the kernel under metadata.chronolog and each cell's order,
+// run and conflict mark under its metadata.chronolog.
+import { canonical, canonicalText, defineLens, describeChange, keyedDelta, orderKeyBetween, textStamp, validOrderKey } from './format-lens.mjs';
 
 export const KERNELSPEC = Object.freeze({ name: 'python3', display_name: 'Python 3 (Chronolog OS)', language: 'python' });
 const LANGUAGE = Object.freeze({ name: 'python', file_extension: '.py', mimetype: 'text/x-python' });
@@ -38,19 +46,70 @@ function fallbackId(cell, index, taken) {
   return id;
 }
 
+/** The stamp a run records as `run.of`: which source it executed. */
+export const sourceStamp = source => textStamp(String(source ?? ''));
+
+// `n` order keys between two keys (null: open end), short ones first.
+function keysBetween(low, high, n) {
+  if (n <= 0) return [];
+  if (high === null) {
+    const keys = [];
+    for (let i = 0; i < n; i++) keys.push(low = orderKeyBetween(low, null));
+    return keys;
+  }
+  const half = (n - 1) >> 1, middle = orderKeyBetween(low, high);
+  return [...keysBetween(low, middle, half), middle, ...keysBetween(middle, high, n - 1 - half)];
+}
+
+// The longest run of cells whose order keys already rise in page order keeps
+// its keys; every other cell (new, moved, or with a repeated key) gets a fresh
+// key between its neighbours. The editor only reorders the list.
+function placeCells(cells) {
+  const keys = cells.map(cell => validOrderKey(cell.order) ? cell.order : null);
+  const tails = [], previous = new Array(cells.length).fill(-1);
+  keys.forEach((key, i) => {
+    if (key === null) return;
+    let low = 0, high = tails.length;
+    while (low < high) { const mid = (low + high) >> 1; if (keys[tails[mid]] < key) low = mid + 1; else high = mid; }
+    previous[i] = low ? tails[low - 1] : -1;
+    tails[low] = i;
+  });
+  const keep = new Set();
+  for (let i = tails.at(-1) ?? -1; i >= 0; i = previous[i]) keep.add(i);
+  const out = [];
+  for (let i = 0; i < cells.length;) {
+    if (keep.has(i)) { out.push(cells[i]); i++; continue; }
+    let j = i;
+    while (j < cells.length && !keep.has(j)) j++;
+    const fresh = keysBetween(out.at(-1)?.order ?? null, j < cells.length ? keys[j] : null, j - i);
+    for (let k = i; k < j; k++) out.push({ ...cells[k], order: fresh[k - i] });
+    i = j;
+  }
+  return out;
+}
+
+// A cell's order, run and conflict mark: top-level in the document, under
+// metadata.chronolog in an .ipynb file.
 function normalizeCells(cells) {
   const taken = new Set();
-  return (Array.isArray(cells) ? cells : []).filter(record).map((cell, index) => {
+  return placeCells((Array.isArray(cells) ? cells : []).filter(record).map((cell, index) => {
     const type = cellTypes.has(cell.cell_type) ? cell.cell_type : 'raw';
     const id = typeof cell.id === 'string' && cellId.test(cell.id) && !taken.has(cell.id) ? cell.id : fallbackId(cell, index, taken);
     taken.add(id);
-    const out = { id, cell_type: type, source: multiline(cell.source), metadata: record(cell.metadata) ? cell.metadata : {} };
+    const { chronolog, ...metadata } = record(cell.metadata) ? cell.metadata : {};
+    const { order, run, conflict, ...rest } = record(chronolog) ? chronolog : {};
+    if (Object.keys(rest).length) metadata.chronolog = rest;
+    const out = { id, cell_type: type, source: multiline(cell.source), metadata, order: cell.order ?? order };
+    const mark = cell.conflict ?? conflict;
+    if (record(mark) && typeof mark.of === 'string' && cellId.test(mark.of)) out.conflict = { of: mark.of };
     if (type === 'code') {
       out.outputs = (Array.isArray(cell.outputs) ? cell.outputs : []).map(normalizeOutput).filter(Boolean);
       out.execution_count = Number.isSafeInteger(cell.execution_count) ? cell.execution_count : null;
+      const ran = cell.run ?? run;
+      if (record(ran)) out.run = ran;
     } else if (record(cell.attachments)) out.attachments = cell.attachments;
     return out;
-  });
+  }));
 }
 
 function kernelRecord(value) {
@@ -61,10 +120,16 @@ function kernelRecord(value) {
 
 export const ipynbLens = defineLens({
   type: 'ipynb',
-  version: 1,
+  version: 2,
   title: 'Notebook',
   scope: 'Jupyter notebook',
-  collections: { cells: { key: 'id' } },
+  collections: {
+    cells: {
+      key: 'id', order: 'order', text: ['source'], keep: 'conflict',
+      derived: { from: 'source', fields: ['execution_count', 'outputs', 'run'], stamp: 'run.of', latest: 'run.at' },
+    },
+  },
+  fields: { kernel: { latest: 'step' }, metadata: 'keys' },
   persist(notebook) {
     const { chronolog, ...metadata } = record(notebook?.metadata) ? notebook.metadata : {};
     return {
@@ -89,13 +154,15 @@ export function fromIpynb(input) {
 export function toIpynb(doc) {
   const { cells, metadata, kernel } = ipynbLens.parse(doc);
   return canonical({
-    cells, nbformat: 4, nbformat_minor: 5,
+    cells: cells.map(({ order, run, conflict, ...cell }) => ({ ...cell,
+      metadata: { ...cell.metadata, chronolog: { ...cell.metadata?.chronolog, order, run, conflict } } })),
+    nbformat: 4, nbformat_minor: 5,
     metadata: { ...metadata, ...(kernel && { chronolog: { kernel } }) },
   });
 }
 export const ipynbText = doc => JSON.stringify(toIpynb(doc), null, 1) + '\n';
 
-const runFields = new Set(['outputs', 'execution_count']);
+const runFields = new Set(['outputs', 'execution_count', 'run']);
 function cells(numbers) {
   const sorted = [...numbers].sort((a, b) => a - b);
   if (sorted.length === 1) return 'cell ' + sorted[0];
@@ -116,7 +183,12 @@ export function describeNotebookChange(before, after) {
   const note = (verb, number) => { if (!groups.has(verb)) groups.set(verb, []); groups.get(verb).push(number); };
   for (const id of delta.added) note('Added', position(after, id));
   for (const id of delta.removed) note('Deleted', position(before, id));
-  for (const [id, changed] of delta.changed) {
+  const edited = new Set();
+  for (const [id, names] of delta.changed) {
+    // A new order key alone is a move, named below.
+    const changed = new Set([...names].filter(field => field !== 'order'));
+    if (!changed.size) continue;
+    edited.add(id);
     const number = position(after, id);
     const ran = [...changed].some(field => runFields.has(field));
     if (changed.has('cell_type')) note('Changed the type of', number);
@@ -129,7 +201,7 @@ export function describeNotebookChange(before, after) {
   const was = order(before), now = order(after);
   if (was.join() !== now.join()) {
     // The cells whose neighbours changed least: the ones that were dragged.
-    const moved = now.filter((id, i) => was.indexOf(id) !== i && !delta.changed.has(id));
+    const moved = now.filter((id, i) => was.indexOf(id) !== i && !edited.has(id));
     const longest = moved.filter(id => Math.abs(was.indexOf(id) - now.indexOf(id)) === Math.max(...moved.map(m => Math.abs(was.indexOf(m) - now.indexOf(m)))));
     for (const id of longest.slice(0, 1)) note('Moved', position(after, id));
   }
