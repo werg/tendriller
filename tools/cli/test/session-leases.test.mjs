@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { runAgent } from '../lib/agent.mjs';
 import { listenLocalIpc } from '@tendriller/core/ipc';
 import {
-  acquireLease, ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, spawnLockPath, sweepLeases, touchLease,
+  acquireLease, ensureAgentRunning, inheritedNodeFlags, isAgentSocketReachable, readDaemonState, releaseLease, resolveTendrilSpawn, spawnLockPath, sweepLeases, touchLease,
 } from '../lib/session-leases.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
@@ -129,4 +129,16 @@ test('runAgent --on-demand stays alive across concurrent sessions, cancels count
   assert.ok(events.some(e => e.state === 'idle_shutdown' && e.reason === 'no_active_sessions'));
   assert.equal(events.at(-1).running, false);
   assert.equal(await readDaemonState(ws), null, 'daemon.json removed on clean shutdown');
+});
+
+test('an on-demand daemon started with this Node keeps its preloads and CA flags, not its debugger', () => {
+  // Regression: the auto-started agent dropped `--import`, so a CLI run under a network preload
+  // (a proxy or CA shim, the Desktop e2e's local host mapping) spawned a daemon whose fetches failed.
+  const execArgv = ['--import', '/tmp/net.mjs', '--use-system-ca', '--inspect-brk=0', '--inspect-port', '9230', '--conditions=dev', '--inspect'];
+  assert.deepEqual(inheritedNodeFlags(execArgv), ['--import', '/tmp/net.mjs', '--use-system-ca', '--conditions=dev']);
+  const spawned = resolveTendrilSpawn({ root: '/nowhere' }, { cli: '/opt/tendril/bin/tendril.mjs', execArgv });
+  assert.equal(spawned.command, process.execPath);
+  assert.deepEqual(spawned.prefixArgs, ['--import', '/tmp/net.mjs', '--use-system-ca', '--conditions=dev', '/opt/tendril/bin/tendril.mjs']);
+  // A standalone binary carries its own Node: nothing to forward
+  assert.deepEqual(resolveTendrilSpawn({ root: '/nowhere' }, { cli: '/usr/local/bin/tendril', execArgv }).prefixArgs, []);
 });

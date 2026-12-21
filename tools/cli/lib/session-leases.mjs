@@ -230,10 +230,30 @@ export async function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}
 }
 
 /** Resolve how to invoke `tendril` for spawning the background on-demand daemon. */
-export function resolveTendrilSpawn(workspace, { cli } = {}) {
+/**
+ * Node flags a daemon started with this same Node keeps: preloads (`--import`, `--require`),
+ * `--use-system-ca`, `--conditions` and the like, so it reaches the hosts this process reaches
+ * (a proxy or corporate CA preload, a test's local network). Debugger flags stay behind: a second
+ * process on the same inspector port fails to start.
+ */
+export function inheritedNodeFlags(execArgv = process.execArgv) {
+  const flags = [];
+  for (let i = 0; i < execArgv.length; i++) {
+    const arg = String(execArgv[i]);
+    if (/^--(?:inspect|debug)(?:-brk|-wait|-port|-publish-uid)?(?:=|$)/u.test(arg)) {
+      if (!arg.includes('=') && /^--inspect-port$|^--debug-port$|^--inspect-publish-uid$/u.test(arg)) i++;
+      continue;
+    }
+    flags.push(arg);
+  }
+  return flags;
+}
+
+export function resolveTendrilSpawn(workspace, { cli, execArgv = process.execArgv } = {}) {
+  const node = script => ({ command: process.execPath, prefixArgs: [...inheritedNodeFlags(execArgv), script] });
   if (cli) {
     return /\.[mc]?js$/iu.test(cli)
-      ? { command: process.execPath, prefixArgs: [cli] }
+      ? node(cli)
       : { command: cli, prefixArgs: [] };
   }
   const isSea = process.env.TENDRILLER_SEA === '1' || /[/\\]tendril(?:-[^/\\]+)?(?:\.exe)?$/iu.test(process.execPath);
@@ -243,12 +263,10 @@ export function resolveTendrilSpawn(workspace, { cli } = {}) {
   if (typeof process.argv[1] === 'string' && existsSync(process.argv[1])) {
     let resolvedArgv = process.argv[1];
     try { resolvedArgv = realpathSync(resolvedArgv); } catch {}
-    if (/tendril\.mjs$/iu.test(resolvedArgv)) {
-      return { command: process.execPath, prefixArgs: [resolvedArgv] };
-    }
+    if (/tendril\.mjs$/iu.test(resolvedArgv)) return node(resolvedArgv);
   }
   const wsCli = join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
-  if (existsSync(wsCli)) return { command: process.execPath, prefixArgs: [wsCli] };
+  if (existsSync(wsCli)) return node(wsCli);
   return { command: 'tendril', prefixArgs: [] };
 }
 
