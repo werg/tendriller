@@ -131,7 +131,7 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
     if (existing && !tour) { focus(existing); if (replaces) close(replaces); return; }
     const app = await builtin(id,report);
     if (record && app.build !== record.build) throw Error('This copy needs its original build.');
-    const soloTitle = app.id === 'freedoom' ? 'Freedoom' : app.title;
+    const soloTitle = app.title;
     const branch = record || {
       id: (!source && !tour && preparedBranch(app)) || crypto.randomUUID(), app: id, build: app.build, entries: [],
       title: source ? soloTitle + ' · fork ' + (++copy) : tour ? 'Fifteen · guided replay' : soloTitle,
@@ -150,7 +150,7 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
     button.onpointerenter = () => { hover = setTimeout(()=>warmLocalApp(spec.id),180); };
     button.onpointerleave = () => clearTimeout(hover);
     button.onfocus = () => warmLocalApp(spec.id);
-    button.querySelector('.app-name').textContent = spec.id === 'freedoom' ? 'Freedoom' : spec.title;
+    button.querySelector('.app-name').textContent = spec.title;
     if (spec.seats) {
       button.classList.add('sim-launch');
       button.title = 'Play solo in your Private VM, or multiplayer in a Shared VM.';

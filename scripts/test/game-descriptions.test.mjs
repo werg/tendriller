@@ -18,10 +18,10 @@ test('Life: generation, live cells, speed or pause, the cell under the cursor, w
   assert.equal(whoText([{ label: 'P1', name: 'Ada', state: 'idle' }]), 'Playing: Ada (P1).');
 });
 
-test('Freedoom: the seat\'s health, armor and ammo; a spectator follows P1; down at zero health', () => {
+test('Doom Clone: the seat\'s health, armor and ammo; a spectator follows P1; down at zero health', () => {
   assert.equal(describeDoom({ values: { health: 87, armor: 12, ammo: 40 }, seat: 0, cards }),
-    'Freedoom: 4-player co-op. You are P1: health 87, armor 12, ammo 40. Playing: you (P1), Ada (P2).');
-  assert.equal(describeDoom({ values: { health: 0, armor: 0, ammo: 3 }, seat: -1 }), 'Freedoom: 4-player co-op. Watching P1: down. No one is playing.');
+    'Doom Clone. You are P1: health 87, armor 12, ammo 40. Playing: you (P1), Ada (P2).');
+  assert.equal(describeDoom({ values: { health: 0, armor: 0, ammo: 3 }, seat: -1 }), 'Doom Clone. Watching P1: down. No one is playing.');
 });
 
 test('events: said once when they happen, not on every reading', () => {

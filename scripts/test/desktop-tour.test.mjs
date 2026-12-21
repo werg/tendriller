@@ -55,7 +55,7 @@ test('the Freedoom step comes right after the invite for a writer with Freedoom,
   const game = { has: id => ['freedoom', 'life'].includes(id), state: () => state, openScene: () => {},
     waitFor: (test, signal) => waitForState(() => state, fn => { subscribers.add(fn); return () => subscribers.delete(fn); }, test, signal) };
   assert.deepEqual(tourSteps(game).map(step => step.id), ['invite', 'freedoom', 'shell', 'life']);
-  assert.equal(tourSteps(game)[1].title, 'Play a multiplayer Doom clone');
+  assert.equal(tourSteps(game)[1].title, 'Play a Doom clone');
   assert.deepEqual(tourSteps({ ...game, state: () => ({ ...state, canWrite: false }) }).map(step => step.id), ['invite', 'life'],
     'a reader cannot take a seat, so it is not asked to play');
   assert.equal(simInputs(state.windows, 'freedoom'), 3);

@@ -803,7 +803,7 @@
     .sim-compact .sim-scene .sim-watching { display: none; }
     .sim-compact .sim-extra { padding: 6px 10px; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface-2); }
     .sim-compact .sim-bar button[aria-expanded=true] { border-color: var(--mint); }
-    /* Seamless Start Overlay for Freedoom & simulations */
+    /* Seamless Start Overlay for Doom Clone & simulations */
     .sim-overlay {
       position: relative; z-index: 4; display: grid; place-items: center; width: 100%; height: 100%; padding: 16px;
       background: radial-gradient(circle at 50% 40%, rgba(8, 16, 14, .48), rgba(4, 9, 8, .78));
@@ -2233,7 +2233,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <button type="button" class="desk-icon" data-launch="open-notebook"><span class="app-icon" data-icon="chart"></span><span>Notebook</span></button>
               <button type="button" class="desk-icon" data-launch="open-excalidraw"><span class="app-icon" data-icon="whiteboard"></span><span>Excalidraw</span></button>
               <button type="button" class="desk-icon" data-launch="open-pi"><span class="app-icon" data-icon="pi"></span><span>Pi Agent</span></button>
-              <button type="button" class="desk-icon" data-launch="open-freedoom"><span class="app-icon" data-icon="target"></span><span>Freedoom</span></button>
+              <button type="button" class="desk-icon" data-launch="open-freedoom"><span class="app-icon" data-icon="target"></span><span>Doom Clone</span></button>
               <button type="button" class="desk-icon" data-launch="open-chess"><span class="app-icon" data-icon="chess"></span><span>Chess</span></button>
               <button type="button" class="desk-icon" data-launch="open-life"><span class="app-icon" data-icon="life"></span><span>Game of Life</span></button>
               <button type="button" class="desk-icon" data-launch="open-puzzles"><span class="app-icon" data-icon="puzzle"></span><span>Puzzles</span></button>
@@ -2255,7 +2255,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               </div>
               <div class="widget-shared-callout" data-private-only>
                 <strong>⚡ Try a live Shared VM</strong>
-                <p>Share terminals, Python, files, Excalidraw &amp; Freedoom in real time with up to 10 people.</p>
+                <p>Share terminals, Python, files, Excalidraw &amp; Doom Clone in real time with up to 10 people.</p>
                 <button type="button" class="widget-shared-btn" id="widget-shared-rooms">Launch or Join a Shared VM →</button>
               </div>
               <div class="widget-hint"><span>Right-click desktop for menu</span><kbd data-kbd="mod-k">⌘K</kbd></div>
@@ -2289,7 +2289,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <div class="dock-grid">
                 <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">New Terminal</span></button>
                 <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
-                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom</span></button>
+                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Doom Clone</span></button>
                 <button type="button" id="open-life" data-app="life" hidden><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
                 <button type="button" id="open-notebook" data-app="notebook" hidden><span class="app-icon" data-icon="chart"></span><span class="app-name">Notebook</span></button>
                 <button type="button" id="open-chess" data-app="chess" hidden><span class="app-icon" data-icon="chess"></span><span class="app-name">Chess</span></button>
@@ -2381,7 +2381,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                   <div class="hero-copy">
                     <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span><span data-copy="welcome.hero.pill">Private VM by default · Instant P2P Shared VMs · WebAssembly</span></span>
                     <h2 data-copy="welcome.hero.title">A rewindable UNIX OS in your browser.</h2>
-                    <p class="tour-lead"><span data-copy="welcome.hero.lead">Run real POSIX terminals, Python, SQLite, notebooks, Freedoom and creative apps directly on WebAssembly—no cloud server. You start in a private VM saved in this browser, and you can spin up a live multiplayer Shared VM with friends or agents in one click.</span> <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
+                    <p class="tour-lead"><span data-copy="welcome.hero.lead">Run real POSIX terminals, Python, SQLite, notebooks, a Doom clone and creative apps directly on WebAssembly—no cloud server. You start in a private VM saved in this browser, and you can spin up a live multiplayer Shared VM with friends or agents in one click.</span> <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
                       <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome><span data-copy="welcome.hero.cta.enter">Enter Private Desktop</span></button>
                       <button type="button" id="hero-try-shared-vm" class="btn-hero-shared"><span data-copy="welcome.hero.cta.shared_vm">⚡ Try a Shared VM</span></button>
@@ -2400,7 +2400,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                     <strong>Want multiplayer? Choose or launch a Shared VM</strong>
                     <span id="welcome-vm-stats" class="welcome-vm-stats">● Instant P2P Shared VMs · up to 10 online</span>
                   </div>
-                  <p>Launch your own Shared VM in one click or join an open public VM — collaborate live on POSIX terminals, Python, files, Excalidraw &amp; 4-player Freedoom.</p>
+                  <p>Launch your own Shared VM in one click or join an open public VM — collaborate live on POSIX terminals, Python, files, Excalidraw &amp; Doom Clone.</p>
                 </div>
                 <div class="welcome-vm-callout-actions" style="display:flex;gap:.55rem;flex-wrap:wrap;align-items:center">
                   <button type="button" id="welcome-choose-shared-vm" class="btn-hero-shared">⚡ Choose a Shared VM →</button>
@@ -2439,9 +2439,9 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <div class="featured-row">
                   <button type="button" id="scene-freedoom" class="spotlight-card spotlight-coop" data-scene="freedoom" hidden>
                     <span class="app-icon" data-icon="target"></span>
-                    <strong data-copy="welcome.apps.freedoom.title">Play a multiplayer Doom clone</strong>
-                    <small data-copy="welcome.apps.freedoom.body">Freedoom: up to 4 players in real time, no server—every browser runs the game. Start one, choose Invite and send the link.</small>
-                    <span class="spotlight-cta" data-copy="welcome.apps.freedoom.cta">Start co-op →</span>
+                    <strong data-copy="welcome.apps.freedoom.title">Play a Doom clone</strong>
+                    <small data-copy="welcome.apps.freedoom.body">Doom Clone: up to 4 players in real time, no server—every browser runs the game. Start one, choose Invite and send the link.</small>
+                    <span class="spotlight-cta" data-copy="welcome.apps.freedoom.cta">Play Doom Clone →</span>
                   </button>
                   <div class="spotlight-card history-invite">
                     <span class="app-icon" data-icon="fifteen"></span>
@@ -2478,26 +2478,26 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 
       <div class="explain-pair">
         <div class="crdt-head">
-          <h3 id="crdt-heading" data-copy="welcome.story.title">Two answers to one prompt</h3>
-          <p data-copy="welcome.story.p1">Imagine your agent runs 50 tests. The program finishes the last test and asks which format to use for the report. You want CSV for a spreadsheet. Your agent wants JSON for a script.</p>
-          <p data-copy="welcome.story.p2">You share a terminal, so the program only expects one answer. Fork the program while it waits to make a second copy of the running process. Both copies already have the test results in memory.</p>
-          <p data-copy="welcome.story.p3">When the question appears, choose <strong>Fork</strong> on the terminal window—each copy answers independently while the original keeps running.</p>
+          <h3 id="crdt-heading" data-copy="welcome.story.title">Fork a live process at a breakpoint</h3>
+          <p data-copy="welcome.story.p1">Imagine you and your agent finally reproduce a subtle cache bug after 48 requests. The process pauses with the corrupted state live in memory—you want to test flushing the cache, while your agent wants to repair just the stale key.</p>
+          <p data-copy="welcome.story.p2">In a normal terminal, stepping forward mutates RAM and loses the reproduced state. Here, forking the paused process clones its live call stack and shares its 4 KiB memory pages copy-on-write—no re-running the repro.</p>
+          <p data-copy="welcome.story.p3">When the prompt appears, choose <strong>Fork</strong> on the terminal window—each copy tests its fix independently while the original keeps its state.</p>
           <button type="button" id="scene-fork" class="btn-inline-try" data-scene="fork" hidden>▶ Try the fork demo now</button>
         </div>
         <div class="process-story" role="radiogroup" aria-labelledby="process-story-title">
-          <strong id="process-story-title">Example · Test report</strong>
+          <strong id="process-story-title">Example · Live bug repro</strong>
           <div class="process-toggle">
             <label><input type="radio" name="process-path" value="race" checked> One process</label>
-            <label><input type="radio" name="process-path" value="fork"> Fork at the prompt</label>
+            <label><input type="radio" name="process-path" value="fork"> Fork at the breakpoint</label>
           </div>
           <div class="process-outcome" aria-live="polite">
-            <div class="process-origin">48 passed · 2 failed<br>Output format [csv/json]?</div>
+            <div class="process-origin">Bug reproduced at req #48 · stale cache: order-48 ($0.00)<br>Try fix [flush/retry]?</div>
             <div class="process-paths">
-              <div><small>You enter <b>csv</b></small><code>passed,failed<br>48,2</code></div>
-              <div><small>Agent enters <b>json</b></small><strong class="one-path">Prompt already answered</strong><code class="two-paths">{"passed":48,<br>"failed":2}</code></div>
+              <div><small>You enter <b>flush</b></small><code>order-48 → $42.00 ✓<br>cache: 0 warm (cleared)</code></div>
+              <div><small>Agent enters <b>retry</b></small><strong class="one-path">Step 17 already taken</strong><code class="two-paths">order-48 → $42.00 ✓<br>cache: 47 warm (98% hit)</code></div>
             </div>
-            <p class="one-path">Your answer comes first in the shared history. Both of you see CSV. The program has moved on, so the agent’s reply can’t accidentally answer the next prompt.</p>
-            <p class="two-paths">Each copy reads one answer from the same starting point. Your terminal prints CSV. The agent’s copy prints JSON from the same 50 test results.</p>
+            <p class="one-path">Your fix commits first in the shared history and mutates RAM. The agent’s concurrent input targets step 17, so it’s cleanly refused instead of garbling stdin or running against already-changed memory.</p>
+            <p class="two-paths">Both copies resume from the exact captured bug state without re-running the repro. Your branch clears the cache; the agent’s branch repairs only the stale key—side by side.</p>
           </div>
         </div>
       </div>
@@ -2513,14 +2513,14 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <div class="reducer-trace">
             <strong class="one-path">One process · replay trace</strong>
             <strong class="two-paths">Two branches · replay trace</strong>
-            <p>Suppose the program paused at step 17. Each answer names the step it expects to resume.</p>
+            <p>Suppose the process paused at step 17 with the bug live in memory. Each input names the step it expects to resume.</p>
             <dl>
-              <div><dt>State</dt><dd>Step 17 · waiting for input</dd></div>
-              <div><dt>1 · csv</dt><dd>17 matches<span class="two-paths"> on branch A</span> → print CSV, advance to 18</dd></div>
-              <div><dt>2 · json</dt><dd class="one-path">17 ≠ 18 → refuse, stay at 18</dd><dd class="two-paths">17 matches on branch B → print JSON, advance to 18</dd></div>
+              <div><dt>State</dt><dd>Step 17 · paused at breakpoint</dd></div>
+              <div><dt>1 · flush</dt><dd>17 matches<span class="two-paths"> on branch A</span> → flush cache, advance to 18</dd></div>
+              <div><dt>2 · retry</dt><dd class="one-path">17 ≠ 18 → refuse, stay at 18</dd><dd class="two-paths">17 matches on branch B → repair key, advance to 18</dd></div>
             </dl>
-            <p class="one-path">The two peers agree on both outcomes, including the refusal. A local preview of JSON can be discarded.</p>
-            <p class="two-paths">The branches share the test results. Each has its own next step.</p>
+            <p class="one-path">The two peers agree on both outcomes, including the refusal. A speculative local preview of retry is discarded.</p>
+            <p class="two-paths">Both branches share the unchanged 4 KiB memory pages from the repro and diverge only on the pages each fix writes.</p>
           </div>
         </div>
         <figure class="arch-diagram">

@@ -266,7 +266,7 @@ test('desktop UX polish regressions: minimize glyph, topbar pill specificity, mo
   assert.match(ttSrc, /count === 1 \? '1 moment' : `\$\{count\} moments`/u, 'time-travel pluralizes 1 moment properly');
 });
 
-test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Settings tabs, fork magic, instant shared room, Freedoom solo/co-op', () => {
+test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Settings tabs, fork magic, instant shared room, Doom Clone solo/multiplayer', () => {
   const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
   const pageSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
   const timelineSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/app-timeline.mjs', import.meta.url), 'utf8');
@@ -329,9 +329,11 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(roomsSrc, /Launch Instant Shared VM/u);
   assert.match(roomsSrc, /Open 2nd peer tab/u);
 
-  // 5. Freedoom solo/co-op framing & Chess/Excalidraw desktop shortcuts
+  // 5. Doom Clone solo/multiplayer framing & Chess/Excalidraw desktop shortcuts
   assert.match(simSrc, /Solo · Local Wasm/u);
-  assert.match(simSrc, /Play 4-player co-op/u);
+  assert.match(simSrc, /Play 4-player multiplayer/u);
+  assert.doesNotMatch(html, />[^<]*(?:Freedoom|co-op)[^<]*</iu, 'Doom Clone copy replaces Freedoom and co-op text in index.html');
+  assert.doesNotMatch(simSrc, /Enter Co-op|Join Co-op|P2P CO-OP|Play 4-player co-op|Play Freedoom/u, 'Doom Clone copy removes Freedoom/co-op wording in simulation-view.mjs');
   assert.match(simSrc, /uploadCooldownUntil/u, 'simulation snapshots/tapes back off calmly on rate limit');
   const simCatSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-catalog.mjs', import.meta.url), 'utf8');
   assert.match(simCatSrc, /segment:\s*525\b/u, 'Freedoom durable log segment is 15s (525 ticks) for 10-15x lighter log use');

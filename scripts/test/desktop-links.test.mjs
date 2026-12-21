@@ -110,13 +110,11 @@ test('one launcher resolves built-in windows, bundled GUI apps and registered pr
   assert.equal(availableScene('nope', context), null);
 });
 
-test('the fork scene runs the seeded report program, and Fifteen seeds three legal slides', () => {
+test('the fork scene runs the seeded live-repro program, and Fifteen seeds three legal slides', () => {
   assert.equal(REPORT_COMMAND, `python /mnt${REPORT_PATH}`);
-  assert.match(REPORT_SCRIPT, /input\("Output format \[csv\/json\]\? "\)/u);
-  assert.match(REPORT_SCRIPT, /range\(1, 51\)/u);
-  // The same two checks fail every run: 48 passed · 2 failed
-  const failing = Array.from({ length: 50 }, (_, i) => i + 1).filter(n => n === 17 || n === 42);
-  assert.equal(50 - failing.length, 48);
+  assert.match(REPORT_SCRIPT, /input\("Try fix \[flush\/retry\]\? "\)/u);
+  assert.match(REPORT_SCRIPT, /Bug reproduced at req #48/u);
+  assert.match(REPORT_SCRIPT, /cache\.clear\(\)/u);
   assert.deepEqual(FIFTEEN_SEED, [['slide', 9], ['slide', 13], ['slide', 11]]);
   assert.deepEqual(FIFTEEN_SEED.map(([, tile]) => tile), [...FIFTEEN_REPLAY]);
 });

@@ -27,8 +27,8 @@ export function describeLife({ values = {}, cursor = null, cards = [] } = {}) {
   return text + ' ' + whoText(cards);
 }
 
-/** Freedoom: the seat's health, armor and ammo, or whom a spectator follows. */
-export function describeDoom({ values = {}, seat = -1, cards = [], title = 'Freedoom: 4-player co-op' } = {}) {
+/** Doom Clone: the seat's health, armor and ammo, or whom a spectator follows. */
+export function describeDoom({ values = {}, seat = -1, cards = [], title = 'Doom Clone' } = {}) {
   const who = seat >= 0 ? `You are P${seat + 1}` : 'Watching P1';
   const health = values.health ?? 0;
   const state = health <= 0 ? 'down' : `health ${count(health)}, armor ${count(values.armor)}, ammo ${count(values.ammo)}`;

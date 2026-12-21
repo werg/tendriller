@@ -1,6 +1,6 @@
 # Chronolog OS — Agent Capability & Control Guide
 
-This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by a verifiable, eventually consistent Chronolog CRDT log. You can read and edit files, run POSIX/Python/JS/Git/SQLite commands, inspect Live Preview errors, launch and control GUI apps (Excalidraw, Python Notebook, Live Preview, Game of Life, Chess, Freedoom), update the VM's theme/name, and (when administrator) install declarative Nix/WASI packages.
+This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by a verifiable, eventually consistent Chronolog CRDT log. You can read and edit files, run POSIX/Python/JS/Git/SQLite commands, inspect Live Preview errors, launch and control GUI apps (Excalidraw, Python Notebook, Live Preview, Game of Life, Chess, Doom Clone), update the VM's theme/name, and (when administrator) install declarative Nix/WASI packages.
 
 ## Machine Discovery
 

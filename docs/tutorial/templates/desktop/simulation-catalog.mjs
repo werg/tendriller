@@ -11,9 +11,9 @@
 export const simulations = [
   {
     id: 'freedoom',
-    // Freedoom is the free game on the Doom engine; never call it id Software's Doom
-    title: 'Freedoom: 4-player co-op',
-    intro: 'A multiplayer Doom clone: real-time co-op for up to 4 players, with no server.',
+    // Uses Freedoom Phase 2 assets on the Doom engine; never call it id Software's Doom
+    title: 'Doom Clone',
+    intro: 'Play a Doom clone directly in WebAssembly — solo or up to 4 players peer to peer, with no server.',
     runtime: 'fixed',
     engine: 'doom-engine',
     source: 'doom-source',
