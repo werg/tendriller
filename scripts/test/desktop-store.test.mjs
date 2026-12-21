@@ -12,7 +12,7 @@ import {
 import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
 import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT, templateForkUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
 import { selectWriteTopicsForCommand, createOsBridge } from '../../session/os-bridge.mjs';
-import { windowlessRunning } from '../../docs/tutorial/templates/desktop/window-close.mjs';
+import { unlistedRunning, windowlessRunning } from '../../docs/tutorial/templates/desktop/window-close.mjs';
 
 test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-queries only changed topics', async () => {
   const queries = [];
@@ -516,6 +516,48 @@ test('cold boot lists a running process no window shows from the running index, 
   const closed = await reader.read(view('r2', []));
   assert.deepEqual(windowlessRunning(closed.wm.running, closed.wm.list, []).map(e => e.pid), ['bg-1', 'p1']);
   assert.ok(!batches.flat().includes('proc-tree/bg-1'));
+});
+
+test('Show all reads every process tree, on request only, and lists a process the full index dropped', async () => {
+  // The full index dropped bg-old (wm.unlisted 1). Process Manager's Show all is the person's
+  // request: only then does the Desktop read every tree but templates and notebook kernels
+  const batches = [];
+  const topics = ['wm', 'os/desktop', 'os/journals', 'proc-tree/bg-old', 'proc-tree/done', 'proc-tree/tpl-python-repl', 'proc-tree/nb-1'];
+  const procs = {
+    'proc-tree/bg-old': { 'bg-old': { pid: 'bg-old', status: 'waiting' } },
+    'proc-tree/done': { done: { pid: 'done', status: 'killed' } },
+  };
+  const view = stateRoot => ({
+    stateRoot, bindingsRoot: 'b1', authorityRoot: 'a1', topics,
+    topicLastOpId: () => 'fixed',
+    async query() { throw new Error('expected queryMany'); },
+    async queryMany(reqs) {
+      batches.push(reqs.map(r => r.topic));
+      return reqs.map(({ topic, input }) => {
+        if (topic === 'wm') return { ok: true, value: { windows: {}, apps: {}, list: [], running: [], unlisted: 1 } };
+        if (topic === 'os/desktop') return { ok: true, value: input?.query === 'jobs' ? [] : { packages: {} } };
+        return { ok: true, value: procs[topic] ? { procs: procs[topic] } : {} };
+      });
+    },
+  });
+  const reader = createDesktopSnapshotReader();
+  const cold = await reader.read(view('r1'));
+  assert.deepEqual(batches.flat().filter(t => t.startsWith('proc-tree/')), [], 'nothing reads a closed tree unasked (dac39cc6)');
+  assert.equal(cold.wm.unlisted, 1);
+  const all = await reader.read(view('r2'), { allTrees: true });
+  const read = batches.flat();
+  assert.ok(read.includes('proc-tree/bg-old') && read.includes('proc-tree/done'), 'Show all reads every tree');
+  assert.ok(!read.includes('proc-tree/tpl-python-repl') && !read.includes('proc-tree/nb-1'), 'but never warm templates or notebook kernels');
+  const listed = Object.entries(all.trees).flatMap(([procTopic, tree]) => Object.values(tree).map(p => ({ ...p, procTopic })));
+  const running = p => !['exited', 'killed'].includes(p.status);
+  assert.deepEqual(listed.filter(running).map(p => p.pid), ['bg-old'], 'Show all lists the process the index dropped');
+  assert.equal(unlistedRunning(listed, all.wm.list, all.wm.running, running), 1, 'and counts what really runs, for the recount');
+  // Show all over (Process Manager closed): the trees leave and are not read again
+  const after = batches.length;
+  const back = await reader.read(view('r3'));
+  assert.deepEqual(Object.keys(back.trees), []);
+  await reader.read(view('r4'));
+  assert.ok(batches.slice(after).flat().every(t => !t.startsWith('proc-tree/')));
 });
 
 test('app-manifest unifies simulations, document/puzzle apps, and interactive processes', async () => {

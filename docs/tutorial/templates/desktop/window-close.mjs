@@ -20,7 +20,9 @@ export function windowClosePlan(windows, id, procOf, running = RUNNING) {
 // A shared process can outlive its window (closing someone else's window leaves its process
 // running). The window manager keeps a running index of the processes windows started, from
 // spawn until it sees them end (domain.mjs `running`), so Process Manager lists such a process
-// from the index alone: its tree is read only when someone opens a window on it again.
+// from the index alone: its tree is read only when someone opens a window on it again. The index
+// is bounded: full, it drops its oldest entry no window shows and counts it (`unlisted`). Show all
+// reads every tree, at the person's request, and lists those too.
 const procKey = (procTopic, pid) => procTopic + '/' + pid;
 const REOPEN_KINDS = new Set(['terminal', 'tui', 'canvas', 'view']);
 
@@ -56,3 +58,26 @@ export function reopenWindowArgs(entry, suffix) {
     ...(entry.appName ? { appName: entry.appName } : {}),
   };
 }
+
+/** Process Manager's note on the processes the full index dropped (`unlisted`), or '' for none. */
+export function unlistedNote(count) {
+  if (!Number.isSafeInteger(count) || count < 1) return '';
+  return count === 1 ? '1 older process without a window isn\u2019t listed' : `${count} older processes without a window aren\u2019t listed`;
+}
+
+const MACHINERY_TOPIC_RE = /^proc-tree\/(?:tpl-|nb-)/u;
+/**
+ * After Show all read every tree (`listed`: their records): how many shared processes run that no
+ * shared window shows and the index (`running`) does not hold. The page lowers `unlisted` to it.
+ */
+export function unlistedRunning(listed, windows, running, isRunning) {
+  const known = new Set([
+    ...windows.filter(w => !w.isLocal && w.pid && w.procTopic).map(w => procKey(w.procTopic, w.pid)),
+    ...(Array.isArray(running) ? running : []).map(e => procKey(e.procTopic, e.pid)),
+  ]);
+  return listed.filter(p => !p.isLocal && p.pid && typeof p.procTopic === 'string' && !MACHINERY_TOPIC_RE.test(p.procTopic) &&
+    isRunning(p) && !known.has(procKey(p.procTopic, p.pid))).length;
+}
+
+/** The window kind that shows a process record: its frame decides, as a fork's window does. */
+export const procWindowKind = p => (p?.frame?.format === 'chronolog-view/v1' ? 'view' : p?.frame ? 'canvas' : 'tui');

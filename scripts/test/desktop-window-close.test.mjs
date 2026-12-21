@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reopenWindowArgs, windowClosePlan, windowlessRow, windowlessRunning } from '../../docs/tutorial/templates/desktop/window-close.mjs';
+import { procWindowKind, reopenWindowArgs, unlistedNote, unlistedRunning, windowClosePlan, windowlessRow, windowlessRunning } from '../../docs/tutorial/templates/desktop/window-close.mjs';
 
 const procs = { 'python-1': { status: 'waiting' }, 'done-1': { status: 'exited' }, 'shared-1': { status: 'running' } };
 const procOf = win => procs[win.pid];
@@ -56,4 +56,27 @@ test('Process Manager lists a running process no window shows from the index alo
   assert.deepEqual(args, { id: 'win-pi-7-ab12', kind: 'tui', pid: 'pi-7', procTopic: 'proc-tree/pi-7', title: 'Pi', appName: 'pi' });
   assert.match(reopenWindowArgs({ ...pi, pid: 'a b'.repeat(30) }, 'x').id, /^[A-Za-z0-9._-]{1,64}$/u, 'a window id the reducer accepts');
   assert.equal(reopenWindowArgs({ ...pi, kind: 'gui' }, 'x').kind, 'tui', 'a process window, never an app surface');
+});
+
+test('Process Manager says how many processes the full index dropped, and Show all counts what runs', () => {
+  assert.equal(unlistedNote(0), '');
+  assert.equal(unlistedNote(1), '1 older process without a window isn\u2019t listed');
+  assert.equal(unlistedNote(3), '3 older processes without a window aren\u2019t listed');
+  const running = p => !['exited', 'killed'].includes(p.status);
+  const listed = [
+    { pid: 'dropped', procTopic: 'proc-tree/dropped', status: 'waiting' },
+    { pid: 'indexed', procTopic: 'proc-tree/indexed', status: 'waiting' },
+    { pid: 'shown', procTopic: 'proc-tree/shown', status: 'running' },
+    { pid: 'ended', procTopic: 'proc-tree/ended', status: 'killed' },
+    { pid: 'tpl-python-repl', procTopic: 'proc-tree/tpl-python-repl', status: 'waiting' },
+    { pid: 'kernel', procTopic: 'proc-tree/nb-1', status: 'waiting' },
+    { pid: 'mine', procTopic: 'proc-tree/mine', status: 'waiting', isLocal: true },
+  ];
+  const windows = [{ id: 'w', isLocal: false, pid: 'shown', procTopic: 'proc-tree/shown' }];
+  const index = [{ pid: 'indexed', procTopic: 'proc-tree/indexed' }];
+  assert.equal(unlistedRunning(listed, windows, index, running), 1, 'only the running shared process neither a window nor the index holds');
+  assert.equal(unlistedRunning(listed.filter(p => p.pid !== 'dropped'), windows, index, running), 0, 'it ended: the count goes back to 0');
+  assert.equal(procWindowKind({ frame: { format: 'chronolog-view/v1' } }), 'view');
+  assert.equal(procWindowKind({ frame: {} }), 'canvas');
+  assert.equal(procWindowKind({}), 'tui');
 });

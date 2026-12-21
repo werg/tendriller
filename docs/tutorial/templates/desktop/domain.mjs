@@ -44,8 +44,9 @@ const MAX_FORKS = 16;
 const MAX_FORKS_PER_USER = 8;
 const MAX_FORKS_PER_GUEST = 2;
 // The running index: each shared process a window started, kept from its spawn until it ends, so
-// Process Manager lists a running process no window shows without reading its tree. Full, it
-// forgets processes that ended unseen; still full, it refuses a new one.
+// Process Manager lists a running process no window shows without reading its tree. It is
+// bookkeeping and never refuses a spawn: full, it drops its oldest entry no window shows (a window
+// shows its own) and counts it in unlisted, which Process Manager's Show all can correct.
 const RUNNING_MAX = 32;
 const runKey = (procTopic, pid) => procTopic + '/' + pid;
 const liveProc = p => Boolean(p) && p.status !== 'exited' && p.status !== 'killed';
@@ -57,13 +58,18 @@ function forgetEnded(cur, ctx, procTopic, pid) {
 }
 function indexRunning(cur, ctx, entry) {
   const key = runKey(entry.procTopic, entry.pid);
-  if (Object.hasOwn(cur.running, key)) return null;
+  if (Object.hasOwn(cur.running, key)) return;
   if (Object.keys(cur.running).length >= RUNNING_MAX) {
-    for (const e of Object.values(cur.running)) forgetEnded(cur, ctx, e.procTopic, e.pid);
-    if (Object.keys(cur.running).length >= RUNNING_MAX) return { ok: false, code: 'wm:running_limit' };
+    const shown = new Set(Object.values(cur.windows).filter(w => w.pid && w.procTopic).map(w => runKey(w.procTopic, w.pid)));
+    const oldest = Object.entries(cur.running).filter(([k]) => !shown.has(k))
+      .sort(([ka, a], [kb, b]) => (a.startedAt - b.startedAt) || (ka < kb ? -1 : 1))[0];
+    if (oldest) {
+      delete cur.running[oldest[0]];
+      // Counted unless it ended (one tree read): Process Manager says how many it no longer lists
+      if (liveProc(procIn(ctx, oldest[1].procTopic, oldest[1].pid))) cur.unlisted += 1;
+    }
   }
   cur.running[key] = entry;
-  return null;
 }
 // A branch genesis carries the parent's post-quantum keys and finality policy: about 21 KB for a
 // Desktop page, so a record allows 64 KB
@@ -127,6 +133,7 @@ function normalize(state) {
       builds: {},
       forks: {},
       running: {},
+      unlisted: 0,
     };
   }
   const desktopMeta = parseDesktopMeta(state.desktopMeta);
@@ -144,6 +151,7 @@ function normalize(state) {
     builds: { ...(state.builds ?? {}) },
     forks: { ...(state.forks ?? {}) },
     running: { ...(state.running ?? {}) },
+    unlisted: Number.isSafeInteger(state.unlisted) && state.unlisted > 0 ? state.unlisted : 0,
   };
 }
 
@@ -489,27 +497,29 @@ const implementation = {
       }
       const source = tx.updates?.[tx.updateIndex - 1]?.topic;
       let procTopic = existing?.pid === pid ? existing?.procTopic : undefined;
-      // A caller names a tree only to show again a process the running index holds
-      const indexed = pid && typeof input.procTopic === 'string' && Object.hasOwn(cur.running, runKey(input.procTopic, pid))
-        ? cur.running[runKey(input.procTopic, pid)] : null;
-      if (input.procTopic !== undefined && (!indexed || source?.startsWith('proc-tree/'))) return { ok:false, code:'wm:wrong_tree' };
+      // A caller names a tree only to show again, in a new window, a process that tree holds
+      // (Process Manager's Open window); the tree is read as any window reads it
+      const named = pid && typeof input.procTopic === 'string' && input.procTopic.startsWith('proc-tree/') &&
+        ID_RE.test(input.procTopic.slice('proc-tree/'.length)) ? ctx.topic(input.procTopic)?.procs?.[pid] : null;
+      if (input.procTopic !== undefined && (existing || source?.startsWith('proc-tree/') || named?.pid !== pid)) return { ok:false, code:'wm:wrong_tree' };
       let spawned = null;
       if (pid && source?.startsWith('proc-tree/')) {
         spawned = ctx.topic(source)?.procs?.[pid];
         if (!ID_RE.test(source.slice('proc-tree/'.length)) || spawned?.pid !== pid)
           return { ok:false, code:'wm:wrong_tree' };
         procTopic = source;
-      } else if (indexed) procTopic = indexed.procTopic;
-      else if (pid && !procTopic) return { ok:false, code:'wm:wrong_tree' };
+      } else if (named) {
+        spawned = named;
+        procTopic = input.procTopic;
+        // A running process the index no longer held (Show all found it) is listed again
+        if (liveProc(named) && !Object.hasOwn(cur.running, runKey(procTopic, pid)) && cur.unlisted > 0) cur.unlisted -= 1;
+      } else if (pid && !procTopic) return { ok:false, code:'wm:wrong_tree' };
       // The window leaves a process that ended: the index forgets it. One that runs stays listed.
       if (existing?.pid && existing.procTopic && (existing.pid !== pid || existing.procTopic !== procTopic))
         forgetEnded(cur, ctx, existing.procTopic, existing.pid);
       const appName = typeof input.appName === 'string' ? input.appName.slice(0, 64) : (existing?.appName ?? null);
       // The fact that starts a process (or gives a window one from its tree) adds it to the index
-      if (liveProc(spawned)) {
-        const refusal = indexRunning(cur, ctx, { pid, procTopic, program: appName ?? title, appName, kind, title, startedAt: at, owner: who });
-        if (refusal) return refusal;
-      }
+      if (liveProc(spawned)) indexRunning(cur, ctx, { pid, procTopic, program: appName ?? title, appName, kind, title, startedAt: at, owner: who });
       cur.windows[id] = {
         ...gui, id, pid, ...(procTopic && {procTopic}),
         title,
@@ -647,6 +657,14 @@ const implementation = {
       return { ok: true, state: cur };
     }
 
+    // Process Manager's Show all read every tree and found count running processes the index
+    // dropped: the count of unlisted ones goes down to it, never up, and never past a newer drop
+    if (input.action === 'recountUnlisted') {
+      if (!Number.isSafeInteger(input.count) || input.count < 0 || input.from !== cur.unlisted) return { ok: false, code: 'wm:unlisted_changed' };
+      cur.unlisted = Math.min(cur.unlisted, input.count);
+      return { ok: true, state: cur };
+    }
+
     return { ok: false, code: 'unknown_action' };
   },
 
@@ -716,6 +734,7 @@ const implementation = {
       forks: Object.fromEntries(Object.entries(cur.forks).map(([id, f]) => [id, openedFork(f)])),
       forkList: Object.values(cur.forks).map(openedFork).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
       // Shared processes started with a window and not yet seen to end, oldest first
+      unlisted: cur.unlisted,
       running: Object.values(cur.running).sort((a, b) => (a.startedAt - b.startedAt) || (runKey(a.procTopic, a.pid) < runKey(b.procTopic, b.pid) ? -1 : 1)),
     };
   },
@@ -1013,6 +1032,20 @@ export const definition = defineApplication({
       },
       topic: 'wm',
       command: 'processEnded',
+    }),
+    recountUnlisted: defineCommand({
+      description: 'Lower the count of running processes the running index no longer lists, after reading every process tree.',
+      input: {
+        type: 'object',
+        properties: {
+          from: { type: 'integer', minimum: 0, description: 'The count this correction replaces.' },
+          count: { type: 'integer', minimum: 0, description: 'Running processes found that no window shows and the index does not list.' },
+        },
+        required: ['from', 'count'],
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      command: 'recountUnlisted',
     }),
     applyFrom: defineCommand({
       description: 'Apply wm commands staged by an OS topic in the same atomic fact (e.g. via /sys/topics/wm/ctl).',

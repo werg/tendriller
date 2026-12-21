@@ -52,7 +52,7 @@ export const sites = [
   // The running index (domain.mjs `running`): a process is listed from spawn until it is seen to end,
   // through its window closing, within a bound; Process Manager lists the ones no window shows
   [domainTest, 'the running index keeps a shared process from spawn until it ends, through its window closing', domain, [
-    ['      if (liveProc(spawned)) {', '      if (false) {', 'a spawned process is in the running index'],
+    ['      if (liveProc(spawned)) indexRunning(', '      if (false) indexRunning(', 'a spawned process is in the running index'],
     ['  if (Object.hasOwn(cur.running, key) && !liveProc(procIn(ctx, procTopic, pid))) delete cur.running[key];',
       '  if (Object.hasOwn(cur.running, key)) delete cur.running[key];', 'a process whose window closed stays in the index while it runs'],
     ['      if (existing.pid && existing.procTopic) forgetEnded(cur, ctx, existing.procTopic, existing.pid);', '',
@@ -63,14 +63,22 @@ export const sites = [
       'processEnded is refused while the process runs'],
     ['      delete cur.running[runKey(procTopic, pid)];\n', '', 'a killed process leaves the index'],
   ]],
-  [domainTest, 'the running index is bounded: full, it forgets processes that ended and refuses a new one while all run', domain, [
-    ["    if (Object.keys(cur.running).length >= RUNNING_MAX) return { ok: false, code: 'wm:running_limit' };\n", '',
-      'a full index of running processes refuses a new one'],
-    ['    for (const e of Object.values(cur.running)) forgetEnded(cur, ctx, e.procTopic, e.pid);\n', '',
-      'a full index forgets an ended process to make room'],
+  // Full, the index never refuses a spawn: it drops its oldest windowless entry and counts it
+  [domainTest, 'full index: a spawn succeeds, the oldest windowless entry is dropped and counted, windowed entries are kept', domain, [
+    ['    const oldest = Object.entries(cur.running).filter(([k]) => !shown.has(k))', '    const oldest = Object.entries(cur.running)',
+      'every windowed entry stays in a full index'],
+    ['      .sort(([ka, a], [kb, b]) => (a.startedAt - b.startedAt) || (ka < kb ? -1 : 1))[0];',
+      '      .sort(([ka, a], [kb, b]) => (b.startedAt - a.startedAt) || (ka < kb ? -1 : 1))[0];', 'the oldest windowless entry, p0, is the one dropped'],
+    ['cur.unlisted += 1;', ';', 'the dropped entry is counted'],
+    ['      if (liveProc(procIn(ctx, oldest[1].procTopic, oldest[1].pid))) cur.unlisted += 1;', '      cur.unlisted += 1;',
+      'an ended entry dropped is not counted'],
+    ['&& cur.unlisted > 0) cur.unlisted -= 1;', '&& false) cur.unlisted -= 1;', 'reopening a dropped process lists it again'],
+    [' || input.from !== cur.unlisted) return', ') return', 'a stale recount is refused'],
+    ['      cur.unlisted = Math.min(cur.unlisted, input.count);', '      cur.unlisted = input.count;', 'a recount never raises the count'],
   ]],
   [windowCloseTest, 'Process Manager lists a running process no window shows from the index alone, and Open window shows it again', windowClose, [
-    ['    ...windows.filter(w => !w.isLocal && w.pid && w.procTopic)', '    ...windows.filter(w => w.pid && w.procTopic)',
+    ['    ...windows.filter(w => !w.isLocal && w.pid && w.procTopic).map(w => procKey(w.procTopic, w.pid)),\n    ...listed',
+      '    ...windows.filter(w => w.pid && w.procTopic).map(w => procKey(w.procTopic, w.pid)),\n    ...listed',
       'only the process neither a window nor a read tree shows'],
   ]],
   // A resize changes no input semantics: a prompt typed while one commits is never held for it
@@ -345,7 +353,7 @@ export const sites = [
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
   'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
-const EXPECTED = 95;
+const EXPECTED = 105;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

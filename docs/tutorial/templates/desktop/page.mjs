@@ -402,6 +402,8 @@ const boot = async () => {
     }
   };
   let snapshotReader = null;
+  // Process Manager's Show all: read every process tree while it lasts (desktop-store.mjs allTrees)
+  let showAllProcesses = false;
   let admissionCache = null;
   let createAdmissionCache = null;
   let createDesktopSnapshotReader = null;
@@ -412,7 +414,7 @@ const boot = async () => {
   let lastWelcomeVfsKey = null;
   const derive = view => {
     snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session, onError: backgroundError });
-    return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions });
+    return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions, allTrees: showAllProcesses });
   };
 
   // A refused shared write is told once, where followRefusals tells it (toast and tray)
@@ -1028,6 +1030,13 @@ const boot = async () => {
     forkProcWindow,
     // The room's running index: a shared process no window shows is listed without reading its tree
     runningIndex: () => (sharedScope() || !isPrivateFirstDemo() ? snapshot.wm?.running ?? [] : []),
+    unlistedCount: () => (sharedScope() || !isPrivateFirstDemo() ? snapshot.wm?.unlisted ?? 0 : 0),
+    // Show all: Process Manager asks to read every process tree (never automatic: dac39cc6)
+    showingAll: () => showAllProcesses,
+    setShowAll: async (on, { refresh = true } = {}) => {
+      showAllProcesses = Boolean(on);
+      if (refresh) await live.refresh();
+    },
     openRunningWindow: async entry => {
       const args = reopenWindowArgs(entry, crypto.randomUUID().slice(0, 5));
       localFocusedId = args.id;

@@ -12,7 +12,7 @@ import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mj
 import { registerTerminal } from './key-bar.mjs';
 import { SHELL_BUILTINS, friendlyTerminal, jobFailure } from './friendly-failures.mjs';
 import { keyName } from './trust-ui.mjs';
-import { windowlessRow, windowlessRunning } from './window-close.mjs';
+import { procWindowKind, unlistedNote, unlistedRunning, windowlessRow, windowlessRunning } from './window-close.mjs';
 
 /**
  * Human-readable status line for a foreground job running in a terminal window.
@@ -898,8 +898,11 @@ export function createProcsWindowMounter(ctx) {
       procRunning,
       reportError,
       runningIndex,
+      setShowAll,
       sharedProcesses,
+      showingAll,
       submitShared,
+      unlistedCount,
     } = ctx;
     // End a process no window shows: the signal closeWindowAndProcess sends, and the index forgets
     // it in the same fact. A denial is told as any refusal. One that ended unseen has nothing to
@@ -914,6 +917,18 @@ export function createProcsWindowMounter(ctx) {
         await submitShared([forget]);
       }
       await getLive().refresh();
+      await recount();
+    }
+    const sharedListed = () => sharedProcesses().map(p => ({ ...p, isLocal: false }));
+    // Show all read every tree: the count of processes the full index dropped goes down to what
+    // is really running there (domain.mjs recountUnlisted), so the note goes once they end
+    async function recount() {
+      const from = unlistedCount();
+      if (!showingAll() || !from) return;
+      const count = unlistedRunning(sharedListed(), allWindows(), runningIndex(), procRunning);
+      if (count >= from) return;
+      await submitShared([command('wm', 'recountUnlisted', { from, count })], { expected: code => /wm:unlisted_changed/u.test(code ?? '') })
+        .catch(error => { if (!/wm:unlisted_changed/u.test(error.message)) throw error; });
     }
 
     const pad = document.createElement('div');
@@ -924,7 +939,16 @@ export function createProcsWindowMounter(ctx) {
     const tbody = table.querySelector('tbody');
     const ended = document.createElement('p');
     ended.className = 'cterm-meta';
-    pad.append(table, ended);
+    // The processes the full running index dropped: Show all reads every tree to list them
+    const unlisted = document.createElement('p');
+    unlisted.className = 'cterm-meta proc-unlisted';
+    const unlistedText = document.createElement('span');
+    const showAll = document.createElement('button');
+    showAll.type = 'button'; showAll.textContent = 'Show all';
+    showAll.title = 'Read every shared process tree to list them all';
+    showAll.onclick = () => void setShowAll(true).then(recount).catch(reportError);
+    unlisted.append(unlistedText, ' · ', showAll);
+    pad.append(table, unlisted, ended);
     body.replaceChildren(pad);
     return {
       update() {
@@ -940,7 +964,11 @@ export function createProcsWindowMounter(ctx) {
         const done = all.length - procs.length;
         ended.textContent = done ? `${done} ended ${done === 1 ? 'process is' : 'processes are'} not listed.` : '';
         ended.hidden = !done;
+        const note = showingAll() ? '' : unlistedNote(unlistedCount());
+        unlistedText.textContent = note;
+        unlisted.hidden = !note;
         const windows = allWindows();
+        const indexed = runningIndex();
         const rows = procs.map(p => {
           const tr = document.createElement('tr');
           const shown = windows.find(w => w.pid === p.pid && w.procTopic === p.procTopic && w.isLocal === p.isLocal);
@@ -957,17 +985,30 @@ export function createProcsWindowMounter(ctx) {
           if (p.status === 'waiting' || p.status === 'suspended' || p.status === 'running') {
             const forkBtn = document.createElement('button');
             forkBtn.type = 'button'; forkBtn.textContent = 'Fork';
-            const kind = p.frame?.format === 'chronolog-view/v1' ? 'view' : p.frame ? 'canvas' : 'tui';
+            const kind = procWindowKind(p);
             forkBtn.onclick = () => void forkProcWindow({ pid: p.pid, procTopic: p.procTopic, kind, isLocal: p.isLocal });
             const killBtn = document.createElement('button');
             killBtn.type = 'button'; killBtn.textContent = 'End';
             killBtn.title = 'Stop this process now';
+            if (!p.isLocal && !shown) {
+              // A shared process no window shows (its tree read for another window, or by Show all):
+              // open a window on it, or end it and take it off the index in one fact
+              const entry = indexed.find(e => e.pid === p.pid && e.procTopic === p.procTopic) ??
+                { pid: p.pid, procTopic: p.procTopic, kind, title: String(p.argv?.[0] ?? p.pid) };
+              const openBtn = document.createElement('button');
+              openBtn.type = 'button'; openBtn.textContent = 'Open window';
+              openBtn.title = 'Show this process in a window again';
+              openBtn.onclick = () => void openRunningWindow(entry).catch(reportError);
+              killBtn.onclick = () => void endWindowless(entry).catch(reportError);
+              cell.append(openBtn, ' ', forkBtn, ' ', killBtn);
+              return tr;
+            }
             killBtn.onclick = () => void (p.isLocal ? localJob.kill(p.pid, p.procTopic) : submitShared([command(p.procTopic, 'signal', { pid: p.pid, signal: 'SIGKILL', step: true })])).then(() => (p.isLocal ? null : getLive().refresh()));
             cell.append(forkBtn, ' ', killBtn);
           }
           return tr;
         });
-        for (const entry of windowlessRunning(runningIndex(), windows, all)) {
+        for (const entry of windowlessRunning(indexed, windows, all)) {
           const { cells } = windowlessRow(entry);
           const tr = document.createElement('tr');
           tr.dataset.windowless = '';
@@ -992,7 +1033,8 @@ export function createProcsWindowMounter(ctx) {
         }
         tbody.replaceChildren(...rows);
       },
-      destroy() {},
+      // Show all lasts while this window is open: closed, the Desktop reads only what windows show
+      destroy() { void setShowAll(false, { refresh: false }); },
     };
   };
 }
