@@ -25,6 +25,7 @@ import { createShareTarget } from "./share-target";
 import { createNotifications } from "./notifications";
 import { createAgentsStore } from "./agents";
 import { createChatStore } from "./chat";
+import { createHostUi } from "./host-ui";
 import { createBroadcastsStore } from "./broadcasts";
 import { requestDirectP2pOpen } from "./direct-p2p-bridge";
 
@@ -82,6 +83,8 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   validateDocumentContext(cfg);
   const agents = createAgentsStore(cfg);
   const chat = createChatStore(cfg);
+  // What the page shows of the runtime's own chrome (host-ui.ts): the utility and name notice read it
+  const hostUi = createHostUi();
   agents.api.onChange(roster => {
     if (roster.people) chat.view.setPeople(roster.people);
   });
@@ -183,7 +186,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   }
   const tracker = installSensorWrappers();
   const installation = createInstallation();
-  const device = createDevice(cfg, { bus: core.bus, installation: installation.api });
+  const device = createDevice(cfg, { bus: core.bus, installation: installation.api, hostUi: hostUi.view });
   const transport = createTransportBinding({ onInstall: source => device.attach(source) });
   const errors = createErrorTracker(cfg.id, entry => core.bus.emit("error", entry));
   const identity = Object.freeze({
@@ -268,7 +271,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     branch: cfg.branch?.id || null,
   });
   const shared: RuntimeServices = {
-    host: core.host, application: core.application, agents: agents.api, chat: chat.api, transport: transport.api, errors: errors.api,
+    host: core.host, application: core.application, agents: agents.api, chat: chat.api, hostUi: hostUi.api, transport: transport.api, errors: errors.api,
     signals,
     on: (type, listener) => core.bus.on(type, listener),
     ready: () => core.ready(),

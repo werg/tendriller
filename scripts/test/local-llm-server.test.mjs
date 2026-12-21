@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLocalLlmServer } from '../../docs/tutorial/shared/helpers/local-llm-server.mjs';
+import { createLocalLlmServer, llmSummary } from '../../docs/tutorial/shared/helpers/local-llm-server.mjs';
 
 // Exercise the real inline worker with a tiny stand-in for the model download.
 function fixture(t, gpu) {
@@ -86,4 +86,29 @@ test('a prompt during preload shares the download and a closed server cannot res
   server.destroy();
   await assert.rejects(server.preload(), /closed/);
   assert.equal(calls.length, 1);
+});
+
+test('the Pi window status is one line; only a failure or a missing URL needs setup, with a next step', () => {
+  const local = { mode: 'cpu', baseUrl: 'http://127.0.0.1:11434/v1', endpointModel: 'qwen2.5-coder:1.5b' };
+  const endpoint = { ...local, mode: 'endpoint' };
+  // A local model that is not loaded yet still works: it loads on the first prompt
+  assert.deepEqual(llmSummary({ mode: 'webgpu', phase: 'idle' }, { ...local, mode: 'webgpu' }),
+    { text: 'LFM3-1.7B · WebGPU · loads on first prompt', needsSetup: false, nextStep: '' });
+  assert.equal(llmSummary({ mode: 'cpu', phase: 'loading', progress: 42 }, local).text, 'LFM3-1.7B · loading 42%');
+  assert.equal(llmSummary({ mode: 'cpu', phase: 'loading', progress: null }, local).text, 'LFM3-1.7B · loading…');
+  assert.equal(llmSummary({ mode: 'cpu', phase: 'ready', detail: 'LFM3-1.7B ready on CPU' }, local).text, 'LFM3-1.7B · ready');
+  assert.equal(llmSummary({ mode: 'endpoint', phase: 'idle' }, endpoint).text, 'qwen2.5-coder:1.5b · via 127.0.0.1:11434');
+  assert.equal(llmSummary({ mode: 'endpoint', phase: 'busy' }, endpoint).text, 'qwen2.5-coder:1.5b · thinking…');
+  assert.equal(llmSummary({ mode: 'endpoint', phase: 'ready', detail: 'Endpoint ready (200)' }, endpoint).text, 'qwen2.5-coder:1.5b · ready');
+  // Nearest failures: an endpoint without a URL, an unreachable endpoint and a model that did not load
+  const noUrl = llmSummary({ mode: 'endpoint', phase: 'idle' }, { ...endpoint, baseUrl: ' ', endpointModel: '' });
+  assert.equal(noUrl.text, 'Endpoint · needs setup');
+  assert.equal(noUrl.needsSetup, true);
+  assert.match(noUrl.nextStep, /Enter the URL of an Ollama or OpenAI-compatible server/);
+  const down = llmSummary({ mode: 'endpoint', phase: 'error', detail: 'Endpoint HTTP 404' }, endpoint);
+  assert.deepEqual([down.text, down.needsSetup], ['qwen2.5-coder:1.5b · needs setup', true]);
+  assert.match(down.nextStep, /^Pi could not use http:\/\/127\.0\.0\.1:11434\/v1 \(Endpoint HTTP 404\)\. Check the URL, model and token/);
+  const failed = llmSummary({ mode: 'webgpu', phase: 'error', detail: 'Local model worker crashed' }, { ...local, mode: 'webgpu' });
+  assert.deepEqual([failed.text, failed.needsSetup], ['LFM3-1.7B · needs setup', true]);
+  assert.match(failed.nextStep, /Try LFM3-1\.7B \(CPU\), or connect an Ollama/);
 });

@@ -153,3 +153,108 @@ test('the Welcome guide: its key opens it with focus inside, and closing returns
   assert.equal(doc.activeElement, terminal);
   assert.equal(toggleWelcome({ getElementById: () => null }), false, 'no guide on the page');
 });
+
+test('arrow keys move along a row or a column of items, wrapping, and other keys move nothing', async () => {
+  const { rovingTarget } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
+  // Settings tabs: a row of two
+  assert.equal(rovingTarget('ArrowRight', 0, 2), 1);
+  assert.equal(rovingTarget('ArrowRight', 1, 2), 0);
+  assert.equal(rovingTarget('ArrowLeft', 0, 2), 1);
+  assert.equal(rovingTarget('Home', 1, 2), 0);
+  assert.equal(rovingTarget('End', 0, 2), 1);
+  // A row ignores Up and Down; a menu (column) ignores Left and Right
+  assert.equal(rovingTarget('ArrowDown', 0, 2), null);
+  assert.equal(rovingTarget('ArrowRight', 0, 5, { orientation: 'vertical' }), null);
+  assert.equal(rovingTarget('ArrowDown', 4, 5, { orientation: 'vertical' }), 0);
+  assert.equal(rovingTarget('ArrowUp', 0, 5, { orientation: 'vertical' }), 4);
+  // Nothing focused yet: Down enters at the top, Up at the bottom
+  assert.equal(rovingTarget('ArrowDown', -1, 5, { orientation: 'vertical' }), 0);
+  assert.equal(rovingTarget('ArrowUp', -1, 5, { orientation: 'vertical' }), 4);
+  assert.equal(rovingTarget('Enter', 0, 5), null);
+  assert.equal(rovingTarget('ArrowRight', 0, 0), null);
+});
+
+test('a status-bar popover sits under its trigger but never leaves a narrow view', async () => {
+  const { popoverRight } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
+  // Wide view: right edges aligned under the gear (trigger right edge 1180 of 1280)
+  assert.equal(popoverRight({ viewport: 1280, triggerRight: 1180, width: 364 }), 92);
+  // Phone (360 px): the session chip sits left of the middle; the popover would start at -236 px,
+  // so it moves to 8 px from the right, its left edge 8 px inside the view
+  const right = popoverRight({ viewport: 360, triggerRight: 100, width: 344 });
+  assert.equal(right, 8);
+  assert.equal(360 - right - 344, 8);
+  // Tablet (768 px): fits under the trigger
+  assert.equal(popoverRight({ viewport: 768, triggerRight: 600, width: 364 }), 160);
+  // A hidden trigger (zero rect): the right edge
+  assert.equal(popoverRight({ viewport: 768, triggerRight: 0, width: 364 }), 8);
+  assert.equal(popoverRight({ viewport: 768, triggerRight: NaN, width: 364 }), 8);
+});
+
+test('a status-bar popover: its triggers say open or closed, focus moves in on open and back on close', async () => {
+  const { mountStatusPopovers } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
+  globalThis.CSS ??= { escape: text => String(text) };
+  const doc = { body: { tag: 'body' }, activeElement: null };
+  const element = (name, { inside = null, haspopup = false } = {}) => {
+    const attrs = new Map(haspopup ? [['aria-haspopup', 'dialog']] : []);
+    return {
+      name, inside, dataset: {}, tabIndex: 0, disabled: false, isConnected: true, listeners: {},
+      setAttribute(key, value) { attrs.set(key, String(value)); },
+      getAttribute: key => attrs.get(key) ?? null,
+      hasAttribute: key => attrs.has(key),
+      matches(selector) { return selector === '[aria-haspopup]' ? attrs.has('aria-haspopup') : false; },
+      closest: () => null,
+      getClientRects: () => [{}],
+      addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
+      focus() { doc.activeElement = this; },
+    };
+  };
+  const pop = element('pop');
+  pop.id = 'people-pop';
+  const first = element('share', { inside: pop });
+  pop.contains = node => node === pop || node?.inside === pop;
+  pop.querySelectorAll = () => [first];
+  const chip = element('chip');
+  doc.querySelectorAll = selector => (selector.startsWith('.sb-pop') ? [pop] : selector === '[popovertarget="people-pop"]' ? [chip] : []);
+  const fire = (type, newState) => { for (const fn of pop.listeners[type] ?? []) fn({ newState }); };
+
+  mountStatusPopovers(doc);
+  assert.equal(pop.getAttribute('role'), 'dialog');
+  assert.equal(chip.getAttribute('aria-haspopup'), 'dialog');
+  assert.equal(chip.getAttribute('aria-expanded'), 'false');
+
+  // Opened from its chip with the keyboard: expanded, and focus on the popover's first button
+  chip.focus();
+  fire('beforetoggle', 'open');
+  fire('toggle', 'open');
+  assert.equal(chip.getAttribute('aria-expanded'), 'true');
+  assert.equal(doc.activeElement, first);
+  // Closed from script (an item hid it) with focus inside: focus goes back to the chip
+  fire('beforetoggle', 'closed');
+  fire('toggle', 'closed');
+  assert.equal(chip.getAttribute('aria-expanded'), 'false');
+  assert.equal(doc.activeElement, chip);
+
+  // Opened from another button (the desktop name): that button is expanded too; focus that moved
+  // on to something else (a dialog the item opened) stays there when the popover closes
+  const name = element('desktop-name', { haspopup: true });
+  name.focus();
+  fire('beforetoggle', 'open');
+  fire('toggle', 'open');
+  assert.equal(name.getAttribute('aria-expanded'), 'true');
+  const dialogButton = element('dialog-button');
+  dialogButton.focus();
+  fire('beforetoggle', 'closed');
+  fire('toggle', 'closed');
+  assert.equal(name.getAttribute('aria-expanded'), 'false');
+  assert.equal(doc.activeElement, dialogButton);
+
+  // Opened from a menu item that has since hidden, closed with focus inside: the chip takes focus
+  const item = element('menu-item', { haspopup: false });
+  item.focus();
+  fire('beforetoggle', 'open');
+  fire('toggle', 'open');
+  item.getClientRects = () => [];
+  fire('beforetoggle', 'closed');
+  fire('toggle', 'closed');
+  assert.equal(doc.activeElement, chip);
+});

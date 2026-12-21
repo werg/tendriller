@@ -111,16 +111,28 @@ export function refusalLog({ limit = 20, now = () => Date.now() } = {}) {
       for (const fn of listeners) fn(entries[0]);
     },
     list: () => entries.slice(),
+    /** Forget them (the tray's Clear): `subscribe` listeners hear `null`. */
+    clear() {
+      entries.length = 0;
+      for (const fn of listeners) fn(null);
+    },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
 }
 
+/** What the tray button says for `n` refusals: its accessible name and its tooltip. */
+export function refusalTrayLabel(n) {
+  const what = `${n} change${n === 1 ? '' : 's'} refused`;
+  return { label: `${what}: show which and why`, title: `${what} by this page, so not applied anywhere. Click to see which and why.` };
+}
+
 /**
  * Shows each refusal as it comes (`toast`, the Desktop's notice) and keeps it in the tray:
- * `button` (hidden until the first refusal) counts them in `count`, and `list` names each with its reason,
- * so a write refused while its window was off screen or after it closed still leaves a trace.
+ * `button` (hidden until the first refusal) counts them in `count` and says what it counts, and
+ * `list` names each with its reason, so a write refused while its window was off screen or after it
+ * closed still leaves a trace. `clear` (a button in the list's popover) empties it.
  */
-export function mountRefusals({ log, button, count, list, toast, doc = globalThis.document }) {
+export function mountRefusals({ log, button, count, list, toast, clear = null, doc = globalThis.document }) {
   const item = r => {
     const li = doc.createElement('li');
     const what = doc.createElement('strong');
@@ -136,12 +148,18 @@ export function mountRefusals({ log, button, count, list, toast, doc = globalThi
     const entries = log.list();
     button.hidden = entries.length === 0;
     if (count) count.textContent = String(entries.length);
-    button.title = `${entries.length} change${entries.length === 1 ? '' : 's'} refused`;
+    const { label, title } = refusalTrayLabel(entries.length);
+    button.title = title;
+    button.setAttribute?.('aria-label', label);
     list.replaceChildren(...entries.map(item));
+  };
+  if (clear) clear.onclick = () => {
+    log.clear?.();
+    try { button.ownerDocument?.getElementById?.('refused-pop')?.hidePopover?.(); } catch { /* Not open */ }
   };
   render();
   return log.subscribe(r => {
     render();
-    toast?.(`${r.label} was refused. ${r.title}`, { tone: 'danger', duration: 12_000 });
+    if (r) toast?.(`${r.label} was refused. ${r.title}`, { tone: 'danger', duration: 12_000 });
   });
 }

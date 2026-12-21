@@ -152,7 +152,9 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
   const before = await shape();
   assert.equal(before.length,2);
   assert.equal(before[0][0],'13Terminal');
-  assert.equal(await page.locator('#window-tabs .app-icon').count(),2);
+  // One button per app: the running Terminal is its pin (task-stacks.mjs), idle pins stay icons
+  assert.equal(await page.locator('#window-tabs .wtab .app-icon').count(),2);
+  assert.equal(await tabs.first().getAttribute('data-launch'),'open-local-shell');
   await tabs.first().click();
   assert.equal(await page.locator('[data-new-terminal]').count(),0);
   await page.locator('#window-stack [data-tab-win-id=term8]').click();

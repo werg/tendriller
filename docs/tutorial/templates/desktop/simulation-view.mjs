@@ -33,6 +33,14 @@ const { tapeText, ...ledgerView } = simulationLedger({}, null);
 const LIFE_TOOLS = [['draw', 'Draw'], ['erase', 'Erase'], ['glider', 'Glider'], ['gun', 'Glider gun'], ['pulsar', 'Pulsar'],
   ['soup', 'Soup']];
 const LIFE_OPS = { draw: 1, erase: 2, glider: 3, pulsar: 4, pause: 5, resume: 6, step: 7, clear: 8, soup: 9, speed: 10, gun: 11 };
+// Life's rarely used board actions (Clear, Speed), behind the window's ⋯ (More options)
+const LIFE_BOARD_OPTIONS = `<label>Speed <select data-sim="speed" aria-label="Speed"><option value="1">Fast</option>
+  <option value="2" selected>Normal</option><option value="4">Slow</option><option value="8">Very slow</option></select></label>
+  <button data-sim="clear" title="Remove every cell">Clear board</button>`;
+// What a Life tool does, for its button's title (the drawing hints the controls strip shows for other games)
+const LIFE_TOOL_TITLES = { draw: 'Drag on the board to draw · right-drag erases', erase: 'Drag on the board to erase',
+  glider: 'Click to place a glider · R turns it', gun: 'Click to place a glider gun · R turns it', pulsar: 'Click to place a pulsar',
+  soup: 'Click to scatter random cells' };
 
 function engineWorker() {
   const worker = new Worker(releaseUrl('./sim/simulation-worker.mjs', import.meta.url), { type: 'module' });
@@ -179,6 +187,7 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
     b.type = 'button';
     b.dataset.tool = name;
     b.textContent = label;
+    if (LIFE_TOOL_TITLES[name]) b.title = LIFE_TOOL_TITLES[name];
     b.onclick = () => { tool = name; onTool(name); onHover(hover); };
     tools.append(b);
   }
@@ -246,10 +255,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       <button data-sim="start" hidden title="Start the match without waiting for the others; they join as they come">Start now</button>
     </div>
     <div class="sim-tools" hidden><span class="sim-tool-list"></span>
-      <button data-sim="pause">Pause</button><button data-sim="step">Step</button><button data-sim="clear">Clear</button>
-      <select data-sim="speed" aria-label="Speed"><option value="1">Fast</option><option value="2" selected>Normal</option>
-        <option value="4">Slow</option><option value="8">Very slow</option></select>
-      <span class="sim-board-by" aria-live="polite"></span></div>
+      <button data-sim="pause">Pause</button><button data-sim="step" title="Advance one generation">Step</button></div>
+    <div class="sim-board-options" hidden>${LIFE_BOARD_OPTIONS}</div>
     <div class="sim-scene"><div class="sim-intro"><b></b><p></p></div>
       <canvas class="sim-live" tabindex="0" hidden></canvas><canvas class="sim-ghost" aria-hidden="true" hidden></canvas>
       <canvas class="sim-preview" hidden></canvas>
@@ -294,6 +301,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   const controlsMarkup = controlsHintHtml(app);
   el('.sim-overlay-keys').innerHTML = controlsMarkup;
   el('.sim-controls-strip').innerHTML = (app.pointer ? '' : '<span class="sim-controls-lead">Click game to focus</span> · ') + controlsMarkup;
+  // Life's tools say what they do in their titles: no second strip of hints under the board
+  el('.sim-controls-strip').hidden = app.pointer === 'life';
   canvas.setAttribute('aria-label', app.title + ' · ' + app.help);
   el('.sim-help span').textContent = (app.pointer ? '' : 'Click the view for controls · ') + app.help;
   if (app.licenses) {
@@ -364,14 +373,6 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       li.textContent = item.text;
       return li;
     }));
-    // Who paused the shared board, and who set its speed
-    if (!activity) return;
-    const last = ops => entries.find(e => ops.includes(e.op));
-    const pause = last([5, 6]), speed = last([10]);
-    const parts = [];
-    if (root.dataset.paused === 'true' && pause?.op === 5) parts.push(pause.text.replace(' paused', '') + ' paused it');
-    if (speed) parts.push(speed.text);
-    el('.sim-board-by').textContent = parts.join(' · ');
   }
   const decoded = new Set();
   function addDurable(segments) {
@@ -435,7 +436,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     el('.sim-tools').hidden = false;
     controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
       for (const b of root.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
-      btn('turn').disabled = !LIFE_STAMPS[name]?.turns;
+      btn('turn').hidden = !LIFE_STAMPS[name]?.turns;
     }, at => { hoverCell = at && { x: at[0], y: at[1] }; drawGhost(at); }, register, lifeAlive);
     if (openCanvas) {
       canvas.addEventListener('pointerdown', () => { void ensureOpenCanvasSeat(); }, true);
@@ -582,7 +583,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     if (!openCanvas) return;
     await claimSeatAutomatically({ start: true });
   }
-  const options = button('⋯', { size: 'sm', title: 'Players, verification, recordings and details', label: 'More options' });
+  const options = button('⋯', { size: 'sm', label: 'More options',
+    title: app.pointer === 'life' ? 'Speed, clear the board, verification and details' : 'Players, verification, recordings and details' });
   const extra = document.createElement('div');
   extra.className = 'sim-bar sim-extra';
   extra.hidden = true;
@@ -599,6 +601,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   {
     const bar = el('.sim-bar');
     bar.querySelector('strong').hidden = true;
+    if (app.pointer === 'life') {
+      el('.sim-board-options').hidden = false;
+      extra.append(el('.sim-board-options'));
+    }
     extra.append(btn('verify'), el('.sim-net'));
     bar.after(extra);
     bar.append(options);
@@ -1085,10 +1091,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     el('.sim-hud').textContent = (app.hud || []).map(([field, label]) => label + ' ' + values[field]).join(' · ');
     root.dataset.players = JSON.stringify(players);
     if (values.paused !== undefined) {
-      const changed = root.dataset.paused !== String(values.paused);
       root.dataset.paused = String(values.paused);
       btn('pause').textContent = values.paused ? 'Resume' : 'Pause';
-      if (changed) renderFeed();
     }
     // The shared speed, unless someone here is choosing one
     if (values.speed !== undefined && LIFE_SPEEDS[values.speed] && document.activeElement !== btn('speed'))
@@ -1338,10 +1342,8 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
       <button data-sim="restart" title="Restart from the beginning">↺ Restart</button>
     </div>
     <div class="sim-tools" hidden><span class="sim-tool-list"></span>
-      <button data-sim="pause">Pause</button><button data-sim="step">Step</button><button data-sim="clear">Clear</button>
-      <select data-sim="speed" aria-label="Speed"><option value="1">Fast</option><option value="2" selected>Normal</option>
-        <option value="4">Slow</option><option value="8">Very slow</option></select>
-    </div>
+      <button data-sim="pause">Pause</button><button data-sim="step" title="Advance one generation">Step</button></div>
+    <div class="sim-board-options" hidden>${LIFE_BOARD_OPTIONS}</div>
     <div class="sim-scene">
       <div class="sim-intro"><b></b><p></p></div>
       <canvas class="sim-live" tabindex="0" hidden></canvas>
@@ -1376,6 +1378,18 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
   const localControlsMarkup = controlsHintHtml(app);
   el('.sim-overlay-keys').innerHTML = localControlsMarkup;
   el('.sim-controls-strip').innerHTML = (app.pointer ? '' : '<span class="sim-controls-lead">Click game to focus</span> · ') + localControlsMarkup;
+  el('.sim-controls-strip').hidden = isLife;
+  if (isLife) {
+    // Speed and Clear board, behind ⋯ as in a shared board
+    const more = button('⋯', { size: 'sm', label: 'More options', title: 'Speed and clear the board' });
+    more.setAttribute('aria-expanded', 'false');
+    more.onclick = () => {
+      const open = el('.sim-board-options').hidden;
+      el('.sim-board-options').hidden = !open;
+      more.setAttribute('aria-expanded', String(open));
+    };
+    el('.sim-bar').append(more);
+  }
   el('.sim-role').replaceChildren(badge(isLife ? 'Live · Local Wasm' : 'Solo · Local Wasm', 'accent', { dot: true }));
   if (onStartCoop && (app.seats ?? 1) > 1) {
     const barCoop = btn('coop');
@@ -1432,7 +1446,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
     el('.sim-tools').hidden = false;
     controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
       for (const b of root.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
-      btn('turn').disabled = !LIFE_STAMPS[name]?.turns;
+      btn('turn').hidden = !LIFE_STAMPS[name]?.turns;
     }, at => drawGhost(at), register, lifeAlive);
     btn('pause').onclick = () => controls.action(paused ? 'resume' : 'pause');
     btn('step').onclick = () => controls.action('step');

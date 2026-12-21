@@ -20,16 +20,18 @@ import { startTour, waitForState } from './tour.mjs';
 import { canPauseNetwork, createSyncTally, networkSummary, pauseNetwork } from '@tendriller/kit/helpers/network-status';
 import { createOfflineGrace } from './offline-grace.mjs';
 
+// White initials and labels sit on the person's colour darkened to 62%: at least 4.5:1 for every hue
+// presenceColor gives (hsl(h 68% 42%)), in both themes. The cursor arrow keeps the bright colour.
 const STYLE = `
 .live-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
 .live-cursor{position:absolute;left:0;top:0;display:flex;align-items:flex-start;gap:2px;transition:transform var(--os-motion-fast,90ms) linear;will-change:transform}
 .live-cursor.still{transition:none}
 .live-cursor svg{width:16px;height:16px;fill:var(--who);stroke:var(--os-surface,#fff);stroke-width:1.2;margin:-1px 0 0 -1px}
-.live-cursor span{font:600 var(--os-text-xs,11px)/1.2 var(--os-font-sans,system-ui);color:#fff;background:var(--who);border-radius:var(--os-r-pill,99px);padding:1px 6px;margin-top:12px;white-space:nowrap;max-width:14em;overflow:hidden;text-overflow:ellipsis}
+.live-cursor span{font:600 var(--os-text-xs,11px)/1.2 var(--os-font-sans,system-ui);color:#fff;background:color-mix(in srgb,var(--who) 62%,#000);border-radius:var(--os-r-pill,99px);padding:1px 6px;margin-top:12px;white-space:nowrap;max-width:14em;overflow:hidden;text-overflow:ellipsis}
 .live-typing{position:absolute;left:var(--os-space-2,8px);bottom:var(--os-space-2,8px);z-index:6;display:grid;gap:2px;pointer-events:none;max-width:calc(100% - 16px)}
 .live-typing>div{font:var(--os-text-xs,11px)/1.35 var(--os-font-mono,ui-monospace);color:var(--os-ink);background:var(--os-glass-strong,var(--os-surface));border-left:3px solid var(--who);border-radius:var(--os-r-xs,4px);padding:2px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wm-viewers{display:inline-flex;gap:0;align-items:center}
-.live-avatar{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--who,var(--os-muted));color:#fff;font:700 9px/1 var(--os-font-sans,system-ui);border:2px solid var(--os-surface);margin-left:-5px}
+.live-avatar{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:color-mix(in srgb,var(--who,var(--os-muted)) 62%,#000);color:#fff;font:700 9px/1 var(--os-font-sans,system-ui);border:2px solid var(--os-surface);margin-left:-5px}
 .live-avatar:first-child{margin-left:0}
 .live-avatar.focused{box-shadow:0 0 0 2px var(--os-focus)}
 .live-avatar.more{background:var(--os-surface-3,var(--os-line));color:var(--os-ink)}

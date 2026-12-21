@@ -9,7 +9,10 @@
 // without an account and guests (whose line comes with their first write) see no notice. The
 // notice lives in its own shadow root, so page styles neither hide nor restyle it; it is open (the page
 // could answer the same `name.*` methods itself, so there is nothing to protect), which lets
-// assistive technology and tests reach it.
+// assistive technology and tests reach it. A page that asks itself (`tendril.hostUi.configure({
+// nameNotice: "page" })`, host-ui.ts) gets no notice.
+
+import type { HostUiView } from "./host-ui";
 
 type Call = (name: string, args: unknown[]) => Promise<unknown>;
 
@@ -52,15 +55,26 @@ label{display:inline-flex;gap:.4rem;align-items:center;font-size:.84rem;color:va
  * Watch the page owner's extensions: once this device is a member that has not answered the name
  * line on this page, show the notice. Returns a stop function.
  */
-export function watchNameNotice(extensions: { call?: Call; subscribe?(listener: (message: unknown) => void): () => void }): () => void {
+export function watchNameNotice(
+  extensions: { call?: Call; subscribe?(listener: (message: unknown) => void): () => void },
+  hostUi: Pick<HostUiView, "settings" | "onSettings"> | null = null,
+): () => void {
   const call = extensions.call?.bind(extensions);
   if (typeof call !== "function" || typeof document === "undefined") return () => {};
   let shown: HTMLElement | null = null, done = false, checking = false;
+  // A page that asks for the name itself (`tendril.hostUi.configure({ nameNotice: "page" })`) gets
+  // no notice; one shown before the page said so goes away unanswered (the page asks instead).
+  const pageAsks = () => hostUi?.settings.nameNotice === "page";
+  const offSettings = hostUi?.onSettings(() => {
+    if (pageAsks()) { shown?.remove(); shown = null; }
+    else void check();
+  }) ?? (() => {});
   const check = async () => {
-    if (done || shown || checking) return;
+    if (done || shown || checking || pageAsks()) return;
     checking = true;
     try {
       const state = await call("name.state", []) as NameNoticeState | null;
+      if (pageAsks()) return;
       if (showsNameNotice(state)) shown = showNameNotice(state!, call, () => { done = true; shown?.remove(); shown = null; });
       else if (state?.acknowledged || state?.mode === "agent") done = true;
     } catch { /* A page without names shows no notice. */ } finally { checking = false; }
@@ -72,7 +86,7 @@ export function watchNameNotice(extensions: { call?: Call; subscribe?(listener: 
     }) ?? (() => {});
   } catch { /* No pushes: the first check stands. */ }
   void check();
-  return () => { done = true; unsubscribe(); shown?.remove(); };
+  return () => { done = true; unsubscribe(); offSettings(); shown?.remove(); };
 }
 
 function showNameNotice(initial: NameNoticeState, call: Call, finish: () => void): HTMLElement {

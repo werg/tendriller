@@ -269,6 +269,32 @@ self.onmessage = async ev => {
 };
 `;
 
+/**
+ * The Pi window's one-line status and whether it needs setup, from the server's status and config.
+ * `text` is "<model> · <state>" ("LFM3-1.7B · ready", "qwen2.5-coder:1.5b · needs setup"); when
+ * `needsSetup`, `nextStep` says in plain words what to do. Only a failure or an endpoint without a
+ * URL needs setup: a local model that is not loaded yet loads on the first prompt.
+ */
+export function llmSummary(status = {}, config = {}) {
+  const endpoint = (config.mode ?? status.mode) === 'endpoint';
+  const base = String(config.baseUrl ?? '').trim();
+  const name = endpoint ? String(config.endpointModel ?? '').trim() || 'Endpoint' : 'LFM3-1.7B';
+  const where = endpoint ? (base.replace(/^https?:\/\//u, '').replace(/\/v1\/?$/u, '') || 'no URL') : status.mode === 'cpu' ? 'CPU' : 'WebGPU';
+  const detail = String(status.detail ?? '').trim();
+  if (endpoint && !base) return { text: `${name} · needs setup`, needsSetup: true, nextStep: 'Enter the URL of an Ollama or OpenAI-compatible server, or pick LFM3-1.7B to run in this browser.' };
+  if (status.phase === 'error') return {
+    text: `${name} · needs setup`, needsSetup: true,
+    nextStep: endpoint
+      ? `Pi could not use ${base}${detail ? ` (${detail})` : ''}. Check the URL, model and token, or pick LFM3-1.7B to run in this browser.`
+      : `The model did not load${detail ? ` (${detail})` : ''}. Try LFM3-1.7B (CPU), or connect an Ollama / OpenAI-compatible URL.`,
+  };
+  const state = status.phase === 'ready' ? 'ready'
+    : status.phase === 'busy' ? 'thinking…'
+      : status.phase === 'loading' ? (Number.isFinite(status.progress) ? `loading ${status.progress}%` : 'loading…')
+        : endpoint ? 'via ' + where : 'loads on first prompt';
+  return { text: `${name} · ${endpoint || status.phase !== 'idle' ? state : `${where} · ${state}`}`, needsSetup: false, nextStep: '' };
+}
+
 export function createLocalLlmServer({
   onStatus = () => {},
   onToken = () => {},

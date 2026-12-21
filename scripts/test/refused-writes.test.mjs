@@ -2,7 +2,7 @@
 // this device refused it as it folded it or showed it first and the service refused it later.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { describeWrite, followRefusals, mountRefusals, refusalLog, refusalWords } from '../../docs/tutorial/templates/desktop/refused-writes.mjs';
+import { describeWrite, followRefusals, mountRefusals, refusalLog, refusalTrayLabel, refusalWords } from '../../docs/tutorial/templates/desktop/refused-writes.mjs';
 import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
@@ -138,4 +138,24 @@ test('typed input this device showed and the log refused later is told once and 
   await settle();
   assert.deepEqual(log.list().map(r => [r.label, r.code, r.late]), [['Typed input', 'proc:deliver_denied', true]], 'only the input refused after it showed is told');
   assert.equal(ops[0].op.finalizedCalls, 0, 'input its terminal never showed is not followed further');
+});
+
+test('the tray counter says what it counts, and Clear empties it without a toast', () => {
+  assert.deepEqual(refusalTrayLabel(1), { label: '1 change refused: show which and why',
+    title: '1 change refused by this page, so not applied anywhere. Click to see which and why.' });
+  assert.match(refusalTrayLabel(3).label, /^3 changes refused/u);
+  const log = refusalLog();
+  const doc = fakeDocument();
+  const attrs = {};
+  const button = { ...doc.node('button'), setAttribute(name, value) { attrs[name] = value; } };
+  const count = doc.node('b'), list = doc.node('ul'), clear = doc.node('button');
+  const toasts = [];
+  mountRefusals({ log, button, count, list, clear, doc, toast: message => toasts.push(message) });
+  log.add({ id: 'op-1', label: 'Open “Files”', title: 'Refused.', next: '', code: 'UNAUTHORIZED' });
+  assert.equal(button.hidden, false);
+  assert.equal(attrs['aria-label'], '1 change refused: show which and why');
+  clear.onclick();
+  assert.equal(button.hidden, true, 'cleared: the tray entry goes');
+  assert.equal(count.textContent, '0');
+  assert.equal(toasts.length, 1, 'clearing tells nothing');
 });

@@ -223,7 +223,7 @@ ${TONES.map(t => `.os-badge[data-tone=${t}] { color: var(--os-${t}); background:
 .os-toast { pointer-events: auto; display: flex; align-items: center; gap: var(--os-space-3); width: 100%; padding: 10px 12px 10px 14px;
   border: 1px solid var(--os-line-strong); border-radius: var(--os-r-md); background: var(--os-surface); color: var(--os-ink); box-shadow: var(--os-shadow-lg);
   font: var(--os-weight-medium) var(--os-text-sm)/1.4 var(--os-font-sans); animation: os-toast-in var(--os-motion-base) var(--os-motion-ease); }
-.os-toast[data-tone=danger] { border-left: 4px solid var(--os-danger-soft); }
+.os-toast[data-tone=danger] { border-left: 4px solid var(--os-danger); }
 .os-join { position: fixed; z-index: var(--os-z-toast); right: 18px; bottom: calc(var(--tb-h, 60px) + 16px);
   display: flex; align-items: center; gap: 8px; max-width: min(250px, 80vw); padding: 7px 12px; border-radius: 99px;
   pointer-events: none; user-select: none; background: var(--os-surface); color: var(--os-ink); border: 1px solid var(--os-line);
