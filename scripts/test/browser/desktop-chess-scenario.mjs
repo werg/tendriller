@@ -8,6 +8,7 @@
 // "checked in your browser"), names who made each move from the signed history; a fork from an earlier move plays a second future, and the engine
 // continues both. Wired into desktop-wm-e2e.test.mjs as checkChess(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
+import { showWindow } from './desktop-windows.mjs';
 
 export async function checkChess(a, b, { launch }) {
   await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
@@ -184,10 +185,11 @@ export async function checkChess(a, b, { launch }) {
   await original(a).locator('[data-step="back"]').click();
   await expect(original(a).locator('.wm-titlebar [data-action="fork"]')).toHaveText(/Fork step/);
   await original(a).locator('.wm-titlebar [data-action="fork"]').click();
-  for (const page of [a, b]) {
-    await expect(windows(page)).toHaveCount(2, { timeout: 45_000 });
-    await ensureOpen(forked(page));
-  }
+  // Ada's own fork takes her stage. For Bob it is someone else's new window: a free stage place, or
+  // his taskbar with a notice while he plays (stage-arrivals.mjs); he looks at it from there
+  await expect(windows(a)).toHaveCount(2, { timeout: 45_000 });
+  await showWindow(b, await forked(a).getAttribute('data-win-id'), 'Chess');
+  for (const page of [a, b]) await ensureOpen(forked(page));
   await expect(game(forked(b)).locator('#status')).toHaveText('Black to move', { timeout: 45_000 });
   await takeSides(forked(a), forked(b));
   await move(forked(b), 'f8', 'c5');

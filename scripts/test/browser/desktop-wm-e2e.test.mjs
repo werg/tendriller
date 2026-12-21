@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { expect } from '@playwright/test';
 import { checkChess } from './desktop-chess-scenario.mjs';
+import { showWindow } from './desktop-windows.mjs';
 import { checkNotebook } from './desktop-notebook-scenario.mjs';
 import { checkLazy } from './desktop-lazy-scenario.mjs';
 import { checkTrust } from './desktop-trust-scenario.mjs';
@@ -789,6 +790,9 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     const origPid = await piWinA.getAttribute('data-pid');
     await piModel(tabA, piWinA, 'alpha');
     const piWinB = tabB.locator(`.wm-window.shared[data-pid="${origPid}"]`);
+    // Bob plays in Life and typed in the Shared Terminal: Ada's Pi waits in his taskbar, with a notice
+    // (stage-arrivals.mjs), until he looks at it
+    await showWindow(tabB, await piWinA.getAttribute('data-win-id'), 'Pi');
     await piWinB.locator('.cterm-screen', { hasText: 'model:alpha' }).waitFor({ state: 'attached', timeout: 60_000 });
     await piWinA.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 15_000 });
     const forkButton = piWinB.locator('button[data-action="fork"]');
@@ -808,7 +812,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     for (const tab of [tabA, tabB]) {
       await tab.waitForFunction(async pid => (await window.fixtureForks()).some(f => f.childPid === pid && f.outcome === 'accepted' && f.final),
         guestForkPid, { timeout: 90_000 });
-      await tab.locator(`.wm-window.shared[data-pid="${guestForkPid}"]`).waitFor({ timeout: 30_000 });
+      // In Ada's tab Bob's fork waits in her taskbar: she plays in Life and works in her Pi
+      await tab.locator(`.wm-window.shared[data-pid="${guestForkPid}"]`).waitFor({ state: 'attached', timeout: 30_000 });
     }
     await expect(tabB.locator('#sb-refused')).toBeHidden();
 
@@ -837,7 +842,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       el.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await reloadedFork.locator('.wm-titlebar button[data-action="fork"]', { hasText: 'Fork step' }).click();
-    await tabA.locator('[data-app-name="pi"] .wm-title', { hasText: 'fork at step' }).waitFor({ timeout: 45_000 });
+    await tabA.locator('[data-app-name="pi"] .wm-title', { hasText: 'fork at step' }).waitFor({ state: 'attached', timeout: 45_000 });
     await scrubberB.locator('button', { hasText: 'Live' }).click();
     await reloadedFork.locator('.cterm-screen', { hasText: 'model:beta' }).waitFor({ state: 'attached', timeout: 15_000 });
     // Leave one Pi window for step 9: the owner closes every copy, and their processes end
@@ -860,18 +865,16 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await lifeView(tabB).locator('[data-sim="takeover"]').click();
     mark('3c.3 the copy runs in both tabs');
     const lifeCopy = `.wm-window.shared[data-app-name="life"]:not([data-win-id="${simWindows.life}"]) .sim-view`;
+    // Bob's copy takes his stage. For Ada it is someone else's window: an idle stage place, or her
+    // taskbar with a notice while she uses the stage (stage-arrivals.mjs); she looks at it there.
     // Inline Game of Life mounts live in Ada's tab without an observed-window Open gate.
+    const copyId = await tabB.locator(lifeCopy).first().evaluate(view => view.closest('.wm-window').dataset.winId);
+    await showWindow(tabA, copyId, 'Game of Life');
     for (const tab of [tabA, tabB]) await lifeGeneration(tab, lifeCopy, before + 1);
     await lifeView(tabB).locator('[data-sim="live"]').click();
-    // Opening the copy put it on Ada's stage (two windows at most): her taskbar (or stacked menu) brings the original back
+    // Ada looked at the copy: her taskbar (or stacked menu) brings the original back
     mark('3c.4 back to the original, which steps on');
-    const directLifeTab = tabA.locator(`.wtab[data-tab-win-id="${simWindows.life}"]`);
-    if (await directLifeTab.isVisible().catch(() => false)) {
-      await directLifeTab.click();
-    } else {
-      await tabA.locator('#window-tabs .wtab[data-stack]', { hasText: 'Game of Life' }).first().click();
-      await tabA.locator(`#window-stack button[data-tab-win-id="${simWindows.life}"]`).click();
-    }
+    await showWindow(tabA, simWindows.life, 'Game of Life');
     await lifeView(tabA).locator('[data-sim="step"]').click();
     await lifeGeneration(tabB, life, before + 2);
     await lifeGeneration(tabB, lifeCopy, before + 1);
@@ -899,7 +902,9 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     // A private window keeps its scope; its ⋯ menu shares a copy of it with the Shared VM
     await windowMenu(privatePi, 'share-copy');
     const sharedCopy = tabB.locator('.wm-window.shared[data-app-name="pi"]').filter({ hasText: 'shared copy' });
-    await sharedCopy.waitFor({ timeout: 45_000 });
+    // Ada's copy reaches Bob's stage or, while he uses it, his taskbar with a notice
+    await sharedCopy.waitFor({ state: 'attached', timeout: 45_000 });
+    await showWindow(tabB, await sharedCopy.getAttribute('data-win-id'), 'Pi');
     await sharedCopy.locator('.xterm:visible').click();
     await tabB.keyboard.type('/model', { delay: 10 });
     await tabB.keyboard.press('Enter');
@@ -1142,21 +1147,6 @@ async function exercisePeers(owner,visitor) {
 const simWindows = {};
 const simSelector = app => (simWindows[app] ? '.wm-window[data-win-id="' + simWindows[app] + '"]'
   : '.wm-window[data-app-name="' + app + '"]') + ' .sim-view';
-// Bring window `id` on stage in tab `t` from its taskbar. At most two windows are on stage, and a
-// new one (a take-over, another app a peer opens) takes a place there, so the window a test works
-// in may be off stage and hidden: no button in it has a role then. `title` names its taskbar
-// stack when several windows share it ("2 Doom Clone")
-async function showWindow(t, id, title) {
-  const win = t.locator(`.wm-window[data-win-id="${id}"]`);
-  if (await win.isVisible()) return;
-  const tab = t.locator(`.wtab[data-tab-win-id="${id}"]`);
-  if (await tab.isVisible().catch(() => false)) await tab.click();
-  else {
-    await t.locator('#window-tabs .wtab[data-stack]', { hasText: title }).first().click();
-    await t.locator(`#window-stack button[data-tab-win-id="${id}"]`).click();
-  }
-  await expect(win).toBeVisible({ timeout: 30000 });
-}
 // Life's Clear board sits behind the board's ⋯ (More options), with Speed
 async function clearLife(view) {
   const clear = view.locator('[data-sim="clear"]');
@@ -1320,13 +1310,20 @@ async function checkCoop(a, b) {
   await control(a, 'rewind').click();
   await a.waitForFunction((at) => document.querySelector(at).dataset.scrub, at, { timeout: 60000 });
   await control(a, 'takeover').click();
-  await expect.poll(() => b.locator('.wm-window[data-app-name="freedoom"]').count(), { timeout: 30000 }).toBe(2);
+  // A's copy reaches B as someone else's new window: on an idle stage place, or in B's taskbar with
+  // a notice while B uses the stage. Either way it never takes the place of the game B plays in
+  const original = t => t.locator(`.wm-window[data-win-id="${simWindows[app]}"]`);
+  await expect.poll(async () => await b.locator('.wm-window[data-app-name="freedoom"]').count() === 2 ||
+    await b.locator('.os-toast', { hasText: /opened Doom Clone/u }).count() > 0, { timeout: 30000 }).toBe(true);
+  await expect(original(b)).toBeVisible();
+  await expect(view(b).locator('.sim-role')).toContainText("You're playing");
   await control(a, 'live').click();
   console.log('Take over OK');
   await checkLifeTogether(a, b);
-  // Back to the original match, where both play (`simWindows.freedoom`): the take-over copy and Life
-  // took the stage, and B's copy is a card B has not joined
-  for (const t of [a, b]) await showWindow(t, simWindows[app], 'Doom Clone');
+  // B still has its game on stage: Life came while B played, and B looking at Life kept the game
+  // beside it. A opened Life itself, which took A's stage: A switches back to the original match
+  await expect(original(b)).toBeVisible();
+  await showWindow(a, simWindows[app], 'Doom Clone');
   // B stops playing mid-match: A is told and B watches: no input, sound off until B turns it on, A
   // alone in the roster, B counted among the watchers
   await openMore(view(b));
@@ -1367,8 +1364,12 @@ async function checkLifeTogether(a, b) {
   const app = 'life';
   const view = (t) => simView(t, app);
   await a.locator('#open-life').evaluate((el) => el.click());
-  await view(b).waitFor({ timeout: 30000 });
+  // A's own window takes A's stage. For B it is someone else's: an idle stage place, or B's taskbar
+  // while B uses the stage (stage-arrivals.mjs); B looks at it by choice
+  await a.locator('.wm-window[data-app-name="life"] .sim-view').first().waitFor({ timeout: 30000 });
   simWindows[app] = await a.locator('.wm-window[data-app-name="life"]').first().getAttribute('data-win-id');
+  await showWindow(b, simWindows[app], 'Game of Life');
+  await view(b).waitFor({ timeout: 30000 });
   const at = simSelector(app);
   // Opening the window sat A down. B sits by pressing the board, which draws nothing until B holds a seat
   // (B's own window may have sat it down already: windows opened together each sit in log order)
