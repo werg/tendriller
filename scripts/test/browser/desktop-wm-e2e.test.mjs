@@ -1488,20 +1488,39 @@ async function checkFabric(a, b) {
   console.log('Presence shows both tabs OK');
   const held = [];
   const pulls = /\/_tendril\/log\/(?:.*\/)?(?:pullAfter|getEntriesByFactIds|reconcileUnsequenced|boot)(?:[/?]|$)/;
+  // Every fact pull the visitor starts, and whether it ended: a pull that began before the route
+  // went up is not held, and it could carry the write as well as the link
+  const open = new Set();
+  let answeredWhileHeld = 0, holding = false;
+  const started = request => { if (pulls.test(request.url())) open.add(request); };
+  const failed = request => { open.delete(request); };
+  // A pull answered once the hold began (one begun before this listener too) could carry the write
+  const answered = request => { open.delete(request); if (holding && pulls.test(request.url())) answeredWhileHeld += 1; };
+  b.context().on('request', started);
+  b.context().on('requestfinished', answered);
+  b.context().on('requestfailed', failed);
   await b.context().route(pulls, route => { held.push(route); });
   try {
+    // Once the pulls begun before the route have ended, every pull is held until the end
+    const heldRequests = () => new Set(held.map(route => route.request()));
+    await expect.poll(() => [...open].filter(request => !heldRequests().has(request)).length,
+      { message: 'a fact pull begun before the hold is still open', timeout: 30000 }).toBe(0);
+    holding = true;
     const shared = page => page.locator('.wm-window.shared[data-win-kind="terminal"]');
     assert.equal(await shared(b).count(), 0);
     await launch(a, '#open-local-shell');
     await shared(a).first().waitFor({ timeout: 60000 });
     await shared(b).first().waitFor({ timeout: 60000 });
-    // The visitor's Worker does try to pull (the service's change notice follows the write), and
-    // every pull since the route went up is held: the window came over its link. The link usually
-    // wins the race with the notice, so the held pull may come just after the window.
-    await expect.poll(() => held.length, { message: 'no fact pull was held back', timeout: 30000 }).toBeGreaterThan(0);
+    // No pull was answered since the hold began, so the window came over the link. Whether the Worker
+    // pulls at all after the write depends on what the link had already delivered when the
+    // service's change notice came (it held 1 or 0 in runs); a count of held pulls proves nothing
+    assert.equal(answeredWhileHeld, 0, 'no fact pull was answered while pulls were held');
     console.log('Fact over the peer link OK', { heldPulls: held.length });
     await shared(a).first().locator('[data-action="close"]').click();
   } finally {
+    b.context().off('request', started);
+    b.context().off('requestfinished', answered);
+    b.context().off('requestfailed', failed);
     await b.context().unroute(pulls);
     for (const route of held) await route.continue().catch(() => {});
   }
