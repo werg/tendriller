@@ -10,7 +10,7 @@ import { showInvite } from './invite.mjs';
 import { onSeatOffer, takeSeatOffer } from './seat-invites.mjs';
 import {
   LIFE_SPEEDS, LIFE_STAMPS, WATCHER_COLOUR, clockHeld, lifeActivity, lobbyView, matchStarted, netStats, seatChanges,
-  seatColour, stampCells, stampInput, touchVector, quickPlaySeat, sampledKeys, needsStep,
+  seatColour, stampCells, stampInput, touchVector, quickPlaySeat, sampledKeys, needsStep, seatClaimRetryMs,
 } from './sim-lobby.mjs';
 import { decodePoint, encode, fingerprint } from './app-saves.mjs';
 import { readChunks, writeChunked } from './shared-points.mjs';
@@ -559,7 +559,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // Automatic seat claim + sleek Start Overlay for real-time games (Freedoom), and
   // zero-ceremony instant play for open-canvas simulations (Game of Life).
   let joining = false, focusOnBoot = false, userLeftSeat = false, overlayDismissed = !gated;
+  let claimRetry = null, claimTries = 0;
   async function claimSeatAutomatically({ start = false } = {}) {
+    clearTimeout(claimRetry);
+    claimRetry = null;
     if (!canWrite() || seat >= 0 || joining || closed || userLeftSeat) return false;
     const slot = quickPlaySeat(lobby(), offered);
     if (slot < 0) return false;
@@ -570,11 +573,15 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       // An invite's seat by name; otherwise any free seat (this device's own first), picked by the
       // log in its order, so people who open the window together each sit down
       await setSeat({ id: current.id, client: tabId, join: true, ...(offered !== null && slot === offered && { slot }) });
+      claimTries = 0;
       return true;
     } catch (e) {
       joined = false;
       if (start) startOverride = focusOnBoot = false;
-      report(e);
+      // The log's refusal is its answer; a claim that never reached it is made again
+      const retryMs = seatClaimRetryMs(e, claimTries++);
+      if (retryMs === null) report(e);
+      else if (!closed) claimRetry = setTimeout(() => { void claimSeatAutomatically({ start }); }, retryMs);
       return false;
     } finally {
       joining = false;
@@ -1310,6 +1317,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     flush: async () => {},
     destroy() {
       closed = true;
+      clearTimeout(claimRetry);
       stopOffers();
       for (const off of unregister.splice(0)) off();
       document.removeEventListener('visibilitychange', apply);

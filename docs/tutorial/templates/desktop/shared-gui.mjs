@@ -7,6 +7,7 @@ import { builtin } from './app-frame.mjs';
 import { record, readPoint, writePoint } from './shared-points.mjs';
 import { mountLocalApp } from './app-timeline.mjs';
 import { frameSeats } from './turn-seats.mjs';
+import { seatClaimRetryMs } from './sim-lobby.mjs';
 import { keyName } from './trust-ui.mjs';
 import { appSaves, encode } from './app-saves.mjs';
 import { guiCheckpointFormat, guiRecoveryBasis, reconcileGuiCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
@@ -85,8 +86,9 @@ export function sharedGui({
       retryTimer,
       // Lazy by default: off stage, the window neither replays nor reloads; it catches up when shown.
       shown = visible;
-    let autoSeated = false, explicitlyLeftSeat = false;
+    let autoSeated = false, explicitlyLeftSeat = false, seatRetry = null, seatTries = 0;
     function ensureTurnSeat() {
+      clearTimeout(seatRetry);
       if (closed || !latest.seats || latest.sim || !canWrite() || autoSeated || explicitlyLeftSeat) return;
       const me = session.identity?.publicKey;
       if (!me) return;
@@ -94,8 +96,15 @@ export function sharedGui({
       if (!latest.seats.some(s => !s)) return;
       autoSeated = true;
       // Any free seat, picked by the log in its order: people who open the app together each sit
+      // A claim that never reached the log (the workspace still opening) is made again; the log's
+      // refusal (a guest in a watch-only window) is its answer
       void Promise.resolve(setSeat({ id: latest.id, client: tabId, join: true }))
-        .catch(() => { autoSeated = false; });
+        .then(() => { seatTries = 0; }, error => {
+          const retryMs = seatClaimRetryMs(error, seatTries++);
+          if (retryMs === null) return;
+          autoSeated = false;
+          if (!closed) seatRetry = setTimeout(ensureTurnSeat, retryMs);
+        });
     }
     let opening = openings.get(win.id);
     openings.delete(win.id);
@@ -672,6 +681,7 @@ export function sharedGui({
         lifetime.abort();
         closed = true;
         clearTimeout(retryTimer);
+        clearTimeout(seatRetry);
         pendingSaves.clear();
         supersededIds.clear();
         kernelStatusUnsub?.();

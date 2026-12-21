@@ -249,3 +249,12 @@ test('returning players resume their own seat even with a free lower slot', asyn
   assert.equal(returning.cards[0].disabled, true);
   assert.equal(quickPlaySeat(lobbyView(args)), -1);
 });
+
+test('an automatic seat claim that never reached the log is made again; the log\'s refusal is final', async () => {
+  const { seatClaimRetryMs } = await import('../../docs/tutorial/templates/desktop/sim-lobby.mjs');
+  const opening = Error('The shared workspace is still opening.');
+  assert.deepEqual([0, 1, 2, 5, 9].map(tries => seatClaimRetryMs(opening, tries)), [250, 500, 1000, 8000, 8000]);
+  assert.equal(seatClaimRetryMs(new TypeError('Failed to fetch'), 0), 250);
+  assert.equal(seatClaimRetryMs(Error('wm:guest_read_only'), 0), null);
+  assert.equal(seatClaimRetryMs(Error('wm:seat_taken'), 3), null);
+});
