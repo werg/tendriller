@@ -11,7 +11,7 @@ import { chatView } from "../chat";
 import { admissionMember } from "../transport";
 import { relayedAnswer, directedRequest, RELAY_LABELS } from "../../../session/chat-relay.mjs";
 import type { ChatFeed, ChatFeedSnapshot, ChatReadiness } from "../../../session/chat-feed.mjs";
-import { btn, clearChildren, el, handleColor, iconEl, renderMentionText, setData } from "./dom";
+import { btn, clearChildren, el, handleColor, iconEl, setData } from "./dom";
 import { addressedDraft, roomThreads, codeBlock, renderRoomText, roomAgentTarget, roomCopy, roomDay, roomExcerpt, roomReactions } from "./group-chat";
 
 type VoiceModule = typeof import("../voice/index");
@@ -2440,9 +2440,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         });
         bubble.append(quote);
       }
-      if (group) renderRoomText(bubble, msg.text);
-      else if (typeof document.createTextNode === "function") renderMentionText(bubble, msg.text);
-      else bubble.textContent = msg.text;
+      renderRoomText(bubble, msg.text);
       if (msg.attachments?.length) {
         const attWrap = el("div", undefined, "chat-attachments");
         for (const att of msg.attachments) {
@@ -2496,7 +2494,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       const tag = el("span", undefined, "handle-tag");
       tag.style.setProperty?.("--h-color", handleColor(stream.senderHandle, false));
       tag.append(el("span", stream.senderHandle ? `@${stream.senderHandle}` : "@agent"), el("span", "Streaming", "handle-role"));
-      const bubble = el("div", stream.text, "chat-bubble");
+      const bubble = el("div", undefined, "chat-bubble");
+      renderRoomText(bubble, stream.text);
       row.append(tag, bubble, el("span", "Thinking…", "chat-meta"));
       feed.append(row);
     }
