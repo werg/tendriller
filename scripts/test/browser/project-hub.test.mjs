@@ -767,16 +767,22 @@ test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view
   await page.evaluate(() => window.fixture.setBasisState('provisional'));
   await headline.click();
   await headline.evaluate(el => {
-    el.textContent = 'A live command center for your agents';
+    el.textContent = 'A **live** command center for `agents`';
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.blur();
   });
   await page.waitForSelector('.ce-edit-row');
   assert.equal(await page.locator('.tool-error-card').count(), 0, 'provisional write must never unmount an already-verified tool');
   assert.equal(await page.locator('.ce-frame').count(), 1, 'copy-editor iframe stays mounted across provisional write');
+  assert.equal(await headline.locator('strong').textContent(), 'live', 'blur renders **bold** as <strong> in preview');
+  assert.equal(await headline.locator('code').textContent(), 'agents', 'blur renders `code` as <code> in preview');
+  await headline.focus();
+  assert.equal(await headline.textContent(), 'A **live** command center for `agents`');
+  await headline.blur();
+  assert.equal(await headline.locator('strong').textContent(), 'live');
   await page.evaluate(() => window.fixture.setBasisState('settled'));
   assert.match(await page.locator('.ce-tray').textContent(), /home\.hero\.title/);
-  assert.match(await page.locator('.ce-tray').textContent(), /A live command center for your agents/);
+  assert.match(await page.locator('.ce-tray').textContent(), /A \*\*live\*\* command center for `agents`/);
 
   // 4. Add note, keep targeted @claude-auth, and click "Submit to agent" -> atomic submitAndNotify!
   await page.locator('.ce-note').fill('Make homepage hero speak directly to multi-agent coding');

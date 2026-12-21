@@ -50,6 +50,21 @@ const el = (tag, cls, text) => {
   return n;
 };
 
+function escapeCopyHtml(value) {
+  return String(value ?? '')
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+    .replace(/"/gu, '&quot;');
+}
+
+// Match server/src/site-copy.ts (`renderCopyText`): safe escaped HTML with **bold** and `code`.
+function renderCopyHtml(raw) {
+  return escapeCopyHtml(raw)
+    .replace(/\*\*([^*]+)\*\*/gu, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/gu, '<code>$1</code>');
+}
+
 export function mount(container, initialCtx) {
   let ctx = initialCtx;
   let state = { edits: [], submitted: [], batches: [], preview: null };
@@ -154,33 +169,55 @@ export function mount(container, initialCtx) {
     for (const node of doc.querySelectorAll('[data-copy]')) {
       const key = node.getAttribute('data-copy');
       if (!key) continue;
-      if (!node.dataset.ceOrig) node.dataset.ceOrig = node.getAttribute('data-copy-raw') ?? node.textContent ?? '';
+      if (node.dataset.ceOrig === undefined) {
+        node.dataset.ceOrig = node.getAttribute('data-copy-raw') ?? node.textContent ?? '';
+        node.dataset.ceInitHtml = node.innerHTML;
+        node.dataset.ceRaw = node.dataset.ceOrig;
+      }
       const pend = pendingMap.get(key);
       const sub = submittedMap.get(key);
-      if (pend) {
-        node.dataset.ceState = 'pending';
-        if (doc.activeElement !== node && node.textContent !== pend.after) node.textContent = pend.after;
-      } else if (sub) {
-        node.dataset.ceState = 'submitted';
-        if (doc.activeElement !== node && node.textContent !== sub.after) node.textContent = sub.after;
-      } else {
-        delete node.dataset.ceState;
-        if (doc.activeElement !== node && node.textContent !== node.dataset.ceOrig) node.textContent = node.dataset.ceOrig;
+      const desiredRaw = pend ? pend.after : sub ? sub.after : node.dataset.ceOrig;
+      if (pend) node.dataset.ceState = 'pending';
+      else if (sub) node.dataset.ceState = 'submitted';
+      else delete node.dataset.ceState;
+
+      if (doc.activeElement !== node && node.dataset.ceRaw !== desiredRaw) {
+        node.dataset.ceRaw = desiredRaw;
+        node.innerHTML = desiredRaw === node.dataset.ceOrig && node.dataset.ceInitHtml !== undefined
+          ? node.dataset.ceInitHtml
+          : renderCopyHtml(desiredRaw);
       }
 
       if (node.dataset.ceBound === '1') continue;
       node.dataset.ceBound = '1';
       node.contentEditable = 'true';
       node.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); node.focus(); });
+      node.addEventListener('focus', () => {
+        const raw = node.dataset.ceRaw ?? node.dataset.ceOrig ?? '';
+        if (node.textContent !== raw || node.childElementCount > 0) node.textContent = raw;
+      });
       node.addEventListener('keydown', ev => {
         if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); node.blur(); }
-        if (ev.key === 'Escape') { node.textContent = pendingMap.get(key)?.after ?? node.dataset.ceOrig; node.blur(); }
+        if (ev.key === 'Escape') {
+          const cur = (state.edits ?? []).find(e => e.key === key)?.after
+            ?? (state.submitted ?? []).find(e => e.key === key)?.after
+            ?? node.dataset.ceOrig
+            ?? '';
+          node.textContent = cur;
+          node.blur();
+        }
       });
       node.addEventListener('blur', () => {
         const before = node.dataset.ceOrig ?? '';
         const after = (node.textContent ?? '').replace(/\u00a0/g, ' ').trim();
+        node.dataset.ceRaw = after;
+        node.innerHTML = after === before && node.dataset.ceInitHtml !== undefined
+          ? node.dataset.ceInitHtml
+          : renderCopyHtml(after);
         const curPending = (state.edits ?? []).find(e => e.key === key);
-        if ((curPending ? curPending.after : before) === after) return;
+        const curSubmitted = (state.submitted ?? []).find(e => e.key === key);
+        const curEffective = curPending ? curPending.after : curSubmitted ? curSubmitted.after : before;
+        if (curEffective === after) return;
         setStatus(`Saving ${key}…`);
         void ctx.bridge.submit({ command: 'putEdit', arguments: { key, before, after  } }).then(() => {
           setStatus(`Saved ${key}`, 'ok');

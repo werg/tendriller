@@ -258,8 +258,22 @@ export async function loadToolModule(session, tool, { runtime = typeof window !=
   // publisher approval stored in ordinary application data. Ignore caller-supplied code fields.
   if (typeof session?.query !== 'function') throw Error('TOOL_VERIFIED_DESCRIPTOR_REQUIRED');
   const verified = await session.query('hubView', null);
-  if (verified?.revision?.basis?.state !== 'settled') throw Error('TOOL_VERIFIED_DESCRIPTOR_REQUIRED');
-  tool = verified.value?.tools?.find(item => item.id === tool.id);
+  let verifiedHub = null;
+  if (verified?.stale !== true && verified?.revision?.basis?.state === 'settled') {
+    verifiedHub = verified.value;
+  } else if (
+    verified?.stale !== true
+    && verified?.revision?.basis?.state === 'provisional'
+    && typeof session.queryFinal === 'function'
+  ) {
+    // Pending offline writes on another topic (e.g. a tool draft) mark the session revision
+    // `provisional` even when `hub` already has a verified final prefix on disk. Read only the
+    // finalized prefix so offline reloads work without ever trusting provisional tool descriptors.
+    const finalized = await session.queryFinal('hub', { query: 'hubView', arguments: null });
+    if (finalized?.kind === 'final') verifiedHub = finalized.value;
+  }
+  if (!verifiedHub) throw Error('TOOL_VERIFIED_DESCRIPTOR_REQUIRED');
+  tool = verifiedHub?.tools?.find(item => item.id === tool.id);
   if (!tool) throw Error('This tool is still syncing. Its view will open after it has been checked.');
   if (tool.executableApproved !== true) throw Error('A page publisher must sync this tool before its view can run.');
 

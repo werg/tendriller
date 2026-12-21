@@ -110,7 +110,7 @@ export async function bundleToolView(viewPath) {
   }
   const { defaultRuntimeImportmap } = await import('@tendriller/core/sandbox-build');
   const imports = defaultRuntimeImportmap().imports;
-  const raw = readFileSync(viewPath, 'utf8');
+  const raw = await readFile(viewPath, 'utf8');
   const rewritten = raw
     .replace(/(\b(?:from|import)\s*['"])([^'"]+)(['"])/gu, (m, pre, spec, post) => (Object.hasOwn(imports, spec) ? `${pre}${imports[spec]}${post}` : m))
     .replace(/(\bimport\s*\(\s*['"])([^'"]+)(['"]\s*\))/gu, (m, pre, spec, post) => (Object.hasOwn(imports, spec) ? `${pre}${imports[spec]}${post}` : m));
