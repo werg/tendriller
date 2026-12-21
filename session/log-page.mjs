@@ -18,7 +18,7 @@ import {
   seedStandardModules,
   supersededStandardModule as knownSuperseded,
 } from '@chronolog/peer-session/log-service';
-import { domainLabel } from '@chronolog/peer-session';
+import { domainLabel } from './log-primitives.mjs';
 import { classifyLimitError, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
@@ -570,26 +570,76 @@ export async function openLogPage({
   })));
   // Public pulls go as GETs the page's router answers from its edge cache (server/src/log-edge.ts)
   const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(signals !== undefined ? { signals } : {}) });
-  // Offline, the page opens from what its last open kept, and syncs once the host is back
-  // (read once, while the host is asked for the page: a warm device opens from it)
-  // (a record this device cannot read counts as none)
+  // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
+  // link the mesh dials takes its configuration, call media links included
+  const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
+  const openSessionInstance = (targetGenesis, targetIdentity, anonCold) => LogApplicationSession.open({
+    genesis: targetGenesis, identity: targetIdentity, host, store,
+    ...(Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
+    ...(anonCold ? { bootAuthenticated: false } : {}),
+    // Public writes target the page's fork family: its copies can follow it and merge back
+    writeTarget: 'family',
+    // The peer mesh: facts and signed signals between members over direct links, the log service
+    // storing and relaying what no link reaches. A Worker passes the tab's RTC `endpoint`, Node
+    // a `createPeerConnection` (Werift), a window has RTCPeerConnection; a process with none of
+    // them has no way to link, and `peers: false` keeps a session on the service alone
+    ...(meshes(peers) ? { peers: { ...peers, ice: ice.ice } } : {}),
+    ...(presenceTtlMs !== undefined ? { presence: { ttlMs: presenceTtlMs } } : {}),
+    ...(topicAffinity !== undefined ? { topicAffinity } : {}),
+    ...(builtins ? { builtins } : {}),
+    ...(prefetch !== undefined ? { prefetch } : {}),
+    ...(residentTopics !== undefined && { residentTopics }),
+    ...(idlePrefetch !== undefined ? { idlePrefetch } : {}),
+    ...(sandbox ? { sandbox } : {}),
+    ...(jetRegistry !== undefined ? {jetRegistry} : {}),
+    ...(derive ? { derive } : {}),
+    ...(compute === 'audit'
+      ? { auditMode: true, checkpoints: { trust: 'none', publishEvery: 0 } }
+      : checkpoints
+        ? { checkpoints: checkpoints.publishEvery === undefined && checkpoints.minIntervalMs === undefined ? { ...PAGE_CHECKPOINTS, ...checkpoints } : checkpoints }
+        : { checkpoints: PAGE_CHECKPOINTS }),
+    ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
+    // The device's clock for author times (Chronolog's default is Date.now)
+    ...(now !== undefined ? { now } : {}),
+  });
+  // Start the network page lookup immediately while reading retained state + identity from IndexedDB.
+  const pageLookup = (pageInfo ? pageInfo() : fetchPageLog(base, { fetch: doFetch, signal }));
+  pageLookup.catch(() => {});
   const keptAtOpen = store.get(PAGE_OPENED_KEY).then(kept => kept ? decodeLogWire(new TextDecoder().decode(kept)) : null).catch(() => null);
   const retained = () => keptAtOpen;
-  let page, offlineGenesis = null;
-  try {
-    page = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
-  } catch (error) {
-    const kept = unreachable(error) ? await retained() : null;
-    if (!kept) throw error;
-    ({ page, genesis: offlineGenesis } = kept);
+  const storedIdentity = givenIdentity ? null : deviceLogIdentity(store);
+  storedIdentity?.catch(() => {});
+  // On a warm reopen, speculatively restore the retained LogApplicationSession from IndexedDB in
+  // parallel with `GET _tendril/log/page` so local restore + fold snapshot installation completely
+  // overlap the host round trip. If the host reports a different logId or account, it is discarded.
+  let speculative = null;
+  const [kept, baseIdentity] = await Promise.all([keptAtOpen, givenIdentity ? Promise.resolve(givenIdentity) : storedIdentity]);
+  if (kept?.genesis?.logId && !forkSeed && !((compute || builders) && kept.genesis.domains?.some(d => domainLabel(d) !== 'public'))) {
+    const specAccount = kept.page?.accountId ?? undefined;
+    const specIdentity = specAccount && baseIdentity.accountId !== specAccount ? { ...baseIdentity, accountId: specAccount } : baseIdentity;
+    const promise = openSessionInstance(kept.genesis, specIdentity, false);
+    promise.catch(() => {});
+    speculative = { logId: kept.genesis.logId, accountId: specIdentity.accountId ?? undefined, promise };
   }
-  const identity = givenIdentity
-    ? (page.accountId && givenIdentity.accountId !== page.accountId ? { ...givenIdentity, accountId: page.accountId } : givenIdentity)
-    : await deviceLogIdentity(store, { accountId: page.accountId ?? undefined });
-  // `restoring`: the host lost the page's log (its host copy deleted, or its store lost) and this
-  // device kept it: an administrator's device that holds the whole history gives it back
+  const discardSpeculative = async () => {
+    if (!speculative) return;
+    const pending = speculative.promise;
+    speculative = null;
+    await pending.then(a => a.close().catch(() => {})).catch(() => {});
+  };
+  let page, offlineGenesis = null, identity;
   let createdKeys = [];
   let genesis, created = false, joined = false, seed = null, restoring = false, restored = null, restoreError = null;
+  try {
+  try {
+    page = await pageLookup;
+  } catch (error) {
+    if (!unreachable(error) || !kept) throw error;
+    ({ page, genesis: offlineGenesis } = kept);
+  }
+  identity = page.accountId && baseIdentity.accountId !== page.accountId ? { ...baseIdentity, accountId: page.accountId } : baseIdentity;
+  // `restoring`: the host lost the page's log (its host copy deleted, or its store lost) and this
+  // device kept it: an administrator's device that holds the whole history gives it back
   // The log this device kept for the page, if it trusts this page's host for its sign-ins
   const keptLog = async logId => {
     const kept = (await retained())?.genesis ?? null;
@@ -726,43 +776,25 @@ export async function openLogPage({
     if (seed?.familyPlace) await keepFollowPlace(store, genesis.logId, seed.familyPlace);
     created = true;
   }
-  if ((compute || builders) && genesis.domains.some(domain => domainLabel(domain) !== 'public'))
+  if ((compute || builders) && genesis.domains.some(domain => domainLabel(domain) !== 'public')) {
     throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
-  // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
-  // link the mesh dials takes its configuration, call media links included
-  const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
-  const kept = await retained();
+  }
+  } catch (error) {
+    await discardSpeculative();
+    throw error;
+  }
   const anonymousColdBoot = !created && !restoring && seed === null && !page.accountId && !page.invite
     && identity.publicKeyHex !== genesis.creatorPublicKeyHex && kept?.genesis?.logId !== genesis.logId;
-  const app = await LogApplicationSession.open({
-    genesis, identity, host, store,
-    ...(Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
-    ...(anonymousColdBoot ? { bootAuthenticated: false } : {}),
-    // Public writes target the page's fork family: its copies can follow it and merge back
-    writeTarget: 'family',
-    // The peer mesh: facts and signed signals between members over direct links, the log service
-    // storing and relaying what no link reaches. A Worker passes the tab's RTC `endpoint`, Node
-    // a `createPeerConnection` (Werift), a window has RTCPeerConnection; a process with none of
-    // them has no way to link, and `peers: false` keeps a session on the service alone
-    ...(meshes(peers) ? { peers: { ...peers, ice: ice.ice } } : {}),
-    ...(presenceTtlMs !== undefined ? { presence: { ttlMs: presenceTtlMs } } : {}),
-    ...(topicAffinity !== undefined ? { topicAffinity } : {}),
-    ...(builtins ? { builtins } : {}),
-    ...(prefetch !== undefined ? { prefetch } : {}),
-    ...(residentTopics !== undefined && { residentTopics }),
-    ...(idlePrefetch !== undefined ? { idlePrefetch } : {}),
-    ...(sandbox ? { sandbox } : {}),
-    ...(jetRegistry !== undefined ? {jetRegistry} : {}),
-    ...(derive ? { derive } : {}),
-    ...(compute === 'audit'
-      ? { auditMode: true, checkpoints: { trust: 'none', publishEvery: 0 } }
-      : checkpoints
-        ? { checkpoints: checkpoints.publishEvery === undefined && checkpoints.minIntervalMs === undefined ? { ...PAGE_CHECKPOINTS, ...checkpoints } : checkpoints }
-        : { checkpoints: PAGE_CHECKPOINTS }),
-    ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
-    // The device's clock for author times (Chronolog's default is Date.now)
-    ...(now !== undefined ? { now } : {}),
-  });
+  let app;
+  if (speculative && !created && !restoring && !anonymousColdBoot && speculative.logId === genesis.logId
+      && speculative.accountId === (identity.accountId ?? undefined)) {
+    const pending = speculative.promise;
+    speculative = null;
+    app = await pending;
+  } else {
+    await discardSpeculative();
+    app = await openSessionInstance(genesis, identity, anonymousColdBoot);
+  }
   try {
     // open() schedules boot immediately. Install the keys we just persisted
     // before yielding to a storage read, so boot never asks for our own keys.

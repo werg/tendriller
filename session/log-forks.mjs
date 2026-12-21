@@ -14,7 +14,7 @@
 // (`forks.familyFacts` on the parent, `forks.importFamily` on the copy); merging back imports the
 // copy's into the parent. Each page's own rules decide every imported command. Private domains
 // keep their writes on their own log, so a private page's copies neither follow nor merge.
-import { bytesToHex, decodeSignedFact, domainLabel, encodeSignedFact, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, domainLabel, hexToBytes } from './log-primitives.mjs';
 import { groupPolicyOf } from './log-groups.mjs';
 import { ANYONE, DECIDER_ROLE, PAGE, grantsTo, registersOf, submitAssertions } from './log-grants.mjs';
 import { connectLogService, decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
@@ -847,6 +847,7 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
       },
       /** This page's final family commands after `after` (a previous call's `next`), as signed. */
       'forks.familyFacts': async (input = {}) => {
+        const { encodeSignedFact } = await import('@chronolog/peer-session');
         const limit = Math.max(1, Math.min(FAMILY_PAGE, Number.isInteger(input?.limit) ? input.limit : FAMILY_PAGE));
         // Reaches before this device's checkpoint too (fetched from the page's log service)
         const { facts, next } = await app.fetchFamilyFacts(familyCursor(input?.after), limit);
@@ -861,6 +862,7 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
         if (!Array.isArray(input?.facts) || input.facts.length > FAMILY_PAGE || !input.facts.every(f => typeof f === 'string' && /^[0-9a-f]+$/u.test(f))) {
           throw refused('PAGE_FORK_IMPORT_INVALID', 'Send up to 256 encoded family facts.');
         }
+        const { decodeSignedFact } = await import('@chronolog/peer-session');
         const results = await importFamily(app, input.facts.map(hex => decodeSignedFact(hexToBytes(hex))), { admitAuthors: input.admitAuthors === true });
         return { results: results.map(r => ({ factId: r.factId, ok: r.ok, ...(r.known ? { known: true } : {}), ...(r.code ? { code: r.code } : {}) })) };
       },

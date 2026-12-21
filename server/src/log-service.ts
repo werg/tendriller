@@ -1404,6 +1404,8 @@ async function checkLogStorageBudget(tendril: Tendril): Promise<void> {
   }
 }
 
+const cachedGenesisWire = new WeakMap<Tendril, { readonly logId: string; readonly wire: string }>();
+
 export async function handleLogService(tendril: Tendril, req: Request, url: URL): Promise<Response> {
   // Validate the page link before touching storage or servicing any log method (expired/revoked links get 404).
   await requirePageLink(tendril, req);
@@ -1431,10 +1433,19 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const toRestore = pageLogToRestore(tendril);
     // A team's page or Home: catch up with a roster change its Home did not take yet
     if (principal?.accountId) catchUpTeamRoster(tendril);
-    // Inline the log genesis directly into /page to save the separate genesisOf cold-boot round trip.
+    // Inline the log genesis directly into /page to save the separate genesisOf cold-boot round trip,
+    // memoized per Durable Object + logId (a log's genesis is immutable) so warm reloads never hit R2.
     let genesisWire: string | null = null;
     if (logId !== null) {
-      try { genesisWire = encodeLogWire(await logServiceHost(tendril).service.genesisOf(logId)); } catch { /* restoreLogId / missing store handled downstream */ }
+      const cached = cachedGenesisWire.get(tendril);
+      if (cached && cached.logId === logId) {
+        genesisWire = cached.wire;
+      } else {
+        try {
+          genesisWire = encodeLogWire(await logServiceHost(tendril).service.genesisOf(logId));
+          cachedGenesisWire.set(tendril, { logId, wire: genesisWire });
+        } catch { /* restoreLogId / missing store handled downstream */ }
+      }
     }
     const owner = principal?.role === 'owner';
     const transitory = isTransitoryRoom(tendril);

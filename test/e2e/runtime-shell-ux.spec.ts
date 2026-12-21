@@ -74,7 +74,7 @@ test('in-page utility shell: modals, focus trap, QR refresh, join-code --service
     expect(qrAfter).not.toBe(qrBefore);
     await page.keyboard.press('Escape');
 
-    // 3. Agents & MCP modal: join code CLI command includes `--service` so copy-paste works immediately!
+    // 3. Agents & MCP modal: join code CLI command includes the page URL and invite code so copy-paste works immediately!
     await optionsBtn.click();
     await shell.getByRole('button', { name: /Agents & MCP/ }).click();
     const agentsDialog = shell.getByRole('dialog', { name: 'Agents & MCP' });
@@ -82,7 +82,9 @@ test('in-page utility shell: modals, focus trap, QR refresh, join-code --service
     await agentsDialog.getByRole('tab', { name: 'Add agent' }).click();
     await agentsDialog.getByRole('button', { name: /Generate & copy agent invite/i }).click();
     await agentsDialog.getByRole('button', { name: /CLI command/i }).click();
-    await expect(agentsDialog.locator('textarea, pre, code').filter({ hasText: 'tendril workspace join' }).first()).toContainText(`--service ${SERVICE}`);
+    const joinCmdBox = agentsDialog.locator('textarea, pre, code').filter({ hasText: 'tendril join' }).first();
+    await expect(joinCmdBox).toContainText(new URL(page.url()).origin);
+    await expect(joinCmdBox).toContainText('--code ');
     await page.keyboard.press('Escape');
 
     // 4. Chat modal: layered Escape closes Config/Roster subpanel BEFORE closing Chat Modal,

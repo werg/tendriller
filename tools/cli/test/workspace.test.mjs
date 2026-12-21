@@ -76,7 +76,7 @@ async function workspaceDir(t) {
   }
   return directory;
 }
-const env = directory => ({ ...process.env, TENDRIL_WORKSPACE: '', TENDRIL_SERVER: '', HOME: directory });
+const env = directory => ({ ...process.env, TENDRIL_WORKSPACE: '', TENDRIL_SERVER: '', TENDRIL_NO_AUTO_AGENT: '1', HOME: directory });
 const tendril = (directory, args) => run(process.execPath, [cli, ...args], { cwd: directory, env: env(directory) });
 
 // The fixture page's log runs in the agent program itself (a file-backed LogService in the page's

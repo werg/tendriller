@@ -90,4 +90,5 @@ export declare function sealRememberedRelease(app: LogApplicationSession, option
 /** The release a sealed reference holds on this device, or null when absent or unreadable here. */
 export declare function openRememberedRelease(app: LogApplicationSession, options: { readonly ref: unknown }): Promise<PrivateRelease | null>;
 export declare function forgetRememberedRelease(app: LogApplicationSession, options: { readonly ref: unknown }): Promise<true>;
+export declare function prewarmPrivateRelease(app: LogApplicationSession): Promise<OpenedPrivateRelease> | null;
 export declare function privateReleaseExtensions(app: LogApplicationSession): { readonly methods: Record<string, (...args: any[]) => unknown>; readonly access: Record<string, 'read' | 'write'> };

@@ -676,8 +676,9 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     if (!resolved) throw new Error(`Unresolved shared SDK entry "${bundleName}" (${kind}:${subpath}).`);
     return [bundleName, resolved];
   }));
-  await build({
-    entryPoints: entryMap,
+  const isolatedEntries = new Set(["kit-private-shell"]);
+  const sharedEntryMap = Object.fromEntries(Object.entries(entryMap).filter(([name]) => !isolatedEntries.has(name)));
+  const sdkCommon = {
     outdir: sdkOut,
     bundle: true,
     format: "esm",
@@ -686,11 +687,26 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     minify: !watching && !process.env.NO_MINIFY,
     target: "es2022",
     entryNames: "[name]",
-    chunkNames: "chunks/[name]-[hash]",
     outExtension: { ".js": ".mjs" },
     plugins: [sharedRuntimePlugin, noContinuationCompiler],
     logLevel: "warning",
-  }, { name: "shared-sdk", pluginKeys: { "tendriller-shared-sdk": runtimeId, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
+  };
+  const sdkInputs = () => [join(sdkDir, "package.json"), join(kitDir, "package.json")];
+  // Build the shared SDK entries, and build the encrypted boot shell (`kit-private-shell`) in its
+  // own isolated pass so cold private opens load 3 tiny files (~167 KB) instead of dozens of shared
+  // SDK micro-chunks, while keeping its lazy unlock UI split out.
+  await Promise.all([
+    build({
+      ...sdkCommon,
+      entryPoints: sharedEntryMap,
+      chunkNames: "chunks/[name]-[hash]",
+    }, { name: "shared-sdk", pluginKeys: { "tendriller-shared-sdk": runtimeId, "no-continuation-compiler": "v1" }, inputs: sdkInputs }),
+    ...(Object.hasOwn(entryMap, "kit-private-shell") ? [build({
+      ...sdkCommon,
+      entryPoints: { "kit-private-shell": entryMap["kit-private-shell"] },
+      chunkNames: "chunks/shell-[name]-[hash]",
+    }, { name: "shared-sdk-kit-private-shell", pluginKeys: { "tendriller-shared-sdk": runtimeId, "no-continuation-compiler": "v1" }, inputs: sdkInputs })] : []),
+  ]);
   assertNoCompiler([sdkOut], root);
   writeFileSync(join(sdkOut, "chronolog-sequence-verifier.mjs"), 'export default "/_tendril/sequence-verifier.wasm";\n');
   copyFileSync(join(wasmOsDir, "src/os-topic.mjs"), join(sdkOut, "os-topic.mjs"));

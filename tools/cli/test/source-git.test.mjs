@@ -428,7 +428,7 @@ test('1,000 commits of 100 files push in chunks, page through log and tree, and 
 
 test('the stdio MCP server lists the contract source tools and commits idempotently', async () => {
   const { sourceToolDescriptors } = await import('@tendriller/core/source-tools');
-  const page = { type: 'string', minLength: 1, maxLength: 64, description: 'Workspace page slug or page id (see pages_list).' };
+  const page = { type: 'string', minLength: 1, maxLength: 256, description: 'Workspace page slug, page id, saved URL context name, or public https:// room URL (see pages_list).' };
   const allTools = await listTools();
   assert.ok(allTools.some(tool => tool.name === 'source_check'), 'sandbox CI tool source_check is exposed');
   const listed = allTools.filter(tool => tool.name.startsWith('source_') && tool.name !== 'source_check');

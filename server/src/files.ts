@@ -860,7 +860,16 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const pubManifest = publicationManifest(t, version, base);
   // The build's boot hints apply to the document they were computed for (the entry).
   const boot = index?.boot && index.boot.document === path ? index.boot : null;
-  const runtimeBootHints = boot ? runtimeBoot(boot) : undefined;
+  // Encrypted shells and declarative pages point their Worker at `/_tendril/sdk/kit-page-worker.mjs`
+  // (always served from `runtimeRelease.id`) with `wasm: []` in `tendriller-boot.json`. Preload and
+  // precompile that exact shared `quickjs-ng.wasm` from the document (103 Early Hints + `prestart.ts`)
+  // so even already-published pages hand the Worker an already-compiled WebAssembly.Module instead
+  // of starting a cold WASM fetch after its script loads.
+  const rawRuntimeBoot = boot ? runtimeBoot(boot) : undefined;
+  const sharedQuickJsWasm = `/_tendril/runtime/${runtimeRelease.id}/wasm/quickjs-ng.wasm`;
+  const runtimeBootHints = rawRuntimeBoot
+    ? (rawRuntimeBoot.wasm.length > 0 ? rawRuntimeBoot : { ...rawRuntimeBoot, wasm: [sharedQuickJsWasm] })
+    : undefined;
   const rasterIcon = rasterFavicon(t, base);
   const brand = branding();
   const rasterReq = iconRasterRequest(t, role);
@@ -903,6 +912,12 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // Safari and Cloudflare 103 Early Hints (which drops `modulepreload`).
   const isFirefox = /\bFirefox\//i.test(req.headers.get("User-Agent") ?? "");
   if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base, { modulePreload: isFirefox }));
+  if (boot?.modules.includes("shell.mjs")) {
+    preloadLinks.push(`</_tendril/sdk/kit-private-shell.mjs>; ${isFirefox ? "rel=modulepreload" : "rel=preload; as=script; crossorigin"}`);
+  }
+  if (rawRuntimeBoot && rawRuntimeBoot.wasm.length === 0) {
+    preloadLinks.push(`<${sharedQuickJsWasm}>; rel=preload; as=fetch; crossorigin`);
+  }
   headers.set("Link", preloadLinks.join(", "));
   if (!paranoia && etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });
   const remembered = paranoia ? undefined : injectedHtml.get(t)?.get(htmlTag);

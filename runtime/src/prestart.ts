@@ -60,7 +60,7 @@ export function prestartPageWorker(cfg: TendrilConfig, scope: typeof globalThis 
   try {
     base = new URL(publication.base, location.href);
     workerHref = new URL(encodePublicationPath(boot.worker), base).href;
-    wasm = (boot.wasm ?? []).map(path => new URL(encodePublicationPath(path), base).href);
+    wasm = (boot.wasm ?? []).map(path => path.startsWith("/") ? new URL(path, location.href).href : new URL(encodePublicationPath(path), base).href);
   } catch { return null; }
 
   let worker: Worker;

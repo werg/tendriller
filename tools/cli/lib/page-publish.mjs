@@ -375,7 +375,9 @@ export async function attachOrOpenPageSession(workspace, slug, page, options = {
   let noted = false;
   while (true) {
     try {
-      return await (options.attachPage ?? attachPage)(workspace, slug, options);
+      // Never auto-start a background on-demand daemon from deploy/publish paths; when no agent
+      // daemon is running, fall through to the clean transient openNativePage session below.
+      return await (options.attachPage ?? attachPage)(workspace, slug, { autoStart: false, ...options });
     } catch (error) {
       if (error?.code !== 'OWNER_UNREACHABLE' && error?.code !== 'SUPERVISOR_PAGE_UNAVAILABLE') throw error;
       try {

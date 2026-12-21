@@ -204,10 +204,17 @@ export async function takeOverOnDemandAgent(workspace, { timeoutMs = 20_000, kil
   const state = await readDaemonState(workspace);
   if (!state?.alive || state.mode !== 'on-demand' || state.pid === process.pid) return null;
   try { kill(state.pid, 'SIGTERM'); } catch { return null; }
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
+  const graceMs = Math.min(5_000, Math.max(250, Math.floor(timeoutMs / 2)));
+  const deadline = startedAt + timeoutMs;
+  let escalated = false;
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
     if (!defaultIsPidAlive(state.pid)) return state.pid;
+    if (!escalated && Date.now() - startedAt >= graceMs) {
+      escalated = true;
+      try { kill(state.pid, 'SIGKILL'); } catch { return state.pid; }
+    }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   throw Object.assign(Error(`The on-demand agent (pid ${state.pid}) did not stop within ${Math.round(timeoutMs / 1000)} s; stop it, then run again.`), { code: 'OWNER_BUSY' });

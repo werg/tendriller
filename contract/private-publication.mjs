@@ -24,9 +24,11 @@
 // The page Worker (and the agent program) serve `privatePub.*` (privateReleaseExtensions): the
 // loader lists and opens releases through them, and `tendril page publish` publishes through them.
 // Group keys never leave the session that holds them.
-import { domainLabel } from '@chronolog/peer-session';
+const domainLabel = record => (record === undefined ? undefined : record.privacy?.content === 'public' ? 'public' : record.privacy?.content?.group);
+let kernelModPromise = null;
+const loadKernelMod = () => (kernelModPromise ??= import('@chronolog/peer-session/kernel'));
 async function contentImports(cas, imports) {
-  const { seedStandardModules } = await import('@chronolog/peer-session/kernel');
+  const { seedStandardModules } = await loadKernelMod();
   const map = { ...(await seedStandardModules(cas)) };
   const enc = new TextEncoder();
   for (const [specifier, source] of Object.entries(imports ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
@@ -134,7 +136,7 @@ export const PRIVATE_TREE_PREFIX = 'tree:sha256-';
  * nowhere (`content:undeclared`).
  */
 export async function privateReleaseTreeRoot(files) {
-  const { computeCasHash, encodeTreeNode } = await import('@chronolog/peer-session/kernel');
+  const { computeCasHash, encodeTreeNode } = await loadKernelMod();
   const entries = {};
   for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
     const id = contentIdOf(file?.content);
@@ -444,6 +446,34 @@ function knownRelease(app, record) {
     timestampMs: Number(record.timestampMs) || 0, files: record.files };
 }
 
+/** Bounded in-memory cache of opened/in-flight private releases per session (deduplicates prewarm + open). */
+const OPENED_RELEASE_CACHE = new WeakMap();
+const OPENED_RELEASE_CACHE_MAX = 2;
+
+function getOpenedCache(app) {
+  let cache = OPENED_RELEASE_CACHE.get(app);
+  if (!cache) OPENED_RELEASE_CACHE.set(app, cache = new Map());
+  return cache;
+}
+
+/**
+ * Batch-prefetch all missing CAS roots (manifests + linked ciphertext chunks) for `files` in ONE
+ * closure-enabled `fetchContent` RPC instead of 2 × N serial round trips per file.
+ */
+async function prefetchReleaseContent(app, files) {
+  if (typeof app?.session?.fetchContent !== 'function' || !app?.cas?.getRaw) return;
+  const ids = [...new Set(files.map(f => contentIdOf(f?.content)).filter(Boolean))];
+  if (ids.length === 0) return;
+  const missing = [];
+  await Promise.all(ids.map(async id => {
+    const raw = await app.cas.getRaw(id, 'public').catch(() => null);
+    if (raw === null) missing.push(id);
+  }));
+  if (missing.length === 0) return;
+  // Fetch manifests AND linked ciphertext chunks in one closure-enabled round trip.
+  await app.session.fetchContent(missing, undefined, { links: true }).catch(() => {});
+}
+
 /**
  * Open `release` (a record from `readPrivateReleases`): checks its `treeRoot` against its files,
  * reads the entry, `app.html` and the CSS, then files up to `eagerBytes` each in release order
@@ -451,23 +481,58 @@ function knownRelease(app, record) {
  * demand (`readFile`).
  */
 export async function openPrivateRelease(app, release, { eagerBytes = EAGER_FILE_BYTES, eagerTotalBytes = EAGER_TOTAL_BYTES } = {}) {
-  const readFile = await privateReleaseReader(app, release);
-  const needed = f => f.path === release.entry || f.path === 'app.html' || (release.css ?? []).includes(f.path);
-  let budget = eagerTotalBytes;
-  const eager = release.files.filter(f => {
-    if (needed(f)) return true;
-    if (f.size > eagerBytes || f.size > budget) return false;
-    budget -= f.size;
-    return true;
-  });
-  const files = [];
-  for (let i = 0; i < eager.length; i += 4) files.push(...await Promise.all(eager.slice(i, i + 4).map(f => readFile(f.path))));
-  const opened = new Set(files.map(f => f.path));
-  return {
-    treeRoot: release.treeRoot, entry: release.entry, css: release.css ?? [], params: release.params ?? {},
-    files, lazy: release.files.filter(f => !opened.has(f.path)).map(f => ({ path: f.path, size: f.size, type: f.type })),
-    readFile,
-  };
+  const cacheable = eagerBytes === EAGER_FILE_BYTES && eagerTotalBytes === EAGER_TOTAL_BYTES && typeof release?.treeRoot === 'string';
+  const cache = cacheable && app && typeof app === 'object' ? getOpenedCache(app) : null;
+  if (cache?.has(release.treeRoot)) return cache.get(release.treeRoot);
+  const run = (async () => {
+    const needed = f => f.path === release.entry || f.path === 'app.html' || (release.css ?? []).includes(f.path);
+    let budget = eagerTotalBytes;
+    const eager = release.files.filter(f => {
+      if (needed(f)) return true;
+      if (f.size > eagerBytes || f.size > budget) return false;
+      budget -= f.size;
+      return true;
+    });
+    // Overlap treeRoot verification with the single batched content closure fetch for all eager files.
+    const [readFile] = await Promise.all([
+      privateReleaseReader(app, release),
+      prefetchReleaseContent(app, eager),
+    ]);
+    // Decrypt and SHA-256 verify all eager files concurrently (WebCrypto runs off the JS thread).
+    const files = await Promise.all(eager.map(f => readFile(f.path)));
+    const opened = new Set(files.map(f => f.path));
+    return {
+      treeRoot: release.treeRoot, entry: release.entry, css: release.css ?? [], params: release.params ?? {},
+      files, lazy: release.files.filter(f => !opened.has(f.path)).map(f => ({ path: f.path, size: f.size, type: f.type })),
+      readFile,
+    };
+  })();
+  if (cache) {
+    cache.set(release.treeRoot, run);
+    if (cache.size > OPENED_RELEASE_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    run.catch(() => { if (cache.get(release.treeRoot) === run) cache.delete(release.treeRoot); });
+  }
+  return run;
+}
+
+/**
+ * Speculatively pre-fetch and decrypt the default resolved private release in the Worker right
+ * after `openLogPage` finishes so `privatePub.open` from the tab resolves from Worker RAM.
+ */
+export function prewarmPrivateRelease(app) {
+  try {
+    const publicationsByGroup = readPrivateReleases(app);
+    const resolved = resolveEncryptedBranch({ publicationsByGroup, ...selfAdmissionContext(app) });
+    if (!resolved?.record) return null;
+    const p = openPrivateRelease(app, resolved.record);
+    p.catch(() => {});
+    return p;
+  } catch {
+    return null;
+  }
 }
 
 /** Read one file of `release` by path (null if it has none), verified by its SHA-256. */

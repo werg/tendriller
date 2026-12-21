@@ -3,7 +3,7 @@
 // docs/PROTECTED_MERGES.md, and an effects program), and binding topics to new modules. An
 // attached terminal (`tendril reducers`) calls them through the owner port's
 // extensions; the log checks `can(bind)` on every binding, whoever asks.
-import { domainLabel } from '@chronolog/peer-session';
+import { domainLabel } from './log-primitives.mjs';
 import { bindPageTopics, contentImports } from './log-page.mjs';
 
 const refused = (code, message) => Object.assign(Error(message), { code });

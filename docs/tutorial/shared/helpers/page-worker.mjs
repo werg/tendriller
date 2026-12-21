@@ -6,7 +6,7 @@
 // shared by its tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
-import { createBrowserWasiRunLane, isReducerWorkerScope } from '@chronolog/peer-session/worker';
+import { createBrowserWasiRunLane, isReducerWorkerScope, preloadMLDSA65 } from '@chronolog/peer-session/worker';
 import {
   IndexedDbBytesStore,
   QuickJsSandbox,
@@ -20,7 +20,7 @@ import {
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { forkExtensions, receiveForkSeed } from '@tendriller/core/log-forks';
-import { privateReleaseExtensions } from '@tendriller/core/private-publication';
+import { prewarmPrivateRelease, privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions } from '@tendriller/core/publication';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { builtinExtensions } from '@tendriller/core/log-builtins';
@@ -88,6 +88,8 @@ const REDUCER_WORKER = isReducerWorkerScope(self);
 // re-exports `servePageWorker` on the main Window thread).
 const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'undefined';
 let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+// Precompile ML-DSA-65 WASM eagerly alongside QuickJS so log open never stalls on crypto init.
+let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
 
 /**
  * The SQLite-CAS module, when a program first needs it or a hint asks: the module the document
@@ -296,11 +298,12 @@ export function servePageWorker({
             }
             return info;
           });
-          const store = await openStore();
+          quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+          mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
+          const [store, quickJsWasm] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise]);
           try {
-            quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
             const builtins = workerBuiltins();
-            const sandbox = new QuickJsSandbox({ wasmModule: await quickJsWasmPromise, builtins });
+            const sandbox = new QuickJsSandbox({ wasmModule: quickJsWasm, builtins });
             // Counted, so `lazy.counters` can tell what this device fetched
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
             const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
@@ -339,6 +342,9 @@ export function servePageWorker({
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });
+            // Speculatively batch-prefetch & decrypt the encrypted UI while the Worker completes
+            // its ready handshake to the tab so `privatePub.open` resolves immediately from RAM.
+            if (configuration.privateApp === true) prewarmPrivateRelease(opened.app);
             // Browser-first lazy Chronolog OS setup: when the browser itself just created a brand-new
             // page log (and sandbox is not opted out), bind `source`, `vfs`, `procs`, and `os/dev`
             // referencing the host's shared OS image in the background (0 OS bytes uploaded).

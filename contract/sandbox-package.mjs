@@ -116,7 +116,7 @@ export function generateEncryptedPublicShell({
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title>
-${themeTag}${iconTag}${appleIconTag}<script type="importmap">${JSON.stringify({ imports: importMap })}</script><link rel="preload" href="./configuration.json" as="fetch" crossorigin><link rel="modulepreload" href="./shell.mjs">
+${themeTag}${iconTag}${appleIconTag}<script type="importmap">${JSON.stringify({ imports: importMap })}</script><link rel="preload" href="./configuration.json" as="fetch" crossorigin><link rel="modulepreload" href="./shell.mjs"><link rel="modulepreload" href="${b}/kit-private-shell.mjs">
 <style id="tendril-shell-style">
   html,body{margin:0;padding:0;min-height:100%;font-family:system-ui,-apple-system,sans-serif;background:#0f1117;color:#e6e8ef}
   #tendril-private-shell{display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center}

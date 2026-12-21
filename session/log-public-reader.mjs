@@ -12,7 +12,7 @@
 // It starts from the newest checkpoint an owner or admin of the page claimed (checked against the
 // authority at its time cut) and fetches only what came after it
 // (docs/VERIFIED_CHECKPOINTS.md). `checkpoints: { trust: 'none' }` replays from the genesis.
-import { domainLabel } from '@chronolog/peer-session';
+import { domainLabel } from './log-primitives.mjs';
 import { LogApplicationSession, MemoryBytesStore, connectLogService, createLogIdentity } from '@chronolog/peer-session/log-service';
 
 const refused = (code, message) => Object.assign(new Error(message), { code });

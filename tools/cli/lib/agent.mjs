@@ -543,6 +543,18 @@ export async function runAgent(workspace, {
         roster: rosterHandleFor(id),
         broadcasts: broadcastsHandle,
       });
+      // A `--browser-first` page leaves log creation to the owner's first browser; never let a
+      // running agent (standing or on-demand) open and create its log beforehand.
+      const initMarker = await context.readPrivate('initialized.json', true).catch(() => null);
+      if (initMarker?.creator === 'browser') {
+        const pageInfo = await context.host.request('/log/page', { signal: pageSignal }).catch(() => null);
+        if (pageInfo && typeof pageInfo.logId !== 'string') {
+          throw Object.assign(Error('Browser-first page awaits its owner browser to create the log.'), {
+            code: 'browser_first_awaiting_owner',
+            awaitingOwnerInit: true,
+          });
+        }
+      }
       const module = await workspace.pageModule({ slug: entry.slug });
       if (typeof module.openPage !== 'function') throw Object.assign(Error(`pages/${entry.slug}/agent.mjs must export openPage(context)`), { code: 'page_module_invalid' });
       const owner = await module.openPage(context);

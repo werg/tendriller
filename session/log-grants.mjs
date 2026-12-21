@@ -4,7 +4,8 @@
 // `org:<group>`, `@signed-in`, `@anyone`). Pure reads over the registers; writes go through the
 // session's `grant` / `revokeGrant`.
 
-import { ANYONE, PAGE, SIGNED_IN, accountSubject, deviceSubjectOf } from '@chronolog/peer-session';
+import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
+import { ANYONE, PAGE, SIGNED_IN, accountSubject } from './log-primitives.mjs';
 
 export { ANYONE, PAGE, SIGNED_IN, accountSubject };
 

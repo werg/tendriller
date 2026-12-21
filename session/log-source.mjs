@@ -7,7 +7,7 @@
 // state here; it stores commits through the topic and trees and files as the page's content.
 // Writers push (the module's `writer`; the first push binds the topic, which needs `bind`); published
 // branches are the log's releases, routes and read policies (`branches.*`), which need `bind`.
-import { domainLabel } from '@chronolog/peer-session';
+import { domainLabel } from './log-primitives.mjs';
 import { bindLogTopics } from './log-bindings.mjs';
 import { PAGE_SOURCE_TOPIC, contentImports } from './log-page.mjs';
 

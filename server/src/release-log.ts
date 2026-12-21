@@ -115,13 +115,20 @@ export class TeamLogs {
       batch = [];
       count = 0;
     };
-    for (const [hash, wire] of nodes) {
-      const encoded = bytes(wire);
-      if (batch.length && (count + encoded.length > 1024 * 1024 || batch.length >= 128)) await flush(false);
-      batch.push({ hash, encoded, partition: 'public' });
-      count += encoded.length;
+    try {
+      for (const [hash, wire] of nodes) {
+        const encoded = bytes(wire);
+        if (batch.length && (count + encoded.length > 1024 * 1024 || batch.length >= 128)) await flush(false);
+        batch.push({ hash, encoded, partition: 'public' });
+        count += encoded.length;
+      }
+      await flush(true);
+    } catch (error) {
+      if (String(error instanceof Error ? error.message : error).includes('CONTENT_UNAVAILABLE')) {
+        throw Error('Incomplete Home tree', { cause: error });
+      }
+      throw error;
     }
-    await flush(true);
     if (!(await this.host.holdsContent(logId, [root])).held.includes(root)) throw Error('Incomplete Home tree');
   }
   async sign(product: string, stream: string, entries: Row[]) {
