@@ -7,6 +7,7 @@
 // Swipes use Chromium's touch input (CDP); the run is Chromium-only.
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { exitedWithStatus } from './job-exit.mjs';
 
 export const PHONE = Object.freeze({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
 
@@ -78,11 +79,11 @@ export async function checkMobile(owner, phone, { launch }) {
   // program runs stops the command instead ("^C Stopped. Nothing was recorded.")
   await shell.locator('.cterm-screen', { hasText: /(?:^|\n)waiting\r?(?:\n|$)/u }).waitFor({ state: 'attached', timeout: 120_000 });
   await phone.locator('.term-key[data-key="ctrl-c"]').tap();
-  await shell.locator('.cterm-screen', { hasText: /\[python3-\w+\] exited with status 7/u }).waitFor({ state: 'attached', timeout: 60_000 });
+  await shell.locator('.cterm-screen', { hasText: exitedWithStatus('python3', 7) }).waitFor({ state: 'attached', timeout: 60_000 });
   // Ada sees the same stop on her desktop.
   const adaShell = owner.locator('.wm-window.shared[data-win-kind="terminal"]').first();
   if (!(await adaShell.count())) await launch(owner, '#open-local-shell');
-  await owner.locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: /\[python3-\w+\] exited with status 7/u })
+  await owner.locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: exitedWithStatus('python3', 7) })
     .waitFor({ state: 'attached', timeout: 60_000 });
 
   // Tapping a key keeps the soft keyboard up: the terminal keeps the focus.
