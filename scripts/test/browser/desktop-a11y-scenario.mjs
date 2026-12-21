@@ -148,12 +148,12 @@ export async function checkA11y(a) {
   // Minimise Files: it leaves the screen, its taskbar button says so, focus goes to the Terminal
   await a.keyboard.press('Alt+Shift+KeyH');
   await expect(files).toBeHidden();
-  await expect(a.locator('#window-tabs .wtab[aria-label*="minimized"]')).toHaveCount(1);
+  await expect(a.locator('#window-tabs .wtab[aria-label*="minimized"]:not([data-tab-win-id="welcome"])')).toHaveCount(1);
   assert.equal((await notLost(a, 'minimise')).win, 'terminal');
   // Focusing it again brings it back
   await a.keyboard.press(`Alt+Digit${filesIndex + 1}`);
   await expect(files).toBeVisible();
-  await expect(a.locator('#window-tabs .wtab[aria-label*="minimized"]')).toHaveCount(0);
+  await expect(a.locator('#window-tabs .wtab[aria-label*="minimized"]:not([data-tab-win-id="welcome"])')).toHaveCount(0);
 
   // Close the Terminal from the keyboard; focus stays on the desktop
   await a.keyboard.press(`Alt+Digit${termIndex + 1}`);

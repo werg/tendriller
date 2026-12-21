@@ -1834,7 +1834,12 @@ async function checkAnonymous(browser, w, contexts, logs) {
     const tab = await ctx.newPage();
     await tab.goto(url);
     // Anyone may write here: Shared is the default without signing in
-    await tab.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
+    await tab.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 }).catch(async error => {
+      // What the status bar shows instead: its markup, the VM scope and the session chip
+      console.log('Anonymous status', await tab.evaluate(() => JSON.stringify({ status: document.getElementById('status')?.outerHTML,
+        mode: document.documentElement.dataset.osMode, chip: document.getElementById('sb-session')?.textContent?.trim() })));
+      throw error;
+    });
     await tab.waitForFunction(() => document.documentElement.dataset.osMode === 'shared', null, { timeout: 90_000 });
     return tab;
   };

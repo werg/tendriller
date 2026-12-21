@@ -41,12 +41,14 @@ export function declaredRuntimeResources(manifest, registry = RUNTIME_RESOURCES)
   });
 }
 
-export async function uploadRuntimeFile({ bucket, key, path, type, remote = false, configPath, jurisdiction }) {
+export async function uploadRuntimeFile({ bucket, key, path, type, remote = false, configPath, jurisdiction, persistTo }) {
   if (!/^[a-z0-9-]+$/.test(bucket ?? '')) throw Error('Pass an R2 bucket name');
   const args = [join(root, 'node_modules/wrangler/bin/wrangler.js'), 'r2', 'object', 'put',
     `${bucket}/${key}`, '--file', path, '--content-type', type,
     '--cache-control', 'public, max-age=31536000, immutable', remote ? '--remote' : '--local',
-    ...(configPath ? ['--config', configPath] : []), ...(jurisdiction ? ['--jurisdiction', jurisdiction] : [])];
+    ...(configPath ? ['--config', configPath] : []), ...(jurisdiction ? ['--jurisdiction', jurisdiction] : []),
+    // A local store elsewhere than .wrangler/state (the e2e server's own state directory)
+    ...(!remote && persistTo ? ['--persist-to', persistTo] : [])];
   for (let attempt = 1; ; attempt++) {
     try {
       await run(process.execPath, args, { cwd: root });

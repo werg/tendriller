@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { LOCAL_WORKER_PORT, LOCAL_WORKER_SERVICE } from "./e2e-network.mjs";
 import { createAttestationKey } from "./attestation-key.mjs";
+import { ensureLocalDesktopAssets } from "./publish-runtime.mjs";
 import { ownedTempDir } from "./lib/owned-temp-dir.mjs";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -42,6 +43,11 @@ function run(args) {
 
 async function main() {
   await run(["d1", "migrations", "apply", "ACCOUNTS", "--local", "--config", config, "--persist-to", state]);
+  // The large Desktop app bundles (Chess, Freedoom, Excalidraw, Puzzles) load from the FILES bucket
+  // under _tendril/assets, as on a deployment; seed them into this server's own store (dev.mjs does
+  // the same for `npm run dev`)
+  const seeded = await ensureLocalDesktopAssets({ persistTo: state, configPath: resolve(config) });
+  if (seeded.total) console.log(`Seeded ${seeded.installed}/${seeded.total} desktop assets`);
   const sql = [
     `UPDATE service_state SET mode = 'open' WHERE id = 1`,
     `INSERT INTO accounts (id, created_at, email) VALUES ('e2e-owner', ${now}, 'owner@example.test')`,
