@@ -528,6 +528,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       try {
         await anon.goto(w.publicUrl, { waitUntil: 'domcontentloaded' });
         await anon.waitForFunction(() => performance.getEntriesByName('desktop.interactive').length === 1);
+        mark('0.1 a private app before the workspace opens');
         await (await inWelcome(anon, '#try-history')).click();
         const privateApp = anon.locator('.wm-window.local[data-local-app="fifteen"]');
         await privateApp.waitFor();
@@ -545,6 +546,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         assert.equal(await anon.locator('.wm-window.shared').count(), 0);
         // A visitor who cannot write here is in a private VM: every window opens privately
         assert.equal(await anon.evaluate(() => document.documentElement.dataset.osMode), 'private');
+        mark('0.2 queued launches');
         await launch(anon, '#open-local-shell');
         await launch(anon, '#open-local-shell');
         await expect(anon.locator('#status')).toContainText('1 queued');
@@ -553,6 +555,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       } finally {
         releaseConfiguration();
       }
+      mark('0.3 the workspace opens: queued shell, Sign in');
       await anon.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
       const privateApp = anon.locator('.wm-window.local[data-local-app="fifteen"]');
       await expect(privateApp.locator('iframe[data-startup-frame="unchanged"]')).toHaveCount(1);
@@ -600,6 +603,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         assertHealthy();
         return;
       }
+      mark('0.4 Welcome and launchers ready');
       await anon.locator('#sb-session[data-mode="private"]', { hasText: 'Private VM' }).waitFor({ timeout: 15_000 });
       await (await inWelcome(anon, '.tour-hero h2')).waitFor();
       await anon.locator('.tour-hero h2', { hasText: 'A rewindable UNIX OS in your browser.' }).waitFor({ timeout: 15_000 });
@@ -607,6 +611,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       await anon.waitForFunction(() => document.getElementById('open-pi')?.disabled === false, null, { timeout: 60_000 });
       // The primary scene for a visitor who cannot write here: a private terminal runs the example
       // program from this browser's own copy, with no shared writes
+      mark('0.5 the demo terminal runs Python privately');
       await anon.locator('#launch-demo').click();
       await anon.locator('.wm-window.local[data-win-kind="terminal"] .cterm-screen', { hasText: 'total = 100  # live in memory' })
         .waitFor({ state: 'attached', timeout: 60_000 });
@@ -614,6 +619,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       // Close demo windows so the Pi fork proof starts clean: each goes at once (a closing window
       // is gone from the page well within a second, whatever its process still does), and the
       // program the demo's terminal started ends with its window.
+      mark('0.6 close the demo and its processes end');
       const demoProcs = await anon.evaluate(() => window.fixtureLocalProcs());
       assert.ok(demoProcs.some(p => p.status === 'waiting'), JSON.stringify(demoProcs));
       const open = anon.locator('.wm-window:not([hidden]):not(.os-closing)');
@@ -623,12 +629,14 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         await anon.locator(`.wm-window[data-win-id="${id}"]`).waitFor({ state: 'detached', timeout: 5_000 });
       }
       await anon.waitForFunction(() => window.fixtureLocalProcs().every(p => ['exited', 'killed'].includes(p.status)), null, { timeout: 30_000 });
+      mark('0.7 private Pi, its model and an O(1) fork');
       await launch(anon, '#open-pi');
       const anonPi = anon.locator('.wm-window.local[data-app-name="pi"]').first();
       await anonPi.waitFor({ timeout: 60_000 });
       await piModel(anon, anonPi, 'delta');
       await anonPi.locator('button[data-action="fork"]').click();
       await anon.waitForFunction(() => document.querySelectorAll('.wm-window.local[data-app-name="pi"]').length === 2, null, { timeout: 60_000 });
+      mark('0.8 the inspector checkpoint in IndexedDB');
       await anon.locator('#sb-settings').click();
       await anon.locator('#tab-settings').click();
       await anon.locator('#workspace-inspector summary').click();
@@ -666,6 +674,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         [],
         `private checkpoint must stay isolated under lp/, leaked into: ${matchingKeys.join(', ')}`,
       );
+      mark('0.9 the phone dock');
       await anon.setViewportSize({ width: 390, height: 844 });
       await anon.locator('#dock-toggle').click();
       assert.equal(await anon.locator('#dock-toggle').getAttribute('aria-expanded'), 'true');
@@ -826,18 +835,22 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     // 3c. Now a writer, B takes over from the latest sealed moment: a second shared board starts
     // there at the stepped generation, and the original goes on without it
     await lifeView(tabB).waitFor({ timeout: 60_000 });
+    mark('3c.1 B waits for a sealed moment past the step of A');
     const steppedAt = Number(await lifeView(tabA).evaluate(view => view.dataset.tick));
     await tabB.waitForFunction(([at, tick]) => Number(document.querySelector(at)?.dataset.sealed) > tick, [life, steppedAt], { timeout: 60_000 });
+    mark('3c.2 rewind and take over');
     await lifeView(tabB).evaluate(view => { delete view.dataset.scrub; });
     await lifeView(tabB).locator('[data-sim="rewind"]').click();
     await tabB.waitForFunction(at => document.querySelector(at)?.dataset.scrub, life, { timeout: 60_000 });
     await expect(lifeView(tabB).locator('[data-sim="takeover"]')).toBeEnabled({ timeout: 30_000 });
     await lifeView(tabB).locator('[data-sim="takeover"]').click();
+    mark('3c.3 the copy runs in both tabs');
     const lifeCopy = `.wm-window.shared[data-app-name="life"]:not([data-win-id="${simWindows.life}"]) .sim-view`;
     // Inline Game of Life mounts live in Ada's tab without an observed-window Open gate.
     for (const tab of [tabA, tabB]) await lifeGeneration(tab, lifeCopy, before + 1);
     await lifeView(tabB).locator('[data-sim="live"]').click();
     // Opening the copy put it on Ada's stage (two windows at most): her taskbar (or stacked menu) brings the original back
+    mark('3c.4 back to the original, which steps on');
     const directLifeTab = tabA.locator(`.wtab[data-tab-win-id="${simWindows.life}"]`);
     if (await directLifeTab.isVisible().catch(() => false)) {
       await directLifeTab.click();
