@@ -41,7 +41,9 @@ Desktop it also lets writers, including guests, close ordinary shared windows
 for everyone. Closing someone else's window leaves its process running: the
 window manager's running index keeps it from spawn until it ends, and Process
 Manager lists it as "running · no window", with Open window and End, without
-reading its process tree. Pinned windows still require an administrator, and guests
+reading its process tree. The index never refuses a program: when full, it drops
+its oldest entry no window shows, and Process Manager says how many it no longer
+lists, with Show all to read every process tree and list them. Pinned windows still require an administrator, and guests
 cannot close app windows marked watch-only. Program input and signal permissions
 remain independent of window closure. The room records this choice when it first
 binds the window manager. Opening a demo link or publishing a new UI on an

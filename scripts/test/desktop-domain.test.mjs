@@ -1559,7 +1559,7 @@ test('the running index keeps a shared process from spawn until it ends, through
   assert.equal(state.windows['win-again'].procTopic, 'proc-tree/pi-1');
   assert.equal(apply('ada', 'openWindow', { id: 'win-else', kind: 'tui', pid: 'pi-1', procTopic: 'proc-tree/other' }).code, 'wm:wrong_tree');
   assert.equal(apply('ada', 'closeWindow', { id: 'win-again' }).ok, true);
-  // processEnded is refused while the process runs: only its tree says it ended
+  // Only its tree says it ended: while it runs, processEnded is refused
   assert.equal(apply('ada', 'processEnded', { pid: 'pi-1', procTopic: 'proc-tree/pi-1' }).code, 'wm:process_running', 'processEnded is refused while the process runs');
   assert.equal(listed('pi-1'), true);
   // End: the signal, then processEnded, in one fact (Process Manager's End)
@@ -1585,33 +1585,60 @@ test('the running index keeps a shared process from spawn until it ends, through
   assert.deepEqual(running().map(e => e.pid), ['job-2'], 'a window that leaves an ended process takes it off the index');
 });
 
-test('the running index is bounded: full, it forgets processes that ended and refuses a new one while all run', async () => {
+test('full index: a spawn succeeds, the oldest windowless entry is dropped and counted, windowed entries are kept', async () => {
   const wm = await loadWm();
   const trees = {};
   const c = ctx({ admin: true, topics: trees });
   let state = null;
-  const spawn = pid => {
-    trees['proc-tree/' + pid] = { procs: { [pid]: { pid, status: 'waiting' } } };
-    const r = wm.reduce(state, { ...tx('admin', 'openWindow', { id: 'win-' + pid, kind: 'tui', pid, appName: 'pi' }, 1_000, 'op-' + pid),
-      updates: [{ topic: 'proc-tree/' + pid }, { topic: 'wm' }], updateIndex: 1 }, c);
+  let clock = 1_000;
+  const reduce = (command, args, extra = {}) => {
+    const r = wm.reduce(state, { ...tx('admin', command, args, clock++, 'op-' + clock), ...extra }, c);
     if (r.ok) state = r.state;
     return r;
   };
-  for (let i = 0; i < 32; i++) {
-    assert.equal(spawn('p' + i).ok, true, `process ${i} is listed`);
-    // Its window closes: it runs on without one, so only the index bounds it
-    state = wm.reduce(state, tx('admin', 'closeWindow', { id: 'win-p' + i }), c).state;
+  const spawn = pid => {
+    trees['proc-tree/' + pid] = { procs: { [pid]: { pid, status: 'waiting' } } };
+    return reduce('openWindow', { id: 'win-' + pid, kind: 'tui', pid, appName: 'pi' }, { updates: [{ topic: 'proc-tree/' + pid }, { topic: 'wm' }], updateIndex: 1 });
+  };
+  const read = () => wm.query(state, { query: 'wm', arguments: {} }, c);
+  const pids = () => read().running.map(e => e.pid);
+  // The oldest twelve keep their windows; twenty more run on after theirs closed
+  for (let i = 0; i < 12; i++) assert.equal(spawn('w' + i).ok, true);
+  for (let i = 0; i < 20; i++) {
+    assert.equal(spawn('p' + i).ok, true);
+    assert.equal(reduce('closeWindow', { id: 'win-p' + i }).ok, true);
   }
-  assert.equal(wm.query(state, { query: 'wm', arguments: {} }, c).running.length, 32);
-  const refused = spawn('p32');
-  assert.equal(refused.code, 'wm:running_limit', 'a full index of running processes refuses a new one');
-  // One ended unseen (its window long gone): the full index forgets it and takes the new one
-  trees['proc-tree/p5'].procs.p5.status = 'exited';
-  assert.equal(spawn('p32').ok, true, 'a full index forgets an ended process to make room');
-  const pids = wm.query(state, { query: 'wm', arguments: {} }, c).running.map(e => e.pid);
-  assert.equal(pids.length, 32);
-  assert.equal(pids.includes('p5'), false);
-  assert.equal(pids.includes('p32'), true);
+  assert.equal(pids().length, 32);
+  assert.equal(read().unlisted, 0);
+
+  // Full: the spawn is never refused for the index
+  assert.equal(spawn('p20').ok, true, 'a spawn into a full index succeeds');
+  assert.equal(pids().length, 32);
+  assert.ok(pids().includes('p20'));
+  assert.ok(Array.from({ length: 12 }, (_, i) => 'w' + i).every(pid => pids().includes(pid)), 'every windowed entry stays in a full index');
+  assert.equal(pids().includes('p0'), false, 'the oldest windowless entry, p0, is the one dropped');
+  assert.ok(pids().includes('p19'));
+  assert.equal(read().unlisted, 1, 'the dropped entry is counted');
+  // The next oldest ended unseen: dropped without counting it
+  trees['proc-tree/p1'].procs.p1.status = 'exited';
+  assert.equal(spawn('p21').ok, true);
+  assert.equal(pids().includes('p1'), false);
+  assert.equal(read().unlisted, 1, 'an ended entry dropped is not counted');
+
+  // Show all found p0 running: Open window names its tree, and it is listed again
+  assert.equal(reduce('openWindow', { id: 'win-p0-again', kind: 'tui', pid: 'p0', procTopic: 'proc-tree/p0' }).ok, true);
+  assert.ok(pids().includes('p0'));
+  assert.equal(read().unlisted, 1, 'reopening a dropped process lists it again (and the full index drops the next oldest)');
+  // Naming a tree never rebinds an open window, and needs the process in that tree
+  assert.equal(reduce('openWindow', { id: 'win-p0-again', kind: 'tui', pid: 'p0', procTopic: 'proc-tree/p0' }).code, 'wm:wrong_tree');
+  assert.equal(reduce('openWindow', { id: 'win-x', kind: 'tui', pid: 'p0', procTopic: 'proc-tree/p2' }).code, 'wm:wrong_tree');
+
+  // Show all counted what really runs: the count goes down to it, never up, never past a newer drop
+  assert.equal(reduce('recountUnlisted', { from: 0, count: 0 }).code, 'wm:unlisted_changed', 'a stale recount is refused');
+  assert.equal(reduce('recountUnlisted', { from: 1, count: 5 }).ok, true);
+  assert.equal(read().unlisted, 1, 'a recount never raises the count');
+  assert.equal(reduce('recountUnlisted', { from: 1, count: 0 }).ok, true);
+  assert.equal(read().unlisted, 0, 'once those processes end, the count is back to 0');
 });
 
 test('wm.openWindow rejects clobbering a running terminal job and prefers evicting idle windows', async () => {

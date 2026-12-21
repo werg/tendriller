@@ -54,8 +54,17 @@ function treeSpec(topic) {
   };
 }
 
-function wantedTreesFor(view, wm) {
+// Show all (Process Manager, at the person's request): every process tree but warm templates and
+// notebook kernels, which are machinery, never people's programs
+const SHOW_ALL_TOPIC_RE = /^proc-tree\/(?!tpl-|nb-)/u;
+
+function wantedTreesFor(view, wm, allTrees = false) {
   const wanted = new Set((wm?.list ?? []).map(win => win.procTopic).filter(Boolean));
+  if (allTrees) {
+    for (const topic of view.topics ?? []) {
+      if (SHOW_ALL_TOPIC_RE.test(topic)) wanted.add(topic);
+    }
+  }
   if ((wm?.list ?? []).some(win => win.appName === 'notebook')) {
     for (const topic of view.topics ?? []) {
       if (NOTEBOOK_KERNEL_TOPIC_RE.test(topic)) wanted.add(topic);
@@ -96,6 +105,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
   let ephemeral = 0;
   let activeInspect = false;
   let activeNeedFileVersions = false;
+  let activeAllTrees = false;
   let activeTreeTopics = new Set();
   let prevWmKey = null;
   let prevVfsKey = null;
@@ -110,7 +120,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
   ];
 
   const reader = createTopicReader({
-    localKey: () => `${activeInspect ? 1 : 0}:${activeNeedFileVersions ? 1 : 0}`,
+    localKey: () => `${activeInspect ? 1 : 0}:${activeNeedFileVersions ? 1 : 0}:${activeAllTrees ? 1 : 0}`,
     queries: view => {
       const specs = baseSpecs.slice();
       if (activeInspect) {
@@ -122,7 +132,8 @@ function snapshotState(osTopic, draftCache, session, onError) {
       // Query only currently active windows' proc-tree topics in the first pass. On cold boot
       // or when `wm` changes, `followUp` queries the exact `wantedTreesFor(view, wm)` open
       // windows — never hydrating closed historical `proc-tree/*` topics or dormant templates!
-      // A running process no window shows comes from the `wm` query's running index instead.
+      // A running process no window shows comes from the `wm` query's running index instead; only
+      // Show all (`allTrees`, the person's request) reads every tree.
       const viewTopics = new Set(view.topics ?? []);
       for (const topic of activeTreeTopics) {
         if (viewTopics.has(topic)) specs.push(treeSpec(topic));
@@ -131,7 +142,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
     },
     followUp: (view, values) => {
       const wm = values.get('wm') ?? { windows: {}, list: [], apps: {} };
-      const wanted = wantedTreesFor(view, wm);
+      const wanted = wantedTreesFor(view, wm, activeAllTrees);
       const extra = [];
       for (const topic of wanted) {
         if (!values.has(`tree:${topic}`)) extra.push(treeSpec(topic));
@@ -146,7 +157,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
       const db = activeInspect ? (values.get('db') ?? null) : null;
       const dbRoot = activeInspect ? (db?.dbRoot ?? null) : null;
 
-      const wantedTreeTopics = wantedTreesFor(view, wm);
+      const wantedTreeTopics = wantedTreesFor(view, wm, activeAllTrees);
       const trees = Object.create(null);
       for (const topic of wantedTreeTopics) {
         if (values.has(`tree:${topic}`)) trees[topic] = values.get(`tree:${topic}`);
@@ -197,9 +208,10 @@ function snapshotState(osTopic, draftCache, session, onError) {
     get stats() {
       return reader.stats;
     },
-    async read(view, { inspect = false, needFileVersions = false } = {}) {
+    async read(view, { inspect = false, needFileVersions = false, allTrees = false } = {}) {
       activeInspect = Boolean(inspect);
       activeNeedFileVersions = Boolean(needFileVersions);
+      activeAllTrees = Boolean(allTrees);
       // Views without a real stateRoot (synthetic mocks in unit tests) bypass root-level memoization.
       const hasRoot = typeof view?.stateRoot === 'string' && view.stateRoot;
       const normalized = hasRoot
