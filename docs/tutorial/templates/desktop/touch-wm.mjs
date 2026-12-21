@@ -92,9 +92,11 @@ export function mountTouchWm({ desktop, swap, doc = document, win = window }) {
   on(desktop, 'pointerup', finish);
   on(desktop, 'pointercancel', finish);
 
-  // The taskbar's tabs are the order windows switch in.
+  // The taskbar's window buttons are the order windows switch in: an idle pin would launch an app
+  // and Welcome is not a window to swipe to
   function switchWindow(way) {
-    const tabs = [...doc.querySelectorAll('#window-tabs .wtab')].filter(tab => !tab.hidden && !tab.disabled);
+    const tabs = [...doc.querySelectorAll('#window-tabs .wtab[data-tab-win-id]')]
+      .filter(tab => !tab.hidden && !tab.disabled && tab.dataset.tabWinId !== 'welcome');
     const at = tabs.findIndex(tab => tab.classList.contains('active'));
     if (at < 0 || tabs.length < 2) return;
     tabs[(at + (way === 'next' ? 1 : tabs.length - 1)) % tabs.length].click();
