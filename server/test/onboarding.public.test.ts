@@ -163,8 +163,8 @@ describe('public application onboarding', () => {
     for (const path of [guidePath, '/agent.md', '/llms.txt', descriptorPath])
       expect(html).toContain(`href="${BASE}${path}"`);
     expect(html).toMatch(/<link[^>]+rel="service-desc"[^>]+type="application\/json"/);
-    const primaryAction = /<a\b[^>]*\bclass="button"[^>]*>/.exec(html)?.[0];
-    expect(primaryAction).toContain(`href="${BASE}${guidePath}"`);
+    const primaryCta = /<a\b[^>]*\bclass="cta"[^>]*>/.exec(html)?.[0];
+    expect(primaryCta).toContain('href="#start"');
     expect(html).toContain('Agent instructions');
     // Homepage provides a direct copy/paste prompt (no form inputs, no dummy email, no homepage hop).
     expect(html).not.toContain('id="prompt-email"');
