@@ -975,7 +975,11 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         if (diag) logs.push(`[diag] ${JSON.stringify(diag)}`);
       }
     }
-    console.error('browser logs:', logs.slice(-60).join('\n'));
+    // Every page error, then the latest other lines; a repeated browser notice is printed once
+    const noise = /focus-without-user-activation/u;
+    const errors = logs.filter(line => line.includes(':pageerror]'));
+    const rest = logs.filter(line => !line.includes(':pageerror]') && !noise.test(line)).slice(-60);
+    console.error('browser logs:', [...errors, ...rest].join('\n'));
     throw error;
   } finally {
     await within(Promise.all(contexts.map(c => c.close().catch(() => {}))), 10_000, 'contexts close');
