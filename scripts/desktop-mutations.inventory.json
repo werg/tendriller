@@ -15,6 +15,8 @@
   "scripts/test/desktop-touch.test.mjs › each key sends what xterm sends for the same key › docs/tutorial/templates/desktop/key-bar.mjs": 1,
   "scripts/test/desktop-touch.test.mjs › showing a window puts the caret in its terminal with a mouse or keyboard, never on a touch screen › docs/tutorial/templates/desktop/touch-wm.mjs": 1,
   "scripts/test/desktop-tour.test.mjs › the built-in steps come in order and only when their app is here and the visitor can write › docs/tutorial/templates/desktop/tour.mjs": 1,
+  "scripts/test/desktop-trust-ui.test.mjs › a result's badge reads its own fact, never its topic's counts: a run that names no fact is signed, not checked › docs/tutorial/templates/desktop/trust-ui.mjs": 1,
+  "scripts/test/desktop-trust-ui.test.mjs › the trust words say only what is known: a direct drive entry may be an old command, and not everything ran here › docs/tutorial/templates/desktop/trust-ui.mjs": 1,
   "scripts/test/desktop-window-close.test.mjs › Process Manager lists a running process no window shows from the index alone, and Open window shows it again › docs/tutorial/templates/desktop/window-close.mjs": 1,
   "scripts/test/desktop-window-close.test.mjs › a process another window still shows, or one that no longer runs, does not end with the window › docs/tutorial/templates/desktop/window-close.mjs": 2,
   "scripts/test/dist-provenance.test.mjs › a dist built dirty, from an unknown commit, or from a commit whose built files differ, fails naming why › scripts/test/browser/dist-provenance.mjs": 3,
@@ -57,8 +59,10 @@
   "scripts/test/sim-lobby.test.mjs › a gated match holds its clock only before its first input, until everyone playing is ready › docs/tutorial/templates/desktop/sim-lobby.mjs": 2,
   "scripts/test/sim-lobby.test.mjs › a watcher sees whether there is room; Play sits it in a free place, never a held one; a reader only watches › docs/tutorial/templates/desktop/sim-lobby.mjs": 1,
   "scripts/test/sim-lobby.test.mjs › the page seats a writer when the window opens or when it gains write access, never after it stopped playing › docs/tutorial/templates/desktop/sim-lobby.mjs": 2,
+  "scripts/test/sim-recording.test.mjs › a copy rewritten with its own digests agrees only with itself: it is held to the match's ledger while the match is in the log › docs/tutorial/templates/desktop/sim-recording.mjs": 2,
   "scripts/test/sim-recording.test.mjs › a match saved from the log (inline segments, a compacted tape file, the players' marks) plays as it was played › docs/tutorial/templates/desktop/sim-tape.mjs": 2,
   "scripts/test/sim-recording.test.mjs › a recording plays the frames the players saw, tick for tick, and every sealed digest matches › docs/tutorial/templates/desktop/sim-recording.mjs": 2,
+  "scripts/test/sim-recording.test.mjs › a simulation's Verify is verified only when a sealed digest was compared and all agreed › docs/tutorial/templates/desktop/sim-tape.mjs": 1,
   "scripts/test/sim-recording.test.mjs › an altered recording is caught: changed inputs differ from the sealed digests, a changed start is refused › docs/tutorial/templates/desktop/sim-recording.mjs": 2,
   "scripts/test/simulation-runtime.test.mjs › a seat holder marks itself ready; nobody else can, and a spectator never writes a seat's inputs › docs/tutorial/shared/helpers/simulation-runtime.mjs": 2,
   "scripts/test/sql-proposals.test.mjs › an approval lands though another proposal entered the queue after the reviewer looked › docs/tutorial/shared/helpers/proposals.mjs": 1,
@@ -68,8 +72,11 @@
   "scripts/test/stage-arrivals.test.mjs › windows already in the room when this person is admitted are not news: free places, then the taskbar without a notice › docs/tutorial/templates/desktop/stage-arrivals.mjs": 1,
   "scripts/test/terminal-admission.test.mjs › a write typed right after admission survives a reload, in the second tab too › node_modules/@chronolog/wasm-os/src/proc-interactions.mjs": 1,
   "scripts/test/terminal-focus.test.mjs › a terminal takes the caret back after a command only if it still has it, or nobody does › docs/tutorial/shared/helpers/terminal-focus.mjs": 1,
+  "scripts/test/trust.test.mjs › a Verify that got no answer is unavailable, never \"nothing to check\" › docs/tutorial/shared/helpers/trust.mjs": 1,
   "scripts/test/turn-seats.test.mjs › a seat whose holder saved nothing for ten minutes is free to take; a busy one is not › docs/tutorial/templates/desktop/turn-seats.mjs": 2,
   "scripts/test/turn-seats.test.mjs › a side's holder saves its move; the other holder and a watcher cannot › docs/tutorial/templates/desktop/turn-seats.mjs": 1,
   "scripts/test/turn-seats.test.mjs › a writer takes a free side when the board opens or when it is admitted with the board open; never after it left or watched › docs/tutorial/templates/desktop/sim-lobby.mjs": 2,
-  "scripts/test/turn-seats.test.mjs › either holder asks the engine, changes the settings or starts a new game; a watcher does none › docs/tutorial/templates/desktop/turn-seats.mjs": 1
+  "scripts/test/turn-seats.test.mjs › either holder asks the engine, changes the settings or starts a new game; a watcher does none › docs/tutorial/templates/desktop/turn-seats.mjs": 1,
+  "scripts/test/verified-poll-view.test.mjs › a tally is shown as verified only from a verified state, by the evidence it names, and an attested one is never called verified by replay › docs/tutorial/shared/helpers/verified-observations.mjs": 2,
+  "scripts/test/verified-poll-view.test.mjs › a tally is shown as verified only from a verified state, by the evidence it names, and an attested one is never called verified by replay › docs/tutorial/templates/verified-poll/view.mjs": 2
 }

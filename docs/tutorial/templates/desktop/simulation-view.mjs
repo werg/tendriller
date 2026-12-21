@@ -19,7 +19,7 @@ import { announce, badge, button } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
 import { mountCanvasDescription } from './game-descriptions.mjs';
 import { recordingButtons } from './recording-ui.mjs';
-import { linkTapes, simTape } from './sim-tape.mjs';
+import { linkTapes, simTape, stretchCheck } from './sim-tape.mjs';
 import { myLabel } from './presence-ui.mjs';
 import { releaseUrl } from './release-url.mjs';
 import { addWindowCommand } from './window-menu.mjs';
@@ -1231,16 +1231,16 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       const base = snaps.length >= 2 ? { snap: snaps.at(-2), from: snaps.at(-2).tick / S, tick: snaps.at(-2).tick }
         : basePlan(sim, 0);
       const result = await rebuild(until, base);
-      const replayed = new Map(result.finals);
-      const expected = [...sim.snaps.map(s => [s.tick, s.state, 'snapshot']), ...sim.marks.map(m => [m[0], m[1], 'the ' + seatColour(m[2]).name + ' player']),
-        ...[...finals].map(([t, d]) => [t, d, 'this replica'])].filter(([t]) => replayed.has(t));
-      const wrong = expected.find(([t, d]) => replayed.get(t) !== d);
-      if (wrong) {
-        status.textContent = 'Mismatch at tick ' + wrong[0] + ' against ' + wrong[2];
-        delete root.dataset.verified;
-      } else {
+      const check = stretchCheck(result.finals, [...sim.snaps.map(s => [s.tick, s.state, 'snapshot']), ...sim.marks.map(m => [m[0], m[1], 'the ' + seatColour(m[2]).name + ' player']),
+        ...[...finals].map(([t, d]) => [t, d, 'this replica'])]);
+      if (check.outcome === 'verified') {
         root.dataset.verified = until + ':' + result.digest;
-        status.textContent = 'Verified ticks ' + base.tick + '–' + until + ' · ' + expected.length + ' digests agree · ' + result.digest;
+        status.textContent = 'Verified ticks ' + base.tick + '–' + until + ' · ' + check.compared + ' digests agree · ' + result.digest;
+      } else {
+        // A stretch with no sealed digest in it checked nothing: it is not verified
+        delete root.dataset.verified;
+        status.textContent = check.wrong ? 'Mismatch at tick ' + check.wrong[0] + ' against ' + check.wrong[2]
+          : 'Nothing to compare yet: no sealed digest in ticks ' + base.tick + '–' + until + '. Play on, then verify again.';
       }
     } catch (e) { report(e); } finally { btn('verify').disabled = false; }
   };

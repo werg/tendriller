@@ -18,7 +18,7 @@ import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { downloadObservation, mountObservation, verifierUrl, watchObservation } from '@tendriller/kit/helpers/verified-observations';
 import { TALLY_PROJECTION, TALLY_QUORUM } from './domain.mjs';
-import { readPoll, readVoterCount, tallyLine } from './view.mjs';
+import { readPoll, readVoterCount, tallyLine, verifiedCounts } from './view.mjs';
 
 const SELF = 'verified-tally';
 
@@ -51,7 +51,7 @@ function renderTally() {
   $('#ask').hidden = true;
   $('#question').textContent = poll.question;
   // The verified tally (attested or proved): counts of each voter key's last ballot, checked on this device
-  const counts = verified?.status && verified.result?.present ? verified.result.value : null;
+  const counts = verifiedCounts(verified);
   const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
   for (const option of poll.options) {
     const count = counts?.[option] ?? 0;

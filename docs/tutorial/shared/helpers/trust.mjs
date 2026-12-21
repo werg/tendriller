@@ -205,8 +205,10 @@ export async function runVerify({ verify, costs = async () => null, evidence = a
   const differences = overturned > 0 ? Object.freeze((await evidence().catch(() => []) ?? []).filter(e => e?.kind === 'overturn').map(e => Object.freeze({
     claimed: e.claimedOutputRoot ?? null, computed: e.executedOutputRoot ?? null, claimers: Object.freeze([...(e.claimers ?? [])]), topic: e.topic ?? null,
   }))) : Object.freeze([]);
-  // A session without Verify ran nothing: say so, never "nothing to check".
-  const unavailable = session?.unavailable === true && apps.every(app => !count(app?.verified) && !count(app?.overturned));
+  // A session without Verify ran nothing: say so, never "nothing to check". Nor did one that gave no
+  // answer (no target, an empty reply): no counts are no evidence that nothing needed checking.
+  const answered = session !== null && typeof session === 'object' && session.unavailable !== true;
+  const unavailable = !answered && apps.every(app => !count(app?.verified) && !count(app?.overturned));
   const outcome = overturned > 0 ? 'overturned' : verified > 0 ? 'matched' : unavailable ? 'unavailable' : 'nothing';
   return Object.freeze({ outcome, verified, overturned, fuel, spent, differences, error: null });
 }

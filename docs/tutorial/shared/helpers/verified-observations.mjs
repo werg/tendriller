@@ -12,13 +12,19 @@
 // the pinned sequence verifier for a proof). The page's log service,
 // the source's service and the host compute nothing on anyone's behalf (session/log-observations.mjs).
 
+/** How this device verified a result: by proof, by replay, or members' attestations (which it checked, but did not re-run). */
+function verifiedBy(state) {
+  return state.evidence === 'page-proof' ? 'Verified by proof'
+    : state.evidence === 'attested' ? `Attested by ${state.consent?.quorum ?? 'a quorum of'} member${state.consent?.quorum === 1 ? '' : 's'}`
+      : state.evidence === 'replay' ? 'Verified by replay' : 'Verified';
+}
+
 /** The words for a connection's state. */
 export function observationStatusLabel(state) {
   switch (state?.status) {
-    case 'verified': return state.evidence === 'page-proof' ? 'Verified by proof'
-      : state.evidence === 'attested' ? `Attested by ${state.consent?.quorum ?? 'a quorum of'} member${state.consent?.quorum === 1 ? '' : 's'}` : 'Verified by replay';
-    case 'behind': return 'Verified, but older than what this device has seen';
-    case 'incomparable': return 'Verified, but covers different facts than others seen';
+    case 'verified': return verifiedBy(state);
+    case 'behind': return `${verifiedBy(state)}, but older than what this device has seen`;
+    case 'incomparable': return `${verifiedBy(state)}, but covers different facts than others seen`;
     case 'conflict': return 'Conflicting results: do not rely on this';
     case 'pending': return state.rejected?.length ? 'Delivery refused: it did not verify' : 'Waiting for a verified result';
     default: return 'Unavailable';

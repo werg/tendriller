@@ -85,6 +85,20 @@ export function sealedFinals(sim) {
 }
 
 /**
+ * What Verify found for a rebuilt stretch: `replayed` is the separate engine's final digests
+ * ([[tick, digest]]), `expected` the digests to hold it to ([[tick, digest, whose]]: the match's
+ * snapshots and marks, this replica's own). Only ticks both name are compared; a stretch where
+ * none is compared verified nothing. Returns { outcome: 'verified' | 'mismatch' | 'nothing',
+ * compared, wrong } with `wrong` the first [tick, digest, whose] that differs, else null.
+ */
+export function stretchCheck(replayed, expected) {
+  const got = new Map(replayed);
+  const compared = expected.filter(([t]) => got.has(t));
+  const wrong = compared.find(([t, d]) => got.get(t) !== d) ?? null;
+  return Object.freeze({ outcome: wrong ? 'mismatch' : compared.length ? 'verified' : 'nothing', compared: compared.length, wrong });
+}
+
+/**
  * Save match `win` (a simulation window) as a recording, from the earliest moment a complete copy
  * can start at up to its newest sealed tick (or the tick where its replicas disagree). Reads its
  * tape files; the start snapshot stays on the drive and is referenced.
