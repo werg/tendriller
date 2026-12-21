@@ -98,7 +98,7 @@ export const actions = {
    */
   async rebuild_preview({ hub, repoRoot, machine, publishAssetTree, submitTopic, payload = {} }) {
     const { build: esbuild } = await import('esbuild');
-    const buildModUrl = pathToFileURL(join(repoRoot, 'scripts/copy-editor-app/build.mjs')).href;
+    const buildModUrl = pathToFileURL(join(repoRoot, 'scripts/copy-editor-app/site-preview.mjs')).href;
     const { renderEditableSitePages } = await import(buildModUrl);
     const displayOrigin = payload.displayOrigin || process.env.TENDRILLER_COPY_DISPLAY_ORIGIN || 'https://tendriller.dev';
     const rendered = await renderEditableSitePages({ repoRoot, displayOrigin, bundle: esbuild });

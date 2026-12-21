@@ -6,7 +6,7 @@ import { currentSnapshotReads, zeroRecordState } from '../../docs/tutorial/share
 // The real public live view, with Worker-like read replies held at a deterministic boundary.
 // Each read captures its coherent revision/value before waiting; transport status and later
 // data may change while that older reply is in flight.
-function fixture(t, { history = 'catching-up', value = [], digest = 'empty', basis = 'replayed' } = {}) {
+function fixture(t, { history = 'catching-up', value = [], digest = 'empty', basis = 'settled' } = {}) {
   const reads = [], waiting = new Map(), changes = new Set(), painted = [];
   let current = { value, digest, basis }, shown;
   const source = {
@@ -14,7 +14,7 @@ function fixture(t, { history = 'catching-up', value = [], digest = 'empty', bas
     onStatus: () => () => {},
     onChange(listener) { changes.add(listener); return () => changes.delete(listener); },
     readView(options) {
-      const captured = current, revision = { digest: captured.digest, eventsFrom: 0, basis: { state: captured.basis, control: 'replayed' } };
+      const captured = current, revision = { digest: captured.digest, eventsFrom: 0, basis: { state: captured.basis } };
       let release;
       const promise = new Promise(resolve => { release = () => resolve({ revision, query: async () => captured.value, release() {} }); });
       reads.push({ options, release });
@@ -31,7 +31,7 @@ function fixture(t, { history = 'catching-up', value = [], digest = 'empty', bas
     get shown() { return shown; },
     get state() { return zeroRecordState(barrier.historyFor(shown)).kind; },
     history(next) { source.status.extensions.history = next; return barrier.updateHistory(next); },
-    data(value, digest, basis = 'replayed') { current = { value, digest, basis }; },
+    data(value, digest, basis = 'settled') { current = { value, digest, basis }; },
     changed() { for (const listener of changes) listener({ kind: 'materialized' }); },
     read(number) { return reads[number - 1] ? Promise.resolve(reads[number - 1]) : new Promise(resolve => waiting.set(number, resolve)); },
   };
@@ -87,7 +87,7 @@ test('a later history transition invalidates an in-flight current read and does 
   assert.equal(f.reads.length, 1);
 });
 
-test('a saved snapshot or a provisional presentation cannot certify current emptiness; a replayed read can', { timeout: 5000 }, async t => {
+test('a saved snapshot or a provisional presentation cannot certify current emptiness; a settled read can', { timeout: 5000 }, async t => {
   const f = fixture(t, { basis: 'provisional' });
   const first = await f.read(1);
   first.release();
@@ -100,8 +100,8 @@ test('a saved snapshot or a provisional presentation cannot certify current empt
   (await f.read(3)).release();
   assert.equal(await refreshed, undefined, 'a still-provisional presentation is not a settled read');
   assert.equal(f.state, 'syncing');
-  // Verification completes: the next read is replayed, and the basis change makes it a new revision.
-  f.data([], 'empty', 'replayed');
+  // Verification completes: the next read is settled, and the basis change makes it a new revision.
+  f.data([], 'empty', 'settled');
   f.changed();
   (await f.read(4)).release();
   for (let i = 0; i < 50 && f.state !== 'empty'; i++) await new Promise(resolve => setImmediate(resolve));

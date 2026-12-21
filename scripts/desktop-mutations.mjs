@@ -108,7 +108,7 @@ export const sites = [
   // An approval checks its own item, never the whole review queue's last write
   ['scripts/test/sql-proposals.test.mjs', 'an approval lands though another proposal entered the queue after the reviewer looked', 'docs/tutorial/shared/helpers/proposals.mjs', [
     ['  const operation = await session.submit({\n    operationId,',
-      '  const operation = await session.submit({ assumes: [{ topic: workflowTopic, lastOpId: await (async () => { const v = await session.readView({ provisional: false }); try { return v.topicLastOpId(workflowTopic); } finally { await v.release(); } })() }],\n    operationId,',
+      '  const operation = await session.submit({ assumes: [{ topic: workflowTopic, lastOpId: await (async () => { const v = await session.readView(); try { return v.topicLastOpId(workflowTopic); } finally { await v.release(); } })() }],\n    operationId,',
       'first holds the approval'],
   ]],
   // A kernel run names its kernel's last input, and assumes no topic's last write

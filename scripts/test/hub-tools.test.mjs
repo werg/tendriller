@@ -14,9 +14,11 @@ import { defineApplication } from '@chronolog/peer-session';
 import { shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import {
   createToolSessionBridge,
+  loadToolModule,
   mountAssetTree,
   publishAssetTree,
 } from '../../docs/tutorial/shared/helpers/hub-tools.mjs';
+import { actions as copyEditorActions } from '../../.tendriller/tools/copy-editor/actions.mjs';
 import {
   createProjectHub,
   projectHubCommands,
@@ -205,10 +207,52 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
   const finalStateA = await bridge.query();
   assert.equal(finalStateA.batches[0].applied, true);
 
+  // The second device verifies and loads the publisher-approved tool via `loadToolModule` against the real page-log revision (`basis.state === 'settled'`).
+  const loadedFacet = await loadToolModule(sessB, (await hubB.view()).tools[0], {
+    runtime: {
+      publication: {
+        assetUrl(path) {
+          assert.equal(path, 'facets/editor.mjs');
+          return 'data:text/javascript,export function mount(){return "loaded-from-real-log";}';
+        },
+      },
+    },
+  });
+  try {
+    assert.equal(loadedFacet.source, 'publication');
+    assert.equal(loadedFacet.mod.mount(), 'loaded-from-real-log');
+    assert.equal(loadedFacet.tool.executableApproved, true);
+  } finally {
+    loadedFacet.dispose();
+  }
+
   // The agent's device mounts and SHA-256-verifies the encrypted preview asset tree from CAS
   const mountedB = await mountAssetTree(sessB, toolStateB.preview.manifestRef);
   assert.equal(await mountedB.readText('pages/home.html'), htmlHome);
   await mountedB.unmount();
+
+  // Exercise the real `.tendriller/tools/copy-editor/actions.mjs` `rebuild_preview` action end-to-end
+  // so renames in `scripts/copy-editor-app/` (like `site-preview.mjs`) cannot silently break the tool.
+  const rebuilt = await copyEditorActions.rebuild_preview({
+    hub: hubA,
+    repoRoot: REPO_ROOT,
+    machine: { id: 'runner-' + '1'.repeat(64) + '-' + '2'.repeat(32) },
+    publishAssetTree: (files, opts) => publishAssetTree(sessA, files, opts),
+    submitTopic: async input => settle(await bridge.submit(input)),
+    payload: {},
+  });
+  assert.match(rebuilt.treeId, /^[0-9a-f]{64}$/);
+  assert.ok(rebuilt.pageCount >= 18, `expected >= 18 site pages, got ${rebuilt.pageCount}`);
+  const rebuiltState = await bridge.query();
+  assert.equal(rebuiltState.preview.treeId, rebuilt.treeId);
+  assert.ok(rebuiltState.preview.pages.some(p => p.id === 'home' && p.path === 'pages/home.html'));
+  const rebuiltMount = await mountAssetTree(sessA, rebuiltState.preview.manifestRef);
+  try {
+    const homeHtml = await rebuiltMount.readText('pages/home.html');
+    assert.ok(homeHtml && homeHtml.includes('data-copy="home.hero.title"'), 'rebuilt home.html must contain editable home copy slots');
+  } finally {
+    await rebuiltMount.unmount();
+  }
 });
 
 test('mountAssetTree rejects tampered CAS bytes via SHA-256 integrity check', async () => {

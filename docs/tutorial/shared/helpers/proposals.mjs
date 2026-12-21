@@ -117,7 +117,7 @@ export async function approveSqlProposal(session, {
   id, workflowTopic = 'proposals', recordConflictOnRace = true, note = '',
   operationId = crypto.randomUUID(),
 }) {
-  const view = await session.readView({ provisional: false });
+  const view = await session.readView();
   let item;
   try {
     item = await view.query(workflowTopic, { query: 'item', arguments: { id } });

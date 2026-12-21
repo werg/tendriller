@@ -5,10 +5,8 @@
 // database `chronolog-views:<profileId>`. A page reads that copy at startup and paints it,
 // marked stale, before its Worker, WASM and local database are open; the live view then
 // replaces it with a current snapshot. Staleness window: from page start until the first
-// current read. Non-paranoid sessions may render received snapshot data immediately, then
-// verify original history in the background. Controls and executable code remain verified.
-// Reloads may also paint this device's own previously derived view while its owner opens. `syncState(status)` marks pending verification or history
-// synchronization. The copy is device-local
+// current read. Reloads may also paint this device's own previously derived view while its
+// owner opens. `syncState(status)` marks history synchronization. The copy is device-local
 // derived data, keyed by publication (a new release never renders an older release's value
 // shape). `wipeBrowserProfile` deletes it with the rest of the profile when this device is
 // removed or signs out and removes its data; from then on (`tendril.local.closed`)
@@ -61,8 +59,8 @@ export async function persistedSnapshot(key, profileId) {
 /**
  * A live-view source with a read barrier for zero-record states. A read that started before
  * history became current can finish afterwards; its coherent value may still be painted, but it
- * cannot establish that the page is empty, and neither can a provisional presentation of an
- * unverified snapshot candidate. Pass this object to `createLiveView`, call `updateHistory` on
+ * cannot establish that the page is empty, and neither can a provisional read while local writes
+ * wait to settle. Pass this object to `createLiveView`, call `updateHistory` on
  * status changes, and use `historyFor(snapshot)` with `zeroRecordState`. On a transition to
  * current, `refresh(live)` obtains a read begun after the transition. Its completion only
  * changes readiness: callers keep rendering the live view's latest snapshot.
@@ -102,14 +100,13 @@ export function currentSnapshotReads(session) {
   });
 }
 
-/** Freshness of a locally derived view while history and snapshot candidates are verified. */
+/** Freshness of a locally derived view while history synchronizes. */
 export function syncState(status, { stale = false } = {}) {
   const history = typeof status?.extensions?.history === 'string' ? status.extensions.history : null;
   if (stale) return { kind: 'saved', syncing: true, text: 'Saved on this device · refreshing…' };
   if (history === 'awaiting-admission') return { kind: 'joining', syncing: true, text: 'Joining — waiting for approval' };
-  if (status?.presentation === 'provisional') return { kind: 'checking', syncing: true, text: 'Checking in background…' };
   if (history === 'unknown') return { kind: 'offline', syncing: false, text: 'Offline · showing what this device holds' };
-  if (history !== 'current' || status?.snapshot === 'pending-verification') return { kind: 'syncing', syncing: true, text: 'Syncing…' };
+  if (history !== 'current') return { kind: 'syncing', syncing: true, text: 'Syncing…' };
   return { kind: 'current', syncing: false, text: '' };
 }
 
@@ -121,10 +118,9 @@ export function syncState(status, { stale = false } = {}) {
  * joining or syncing. Local authoring is never blocked by any of these.
  * Returns `{ kind: 'empty' | 'joining' | 'syncing' | 'unknown', text }`.
  */
-export function zeroRecordState(history, { empty = 'Nothing here yet.', status = null } = {}) {
+export function zeroRecordState(history, { empty = 'Nothing here yet.' } = {}) {
   if (history === 'current') return { kind: 'empty', text: empty };
   if (history === 'awaiting-admission') return { kind: 'joining', text: 'Joining — waiting for approval' };
-  if (status?.presentation === 'provisional') return { kind: 'checking', syncing: true, text: 'Checking in background…' };
   if (history === 'unknown') return { kind: 'unknown', text: 'Offline — existing records may not be on this device yet. New ones you add are saved here.' };
   return { kind: 'syncing', text: 'Syncing existing records…' };
 }
