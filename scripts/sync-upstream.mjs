@@ -162,4 +162,19 @@ await fetchArtifacts({ manifest: MANIFEST, target: join(ARTIFACTS, 'external') }
 
 if (!values['no-install']) {
   execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: ROOT, stdio: 'inherit' });
+  // `npm install` does not rehash a `file:` tarball when its filename and version stay identical
+  // (e.g. `@chronolog/wasm-os-nixpkgs@0.1.0`). Keep `package-lock.json` integrity in sync so `npm ci` never fails EINTEGRITY.
+  const lockPath = join(ROOT, 'package-lock.json');
+  const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+  let lockChanged = false;
+  for (const entry of nextManifest) {
+    const lockPkg = lock.packages?.[`node_modules/${entry.name}`];
+    if (!lockPkg || lockPkg.resolved !== `file:test/artifacts/external/${entry.file}`) continue;
+    const actualIntegrity = 'sha512-' + createHash('sha512').update(readFileSync(join(ARTIFACTS, 'external', entry.file))).digest('base64');
+    if (lockPkg.integrity !== actualIntegrity) {
+      lockPkg.integrity = actualIntegrity;
+      lockChanged = true;
+    }
+  }
+  if (lockChanged) writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
 }
