@@ -36,7 +36,9 @@ export async function checkChess(a, b, { launch }) {
     await window.page().locator('.wm-menu [data-item="history"]').click();
     await window.locator('.local-history [data-step="back"]').waitFor();
   };
-  const described = (window, text) => window.locator('.local-detail').filter({ hasText: text }).waitFor({ timeout: 45_000 });
+  // The latest step's summary, as the history slider announces it ('Engine: d5 · 2 of 2'); the
+  // detail line under the bar only speaks for an earlier point or work in flight
+  const described = (window, text) => expect(window.locator('.local-history input[type=range]')).toHaveAttribute('aria-valuetext', new RegExp('^' + text), { timeout: 45_000 });
   const last = window => game(window).locator('#moves .m.last');
   const move = async (window, from, to) => {
     // Click the origin square, then the target square, as a player would.
