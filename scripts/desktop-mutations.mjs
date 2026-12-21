@@ -436,7 +436,7 @@ export const sites = [
     ['      if (!merged && spec.keep) beside.push(keptBeside(id, m, spec));', '      if (false) beside.push(keptBeside(id, m, spec));', 'my version sits beside it, marked'],
   ]],
   [ipynbTest, 'merge: two edits to different lines of one cell merge line by line, and within a line character by character', formatLens, [
-    ["    else if (text.has(field) && [bv, mv, tv].every(item => typeof item === 'string')) {", '    else if (false) {', 'a line merge, not a second version'],
+    ["    else if (text.has(field) && [bv, mv, tv].every(item => typeof item === 'string')) {", '    else if (false) {', 'either argument order gives the same bytes'],
     ['    while (k < B.length && (toMine[k] < 0 || toTheirs[k] < 0)) k++;', '    k = B.length;', 'edits on separate lines merge however they interleave'],
     ['  if (!b) return { value: ordered ? t + m : bothInserted(m, t), conflict: false };', '  if (!b) return { value: t, conflict: !ordered };', 'lines added at one place both stay'],
     ['  if (first.end > second.start || first.start === second.start || (first.end === second.start && second.start === second.end))', '  if (true)',

@@ -14,6 +14,11 @@ import { guiCheckpointFormat, guiRecoveryBasis, reconcileGuiCheckpoint } from '@
 import { operation } from '@tendriller/kit/helpers/operation';
 import { rebasePlan } from '@tendriller/kit/helpers/interaction';
 
+// A format that keeps both versions where two edits changed the same place (a
+// notebook cell) says so, rather than calling the edits independent.
+const mergedNotice = merged => merged.decision === 'kept'
+  ? 'Edits merged · where both changed the same place, both versions are kept.' : 'Independent edits merged.';
+
 // The WM orders edits. Small checkpoints and their parent check are one log
 // operation. Larger immutable data is staged before the head becomes visible.
 export function sharedGui({
@@ -320,7 +325,7 @@ export function sharedGui({
                 const saved=await accepted(current,point,{ bytes:merged.bytes, label:summary, parent:head.id, route, action:proposal, format:mine.format });
                 if(!point)applied=head.id;
                 failure=null;
-                return {saved,reopen:merged.bytes,notice:ordered?'High trust · Applied to the latest checkpoint.':'Independent edits merged.'};
+                return {saved,reopen:merged.bytes,notice:ordered?'High trust · Applied to the latest checkpoint.':mergedNotice(merged)};
               }
               failure=Error('Concurrent edit · '+merged.conflicts.slice(0,2).join(', '));
             } catch(reason){failure=reason}
@@ -352,7 +357,9 @@ export function sharedGui({
           throw Error('There is no retained edit from this tab to undo.');
         const [after,before,current] = await Promise.all([point,base,head].map(entry => saves.load(branch,entry)));
         const inverse = await reconcileGuiCheckpoint(after,before,current);
-        if (!inverse.bytes) throw Error('Undo would change a newer edit · ' + inverse.conflicts.slice(0,2).join(', '));
+        // An undo that would keep a second version beside a newer edit changes that edit too.
+        if (!inverse.bytes || inverse.decision === 'kept')
+          throw Error('Undo would change a newer edit · ' + (inverse.conflicts?.slice(0,2).join(', ') || 'it changed the same place'));
         const observed = await controller.validateCheckpoint(inverse.bytes,head.path);
         const summary = 'Undo my edit · ' + point.label;
         return saves.save(branch,inverse.bytes,summary,head.id,head.path,{
@@ -452,7 +459,7 @@ export function sharedGui({
                   await controller.applySave({
                     saved: res.saved ?? res,
                     reopen: res.reopen ?? merged.bytes,
-                    notice: res.notice ?? 'Independent edits merged.',
+                    notice: res.notice ?? mergedNotice(merged),
                   });
                 }
                 return;

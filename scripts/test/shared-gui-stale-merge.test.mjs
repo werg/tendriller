@@ -18,7 +18,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 let pages = 0;
 
 // One shared window on a log that orders saves: a save on a head that moved is refused as stale
-async function desktop() {
+async function desktop(initial = { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3' } }) {
   const page = 'stale-merge-' + ++pages;
   const blobs = new Map();
   const log = [];
@@ -67,7 +67,7 @@ async function desktop() {
     setSeat: async () => {}, open: async () => {}, focus() {}, page, resumeRecovery() {},
     loadApp: async () => app, mountTimeline: timeline, pictures: false, contentVisibility: 'public',
   });
-  await land('base', { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3' } }, null);
+  await land('base', initial, null);
   handle = gui.mount({ textContent: '' }, win(), next => statuses.push(next));
   const { saves, branch } = await mounted;
   return { saves, branch, land, log, submitted, statuses, validated, deviceSaves: appSaves(page) };
@@ -128,4 +128,53 @@ test('a stale save with no newer typing merges its own bytes as before', async (
   assert.deepEqual(desk.log.at(-1).action, { kind: 'merge', summary: 'Merged · Ada edits a', scope: 'Cell a', verdict: 'saved',
     basis: 'base', reconcile: 'json', observed: 'observed-1' });
   assert.equal(kept(desk.statuses), false);
+});
+
+// The Notebook's checkpoints (the ipynb format lens): each cell is its own unit of change
+const { fromIpynb, ipynbLens } = await import('../../docs/tutorial/shared/helpers/ipynb-lens.mjs');
+const { canonicalText } = await import('../../docs/tutorial/shared/helpers/format-lens.mjs');
+const notebook = fromIpynb({ nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [
+  { id: 'load', cell_type: 'code', metadata: {}, outputs: [], execution_count: null, source: 'import csv\nrows = load("sales.csv")\n' },
+  { id: 'total', cell_type: 'code', metadata: {}, outputs: [], execution_count: null, source: 'sum(rows)' },
+] });
+const sourceOf = (doc, id, source) => ipynbLens.document({ ...doc, cells: doc.cells.map(cell => cell.id === id ? { ...cell, source } : cell) });
+const cellsOf = bytes => parse(bytes).cells.map(({ id, source, conflict }) => ({ id, source, ...(conflict && { conflict }) }));
+
+// Ada's save of `ada` on the notebook, refused because Bob's `bob` landed first
+async function notebookStaleSave(bob, ada) {
+  const desk = await desktop(JSON.parse(canonicalText(notebook)));
+  await desk.land('bob', JSON.parse(canonicalText(bob)), 'base');
+  const action = { kind: 'snapshot', summary: 'Edited cell 1', scope: 'Jupyter notebook', observed: 'ada-1', verdict: 'saved', command: null };
+  const result = await desk.saves.save(desk.branch, json(JSON.parse(canonicalText(ada))), 'Edited cell 1', 'base', '/', action, false, {
+    beforeRecovery: async () => undefined,
+  }).then(value => ({ value }), error => ({ error }));
+  return { ...desk, result };
+}
+
+test('a stale notebook save that edited another line of the same cell merges line by line and keeps nothing in recovery', async () => {
+  const desk = await notebookStaleSave(sourceOf(notebook, 'load', 'import csv\nrows = load("sales-2026.csv")\n'),
+    sourceOf(notebook, 'load', 'import csv, statistics\nrows = load("sales.csv")\n'));
+  assert.equal(desk.result.error, undefined, 'the edit merges instead of going to recovery');
+  const { reopen, notice } = desk.result.value;
+  assert.equal(notice, 'Independent edits merged.');
+  assert.deepEqual(cellsOf(reopen), [{ id: 'load', source: 'import csv, statistics\nrows = load("sales-2026.csv")\n' }, { id: 'total', source: 'sum(rows)' }],
+    'both lines of the cell are kept');
+  assert.deepEqual(desk.submitted.map(save => save.accepted), [false, true]);
+  assert.equal(kept(desk.statuses), false);
+});
+
+test('a stale notebook save that changed the same line of a cell keeps both versions in the notebook, not in recovery', async () => {
+  const desk = await notebookStaleSave(sourceOf(notebook, 'total', 'len(rows)'), sourceOf(notebook, 'total', 'max(rows)'));
+  assert.equal(desk.result.error, undefined, 'a same-line edit is merged, not sent to recovery');
+  const { reopen, notice } = desk.result.value;
+  assert.equal(notice, 'Edits merged · where both changed the same place, both versions are kept.', 'the notice says both versions are kept');
+  const [load, total, mine, ...rest] = cellsOf(reopen);
+  assert.deepEqual([load.id, total, rest], ['load', { id: 'total', source: 'len(rows)' }, []]);
+  assert.deepEqual(mine.conflict, { of: 'total' }, 'Ada\'s version sits beside the shared one, marked');
+  assert.equal(mine.source, 'max(rows)');
+  assert.equal(desk.validated.length, 1);
+  assert.deepEqual(desk.submitted.map(save => save.accepted), [false, true]);
+  assert.equal(kept(desk.statuses), false, 'nothing is kept in Apps → Resume');
+  await tick(); await tick(); await tick();
+  assert.deepEqual(await desk.deviceSaves.list(), [], 'the settled merge leaves no recovery copy');
 });
