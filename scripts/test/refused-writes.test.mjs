@@ -93,7 +93,10 @@ test('a write names its window, or its commands; an unknown code still reads in 
   assert.equal(describeWrite({ updates: [{ topic: 'os/desktop', command: 'exec' },
     update('proc-tree/pi', 'applyFrom', {}), update('wm', 'openWindow', { title: 'Terminal' })] }), 'Start program');
   assert.equal(describeWrite({ updates: [update('wm', 'openWindow', { title: 'Chess' })] }), 'Open “Chess”');
-  assert.equal(describeWrite({ updates: [{ command: 'closeWindow', input: { command: 'closeWindow', arguments: { id: 'w' } } }] }), 'Change (closeWindow)');
+  // Plain words, never a command name
+  assert.equal(describeWrite({ updates: [{ command: 'closeWindow', input: { command: 'closeWindow', arguments: { id: 'w' } } }] }), 'Closing a window');
+  assert.equal(describeWrite({ updates: [{ command: 'saveGui', input: { command: 'saveGui', arguments: {} } }] }), 'An app edit');
+  assert.equal(describeWrite({ updates: [{ command: 'fixtureInternal', input: { command: 'fixtureInternal', arguments: {} } }] }), 'A change');
   assert.deepEqual(refusalWords('wm:something_new'), { title: 'The page refused this change.', next: 'Nothing of it was applied.', code: 'wm:something_new' });
   assert.equal(refusalWords('wm:window_limit', friendlyError).title, 'You have as many shared windows as you can have.');
 });
