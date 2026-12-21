@@ -20,7 +20,7 @@ import { announce, badge, button } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
 import { mountCanvasDescription } from './game-descriptions.mjs';
 import { recordingButtons } from './recording-ui.mjs';
-import { simTape } from './sim-tape.mjs';
+import { linkTapes, simTape } from './sim-tape.mjs';
 import { myLabel } from './presence-ui.mjs';
 import { releaseUrl } from './release-url.mjs';
 
@@ -938,14 +938,15 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       try {
         // Many tape records: merge a run of them into one index file a level up (simulationLedger merge)
         const plan = tapeMerge(current.sim.tape, { at: writer() ? 16 : 24 });
-        if (plan) await upload('tapes-', indexText(plan.from, plan.to, plan.records), 'simMerge', { from: plan.from, to: plan.to });
+        if (plan) await upload('tapes-', indexText(plan.from, plan.to, plan.records), 'simMerge', { from: plan.from, to: plan.to },
+          ref => linkTapes(session, ref, plan.records));
       } finally { merging = false; }
     };
-    const upload = async (prefix, text, command, args) => {
+    const upload = async (prefix, text, command, args, link = null) => {
       try {
         const bytes = new TextEncoder().encode(text);
         const file = prefix + crypto.randomUUID();
-        const op = await writeChunked({ os, session, operationId: 'sim.tape.' + file, file, blob: new Blob([bytes]), closed: () => !valid(), visibility,
+        const op = await writeChunked({ os, session, operationId: 'sim.tape.' + file, file, blob: new Blob([bytes]), closed: () => !valid(), visibility, link,
           wm: { command, arguments: { id: current.id, ...args, point: { file, size: bytes.length, digest: await fingerprint(bytes) } } } });
         await op.materialized();
       } catch (err) {

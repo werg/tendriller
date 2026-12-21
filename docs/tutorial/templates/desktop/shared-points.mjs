@@ -54,18 +54,22 @@ export async function readPoint(os, build, branch, point, session = null) {
 
 /**
  * Persist `blob` in Chronolog CAS and submit the `wm` command carrying its `content` reference.
+ * `link(ref)`, when given, puts a CAS node linking the blob and other content and resolves to its
+ * hash: the point names it (`node`) and the write declares it, so the log holds it with the write.
  * Resolves to the submitted operation annotated with `{ contentRef }`.
  */
-export async function writeChunked({ session, operationId, blob, wm, closed = () => false, preview = null, visibility = null }) {
+export async function writeChunked({ session, operationId, blob, wm, closed = () => false, preview = null, visibility = null, link = null }) {
   const ref = await putContentBlob(session, blob, visibility);
+  const node = link ? await link(ref) : null;
   if (closed()) throw Error('Window closed.');
   const wmWithRef = wm?.arguments?.point && typeof wm.arguments.point === 'object'
-    ? { ...wm, arguments: { ...wm.arguments, point: { ...wm.arguments.point, content: ref } } }
+    ? { ...wm, arguments: { ...wm.arguments, point: { ...wm.arguments.point, content: ref, ...(node && { node }) } } }
     : wm;
   const op = await session.submit({
     operationId,
     attest: true,
     updates: [{ topic: 'wm', command: wmWithRef.command, input: wmWithRef }],
+    ...(node && { content: [node] }),
     ...(preview && { preview: { ...preview, topic: 'wm' } }),
   });
   if (session.content.unpublished > 0 && typeof session.sync === 'function') {

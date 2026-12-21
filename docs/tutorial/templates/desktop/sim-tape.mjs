@@ -7,7 +7,7 @@ import { decodePoint, fingerprint } from './app-saves.mjs';
 import { putContentBlob, readChunks } from './shared-points.mjs';
 import { captureRecording } from './sim-recording.mjs';
 
-const { tapeText } = simulationLedger({}, null);
+const { tapeText, indexNode } = simulationLedger({}, null);
 const int = Number.isSafeInteger;
 
 /** Readers over `os` (and optional `session` for CAS-backed points) for matches with segment length `S`. */
@@ -102,6 +102,18 @@ export async function recordMatch({ os, session = null, app, profile, win, peopl
   } : null;
   return captureRecording({ app, profile, windowId: win.id, base: { tick: base.tick, digest: base.snap?.state ?? null, point },
     segments, until, finals: sealedFinals(sim), people, savedBy, savedAtMs });
+}
+
+/**
+ * Put the CAS node of a merged tape whose index file is `content` and which merges `records`
+ * (simulationLedger indexNode) through the page's owner (`content.link`): it links the index file
+ * and what retains each record, so whatever retains it retains every tape below it. Public: it
+ * holds a fixed tag and links, nothing private. Resolves to its hash, the merge's `point.node`.
+ */
+export async function linkTapes(session, content, records) {
+  const node = indexNode(content, records);
+  if (!node) throw Error('A tape to merge has no content reference.');
+  return session.extensions.call('content.link', [node.bytes, node.links]);
 }
 
 /**

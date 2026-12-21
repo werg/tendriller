@@ -46,7 +46,11 @@
 // seat merges up to MERGE_MAX consecutive ones into an index file listing them (`merge`, one level
 // up). The reducer checks each file's digest against text it builds itself (the inline segments,
 // or the records being merged), and readers check every file they fetch against its record's
-// digest, so a merged history reads back exactly as sealed.
+// digest, so a merged history reads back exactly as sealed. A merged record also names a CAS node
+// (`node`) linking its index file and the files it merged (their nodes, for merged ones): its write
+// declares that node, so the log holds it, and whatever retains the newest index retains the whole
+// history below it in Chronolog's mark-and-sweep over explicit links, the merged-away records gone
+// from the window and their facts pruned or not. The reducer checks that hash too.
 
 const SNAPSHOT_RING = 512;
 
@@ -444,9 +448,42 @@ export function simulationLedger(profiles, sha256) {
   const tapeText = (from, to, segments) => JSON.stringify(['chronolog-sim-tape/v2', from, to, segments]);
   /** A tape record as the ledger keeps it (and as an index file lists it). */
   const tapeRecord = r => ({ from: r.from, to: r.to, file: r.file, size: r.size, digest: r.digest,
-    ...(r.content !== undefined && { content: r.content }), ...(r.level && { level: r.level }) });
+    ...(r.content !== undefined && { content: r.content }), ...(r.level && { level: r.level, node: r.node }) });
   /** A merged tape (level n): the consecutive records it replaces, covering [from, to). */
   const indexText = (from, to, records) => JSON.stringify(['chronolog-sim-tape-index/v1', from, to, records.map(tapeRecord)]);
+  /** The CAS root a content reference names: a public blob's hash, private content's manifest id. */
+  const contentRoot = c => {
+    const root = typeof c === 'string' ? c : c?.profile === 'authored-content-v1' ? c.id : c?.hash;
+    return SHA_RE.test(root ?? '') ? root : null;
+  };
+  /**
+   * A merged tape's CAS node, `{ bytes, links }`: it links its index file (`content`) and what
+   * retains each record merged (a merged one's node, else its file), so retaining it retains all
+   * they hold. Its bytes are a fixed tag: the links say everything and the tag reveals nothing of a
+   * private match. Null when a reference names no CAS root.
+   */
+  function indexNode(content, records) {
+    const links = [contentRoot(content), ...records.map(r => r.node ?? contentRoot(r.content))];
+    return links.every(Boolean) ? { bytes: 'chronolog-sim-tape-links/v1', links } : null;
+  }
+  /**
+   * Chronolog's CAS node hash (computeCasHash) of ASCII `bytes` linking `links`: SHA-256 of the
+   * 'chronolog/cas/v1' domain prefix and canonical CBOR [bytes, sorted unique link hashes].
+   */
+  function casHash(bytes, links) {
+    const out = [], domain = 'chronolog/cas/v1';
+    const head = (major, n) => n < 24 ? out.push(major << 5 | n) : n < 256 ? out.push(major << 5 | 24, n) : out.push(major << 5 | 25, n >> 8, n & 255);
+    out.push(0, 0, 0, domain.length, ...[...domain].map(c => c.charCodeAt(0)), 0, 0x82);
+    head(2, bytes.length);
+    out.push(...[...bytes].map(c => c.charCodeAt(0)));
+    const sorted = [...new Set(links)].sort();
+    head(4, sorted.length);
+    for (const h of sorted) {
+      head(2, 32);
+      for (let i = 0; i < 64; i += 2) out.push(parseInt(h.slice(i, i + 2), 16));
+    }
+    return sha256(new Uint8Array(out));
+  }
   const fail = code => ({ ok: false, code });
   function validRuns(p, runs) {
     if (!Array.isArray(runs) || !runs.length || runs.length > p.segment || JSON.stringify(runs).length > RUNS_MAX) return false;
@@ -555,7 +592,8 @@ export function simulationLedger(profiles, sha256) {
 
   /**
    * Merge the consecutive tape records covering [from, to) into one index file one level above the
-   * highest of them. Sealed history never changes, so neither does what it reads back as.
+   * highest of them. Sealed history never changes, so neither does what it reads back as. The write
+   * names its CAS node (`point.node`, indexNode), so its history stays retained through the node.
    */
   function merge(w, a, author) {
     const p = profiles[w.appName], sim = w.sim;
@@ -567,9 +605,10 @@ export function simulationLedger(profiles, sha256) {
     const records = sim.tape.slice(i, j + 1);
     const level = 1 + Math.max(...records.map(r => r.level ?? 0));
     if (level > LEVEL_MAX) return fail('wm:sim_invalid');
-    const text = indexText(from, to, records);
+    const text = indexText(from, to, records), node = indexNode(point.content, records);
     if (point.digest !== sha256(text) || point.size !== text.length) return fail('wm:sim_tape_mismatch');
-    const merged = tapeRecord({ from, to, file: point.file, size: point.size, digest: point.digest, content: point.content, level });
+    if (!node || point.node !== casHash(node.bytes, node.links)) return fail('wm:sim_tape_mismatch');
+    const merged = tapeRecord({ from, to, file: point.file, size: point.size, digest: point.digest, content: point.content, level, node: point.node });
     return { ok: true, w: { ...w, sim: { ...sim, tape: [...sim.tape.slice(0, i), merged, ...sim.tape.slice(j + 1)] } } };
   }
 
@@ -703,5 +742,5 @@ export function simulationLedger(profiles, sha256) {
     return { ok: true, w: { ...w, seats, epoch: w.epoch + 1 }, slot };
   }
 
-  return { tapeText, indexText, open, input, tape, merge, snapshot, fork, adopt, seat, stale, validRuns };
+  return { tapeText, indexText, indexNode, open, input, tape, merge, snapshot, fork, adopt, seat, stale, validRuns };
 }
