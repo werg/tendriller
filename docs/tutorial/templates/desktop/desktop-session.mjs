@@ -11,7 +11,7 @@ export { packageShelf, enablePackage } from './portable-apps.mjs';
 export { sharedGui } from './shared-gui.mjs';
 export { notebookKernels } from './notebook-host.mjs';
 import * as provisionalProc from '@tendriller/kit/helpers/provisional-proc';
-export const { terminalJobUpdates, roomProcessPermissions, submitProcessWindow } = provisionalProc;
+export const { terminalJobUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal } = provisionalProc;
 export const roomTemplatePermissions = provisionalProc.roomTemplatePermissions ?? ((guests, rules) => ({
   ...roomProcessPermissions(guests, rules), deliver: 'admins', signal: 'admins',
 }));

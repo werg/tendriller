@@ -8,7 +8,7 @@
 //   describeWrite(submission)                        what a person calls the write ("Fork “pi”")
 //   refusalWords(code, explain)                      { title, next, code } for a refusal code
 //   refusalLog({ limit })                            the refusals this tab saw, newest first
-//   refusedError(code) / alreadyTold(error)          a refused followed write, for its caller to throw
+//   alreadyTold(error)                               whether this tab told the refusal `error` came from
 
 import { isProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { backgroundWrite } from './machine-timeline.mjs';
@@ -74,21 +74,42 @@ const typedInput = u => isProcessTreeTopic(u?.topic) && (PROCESS_INPUT.has(comma
   commandOf(u) === 'signal' && TERMINAL_SIGNALS.has(argsOf(u).signal) && argsOf(u).immediate !== true);
 const typedOnly = submission => submission?.updates?.length > 0 && submission.updates.every(typedInput);
 
+// The writes followRefusals follows: each one's submission and the refusals its caller expects
+const followed = new WeakMap();
+// Whether followRefusals tells `verdict`, the `materialized()` outcome of `submission`, as it comes:
+// a refusal, unless background work (told where it was made), typed input (its terminal tells it)
+// or a refusal the caller expected and handles itself
+const tellsAtOnce = (submission, verdict, expected) => verdict?.outcome === 'rejected'
+  && !backgroundWrite(submission) && !typedOnly(submission) && !expected?.(verdict.rejectionCode);
+
+/**
+ * Whether the person was told of the refusal `error` comes from, so the caller's own error report
+ * stays quiet instead of telling it twice. `error` is a refused write's (proc-operation.mjs
+ * writeRefusal: its `operation` and `verdict`); false for any other failure.
+ */
+export function alreadyTold(error) {
+  const write = followed.get(error?.operation);
+  return Boolean(write) && tellsAtOnce(write.submission, error.verdict, write.expected);
+}
+
 /**
  * `session` with every write it returns (`submit`, `command`, `write`) followed: a write
  * refused when this device folds it, or accepted here and refused later by the page's service,
  * calls `onRefused({ id, label, code, title, next, late })` once. `late` is true when this
- * device had shown the write. Reads and everything else pass through.
+ * device had shown the write. A caller that handles some refusals itself (it tries something
+ * else) says which, `submit(submission, { expected: code => … })`, and those are not told. Reads
+ * and everything else pass through.
  */
 export function followRefusals(session, { onRefused, explain } = {}) {
   const report = (op, submission, outcome, late) => {
     if (outcome?.outcome !== 'rejected') return;
     onRefused?.({ id: op.id, label: describeWrite(submission), late, ...refusalWords(outcome.rejectionCode, explain) });
   };
-  const follow = (op, submission) => {
+  const follow = (op, submission, expected = null) => {
     if (!op || typeof op.materialized !== 'function' || backgroundWrite(submission)) return op;
+    followed.set(op, { submission, expected });
     void Promise.resolve().then(() => op.materialized()).then(done => {
-      if (done?.outcome === 'rejected') return typedOnly(submission) ? undefined : report(op, submission, done, false);
+      if (done?.outcome === 'rejected') return tellsAtOnce(submission, done, expected) ? report(op, submission, done, false) : undefined;
       // A provisional acceptance: the service's verdict may still refuse it (a listener, never a wait)
       if (typeof op.finalized === 'function') return op.finalized().then(final => report(op, submission, final, true));
     }).catch(() => {});
@@ -99,7 +120,7 @@ export function followRefusals(session, { onRefused, explain } = {}) {
     get(target, property) {
       const value = Reflect.get(target, property, target);
       if (typeof value !== 'function') return value;
-      if (property === 'submit') return async submission => follow(await value.call(target, submission), submission);
+      if (property === 'submit') return async (submission, { expected = null } = {}) => follow(await value.call(target, submission), submission, expected);
       if (property === 'command') return async (name, args, options) => follow(await value.call(target, name, args, options), asSubmission(name, args, options));
       if (property === 'write') return async (topic, name, args, options) => follow(await value.call(target, topic, name, args, options),
         { ...options, updates: [{ topic, command: name, input: { command: name, arguments: args } }] });
@@ -107,16 +128,6 @@ export function followRefusals(session, { onRefused, explain } = {}) {
     },
   });
 }
-
-const TOLD = Symbol('refusal told');
-/**
- * The error a caller throws for a followed write its session refused (`materialized()` says
- * rejected): `followRefusals` has told it already, with a toast and in the tray, so
- * `alreadyTold(error)` lets the caller's error report stay quiet instead of telling it twice. Its
- * message is the refusal code, as before, for callers that look at it.
- */
-export const refusedError = code => Object.assign(new Error(String(code ?? 'refused')), { code: code ?? 'refused', [TOLD]: true });
-export const alreadyTold = error => Boolean(error?.[TOLD]);
 
 /** The refusals this tab saw, newest first, at most `limit`; `subscribe(fn)` hears each new one. */
 export function refusalLog({ limit = 20, now = () => Date.now() } = {}) {

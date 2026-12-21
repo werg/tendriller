@@ -6,7 +6,7 @@
  */
 
 import { interactionUpdates, procBasis, processNotSent, sameProcBasis } from './proc-operation.mjs';
-export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTemplatePermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal } from './proc-operation.mjs';
+export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTemplatePermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal, writeRefusal } from './proc-operation.mjs';
 
 export const PROVISIONAL_SIGNAL_FORMAT = 'chronolog-provisional-proc/v1';
 

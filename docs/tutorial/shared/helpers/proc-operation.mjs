@@ -34,6 +34,16 @@ export {
 };
 
 /**
+ * The error for a write the log refused: processRefusal's (`outcome: 'rejected'`, the refusal code
+ * as its message), carrying where it came from: `operation`, the write the session returned, and
+ * `verdict`, its `materialized()` outcome. A page that tells refusals as they come can then
+ * recognise one it told already (the Desktop's refused-writes.mjs alreadyTold).
+ */
+export function writeRefusal(verdict, { operation = null, fallback = 'refused' } = {}) {
+  return Object.assign(processRefusal(verdict?.rejectionCode ?? fallback), { verdict: verdict ?? null, operation });
+}
+
+/**
  * The signed session is the receipt source. The browser journal keeps only
  * enough intent to resume an interrupted submit with the same operation ID.
  */
@@ -198,7 +208,7 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
         () => new Error('Receipt lookup timed out.'),
       ).catch(() => null);
       if (['rejected', 'excluded', 'conflicted'].includes(result?.status)) {
-        throw processRefusal(result.inspection.materialized?.rejectionCode ?? `proc:${result.status}`);
+        throw writeRefusal(result.inspection.materialized, { fallback: `proc:${result.status}` });
       }
       if (result?.status === 'accepted' || success(result?.inspection?.materialized)) return result.inspection.materialized;
       // The session took custody of the operation (`observe` already transitioned it to `stored` and
@@ -289,7 +299,7 @@ export async function submitProcessWindow(session, proc, window, operationId) {
   const ref = await session.submit({ domain: 'os', operationId, attest: true, updates: [proc, open] });
   const result = await ref.materialized();
   if (result.outcome !== 'accepted' || result.conflictRecorded) {
-    throw processRefusal(result.rejectionCode ?? 'Shared app creation was refused.');
+    throw writeRefusal(result, { operation: ref, fallback: 'Shared app creation was refused.' });
   }
   return result;
 }

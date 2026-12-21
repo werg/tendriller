@@ -38,7 +38,7 @@ import {
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { INLINE_APP_IDS, appManifestOf } from './app-manifest.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow, rememberedOpens } from './observed-window.mjs';
-import { alreadyTold, followRefusals, mountRefusals, refusalLog, refusalWords, refusedError } from './refused-writes.mjs';
+import { alreadyTold, followRefusals, mountRefusals, refusalLog, refusalWords } from './refused-writes.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { sessionBuilds } from '@tendriller/kit/helpers/builds-session';
 import { sessionPreviews } from '@tendriller/kit/helpers/previews';
@@ -155,7 +155,7 @@ const boot = async () => {
   mountActivityHud(activity);
   const bootActivity = activity.start('Chronolog OS', { detail: 'Connecting to workspace…' });
   let session, os, configuration, signInUrl, processStorage;
-  let terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
+  let terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   // Launches asked for before the workspace opens: their controls pulse and a toast offers Cancel (launch-queue.mjs)
@@ -413,12 +413,13 @@ const boot = async () => {
   // A refused shared write is told once, where followRefusals tells it (toast and tray)
   const reportError = error => { if (!alreadyTold(error)) void showFailure(error, { status: $('status') }); };
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
-  async function submitShared(updates) {
+  // `expected(code)`: refusals the caller handles itself (followRefusals does not tell them)
+  async function submitShared(updates, { expected = null } = {}) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
-      const op = await session.submit({ domain: resolveDesktopDomain(session), attest: true, updates });
+      const op = await session.submit({ domain: resolveDesktopDomain(session), attest: true, updates }, { expected });
       const done = await op.materialized();
-      if (done.outcome !== 'accepted') throw refusedError(done.rejectionCode);
+      if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op, fallback: 'Shared update refused.' });
       await live.refresh();
     }, { detail: 'Syncing change…' });
   }
@@ -434,7 +435,7 @@ const boot = async () => {
     return activity.track('Workspace', async () => {
       const op = await session.command(name, args, { operationId: `wm.${name}.${crypto.randomUUID()}` });
       const done = await op.materialized();
-      if (done.outcome !== 'accepted') throw refusedError(done.rejectionCode);
+      if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op, fallback: 'wm_refused' });
       await live.refresh();
     }, { detail: 'Updating desktop…' });
   }
@@ -502,11 +503,14 @@ const boot = async () => {
     }
     const target = { id: win.id, order: win.order };
     if (!ends || !ownsWindowAndJob(win)) return wmCommand('closeWindow', target);
+    // Someone else's process may not be ours to end: then the window closes alone (Process
+    // Manager lists the process without one), and the refusal that says so is no news to tell
+    const denied = code => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');
     try {
-      await submitShared([command('wm', 'closeWindow', { ...target, pid: win.pid }), command(win.procTopic ?? processTreeTopic(win.pid), 'signal', { pid: win.pid, signal: 'SIGKILL' })]);
+      await submitShared([command('wm', 'closeWindow', { ...target, pid: win.pid }), command(win.procTopic ?? processTreeTopic(win.pid), 'signal', { pid: win.pid, signal: 'SIGKILL' })],
+        { expected: denied });
     } catch (error) {
-      // Someone else's process: close the window only. Process Manager lists the process without one.
-      if (!/denied|permission|unauthori[sz]ed/i.test(error.message)) throw error;
+      if (!denied(error.message)) throw error;
       await wmCommand('closeWindow', target);
     }
   }
@@ -1844,6 +1848,7 @@ const boot = async () => {
   function launchProcApp(name,options) {
     return progress(name, report=>startProcApp(name,options,report)).catch(error=>{ reportError(error); return null; });
   }
+  // Errors go to the caller, which tells them once (launchProcApp's report, or the terminal that ran it)
   async function startProcApp(appName, { kind, tty = null, args = [], forceLocal = false, forceShared = false },report) {
     const appSpec = snapshot.wm?.apps?.[appName];
     if (!appSpec) throw Error('This program is unavailable on the current machine.');
@@ -1854,41 +1859,28 @@ const boot = async () => {
     const isLocal = forceLocal || (!forceShared && !sharedScope());
     report(isLocal ? 'Starting private process…' : 'Starting shared process…');
     if (isLocal) {
-      const id = `local-${pid}`;
-      try {
-        await localJob.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty, args });
-        openLocalWorkspaceApp(id, appName, kind, { appName, pid, procTopic: processTreeTopic(pid) });
-        return { pid, isLocal: true };
-      } catch (err) {
-        console.error('[sandbox launch failed]', appName, err);
-        $('status').textContent = `Could not start ${appName}: ${err?.message ?? err}`;
-        throw err;
-      }
+      await localJob.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty, args });
+      openLocalWorkspaceApp(`local-${pid}`, appName, kind, { appName, pid, procTopic: processTreeTopic(pid) });
+      return { pid, isLocal: true };
     }
     const id = `win-${pid}`;
     localFocusedId = id;
-    try {
-      const guests = await admissionCache.guests();
-      await submitProcAndWindow(
-        command(processTreeTopic(pid), 'spawn', {
-          pid,
-          descriptorRef: appSpec.descriptorRef,
-          lifecycle: 'resident',
-          ...(tty ? { tty } : {}),
-          ...(args.length ? { args } : {}),
-          halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 12_000_000, quantumFuel: 6_000_000 },
-          permissions: roomProcessPermissions(guests),
-          entry: '_start',
-          wasi: true,
-        }),
-        { id, title: appName, kind, appName, pid },
-      );
-      return { pid, isLocal: false };
-    } catch (err) {
-      console.error('[shared launch failed]', appName, err);
-      reportError(err);
-      throw err;
-    }
+    const guests = await admissionCache.guests();
+    await submitProcAndWindow(
+      command(processTreeTopic(pid), 'spawn', {
+        pid,
+        descriptorRef: appSpec.descriptorRef,
+        lifecycle: 'resident',
+        ...(tty ? { tty } : {}),
+        ...(args.length ? { args } : {}),
+        halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 12_000_000, quantumFuel: 6_000_000 },
+        permissions: roomProcessPermissions(guests),
+        entry: '_start',
+        wasi: true,
+      }),
+      { id, title: appName, kind, appName, pid },
+    );
+    return { pid, isLocal: false };
   }
 
   // One launcher by id (desktop-scenes.mjs): the desktop's own windows, bundled GUI apps and the
@@ -2542,7 +2534,7 @@ const boot = async () => {
     activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
     window.tendril?.transport?.install?.(attachment.session);
-    ({terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
+    ({terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
     // Internet access for this account's own programs: asked here, fetched by this browser.
     const httpOrigins = runtime.rememberedOrigins(processStorage.storage);
