@@ -21,6 +21,7 @@ import { addActivity } from "./activity";
 import { deleteAgentGrant, mirroredAgents, notifyRosterChanged, operatorAgents, pageAgents, putAgentGrant, setPrimaryAgent } from "./agent-grants";
 import { createJoinCode, listAccountAgents } from "./agents";
 import { handlePageMcp } from "./mcp-participant";
+import { handlePublicPageMcp } from "./mcp-public";
 import { handleHomeAccountRequest } from "./home-account-api";
 import { handleUpstreamRequest, PUBLIC_CORS_HEADERS, withPublicCors } from "./upstream-hints";
 import { accountCanManageTeamPage, handleTeamHomeRequest } from "./teams";
@@ -94,12 +95,19 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   // cannot distinguish a hostile sibling origin.
   const upgrade = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
   const shareTargetFallback = rest === "_tendril/share-target" && req.method === "POST";
+  const publicPageMcp = rest === "_tendril/mcp";
   const isPublicCorsReadPath = rest.startsWith("_publications/");
   const publicCorsPreflight = req.method === "OPTIONS" && isPublicCorsReadPath;
   const writes = (req.method !== "GET" && req.method !== "HEAD" && !shareTargetFallback && !publicCorsPreflight) || upgrade;
   if (writes) {
     const expected = req.headers.get("x-tendril-origin");
-    if (!expected || req.headers.get("Origin") !== expected) throw new HttpError(403, "bad_origin", "Request must originate from this tendril");
+    const originHeader = req.headers.get("Origin");
+    // Non-browser MCP clients call POST/DELETE /_tendril/mcp with no Origin header; browsers still must match this tendril's origin.
+    if (publicPageMcp && originHeader === null) {
+      // Strictly gated inside handlePublicPageMcp on openPublic + write-anonymous.
+    } else if (!expected || originHeader !== expected) {
+      throw new HttpError(403, "bad_origin", "Request must originate from this tendril");
+    }
   }
   const denyLocal = async () => pageAccessDenied(t.db.get<string | null>("owner_account", null)
     && await t.checkPagePolicy() === "page" ? 403 : 401);
@@ -169,6 +177,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
         page_url: pageUrl,
         service_origin: origin,
         mcp_url: `${origin}/mcp`,
+        ...(principal.openPublic ? { public_mcp_url: `${pageUrl}_tendril/mcp` } : {}),
         join_endpoint: `${pageUrl}_tendril/agents/join`,
         guide_url: `${pageUrl}AGENTS.md`,
         transitory: isTransitoryRoom(t),
@@ -184,8 +193,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
           chat: "agent/chat",
         },
         mcpTools: {
-          observe: ["describe_application", "desktop_snapshot", "page_env_inspect", "page_fs", "query_application", "query_sql", "agent_feed"],
-          act: ["page_os_exec", "page_fs", "page_fork_and_test", "page_build", "desktop_open_app", "desktop_draw_excalidraw", "desktop_notebook_run", "call_application_command", "agent_message"],
+          observe: ["describe_application", "desktop_snapshot", "page_env_inspect", "page_fs", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
+          act: ["announce_presence", "page_os_exec", "page_fs", "page_fork_and_test", "page_build", "desktop_open_app", "desktop_draw_excalidraw", "desktop_notebook_run", "call_application_command", "agent_message"],
           adminUpgrade: ["page_env_apply", "page_package_install"],
         },
         cliCommands: [
@@ -237,6 +246,9 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === 'manage') {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleManagement(t, req, base, principal);
+  }
+  if (sub === 'mcp') {
+    return handlePublicPageMcp(t, req, principal);
   }
   if (sub === 'mcp/grants' || sub === 'mcp/connect' || /^mcp\/[A-Za-z0-9_-]{1,128}$/.test(sub)) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');

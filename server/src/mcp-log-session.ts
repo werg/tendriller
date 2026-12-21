@@ -180,6 +180,59 @@ export function deleteHostedDevice(t: Tendril, grantId: string): void {
   t.db.run('DELETE FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix));
 }
 
+export interface PublicGuestIdentityMaterial {
+  readonly signingSeed: Uint8Array;
+  readonly wrapSeed: Uint8Array;
+  readonly store: MemoryBytesStore;
+}
+
+/**
+ * Run `work` as an ephemeral anonymous guest against an open-write (`write-anonymous`) page's
+ * public Chronolog log inside the Durable Object — zero account, zero OAuth, zero disk secrets.
+ * The caller caches `material` in RAM per `Mcp-Session-Id` so repeated tool calls share one
+ * guest signing identity and warm device store.
+ */
+export async function withPublicGuestLogSession<T>(
+  t: Tendril,
+  material: PublicGuestIdentityMaterial,
+  work: (app: LogApplicationSession, store: BytesStore) => Promise<T>,
+): Promise<T> {
+  const logId = pageLogId(t);
+  if (logId === null) {
+    throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: open it once in a browser first.');
+  }
+  const service = logServiceHost(t).service;
+  const identity = createLogIdentity({
+    signingSeed: material.signingSeed.slice(),
+    wrapSeed: material.wrapSeed.slice(),
+  });
+  const app = await LogApplicationSession.open({
+    genesis: await service.genesisOf(logId),
+    identity,
+    host: service,
+    store: material.store,
+    bootAuthenticated: false,
+    builtins: isolateBuiltins(),
+    sandbox: hostedReducerSandbox(),
+    derive: { policy: { mode: 'execute' }, attest: false },
+    prefetch: false,
+    syncIntervalMs: 0,
+    now: () => t.now(),
+    writeTarget: 'family',
+  });
+  try {
+    await app.sync();
+    await app.caughtUp();
+    const value = await work(app, material.store);
+    await app.sync();
+    return value;
+  } finally {
+    await app.close().catch(() => {});
+    identity.signingSeed.fill(0);
+    identity.wrapSecretKey.fill(0);
+  }
+}
+
 async function digestHex(bytes: Uint8Array): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   let out = '';

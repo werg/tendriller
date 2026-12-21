@@ -84,7 +84,12 @@ function privateDirectory(dir) {
 }
 
 function ensurePrivateDirectory(dir) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    if (error && (error.code === 'EPERM' || error.code === 'EACCES' || error.code === 'EROFS')) return false;
+    throw error;
+  }
   return privateDirectory(dir);
 }
 
@@ -252,6 +257,11 @@ function registerFallbackResolver(cacheDir) {
 }
 
 async function main() {
+  // Honor sandbox/corporate proxy env vars automatically in the standalone SEA binary.
+  if (process.env.NODE_USE_ENV_PROXY === undefined &&
+      (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy)) {
+    process.env.NODE_USE_ENV_PROXY = '1';
+  }
   const { cacheDir } = hydrateRuntime();
   const binDir = ensureMultiCallBinDir(cacheDir);
   process.env.TENDRIL_SEA = '1';

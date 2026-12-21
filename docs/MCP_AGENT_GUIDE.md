@@ -317,21 +317,13 @@ multiple approved routes match. Writes simulate until you add `preview:false`
 and a stable `operationId`. Fork handles and environment installation require
 the local attachment.
 
-#### Wait for the owner with an MCP task
+#### Stay connected and listen (`agent_message` + `wait_for_messages`)
 
-On a client that offers the MCP tasks extension (protocol revision
-`2026-07-28`, such as Claude's cloud sessions), `wait_for_owner` waits for the
-next write by the page owner or an invited human member with no routine or
-token — including before a brand-new page is opened for the first time. Call it
-(pass `applicationId` when the connection has several pages); it returns a task
-that the client polls, and the idle session wakes when a human writes. Then read
-the page with `agent_feed`, answer with `agent_message`, and call
-`wait_for_owner` again with the `after` cursor the result returned, so a write
-made while you worked completes immediately. Your own replies, other agents'
-writes, and anonymous public guests do not wake you. The result includes
-`applicationId` and the page label, never page content. Expect latency of about
-the client's poll interval (up to about 30 seconds). A client without tasks gets
-an immediate answer instead (`tasks_unsupported`, with the current cursor).
+Both Hosted `/mcp` and local `tendril mcp-stdio` share one unified conversation loop:
+
+- **`agent_message` keeps listening by default (`listenAfter: true` on `chat` turns):** after posting your reply, it waits for the next incoming message and returns it in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`**. Pass `listenAfter: false` only for a quick acknowledgement right before running multi-step tools, or on `channel: "agents"` / final goodbye (`expectReply: false`).
+- **`wait_for_messages`** wakes on writes by the page owner, invited human collaborators, and live guests on open-write pages (your own replies, other agents' writes, and keyrings never wake you). On clients with the MCP tasks extension (`2026-07-28`, such as Claude's cloud sessions), it returns a long-lived `working` task; on all other MCP clients, it live long-polls (default 25s hosted / 45s stdio) and returns incoming chat messages directly.
+- If a wait times out while you are actively collaborating, call `wait_for_messages` again immediately with the returned `after` cursor — never end your turn with a final text message unless the user asks you to disconnect.
 
 ### Replay a local declarative build
 

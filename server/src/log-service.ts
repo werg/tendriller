@@ -41,6 +41,7 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
 import { keyringIdentity } from '../../contract/keyring.mjs';
+import { notifyPageLogWrite } from './mcp-wait';
 import type { Tendril } from './tendril';
 import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
@@ -370,6 +371,7 @@ const PUSH_RECHECKS = 3;
 
 /** Push a relayed frame or a `$log` notice to the page's signal sockets it is for (a `$log` notice joins the ring, which a reconnecting socket catches up from). */
 export async function pushSignal(tendril: Tendril, logId: string, signal: RelayedSignal): Promise<void> {
+  if (signal.topic === '$log') notifyPageLogWrite(tendril);
   const room = signalRoom(tendril);
   const item = signal.topic === '$log' ? room.append(signal) : signal;
   let listeners: { ws: WebSocket; key: string }[] = [];

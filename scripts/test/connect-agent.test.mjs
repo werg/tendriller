@@ -165,6 +165,7 @@ test(
       requestId,
       answer: 'Here is a greeting.',
       file: { name: 'hello.py', content: 'print("hello")' },
+      listenAfter: false,
     };
     assert.equal((await call('room_reply', answer)).queued, true);
     // The relay answer the page posts to the conversation (the request id stays with the request)

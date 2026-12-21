@@ -246,7 +246,7 @@ const capabilities = [
     keywords: ['ChatGPT', 'Claude', 'MCP', 'OAuth', 'remote commands', 'QuickJS', 'SQLite', 'zero plaintext keys'],
     owner: 'Tendriller Worker Durable Object with OAuth-token-wrapped ML-KEM-768 keys', availability: 'deployment-and-consent-required',
     imports: ['@tendriller/core'],
-    api: ['list_tendrils', 'describe_application', 'query_application', 'call_application_command', 'agents_list', 'agent_message', 'agent_feed'],
+    api: ['list_tendrils', 'describe_application', 'query_application', 'call_application_command', 'agents_list', 'agent_message', 'agent_feed', 'wait_for_messages'],
     guide: '/docs/CHATGPT_INTEGRATION.md', example: 'docs/CLOUDFLARE_ASSISTANT.md',
     boundary: 'Opt-in per page and OAuth grant. Signing and epoch keys are ML-KEM-768-sealed at rest and unwrapped strictly in RAM from the caller OAuth Bearer token. Runs the page’s own hash-pinned reducer ES Modules in QuickJS-NG + sqlite-cas.wasm with zero separate domain.js bundle.' },
   { id: 'verified-observations', title: 'Share a result another page or anyone can verify (verified observations, outbox, static verifier)',

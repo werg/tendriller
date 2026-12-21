@@ -920,7 +920,7 @@ it('hosted MCP discovers approved process routes, previews and commits a single 
   expect((await call('page_proc_list')).value.value).toEqual([input]);
 });
 
-// ── wait_for_owner as an MCP task (server/src/mcp-wait.ts) ──
+// ── wait_for_messages as an MCP task and live long-poll (server/src/mcp-wait.ts) ──
 
 const WAIT_NOTES_MODULE = `export default {
   reduce(state, tx, ctx) {
@@ -970,7 +970,7 @@ async function waitFixture(t: { onTestFinished(fn: () => unknown): void }) {
     const body = response.status === 401 ? null : await response.json() as any;
     return { response, body, result: body?.result, error: body?.error };
   };
-  const wait = (args: Record<string, unknown> = {}, options: { tasks?: boolean } = {}) => rpc('tools/call', { name: 'wait_for_owner', arguments: args }, options);
+  const wait = (args: Record<string, unknown> = {}, options: { tasks?: boolean } = {}) => rpc('tools/call', { name: 'wait_for_messages', arguments: args }, options);
   const get = (taskId: string, token?: string | null) => rpc('tasks/get', { taskId }, { token });
   let n = 0;
   /** The owner's device writes a note (as the owner's account) and pushes it to the page log. */
@@ -991,28 +991,39 @@ async function waitFixture(t: { onTestFinished(fn: () => unknown): void }) {
   return { f, issued, hosted, applicationId, call, rpc, wait, get, ownerWrites, settle };
 }
 
-it('wait_for_owner answers at once without MCP tasks, and as a task with them that completes only on an owner write', async t => {
+it('wait_for_messages live long-polls without MCP tasks, and runs as a task with them that completes only on a human write', async t => {
   const w = await waitFixture(t);
 
   // Advertised on 2026-07-28, and listed
   const discovered = await w.rpc('server/discover', {}, { tasks: false });
   expect(discovered.result.capabilities.extensions).toEqual({ 'io.modelcontextprotocol/tasks': {} });
   const listed = await w.rpc('tools/list', {});
-  const tool = listed.result.tools.find((item: { name: string }) => item.name === 'wait_for_owner');
+  const tool = listed.result.tools.find((item: { name: string }) => item.name === 'wait_for_messages');
   expect(tool.inputSchema.required).toEqual([]);
-  expect(tool.description).toContain('agent_feed');
+  expect(tool.description).toContain('agent_message');
 
-  // Without the tasks extension (an older protocol, or 2026-07-28 without it): an immediate, non-error result
-  const legacy = await mcpCall(w.f.settings, w.issued.access_token, 'wait_for_owner', {});
+  // Without the tasks extension: timeoutSeconds: 0 checks immediately and returns a clear continuation nudge
+  const legacy = await mcpCall(w.f.settings, w.issued.access_token, 'wait_for_messages', { timeoutSeconds: 0 });
   expect(legacy.result.isError).toBe(false);
-  expect(legacy.result.content[0].text).toContain('does not offer MCP tasks');
-  expect(legacy.result.structuredContent).toMatchObject({ waiting: false, reason: 'tasks_unsupported', pageId: w.f.page.id, ownerWrote: false });
+  expect(legacy.result.content[0].text).toContain('wait_for_messages');
+  expect(legacy.result.content[0].text).toContain('keep listening');
+  expect(legacy.result.structuredContent).toMatchObject({ status: 'timeout', timedOut: true, pageId: w.f.page.id, ownerWrote: false });
   const start = legacy.result.structuredContent.after as string;
-  const plain = await w.wait({}, { tasks: false });
-  expect(plain.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { ownerWrote: false, after: start } });
+  const plain = await w.wait({ timeoutSeconds: 0 }, { tasks: false });
+  expect(plain.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { status: 'timeout', timedOut: true, ownerWrote: false, after: start } });
 
-  // With it: a working task, no content
-  const made = await w.wait({ applicationId: w.applicationId });
+  // Live long-poll without MCP tasks wakes up as soon as the owner writes
+  const longPollPromise = mcpCall(w.f.settings, w.issued.access_token, 'wait_for_messages', { after: start, timeoutSeconds: 5 });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  await w.ownerWrites();
+  const woke = await longPollPromise;
+  expect(woke.result.isError).toBe(false);
+  expect(woke.result.structuredContent).toMatchObject({ applicationId: w.applicationId, pageId: w.f.page.id, ownerWrote: true });
+  const afterFirst = woke.result.structuredContent.after as string;
+  expect(afterFirst).not.toBe(start);
+
+  // With MCP tasks: a working task, no content
+  const made = await w.wait({ applicationId: w.applicationId, after: afterFirst });
   expect(made.response.status).toBe(200);
   expect(made.result).toMatchObject({ resultType: 'task', status: 'working', ttlMs: null, pollIntervalMs: 5000 });
   expect(made.result.content).toBeUndefined();
@@ -1028,8 +1039,8 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   const wrote = await w.call('call_application_command', { command: 'putNote', input: { id: 'h1', text: 'from hosted MCP' }, operationId: 'hosted-1' });
   expect(wrote.value, JSON.stringify(wrote.body)).toMatchObject({ materialized: { outcome: 'accepted' } });
   expect((await w.get(taskId)).result.status).toBe('working');
-  // The page now has entries after the cursor, none the owner's
-  expect((await w.wait({ after: start }, { tasks: false })).result.structuredContent.ownerWrote).toBe(false);
+  // The page now has entries after afterFirst, none the owner's
+  expect((await w.wait({ after: afterFirst, timeoutSeconds: 0 }, { tasks: false })).result.structuredContent.ownerWrote).toBe(false);
 
   // The owner writes: completed, with applicationId, normal tool result and no page content
   await w.ownerWrites();
@@ -1042,11 +1053,11 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   expect(text).toContain(`(${w.f.page.id})`);
   expect(text).toContain(`applicationId: "${w.applicationId}"`);
   expect(text).toContain('agent_feed');
-  expect(text).toContain('wait_for_owner again');
+  expect(text).toContain('wait_for_messages');
   expect(text).not.toContain('secret owner text');
   expect(text).not.toContain('from hosted MCP');
   const next = done.result.result.structuredContent.after as string;
-  expect(next).not.toBe(start);
+  expect(next).not.toBe(afterFirst);
   expect(text).toContain(`after: "${next}"`);
   // A repeat answers the same, and cancelling an already-completed task returns the completed state gracefully
   const repeat = await w.get(taskId);
@@ -1055,8 +1066,8 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   expect(cancelCompleted.response.status).toBe(200);
   expect(cancelCompleted.result).toEqual(done.result);
 
-  // Calling wait_for_owner with an older cursor after the owner already wrote completes immediately without creating a task
-  const caughtUp = await w.wait({ after: start });
+  // Calling wait_for_messages with an older cursor after the owner already wrote completes immediately without creating a task
+  const caughtUp = await w.wait({ after: afterFirst });
   expect(caughtUp.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { applicationId: w.applicationId, pageId: w.f.page.id, ownerWrote: true, after: next } });
   expect(caughtUp.result.content[0].text).toContain(`applicationId: "${w.applicationId}"`);
 
@@ -1065,7 +1076,7 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   expect(again.result.status).toBe('working');
   expect((await w.get(again.result.taskId)).result.status).toBe('working');
   // From the old cursor without tasks, the owner's write is already there
-  const old = await w.wait({ after: start }, { tasks: false });
+  const old = await w.wait({ after: afterFirst, timeoutSeconds: 0 }, { tasks: false });
   expect(old.result.structuredContent).toMatchObject({ applicationId: w.applicationId, ownerWrote: true });
   expect(old.result.content[0].text).toContain('agent_feed');
   await w.ownerWrites();
@@ -1076,7 +1087,7 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   expect(bad.result.isError).toBe(true);
 });
 
-it('wait_for_owner works even before the page owner first opens a new page log', async t => {
+it('wait_for_messages works even before the page owner first opens a new page log', async t => {
   const f = await hostFixture(), issued = await tokens(f);
   const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
   await inDO(f.page.id, d => { d.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; d.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
@@ -1109,8 +1120,8 @@ it('wait_for_owner works even before the page owner first opens a new page log',
     return { response, result: body?.result, error: body?.error };
   };
 
-  // Before the owner opens the page (no log yet): wait_for_owner returns a working task, not a 409 error
-  const started = await rpc('tools/call', { name: 'wait_for_owner', arguments: {} });
+  // Before the owner opens the page (no log yet): wait_for_messages returns a working task, not a 409 error
+  const started = await rpc('tools/call', { name: 'wait_for_messages', arguments: {} });
   expect(started.result).toMatchObject({ resultType: 'task', status: 'working' });
   const taskId = started.result.taskId as string;
   expect((await rpc('tasks/get', { taskId })).result.status).toBe('working');

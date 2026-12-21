@@ -31,8 +31,8 @@
     "nixWasiUpgrades": "admin"
   },
   "mcpTools": {
-    "observe": ["describe_application", "desktop_snapshot", "page_env_inspect", "page_fs", "query_application", "query_sql", "agent_feed"],
-    "act": ["page_os_exec", "page_fs", "page_fork_and_test", "page_build", "page_preview", "desktop_open_app", "desktop_draw_excalidraw", "desktop_notebook_run", "call_application_command", "agent_message"],
+    "observe": ["describe_application", "desktop_snapshot", "page_env_inspect", "page_fs", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
+    "act": ["announce_presence", "page_os_exec", "page_fs", "page_fork_and_test", "page_build", "page_preview", "desktop_open_app", "desktop_draw_excalidraw", "desktop_notebook_run", "call_application_command", "agent_message"],
     "adminUpgrade": ["page_env_apply", "page_package_install"]
   },
   "cliCommands": [

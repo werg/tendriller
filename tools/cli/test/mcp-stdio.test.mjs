@@ -279,3 +279,87 @@ test('page computer tools use the attached session and hide process input by def
   const unsupported = await mcp(owned, call('page_proc_deliver', { pid: 'watch', data: 'ping', preview: false }));
   assert.equal(unsupported.result.structuredContent.code, 'invalid_arguments');
 });
+
+test('initialize includes canonical listen-loop instructions and wait_for_messages / agent_message listenAfter hold the loop without replaying turns', async () => {
+  const init = await mcp({}, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+  assert.match(init.result.instructions, /listenAfter: true/u);
+  assert.match(init.result.instructions, /wait_for_messages/u);
+  assert.match(init.result.instructions, /Never end your turn/u);
+
+  const selfKey = 'a'.repeat(3904);
+  const humanKey = 'b'.repeat(3904);
+  const feedMessages = [
+    { author: humanKey, fromHandle: 'alice', operationId: 'old-1', atMs: 1000, channel: 'chat', room: 'main', text: 'older history' },
+  ];
+  const changeListeners = new Set();
+  const notifyChange = () => { for (const fn of [...changeListeners]) fn(); };
+
+  const session = {
+    identity: { publicKey: selfKey },
+    async query(name) {
+      assert.equal(name, 'agentFeed');
+      return { value: { messages: [...feedMessages], activity: [] } };
+    },
+    async command(name, input, { operationId }) {
+      assert.equal(name, 'agentMessage');
+      feedMessages.push({
+        author: selfKey,
+        fromHandle: 'claude',
+        operationId,
+        atMs: Date.now(),
+        channel: input.channel,
+        room: 'main',
+        text: input.text,
+      });
+      notifyChange();
+      const state = { ...stored(operationId), materialized: { outcome: 'accepted' } };
+      return { id: state.opId, operationId, inspect: () => state, materialized: async () => state.materialized };
+    },
+    async *changes({ signal }) {
+      while (!signal?.aborted) {
+        await new Promise((resolve) => {
+          const wake = () => { changeListeners.delete(wake); signal?.removeEventListener('abort', wake); resolve(); };
+          changeListeners.add(wake);
+          signal?.addEventListener('abort', wake, { once: true });
+        });
+        if (!signal?.aborted) yield { kind: 'change' };
+      }
+    },
+  };
+  const owned = { session };
+
+  // 1. agent_message defaults listenAfter: true on chat turns (auto-generating operationId if omitted),
+  //    skips older history & self messages, and wakes as soon as a human replies
+  const replyPromise = mcp(owned, call('agent_message', { text: 'Hello everyone!', timeoutSeconds: 5 }));
+  await new Promise(resolve => setTimeout(resolve, 40));
+  feedMessages.push({ author: humanKey, fromHandle: 'alice', operationId: 'msg-2', atMs: 2000, channel: 'chat', room: 'main', text: 'install lodash please' });
+  notifyChange();
+
+  const reply1 = await replyPromise;
+  assert.equal(reply1.result.isError, undefined);
+  assert.equal(reply1.result.structuredContent.listened, true);
+  assert.equal(reply1.result.structuredContent.listen.status, 'messages');
+  assert.equal(reply1.result.structuredContent.listen.messages.length, 1);
+  assert.equal(reply1.result.structuredContent.listen.messages[0].text, 'install lodash please');
+  assert.match(reply1.result.content[0].text, /Then listened \(listenAfter\)/u);
+  assert.match(reply1.result.content[0].text, /Do NOT call `wait_for_messages` first/u);
+  assert.match(reply1.result.content[0].text, /\[@alice\].*install lodash please/u);
+
+  // 2. Consumed turns are never replayed on a subsequent wait_for_messages
+  const idle = await mcp(owned, call('wait_for_messages', { timeoutSeconds: 0 }));
+  assert.equal(idle.result.structuredContent.status, 'timeout');
+  assert.equal(idle.result.structuredContent.timedOut, true);
+  assert.match(idle.result.content[0].text, /Call `wait_for_messages\(page: "notes"/u);
+
+  // 3. Explicit listenAfter: false (for a quick ack before running tools) returns immediately with a continuation nudge
+  const ack = await mcp(owned, call('agent_message', { text: 'Installing lodash now...', listenAfter: false }));
+  assert.equal(ack.result.structuredContent.listened, false);
+  assert.match(ack.result.content[0].text, /listenAfter: false/u);
+  assert.match(ack.result.content[0].text, /wait_for_messages/u);
+
+  // 4. channel: "agents" and expectReply: false default to listenAfter: false
+  const backchannel = await mcp(owned, call('agent_message', { channel: 'agents', text: 'handoff note' }));
+  assert.equal(backchannel.result.structuredContent.listened, false);
+  const goodbye = await mcp(owned, call('agent_message', { text: 'Goodbye!', expectReply: false }));
+  assert.equal(goodbye.result.structuredContent.listened, false);
+});

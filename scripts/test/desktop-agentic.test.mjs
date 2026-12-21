@@ -170,7 +170,8 @@ test('directAgentPrompt tailors 1-paste prompts for Claude Code, Antigravity, Co
     assert.match(prompt, /AGENTS\.md/u);
     assert.match(prompt, /JOIN-XYZ/u);
     assert.match(prompt, /desktop_snapshot/u);
-    assert.match(prompt, /tendril os env apply/u);
+    assert.match(prompt, /wait_for_messages/u);
+    assert.match(prompt, /listenAfter/u);
   }
   assert.ok(roomAgentSetup('antigravity', 'https://chronolog-os.tendriller.site')?.text.includes('chronolog-room'));
 });

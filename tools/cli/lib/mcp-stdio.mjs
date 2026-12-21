@@ -9,6 +9,18 @@ import { handleMcpBuildTool, isMcpBuildTool, unifiedBuildTools } from './mcp-bui
 import { findR0vm, handleMcpAdminTool, isMcpAdminTool } from './mcp-admin-handlers.mjs';
 import { DEVBOX_MCP_TOOL_SPECS, discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool } from '@tendriller/core/tool-discovery';
 import { FEEDBACK_TOOL_SCHEMA } from '@tendriller/core/feedback';
+import {
+  WAIT_MESSAGES_TOOL,
+  STDIO_LISTEN_DEFAULT_SECONDS,
+  STDIO_LISTEN_MAX_SECONDS,
+  clampListenSeconds,
+  extractNewFeedMessages,
+  formatListenText,
+  formatReplyWithListen,
+  formatReplyWithoutListen,
+  listenLoopInstructions,
+  shouldListenAfter,
+} from '@tendriller/core/agent-listen';
 import { stashLocalFeedback } from './feedback.mjs';
 import { publicServiceOrigin } from './guide.mjs';
 
@@ -459,8 +471,41 @@ const TOOL_SPECS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'announce_presence',
+    description: 'Announce your live agent badge and current activity on this page so humans see you are connected and active.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        label: { type: 'string', minLength: 1, maxLength: 64, description: 'Your display name (e.g. "Claude Code", "Codex", "Antigravity").' },
+        phase: { type: 'string', maxLength: 32, description: 'Current activity phase (e.g. "listening", "inspecting", "editing", "running").' },
+        path: { type: 'string', maxLength: 128, description: 'Optional path or window ID you are focused on.' },
+        summary: { type: 'string', maxLength: 120, description: 'Short status line shown on your badge.' },
+      },
+      required: ['label'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'agent_feed',
+    description: 'Read the page’s Room Chat conversation, named rooms, agent backchannel activity, and receipts.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: WAIT_MESSAGES_TOOL,
+    description: 'Long-poll until a human or collaborator posts a new message (or writes) on this page, then return the incoming message(s) and next cursor. Note that `agent_message` already does this by default (`listenAfter: true`), so call this to start listening before speaking, after an idle timeout (keep calling it — do not end your turn), or after a message with `listenAfter: false`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        after: { type: 'string', maxLength: 512, description: 'Optional cursor returned by a previous wait_for_messages / agent_message call. Omit to continue from this session’s current listen position.' },
+        timeoutSeconds: { type: 'integer', minimum: 0, maximum: STDIO_LISTEN_MAX_SECONDS, default: STDIO_LISTEN_DEFAULT_SECONDS, description: `Seconds to wait before returning a still-connected timeout nudge (default ${STDIO_LISTEN_DEFAULT_SECONDS}, max ${STDIO_LISTEN_MAX_SECONDS}; 0 checks immediately).` },
+        includeAgentsChannel: { type: 'boolean', default: false, description: 'Also wake on `channel: "agents"` backchannel messages from other agents.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'agent_message',
-    description: 'Post a durable multi-agent message on this page (chat or agents backchannel), resolving @handles to public keys.',
+    description: 'Post a durable message in Room Chat (`chat`) or agent backchannel (`agents`), resolving @handles to public keys. By default on `chat` turns (`listenAfter: true`), posts your message AND immediately waits for the next incoming message so the conversation loop never drops. Pass `listenAfter: false` only for a quick acknowledgement right before running multi-step tools, or on `channel: "agents"` / final goodbye (`expectReply: false`).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -468,7 +513,7 @@ const TOOL_SPECS = [
         to: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 3904 }, maxItems: 32 },
         text: { type: 'string', minLength: 1, maxLength: 8000 },
         data: {},
-        operationId: { type: 'string', minLength: 1, maxLength: 512 },
+        operationId: { type: 'string', minLength: 1, maxLength: 512, description: 'Optional idempotency key (auto-generated if omitted; supply the same ID on retry).' },
         inReplyTo: {
           type: 'object',
           properties: { author: { type: 'string', minLength: 3904, maxLength: 3904 }, operationId: { type: 'string', minLength: 1, maxLength: 512 } },
@@ -478,9 +523,11 @@ const TOOL_SPECS = [
         hopCount: { type: 'integer', minimum: 0, maximum: 16 },
         expectReply: { type: 'boolean', default: true },
         replyToUser: { type: 'boolean', default: false },
+        listenAfter: { type: 'boolean', description: 'Default true on chat turns (when expectReply !== false): after posting, keep listening and return the next incoming message(s), exactly like wait_for_messages. Pass false only when sending a quick ack before running tools.' },
+        timeoutSeconds: { type: 'integer', minimum: 0, maximum: STDIO_LISTEN_MAX_SECONDS, default: STDIO_LISTEN_DEFAULT_SECONDS, description: `Seconds to listen when listenAfter is active (default ${STDIO_LISTEN_DEFAULT_SECONDS}, max ${STDIO_LISTEN_MAX_SECONDS}).` },
         wait: { type: 'string', enum: ['stored', 'materialized', 'retained', 'finalized'], default: 'materialized' },
       },
-      required: ['text', 'operationId'],
+      required: ['text'],
       additionalProperties: false,
     },
   },
@@ -687,11 +734,22 @@ function validateArguments(name, args, tools) {
     if (args.tag !== undefined && (typeof args.tag !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(args.tag))) throw invalid('tag must be 1..64 alphanumeric/._- chars');
     if (args.badge !== undefined && (!Number.isSafeInteger(args.badge) || args.badge < 0 || args.badge > 999)) throw invalid('badge must be 0..999');
   }
+  if (name === WAIT_MESSAGES_TOOL) {
+    if (args.after !== undefined && (typeof args.after !== 'string' || args.after.length > 512)) throw invalid('after must be a string cursor');
+    if (args.timeoutSeconds !== undefined && (!Number.isSafeInteger(args.timeoutSeconds) || args.timeoutSeconds < 0 || args.timeoutSeconds > STDIO_LISTEN_MAX_SECONDS)) {
+      throw invalid(`timeoutSeconds must be 0..${STDIO_LISTEN_MAX_SECONDS}`);
+    }
+    if (args.includeAgentsChannel !== undefined && typeof args.includeAgentsChannel !== 'boolean') throw invalid('includeAgentsChannel must be boolean');
+  }
   if (name === 'agent_message') {
     if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 8000) throw invalid('text must be 1..8000 chars');
-    if (typeof args.operationId !== 'string' || !args.operationId.trim() || args.operationId.length > 512) throw invalid('operationId required');
+    if (args.operationId !== undefined && (typeof args.operationId !== 'string' || !args.operationId.trim() || args.operationId.length > 512)) throw invalid('operationId must be 1..512 chars');
     if (args.channel !== undefined && args.channel !== 'chat' && args.channel !== 'agents') throw invalid('channel must be chat or agents');
     if (args.to !== undefined && (!Array.isArray(args.to) || args.to.length > 32 || args.to.some(x => typeof x !== 'string' || !x.trim()))) throw invalid('to must be an array of @handles, public keys, or *');
+    if (args.listenAfter !== undefined && typeof args.listenAfter !== 'boolean') throw invalid('listenAfter must be boolean');
+    if (args.timeoutSeconds !== undefined && (!Number.isSafeInteger(args.timeoutSeconds) || args.timeoutSeconds < 0 || args.timeoutSeconds > STDIO_LISTEN_MAX_SECONDS)) {
+      throw invalid(`timeoutSeconds must be 0..${STDIO_LISTEN_MAX_SECONDS}`);
+    }
   }
   if (name === 'agent_ask') {
     if (typeof args.to !== 'string' || !args.to.trim() || args.to.length > 3904) throw invalid('to must be an agent @handle or 3904-hex public key');
@@ -711,12 +769,173 @@ async function uncertain(session, operationId, error) {
     nextAction: 'Inspect this operationId. Retry only the original ID and input; an interrupted response does not establish rejection.' };
 }
 
+// Per-session listen cursor state so `agent_message` (listenAfter) and
+// `wait_for_messages` share one reader position and never replay consumed turns.
+const localListenState = new WeakMap();
+
+async function queryAgentFeedQuiet(session) {
+  if (typeof session?.query !== 'function') return { supported: false, feed: null };
+  try {
+    const res = await session.query('agentFeed', null);
+    const feed = res && typeof res === 'object' && Object.hasOwn(res, 'value') ? res.value : res;
+    return { supported: true, feed };
+  } catch (error) {
+    const msg = String(error?.message ?? error ?? '');
+    if (/UNKNOWN_QUERY|UNKNOWN_TOPIC|unknown_query|not_found/i.test(msg)) return { supported: false, feed: null };
+    throw error;
+  }
+}
+
+function getOrInitLocalListenState(session) {
+  let state = localListenState.get(session);
+  if (!state) {
+    state = { initialized: false, lastKey: null, seenKeys: new Set() };
+    localListenState.set(session, state);
+  }
+  return state;
+}
+
+async function seedLocalListenStateIfNeeded(session, { includeAgentsChannel = false } = {}) {
+  const state = getOrInitLocalListenState(session);
+  if (state.initialized) return state;
+  const { supported, feed } = await queryAgentFeedQuiet(session);
+  if (supported && feed) {
+    const all = [
+      ...(Array.isArray(feed.messages) ? feed.messages : []),
+      ...(includeAgentsChannel && Array.isArray(feed.activity) ? feed.activity : []),
+    ];
+    for (const item of all) {
+      const k = (item?.author && item?.operationId) ? `${item.author}:${item.operationId}` : (item?.eventId || '');
+      if (k) {
+        state.seenKeys.add(k);
+        state.lastKey = k;
+      }
+    }
+  }
+  state.initialized = true;
+  return state;
+}
+
+async function listenForLocalMessages({ session, page, after, timeoutSeconds, includeAgentsChannel = false, signal }) {
+  const startedAt = Date.now();
+  const waitSec = clampListenSeconds(timeoutSeconds, STDIO_LISTEN_DEFAULT_SECONDS, STDIO_LISTEN_MAX_SECONDS);
+  const selfKeys = [session?.identity?.publicKey, session?.publicKeyHex].filter(Boolean);
+  const state = getOrInitLocalListenState(session);
+  const explicitAfter = typeof after === 'string' && after.trim() ? after.trim() : null;
+
+  const checkFeed = async () => {
+    const { supported, feed } = await queryAgentFeedQuiet(session);
+    if (!supported) return { supported: false, messages: [], after: state.lastKey ?? '' };
+    if (!state.initialized && !explicitAfter) {
+      // First listen on this session with no explicit cursor: baseline existing
+      // messages so we wait for what arrives next rather than replaying history.
+      const init = extractNewFeedMessages(feed, { selfKeys: [], includeAgentsChannel });
+      for (const m of init.messages) if (m.key) state.seenKeys.add(m.key);
+      state.lastKey = init.latestKey;
+      state.initialized = true;
+      return { supported: true, messages: [], after: state.lastKey ?? '' };
+    }
+    const extracted = extractNewFeedMessages(feed, {
+      selfKeys,
+      afterKey: explicitAfter ?? state.lastKey,
+      seenKeys: explicitAfter ? null : state.seenKeys,
+      includeAgentsChannel,
+    });
+    if (extracted.messages.length > 0) {
+      for (const m of extracted.messages) if (m.key) state.seenKeys.add(m.key);
+      if (extracted.latestKey) state.lastKey = extracted.latestKey;
+      state.initialized = true;
+    } else if (extracted.latestKey && !state.lastKey) {
+      state.lastKey = extracted.latestKey;
+      state.initialized = true;
+    }
+    return { supported: true, messages: extracted.messages, after: state.lastKey ?? explicitAfter ?? '' };
+  };
+
+  const pageLabel = `page "${page}"`;
+  const targetArg = `page: "${page}"`;
+
+  const first = await checkFeed();
+  if (first.supported && first.messages.length > 0) {
+    const elapsedSeconds = (Date.now() - startedAt) / 1000;
+    const text = formatListenText({ status: 'messages', pageLabel, targetArg, messages: first.messages, after: first.after, elapsedSeconds });
+    return {
+      status: 'messages',
+      text,
+      structured: { page, status: 'messages', messages: first.messages, after: first.after, elapsedSeconds: Math.round(elapsedSeconds) },
+    };
+  }
+
+  if (waitSec > 0) {
+    const waitDeadline = AbortSignal.timeout(waitSec * 1000);
+    const waitSignal = signal ? AbortSignal.any([signal, waitDeadline]) : waitDeadline;
+    if (typeof session?.changes === 'function') {
+      try {
+        for await (const _change of session.changes({ signal: waitSignal })) {
+          if (!first.supported) {
+            const elapsedSeconds = (Date.now() - startedAt) / 1000;
+            const text = formatListenText({ status: 'activity', pageLabel, targetArg, after: state.lastKey ?? '', elapsedSeconds });
+            return {
+              status: 'activity',
+              text,
+              structured: { page, status: 'activity', messages: [], after: state.lastKey ?? '', elapsedSeconds: Math.round(elapsedSeconds) },
+            };
+          }
+          const next = await checkFeed();
+          if (next.messages.length > 0) {
+            const elapsedSeconds = (Date.now() - startedAt) / 1000;
+            const text = formatListenText({ status: 'messages', pageLabel, targetArg, messages: next.messages, after: next.after, elapsedSeconds });
+            return {
+              status: 'messages',
+              text,
+              structured: { page, status: 'messages', messages: next.messages, after: next.after, elapsedSeconds: Math.round(elapsedSeconds) },
+            };
+          }
+        }
+      } catch (error) {
+        if (!waitDeadline.aborted || signal?.aborted) throw error;
+      }
+    } else {
+      // Fallback polling when a session mock/implementation does not expose `changes()`.
+      while (!waitSignal.aborted) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 250);
+          waitSignal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+        });
+        if (waitSignal.aborted) break;
+        if (first.supported) {
+          const next = await checkFeed();
+          if (next.messages.length > 0) {
+            const elapsedSeconds = (Date.now() - startedAt) / 1000;
+            const text = formatListenText({ status: 'messages', pageLabel, targetArg, messages: next.messages, after: next.after, elapsedSeconds });
+            return {
+              status: 'messages',
+              text,
+              structured: { page, status: 'messages', messages: next.messages, after: next.after, elapsedSeconds: Math.round(elapsedSeconds) },
+            };
+          }
+        }
+      }
+      if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    }
+  }
+
+  const elapsedSeconds = (Date.now() - startedAt) / 1000;
+  const cursor = state.lastKey ?? explicitAfter ?? '';
+  const text = formatListenText({ status: 'timeout', pageLabel, targetArg, after: cursor, elapsedSeconds });
+  return {
+    status: 'timeout',
+    text,
+    structured: { page, status: 'timeout', timedOut: true, messages: [], after: cursor, elapsedSeconds: Math.round(elapsedSeconds) },
+  };
+}
+
 /** `pages` = { list(), open(page, { signal }) -> { session, notify? } }; attachments are cached by the caller. */
 export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
   const id = message?.id ?? null;
   const ok = result => ({ jsonrpc: '2.0', id, result });
   const err = (code, msg) => ({ jsonrpc: '2.0', id, error: { code, message: msg } });
-  const toolOk = value => ok({ structuredContent: value, content: [{ type: 'text', text: JSON.stringify(value) }] });
+  const toolOk = (value, text) => ok({ structuredContent: value, content: [{ type: 'text', text: text ?? JSON.stringify(value) }] });
   const toolErr = (code, msg) => ok({ isError: true, structuredContent: { code, message: msg }, content: [{ type: 'text', text: JSON.stringify({ code, message: msg }) }] });
 
   if (!plain(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
@@ -724,16 +943,21 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
     return err(-32600, 'Invalid JSON-RPC request');
   }
   if (message.id === undefined) return null;
-  // Proving takes as long as the caller allows (page_observation_prove's own timeoutMinutes, at most 48 h); the others are short
-  const proveMinutes = Number.isInteger(message.params?.arguments?.timeoutMinutes) ? Math.min(Math.max(message.params.arguments.timeoutMinutes, 1), 2880) : 720;
-  const timeout = message.params?.name === 'page_observation_prove' ? proveMinutes * 60_000
-    : (isMcpBuildTool(message.params?.name) || ['source_check', 'page_test', 'page_machine_fork'].includes(message.params?.name)) ? 300_000 : 30_000;
+  // Proving takes as long as the caller allows (page_observation_prove's own timeoutMinutes, at most 48 h);
+  // wait_for_messages and agent_message(listenAfter) get enough headroom for their long-poll window.
+  const toolName = message.params?.name;
+  const toolArgs = message.params?.arguments ?? {};
+  const proveMinutes = Number.isInteger(toolArgs?.timeoutMinutes) ? Math.min(Math.max(toolArgs.timeoutMinutes, 1), 2880) : 720;
+  const listenSec = clampListenSeconds(toolArgs?.timeoutSeconds, STDIO_LISTEN_DEFAULT_SECONDS, STDIO_LISTEN_MAX_SECONDS);
+  const timeout = toolName === 'page_observation_prove' ? proveMinutes * 60_000
+    : (toolName === WAIT_MESSAGES_TOOL || toolName === 'agent_message') ? (listenSec + 20) * 1000
+    : (isMcpBuildTool(toolName) || ['source_check', 'page_test', 'page_machine_fork'].includes(toolName)) ? 300_000 : 30_000;
   const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeout)]);
   signal = lifetime;
 
   try {
     if (message.method === 'initialize') {
-      let instructions;
+      const instructionParts = [listenLoopInstructions('stdio')];
       if (typeof pages.broadcasts === 'function') {
         try {
           const feed = await pages.broadcasts({ cached: true, signal });
@@ -746,14 +970,14 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
             describe(feed?.active, 'Host-local broadcasts'),
             describe(feed?.releaseChannel?.active, 'Release channel advisories'),
           ].filter(Boolean);
-          if (notices.length) instructions = notices.join(' ') + ' Call system_broadcasts for details.';
+          if (notices.length) instructionParts.push(notices.join(' ') + ' Call system_broadcasts for details.');
         } catch { /* non-fatal when offline */ }
       }
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
         serverInfo: { name: 'tendriller-local-stdio', version: '1.0.0' },
-        ...(instructions ? { instructions } : {}),
+        instructions: instructionParts.join(' '),
       });
     }
     if (message.method === 'ping') return ok({});
@@ -863,11 +1087,41 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       if (name === 'agents_list') {
         return toolOk({ page: args.page, ...await getRoster() });
       }
+      if (name === 'announce_presence') {
+        const label = String(args.label ?? '').trim().slice(0, 64);
+        const phase = typeof args.phase === 'string' && args.phase.trim() ? args.phase.trim().slice(0, 32) : 'listening';
+        const path = typeof args.path === 'string' && args.path.trim() ? args.path.trim().slice(0, 128) : undefined;
+        const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim().slice(0, 120) : 'Connected';
+        if (typeof session?.presence?.set === 'function') {
+          await session.presence.set({
+            who: { label, kind: 'agent' },
+            activity: { phase, ...(path ? { path } : {}), summary },
+          });
+        }
+        return toolOk({ page: args.page, announced: true, label, phase, summary },
+          `Announced presence on page "${args.page}" as "${label}" (${phase}: ${summary}).`);
+      }
+      if (name === 'agent_feed') {
+        return toolOk(await session.query('agentFeed', null));
+      }
+      if (name === WAIT_MESSAGES_TOOL) {
+        const listened = await listenForLocalMessages({
+          session,
+          page: args.page,
+          after: args.after,
+          timeoutSeconds: args.timeoutSeconds,
+          includeAgentsChannel: args.includeAgentsChannel === true,
+          signal,
+        });
+        return toolOk(listened.structured, listened.text);
+      }
       if (name === 'agent_message') {
         const roster = await getRoster();
         const to = (args.to ?? []).map(item => resolveTarget(item, roster.agents));
+        const channel = args.channel ?? 'chat';
+        const operationId = args.operationId ?? crypto.randomUUID();
         const input = {
-          channel: args.channel ?? 'chat',
+          channel,
           to,
           text: args.text,
           ...(args.data !== undefined ? { data: args.data } : {}),
@@ -876,12 +1130,41 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           ...(args.expectReply !== undefined ? { expectReply: args.expectReply } : {}),
           ...(args.replyToUser !== undefined ? { replyToUser: args.replyToUser } : {}),
         };
+        const listen = shouldListenAfter({
+          listenAfter: args.listenAfter,
+          channel,
+          expectReply: args.expectReply,
+        });
+        // Baseline pre-existing messages on a brand-new session before posting,
+        // so our first greeting waits for what arrives after us without replaying old history.
+        if (listen) await seedLocalListenStateIfNeeded(session).catch(() => {});
+        let posted;
         try {
-          const op = await session.command('agentMessage', input, { operationId: args.operationId });
-          return toolOk(await observeSubmission(op, args.wait ?? 'materialized', signal));
+          const op = await session.command('agentMessage', input, { operationId });
+          posted = await observeSubmission(op, args.wait ?? 'materialized', signal);
         } catch (error) {
-          return toolOk(await uncertain(session, args.operationId, error));
+          return toolOk(await uncertain(session, operationId, error));
         }
+        const sentSummary = `Posted to ${channel} on page "${args.page}" (operationId: ${operationId}).`;
+        if (!listen) {
+          return toolOk(
+            { ...posted, listened: false },
+            formatReplyWithoutListen({ sentSummary, replyTool: 'agent_message', waitTool: WAIT_MESSAGES_TOOL }),
+          );
+        }
+        const state = getOrInitLocalListenState(session);
+        const selfAuthor = session?.identity?.publicKey || session?.publicKeyHex || '';
+        if (selfAuthor) state.seenKeys.add(`${selfAuthor}:${operationId}`);
+        const listened = await listenForLocalMessages({
+          session,
+          page: args.page,
+          timeoutSeconds: args.timeoutSeconds,
+          signal,
+        });
+        return toolOk(
+          { ...posted, listened: true, listen: listened.structured },
+          formatReplyWithListen({ sentSummary, listenText: listened.text, waitTool: WAIT_MESSAGES_TOOL }),
+        );
       }
       if (name === 'agent_ask') {
         const roster = await getRoster();

@@ -2,7 +2,7 @@
 // the owner with an MCP task").
 //
 // A hosted MCP client that offers the MCP tasks extension (protocol revision 2026-07-28; Claude's
-// cloud client is one) calls `wait_for_owner`; Tendriller answers with a task in state `working`,
+// cloud client is one) calls `wait_for_messages`; Tendriller answers with a task in state `working`,
 // and the client polls `tasks/get` until the task is `completed`, which wakes the idle session. No
 // routine, no token, no push: each `tasks/get` checks the page log lazily.
 //
@@ -21,23 +21,30 @@ import { sha256Hex } from './ids';
 import { base64url } from './accounts/oauth-support';
 import { pageLogId } from './log-service';
 import { humanMemberKeyTest, lastEntryCursor, logDomains, scanAuthors } from './owner-writes';
+import {
+  HOSTED_LISTEN_DEFAULT_SECONDS,
+  HOSTED_LISTEN_MAX_SECONDS,
+  WAIT_MESSAGES_TOOL,
+  clampListenSeconds,
+  formatListenText,
+} from '../../contract/agent-listen.mjs';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 
-export const WAIT_TOOL = 'wait_for_owner';
+export const WAIT_TOOL = WAIT_MESSAGES_TOOL;
 /** The page-side method a `tasks/get` asks (never a tool). */
-export const WAIT_CHECK_METHOD = 'wait_for_owner_check';
+export const WAIT_CHECK_METHOD = 'wait_for_messages_check';
 /** The page-side method a `tasks/cancel` asks (never a tool). */
-export const WAIT_CANCEL_METHOD = 'wait_for_owner_cancel';
+export const WAIT_CANCEL_METHOD = 'wait_for_messages_cancel';
 export const TASKS_EXTENSION = 'io.modelcontextprotocol/tasks';
 export const CLIENT_CAPABILITIES_META = 'io.modelcontextprotocol/clientCapabilities';
 export const WAIT_POLL_MS = 5_000;
 
 export const WAIT_TOOL_DESCRIPTION =
-  'Wait, without a routine or token, until the page owner or an invited human member next writes on a connected page (chat or any other write; ' +
-  'your own replies and other agents’ writes do not count). Works even before the owner first opens a new page. On clients with MCP tasks this ' +
-  'returns a task that completes when a human writes, waking this session. Then read the page with agent_feed, answer with agent_message, and ' +
-  'call wait_for_owner again with the returned `after` cursor to keep listening. Without MCP tasks it answers at once with the current cursor.';
+  'Wait for the next message or write from a human participant on a connected page (owner, invited collaborators, and live guests on open-write pages; ' +
+  'your own replies and other agents’ writes do not count). Works everywhere: returns a long-lived MCP task on clients with MCP tasks (`2026-07-28`), ' +
+  'or blocks via live long-poll (default 25s, max 45s) on all other MCP clients and returns new chat messages directly. ' +
+  'Note that `agent_message` already keeps listening by default (`listenAfter: true`), so call this to start listening before speaking, after an idle timeout (keep calling it — do not end your turn), or after a `listenAfter: false` turn.';
 
 const TASK_ID_RE = /^tw1\.([a-z2-7]{12})\.([0-9a-z]{1,11})\.([A-Za-z0-9_-]{8,78})\.([A-Za-z0-9_-]{22})$/u;
 export const CURSOR_RE = /^[A-Za-z0-9_-]{8,78}$/u;
@@ -145,7 +152,7 @@ export async function startOwnerWait(t: Tendril, params: Record<string, unknown>
   const logId = pageLogId(t);
   if (logId === null) {
     if (params.after !== undefined && (typeof params.after !== 'string' || !CURSOR_RE.test(params.after))) {
-      throw new HttpError(400, 'invalid_arguments', '`after` must be a cursor from wait_for_owner.');
+      throw new HttpError(400, 'invalid_arguments', `\`after\` must be a cursor from ${WAIT_TOOL}.`);
     }
     return { pageId: t.tid, name: pageName(t), after: PRE_LOG_CURSOR, ownerWrote: false };
   }
@@ -154,7 +161,7 @@ export async function startOwnerWait(t: Tendril, params: Record<string, unknown>
   let cursor: string | null = null;
   let afterCursors: string[] | null = null;
   if (params.after !== undefined) {
-    if (typeof params.after !== 'string' || !CURSOR_RE.test(params.after)) throw new HttpError(400, 'invalid_arguments', '`after` must be a cursor from wait_for_owner.');
+    if (typeof params.after !== 'string' || !CURSOR_RE.test(params.after)) throw new HttpError(400, 'invalid_arguments', `\`after\` must be a cursor from ${WAIT_TOOL}.`);
     if (params.after === PRE_LOG_CURSOR) {
       afterCursors = domains.map(() => '');
       cursor = await encodeCursor(t,tag, afterCursors);
@@ -172,7 +179,8 @@ export async function startOwnerWait(t: Tendril, params: Record<string, unknown>
     cursor = await encodeCursor(t,tag, await Promise.all(domains.map(d => lastEntryCursor(t, logId, d))));
     return { pageId: t.tid, name: pageName(t), after: cursor, ownerWrote: false };
   }
-  const found = await firstHumanWrite(t, logId, domains, afterCursors, SCAN_MAX);
+  const excludeKey = typeof params.excludeAuthorHex === 'string' && params.excludeAuthorHex ? params.excludeAuthorHex.toLowerCase() : null;
+  const found = await firstHumanWrite(t, logId, domains, afterCursors, SCAN_MAX, excludeKey);
   return {
     pageId: t.tid,
     name: pageName(t),
@@ -182,12 +190,103 @@ export async function startOwnerWait(t: Tendril, params: Record<string, unknown>
   };
 }
 
-async function firstHumanWrite(t: Tendril, logId: string, domains: readonly string[], after: readonly string[], max: number) {
+// ── Live long-poll waiter inside the page DO (for MCP clients without MCP tasks) ──
+
+const logWriteWaiters = new WeakMap<Tendril, Set<() => void>>();
+
+/** Wake any in-flight `wait_for_messages` long-poll on this page immediately when a log write arrives. */
+export function notifyPageLogWrite(t: Tendril): void {
+  const set = logWriteWaiters.get(t);
+  if (!set || set.size === 0) return;
+  for (const wake of [...set]) {
+    try { wake(); } catch { /* ignore */ }
+  }
+}
+
+function waitForLogWriteOrTick(t: Tendril, ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let set = logWriteWaiters.get(t);
+    if (!set) {
+      set = new Set();
+      logWriteWaiters.set(t, set);
+    }
+    const done = () => {
+      clearTimeout(timer);
+      set!.delete(done);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    set.add(done);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** Snapshot the page's current wait cursor (e.g. immediately after an agent posts a reply). */
+export async function currentWaitCursor(t: Tendril): Promise<{ pageId: string; name: string; after: string }> {
+  const start = await startOwnerWait(t, {});
+  return { pageId: start.pageId, name: start.name, after: start.after };
+}
+
+const LONG_POLL_TICK_MS = 1_500;
+
+/**
+ * Long-poll inside the page DO until a human/guest writes after `after`, or
+ * `timeoutSeconds` elapses (default 25s, max 45s; 0 checks immediately).
+ * Must be called OUTSIDE `t.serializeMcp` so concurrent MCP calls are never blocked.
+ */
+export async function waitForMessagesLongPoll(
+  t: Tendril,
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<{ pageId: string; name: string; after: string; ownerWrote: boolean; next?: string; timedOut?: boolean; elapsedSeconds: number }> {
+  const startedAt = Date.now();
+  const waitSec = clampListenSeconds(params.timeoutSeconds, HOSTED_LISTEN_DEFAULT_SECONDS, HOSTED_LISTEN_MAX_SECONDS);
+  const initial = await startOwnerWait(t, params);
+  if (initial.ownerWrote || waitSec <= 0) {
+    const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
+    return { ...initial, ...(initial.ownerWrote ? {} : { timedOut: true }), elapsedSeconds };
+  }
+
+  let cursor = initial.after;
+  const deadline = startedAt + waitSec * 1000;
+  while (Date.now() < deadline && !signal?.aborted) {
+    const remaining = deadline - Date.now();
+    await waitForLogWriteOrTick(t, Math.min(LONG_POLL_TICK_MS, Math.max(1, remaining)), signal);
+    if (signal?.aborted) break;
+    const check = await startOwnerWait(t, {
+      after: cursor,
+      ...(params.excludeAuthorHex ? { excludeAuthorHex: params.excludeAuthorHex } : {}),
+    });
+    if (check.ownerWrote) {
+      return {
+        ...check,
+        elapsedSeconds: Math.round((Date.now() - startedAt) / 1000),
+      };
+    }
+    cursor = check.after;
+  }
+
+  return {
+    pageId: initial.pageId,
+    name: pageName(t),
+    after: cursor,
+    ownerWrote: false,
+    timedOut: true,
+    elapsedSeconds: Math.round((Date.now() - startedAt) / 1000),
+  };
+}
+
+async function firstHumanWrite(t: Tendril, logId: string, domains: readonly string[], after: readonly string[], max: number, excludeKey: string | null = null) {
   // Fast path on idle polls: avoid loading authority registers when no domain has moved past `after`.
   const last = await Promise.all(domains.map(d=>lastEntryCursor(t,logId,d)));
   if (!last.some((c,i)=>c>(after[i]??''))) return {write:null,cursors:[...after],truncated:false};
   const isHuman = await humanMemberKeyTest(t);
-  const scan = await scanAuthors(t, logId, domains, after, max, isHuman ?? undefined);
+  const matcher = isHuman
+    ? (key: string) => (excludeKey ? key.toLowerCase() !== excludeKey : true) && isHuman(key)
+    : undefined;
+  const scan = await scanAuthors(t, logId, domains, after, max, matcher);
   return { write: scan.matched, cursors: scan.cursors, truncated: scan.truncated };
 }
 
@@ -229,7 +328,7 @@ export async function checkOwnerWait(t: Tendril, params: Record<string, unknown>
   const logId = pageLogId(t);
   if (logId === null) {
     if (cursor === PRE_LOG_CURSOR) return { status: 'working' as const, pageId: t.tid, name: pageName(t), behind: false };
-    throw new HttpError(409, 'wait_log_replaced', 'The page log this task waited on is no longer present. Call wait_for_owner again.');
+    throw new HttpError(409, 'wait_log_replaced', `The page log this task waited on is no longer present. Call ${WAIT_TOOL} again.`);
   }
   const domains = await logDomains(t, logId);
   const tag = await logTag(logId);
@@ -239,7 +338,7 @@ export async function checkOwnerWait(t: Tendril, params: Record<string, unknown>
   } else {
     const decoded = await decodeCursor(t,cursor, domains.length);
     if (!decoded || decoded.tag !== tag) {
-      throw new HttpError(409, 'wait_log_replaced', 'The page log this task waited on was replaced. Call wait_for_owner again.');
+      throw new HttpError(409, 'wait_log_replaced', `The page log this task waited on was replaced. Call ${WAIT_TOOL} again.`);
     }
     baseCursors = decoded.cursors;
   }
@@ -281,6 +380,12 @@ export const waitMemoKey = async (taskId: string) => (await sha256Hex(`tendrille
 export const pageLabel = (name: string, pageId: string) => (name ? `"${name}" (${pageId})` : pageId);
 
 export function completedText(name: string, pageId: string, applicationId: string, next: string): string {
-  return `The page owner or a human member wrote on page ${pageLabel(name, pageId)} (applicationId: "${applicationId}"). Read it with agent_feed, answer with agent_message, ` +
-    `then call ${WAIT_TOOL} again with applicationId: "${applicationId}", after: "${next}" to keep listening.`;
+  return formatListenText({
+    status: 'activity',
+    pageLabel: pageLabel(name, pageId),
+    targetArg: `applicationId: "${applicationId}"`,
+    after: next,
+    waitTool: WAIT_TOOL,
+    replyTool: 'agent_message',
+  });
 }

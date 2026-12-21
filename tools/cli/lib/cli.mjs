@@ -279,7 +279,7 @@ const flagsByCommand = {
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
@@ -289,7 +289,7 @@ const flagsByCommand = {
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   feedback: ['title', 'description', 'kind', 'severity', 'tool', 'command', 'page', 'error-code', 'repro', 'server', 'forward', 'limit'],
-  os: ['page', 'name', 'dir', 'flake', 'file', 'cargo', 'force', 'preview', 'install', 'kind', 'title', 'description', 'topic', 'operation-id', 'remove',
+  os: ['page', 'url', 'context', 'local', 'name', 'dir', 'flake', 'file', 'cargo', 'force', 'preview', 'install', 'kind', 'title', 'description', 'topic', 'operation-id', 'remove',
     'vfs-path', 'lock', 'prune', 'app', 'id', 'seed', 'shapes', 'window', 'replace', 'label', 'source', 'pid', 'cell', 'path'],
   activity: ['after'], remove: ['yes'],
 };
@@ -1802,7 +1802,7 @@ export async function main(argv, { attach } = {}) {
   if (args.length < min || args.length > max) throw invalid(`Invalid arguments for ${cmd}; see --help`);
   if (cmd === 'watch' && !flags.events && ['cursor', 'topics', 'limit'].some(name => flags[name] !== undefined))
     throw invalid('watch --cursor, --topics and --limit require --events');
-  if (desktop || recovery) await (await import('./desktop-project.mjs')).desktopTarget(flags);
+  if (desktop || recovery || cmd === 'mcp-stdio' || cmd === 'os') await (await import('./desktop-project.mjs')).desktopTarget(flags);
   if (recovery && flags.url) throw invalid('Operation recovery needs the original workspace. Select a workspace or project context.');
   if (cmd==='exec' && flags.wait==='retained') throw invalid('Desktop logs have no retention receipts. Use --wait accepted, finalized or observed.');
   if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
@@ -1904,6 +1904,82 @@ export async function main(argv, { attach } = {}) {
         return withSession(guest(url,true), ({session:reader})=>run(reader), {signal});
       }, {signal});
       if (status) process.exitCode = status;
+      return;
+    }
+    if (cmd === 'mcp-stdio' && flags.url !== undefined) {
+      const { serveStdioMcp } = await import('./mcp-stdio.mjs');
+      const { openDesktopUrl } = await import('./terminal.mjs');
+      const targetUrl = String(flags.url);
+      const slug = (() => {
+        try { return new URL(targetUrl).hostname.split('.')[0] || 'page'; }
+        catch { return 'page'; }
+      })();
+      let entry = null;
+      const pages = {
+        list: async () => [{ slug, id: slug, url: targetUrl, anonymous: true }],
+        async open(ref, { signal: requestSignal } = {}) {
+          if (ref && ref !== slug && ref !== targetUrl) {
+            throw Object.assign(new Error(`Unknown page "${ref}". Connected anonymous page is "${slug}" (${targetUrl}).`), { code: 'page_not_found' });
+          }
+          if (!entry || entry.session.signal?.aborted) {
+            entry = await openDesktopUrl(targetUrl, { signal: lifetime.signal, local: flags.local });
+            entry.roster = async () => ({ self: null, primary_agent_id: null, is_primary: true, agents: [] });
+          }
+          requestSignal?.throwIfAborted();
+          return entry;
+        },
+      };
+      try { await serveStdioMcp(pages, { signal: lifetime.signal }); }
+      finally { await entry?.detach().catch(() => {}); }
+      return;
+    }
+    if (cmd === 'os' && flags.url !== undefined) {
+      const { openDesktopUrl } = await import('./terminal.mjs');
+      const [group, sub, arg2] = args;
+      const entry = await openDesktopUrl(flags.url, { signal: lifetime.signal, local: flags.local });
+      try {
+        const { desktopDrawExcalidraw, desktopNotebookRun, desktopOpenApp, desktopSnapshot, findOsTopic } = await import('@tendriller/core/tool-discovery');
+        let result;
+        if (group === 'snapshot') {
+          result = await desktopSnapshot(entry.session, { ...(typeof flags.path === 'string' ? { vfsPath: flags.path } : {}) });
+        } else if (group === 'env' && (sub === 'inspect' || !sub)) {
+          const osTopic = (await findOsTopic(entry.session, typeof flags.topic === 'string' ? flags.topic : null)) || 'os/desktop';
+          result = await entry.session.query(osTopic, { query: 'environment', arguments: {} });
+        } else if (group === 'app') {
+          if (sub === 'open') {
+            const appName = arg2 || (typeof flags.app === 'string' ? flags.app : '');
+            if (!appName) throw invalid('Use: tendril os app open <app> --url <page-url>');
+            result = await desktopOpenApp(entry.session, {
+              app: appName,
+              ...(typeof flags.id === 'string' ? { id: flags.id } : {}),
+              ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
+              ...(typeof flags.seed === 'string' ? { seed: flags.seed } : {}),
+            });
+          } else if (sub === 'draw') {
+            const rawShapes = arg2 || (typeof flags.shapes === 'string' ? flags.shapes : '[]');
+            result = await desktopDrawExcalidraw(entry.session, {
+              ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
+              shapes: JSON.parse(rawShapes),
+              replace: Boolean(flags.replace),
+              ...(typeof flags.label === 'string' ? { label: flags.label } : {}),
+            });
+          } else if (sub === 'notebook') {
+            const source = arg2 || (typeof flags.source === 'string' ? flags.source : '');
+            if (!source) throw invalid('Use: tendril os app notebook "<python code>" --url <page-url>');
+            result = await desktopNotebookRun(entry.session, {
+              ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
+              ...(typeof flags.pid === 'string' ? { pid: flags.pid } : {}),
+              ...(typeof flags.cell === 'string' ? { cell: flags.cell } : {}),
+              source,
+            });
+          } else throw invalid('Use: tendril os app open|draw|notebook ... --url <page-url>');
+        } else {
+          throw invalid('Anonymous --url supports: tendril os snapshot | env inspect | app open|draw|notebook');
+        }
+        await emit(result);
+      } finally {
+        await entry.detach();
+      }
       return;
     }
     if (session) {
