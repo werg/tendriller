@@ -31,6 +31,8 @@ export function sharedGui({
   allowOrdered=()=>false,
   previewUntilDone=()=>false,
   loadApp = builtin,
+  // The window's History bar and app frame (app-timeline.mjs); a test hands in its own
+  mountTimeline = mountLocalApp,
   kernelFor = null,
   subscribeKernelStatus = null,
   // Sign a picture of the window into each save. Chronolog takes one on a public domain only:
@@ -261,25 +263,26 @@ export function sharedGui({
             throw cause;
           }
           await refresh().catch(() => {});
+          // The person may have typed on since this save left. A replay of the first edit alone
+          // would discard that input: the complete newer snapshot replaces the recovery copy at
+          // once, and it is the one merged below. It rests on the same parent checkpoint.
+          let newer = null;
           if (beforeRecovery && !closed) {
-            // A replay of the first edit alone would discard subsequent input.
-            // Replace the recovery atomically with the complete newer snapshot.
-            let newer;
             try {
-              newer = await beforeRecovery();
+              newer = await beforeRecovery() ?? null;
               if (newer) {
+                newer = { ...newer, format:guiCheckpointFormat(newer.bytes) };
                 held = await keepCopy(newer.bytes,newer.label,{observed:newer.action?.observed,scope:newer.action?.scope,
-                  summary:newer.label},await encode(newer.bytes),guiCheckpointFormat(newer.bytes),held.head,crypto.randomUUID());
+                  summary:newer.label},await encode(newer.bytes),newer.format,held.head,crypto.randomUUID());
               }
             } catch (reason) {
               hold = true;
               throw reason;
             }
-            if (newer) {
-              recoverDraft(held, 'Could not share the queued edits.');
-              throw Error(recovery.text);
-            }
           }
+          const mine = newer
+            ? { bytes:newer.bytes, label:newer.label, scope:newer.action?.scope ?? action.scope, format:newer.format }
+            : { bytes, label, scope:action.scope, format };
           const current = record(latest);
           const base = branch.entries.find(point => point.id === parent && point.path === route);
           const head = current.entries.at(-1);
@@ -290,30 +293,31 @@ export function sharedGui({
           // commutation profile says it commutes with every intervening input.
           // The profile skips holding it for review, never a check: the copy
           // must still restore and resave, and the WM admits it as any save.
-          const commutes=!ordered && path && parent===branch.head && path.every(p=>p.path===route) &&
+          // A newer snapshot holds later input than this save's one command: only its format merges.
+          const commutes=!newer && !ordered && path && parent===branch.head && path.every(p=>p.path===route) &&
             latest.build===win.build && latest.epoch===term && action.kind==='input' && action.command &&
             rebasePlan(app?.profile,app?.build,path.map(p=>p.action?.command),action.command).decision==='skip';
-          const replay=(ordered || commutes) && action.kind==='input' && action.command;
+          const replay=!newer && (ordered || commutes) && action.kind==='input' && action.command;
           if (!done && !inverse && cause.rejected && cause.code==='wm:gui_stale' && canWrite() && !closed &&
-              (format || replay) && base && head?.path===route && head.id!==base.id) {
+              (mine.format || replay) && base && head?.path===route && head.id!==base.id) {
             try {
               saveActivity?.update('Merging concurrent edit…');
               const theirs=await saves.load(current,head);
               const merged=replay
                 ? await replayAtHead(app,body.querySelector('.local-viewport'),head,theirs,action,
                     AbortSignal.any([lifetime.signal,AbortSignal.timeout(60000)]))
-                : await reconcileGuiCheckpoint(await saves.load(branch,base),bytes,theirs,{ordered:!!ordered});
+                : await reconcileGuiCheckpoint(await saves.load(branch,base),mine.bytes,theirs,{ordered:!!ordered});
               if (merged.bytes) {
                 const observed=await controller.validateCheckpoint(merged.bytes,route,replay ? merged.observed : undefined);
                 if(replay && observed!==merged.observed)throw Error('The replay changed on restore.');
                 if(closed || !canWrite() || (ordered && !allowOrdered()) || latest.points.at(-1)?.id!==head.id)
                   throw Error('Shared window changed again.');
-                const summary=(ordered?'Applied in order · ':'Merged · ')+label;
+                const summary=(ordered?'Applied in order · ':'Merged · ')+mine.label;
                 const proposal=replay ? {...action,observed,summary,basis:base.id,verdict:'pending'} :
-                  {kind:'merge',summary,scope:action.scope,verdict:'saved',basis:base.id,reconcile:format,observed};
+                  {kind:'merge',summary,scope:mine.scope,verdict:'saved',basis:base.id,reconcile:mine.format,observed};
                 const mergeId = crypto.randomUUID();
                 const point=await savePoint(current,merged.bytes,summary,head.id,proposal,mergeId);
-                const saved=await accepted(current,point,{ bytes:merged.bytes, label:summary, parent:head.id, route, action:proposal, format });
+                const saved=await accepted(current,point,{ bytes:merged.bytes, label:summary, parent:head.id, route, action:proposal, format:mine.format });
                 if(!point)applied=head.id;
                 failure=null;
                 return {saved,reopen:merged.bytes,notice:ordered?'High trust · Applied to the latest checkpoint.':'Independent edits merged.'};
@@ -321,7 +325,8 @@ export function sharedGui({
               failure=Error('Concurrent edit · '+merged.conflicts.slice(0,2).join(', '));
             } catch(reason){failure=reason}
           }
-          const text = failure.code === 'wm:gui_stale' ? 'The shared checkpoint changed.' : failure.message;
+          const text = failure === cause && newer ? 'Could not share the queued edits.' :
+            failure.code === 'wm:gui_stale' ? 'The shared checkpoint changed.' : failure.message;
           recoverDraft(held, text);
           throw Error(recovery.text);
         } finally {
@@ -559,7 +564,7 @@ export function sharedGui({
         launch(app, null, { id: r.id, point: r.entries[i].id }).catch((e) =>
           status({ phase: 'conflict', text: e.message })
         );
-      controller = mountLocalApp(
+      controller = mountTimeline(
         body,
         { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, previewUntilDone:previewMode, recovery:() => recovery, demand, link,
           // History and Undo my edit go in this window's ⋯ menu (window-menu.mjs)

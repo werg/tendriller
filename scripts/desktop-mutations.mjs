@@ -370,11 +370,18 @@ export const sites = [
     'docs/tutorial/templates/desktop/page.mjs', [
       ['          dot.dataset.initial = initial;', '          dot.dataset.initial = initial; dot.textContent = initial;', 'an avatar has no text of its own'],
     ]],
+  // A stale shared save whose window has newer typing merges that snapshot (shared-gui.mjs `save`), not its first bytes
+  ['scripts/test/shared-gui-stale-merge.test.mjs', 'a stale save with newer typing merges that snapshot with a concurrent edit, keeps nothing in recovery and reopens with both edits',
+    'docs/tutorial/templates/desktop/shared-gui.mjs', [
+      ['(mine.format || replay) && base', '(!newer && mine.format || replay) && base', 'the newer snapshot merges instead of going to recovery'],
+      ['mine.bytes,theirs,{ordered:!!ordered}', 'bytes,theirs,{ordered:!!ordered}', 'the merge keeps the typing after the stale save'],
+      ["'Merged · ')+mine.label;", "'Merged · ')+label;", 'the merge is named for the newer snapshot'],
+    ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
   'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
-const EXPECTED = 109;
+const EXPECTED = 113;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
