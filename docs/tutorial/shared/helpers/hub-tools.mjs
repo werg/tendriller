@@ -21,11 +21,25 @@ const toBytes = value => {
   throw TypeError('Expected Uint8Array, ArrayBuffer, or string bytes.');
 };
 
-async function fetchContentBytes(session, ref, opts = {}, { retries = 5, retryDelayMs = 120 } = {}) {
+const sessionReadQueues = new WeakMap();
+
+function runSerializedContentRead(session, fn) {
+  if (!session || typeof session !== 'object') return fn();
+  const prev = sessionReadQueues.get(session) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  const tail = next.then(() => {}, () => {});
+  sessionReadQueues.set(session, tail);
+  return next;
+}
+
+async function fetchContentBytes(session, ref, opts = {}, { retries = 8, retryDelayMs = 120 } = {}) {
   let lastError = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const raw = await session.content.get(ref, ...(opts && Object.keys(opts).length ? [opts] : []));
+      const raw = await runSerializedContentRead(
+        session,
+        () => session.content.get(ref, ...(opts && Object.keys(opts).length ? [opts] : [])),
+      );
       if (raw !== null && raw !== undefined) return toBytes(raw);
       lastError = Object.assign(new Error('Content blob is still syncing from peers — try again in a moment.'), { code: 'CONTENT_SYNCING' });
     } catch (err) {
