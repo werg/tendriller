@@ -10,7 +10,8 @@
 //
 //   swipeDirection(dx, dy)          'next' | 'previous' | null for a finished swipe
 //   keyboardInset(viewport, height) the part of the layout the soft keyboard covers, in px
-//   mountTouchWm({ desktop, swap })  install once; `swap(sourceId, targetId)` swaps two panes
+//   mountTouchWm({ desktop, swap, focus })  install once; `swap(sourceId, targetId)` swaps two panes,
+//                                    `focus(id)` shows the window a phone swipe goes to
 
 const DRAG_START = 10;   // px a finger moves before a press becomes a drag
 const SWIPE_MIN = 64;    // px a swipe travels to switch windows
@@ -40,7 +41,7 @@ export function tileDropSide(x, pane, split, canSplit) {
 }
 
 /** Install the touch behaviours. Returns `{ destroy }`. */
-export function mountTouchWm({ desktop, swap, doc = document, win = window }) {
+export function mountTouchWm({ desktop, swap, focus = null, doc = document, win = window }) {
   const offs = [];
   const on = (target, type, fn, options) => { target.addEventListener(type, fn, options); offs.push(() => target.removeEventListener(type, fn, options)); };
   const narrow = () => win.matchMedia?.('(max-width: 860px)')?.matches;
@@ -108,7 +109,9 @@ export function mountTouchWm({ desktop, swap, doc = document, win = window }) {
       .filter(tab => !tab.hidden && !tab.disabled && tab.dataset.tabWinId !== 'welcome');
     const at = tabs.findIndex(tab => tab.classList.contains('active'));
     if (at < 0 || tabs.length < 2) return;
-    tabs[(at + (way === 'next' ? 1 : tabs.length - 1)) % tabs.length].click();
+    const to = tabs[(at + (way === 'next' ? 1 : tabs.length - 1)) % tabs.length];
+    // Focus its window: a click on a stacked button (two terminals) opens the stack's menu instead
+    if (focus) focus(to.dataset.tabWinId); else to.click();
   }
 
   // The soft keyboard: publish the covered height, and keep the focused field above it.
