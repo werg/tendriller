@@ -30,16 +30,26 @@ async function whoCan(tab) {
   return dialog;
 }
 const closeDialog = dialog => dialog.locator('.os-panel-foot .os-btn', { hasText: 'Close' }).click();
-const right = (dialog, what) => dialog.locator('.mod-rights li', { hasText: what }).locator('.mod-mark');
+// What each wanted right's mark says (`data-yes`), read at once: a right the visitor's role does not list
+// reads 'missing' (a Banned visitor sees only two rights), never a 30 s wait for a row that is not there.
+// Matches like hasText: whitespace-normalized, case-insensitive substring of the row's text.
+const marksOf = (dialog, wanted) => dialog.locator('.mod-rights').evaluate((list, wanted) => {
+  const norm = text => text.replace(/\s+/gu, ' ').toLowerCase();
+  return wanted.map(what => [...list.children].find(li => norm(li.textContent).includes(norm(what)))
+    ?.querySelector('.mod-mark')?.getAttribute('data-yes') ?? 'missing');
+}, wanted);
 
 async function expectRole(tab, label, rights = {}) {
-  // The rules change as the owner acts: read them again until they say so
+  // The rules change as the owner acts (the guest learns of a ban or an unban a moment later): open the panel,
+  // read it, and close it on every try, so each try reads the rules afresh and a stale dialog never stays open
   await expect.poll(async () => {
     const dialog = await whoCan(tab);
-    const seen = [await dialog.locator('p .os-badge').first().textContent(),
-      ...await Promise.all(Object.keys(rights).map(what => right(dialog, what).getAttribute('data-yes')))];
-    await closeDialog(dialog);
-    return seen.map(s => String(s).trim().replace(/\s*\(.*$/u, ''));
+    try {
+      const seen = [await dialog.locator('p .os-badge').first().textContent(), ...await marksOf(dialog, Object.keys(rights))];
+      return seen.map(s => String(s).trim().replace(/\s*\(.*$/u, ''));
+    } finally {
+      await closeDialog(dialog);
+    }
   }, { timeout: 60_000, intervals: [1000, 2000, 4000] }).toEqual([label, ...Object.values(rights).map(String)]);
 }
 
