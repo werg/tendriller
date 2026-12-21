@@ -8,6 +8,7 @@
 // Needs the `python-kernel` program registered in the machine's apps.
 // Wired into desktop-wm-e2e.test.mjs as checkNotebook(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
+import { showWindow } from './desktop-windows.mjs';
 import { checkNotebookPip } from './desktop-egress-scenario.mjs';
 
 export async function checkNotebook(a, b, { launch }) {
@@ -144,10 +145,11 @@ export async function checkNotebook(a, b, { launch }) {
 
   // Fork the window: its first run forks the kernel, variables and all.
   await original(a).locator('.wm-titlebar [data-action="fork"]').click();
-  for (const page of [a, b]) {
-    await expect(windows(page)).toHaveCount(2, { timeout: 45_000 });
-    await ensureOpen(forked(page));
-  }
+  // Ada's own fork takes her stage. For Bob it is someone else's new window: a free stage place, or
+  // his taskbar with a notice while he works in the notebook (stage-arrivals.mjs); he looks at it from there
+  await expect(windows(a)).toHaveCount(2, { timeout: 45_000 });
+  await showWindow(b, await forked(a).getAttribute('data-win-id'), 'Notebook');
+  for (const page of [a, b]) await ensureOpen(forked(page));
   await expect(output(forked(a), 'walk')).toContainText('50 steps', { timeout: 45_000 });
   await book(forked(a)).getByRole('button', { name: '+ Code' }).click();
   await book(forked(a)).locator('.cell.selected .cm-content').pressSequentially('drift = 0.4');
