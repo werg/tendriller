@@ -8,13 +8,15 @@
 //   await downloadObservation(session, 'tally');
 //
 // Every verdict is this device's own: the page's Worker verified the packet here (Chronolog's
-// replay of the signed facts, or the pinned sequence verifier for a proof). The page's log service,
+// replay of the signed facts, the members' attestations against the quorum the source declares, or
+// the pinned sequence verifier for a proof). The page's log service,
 // the source's service and the host compute nothing on anyone's behalf (session/log-observations.mjs).
 
 /** The words for a connection's state. */
 export function observationStatusLabel(state) {
   switch (state?.status) {
-    case 'verified': return state.evidence === 'page-proof' ? 'Verified by proof' : 'Verified by replay';
+    case 'verified': return state.evidence === 'page-proof' ? 'Verified by proof'
+      : state.evidence === 'attested' ? `Attested by ${state.consent?.quorum ?? 'a quorum of'} member${state.consent?.quorum === 1 ? '' : 's'}` : 'Verified by replay';
     case 'behind': return 'Verified, but older than what this device has seen';
     case 'incomparable': return 'Verified, but covers different facts than others seen';
     case 'conflict': return 'Conflicting results: do not rely on this';
@@ -78,9 +80,13 @@ export async function shareObservation(session, name, options = {}) {
   return session.observations.share(name, options);
 }
 
-/** Download export `name`'s packet as `<name>.observation.json` for anyone to verify. */
-export async function downloadObservation(session, name, { filename = `${name}.observation.json` } = {}) {
-  const shared = await session.observations.share(name);
+/**
+ * Download export `name`'s packet as `<name>.observation.json` for anyone to verify. `evidence`
+ * (`'replay'`, `'proof'` or `'attested'`) names the kind; by default the export's own (a proof for a
+ * proved export).
+ */
+export async function downloadObservation(session, name, { filename = `${name}.observation.json`, evidence } = {}) {
+  const shared = await session.observations.share(name, evidence === undefined ? {} : { evidence });
   const doc = globalThis.document;
   const url = URL.createObjectURL(new Blob([shared.packet], { type: 'application/json' }));
   try {

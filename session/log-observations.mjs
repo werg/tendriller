@@ -14,7 +14,7 @@
 //   reader key, credentials omitted), takes the deliveries addressed to it, and verifies each packet
 //   on this device. The source's log service is an untrusted store: it can withhold, never alter.
 // - `get(name)` is this device's verdict: `verified`, `behind`, `incomparable`, `pending` or
-//   `conflict`, with the result, its evidence (`replay`, or `page-proof`) and the source's consent.
+//   `conflict`, with the result, its evidence (`replay`, `page-proof` or `attested`) and the source's consent.
 // - **Consent** is on the source's log, signed: an administrator declares which export may go to
 //   which pages (`consent(name, to)`, or `to` in the declaration). Every shared certificate carries
 //   a replay of it; receivers refuse a result the source did not consent to share with them.
@@ -22,6 +22,19 @@
 //   with a proof. The owner's agent proves it natively (`witnesses`, Chronolog's
 //   `tools/prove-page-observation.mjs`, `attachProof`; the MCP tool `page_observation_prove` runs
 //   all three), and receivers check it with the pinned verifier, never seeing the facts.
+// - **Attestations** (Tier A, Chronolog docs/VERIFIABLE_SHARING.md): a page program over a key-group
+//   domain is also shared at once, attested by members. The consent declares how many
+//   (`consent(name, to, { quorum })`); each member's device evaluates the program over the facts it
+//   holds and signs the result (`attest(name)`); a certificate shared with `{ evidence: 'attested' }`
+//   carries those signatures, and receivers check them with the pinned attestation-quorum verifier
+//   and the members' standing on the log. A proof, when the owner's agent has one, is delivered
+//   beside it: nothing waits for it.
+// - **Declared delivery**: a declared export with a `quorum` or `deliver` (`'self'` or page log ids)
+//   is handled by every device after each change of its topic (a key-group export also of the
+//   outbox, where the members' attestations arrive), at most once per window: a member device of a key-group domain attests, and delivers the attested result once the
+//   quorum holds; a public domain's result is delivered as a replay (anyone checks the signed
+//   facts), unless the export is declared `evidence: 'proof'`: that one is refused as a replay by
+//   name and goes out with its proof. Nothing waits for the proof or for finality.
 //
 // Packets cross the port as text (`chronolog-page-observation-packet/v1`), so a page can offer them
 // as a download, a paste or an MCP result unchanged. Evidence is per device: each device verifies
@@ -31,6 +44,8 @@ const refused = (code, message) => Object.assign(Error(message), { code });
 const HEX64 = /^[0-9a-f]{64}$/u;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const FOLLOW_INTERVAL_MS = 60_000;
+const ATTEST_WINDOW_MS = 1_500;
+const OUTBOX_TOPIC = 'chronolog.outbox';
 const library = () => import('@chronolog/peer-session/log-service');
 
 /** A page address as the follower reads it: `https://…/` with its trailing slash. */
@@ -83,15 +98,19 @@ const plainVerdict = verdict => JSON.parse(JSON.stringify({
   id: verdict.id, source: verdict.source, domain: verdict.domain, projection: verdict.projection, result: verdict.result,
   coverage: { count: verdict.coverage.count, digest: verdict.coverage.digest }, evidence: verdict.evidence, consent: verdict.consent ?? null,
 }));
-const evidenceOption = options => options?.evidence === 'proof' || options?.evidence === 'replay' ? { evidence: options.evidence } : {};
+const isPublicDomain = (genesis, domain) => genesis.domains.find(d => d.domain === domain)?.privacy?.content === 'public';
+const evidenceOption = options => ['proof', 'replay', 'attested'].includes(options?.evidence) ? { evidence: options.evidence } : {};
+const quorumOption = quorum => quorum === undefined || quorum === null ? {} : { quorum: Number(quorum) };
 
 /**
  * The owner extensions for observations. `declared` (a template's `observations` declaration:
  * `{ exports: [...], connections: [...], outbox: true | '<domain>' }`) is applied once the session is
  * open: exports are defined on this device, connections connected and followed, and an
- * administrator installs the outbox. Returns `{ methods, access, subscribe, ready, close }`.
+ * administrator installs the outbox. A declared export may carry `to` (its consent), `quorum` (how
+ * many members attest it) and `deliver` (where this page's devices deliver it by themselves, at
+ * most once per `attestWindowMs` after a change). Returns `{ methods, access, subscribe, ready, close }`.
  */
-export function observationExtensions(app, { declared = null, store = null, fetch: doFetch = globalThis.fetch, followIntervalMs = FOLLOW_INTERVAL_MS, verifier = null } = {}) {
+export function observationExtensions(app, { declared = null, store = null, fetch: doFetch = globalThis.fetch, followIntervalMs = FOLLOW_INTERVAL_MS, verifier = null, attestWindowMs = ATTEST_WINDOW_MS } = {}) {
   if (!app?.observations || !app?.outbox) {
     // A session without page observations (a stand-in in a test, an older pin): nothing to serve
     return { methods: {}, access: {}, subscribe: () => () => {}, ready: Promise.resolve(), close: async () => {} };
@@ -226,7 +245,9 @@ export function observationExtensions(app, { declared = null, store = null, fetc
       return app.outbox.send(String(name), to, evidenceOption(options));
     },
     /** Declare on the log, signed, that export `name` may go to `to` (`'*'`, `'self'` or page log ids). */
-    'observations.consent': async (name, to) => app.observations.consent(String(name), consentTargets(app, to) ?? '*'),
+    'observations.consent': async (name, to, options = {}) => app.observations.consent(String(name), consentTargets(app, to) ?? '*', quorumOption(options?.quorum)),
+    /** As a member: evaluate page-program export `name` over the facts this device holds and sign the result in the outbox. */
+    'observations.attest': async name => ({ name: String(name), statement: await app.observations.attest(String(name)) }),
     'observations.withdrawConsent': async name => { await app.observations.withdrawConsent(String(name)); return { withdrawn: String(name) }; },
     'observations.consentOf': name => app.observations.consentOf(String(name)),
     /**
@@ -248,6 +269,92 @@ export function observationExtensions(app, { declared = null, store = null, fetc
     'outbox.deliveries': target => app.outbox.deliveries(typeof target === 'string' && target ? target : undefined),
   };
 
+  // Declared exports with a quorum or recipients (`deliver`), after their topic changes. On a
+  // key-group domain this device (a member) attests, and the attested result is delivered once the
+  // quorum holds (another member's attestation, in the outbox, is a change of it); a public
+  // domain's result is delivered as a replay, unless the export is a proved one (`evidence:
+  // 'proof'`): its replay is refused by name, so it waits for its proof. Nothing here waits for a
+  // proof or finality: a result goes out as soon as it is checkable.
+  const handled = new Map();
+  const attestable = () => [...handled.values()].filter(e => (Number.isSafeInteger(e?.quorum) && e.quorum > 0) || e?.deliver !== undefined);
+  const topicOf = raw => raw.topic ?? raw.projection?.topic;
+  // At most one run per window after a change (a sync reports every topic, so a trailing debounce
+  // would never fire while syncs keep coming)
+  let attestTimer = null, attestRun = Promise.resolve();
+  const attestSoon = () => {
+    if (closed || attestTimer !== null || attestable().length === 0) return;
+    attestTimer = setTimeout(() => { attestTimer = null; attestRun = attestRun.then(attestAll).catch(() => {}); }, attestWindowMs);
+    attestTimer.unref?.();
+  };
+  // A public domain's replay covers every fact of the domain, this page's own deliveries among
+  // them when the outbox lives there: the outbox alone is no change of it (else each delivery
+  // would call for the next). A key-group domain's attested result changes with its members'
+  // attestations, which are outbox facts.
+  const outboxOnly = fact => fact.parts.every(part => part.kind === 'command' && part.topic === OUTBOX_TOPIC);
+  const heldKey = (spec, open) => [spec.domain, ...(open ? [] : [app.session.domainOfTopic?.(OUTBOX_TOPIC)])].filter(Boolean).map(domain => {
+    const held = app.session.heldFacts(domain);
+    const facts = held === null || !open ? held : held.filter(fact => !outboxOnly(fact));
+    return `${domain}:${facts === null ? 'none' : `${facts.length}:${facts.at(-1)?.commandId ?? ''}`}`;
+  }).join('|');
+  const concerns = (raw, topics) => {
+    let open;
+    try { open = isPublicDomain(app.genesis, normalizeObservationExport(app, raw).domain); } catch { return false; }
+    return topics.some(topic => topic === OUTBOX_TOPIC ? !open : topicOf(raw) === undefined || topic === topicOf(raw));
+  };
+  // An export whose facts are unchanged since its last complete run is skipped
+  const attestedAt = new Map();
+  // What this device delivered last, per export and recipient: the statement its members signed (a
+  // delivery's own certificate changes with every delivery, for it carries a replay of the outbox),
+  // or, for a replay, the facts it covered. Kept in the device's store, so opening the page again
+  // delivers nothing it delivered before.
+  const deliveredKey = `tendriller/${app.genesis.logId}/observation-delivered`;
+  let delivered = null;
+  const deliveredMarks = () => (delivered ??= (async () => {
+    const raw = store ? await store.get(deliveredKey).catch(() => null) : null;
+    return raw ? JSON.parse(new TextDecoder().decode(raw)) : {};
+  })());
+  const remember = async (id, mark) => {
+    const marks = await deliveredMarks();
+    marks[id] = mark;
+    if (store) await store.put(deliveredKey, new TextEncoder().encode(JSON.stringify(marks))).catch(() => {});
+  };
+  async function attestAll() {
+    // A reader's device has nothing to write
+    if (!app.can?.('write')) return;
+    for (const raw of attestable()) {
+      if (closed) return;
+      let spec, open, key, targets;
+      try { spec = normalizeObservationExport(app, raw); open = isPublicDomain(app.genesis, spec.domain); key = heldKey(spec, open); targets = consentTargets(app, raw.deliver); } catch { continue; }
+      if (attestedAt.get(spec.name) === key) continue;
+      // A proved export of a public domain waits for its proof (a replay is refused by name, and a
+      // public domain has no members' standing to attest); a key-group domain delivers only what
+      // its members attest, so without a declared quorum there is nothing to deliver
+      if (open ? spec.evidence === 'proof' : !(Number.isSafeInteger(raw.quorum) && raw.quorum > 0)) { attestedAt.set(spec.name, key); continue; }
+      let mark = key;
+      if (!open) {
+        // Not a member of the domain (no key, or no facts held yet): nothing to attest from this device
+        try { mark = await app.observations.attest(spec.name); } catch { attestedAt.set(spec.name, key); continue; }
+      }
+      const evidence = open ? 'replay' : 'attested';
+      const marks = await deliveredMarks();
+      let complete = true;
+      for (const target of Array.isArray(targets) ? targets : []) {
+        const id = `${spec.name}/${target}`;
+        if (marks[id] === mark) continue;
+        try {
+          // An attested result is verified before it is written: refused while the quorum is not
+          // met, until another member's attestation changes the outbox
+          await app.outbox.send(spec.name, target, { evidence });
+          await remember(id, mark);
+        } catch (error) { if (!/quorum_not_met/u.test(String(error?.message))) complete = false; }
+      }
+      if (complete) attestedAt.set(spec.name, key);
+    }
+  }
+  const stopAttesting = typeof app.onChange === 'function'
+    ? app.onChange(change => { if (change?.changedTopics && attestable().some(raw => concerns(raw, change.changedTopics))) attestSoon(); })
+    : () => {};
+
   // Apply the declaration once the session is open: idempotent on every open of every device
   const ready = (async () => {
     if (declared && typeof declared === 'object') await applyDeclared(declared);
@@ -262,6 +369,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
     for (const raw of specSet.exports ?? []) {
       const spec = normalizeObservationExport(app, raw);
       if (have.get(spec.name) !== JSON.stringify(spec)) await app.observations.defineExport(spec);
+      handled.set(spec.name, raw);
     }
     if (specSet.outbox && app.can?.('admin')) {
       const domain = typeof specSet.outbox === 'string' ? specSet.outbox : publicDomainOf(app.genesis);
@@ -273,10 +381,12 @@ export function observationExtensions(app, { declared = null, store = null, fetc
         if (to === null) continue;
         const spec = normalizeObservationExport(app, raw);
         const current = await app.observations.consentOf(spec.name).catch(() => null);
-        if (current && JSON.stringify(current.to) === JSON.stringify(to) && current.export === pageExportDigest(spec.domain, spec.projection)) continue;
-        await app.observations.consent(spec.name, to).catch(() => { /* The next administrator open retries. */ });
+        if (current && JSON.stringify(current.to) === JSON.stringify(to) && current.export === pageExportDigest(spec.domain, spec.projection) &&
+            (current.quorum ?? null) === (raw.quorum ?? null)) continue;
+        await app.observations.consent(spec.name, to, quorumOption(raw.quorum)).catch(() => { /* The next administrator open retries. */ });
       }
     }
+    attestSoon();
     for (const raw of specSet.connections ?? []) {
       await connect(raw).catch(() => { /* The page shows the connection's state; the next open retries. */ });
     }
@@ -291,13 +401,16 @@ export function observationExtensions(app, { declared = null, store = null, fetc
       'observations.get': 'read', 'observations.evidence': 'read', 'observations.follow': 'read',
       'outbox.install': 'admin', 'outbox.send': 'write', 'outbox.deliveries': 'read',
       'observations.consent': 'admin', 'observations.withdrawConsent': 'admin', 'observations.consentOf': 'read',
-      'observations.witnesses': 'admin', 'observations.attachProof': 'admin', 'observations.configure': 'read',
+      'observations.witnesses': 'admin', 'observations.attachProof': 'admin', 'observations.configure': 'read', 'observations.attest': 'read',
     },
     subscribe(emit) { listeners.add(emit); return () => listeners.delete(emit); },
     ready,
     async close() {
       closed = true;
       stopChanges();
+      stopAttesting();
+      clearTimeout(attestTimer);
+      await attestRun.catch(() => {});
       listeners.clear();
       await Promise.all([...followers.values()].map(f => f.handle.stop().catch(() => {})));
       followers.clear();

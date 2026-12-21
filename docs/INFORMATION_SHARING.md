@@ -84,10 +84,11 @@ await session.observations.verify(packetText);
 await session.observations.receive(packetText);
 ```
 
-The [verified-poll template](tutorial/templates/verified-poll/domain.mjs) puts this together with proofs:
-a public question, ballots in a key group only the poll's writers hold, the tally as a proved export
-consented to anyone, delivered through the page's outbox to the page itself so every visitor's device
-verifies it without seeing a ballot, following other polls, and a link to the static verifier.
+The [verified-poll template](tutorial/templates/verified-poll/domain.mjs) puts this together with
+attestations and proofs: a public question, ballots in a key group only the poll's writers hold, the
+tally as a proved export consented to anyone, attested by two members at once and proved when the
+owner's agent has a proof, delivered through the page's outbox to the page itself so every visitor's
+device verifies it without seeing a ballot, following other polls, and a link to the static verifier.
 
 ## Following is peer to peer over page logs
 
@@ -141,6 +142,24 @@ through the outbox), `page_observation_verify` (`keep: true` keeps it as evidenc
   devices) a certificate and the live view can differ until Chronolog's authored-order authority
   lands everywhere.
 - Derivations, foreign imports and private content reads are not supported in a replayed domain.
+
+## Attested by members
+
+A page program over a key-group domain is also shared at once, before any proof exists, attested by
+members (Chronolog's Tier A, `docs/VERIFIABLE_SHARING.md`). The log declares how many members must
+attest it: `observations.consent(name, to, { quorum })`, or `quorum` in the declaration. Each member's
+device evaluates the program over the facts it holds and signs the result
+(`observations.attest(name)`, read access); members holding the same facts sign the same statement.
+`share(name, { evidence: 'attested' })` gives a certificate that carries those signatures, and a
+receiver checks them with the pinned attestation-quorum verifier against who may read the domain on
+the source log: it trusts that a quorum of members signed, and sees no fact.
+
+A declared export with a `quorum` or `deliver` (`'self'` or page log ids) is handled on each device
+after a change of its topic, at most once per 1.5 s window: a member device attests and, once the
+quorum holds, delivers the attested result through the outbox; a delivery of the same statement is
+not repeated. The result of a public domain is delivered as a replay instead (anyone checks the
+signed facts), unless the export is declared `evidence: 'proof'`, whose replay is refused by name.
+Nothing waits for finality or for the proof, which is delivered when the owner's agent has it.
 
 ## Proofs
 

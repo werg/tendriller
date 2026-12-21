@@ -3,7 +3,7 @@
   "name": "verified-poll",
   "version": "2.0.0",
   "title": "Verified poll",
-  "description": "Secret ballots, public verified tally: ballots stay in a members-only key group, the owner's agent proves the tally (zero-knowledge receipts over the signed ballots), and every visitor, follower page and the static verifier checks it without seeing a ballot.",
+  "description": "Secret ballots, public verified tally: ballots stay in a members-only key group, members attest the tally at once and the owner's agent proves it when it pays (zero-knowledge receipts over the signed ballots), and every visitor, follower page and the static verifier checks it without seeing a ballot.",
   "icon": "🗳️",
   "choose": [
     "a vote or survey whose result others must be able to check",
