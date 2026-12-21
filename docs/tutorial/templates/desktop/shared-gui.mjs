@@ -91,11 +91,10 @@ export function sharedGui({
       const me = session.identity?.publicKey;
       if (!me) return;
       if (latest.seats.some(s => s && s.author === me)) { autoSeated = true; return; }
-      const slot = latest.seats.findIndex(s => !s);
-      if (slot < 0) return;
+      if (!latest.seats.some(s => !s)) return;
       autoSeated = true;
-      // Two people opening together race for the same free seat: the loser tries the next one
-      void Promise.resolve(setSeat({ id: latest.id, slot, client: tabId, join: true, epoch: latest.epoch }, { auto: true }))
+      // Any free seat, picked by the log in its order: people who open the app together each sit
+      void Promise.resolve(setSeat({ id: latest.id, client: tabId, join: true }))
         .catch(() => { autoSeated = false; });
     }
     let opening = openings.get(win.id);

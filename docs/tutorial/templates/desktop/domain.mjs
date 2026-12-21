@@ -260,11 +260,15 @@ const implementation = {
       const w = cur.windows[input.id];
       // A guest may leave a seat of a watch-only window, never take one
       if (input.join === true && guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
-      // A turn-based window's seat is free to take once its holder saved nothing for ten minutes
-      const r = simLedger.seat(input.join === true ? turnSeatFreed(w, input.slot, at) : w, input, tx.author, Boolean(w) && (w.owner === who || admin));
+      // A turn-based window's seat is free to take once its holder saved nothing for ten minutes.
+      // Without a slot the seat is any free one, picked here in log order (simulationLedger seat)
+      const seen = input.join === true ? turnSeatFreed(w, input.slot, at) : w;
+      const r = simLedger.seat(seen, input, tx.author, Boolean(w) && (w.owner === who || admin));
       if (!r.ok) return r;
+      // Already seated here, no seat free, or leaving a free seat: nothing changes
+      if (r.w === seen) return {ok:true,state:cur};
       // The holder's principal too, so a kick by account frees the seats of all its keys
-      if (input.join === true && r.w.seats[input.slot]) r.w.seats[input.slot] = {...r.w.seats[input.slot], who};
+      if (input.join === true && r.w.seats[r.slot]) r.w.seats[r.slot] = {...r.w.seats[r.slot], who};
       if (input.join === true && !r.w.sim) r.w.seats = turnSeatActive(r.w.seats, tx.author, at);
       cur.windows[w.id] = {...r.w,updatedAtMs:at};
       return {ok:true,state:cur};
@@ -764,15 +768,15 @@ export const definition = defineApplication({
       command: 'openWindow',
     }),
     setSeat: defineCommand({
-      description: 'Claim, release, or toggle ready on a multiplayer control seat (e.g. Chess white/black or Doom Clone player 0-3) at the expected session epoch.',
+      description: 'Claim, release, or toggle ready on a multiplayer control seat (e.g. Chess white/black or Doom Clone player 0-3). Join without a slot to take any free seat (your own if you hold one); claims are decided in log order.',
       input: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Target shared window ID.' },
-          slot: { type: 'integer', minimum: 0, maximum: 15, description: 'Zero-based seat slot index.' },
+          slot: { type: 'integer', minimum: 0, maximum: 15, description: 'Zero-based seat slot index; omit with join true to take any free seat.' },
           join: { type: 'boolean', description: 'True to claim the seat, false to release it.' },
           client: { type: 'string', description: 'Client instance identifier claiming or releasing the seat.' },
-          epoch: { type: 'integer', minimum: 0, description: 'Expected current seat epoch to prevent stale claims.' },
+          epoch: { type: 'integer', minimum: 0, description: 'The seat epoch you saw, when freeing a seat someone else holds (never needed to join or to leave your own).' },
           ready: { type: 'boolean', description: 'Optional ready flag toggle for the current seat holder (omit join).' },
         },
         required: ['id'],

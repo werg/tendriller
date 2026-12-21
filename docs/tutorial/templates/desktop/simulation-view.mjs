@@ -567,7 +567,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     if (start) startOverride = focusOnBoot = true;
     renderLobby();
     try {
-      await setSeat({ id: current.id, slot, client: tabId, join: true, epoch: current.epoch });
+      // An invite's seat by name; otherwise any free seat (this device's own first), picked by the
+      // log in its order, so people who open the window together each sit down
+      await setSeat({ id: current.id, client: tabId, join: true, ...(offered !== null && slot === offered && { slot }) });
       return true;
     } catch (e) {
       joined = false;

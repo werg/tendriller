@@ -536,32 +536,52 @@ export function simulationLedger(profiles, sha256) {
   }
 
   /**
-   * Claim or release a seat; a stale holder's seat is free. Without `join`, `ready` sets the
-   * holder's own ready flag: no epoch, since it changes no claim, and only the holder may.
+   * Claim or release a seat, decided on the window as the log has it when the write folds, so
+   * claims made at once each get their answer in log order and none is refused for coming second.
+   * - `join` with `slot`: that seat, when it is free, stale (its holder idle) or the author's own
+   *   (another tab of its device takes it over).
+   * - `join` without `slot`: any seat. The author's own seat (taken over for this `client`), else the
+   *   first free one; never a held one, even idle. Nothing changes when the author already sits here
+   *   or no seat is free (it watches), so people who open a window together each sit down.
+   * - Leaving: the author's own seat, or a free one (nothing changes). Freeing someone else's
+   *   (`mayRelease`, or a stale holder's) names the seating it saw (`epoch`), so it never frees
+   *   someone who sat down since.
+   * - Without `join`, `ready` sets the holder's own ready flag; only the holder may.
+   * Returns `{ ok, w, slot }`: `w` is the window itself when nothing changes.
    */
   function seat(w, a, author, mayRelease) {
-    const { slot, join, client, ready } = a ?? {};
+    const { join, client, ready } = a ?? {};
+    let slot = a?.slot;
     if (join === undefined && typeof ready === 'boolean') {
       if (!w?.seats || !int(slot) || slot < 0 || slot >= w.seats.length) return fail('wm:invalid_seat');
       const holder = w.seats[slot];
       if (!holder || holder.author !== author) return fail('wm:seat_owner');
       const seats = w.seats.slice();
       seats[slot] = { ...holder, ready };
-      return { ok: true, w: { ...w, seats } };
+      return { ok: true, w: { ...w, seats }, slot };
     }
-    if (!w?.seats || !int(slot) || slot < 0 || slot >= w.seats.length || typeof join !== 'boolean' ||
-        typeof client !== 'string' || !FILE_RE.test(client)) return fail('wm:invalid_seat');
-    if (w.epoch !== a.epoch) return fail('wm:seat_changed');
+    if (!w?.seats || typeof join !== 'boolean' || typeof client !== 'string' || !FILE_RE.test(client)) return fail('wm:invalid_seat');
+    if (join && slot === undefined) {
+      const own = w.seats.findIndex(s => s?.author === author);
+      if (own >= 0 && w.seats[own].client === client) return { ok: true, w, slot: own };
+      slot = own >= 0 ? own : w.seats.findIndex(s => !s);
+      if (slot < 0) return { ok: true, w, slot: -1 };
+    }
+    if (!int(slot) || slot < 0 || slot >= w.seats.length) return fail('wm:invalid_seat');
     const seats = w.seats.slice(), occupied = seats[slot];
     if (join) {
       if (occupied && occupied.author !== author && !stale(w, occupied)) return fail('wm:seat_taken');
       if (seats.some((s, i) => i !== slot && s?.author === author)) return fail('wm:already_seated');
       seats[slot] = { author, client, since: w.sim?.sealed ?? 0, last: null, ready: false };
     } else {
-      if (!occupied || (occupied.author !== author && !mayRelease && !stale(w, occupied))) return fail('wm:seat_owner');
+      if (!occupied) return { ok: true, w, slot };
+      if (occupied.author !== author) {
+        if (!mayRelease && !stale(w, occupied)) return fail('wm:seat_owner');
+        if (w.epoch !== a.epoch) return fail('wm:seat_changed');
+      }
       seats[slot] = null;
     }
-    return { ok: true, w: { ...w, seats, epoch: w.epoch + 1 } };
+    return { ok: true, w: { ...w, seats, epoch: w.epoch + 1 }, slot };
   }
 
   return { tapeText, open, input, tape, snapshot, fork, adopt, seat, stale, validRuns };

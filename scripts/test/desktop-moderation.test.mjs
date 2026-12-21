@@ -196,7 +196,7 @@ const MUTATIONS = [
   ['kick', "if (account === null && ctx.can('administrator', subject)) return {ok:false,code:'wm:kick_admin'};", '', 'an administrator is never kicked'],
   ['kick', 'if (w.owner === principal) { delete cur.windows[w.id]; continue; }', 'if (w.owner === principal && w.kind === \'gui\') { delete cur.windows[w.id]; continue; }', 'a kick removes exactly the guest\'s windows'],
   ['kick', "const seats = w.seats.map(s => s && (s.who === principal || (account === null && s.author === subject)) ? null : s);", "const seats = w.seats.map(s => s && s.who === principal && account !== null ? null : s);", 'a kick frees the guest\'s seat'],
-  ['kick', 'if (input.join === true && r.w.seats[input.slot]) r.w.seats[input.slot] = {...r.w.seats[input.slot], who};', '', 'a kick by account frees the seats its keys hold'],
+  ['kick', 'if (input.join === true && r.w.seats[r.slot]) r.w.seats[r.slot] = {...r.w.seats[r.slot], who};', '', 'a kick by account frees the seats its keys hold'],
   ['caps', "owned >= (guest ? MAX_WINDOWS_PER_GUEST : MAX_WINDOWS_PER_USER)", 'owned >= MAX_WINDOWS_PER_USER', 'a guest keeps at most four shared windows'],
   ['caps', '.filter(w => !w.pinned && (!guest || w.owner === who))', '.filter(w => !w.pinned)', 'a guest\'s open evicts only its own window'],
 ];
