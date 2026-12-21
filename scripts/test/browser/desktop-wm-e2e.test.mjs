@@ -35,6 +35,7 @@ import { auditA11y } from './desktop-a11y-audit.mjs';
 import { checkMobile, PHONE } from './desktop-mobile-scenario.mjs';
 import { checkModeration, openGuest } from './desktop-moderation-scenario.mjs';
 import { checkEgress } from './desktop-egress-scenario.mjs';
+import { exitedWithStatus } from './job-exit.mjs';
 import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
 import { setGlobalDispatcher } from 'undici';
 import {
@@ -1096,7 +1097,7 @@ async function exercisePeers(owner,visitor) {
     await send(owner,'select 6 * 7 + 1;');
     await seen(visitor,/\b43\b/);
     await send(owner,'.quit');
-    await seen(visitor,/sqlite3-\w+\] exited with status 0/);
+    await seen(visitor,exitedWithStatus('sqlite3',0));
     await send(owner,'ls -l');
     await seen(visitor,/\$ ls -l[\s\S]*sales\.csv/);
     await send(owner,'cd /mnt');

@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { expect } from '@playwright/test';
+import { exitedWithStatus } from './job-exit.mjs';
 
 // A stored zip with a RECORD, as a build backend writes a pure wheel.
 function zip(entries) {
@@ -93,14 +94,14 @@ export async function checkEgress(a, b, { launch }) {
   // Then the wheel on files.pythonhosted.org, a different site: asked again, allowed once.
   await expect(dialog(a).locator('.egress-url')).toHaveText(WHEEL_URL, { timeout: 60_000 });
   await dialog(a).getByRole('button', { name: 'Allow once' }).click();
-  await screen(a, /\[pip-\w+\] exited with status 0/u).waitFor({ state: 'attached', timeout: 120_000 });
+  await screen(a, exitedWithStatus('pip', 0)).waitFor({ state: 'attached', timeout: 120_000 });
   const installed = page => page.evaluate(path => window.fixtureFile(path).then(file => file?.text ?? null), INSTALLED);
   assert.match(await installed(a), /hello from tinyhello/u, 'the wheel is unpacked on the shared drive');
   assert.deepEqual(adaCalls, [INDEX_URL, WHEEL_URL], 'Ada\'s browser fetched the index, then the wheel, once each');
 
   // Bob sees the same result from the log; his browser fetched nothing.
   await launch(b, '#open-local-shell');
-  await screen(b, /\[pip-\w+\] exited with status 0/u).waitFor({ state: 'attached', timeout: 60_000 });
+  await screen(b, exitedWithStatus('pip', 0)).waitFor({ state: 'attached', timeout: 60_000 });
   await expect.poll(() => installed(b), { timeout: 60_000 }).toMatch(/hello from tinyhello/u);
   assert.deepEqual(bobCalls, [], 'only the browser of the person who started pip fetches');
   await expect(dialog(b)).toHaveCount(0);
@@ -121,7 +122,7 @@ export async function checkEgress(a, b, { launch }) {
   await expect(dialog(b)).toContainText('Allow pip (Python) to use the network?', { timeout: 120_000 });
   await expect(dialog(a)).toHaveCount(0);
   await dialog(b).getByRole('button', { name: 'Don’t allow' }).click();
-  await screen(b, /\[pip-\w+\] exited with status [1-9]/u).waitFor({ state: 'attached', timeout: 120_000 });
+  await screen(b, exitedWithStatus('pip', '[1-9]')).waitFor({ state: 'attached', timeout: 120_000 });
   assert.deepEqual(bobCalls, [], 'a refused request never leaves the browser');
   assert.deepEqual(adaCalls, [INDEX_URL, WHEEL_URL], 'and nobody else fetches it instead');
 }

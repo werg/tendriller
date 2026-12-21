@@ -18,14 +18,38 @@ const focusOf = page => page.evaluate(() => {
     win: el?.closest?.('.wm-window')?.dataset.winKind ?? null, inTabs: Boolean(el?.closest?.('#window-tabs')),
     inDialog: Boolean(el?.closest?.('dialog[open]')) };
 });
+// Why focus is where it is, for a failure to say: from `traceFocus` on, every focus() call (with its
+// caller), focus change, and change to the taskbar's buttons (removed, hidden, disabled) or to the
+// VM's scope is kept, newest last
+const traceFocus = page => page.evaluate(() => {
+  if (window.focusTrail) return;
+  const trail = window.focusTrail = [];
+  const name = el => !el ? 'nothing' : `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${typeof el.className === 'string' && el.className ? `.${el.className.split(/\s+/u)[0]}` : ''}${el.getAttribute?.('aria-label') ? ` "${el.getAttribute('aria-label')}"` : ''}`;
+  const note = text => { trail.push(`${Math.round(performance.now())} ms ${text}`); if (trail.length > 80) trail.shift(); };
+  const focus = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (...args) {
+    note(`${name(this)}.focus() from ${new Error().stack.split('\n').slice(2, 4).map(line => line.trim()).join(' < ')}`);
+    return focus.apply(this, args);
+  };
+  addEventListener('focusin', event => note(`focus in ${name(event.target)}`), true);
+  addEventListener('focusout', event => note(`focus out of ${name(event.target)} to ${name(event.relatedTarget)}`), true);
+  new MutationObserver(records => {
+    for (const r of records) note(`${name(r.target)}: ${r.type === 'attributes' ? `${r.attributeName} is now ${r.target.getAttribute(r.attributeName)}` : `children +${r.addedNodes.length} -${r.removedNodes.length}`}`);
+  }).observe(document.getElementById('taskbar'), { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'style', 'inert'] });
+  new MutationObserver(() => note(`VM scope is now ${document.documentElement.dataset.osMode}`))
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-os-mode'] });
+});
+const focusTrail = page => page.evaluate(() => (window.focusTrail ?? []).slice(-30).join('\n'));
+const focusSaid = async (page, message) => `${message}: focus is ${JSON.stringify(await focusOf(page))}\nfocus trail, newest last:\n${await focusTrail(page)}`;
 const notLost = async (page, step) => {
   const at = await focusOf(page);
-  assert.notEqual(at.tag, 'BODY', `focus fell to <body> after: ${step}`);
+  assert.notEqual(at.tag, 'BODY', await focusSaid(page, `focus fell to <body> after: ${step}`));
   return at;
 };
 
 export async function checkA11y(a) {
   await a.emulateMedia({ reducedMotion: 'reduce' });
+  await traceFocus(a);
   await a.keyboard.press('Escape');
 
   // Skip links come first: Tab from the top of the page (a blur alone keeps Chrome's
@@ -75,6 +99,9 @@ export async function checkA11y(a) {
   const log = term.locator('[role=log][aria-live=polite]');
   await expect(log.locator('p', { hasText: /^a11y-42$/mu })).toHaveCount(1, { timeout: 5_000 });
   await expect(term.locator('.cterm-screen')).not.toHaveAttribute('aria-live', /.+/u);
+  // A shared command ends after its write is saved, which shows as its receipt: wait for it, so no
+  // step below races the command's end (a late end never takes the caret: terminal-focus.test.mjs)
+  await expect(term.locator('[data-trust-strip] [data-trust]')).toHaveText(/^Ran in your browser/u, { timeout: 30_000 });
 
   // Shortcut help: a modal listing the window keys; Escape returns focus to the terminal
   await a.keyboard.press('Alt+Shift+Slash');
@@ -94,7 +121,7 @@ export async function checkA11y(a) {
   await expect(a.locator('#window-tabs .wtab[aria-current=true]')).toHaveCount(1);
   // Arrow keys move along the taskbar
   await a.keyboard.press('End');
-  assert.equal((await focusOf(a)).inTabs, true);
+  assert.equal((await focusOf(a)).inTabs, true, await focusSaid(a, 'End moves along the taskbar and stays in it'));
 
   // The command palette is a modal: the desktop behind it is inert, Tab stays in its search field,
   // and Escape returns focus to what had it (here the taskbar button)
@@ -109,7 +136,7 @@ export async function checkA11y(a) {
   await a.keyboard.press('Escape');
   await expect(a.locator('#cmd-palette')).toBeHidden();
   assert.equal(await a.evaluate(() => document.getElementById('computer-chassis').inert), false);
-  assert.deepEqual(await focusOf(a), beforePalette, 'Escape returns focus to what had it before the palette');
+  assert.deepEqual(await focusOf(a), beforePalette, await focusSaid(a, 'Escape returns focus to what had it before the palette'));
 
   // A second window: Files, next to the Terminal
   await a.keyboard.press('Alt+Shift+KeyA');
