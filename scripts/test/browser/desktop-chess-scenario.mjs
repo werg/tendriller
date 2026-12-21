@@ -1,5 +1,7 @@
-// DESKTOP_CHESS: two peers share one Chess window. White and Black are seats: a watcher and the
-// other side's holder cannot move a side, and the Desktop's reducer refuses it too (turn-seats.mjs).
+// DESKTOP_CHESS: two peers share one Chess window. Each writer plays a side the moment the board opens
+// (the Desktop seats it on a free one); a player sees Stop playing and no Play button, a watcher sees Play
+// for a free side. A watcher and the other side's player cannot move a side, and the Desktop's reducer
+// refuses it too (turn-seats.mjs).
 // An illegal move is refused in place; of two moves on one position (Bob's by hand, Ada's engine
 // move) exactly one lands and the other is kept as a recovered copy; the other browser shows an engine move as signed
 // and re-runs its search only when asked to verify it (the move and its analysis must match; the badge then reads
@@ -31,8 +33,39 @@ export async function checkChess(a, b, { launch }) {
     await game(window).locator(`#board rect[data-square="${to}"]`).click();
   };
   const engineMove = window => game(window).getByRole('button', { name: 'Engine move' }).click();
-  const sit = (window, slot) => game(window).locator(`#seats [data-seat="${slot}"]`).click();
+  // Test hooks: a side's row says free, mine, taken (someone else plays it) or idle (its player is away)
   const seatRow = (window, slot) => game(window).locator(`#seats .seat[data-slot="${slot}"]`);
+  const playingNow = window => game(window).locator('#seats .seat[data-state="mine"]');
+  const sideButton = (window, name) => game(window).getByRole('button', { name, exact: true });
+  const stopPlaying = async window => {
+    await sideButton(window, 'Stop playing').click();
+    await expect(playingNow(window)).toHaveCount(0, { timeout: 30_000 });
+  };
+  const play = async (window, slot) => {
+    await sideButton(window, slot ? 'Play Black' : 'Play White').click();
+    await expect(seatRow(window, slot)).toHaveAttribute('data-state', 'mine', { timeout: 30_000 });
+  };
+  // Opening the board seats each writer on a free side, in the log's order. Wait for that (it is the
+  // behaviour under test), then leave Ada on White and Bob on Black, stepping off and choosing if the
+  // log's order gave them the other way round.
+  const takeSides = async (ada, bob) => {
+    for (const window of [ada, bob]) await expect(playingNow(window)).toHaveCount(1, { timeout: 45_000 });
+    if (await seatRow(ada, 0).getAttribute('data-state') !== 'mine') {
+      await stopPlaying(ada);
+      await stopPlaying(bob);
+      await play(ada, 0);
+      await play(bob, 1);
+    }
+    await expect(seatRow(ada, 0)).toHaveAttribute('data-state', 'mine', { timeout: 30_000 });
+    await expect(seatRow(bob, 1)).toHaveAttribute('data-state', 'mine', { timeout: 30_000 });
+    await expect(seatRow(ada, 1)).toHaveAttribute('data-state', 'taken', { timeout: 30_000 });
+    await expect(seatRow(bob, 0)).toHaveAttribute('data-state', 'taken', { timeout: 30_000 });
+    // A player has one Stop playing and no Play or Take over (the other side is not theirs to take)
+    for (const window of [ada, bob]) {
+      await expect(sideButton(window, 'Stop playing')).toHaveCount(1);
+      await expect(game(window).getByRole('button', { name: /^(Play|Take over) / })).toHaveCount(0);
+    }
+  };
   // Lazy by default: the other browser shows the signed move and re-runs the search on Verify.
   const verified = async window => {
     await expect(game(window).locator('#proof')).toHaveClass(/\bsigned\b/, { timeout: 60_000 });
@@ -59,19 +92,19 @@ export async function checkChess(a, b, { launch }) {
     await seen(original(page), '1 / 1');
   }
 
-  // A watcher moves nothing: Black is free, and Bob has not sat down.
+  // Each browser already plays a side; Ada has White and Bob has Black
+  await takeSides(original(a), original(b));
+  // A watcher moves nothing: Bob stops playing, so Black is free and he is no longer its player
+  await stopPlaying(original(b));
+  await expect(seatRow(original(b), 1)).toHaveAttribute('data-state', 'free', { timeout: 30_000 });
   await move(original(b), 'd7', 'd5');
-  await expect(game(original(b)).locator('#status')).toContainText('Sit as Black to move its pieces.');
+  await expect(game(original(b)).locator('#status')).toContainText('Play Black to move its pieces.');
   await expect(game(original(b)).getByRole('button', { name: 'Engine move' })).toBeDisabled();
   await expect(original(b).locator('.local-history output')).toHaveText('1 / 1');
-  // Ada sits as White and Bob as Black; each sees the other's seat taken
-  await sit(original(a), 0);
-  await expect(seatRow(original(a), 0)).toHaveAttribute('data-state', 'mine', { timeout: 30_000 });
-  await expect(seatRow(original(b), 0)).toHaveAttribute('data-state', 'taken', { timeout: 30_000 });
-  await expect(game(original(b)).locator('#seats [data-seat="0"]')).toHaveCount(0);
-  await sit(original(b), 1);
-  await expect(seatRow(original(b), 1)).toHaveAttribute('data-state', 'mine', { timeout: 30_000 });
+  // Bob plays Black again; Ada sees that side taken
+  await play(original(b), 1);
   await expect(seatRow(original(a), 1)).toHaveAttribute('data-state', 'taken', { timeout: 30_000 });
+  await expect(game(original(b)).getByRole('button', { name: /^(Play|Take over) / })).toHaveCount(0);
   // White's holder cannot move Black's pieces
   await move(original(a), 'f8', 'c5');
   await expect(game(original(a)).locator('#status')).toContainText('plays Black.');
@@ -128,8 +161,9 @@ export async function checkChess(a, b, { launch }) {
   await original(b).locator('.action-journal .journal-verify').click();
   await expect(engineLine('matched')).toHaveCount(1, { timeout: 60_000 });
 
-  // One position, two futures: Ada forks the opening position, where the seats start free; Bob
-  // sits as Black and plays 4…Bc5 there, and the engine answers in both windows.
+  // One position, two futures: Ada forks the opening position, where both sides start free (each of
+  // them then plays one as the board opens); Bob plays Black and 4…Bc5 there, and the engine answers
+  // in both windows.
   await openHistory(original(a));
   await original(a).locator('[data-step="back"]').click();
   await original(a).locator('[data-step="back"]').click();
@@ -137,10 +171,7 @@ export async function checkChess(a, b, { launch }) {
   await original(a).locator('.wm-titlebar [data-action="fork"]').click();
   for (const page of [a, b]) await expect(windows(page)).toHaveCount(2, { timeout: 45_000 });
   await expect(game(forked(b)).locator('#status')).toHaveText('Black to move', { timeout: 45_000 });
-  await expect(seatRow(forked(b), 1)).toHaveAttribute('data-state', 'free');
-  await sit(forked(a), 0);
-  await sit(forked(b), 1);
-  await expect(seatRow(forked(b), 1)).toHaveAttribute('data-state', 'mine', { timeout: 30_000 });
+  await takeSides(forked(a), forked(b));
   await move(forked(b), 'f8', 'c5');
   await seen(forked(a), '2 / 2');
   await engineMove(forked(a));
