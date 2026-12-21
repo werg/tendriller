@@ -735,6 +735,8 @@ const boot = async () => {
     if (together) together.renderAvatars(entry.viewersEl, viewers, entry.el.dataset.winId);
     else {
       entry.viewersEl.hidden = !viewers.length;
+      // data-count as the avatars keep it (together.mjs renderAvatars), whichever shows
+      entry.viewersEl.dataset.count = String(viewers.length);
       entry.viewersEl.textContent = viewers.length ? `👥 ${viewers.length}` : '';
       entry.viewersEl.title = viewers.length ? `Also here: ${viewers.map(p => p.label ?? (p.kind === 'agent' ? 'Agent' : 'Member')).join(', ')}` : '';
     }

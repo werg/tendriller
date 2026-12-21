@@ -1390,7 +1390,7 @@ async function checkDirectApps(a, b, reconnect = false) {
   await launch(a, '#open-local-shell');
   const win = page => page.locator('.wm-window.shared[data-win-kind="terminal"]').first();
   // Both have the window open: each is in its group and sees the other as a viewer
-  for (const page of [a,b]) await win(page).locator('.wm-viewers',{hasText:'👥 1'}).waitFor({timeout:60000});
+  for (const page of [a,b]) await win(page).locator('.wm-viewers[data-count="1"]').waitFor({timeout:60000});
   await win(a).locator('.xterm').click();
   await a.keyboard.type('echo direct-42');
   await a.keyboard.press('Enter');
@@ -1407,11 +1407,10 @@ async function checkLiveCanvas(a, b, reconnect) {
   const win = page => page.locator('.wm-window.shared[data-app-name="life"]').first();
   const life = '.wm-window.shared[data-app-name="life"] .sim-view';
   const view = page => page.locator(life).first();
-  const viewers = page => win(page).locator('.wm-viewers');
   const alive = (page, n) => expect.poll(async () => (await lifeState(page, life).catch(() => ({}))).alive, { timeout: 60000 }).toBe(n);
   for (const page of [a, b]) await view(page).waitFor({ timeout: 60000 });
   // Opening the window is joining its group: no button, each sees the other as a viewer
-  for (const page of [a, b]) await viewers(page).filter({ hasText: '👥 1' }).waitFor({ timeout: 60000 });
+  for (const page of [a, b]) await win(page).locator('.wm-viewers[data-count="1"]').waitFor({ timeout: 60000 });
   await view(a).locator('[data-seat="0"]').click();
   await view(a).locator('[data-seat="0"]').filter({ hasText: 'Leave' }).waitFor();
   await view(a).locator('[data-sim="pause"]').click();
@@ -1433,7 +1432,7 @@ async function checkLiveCanvas(a, b, reconnect) {
     await a.waitForFunction(([at, tick]) => Number(document.querySelector(at)?.dataset.sealed) > tick, [life, drawnAt], { timeout: 60000 });
     await b.reload();
     await alive(b, 1);
-    for (const page of [a, b]) await viewers(page).filter({ hasText: '👥 1' }).waitFor({ timeout: 60000 });
+    for (const page of [a, b]) await win(page).locator('.wm-viewers[data-count="1"]').waitFor({ timeout: 60000 });
   }
   await win(a).locator('[data-action="close"]').evaluate(button => button.click());
   for (const page of [a, b]) await win(page).waitFor({ state: 'detached' });
@@ -1889,7 +1888,7 @@ async function checkAnonymous(browser, w, contexts, logs) {
   assert.notEqual(nameA, nameB);
 
   // 3. Both are in the window's group: each sees the other, and B's command reaches A
-  for (const tab of [a, b]) await tab.locator(shell + ' .wm-viewers', { hasText: '👥 1' }).waitFor({ timeout: 60_000 });
+  for (const tab of [a, b]) await tab.locator(shell + ' .wm-viewers[data-count="1"]').waitFor({ timeout: 60_000 });
   await b.locator(shell + ' .xterm').click();
   await b.keyboard.type('echo anon-b-42');
   await b.keyboard.press('Enter');
