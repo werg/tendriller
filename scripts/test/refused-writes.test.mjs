@@ -2,7 +2,7 @@
 // this device refused it as it folded it or showed it first and the service refused it later.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { describeWrite, followRefusals, mountRefusals, refusalLog, refusalTrayLabel, refusalWords } from '../../docs/tutorial/templates/desktop/refused-writes.mjs';
+import { alreadyTold, describeWrite, followRefusals, mountRefusals, refusalLog, refusalTrayLabel, refusalWords, refusedError } from '../../docs/tutorial/templates/desktop/refused-writes.mjs';
 import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
@@ -161,4 +161,26 @@ test('the tray counter says what it counts, and Clear empties it without a toast
   assert.equal(button.hidden, true, 'cleared: the tray entry goes');
   assert.equal(count.textContent, '0');
   assert.equal(toasts.length, 1, 'clearing tells nothing');
+});
+
+test('a refused desktop command is told once: its caller throws an error the page\'s error report leaves to the tray', async () => {
+  // Regression: closing someone else's window told the refusal twice, the tray's toast and then
+  // the close button's error report, both read out assertively
+  const { session } = fakeSession(() => ({ materialized: { outcome: 'rejected', rejectionCode: 'wm:not_owner' } }));
+  session.command = async (name, args, options) => session.submit({ ...options, updates: [update(undefined, name, args)] });
+  const told = [], reported = [];
+  const followed = followRefusals(session, { onRefused: refusal => told.push(refusal.label) });
+  // As page.mjs's wmCommand and reportError do
+  const wmCommand = async (name, args) => {
+    const done = await (await followed.command(name, args, { operationId: `wm.${name}.1` })).materialized();
+    if (done.outcome !== 'accepted') throw refusedError(done.rejectionCode);
+  };
+  const reportError = error => { if (!alreadyTold(error)) reported.push(error.message); };
+  await wmCommand('closeWindow', { id: 'chess' }).catch(reportError);
+  await settle();
+  assert.deepEqual(told, ['Closing a window']);
+  assert.deepEqual(reported, [], 'not told a second time');
+  const error = refusedError('wm:not_owner');
+  assert.equal(error.message, 'wm:not_owner', 'its message stays the code, for callers that look at it');
+  assert.equal(alreadyTold(Error('network down')), false, 'other failures are still reported');
 });

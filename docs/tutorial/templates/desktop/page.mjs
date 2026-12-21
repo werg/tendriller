@@ -38,7 +38,7 @@ import {
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { INLINE_APP_IDS, appManifestOf } from './app-manifest.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow, rememberedOpens } from './observed-window.mjs';
-import { followRefusals, mountRefusals, refusalLog, refusalWords } from './refused-writes.mjs';
+import { alreadyTold, followRefusals, mountRefusals, refusalLog, refusalWords, refusedError } from './refused-writes.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { sessionBuilds } from '@tendriller/kit/helpers/builds-session';
 import { sessionPreviews } from '@tendriller/kit/helpers/previews';
@@ -410,14 +410,15 @@ const boot = async () => {
     return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions });
   };
 
-  const reportError = error => void showFailure(error, { status: $('status') });
+  // A refused shared write is told once, where followRefusals tells it (toast and tray)
+  const reportError = error => { if (!alreadyTold(error)) void showFailure(error, { status: $('status') }); };
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
   async function submitShared(updates) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
       const op = await session.submit({ domain: resolveDesktopDomain(session), attest: true, updates });
       const done = await op.materialized();
-      if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'Shared update refused.');
+      if (done.outcome !== 'accepted') throw refusedError(done.rejectionCode);
       await live.refresh();
     }, { detail: 'Syncing change…' });
   }
@@ -433,7 +434,7 @@ const boot = async () => {
     return activity.track('Workspace', async () => {
       const op = await session.command(name, args, { operationId: `wm.${name}.${crypto.randomUUID()}` });
       const done = await op.materialized();
-      if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'wm_refused');
+      if (done.outcome !== 'accepted') throw refusedError(done.rejectionCode);
       await live.refresh();
     }, { detail: 'Updating desktop…' });
   }
