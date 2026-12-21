@@ -2869,7 +2869,7 @@ const boot = async () => {
       window.addEventListener('pagehide', () => egress?.stop?.());
     }).catch(err => console.warn('Network access setup failed:', err));
     egressList.hidden = false;
-    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity,windowOf:id=>snapshot.wm?.list?.find(w=>w.id===id)??null,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       pictures: configuration.privateLog === false,
       contentVisibility: configuration.privateLog === true ? 'private' : 'public',

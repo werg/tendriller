@@ -85,6 +85,23 @@ export function sealedFinals(sim) {
 }
 
 /**
+ * The window whose sealed digests hold `recording` to its match (`sealedFinals(window.sim)`), or null
+ * when the match is not in the log here and the copy can only agree with itself. `current()` is the
+ * window being shown; `windowOf(id)` the shared window with that id in the log's window list (a record
+ * already read: nothing is hydrated for the look-up), null when it is closed or never was here.
+ * The window must be a match of `appId`: a recording is never held to another app's ledger.
+ * @param {{ windowId?: string }} recording
+ * @param {{ current?: () => any, windowOf?: (id: string) => any, appId?: string }} [where]
+ * @returns {any}
+ */
+export function recordedMatch(recording, { current = () => null, windowOf = () => null, appId = undefined } = {}) {
+  const here = current();
+  if (here && recording.windowId === here.id) return here;
+  const other = windowOf(recording.windowId);
+  return other?.sim && other.id === recording.windowId && other.appName === appId ? other : null;
+}
+
+/**
  * What Verify found for a rebuilt stretch: `replayed` is the separate engine's final digests
  * ([[tick, digest]]), `expected` the digests to hold it to ([[tick, digest, whose]]: the match's
  * snapshots and marks, this replica's own). Only ticks both name are compared; a stretch where

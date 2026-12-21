@@ -238,7 +238,7 @@ function controlsHintHtml(app) {
   return '<kbd>W A S D</kbd> Move · <kbd>← →</kbd> Turn · <kbd>Space</kbd> Use · <kbd>F</kbd> Fire';
 }
 
-export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, adopt = null, visible = true, visibility = null }) {
+export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, adopt = null, windowOf = _id => null, visible = true, contentVisibility = null }) {
   const profile = simulationProfile(app);
   const S = profile.segment;
   const root = document.createElement('section');
@@ -1214,7 +1214,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   };
   // Recordings: save this match so far, play saved ones back like a video (recording-ui.mjs)
   const recordings = recordingButtons({ os, session, app, current: () => current, canWrite,
-    fork: tick => fork(Math.max(tick, current.sim.start * S)), adopt,
+    fork: tick => fork(Math.max(tick, current.sim.start * S)), adopt, windowOf,
     people: () => (refreshLabels(), current.seats.filter(Boolean).map(s => (s.author === me.author ? myLabel() : labels.get(s.author)) ?? 'A player')),
     savedBy: () => myLabel() ?? 'Someone' });
   extra.append(recordings.list);

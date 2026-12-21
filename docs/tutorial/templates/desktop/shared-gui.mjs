@@ -40,6 +40,8 @@ export function sharedGui({
   mountTimeline = mountLocalApp,
   kernelFor = null,
   subscribeKernelStatus = null,
+  // Another shared window's record in the log's window list, by id (null: not there)
+  windowOf = () => null,
   // Sign a picture of the window into each save. Chronolog takes one on a public domain only:
   // anyone may read a preview, so a private page's saves carry none (PREVIEW_PRIVATE_DOMAIN).
   pictures = true,
@@ -505,6 +507,7 @@ export function sharedGui({
             setSeat,
             fork,
             adopt: recording => launch(app, null, null, { recording }),
+            windowOf,
             visible: shown,
             visibility: contentVisibility,
           });
