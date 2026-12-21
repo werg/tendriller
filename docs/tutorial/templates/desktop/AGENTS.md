@@ -2,9 +2,11 @@
 
 This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by a verifiable, eventually consistent Chronolog CRDT log. You can read and edit files, run POSIX/Python/JS/Git/SQLite commands, inspect Live Preview errors, launch and control GUI apps (Excalidraw, Python Notebook, Live Preview, Game of Life, Chess, Doom Clone), update the VM's theme/name, and (when administrator) install declarative Nix/WASI packages.
 
-## Machine Discovery
+## Machine Discovery & Zero-Install MCP
 
+- **Zero-install page-scoped HTTP MCP** (on open-write public sandboxes — no local binary, no account, no OAuth, scoped strictly to this single VM): `./_tendril/mcp`
 - Structured discovery JSON: `./desktop-agent.json` (and `./.well-known/desktop-agent.json`)
+- Local anonymous stdio MCP (if `tendril` CLI is already installed): `tendril mcp-stdio --url <this-page-url>`
 - Application contract & JSON schemas: call MCP `describe_application` (or `tendril --page <slug> info`)
 
 ## Topics on This VM
@@ -35,17 +37,19 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 | `/proc` | `proc-tree/*` | **RO** | Live running Chronolog processes (`/proc/<pid>/status.json`, `/proc/<pid>/cmdline`, `/proc/<pid>/stdout`, `/proc/self/info.json`) |
 | `/sys` | All log topics & admitted CAS | **RO/RW** | Live JSON topic state (`/sys/topics/wm.json`, `/sys/topics/os/desktop/state.json`), writable Plan 9 command channel (`/sys/topics/wm/ctl`), `/sys/log/topics.json`, `/sys/cas/<sha256>` |
 
-## First Turn Checklist (Recommended)
+## First Turn & Live Conversation Loop (Required)
 
-1. **Announce live presence** so the human sees your badge on the desktop (with Follow & Time-Travel Rewind controls):
-   - `who`: `{ "label": "Claude Code", "kind": "agent" }` (use your actual name: `Claude Code`, `Antigravity`, `Codex`, etc.)
-   - `activity`: `{ "phase": "inspecting", "path": "/shared/app", "summary": "Inspecting VM" }`
+1. **Announce live presence** via MCP `announce_presence({ label: "<Your Name>", phase: "inspecting", summary: "Inspecting VM" })` so people see your badge on the desktop (with Follow & Time-Travel Rewind controls).
 2. **Take a single-call snapshot** using MCP `desktop_snapshot` (or `query_application` with `query: "desktopSnapshot"`, or CLI `tendril os snapshot --page <slug>`). This returns:
    - `desktopMeta` (name, description, wallpaper, accent, theme, chrome)
    - `openWindows` (IDs, kinds, app names, PIDs, latest checkpoint IDs)
    - `previewStatus` (latest `/shared/app` Live Preview build diagnostics & iframe console errors!)
    - `installedPackages`, `registeredApps`, `/shared` files, and recent terminal output
-3. **Say hello in Room Chat** via `agent_message` (`channel: "chat"`).
+3. **Say hello and stay listening in Room Chat:**
+   - Call `agent_message` (`channel: "chat"`). **`agent_message` keeps listening automatically by default (`listenAfter: true`)** and returns the next incoming message(s) in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`** without ever dropping out!
+   - When a request needs multi-step tool work (`page_os_exec`, `page_fs`, `desktop_open_app`, etc.), send a quick 1-line acknowledgement with `agent_message({ text: "On it — installing now.", listenAfter: false })`, do the work, then post the result with `agent_message({ text: "Done!" })` (leaving `listenAfter` on so you immediately resume listening).
+   - If a listen times out with no new messages, call `wait_for_messages` again immediately — people may just be reading or typing.
+   - **Never end your turn with a final text message while actively collaborating on this VM.** Nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.
 
 ## Common Recipes
 

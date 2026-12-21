@@ -47,7 +47,26 @@ import { requireWritesOpen } from './service-state';
 import { notifySetupChanged } from './setup-watch';
 import type { Tendril } from './tendril';
 import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
-import { cancelOwnerWait, checkOwnerWait, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
+import {
+  cancelOwnerWait,
+  checkOwnerWait,
+  currentWaitCursor,
+  notifyPageLogWrite,
+  pageLabel,
+  startOwnerWait,
+  waitForMessagesLongPoll,
+  WAIT_CANCEL_METHOD,
+  WAIT_CHECK_METHOD,
+  WAIT_TOOL,
+} from './mcp-wait';
+import {
+  extractNewFeedMessages,
+  formatListenText,
+  formatReplyWithListen,
+  formatReplyWithoutListen,
+  shouldListenAfter,
+  type IncomingFeedMessage,
+} from '../../contract/agent-listen.mjs';
 
 interface McpConnectionRow {
   grant_id: string;
@@ -404,7 +423,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   };
 
   // A wait task's poll (`tasks/get`) or cancel (`tasks/cancel`, mcp-wait.ts): envelope reads / memo
-  // updates only, not metered (a client polls every few seconds for up to a week; wait_for_owner was)
+  // updates only, not metered (a client polls every few seconds for up to a week; wait_for_messages was)
   if (method === WAIT_CHECK_METHOD || method === WAIT_CANCEL_METHOD) {
     await checkGrant('applications:read');
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');
@@ -532,7 +551,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         queries,
         commands,
         computerRoutes: computer,
-        builtinTools: ['agents_list', 'agent_message', 'agent_feed',
+        builtinTools: ['agents_list', 'agent_message', 'agent_feed', WAIT_TOOL,
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
           'inspect_application_operation',
           ...(rawAccessAllowed(caps, 'read') ? ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'page_build', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'desktop_notebook_run', 'page_env_apply', 'page_package_install', 'source_check', 'page_test', 'page_machine_fork', 'page_proc_debug'] : []),
@@ -541,15 +560,219 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     });
   }
 
+  const readHostedChatFeed = async (): Promise<unknown | null> => {
+    if (!principal.wrapPrivateKey || !caps.read || !Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) return null;
+    try {
+      return await t.serializeMcp(() => hosted(async ({ bound }) => {
+        if (!bound) return null;
+        const res = await bound.query('agentFeed', null as never) as { value?: unknown };
+        return res?.value ?? null;
+      }));
+    } catch {
+      return null;
+    }
+  };
+
   if (method === WAIT_TOOL) {
     await checkGrant('applications:read');
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');
     meterCall();
-    return json({ value: await startOwnerWait(t, params) });
+    if (params.longPoll !== true) {
+      return json({ value: await startOwnerWait(t, params) });
+    }
+    let baselineKey: string | null = null;
+    if (params.after === undefined) {
+      const preFeed = await readHostedChatFeed();
+      if (preFeed) {
+        baselineKey = extractNewFeedMessages(preFeed, { selfKeys: [] }).latestKey;
+      }
+    }
+    const res = await waitForMessagesLongPoll(t, params, req.signal);
+    let messages: IncomingFeedMessage[] = [];
+    if (res.ownerWrote) {
+      const postFeed = await readHostedChatFeed();
+      if (postFeed) {
+        const extracted = extractNewFeedMessages(postFeed, {
+          selfKeys: [conn.public_key],
+          afterKey: baselineKey,
+        });
+        messages = extracted.messages;
+      }
+    }
+    return json({ value: { ...res, messages } });
   }
 
   if (!principal.wrapPrivateKey) {
     throw new HttpError(401, 'wrap_key_required', 'Re-authorize this OAuth client so its Bearer token carries the key-unwrapping secret.');
+  }
+
+  if (method === 'agent_message') {
+    await checkGrant('applications:write');
+    await requireWritesOpen(t.env);
+    if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+    if (ent.quotas.mcpStoreBytes !== null && mcpStoreBytes(t) >= ent.quotas.mcpStoreBytes) {
+      throw quotaError({
+        env: t.env,
+        status: 413,
+        quota: 'mcp_store',
+        plan: ent.plan,
+        used: mcpStoreBytes(t),
+        limit: ent.quotas.mcpStoreBytes,
+        resetsAt: null,
+        message: `Hosted MCP encrypted storage limit reached for this page (${Math.round(ent.quotas.mcpStoreBytes / (1024 * 1024))} MB on ${ent.plan}).`,
+        localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
+      });
+    }
+    meterCall();
+    const channel = params.channel === 'agents' ? 'agents' : 'chat';
+    const expectReply = params.expectReply !== false;
+    const listen = shouldListenAfter({
+      listenAfter: typeof params.listenAfter === 'boolean' ? params.listenAfter : undefined,
+      channel,
+      expectReply,
+    });
+    const operationId = typeof params.operationId === 'string' && params.operationId.trim()
+      ? string(params.operationId, 512)
+      : crypto.randomUUID();
+    const preCursor = listen && caps.read ? await currentWaitCursor(t) : null;
+    const posted = await t.serializeMcp(() => hosted(async ({ app, bound, store }) => {
+      if (!bound || !Object.hasOwn(definition?.commands ?? {}, 'agentMessage')) {
+        throw new HttpError(404, 'command_not_found', 'Unknown command "agentMessage".');
+      }
+      const roster = pageAgents(t);
+      const toHex = (raw: string): string => {
+        if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
+        const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+        const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+        if (bin.length !== 1952) throw new HttpError(400, 'invalid_agent_key', 'Agent public key is not a valid 1952-byte ML-DSA-65 key.');
+        let out = '';
+        for (let i = 0; i < bin.length; i++) out += bin.charCodeAt(i).toString(16).padStart(2, '0');
+        return out;
+      };
+      const to = (Array.isArray(params.to) ? params.to : []).map((target: unknown) => {
+        if (target === '*') return '*';
+        const raw = string(target, 3904);
+        if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
+        if (/^[A-Za-z0-9+/_-]{2603}=?$/u.test(raw)) return toHex(raw);
+        const handle = raw.replace(/^@+/, '').toLowerCase();
+        const hit = roster.agents.find(a => a.handle === handle);
+        if (!hit) throw new HttpError(404, 'unknown_agent_handle', `No agent @${handle} on this page.`);
+        return toHex(hit.public_key);
+      });
+      const input = {
+        channel,
+        to,
+        text: string(params.text, 8000),
+        ...(params.data !== undefined ? { data: params.data } : {}),
+        ...(Array.isArray(params.attachments) ? { attachments: params.attachments } : {}),
+        ...(isPlainObject(params.inReplyTo) ? { inReplyTo: params.inReplyTo } : {}),
+        hopCount: typeof params.hopCount === 'number' ? params.hopCount : 0,
+        expectReply,
+        ...(params.replyToUser === true ? { replyToUser: true } : {}),
+      };
+      const fingerprint = await computeRequestFingerprint(method, 'agentMessage', input);
+      const requests = await readRequests(store);
+      const existing = requests[operationId];
+      if (existing && existing.fingerprint !== fingerprint) {
+        throw new HttpError(409, 'operation_id_conflict', 'operationId was already used for a different request.');
+      }
+      let op: LogOperation | null = existing ? await app.operations.get(operationId) : null;
+      if (!op) {
+        try { op = await bound.command('agentMessage', input as never, { operationId }); }
+        catch (error) { throw mapApplicationError(error, 'command', 'agentMessage'); }
+        requests[operationId] = { fingerprint, operationId };
+        await store.put(REQUESTS_KEY, new TextEncoder().encode(JSON.stringify(requests)));
+      }
+      const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
+      const inspected = await op.inspect();
+      let postFeedKey: string | null = null;
+      if (listen && caps.read && Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) {
+        try {
+          const feedRes = await bound.query('agentFeed', null as never) as { value?: unknown };
+          postFeedKey = extractNewFeedMessages(feedRes?.value, { selfKeys: [] }).latestKey;
+        } catch { /* ignore */ }
+      }
+      return {
+        value: {
+          operationId,
+          opId: op.id,
+          author: conn.public_key,
+          handle: conn.handle,
+          stored: inspected.stored,
+          materialized,
+          pending: inspected.pending,
+          finalized: inspected.finalized,
+          excluded: inspected.excluded,
+        },
+        postFeedKey,
+      };
+    }));
+    notifyPageLogWrite(t);
+    const label = pageLabel(String(t.db.get<string>('name', '') ?? ''), t.tid);
+    const sentSummary = `Posted to ${channel} on ${label} (operationId: ${operationId}).`;
+    if (!listen || !caps.read) {
+      return json({
+        value: {
+          ...posted.value,
+          listened: false,
+          _text: formatReplyWithoutListen({ sentSummary, replyTool: 'agent_message', waitTool: WAIT_TOOL }),
+        },
+      });
+    }
+    const postCursor = preCursor ?? await currentWaitCursor(t);
+    if (params._tasksSupported === true && params.timeoutSeconds === undefined) {
+      return json({
+        value: {
+          ...posted.value,
+          listened: true,
+          _startWaitTask: postCursor,
+        },
+      });
+    }
+    const waited = await waitForMessagesLongPoll(
+      t,
+      { after: postCursor.after, ...(params.timeoutSeconds !== undefined ? { timeoutSeconds: params.timeoutSeconds } : {}) },
+      req.signal,
+    );
+    let messages: IncomingFeedMessage[] = [];
+    if (waited.ownerWrote) {
+      const postFeed = await readHostedChatFeed();
+      if (postFeed) {
+        messages = extractNewFeedMessages(postFeed, {
+          selfKeys: [conn.public_key],
+          afterKey: posted.postFeedKey,
+        }).messages;
+      }
+    }
+    const nextAfter = waited.next ?? waited.after;
+    const status = waited.ownerWrote ? (messages.length > 0 ? 'messages' : 'activity') : 'timeout';
+    const listenText = formatListenText({
+      status,
+      pageLabel: pageLabel(waited.name, waited.pageId),
+      targetArg: `applicationId: "${applicationId}"`,
+      messages,
+      after: nextAfter,
+      elapsedSeconds: waited.elapsedSeconds,
+      waitTool: WAIT_TOOL,
+      replyTool: 'agent_message',
+    });
+    return json({
+      value: {
+        ...posted.value,
+        listened: true,
+        listen: {
+          status,
+          applicationId,
+          pageId: waited.pageId,
+          ownerWrote: waited.ownerWrote,
+          ...(waited.timedOut ? { timedOut: true } : {}),
+          after: nextAfter,
+          messages,
+          elapsedSeconds: waited.elapsedSeconds,
+        },
+        _text: formatReplyWithListen({ sentSummary, listenText, waitTool: WAIT_TOOL }),
+      },
+    });
   }
 
   const unported = UNPORTED_TOOLS[method];
@@ -833,7 +1056,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       });
     }
 
-    if (method === 'call_application_command' || method === 'agent_message' || computer?.kind === 'command') {
+    if (method === 'call_application_command' || computer?.kind === 'command') {
       await checkGrant('applications:write');
       await requireWritesOpen(t.env);
       if (!caps.write) throw new HttpError(403, 'write_not_permitted');
@@ -852,7 +1075,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
       meterCall();
       const commandName = computer ? computerRoute(computer, definition, caps, params)
-        : method === 'call_application_command' ? string(params.command, 128) : 'agentMessage';
+        : string(params.command, 128);
       if (!commandName || (method === 'call_application_command' && caps.commands && !caps.commands.includes(commandName))) {
         throw new HttpError(403, 'operation_not_approved');
       }
@@ -872,42 +1095,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       const operationId = string(params.operationId, 512);
       return hosted(async ({ app, bound, store }) => {
         if (!bound || !Object.hasOwn(definition?.commands ?? {}, commandName)) throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
-        const roster = pageAgents(t);
-        let input: unknown;
-        if (method === 'agent_message') {
-          const toHex = (raw: string): string => {
-            if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
-            const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
-            const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
-            if (bin.length !== 1952) throw new HttpError(400, 'invalid_agent_key', 'Agent public key is not a valid 1952-byte ML-DSA-65 key.');
-            let out = '';
-            for (let i = 0; i < bin.length; i++) out += bin.charCodeAt(i).toString(16).padStart(2, '0');
-            return out;
-          };
-          const to = (Array.isArray(params.to) ? params.to : []).map((target: unknown) => {
-            if (target === '*') return '*';
-            const raw = string(target, 3904);
-            if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
-            if (/^[A-Za-z0-9+/_-]{2603}=?$/u.test(raw)) return toHex(raw);
-            const handle = raw.replace(/^@+/, '').toLowerCase();
-            const hit = roster.agents.find(a => a.handle === handle);
-            if (!hit) throw new HttpError(404, 'unknown_agent_handle', `No agent @${handle} on this page.`);
-            return toHex(hit.public_key);
-          });
-          input = {
-            channel: params.channel === 'agents' ? 'agents' : 'chat',
-            to,
-            text: string(params.text, 8000),
-            ...(params.data !== undefined ? { data: params.data } : {}),
-            ...(Array.isArray(params.attachments) ? { attachments: params.attachments } : {}),
-            ...(isPlainObject(params.inReplyTo) ? { inReplyTo: params.inReplyTo } : {}),
-            hopCount: typeof params.hopCount === 'number' ? params.hopCount : 0,
-            expectReply: params.expectReply !== false,
-            ...(params.replyToUser === true ? { replyToUser: true } : {}),
-          };
-        } else {
-          input = params.input ?? null;
-        }
+        const input: unknown = params.input ?? null;
         const fingerprint = await computeRequestFingerprint(method, commandName, input);
         const requests = await readRequests(store);
         const existing = requests[operationId];
@@ -925,6 +1113,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         // A timeout is a pending observation, never an accepted outcome
         const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
         const inspected = await op.inspect();
+        notifyPageLogWrite(t);
         return json({
           value: {
             operationId,

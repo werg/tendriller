@@ -74,7 +74,7 @@ else fail "needs curl or wget to download the binary"; fi
 if command -v sha256sum >/dev/null 2>&1; then digest() { sha256sum "$1" | cut -d ' ' -f 1; }
 elif command -v shasum >/dev/null 2>&1; then digest() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 else fail "needs sha256sum or shasum to verify the download"; fi
-tmp=$(mktemp -d 2>/dev/null || mktemp -d -t tendril)
+tmp=$(mktemp -d "\${TMPDIR:-/tmp}/tendril.XXXXXX" 2>/dev/null || mktemp -d 2>/dev/null || mktemp -d -t tendril)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 fetch "$release/SHA256SUMS" "$tmp/SHA256SUMS" || fail "could not download $release/SHA256SUMS"
 expected=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1; exit }' "$tmp/SHA256SUMS")

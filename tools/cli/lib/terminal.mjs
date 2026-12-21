@@ -40,7 +40,7 @@ export async function openDesktopUrl(url,{signal,local,readOnly}={}) {
     ({app} = await openLogPage({base:base.href,signal,store:new MemoryBytesStore(),
       builtins:createBuiltinRuntime({providers:[sqliteProvider(),machineProvider()]}),
       ...(jetRegistry ? {jetRegistry} : {}),
-      topicAffinity:{mode:'focused',always:['wm','vfs','os/desktop','os/journals']},
+      topicAffinity:{mode:'focused',always:['wm','vfs','os/desktop','os/journals','agent/message','agent/chat']},
       derive:'submitters',prefetch:false,peers:false,...options}));
     await app.caughtUp();
   } catch (error) { await close(); throw error; }

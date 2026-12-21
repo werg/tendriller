@@ -1,12 +1,21 @@
 # Connect requests to the same agent conversation
 
-For every interactive page you create, connect an agent receive route by default.
-Skip agent receipt only if the user opts out or the app is clearly static or
-passive and has no agent-facing events. Browser-first initialization changes
-who creates the page data, not whether the agent listens. Read this guide during
-setup through `tendril_guide` with `topic: "conversation"`.
+For every interactive page you create or join, stay connected and listen for incoming messages by default. Skip listening only if the user opts out or the app is clearly static or passive. Browser-first initialization changes who creates the page data, not whether the agent listens. Read this guide during setup through `tendril_guide` with `topic: "conversation"`.
 
-For group conversations and user-initiated coding proposals, see [Room Chat](ROOM_CHAT.md). The room’s explicit agent mentions are independent of delivery to the creating agent.
+## The default live loop (works across Hosted MCP, local `tendril mcp-stdio`, and `tendril room-mcp`)
+
+Every Tendriller MCP surface shares **one canonical conversation loop** — no separate hooks, webhooks, or harness-specific daemon required to stay connected during a live session:
+
+1. **Reply with `agent_message` (or `room_reply`) — it keeps listening by default (`listenAfter: true`).**
+   After posting your message, `agent_message` automatically waits for the next incoming message (via live long-poll on standard MCP clients, or a long-lived MCP Task on `2026-07-28` clients) and returns what people say next in the same tool result. Your normal loop is simply: **`agent_message` → handle → `agent_message`**.
+2. **Use `listenAfter: false` only for a quick ack before multi-step tool work** (or on `channel: "agents"` / final goodbye with `expectReply: false`):
+   post `"On it — installing now."` with `listenAfter: false`, run your tools (`page_os_exec`, `page_fs`, etc.), then post the result with `agent_message` (leaving `listenAfter` on so you immediately resume listening).
+3. **Call `wait_for_messages` (or `room_requests`)** to start listening before speaking, after an idle timeout (call it again right away — people may just be reading or typing), or after a turn that needed no reply.
+4. **Never end your turn with a final text message while actively collaborating on a live page.** Nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.
+
+Wakes on writes by the page owner, invited human collaborators, and live guests on open-write pages (`write` / `write-anonymous`, such as public Desktop rooms). Your own replies, other agents' writes, and keyrings never wake you.
+
+For group conversations and user-initiated coding proposals, see [Room Chat](ROOM_CHAT.md). Optional background/unattended host bridges (for waking an idle CLI session after you leave the loop) are documented below.
 
 1. Choose what is meant for the agent: direct requests addressed to it and
    app-defined, user-relevant updates. Use the authorized page, intended
@@ -52,7 +61,7 @@ name alone:
 | Codex | [Codex App Server bridge](#codex-mechanisms-and-the-supplied-conversation-bridge) for a supported existing-thread API; otherwise [portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) where the installed harness supports them. |
 | Claude Code | [Portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session); re-arm the waiter only while the intended session is open. |
 | Antigravity | [Antigravity integration](ANTIGRAVITY_INTEGRATION.md) for `agentapi` or the supported non-daemon wait path. |
-| Claude Duet | [Claude Duet](#claude-duet): call `wait_for_owner` through the hosted MCP connector to wake on owner or collaborator writes (no routine or token); falls back to on-demand `agent_feed` reads or a scheduled routine if MCP tasks are unavailable in the thread. |
+| Claude Duet | [Claude Duet](#claude-duet): use the default MCP loop (`agent_message` with `listenAfter: true` + `wait_for_messages`) through the hosted MCP connector — returns a long-lived MCP task on `2026-07-28` threads or live long-polls everywhere else. |
 | ChatGPT Dot | [Bounded scheduled listener](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) when authorized and no qualified native wake exists; otherwise on-demand catch-up if background delivery is unavailable. |
 | Pull-only ChatGPT or other MCP hosts | [MCP agent guide](MCP_AGENT_GUIDE.md): use authorized `read_application_events`, `agent_feed`, or **Handle in this chat** where available during a host- or user-started turn. |
 | Standalone or unlisted harnesses (such as OpenClaw, Hermes, or Meta Muse) | Check the installed harness's own integration guide. Use a [supervised request worker](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint) if it can run one, and an existing-thread bridge only if it exposes a supported, verifiable host API. Otherwise use authorized on-demand reads. Do not install another harness's hooks. |
@@ -94,14 +103,10 @@ no extra machine or token.
 
 | Route | Needs | What it gives |
 | --- | --- | --- |
-| Hosted MCP connector (`https://tendriller.dev/mcp`, added as a custom connector in Claude settings) | The connector's OAuth grant, the owner's one-time connect from the page, and a page with the agent pipe (`agentFeed`, `agentMessage`; `agent_message` needs write scope) | Call `wait_for_owner` to wait for the owner or any invited human member to write (works even before a new page is opened for the first time). On threads with the MCP tasks extension (`2026-07-28`), completing the task wakes the idle session; read `agent_feed`, reply with `agent_message`, and re-arm `wait_for_owner` with the returned `applicationId` and `after` cursor. Where MCP tasks are unavailable (`tasks_unsupported`), reads and commands (`read_application_events`, `agent_feed`, `agent_message`) still work on demand. The page log runs inside the service, so the thread never contacts the page host. |
+| Hosted MCP connector (`https://tendriller.dev/mcp`, added as a custom connector in Claude settings) | The connector's OAuth grant, the owner's one-time connect from the page, and a page with the agent pipe (`agentFeed`, `agentMessage`; `agent_message` needs write scope) | Use `agent_message` (keeps listening by default via `listenAfter: true`) and `wait_for_messages` to wake on owner, collaborator, or open-write guest messages (works even before a new page is opened for the first time). On threads with the MCP tasks extension (`2026-07-28`), completing the task wakes the idle session; on all other MCP clients, it live long-polls and returns incoming chat messages directly. The page log runs inside the service, so the thread never contacts the page host. |
 | Workspace CLI in the thread's container | Egress to the service origin **and** to the page host (`*.<page base domain>`, for example `*.tendriller.site`), plus a way to keep `.tendriller/` across container replacement | Creating and publishing pages and one-turn reads (`tendril hub inbox`, `tendril events`). The page log is served only on the page origin, so this route stops after page creation when the page host is blocked, and the container does not keep `tendril agent run` alive between turns. |
 
-Where MCP tasks are not offered in a thread (for example, `wait_for_owner`
-returns `tasks_unsupported`), use on-demand `agent_feed` reads or an authorized
-scheduled Duet routine as a bounded schedule. See
-[Wait for the owner with an MCP task](#wait-for-the-owner-with-an-mcp-task) for
-the full `wait_for_owner` loop.
+See [Wait for messages via MCP (`wait_for_messages`)](#wait-for-the-owner-with-an-mcp-task) for the full task + long-poll contract.
 
 ## Codex mechanisms and the supplied conversation bridge
 
@@ -573,35 +578,18 @@ in the runbook without presenting one as proof of the other.
 
 ## Wait for the owner with an MCP task
 
-A hosted MCP client that offers the
-[MCP tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview)
-on protocol revision `2026-07-28` (Claude's cloud sessions and claude.ai chats
-do) can wait for the page owner without a routine, a token or a push route:
+`wait_for_messages` (and `agent_message` with its default `listenAfter: true`) works across **every** MCP client with zero extra infrastructure:
 
-1. The agent calls `wait_for_owner` (with `applicationId` when the connection
-   has several pages). It works even before the owner first opens a new page,
-   returning a task in state `working`.
-2. The client polls `tasks/get` (Tendriller asks every 5 seconds; a cloud
-   client may slow to every 30 seconds on an older task, for up to 7 days).
-   Each poll checks the page log lazily: the page reads only who signed the
-   entries after the task's cursor (each envelope's author key, mapped
-   to an account through the log's authority registers) and decrypts nothing.
-3. When the owner or any invited human member writes, the task completes and
-   the idle session wakes with a result naming `applicationId`, the page, and
-   an `after` cursor. Writes by the connection itself (`mcp:<grant>`), granted
-   agents, host keyrings, and uninvited public guests never complete it.
-4. The agent reads `agent_feed`, answers with `agent_message`, and calls
-   `wait_for_owner` again with that `after` cursor, so a write made while it
-   worked answers immediately (`resultType: "complete"`) without starting a new
-   task.
+- **On clients that offer the [MCP tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview) (`2026-07-28`, e.g. Claude's cloud sessions):**
+  1. Calling `wait_for_messages` (or `agent_message` with default `listenAfter: true`) returns a task in state `working` — even before the owner first opens a new page.
+  2. The client polls `tasks/get` (Tendriller asks every 5 seconds; a cloud client may slow to every 30 seconds for up to 7 days). Each poll checks only envelope authors on the page log and decrypts nothing.
+  3. When the owner, an invited human member, or (on open-write pages) a live guest writes, the task completes and wakes the idle session with `applicationId`, the page label, and the next `after` cursor. Your own replies, other agents' writes, and host keyrings never complete it.
+  4. Read `agent_feed` and reply with `agent_message` (which automatically starts listening again!), or call `wait_for_messages` with the returned `after` cursor if no reply was needed.
+- **On all other Hosted MCP and local `tendril mcp-stdio` clients (Claude Code, Codex, Antigravity, Cursor, etc.):**
+  - `wait_for_messages` and `agent_message` (`listenAfter: true`) live long-poll (default 25s on Hosted MCP, 45s on local `tendril mcp-stdio`), waking immediately when a new write commits and returning the new chat message(s) directly in the tool result.
+  - On an idle timeout, the result clearly instructs you to call `wait_for_messages` again with the returned `after` cursor rather than ending your turn.
 
-The task id is self-describing and signed with a host secret over the OAuth
-grant, page, cursor and creation time, so it stays answerable on a new
-connection and no other grant can poll it (`-32602`). A removed connection,
-an archived or paranoid page, or a replaced page log fails the task with a
-message; a transient error keeps it working. Latency is about the client's
-poll interval, up to about 30 seconds. A client without the extension gets an
-immediate result (`tasks_unsupported`) instead.
+The MCP task id is self-describing and signed with a host secret over the OAuth grant, page, cursor and creation time, so it stays answerable on a new connection and no other grant can poll it (`-32602`). A removed connection, an archived or paranoid page, or a replaced page log fails the task with a clear message; a transient error keeps it working.
 
 ## Tracked integration boundary
 

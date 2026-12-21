@@ -179,10 +179,9 @@ describe('public application onboarding', () => {
     expect(html.match(/irm \S*install\.ps1 \| iex/g)).toHaveLength(1);
     expect(html.match(/docs\/tools\/CLI\.md#install/g)).toHaveLength(1);
     expect(html).not.toMatch(/Node 22|npx tendril|npm run (?:page:new|init|deploy|agent)/);
-    expect(html.match(/connect a real agent receive route by default/g)).toHaveLength(1);
-    expect(html.match(/Browser-first changes who creates the data, not whether the agent listens/g)).toHaveLength(1);
-    expect(html.match(/a running process or published URL does not prove receipt/g)).toHaveLength(1);
-    expect(html.match(/Identify your current harness, then open its setup guide/g)).toHaveLength(1);
+    expect(html.match(/Stay connected &amp; listen on interactive pages/g)).toHaveLength(1);
+    expect(html.match(/listenAfter: true/g)).toHaveLength(1);
+    expect(html.match(/wait_for_messages/g)).toHaveLength(1);
     expect(html.match(/CONVERSATION_DELIVERY\.md#qualify-the-host-during-setup/g)).toHaveLength(1);
     expect(html.match(/CHATGPT_INTEGRATION\.md#scheduled-listener-for-dots/g)).toHaveLength(1);
     expect(html).toContain(`${BASE}/api/readiness`);

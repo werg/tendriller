@@ -424,7 +424,8 @@ async function routeInner(
     const publicCorsPreflight = req.method === "OPTIONS" && page.rest !== null && page.rest.startsWith("_publications/");
     const originHeader = req.headers.get("Origin");
     const allowOriginlessLog = isLogRoute && !logCookieGated && (originHeader === null || (!req.headers.get("Cookie")));
-    if (!shareTargetFallback && !publicCorsPreflight && !logCorsPreflight && !allowOriginlessLog
+    const allowOriginlessPublicMcp = page.rest === "_tendril/mcp" && originHeader === null;
+    if (!shareTargetFallback && !publicCorsPreflight && !logCorsPreflight && !allowOriginlessLog && !allowOriginlessPublicMcp
       && ((req.method !== "GET" && req.method !== "HEAD") || req.headers.get("Upgrade")?.toLowerCase() === "websocket")
       && originHeader !== url.origin) {
       return errorResponse(403, "bad_origin", "Request must originate from this tendril");

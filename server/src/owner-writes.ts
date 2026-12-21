@@ -12,7 +12,7 @@ import { lastNotaryKey, createPureR2LogStore } from './log-r2-store';
 // owner's account id, so their writes never count.
 
 import { logServiceHost, logWire, pageLogRegisters } from './log-service';
-import { accountOfDevice } from './log-authority';
+import { accountOfDevice, keyringScopeOf, openAnonymousWrites } from './log-authority';
 import type { Tendril } from './tendril';
 
 /**
@@ -128,18 +128,22 @@ export async function scanAuthors(
 }
 
 /**
- * A test for "this author key is an admitted human member's device on this page" (the owner or an
- * invited collaborator, not revoked). Excludes hosted MCP grants (`mcp:*`), granted agents
- * (`agent:*`), keyrings (which act for no account), and uninvited anonymous guests. Null when the page has
- * no log or is in paranoid mode (approval admission).
+ * A test for "this author key is a human participant writing on this page" — the owner or an
+ * invited human collaborator, plus live guests on pages that explicitly allow open writes
+ * (`write` / `write-anonymous`, such as public Desktop rooms). Always excludes hosted MCP grants
+ * (`mcp:*`), granted agents (`agent:*`), keyrings, and revoked devices. Null when the page has no
+ * log or is in paranoid mode (approval admission).
  */
 export async function humanMemberKeyTest(t: Tendril): Promise<((key: string) => boolean) | null> {
   const regs = await pageLogRegisters(t);
   if (regs === null || regs.admissionMode === 'approval') return null;
+  const allowGuests = openAnonymousWrites(regs);
   return (key) => {
     if (regs.revoked.has(key)) return false;
+    if (keyringScopeOf(regs, key) !== undefined) return false;
     const account = accountOfDevice(regs, key);
-    return typeof account === 'string' && account.length > 0 && !account.includes(':');
+    if (typeof account === 'string' && account.length > 0) return !account.includes(':');
+    return allowGuests;
   };
 }
 

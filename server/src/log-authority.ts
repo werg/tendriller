@@ -41,6 +41,18 @@ export const openReads = (openRoles: readonly string[]): boolean => openRoles.so
 /** Whether anyone writes on the page, given `@anyone`'s roles. */
 export const openWrites = (openRoles: readonly string[]): boolean => openRoles.some(r => WRITING_ROLES.has(r));
 
+/**
+ * Whether an unauthenticated `@anyone` guest holds a writing role on the page or on any domain/topic.
+ * `write-anonymous` grants `@anyone` `reader` on `page` plus `writer` on one or more `domain:*` / `topic:*` targets.
+ */
+export function openAnonymousWrites(regs: Grants): boolean {
+  if (openWrites(openRolesOf(regs))) return true;
+  for (const g of regs.grants.values()) {
+    if (g.subject === ANYONE && WRITING_ROLES.has(g.role) && current(g.untilMs, regs.timeMs)) return true;
+  }
+  return false;
+}
+
 /** The organization group rules: the role each attested group (`org:<kind>:<id>`) holds on the page. */
 export function orgGroupGrantsOf(regs: Grants): Map<string, string> {
   const out = new Map<string, string>();
