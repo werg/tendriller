@@ -2825,7 +2825,6 @@ const boot = async () => {
       $,
       activity,
       appearance,
-      canWrite,
       configuration,
       ensureLocalSandboxBranch,
       getAdministrator: () => administrator,

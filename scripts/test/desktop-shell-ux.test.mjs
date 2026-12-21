@@ -209,3 +209,25 @@ test('the status bar keeps its Sign in link across re-renders: focus stays on it
   showSignIn(status, { url: null });
   assert.equal(mutations, 3, 'an empty status stays untouched');
 });
+
+test('a copy button says Copied for a moment and goes back to its own words, also when clicked twice', async () => {
+  // Regression: the invite buttons remembered whatever they said when clicked, so a second click
+  // while they said "Copied ✓" left them saying it for good
+  const { copyWithFeedback } = await import('../../docs/tutorial/templates/desktop/desktop-design.mjs');
+  const copied = [];
+  const clipboard = { writeText: async value => { copied.push(value); } };
+  const button = fakeElement('button', { textContent: 'Copy invite link' });
+  assert.equal(await copyWithFeedback(button, 'https://a.example/x', { clipboard, ms: 20 }), true);
+  assert.equal(button.textContent, 'Copied ✓');
+  await copyWithFeedback(button, 'https://a.example/x', { clipboard, ms: 20 });
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(button.textContent, 'Copy invite link');
+  assert.deepEqual(copied, ['https://a.example/x', 'https://a.example/x']);
+  // Without a clipboard nothing claims to be copied
+  const bare = fakeElement('button', { textContent: 'Copy' });
+  assert.equal(await copyWithFeedback(bare, 'x', { clipboard: null }), false);
+  assert.equal(bare.textContent, 'Copy');
+  const refused = fakeElement('button', { textContent: 'Copy' });
+  assert.equal(await copyWithFeedback(refused, 'x', { clipboard: { writeText: async () => { throw Error('denied'); } } }), false);
+  assert.equal(refused.textContent, 'Copy');
+});

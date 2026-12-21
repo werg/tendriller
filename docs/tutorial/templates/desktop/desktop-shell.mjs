@@ -4,6 +4,7 @@
 import { parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { parseRouteHash } from '@tendriller/kit/helpers/router';
 import { hydrateIcons } from './desktop-icons.mjs';
+import { copyWithFeedback } from './desktop-design.mjs';
 import { keyLabel } from './desktop-keys.mjs';
 import { popoverRight } from './desktop-a11y.mjs';
 import { WELCOME_ANCHORS as ANCHORS, arrivalPlan, desktopLink } from './desktop-links.mjs';
@@ -146,14 +147,6 @@ function mountWelcome() {
       && (!button.closest('.crdt-card') || button.matches('[data-scene]'))) minimizeWelcome();
     else if (button.matches('#sidebar .dock-grid > button, #room-packages button, #app-copies button')) minimizeWelcome();
   }, true);
-  const copyFeedback = (button, text) => {
-    const label = button.dataset.label ?? (button.dataset.label = button.textContent);
-    void navigator.clipboard?.writeText(text).then(() => {
-      button.textContent = 'Copied ✓';
-      clearTimeout(button._copyTimer);
-      button._copyTimer = setTimeout(() => { button.textContent = label; }, 1800);
-    }).catch(() => {});
-  };
   const secondTab = $('welcome-second-tab');
   if (secondTab) {
     const url = new URL(location.href);
@@ -165,11 +158,11 @@ function mountWelcome() {
     copyLink.addEventListener('click', () => {
       const url = new URL(location.href);
       url.hash = '';
-      copyFeedback(copyLink, url.toString());
+      void copyWithFeedback(copyLink, url.toString());
     });
   }
   for (const btn of welcome.querySelectorAll('[data-copy-cmd]')) {
-    btn.addEventListener('click', () => copyFeedback(btn, btn.dataset.copyCmd));
+    btn.addEventListener('click', () => void copyWithFeedback(btn, btn.dataset.copyCmd));
   }
   for (const link of welcome.querySelectorAll('a[href^="#"]')) {
     const id = link.getAttribute('href').slice(1);

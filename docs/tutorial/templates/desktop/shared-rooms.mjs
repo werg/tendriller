@@ -2,6 +2,7 @@
 // participant count, style swatch, name & description) or start your own Open or Closed
 // (invite-only) transitory shared OS fork (soft cap 10 simultaneous participants).
 import { accentColor, wallpaperSwatch } from './appearance.mjs';
+import { copyWithFeedback } from './desktop-design.mjs';
 
 const DEFAULT_CAP = 10;
 const INSTANT_NAMES = Object.freeze([
@@ -101,12 +102,7 @@ export function mountSharedRooms({
       cp.type = 'button';
       cp.className = 'os-btn sm primary';
       cp.textContent = 'Copy invite link';
-      cp.onclick = () => {
-        void navigator.clipboard?.writeText(shareUrl).then(() => {
-          cp.textContent = 'Copied ✓';
-          setTimeout(() => { cp.textContent = 'Copy invite link'; }, 1800);
-        }).catch(() => {});
-      };
+      cp.onclick = () => void copyWithFeedback(cp, shareUrl);
       const peerTab = document.createElement('a');
       peerTab.className = 'os-btn sm';
       peerTab.href = shareUrl;
@@ -316,12 +312,7 @@ export function mountSharedRooms({
         copyBtn.type = 'button';
         copyBtn.className = 'os-btn sm';
         copyBtn.textContent = 'Copy invite link';
-        copyBtn.onclick = () => {
-          void navigator.clipboard?.writeText(shareUrl).then(() => {
-            copyBtn.textContent = 'Copied ✓';
-            setTimeout(() => { copyBtn.textContent = 'Copy invite link'; }, 1800);
-          }).catch(() => {});
-        };
+        copyBtn.onclick = () => void copyWithFeedback(copyBtn, shareUrl);
         row.append(openNow, secondPeer, copyBtn);
         inviteResultEl.append(heading, urlBox, row);
         inviteResultEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
