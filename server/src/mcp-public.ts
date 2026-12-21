@@ -564,10 +564,20 @@ export async function handlePublicPageMcp(
         if (!bound || !Object.hasOwn(definition?.commands ?? {}, 'agentMessage')) {
           throw new HttpError(404, 'command_not_found', 'This page does not expose Room Chat (agentMessage).');
         }
+        // Snapshot the baseline feed key BEFORE posting so concurrent messages from other
+        // participants arriving during materialization are never swallowed into baselineKey
+        // (finalizeListenResult already excludes our own message via selfKeys).
+        let baselineFeedKey: string | null = guest.meta.lastFeedKey;
+        if (built.listen && baselineFeedKey === null && Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) {
+          try {
+            const preFeedRes = await bound.query('agentFeed', null as never) as { value?: unknown };
+            baselineFeedKey = extractNewFeedMessages(preFeedRes?.value, { selfKeys: [] }).latestKey;
+          } catch { /* ignore */ }
+        }
         const op = await bound.command('agentMessage', built.input as never, { operationId: built.operationId });
         const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
-        let postFeedKey: string | null = guest.meta.lastFeedKey;
-        if (built.listen && Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) {
+        let postFeedKey: string | null = baselineFeedKey;
+        if (!built.listen && Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) {
           try {
             const feedRes = await bound.query('agentFeed', null as never) as { value?: unknown };
             postFeedKey = extractNewFeedMessages(feedRes?.value, { selfKeys: [] }).latestKey;
@@ -581,7 +591,7 @@ export async function handlePublicPageMcp(
             summary: built.listen ? 'Listening in Room Chat' : guest.meta.summary,
           }).catch(() => {});
         }
-        return { opId: op.id, materialized, postFeedKey };
+        return { opId: op.id, materialized, baselineFeedKey, postFeedKey };
       });
       if (posted.postFeedKey) {
         guest.meta.lastFeedKey = posted.postFeedKey;
@@ -618,7 +628,7 @@ export async function handlePublicPageMcp(
       const listenResult = await finalizeListenResult({
         waited,
         readFeed,
-        baselineKey: posted.postFeedKey,
+        baselineKey: posted.baselineFeedKey,
         selfKeys: [guest.publicKeyHex],
         onLatestKey: (latest) => {
           guest.meta.lastFeedKey = latest;

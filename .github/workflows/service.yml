@@ -237,7 +237,12 @@ jobs:
       - run: node scripts/build-output.mjs compare "$RUNNER_TEMP/build-output.tar"
 
   browser:
+    name: browser (shard ${{ matrix.shard }}/2)
     needs: [artifacts]
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
@@ -250,7 +255,11 @@ jobs:
       - name: Install native build and browser audio tools
         run: |
           apt-get update
-          apt-get install --yes --no-install-recommends build-essential python3 pulseaudio pulseaudio-utils
+          if [ "${{ matrix.shard }}" = "1" ]; then
+            apt-get install --yes --no-install-recommends build-essential python3 pulseaudio pulseaudio-utils
+          else
+            apt-get install --yes --no-install-recommends build-essential python3 dnsmasq-base
+          fi
       - uses: ./.github/actions/node-modules
         with:
           node-version: 24
@@ -264,20 +273,23 @@ jobs:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - run: npm --prefix tools ci
       - name: Qualify the local host with the exact release artifacts
+        if: matrix.shard == 1
         run: node scripts/test-dev-host.mjs --artifacts "$GITHUB_WORKSPACE/dist"
       # Actions mounts a temporary home whose owner can differ from the image's
       # active user. Firefox requires its existing home to belong to that user.
       - name: Match temporary home ownership to the container user
         run: chown "$(id -u):$(id -g)" "$HOME"
       - name: Start Linux audio output for real Web Audio tests
+        if: matrix.shard == 1
         run: bash scripts/start-ci-audio.sh
-      - run: node scripts/test-browser.mjs
+      - name: Run browser suite shard ${{ matrix.shard }}/2
+        run: node scripts/test-browser.mjs --part ${{ matrix.shard }}
       # The executable resolves the service and per-page origins through the system resolver. A desktop's resolver
       # (systemd-resolved) answers every *.localhost name with loopback; this job container only forwards DNS, so a
       # local dnsmasq does the same and forwards every other name to the container's resolver.
       - name: Resolve *.localhost to loopback, as a desktop resolver does
+        if: matrix.shard == 2
         run: |
-          apt-get install --yes --no-install-recommends dnsmasq-base
           upstream=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
           dnsmasq --user=root --listen-address=127.0.0.1 --bind-interfaces --no-resolv --server="$upstream" --address=/localhost/127.0.0.1
           echo 'nameserver 127.0.0.1' > /etc/resolv.conf
@@ -285,19 +297,23 @@ jobs:
       # Both CLI routes: the release's standalone tendril executable (the recommended one) here, and the
       # npm kit installed on Node 24 in the two runs after it.
       - name: Qualify the first-app journey with the release's tendril executable
+        if: matrix.shard == 2
         run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --tendril-binary
       - name: Qualify the immutable first-app kit, installed with npm on Node 24, without SharedWorker
+        if: matrix.shard == 2
         env:
           FIRST_APP_NO_SHARED_WORKER: '1'
         run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --report .results/first-app-elected.json
       - name: Qualify automatic relay fallback when RTC is unavailable
+        if: matrix.shard == 2
         run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --transport relay --report .results/first-app-relay.json
       - name: Qualify shared and elected application owners in Chromium
+        if: matrix.shard == 2
         env:
           TENDRILLER_BROWSER_LIFECYCLE: '1'
         run: xvfb-run -a npm run test:collaboration:browser
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.shard == 2
         with:
           name: first-app-qualification
           path: |
@@ -306,7 +322,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.shard == 2
         with:
           name: collaboration-browser-evidence
           path: .results/collaboration-browser.json
@@ -315,7 +331,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: browser-failure-traces
+          name: browser-failure-traces-shard-${{ matrix.shard }}
           path: test-results/
           include-hidden-files: true
           if-no-files-found: ignore

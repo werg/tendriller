@@ -170,6 +170,7 @@ it('binds the signed workflow to one submission and checks protected main and th
   const signature = await crypto.subtle.sign(alg, keys.privateKey, new TextEncoder().encode(body));
   const token = body + '.' + encode(String.fromCharCode(...new Uint8Array(signature)));
   const branch = { protected: true, commit: { sha } };
+  let compareStatus: string = 'ahead';
   const job = { name: 'build-and-verify', run_attempt: 1, head_sha: sha, conclusion: 'success' };
   const publishArchives = { name: 'publish-archives', run_attempt: 1, head_sha: sha, conclusion: 'success' };
   const verifyRegistry = { name: 'verify-registry', run_attempt: 1, head_sha: sha, conclusion: 'success' };
@@ -183,6 +184,8 @@ it('binds the signed workflow to one submission and checks protected main and th
         ? { keys: [{ ...jwk, kid: 'test' }] }
         : String(url).endsWith('/branches/main')
         ? branch
+        : String(url).includes('/compare/')
+        ? { status: compareStatus }
         : { total_count: 3, jobs: [job, publishArchives, verifyRegistry] }
     );
   };
@@ -196,6 +199,13 @@ it('binds the signed workflow to one submission and checks protected main and th
     .rejects.toThrow(/Cannot verify GitHub evidence: (branch|jobs) HTTP 403$/);
   await expect(verifyWorkflow(base, input, token, {}, request)).rejects.toThrow('Configure the GitHub OAuth app');
   expect(await verify()).toMatchObject({ sha, run: '101', attempt: 2 });
+  // Newer commits landing on protected main during a build still allow recording an ancestor release.
+  branch.commit.sha = 'f'.repeat(40);
+  compareStatus = 'ahead';
+  expect(await verify()).toMatchObject({ sha, run: '101', attempt: 2 });
+  compareStatus = 'diverged';
+  await expect(verify()).rejects.toThrow('Protected main has changed');
+  branch.commit.sha = sha;
   await expect(verify('changed')).rejects.toThrow('identity');
   branch.protected = false;
   await expect(verify()).rejects.toThrow('Protected main');
