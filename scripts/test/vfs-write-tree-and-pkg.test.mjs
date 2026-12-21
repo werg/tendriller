@@ -279,3 +279,65 @@ test('os.writeFiles commits 220 flat files, overwrites existing dir without fuel
     await app.close();
   }
 });
+
+test('CAS-staged source files on a preview branch declare their blobs, as a log write does (maxFileBytes drive policy)', async () => {
+  // runSandboxPageBuild stages a page's sources onto `session.branch()` with
+  // `branch.submit({ content: fact.hashes, updates })`. The drive reads each file blob (its size,
+  // under the Desktop's maxFileBytes policy) and the list blob, so a branch that dropped `content`
+  // refused every staged write with content:undeclared (the Desktop deploy's in-log build).
+  const {
+    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
+  } = await import('@chronolog/peer-session/log-service');
+  const { seedStandardModules } = await import('@chronolog/peer-session/kernel');
+  await import('../../session/os-bridge.mjs'); // registers the putBlobDag CAS adapter
+
+  const identity = createLogIdentity();
+  const hostIdentity = createLogIdentity();
+  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
+  const genesis = await createLog(host, {
+    creator: identity,
+    finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 60_000, intervalMs: 50 }),
+    domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs'] }],
+  });
+  const app = await LogApplicationSession.open({
+    host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
+  });
+  try {
+    await app.sync();
+    const imports = await seedStandardModules(app.cas);
+    const bound = await app.session.bindTopic({
+      domain: 'app', topic: 'vfs', module: imports['chronolog/vfs'], imports,
+      config: { policy: { maxFileBytes: 256 * 1024 } },
+    });
+    assert.equal(bound.ok, true);
+    await app.sync();
+
+    const putBlob = await resolveVfsBlobUploader(app, { domain: 'app' });
+    assert.equal(typeof putBlob, 'function');
+    const entries = Array.from({ length: 8 }, (_, i) => ({ path: `/mnt/src/f${i}.js`, text: `export const n = ${i};` }));
+    const { facts, inlineEntries } = await buildVfsCasWriteFacts(entries, { putBlob, vfsTopic: 'vfs' });
+    assert.equal(inlineEntries.length, 0);
+    assert.deepEqual(facts.map(f => f.updates.map(u => u.command)), [['writeTree']]);
+
+    const branch = await app.branch({ domain: 'app' });
+    try {
+      // The nearest refusal: the same write without its declaration names the first file blob it reads
+      const bare = await branch.submit({ updates: facts[0].updates });
+      assert.equal(bare.accepted, false);
+      assert.match(bare.outcomes[0].reason, /^content:undeclared: [0-9a-f]{64}$/u);
+      assert.ok(facts[0].hashes.includes(bare.outcomes[0].reason.slice('content:undeclared: '.length)));
+
+      const staged = await branch.submit({ operationId: 'stage.branch', content: facts[0].hashes, updates: facts[0].updates });
+      assert.equal(staged.accepted, true, JSON.stringify(staged.outcomes));
+      const read = await branch.query('vfs', { query: 'stat', arguments: { path: '/mnt/src/f7.js' } });
+      assert.equal(read?.kind, 'file');
+      // The parent log stays untouched until a publish
+      assert.equal(await app.query('vfs', { query: 'stat', arguments: { path: '/mnt/src/f7.js' } }).catch(() => null), null);
+    } finally {
+      await branch.close();
+    }
+  } finally {
+    await app.close();
+  }
+});
