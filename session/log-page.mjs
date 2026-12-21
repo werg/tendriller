@@ -477,6 +477,23 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
   return () => { stopped = true; clearTimeout(timer); stopChange(); stopStatus(); };
 }
 
+
+/**
+ * `sandbox` lent to a session that may be thrown away: its `dispose` does nothing until `keep()`,
+ * when the session it was lent to becomes the sandbox's owner. Everything else is the sandbox's own.
+ */
+export function lendSandbox(sandbox) {
+  let kept = false;
+  const lent = new Proxy(sandbox, {
+    get(target, property) {
+      if (property === 'dispose') return () => { if (kept) return target.dispose(); };
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { sandbox: lent, keep() { kept = true; } };
+}
+
 /**
  * Open the page's application session.
  *
@@ -539,7 +556,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
   deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
@@ -573,7 +590,7 @@ export async function openLogPage({
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
   const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
-  const openSessionInstance = (targetGenesis, targetIdentity, anonCold) => LogApplicationSession.open({
+  const openSessionInstance = (targetGenesis, targetIdentity, anonCold, sandbox = givenSandbox) => LogApplicationSession.open({
     genesis: targetGenesis, identity: targetIdentity, host, store,
     ...(Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
     ...(anonCold ? { bootAuthenticated: false } : {}),
@@ -617,9 +634,12 @@ export async function openLogPage({
   if (kept?.genesis?.logId && !forkSeed && !((compute || builders) && kept.genesis.domains?.some(d => domainLabel(d) !== 'public'))) {
     const specAccount = kept.page?.accountId ?? undefined;
     const specIdentity = specAccount && baseIdentity.accountId !== specAccount ? { ...baseIdentity, accountId: specAccount } : baseIdentity;
-    const promise = openSessionInstance(kept.genesis, specIdentity, false);
+    // The page has one sandbox and a session's close disposes the one it was given: the guess
+    // borrows it, and owns it only once it is kept as the page's session
+    const lent = givenSandbox ? lendSandbox(givenSandbox) : null;
+    const promise = openSessionInstance(kept.genesis, specIdentity, false, lent?.sandbox);
     promise.catch(() => {});
-    speculative = { logId: kept.genesis.logId, accountId: specIdentity.accountId ?? undefined, promise };
+    speculative = { logId: kept.genesis.logId, accountId: specIdentity.accountId ?? undefined, promise, keep: () => lent?.keep() };
   }
   const discardSpeculative = async () => {
     if (!speculative) return;
@@ -788,9 +808,10 @@ export async function openLogPage({
   let app;
   if (speculative && !created && !restoring && !anonymousColdBoot && speculative.logId === genesis.logId
       && speculative.accountId === (identity.accountId ?? undefined)) {
-    const pending = speculative.promise;
+    const { promise: pending, keep } = speculative;
     speculative = null;
     app = await pending;
+    keep();
   } else {
     await discardSpeculative();
     app = await openSessionInstance(genesis, identity, anonymousColdBoot);
