@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -42,6 +42,51 @@ test('every desktop build asset is shipped in @tendriller/kit or declared in EXT
     assert.equal(item.size, bytes.length, item.name);
     assert.equal(item.etag, md5(bytes), item.name);
   }
+});
+
+/** Where a manifest module and the files in its directory disagree: one sentence per file. */
+export function manifestProblems(declared, directory) {
+  const files = readdirSync(directory).filter(name => name.endsWith('.json')).sort();
+  const problems = [];
+  for (const file of files) {
+    const bytes = readFileSync(join(directory, file));
+    const entry = declared[file];
+    if (!entry) problems.push(`${file} is not in the manifest`);
+    else if (entry.sha256 !== sha256(bytes)) problems.push(`${file}: the manifest's sha256 is not the file's`);
+    else if (entry.size !== bytes.length) problems.push(`${file}: the manifest's size is not the file's`);
+    else if (entry.etag !== md5(bytes)) problems.push(`${file}: the manifest's etag is not the file's`);
+  }
+  for (const name of Object.keys(declared)) if (!files.includes(name)) problems.push(`${name} is in the manifest but not in the directory`);
+  return { files, problems };
+}
+
+test('manifestProblems names each way a manifest and its files can disagree', async t => {
+  const scratch = join(root, '.build');
+  await mkdir(scratch, { recursive: true });
+  const dir = await mkdtemp(join(scratch, 'desktop-assets-manifest-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const [a, b] = [Buffer.from('{"a":1}'), Buffer.from('{"b":2}')];
+  await writeFile(join(dir, 'a.json'), a);
+  await writeFile(join(dir, 'b.json'), b);
+  const entry = bytes => ({ sha256: sha256(bytes), size: bytes.length, etag: md5(bytes) });
+  assert.deepEqual(manifestProblems({ 'a.json': entry(a), 'b.json': entry(b) }, dir).problems, []);
+  assert.deepEqual(manifestProblems({ 'a.json': entry(a), 'b.json': entry(a) }, dir).problems, ["b.json: the manifest's sha256 is not the file's"]);
+  assert.deepEqual(manifestProblems({ 'a.json': entry(a), 'b.json': { ...entry(b), size: 1 } }, dir).problems, ["b.json: the manifest's size is not the file's"]);
+  assert.deepEqual(manifestProblems({ 'a.json': entry(a), 'b.json': { ...entry(b), etag: '0' } }, dir).problems, ["b.json: the manifest's etag is not the file's"]);
+  assert.deepEqual(manifestProblems({ 'a.json': entry(a) }, dir).problems, ['b.json is not in the manifest']);
+  assert.deepEqual(manifestProblems({ 'a.json': entry(a), 'b.json': entry(b), 'c.json': entry(b) }, dir).problems, ['c.json is in the manifest but not in the directory']);
+});
+
+test('the checked-in manifest agrees with the files in desktop-assets/, not only the copy build.mjs emits into dist', async () => {
+  // docs/tutorial/templates/desktop/desktop-assets.mjs is what a page served from the source tree imports.
+  // A hand edit (or a bundle rebuilt without the manifest) fails here, before any build.
+  const manifestPath = join(root, 'docs/tutorial/templates/desktop/desktop-assets.mjs');
+  const { EXTERNAL_DESKTOP_ASSETS: declared } = await import(`${pathToFileURL(manifestPath).href}?t=${Date.now()}`);
+  const { files, problems } = manifestProblems(declared, join(root, 'docs/tutorial/templates/desktop-assets'));
+  assert.ok(files.length >= 50, `Expected at least 50 external desktop assets on disk, found ${files.length}`);
+  assert.deepEqual(Object.keys(declared), files, 'the manifest lists the files in the order scripts/build.mjs emits them');
+  assert.deepEqual(problems, [], `${problems.length} manifest problem(s). Rewrite it from the files with: ` +
+    'cd ../chronolog-os && npm run desktop-apps:build -- --manifest --tendriller ../tendriller');
 });
 
 test('pageScopeBase and assetUrl resolve content-addressed _tendril/assets URLs across subdomain, keyed, and private paths', () => {
