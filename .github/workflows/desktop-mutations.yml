@@ -2,8 +2,10 @@ name: Desktop guard mutations
 
 # Each mutation changes one guard of the Desktop in a private copy and requires the named test to
 # fail on the named assertion (scripts/desktop-mutations.mjs). A guard whose test no longer
-# detects it, or a mutation whose source line moved, fails the run. It takes most of an hour, so it
-# runs nightly, on demand, and when the mutation list itself changes.
+# detects it, or a mutation whose source line moved, fails the run, as does a mutation without a
+# detected verdict or a list that lost entries its committed inventory records (scripts/lib/mutation-ledger.mjs;
+# `node scripts/desktop-mutations.mjs --update-inventory` after adding or removing one). It takes most of
+# an hour, so it runs nightly, on demand, and when the mutation list itself changes.
 on:
   schedule:
     - cron: '41 3 * * *'
@@ -12,6 +14,8 @@ on:
     branches: [main]
     paths:
       - scripts/desktop-mutations.mjs
+      - scripts/desktop-mutations.inventory.json
+      - scripts/lib/mutation-ledger.mjs
       - .github/workflows/desktop-mutations.yml
 
 concurrency:
