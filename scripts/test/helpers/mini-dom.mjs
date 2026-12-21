@@ -106,8 +106,8 @@ export function miniDocument() {
     focus() { this.focusCount++; doc.activeElement = this; }
     click() { const event = new Event('click', { bubbles: true, cancelable: true }); this.dispatchEvent(event); this.onclick?.(event); }
     select() {}
-    showPopover() { this.popoverOpen = true; }
-    hidePopover() { this.popoverOpen = false; }
+    showPopover() { if (this.popoverOpen) return; this.onbeforetoggle?.({ newState: 'open' }); this.popoverOpen = true; }
+    hidePopover() { if (!this.popoverOpen) return; this.onbeforetoggle?.({ newState: 'closed' }); this.popoverOpen = false; }
     getBoundingClientRect() { return { left: 120, top: 0, right: 210, bottom: 28, width: 90, height: 28 }; }
     getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()]; }
     get offsetWidth() { return 90; }

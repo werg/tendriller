@@ -361,12 +361,49 @@ test('a stack of terminals opens a menu whose arrow keys wrap through its rows',
     assert.equal(menu.popoverOpen, true);
     assert.equal(pin.getAttribute('aria-expanded'), 'true');
     const buttons = menu.querySelectorAll('button');
-    assert.deepEqual(buttons.map(b => b.dataset.tabWinId ?? Object.keys(b.dataset)[0]), ['t1', 't2', 'newTerminal', 'newPrivateTerminal']);
+    assert.deepEqual(buttons.map(b => b.dataset.tabWinId ?? ['data-new-terminal', 'data-new-private-terminal'].find(a => b.hasAttribute(a))),
+      ['t1', 't2', 'data-new-terminal', 'data-new-private-terminal']);
     assert.equal(doc.activeElement, buttons[0]);
     const key = name => menu.onkeydown(Object.assign(new Event('keydown'), { key: name }));
     key('ArrowUp');
     assert.equal(doc.activeElement, buttons.at(-1), 'up from the first row wraps to the last');
     key('ArrowDown');
     assert.equal(doc.activeElement, buttons[0]);
+  });
+});
+
+test('an open stack menu follows its stack: a peer\'s change updates it in place, and it closes only when the stack has gone', async () => {
+  // Regression: any taskbar render closed the menu, so a peer retitling a terminal (its foreground
+  // job) shut the menu under the person choosing from it
+  await withDocument(taskbarDocument(), async doc => {
+    const { renderTasks } = await import('../../docs/tutorial/templates/desktop/task-stacks.mjs');
+    const tabBar = doc.getElementById('window-tabs');
+    const menu = doc.getElementById('window-stack');
+    const render = terms => renderTasks(tabBar, terms, { reconnecting: false, focused: 't1', visibleIds: new Set(['t1']), minimized: new Set(),
+      running: win => win.appName === 'python', bindDrag() {}, select() {}, sharedScope: () => false, createTerminal() {}, welcomeState: 'closed' });
+    const term = (id, extra = {}) => ({ id, kind: 'terminal', title: 'Terminal', isLocal: true, ...extra });
+    render([term('t1'), term('t2')]);
+    const pin = tabBar.querySelector('[data-launch="open-local-shell"]');
+    pin.onclick(new Event('click'));
+    const second = menu.querySelector('[data-tab-win-id="t2"]');
+    second.focus();
+    // Someone runs python in t2: its row says so, in the same open menu, with focus where it was
+    render([term('t1'), term('t2', { appName: 'python' })]);
+    assert.equal(menu.popoverOpen, true, 'still open');
+    assert.equal(menu.querySelector('[data-tab-win-id="t2"]'), second, 'the same row');
+    assert.equal(doc.activeElement, second, 'focus stays on it');
+    assert.match(second.textContent, /python/u);
+    assert.equal(pin.getAttribute('aria-expanded'), 'true');
+    // A third terminal joins the list
+    render([term('t1'), term('t2', { appName: 'python' }), term('t3')]);
+    assert.equal(menu.querySelectorAll('[data-tab-win-id]').length, 3);
+    // The focused row's window closes: focus moves to the first row, the menu stays
+    render([term('t1'), term('t3')]);
+    assert.equal(menu.popoverOpen, true);
+    assert.equal(doc.activeElement, menu.querySelector('[data-tab-win-id]'));
+    // Every terminal gone: the stack has gone, and so does its menu
+    render([]);
+    assert.equal(menu.popoverOpen, false);
+    assert.equal(pin.getAttribute('aria-expanded'), null, 'an idle pin controls no menu');
   });
 });
