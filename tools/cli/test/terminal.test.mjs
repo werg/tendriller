@@ -36,7 +36,8 @@ test('exec keeps literal argv, stdin, scoped receipts, and guest exit status wit
   assert.equal(status,1);
   assert.equal(JSON.parse(output).operationId,'run1');
   assert.deepEqual(lookedUp,['scoped.run1']);
-  assert.deepEqual(submitted[0].updates.map(u=>u.topic),['os/desktop','vfs','mail','sudo']);
+  assert.deepEqual(submitted[0].updates.map(u=>u.topic),['os/desktop']);
+  assert.deepEqual(submitted[0].updates[0].input.writes,['mail','sudo']);
   assert.deepEqual(submitted[0].updates[0].input.command,{argv:['false','--help','$(x)',''],cwd:'/mnt/shared',stdinBase64:'ZGF0YQ=='});
 });
 
