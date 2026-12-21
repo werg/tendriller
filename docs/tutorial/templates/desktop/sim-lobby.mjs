@@ -276,6 +276,19 @@ export function sampledKeys() {
   };
 }
 
+/**
+ * Where an own Life input moves its seat's clock: pausing, or stepping a paused board, ends the
+ * segment holding it (never past `limit`). The seat then commits that segment at once, the others
+ * follow its clock there and commit theirs, and the paused moment is sealed as soon as every
+ * holder's fact folds (kit simulation-runtime, the freeze rule). The ticks skipped are idle on a
+ * paused board. Null for any other input: a running board never skips ahead.
+ */
+export function lifePauseEnd(vector, { atTick, paused, segment, limit }) {
+  const op = vector?.[0];
+  if (op !== 5 && !(op === 7 && paused)) return null;
+  return Math.min(limit, (Math.floor(atTick / segment) + 1) * segment);
+}
+
 export function needsStep(target, last, queued, durable, sinceStats) {
   return target !== last || queued > 0 || Boolean(durable) || sinceStats >= 250;
 }

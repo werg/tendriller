@@ -753,6 +753,10 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await lifeGeneration(tabB, life, before);
     await lifeView(tabA).locator('[data-sim="step"]').click();
     await lifeGeneration(tabA, life, before + 1);
+    // Stepping a paused board ends its segment at once: the stepped moment is sealed as soon as the
+    // step's fact folds (simulation-runtime's freeze rule), not when the match clock reaches it
+    const steppedTo = Number(await lifeView(tabA).evaluate(view => view.dataset.closed));
+    assert.ok(steppedTo > 0, 'the step closed its segment');
     // Tab B renders the same generation
     await lifeGeneration(tabB, life, before + 1);
     // A signed-in guest, not a writer, can watch and rewind the board and take over from a sealed
@@ -835,9 +839,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     // 3c. Now a writer, B takes over from the latest sealed moment: a second shared board starts
     // there at the stepped generation, and the original goes on without it
     await lifeView(tabB).waitFor({ timeout: 60_000 });
-    mark('3c.1 B waits for a sealed moment past the step of A');
-    const steppedAt = Number(await lifeView(tabA).evaluate(view => view.dataset.tick));
-    await tabB.waitForFunction(([at, tick]) => Number(document.querySelector(at)?.dataset.sealed) > tick, [life, steppedAt], { timeout: 60_000 });
+    mark('3c.1 B sees the stepped moment sealed');
+    await tabB.waitForFunction(([at, tick]) => Number(document.querySelector(at)?.dataset.sealed) >= tick, [life, steppedTo], { timeout: 15_000 });
     mark('3c.2 rewind and take over');
     await lifeView(tabB).evaluate(view => { delete view.dataset.scrub; });
     await lifeView(tabB).locator('[data-sim="rewind"]').click();

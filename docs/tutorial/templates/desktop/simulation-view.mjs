@@ -10,7 +10,7 @@ import { showInvite } from './invite.mjs';
 import { onSeatOffer, takeSeatOffer } from './seat-invites.mjs';
 import {
   LIFE_SPEEDS, LIFE_STAMPS, WATCHER_COLOUR, clockHeld, lifeActivity, lobbyView, matchStarted, netStats, seatChanges,
-  seatColour, stampCells, stampInput, touchVector, quickPlaySeat, sampledKeys, needsStep, seatClaimRetryMs,
+  seatColour, stampCells, stampInput, touchVector, quickPlaySeat, sampledKeys, needsStep, seatClaimRetryMs, lifePauseEnd,
 } from './sim-lobby.mjs';
 import { decodePoint, encode, fingerprint } from './app-saves.mjs';
 import { readChunks, writeChunked } from './shared-points.mjs';
@@ -874,7 +874,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     let base = performance.now() - committedEnd * 1000 / profile.hz;
     let lastTarget = committedEnd, sampled = committedEnd - 1, busy = false, sent = 0;
     const own = new Map();
-    let committed = seat >= 0 ? Math.floor((committedEnd + profile.delay) / S) : Infinity, lastMark = 0;
+    // Every open segment this seat has not committed yet: the seal waits for each holder's fact
+    let committed = seat >= 0 ? current.sim.sealed : Infinity, lastMark = 0;
     let lastSnapTick = current.sim.snaps.at(-1)?.tick ?? current.sim.start * S, snapping = false, compacting = false, uploadCooldownUntil = 0;
     canvas.dataset.input = (seat >= 0 && overlayDismissed) ? 'on' : 'off';
     if (focusOnBoot && seat >= 0 && overlayDismissed) {
@@ -987,14 +988,21 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           const logged = Math.max(sim.sealed * S, ...sim.open.map(([k]) => (k + 1) * S));
           target = peers.length ? Math.max(lastTarget, ...peers.map(p => p.now)) : Math.max(lastTarget, logged);
           base = performance.now() - target * 1000 / profile.hz;
-        } else if (peers.length) {
-          // Catch up to the furthest peer; never predict more than `window` past the slowest one
-          const ahead = Math.max(...peers.map(p => p.now));
-          if (ahead > target + 2) { base -= (ahead - target) * 1000 / profile.hz; target = ahead; }
-          const slowest = Math.min(...peers.map(p => p.latest - profile.delay));
-          if (target - slowest > profile.window && target > lastTarget) {
-            base += (target - lastTarget) * 1000 / profile.hz;
-            target = lastTarget;
+        } else {
+          // Never behind the log's newest segment: a seat committed it early (it paused or stepped
+          // there) or its clock runs ahead. Live frames say the same sooner; the log says it always
+          const sim = current.sim;
+          const logged = Math.max(sim.sealed * S, ...sim.open.map(([k]) => (k + 1) * S));
+          if (logged > target) { base -= (logged - target) * 1000 / profile.hz; target = logged; }
+          if (peers.length) {
+            // Catch up to the furthest peer; never predict more than `window` past the slowest one
+            const ahead = Math.max(...peers.map(p => p.now));
+            if (ahead > target + 2) { base -= (ahead - target) * 1000 / profile.hz; target = ahead; }
+            const slowest = Math.min(...peers.map(p => p.latest - profile.delay));
+            if (target - slowest > profile.window && target > lastTarget) {
+              base += (target - lastTarget) * 1000 / profile.hz;
+              target = lastTarget;
+            }
           }
         }
         target = Math.max(target, lastTarget);
@@ -1011,6 +1019,15 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
             link.push(atTick, vector);
             queue.push([seat, atTick, vector]);
             sampledNow.push([seat, atTick, vector]);
+            // Pausing, or stepping a paused board, skips to the end of its segment, which this seat
+            // then commits below: the paused moment is sealed once every holder's fact folds
+            const end = app.pointer === 'life'
+              ? lifePauseEnd(vector, { atTick, paused: root.dataset.paused === 'true', segment: S, limit: profile.limit }) : null;
+            if (end !== null && end > target) {
+              base -= (end - target) * 1000 / profile.hz;
+              target = end;
+              root.dataset.closed = String(end);
+            }
           }
           if (activity?.add(sampledNow)) renderFeed();
         }
@@ -1059,7 +1076,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           const readySeg = Math.floor(step.tick / S) - 1;
           const targetCommitSeg = peerHasOpen ? readySeg : Math.min(readySeg, lastActiveSegment + profile.lag);
           while (inFlightCommits < 2 && committed <= targetCommitSeg && committed <= current.sim.sealed + profile.lag) {
-            commit(committed++);
+            const k = committed++;
+            // A segment this seat committed already (before a reload) stays as the log has it
+            if (!current.sim.open.some(([kk, perSeat]) => kk === k && perSeat[seat])) commit(k);
           }
         }
         const sim = current.sim, interval = (app.snapshotSeconds ?? 240) * profile.hz;
