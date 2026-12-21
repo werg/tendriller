@@ -2303,7 +2303,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 
       <div id="shell-layout">
         <main id="desktop">
-          <div id="split-resizer" role="separator" aria-orientation="vertical" aria-label="Resize panes" title="Drag to resize · double-click to reset"></div>
+          <div id="split-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize panes: left pane width" title="Drag to resize · double-click to reset"></div>
           <div id="empty-hint">
             <nav class="desk-icons" aria-label="Desktop shortcuts">
               <button type="button" class="desk-icon" data-open-welcome><span class="app-icon" data-icon="home"></span><span>Welcome</span></button>
@@ -2416,7 +2416,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
       <footer id="taskbar">
         <button type="button" id="dock-toggle" aria-label="Apps" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h3v3H5zM10.5 4h3v3h-3zM16 4h3v3h-3zM5 10.5h3v3H5zM10.5 10.5h3v3h-3zM16 10.5h3v3h-3zM5 17h3v3H5zM10.5 17h3v3h-3zM16 17h3v3h-3z"/></svg><span>Apps</span></button>
         <button type="button" id="open-palette" title="Search apps, windows and files (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM20 20l-4-4"/></svg><span>Search</span><kbd data-kbd="mod-k">⌘K</kbd></button>
-        <div id="window-tabs" aria-label="Apps and open windows">
+        <div id="window-tabs" role="toolbar" aria-label="Apps and open windows">
           <div class="tb-pinned" role="group" aria-label="Pinned apps">
             <button type="button" id="tb-welcome" data-toggle-welcome title="Welcome" aria-label="Welcome" aria-pressed="false"><span class="app-icon" data-icon="home"></span></button>
             <button type="button" data-launch="open-local-shell" title="Terminal" aria-label="Terminal"><span class="app-icon" data-icon="terminal"></span></button>
