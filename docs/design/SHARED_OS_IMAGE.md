@@ -267,7 +267,11 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   After each deploy, `scripts/fill-shared-images.mjs <service>` fills the host. It asks first
   and hashes the checkout's image only when a root is lacking, so a filled host costs a few
   requests. Local hosts fill themselves the same way, in the background once they are ready
-  (`npm run dev`, `npm run dev:host`); the bench and Desktop e2e fill before their first page.
+  (`npm run dev`, `npm run dev:host`). The bench's and the browser e2e's Miniflare hosts get
+  their images before their first page (`provideImages`, scripts/lib/fixture-host-images.mjs):
+  the first host with a given set of admitted roots fills and leaves its bucket in
+  `.cache/host-images/<key>`; later hosts start from a copy, checked file by file against its
+  recorded digests, and must then answer that they hold every root whole.
   A setup on a device without the image picks the held root whose own `exceptions` matches the
   profile the OS asks for (read from the root node alone), and waits at most five minutes for a
   host still receiving it. A host that was never filled refuses a Desktop set up on a device without the image
