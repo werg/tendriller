@@ -12,6 +12,7 @@
 
 const SAFE_ID = /^[A-Za-z0-9_-]+$/u;
 const WAITING = 'Opens as soon as the workspace is ready';
+const WAITING_AFTER = ' · ' + WAITING.toLowerCase();
 
 export function createLaunchQueue({ doc = globalThis.document, notify = null } = {}) {
   const queued = new Map();
@@ -28,7 +29,7 @@ export function createLaunchQueue({ doc = globalThis.document, notify = null } =
         if (!('queued' in node.dataset)) node.dataset.queuedTitle = node.title ?? '';
         node.dataset.queued = '';
         node.setAttribute('aria-busy', 'true');
-        node.title = node.dataset.queuedTitle ? `${node.dataset.queuedTitle} · ${WAITING.toLowerCase()}` : WAITING;
+        node.title = node.dataset.queuedTitle ? node.dataset.queuedTitle + WAITING_AFTER : WAITING;
       } else if ('queued' in node.dataset) {
         node.title = node.dataset.queuedTitle ?? '';
         delete node.dataset.queued;
@@ -43,7 +44,15 @@ export function createLaunchQueue({ doc = globalThis.document, notify = null } =
     queued.clear();
     return launches;
   };
-  return {
+  /** Cancel one queued launch; true if it was queued. */
+  const cancel = id => {
+    if (!queued.has(id)) return false;
+    queued.delete(id);
+    mark(id, false);
+    unnote(id);
+    return true;
+  };
+  const queue = {
     get size() { return queued.size; },
     has: id => queued.has(id),
     /** Queue the launch `button` makes, under the launcher's id; asking again changes nothing. */
@@ -51,20 +60,14 @@ export function createLaunchQueue({ doc = globalThis.document, notify = null } =
       const fresh = !queued.has(id);
       queued.set(id, button);
       mark(id, true);
-      if (fresh && notify) notes.set(id, notify(id, button, () => this.delete(id)));
-      return this;
+      if (fresh && notify) notes.set(id, notify(id, button, () => cancel(id)));
+      return queue;
     },
-    /** Cancel one queued launch; true if it was queued. */
-    delete(id) {
-      if (!queued.has(id)) return false;
-      queued.delete(id);
-      mark(id, false);
-      unnote(id);
-      return true;
-    },
+    delete: cancel,
     /** The queued launchers, in the order asked, for replay; their controls stop waiting. */
     take: () => drop(),
     /** Drop the queue (the workspace did not open); returns how many launches were dropped. */
     clear: () => drop().length,
   };
+  return queue;
 }
