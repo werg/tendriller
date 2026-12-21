@@ -23,14 +23,22 @@ export function pageScopeBase(moduleUrl = import.meta.url, pageHref = typeof loc
   return here;
 }
 
-/** Resolve a desktop asset URL (content-addressed `_tendril/assets/<sha256>/<name>.json` when externalized, else local). */
+/** The SHA-256 of an asset the release leaves out (`EXTERNAL_DESKTOP_ASSETS`), or null for one it ships. */
+const externalDigest = (file, externalAssets = EXTERNAL_DESKTOP_ASSETS) => {
+  const sha256 = externalAssets?.[file]?.sha256;
+  return typeof sha256 === 'string' && /^[a-f0-9]{64}$/u.test(sha256) ? sha256 : null;
+};
+
+/**
+ * Where a desktop asset is: an external one (too big for the release: the games, Chess, the
+ * puzzles) only in the host's content-addressed store, `_tendril/assets/<sha256>/<name>.json`;
+ * every other one beside the release's modules. An external asset is never in the release (build.mjs
+ * leaves it out), so there is nothing to fall back on.
+ */
 export function assetUrl(name, { externalAssets = EXTERNAL_DESKTOP_ASSETS, moduleUrl = import.meta.url, pageHref } = {}) {
   const file = name + '.json';
-  const external = externalAssets?.[file];
-  if (external && typeof external.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(external.sha256)) {
-    return new URL(`_tendril/assets/${external.sha256}/${file}`, pageScopeBase(moduleUrl, pageHref)).href;
-  }
-  return releaseUrl(file, moduleUrl).href;
+  const sha256 = externalDigest(file, externalAssets);
+  return sha256 ? new URL(`_tendril/assets/${sha256}/${file}`, pageScopeBase(moduleUrl, pageHref)).href : releaseUrl(file, moduleUrl).href;
 }
 
 async function readResponseBytes(response, progress) {
@@ -49,27 +57,14 @@ async function readResponseBytes(response, progress) {
 
 async function asset(name, progress = () => {}) {
   const file = name + '.json';
-  const external = EXTERNAL_DESKTOP_ASSETS[file];
-  const expectedSha = external && typeof external.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(external.sha256)
-    ? external.sha256
-    : null;
-  let fromExternal = Boolean(expectedSha);
-  let response = await fetch(
-    fromExternal
-      ? new URL(`_tendril/assets/${expectedSha}/${file}`, pageScopeBase())
-      : releaseUrl(file, import.meta.url),
-  );
-  if (!response.ok && fromExternal) {
-    fromExternal = false;
-    response = await fetch(releaseUrl(file, import.meta.url));
+  const expected = externalDigest(file);
+  const response = await fetch(assetUrl(name));
+  if (!response.ok) {
+    throw Error(expected ? `This page's host does not hold the app bundle ${file} (${response.status})` : `Missing published asset ${name} (${response.status})`);
   }
-  if (!response.ok) throw Error('Missing published asset ' + name);
   const bytes = await readResponseBytes(response, progress);
-  if (fromExternal && expectedSha) {
-    if ((await fingerprint(bytes)) !== expectedSha) {
-      throw Error('The bundled asset failed its integrity check.');
-    }
-  }
+  // The host's copy is checked against the digest this release names
+  if (expected && (await fingerprint(bytes)) !== expected) throw Error('The bundled asset failed its integrity check.');
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 // `report(text, progress)`: progress is download-progress.mjs's reading (bytes so far, and of how
