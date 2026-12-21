@@ -21,7 +21,7 @@ import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, validAgentHandle } from './agent-grants';
 import { selectedApplication } from './application';
-import { storeContent } from './files';
+import { storeContents } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
@@ -986,10 +986,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
                 type: path.endsWith('.html') ? 'text/html; charset=utf-8' : path.endsWith('.json') ? 'application/json' : 'text/javascript',
               }));
               const shellPub = await prepareEntries(shellEntries);
-              for (const entry of shellEntries) {
-                await storeContent(t, entry.bytes.slice().buffer, entry.type, { pageLimit });
-                stored += 1;
-              }
+              await storeContents(t, shellEntries.map(entry => ({ body: entry.bytes.slice().buffer, type: entry.type })), { pageLimit });
+              stored += shellEntries.length;
               const shellRecord = Object.fromEntries(shellPub.files.map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]));
               await app.publishRelease({ branch: 'main', treeRoot: shellPub.treeRoot, entry: 'index.html', files: shellRecord });
             }
@@ -1002,10 +1000,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             });
             published = { branch: publishBranch, stored, treeRoot: priv.treeRoot, encrypted: true };
           } else {
-            for (const entry of built.entries as Array<{ path: string; bytes: Uint8Array; type: string }>) {
-              await storeContent(t, entry.bytes.slice().buffer, entry.type, { pageLimit });
-              stored += 1;
-            }
+            const entries = built.entries as Array<{ path: string; bytes: Uint8Array; type: string }>;
+            await storeContents(t, entries.map(entry => ({ body: entry.bytes.slice().buffer, type: entry.type })), { pageLimit });
+            stored += entries.length;
             const fileRecord = Object.fromEntries(
               (built.files as Array<{ path: string; hash: string; size: number; type: string }>).map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]),
             );

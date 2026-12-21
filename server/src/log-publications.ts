@@ -6,7 +6,7 @@
 // release the host serves until the log names one (a browser-first page's first deploy).
 import { cachedAccountEntitlements } from './billing/entitlements';
 import { DEFAULT_BRANCH } from './branch-delivery';
-import { createVersion, enforceVersionRetention, storeContent, takeHeldContent, type VersionFile } from './files';
+import { createVersion, enforceVersionRetention, storeContents, takeHeldContent, type VersionFile } from './files';
 import { markPublicFiles, type FilePrincipal } from './shared-files';
 import { HttpError, json, readJson } from './http';
 import { sha256Hex } from './ids';
@@ -87,29 +87,9 @@ export async function handleLogAssets(t: Tendril, req: Request, principal: FileP
     if (await sha256Hex(bytes) !== asset.hash) throw new HttpError(400, 'release_assets_invalid', 'Asset content does not match its hash');
     decoded.push({ hash: asset.hash, buffer: bytes.buffer as ArrayBuffer, type: asset.type });
   }
-  // Store with bounded concurrency (Cloudflare Workers' 6-connection outgoing pool) so multi-chunk
-  // releases never stall behind serial R2 HEAD/PUT + quota RPC round-trips.
-  const CONCURRENCY = 6;
-  let stored = 0;
-  let nextIndex = 0;
-  let firstError: unknown = null;
-  const worker = async () => {
-    while (firstError === null) {
-      const idx = nextIndex++;
-      if (idx >= decoded.length) return;
-      const item = decoded[idx]!;
-      try {
-        await storeContent(t, item.buffer, item.type, { pageLimit, principal });
-        stored += 1;
-      } catch (err) {
-        if (firstError === null) firstError = err;
-        return;
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, decoded.length) }, () => worker()));
-  if (firstError !== null) throw firstError;
-  return json({ stored });
+  // Stored together: a few D1 round trips for the request, not three for each file (files.ts)
+  await storeContents(t, decoded.map(({ buffer, type }) => ({ body: buffer, type })), { pageLimit, principal });
+  return json({ stored: decoded.length });
 }
 
 function releaseFiles(t: Tendril, release: ReleaseLike): Map<string, VersionFile> | null {

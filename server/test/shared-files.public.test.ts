@@ -11,8 +11,8 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { createAuthorityFact } from '@chronolog/peer-session';
 import { preparePublication } from '../../session/publication.mjs';
-import { deleteUnreferencedContent, servedVersion, storeContent } from '../src/files';
-import { accountPrincipal, adoptableSharedFiles, releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeHeldSharedFiles, takeSharedFile } from '../src/shared-files';
+import { deleteUnreferencedContent, servedVersion, storeContent, storeContents } from '../src/files';
+import { accountPrincipal, adoptableSharedFiles, releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeHeldSharedFiles, takeSharedFiles } from '../src/shared-files';
 import { api, create, createPage, inDO, req, type Handle } from './helpers';
 import { creatorOptions } from '../../contract/log-creator.mjs';
 
@@ -126,8 +126,8 @@ describe('shared publication files', () => {
     expect(await inDO(second.id, t => t.db.one('SELECT 1 AS x FROM stored_files WHERE hash = ?', hash))).toBeNull();
     // Taken between the probe's lookup and its reference, or by an upload: not taken, or asked again later
     const file = { hash, size: (await env.FILES.head(sharedFileKey(hash)))!.size, riskScore: 0 };
-    expect(await takeSharedFile(env, second.id, file, { onlyHeld: true })).toBe('absent');
-    expect(await takeSharedFile(env, second.id, file)).toBe('busy');
+    expect((await takeHeldSharedFiles(env, second.id, [file], null)).states.get(hash)).toBe('absent');
+    expect((await takeSharedFiles(env, second.id, [file])).states.get(hash)).toBe('busy');
     expect(await refs(hash)).toEqual([]);
 
     // Within its grace the sweep leaves it; after, it deletes the bytes and the row
@@ -214,7 +214,7 @@ describe('shared publication files', () => {
     await inDO(ownerSibling.id, t => deleteUnreferencedContent(t, secretHash));
     expect(await refs(secretHash)).toEqual([other.id]);
     expect((await assets(owner, { have: [secretHash] })).missing).toEqual([secretHash]);
-    expect(await takeSharedFile(env, owner.id, { hash: secretHash, size: secret.byteLength, riskScore: 0 }, { onlyHeld: true, principal: `acct:${owner.account}` })).toBe('absent');
+    expect((await takeHeldSharedFiles(env, owner.id, [{ hash: secretHash, size: secret.byteLength, riskScore: 0 }], `acct:${owner.account}`)).states.get(secretHash)).toBe('absent');
     expect(await refs(secretHash)).toEqual([other.id]);
   });
 
@@ -317,8 +317,37 @@ it('a failed batch of removed page files stays marked for the sweep', async () =
   await expect(releasePageFiles(interrupted, page.id)).rejects.toThrow('interrupted');
   expect(await refs(file.hash)).toEqual([]);
   expect(await sharedState(file.hash)).toBe('deleting');
-  expect(await takeSharedFile(env, page.id, { hash: file.hash, size: file.size, riskScore: 0 })).toBe('busy');
+  expect((await takeSharedFiles(env, page.id, [{ hash: file.hash, size: file.size, riskScore: 0 }])).states.get(file.hash)).toBe('busy');
   await sweepSharedFiles(env, { now: Date.now() + 86_400_000 });
   expect(await sharedState(file.hash)).toBeNull();
   expect(await env.FILES.head(sharedFileKey(file.hash))).toBeNull();
+});
+
+it('a page stores many files together: a few D1 round trips for all of them, not three for each', async () => {
+  const page = await create(), other = await sibling(page);
+  const files = Array.from({ length: 20 }, (_, i) => unique('together ' + i));
+  // One the host holds already (another page sent it): written again all the same, and referenced
+  await inDO(other.id, t => storeContent(t, bytesOf(files[0]!), 'text/plain'));
+  let prepared = 0, batches = 0, batched = 0;
+  const stored = await inDO(page.id, async t => {
+    const real = t.env;
+    t.env = { ...real, ACCOUNTS: {
+      prepare(sql: string) { prepared++; return real.ACCOUNTS.prepare(sql); },
+      batch(statements: D1PreparedStatement[]) { batches++; batched += statements.length; return real.ACCOUNTS.batch(statements); },
+    } as unknown as D1Database };
+    // (the page limit given, as `log/assets` gives it: no entitlement reads)
+    try { return await storeContents(t, files.map(bytes => ({ body: bytesOf(bytes), type: 'text/plain' })), { pageLimit: null }); }
+    finally { t.env = real; }
+  });
+  // Statements run alone, plus batches: one reservation, one batch of references, one ready mark
+  const roundTrips = prepared - batched + batches;
+  expect(roundTrips, `${roundTrips} D1 round trips for 20 files`).toBeLessThanOrEqual(3);
+  expect(stored.map(file => file.size)).toEqual(files.map(bytes => bytes.byteLength));
+  for (const [i, file] of stored.entries()) {
+    expect(file.hash).toBe(await sha(files[i]!));
+    expect(await refs(file.hash)).toEqual(i === 0 ? [page.id, other.id].sort() : [page.id]);
+    expect(await sharedState(file.hash)).toBe('ready');
+    expect(new Uint8Array(await (await storedFileObject(env, page.id, file.hash))!.arrayBuffer())).toEqual(files[i]);
+  }
+  expect(await inDO(page.id, t => t.db.all<{ status: string }>("SELECT status FROM stored_files WHERE status != 'ready'"))).toEqual([]);
 });
