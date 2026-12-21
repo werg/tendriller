@@ -17,6 +17,8 @@ const SOURCE = /\.(?:mjs|cjs|js|mts|ts)$/;
 
 /** The calls in `text` that make a directory under the system's temporary directory without owning it: `{ line, call }`. */
 export function rawTempDirCalls(text) {
+  // (comment lines are not code: blanked, keeping line numbers)
+  text = text.replace(/^[ \t]*(?:\/\/|\/?\*).*$/gm, '');
   // mkdtemp under another name (`{ mkdtemp: temp }`), and names bound to the temporary directory (`const scratch = tmpdir()`)
   const makers = new Set(['mkdtemp', 'mkdtempSync', ...[...text.matchAll(/\bmkdtemp(?:Sync)?\s*:\s*([\w$]+)/g)].map(match => match[1])]);
   const temporary = ['tmpdir(', 'TMPDIR', ...[...text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?(?:realpath(?:Sync)?\()?(?:os\.)?tmpdir\(\)/g)].map(match => match[1])];
