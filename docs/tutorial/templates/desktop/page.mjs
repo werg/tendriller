@@ -1164,8 +1164,7 @@ const boot = async () => {
       renderTasks($('window-tabs'), reconnecting ? lastWindows : all, {
         reconnecting, focused: reconnecting ? restoreFocus : focused, visibleIds, minimized,
         running: win => procRunning(procOf(win)), bindDrag,
-        welcomeOpen: readingWelcome, welcomeState,
-        onWelcome: () => { if (welcomeTabState() === 'open') minimizeWelcome(); else openWelcome(); },
+        welcomeState,
         select(id) {
           minimizeWelcome();
           if (reconnecting) { restoreFocus = id; return; }
@@ -1718,7 +1717,7 @@ const boot = async () => {
     if (!button || button.disabled) return;
     // A pinned app that runs is its window button (task-stacks.mjs): its launcher opens another
     const launcher = button.dataset.launch ? $(button.dataset.launch) : button;
-    const running = button.classList.contains('running');
+    const running = 'tabWinId' in button.dataset;
     const shared = sharedScope() && Boolean(privateLaunch(button));
     if (!launcher || (!shared && !running)) return;
     event.preventDefault();
