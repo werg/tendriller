@@ -1,0 +1,122 @@
+name: Desktop e2e matrix
+
+# The Desktop's browser scenarios (scripts/test/browser/desktop-wm-e2e.test.mjs, one variant per
+# DESKTOP_* flag, and desktop-canvas-layout.test.mjs), each in its own job on main: nightly, on
+# demand, and when the Desktop, the shared page helpers or the browser tests change. Work lands on
+# main directly, so a pull_request trigger would never run it.
+#
+# A variant passes only on positive evidence (scripts/desktop-e2e-ci.mjs): a TAP summary that says
+# every test the file declares passed, none failed, skipped, todo or cancelled, the variant's own
+# scenario among them, and a clean exit. A run that did not finish, or whose flag no longer selects
+# its scenario, fails. The OS packages are the archives pinned in test/artifacts/external.json,
+# installed into node_modules: no sibling chronolog-os checkout is used or needed, and the `inputs`
+# step fails if the runtime would come from anywhere else. Without that checkout's native jets the
+# guest runs slower (never differently).
+#
+# Each job's summary names the step it failed in; the last job lists every variant and fails if any
+# failed or never reported. Failing jobs keep their logs, TAP and screenshots for a week.
+# desktop-peers.yml runs the chess, notebook and layout scenarios too, on the changes it lists.
+on:
+  schedule:
+    - cron: '31 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/tutorial/templates/desktop/**'
+      - 'docs/tutorial/shared/**'
+      - 'scripts/test/browser/**'
+      - 'scripts/desktop-e2e-ci.mjs'
+      - '.github/workflows/desktop-e2e.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-e2e-${{ github.ref }}
+  # A run on main is evidence for that commit: the next push queues behind it rather than cancelling it
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      # Every variant is its own evidence: one failing never hides the others
+      fail-fast: false
+      matrix:
+        variant: [default, notebook, chess, moderation, anon, coop, a11y, mobile, canvas-layout]
+    env:
+      OUT: test-results/desktop-e2e-${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: 24
+          cache: npm
+      - uses: ./.github/actions/external-artifacts
+        id: artifacts
+      - run: npm ci --ignore-scripts
+        id: install
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+        id: playwright
+      - run: npm run build:artifacts
+        id: build
+      - run: node scripts/desktop-e2e-ci.mjs inputs --variant ${{ matrix.variant }}
+        id: inputs
+      - run: node scripts/desktop-e2e-ci.mjs run --variant ${{ matrix.variant }} --out "$OUT"
+        id: run
+      - name: Job summary
+        if: always()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: node scripts/desktop-e2e-ci.mjs report --variant ${{ matrix.variant }} --out "$OUT"
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-e2e-result-${{ matrix.variant }}
+          path: ${{ env.OUT }}/result.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload logs, TAP and screenshots
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-e2e-${{ matrix.variant }}
+          path: ${{ env.OUT }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+  result:
+    name: Every Desktop e2e variant passed
+    needs: e2e
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # No result downloaded is no pass: the summary then lists every variant as missing
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: desktop-e2e-result-*
+          path: results
+      - name: Matrix summary
+        env:
+          MATRIX_RESULT: ${{ needs.e2e.result }}
+        run: node scripts/desktop-e2e-ci.mjs summary --results results --matrix-result "$MATRIX_RESULT"

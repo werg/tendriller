@@ -430,6 +430,16 @@ export const sites = [
     ["      if (outcome !== 'detected') throw new Error(`Mutation ", "      if (false) throw new Error(`Mutation ", 'a check that gives no detected verdict'],
     ['mutations.length === 0 ||', '', 'a site with no mutation runs only its baseline'],
   ]],
+  // The Desktop e2e matrix passes a variant only on positive evidence (scripts/desktop-e2e-ci.mjs `verdict`)
+  ['scripts/test/desktop-e2e-ci.test.mjs', 'a variant passes only when every declared test passed, cleanly, in the scenario it names', 'scripts/desktop-e2e-ci.mjs', [
+    ['  if (signal) return {', '  if (false) return {', 'a run killed by a signal'],
+    ['  if (!Number.isInteger(declared) || declared < 1) return {', '  if (false) return {', 'a test file that declares no test'],
+    ['  if (!tap) return { ok: false,', '  if (!tap) return { ok: true,', 'a run with no TAP summary'],
+    ["['fail', 'cancelled', 'skipped', 'todo'].filter(", "['fail', 'cancelled', 'todo'].filter(", 'a skipped test'],
+    ['  if (tap.pass !== declared) return', '  if (false) return', 'fewer tests passing than declared'],
+    ['  if (scenario && !tap.passed?.includes(scenario)) return', '  if (false) return', 'another scenario passing in its place'],
+    ['  if (exit !== 0) return', '  if (false) return', 'a clean summary of a process that still exited non-zero'],
+  ]],
   // The Notebook merges concurrent edits cell by cell (format-lens.mjs `keep`, `text`, `derived` and `merge`; ipynb-lens.mjs)
   [ipynbTest, 'merge: two edits to the same place in one cell keep both versions, the other one beside it and marked', formatLens, [
     ['  const refuse = spec.keep ? () => {} : reject;', '  const refuse = reject;', 'nothing goes to recovery'],
@@ -473,7 +483,7 @@ export const sites = [
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/templates/verified-poll', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
-  'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
+  'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs', 'scripts/desktop-e2e-ci.mjs'];
 // The committed counts the list above must still satisfy (scripts/lib/mutation-ledger.mjs):
 // node scripts/desktop-mutations.mjs --update-inventory records the list's current counts
 export const inventory = 'scripts/desktop-mutations.inventory.json';
