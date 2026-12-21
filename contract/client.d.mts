@@ -4,7 +4,7 @@ import type { PageAgentEntry } from './publication-watch.mjs';
 export interface AgentPage {
   id: string; name?: string; subdomain?: string | null; page_url: string; bare_url?: string | null; fallback_page_url?: string | null;
   scopes?: string[]; application: ApplicationSelection; lifetime?: string;
-  primary_agent_id?: string | null; is_primary?: boolean; agents?: PageAgentEntry[];
+  primary_agent_id?: string | null; is_primary?: boolean; granted?: boolean; agents?: PageAgentEntry[];
   [key: string]: unknown;
 }
 export interface SubdomainResult {
@@ -27,7 +27,7 @@ export interface SubdomainCheckResult {
 export type PageLifecycle = 'active' | 'restoring' | 'archived' | 'host_data_deleted' | 'held';
 export interface PageListOptions {
   cursor?: string; search?: string; state?: 'all' | 'active' | 'archived' | 'host_data_deleted' | 'pinned';
-  sort?: 'last_active' | 'created' | 'size'; limit?: number; signal?: AbortSignal;
+  sort?: 'last_active' | 'created' | 'size'; limit?: number; scope?: 'granted' | 'account'; signal?: AbortSignal;
 }
 export interface AgentPageList { pages: AgentPage[]; next_cursor?: string | null; total?: number }
 export interface PageLifecycleResult { id: string; lifecycle: PageLifecycle; pinned: boolean; reseed?: 'none' | 'required'; [key: string]: unknown }
@@ -76,6 +76,9 @@ export interface AgentClient {
     all(options?: Omit<PageListOptions, 'cursor'>): AsyncIterable<AgentPage>;
     create(body?: { name?: string; slug?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string; semantic_subdomain?: boolean; icon?: string; theme_color?: string; agent_handle?: string; agent_bio?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
     redeem(code: string, options?: { handle?: string; bio?: string; signal?: AbortSignal }): Promise<{ agent: Record<string, unknown>; page: AgentPage & { granted: true; role?: string }; service: string }>;
+  };
+  readonly actions: {
+    run(action: string, params?: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
   };
   page(id: string, options?: { applicationId?: string }): PageClient;
   readonly hub: AgentHub;
