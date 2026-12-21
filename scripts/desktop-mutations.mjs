@@ -513,6 +513,30 @@ export const sites = [
     'docs/tutorial/templates/desktop/shell-window.mjs', [
       ['lines.push(...cargoAddLines(info));', 'lines.push(`+ ${info.name} (SHA-256 ${info.sha256.slice(0, 12)} verified)`);', 'the terminal prints the line that names the check'],
     ]],
+  // A recording of another window is held to that window's sealed digests while the window is in the log (sim-tape.mjs recordedMatch)
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/sim-tape.mjs', [
+      ['  const other = windowOf(recording.windowId);', '  const other = null;', "another open window's recording is held to that window's record"],
+      ['other.appName === appId ? other : null;', 'true ? other : null;', "a window of another app is not this recording's match"],
+      ['  return other?.sim && other.id === recording.windowId &&', '  return other && other.id === recording.windowId &&', 'a window with no match has no ledger'],
+      ['other.id === recording.windowId && other.appName', 'other.appName', 'a record under another id is not the recorded window'],
+    ]],
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/recording-ui.mjs', [
+      ['recordedMatch(recording, { current, windowOf, appId: app.id })', 'recordedMatch(recording, { current, appId: app.id })', 'the recording buttons look the match up'],
+    ]],
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/simulation-view.mjs', [
+      ['adopt, windowOf,\n', 'adopt,\n', 'the simulation window passes it to the recording buttons'],
+    ]],
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/shared-gui.mjs', [
+      ['adopt: recording => launch(app, null, null, { recording }),\n            windowOf,\n', 'adopt: recording => launch(app, null, null, { recording }),\n', 'the shared GUI passes it to the simulation window'],
+    ]],
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/page.mjs', [
+      ['windowOf:id=>snapshot.wm?.list?.find(w=>w.id===id)??null,', '', 'the page names the log window list as the look-up'],
+    ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/templates/verified-poll', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
