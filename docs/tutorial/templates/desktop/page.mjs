@@ -50,6 +50,7 @@ import { guestName } from './guest-name.mjs';
 // Time travel (UX1): the machine timeline, its write guard and deep links
 import { createTimeTravel } from './time-travel.mjs';
 import { addWindowMenuItem, openMenu, refreshWindowMenus, windowCommands, windowMenuButton } from './window-menu.mjs';
+import { arrivalNotice, arrivalPlace, windowInUse } from './stage-arrivals.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, mountOsUpdate } from './os-update.mjs';
 import { mountNameHome } from './name-prompt.mjs';
@@ -1096,6 +1097,39 @@ const boot = async () => {
     });
   }
   let lastNavSig = '';
+  // A shared window someone else opens (an app, a fork, a take-over) takes a stage place only when
+  // one is free or held by a window this person is not using: the focused one, one they play in,
+  // or one focused or typed into lately (stage-arrivals.mjs). Otherwise it waits in the taskbar,
+  // minimized until shown, and one notice says who opened what. Windows this person opens, and
+  // links they follow (both focus the window), take the stage as before. Arrivals count only once
+  // the room's windows have loaded, and only for windows this page never listed before.
+  let arrivalsLive = false, lastStage = [], lastFocused = null;
+  const everListed = new Set(), focusedAt = new Map(), inputAt = new Map(), noticedArrivals = new Set();
+  for (const type of ['keydown', 'pointerdown']) {
+    desktop?.addEventListener(type, event => {
+      const id = event.target?.closest?.('.wm-window')?.dataset?.winId;
+      if (id) inputAt.set(id, performance.now());
+    }, true);
+  }
+  const myKeys = () => new Set([myPrincipal(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
+  const ownWindow = win => win.isLocal || !win.owner || myKeys().has(win.owner);
+  const playingIn = win => Array.isArray(win?.seats) && win.seats.some(seat => seat && myKeys().has(seat.author));
+  // One notice at a time: arrivals while it shows join it ("Ada opened Chess and 1 more")
+  let arrivalToast = null, arrivalsNoticed = [];
+  function noticeArrivals(waiting) {
+    const fresh = waiting.filter(win => !noticedArrivals.has(win.id));
+    if (!fresh.length) return;
+    for (const win of fresh) noticedArrivals.add(win.id);
+    arrivalsNoticed = arrivalToast?.element.isConnected ? [...arrivalsNoticed, ...fresh] : fresh;
+    arrivalToast?.dismiss();
+    const latest = arrivalsNoticed.at(-1);
+    const who = people.find(p => p.device === latest.owner)?.label || keyName(latest.owner, { me: myPrincipal() });
+    arrivalToast = toast(arrivalNotice(who, displayTitle(latest), arrivalsNoticed.length), { tone: 'info', actions: [{ text: 'Show', id: 'show-arrival',
+      onClick: () => {
+        const win = allWindows().find(w => w.id === latest.id);
+        if (win) focusAnyWindow(win);
+      } }] });
+  }
   function syncWindows() {
     const all = allWindows();
     const activeIds = new Set(all.map(w => w.id));
@@ -1103,8 +1137,7 @@ const boot = async () => {
     for (const w of all) {
       if (!knownWinIds.has(w.id)) {
         knownWinIds.add(w.id);
-        touchMru(w.id);
-        newlyArrived.push(w.id);
+        newlyArrived.push(w);
       }
     }
     // A window this visitor just opened (a click or key moments ago), not a room loading or a peer's window.
@@ -1116,15 +1149,51 @@ const boot = async () => {
     stageSlots = stageSlots.filter(id => activeIds.has(id));
 
     const layout = localLayout;
+    const narrowViewport = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 860px)')?.matches;
+    // Someone else's new windows: a free or idle stage place, else the taskbar with a notice
+    const live = arrivalsLive ? newlyArrived.filter(w => !everListed.has(w.id)) : [];
+    const theirs = live.filter(w => !ownWindow(w) && w.id !== localFocusedId);
+    let arrivedStage = null;
+    if (theirs.length) {
+      const now = performance.now();
+      const arrivedIds = new Set(newlyArrived.map(w => w.id));
+      const before = all.filter(w => !arrivedIds.has(w.id));
+      const was = activeWindowId(before);
+      const places = layout === 'focus' || narrowViewport || mounted.get(was)?.el?.classList.contains('wide') ? 1 : 2;
+      const inUse = id => windowInUse({ now, playing: playingIn(before.find(w => w.id === id)), focusedAt: focusedAt.get(id) ?? -Infinity,
+        inputAt: inputAt.get(id) ?? -Infinity });
+      let stage = lastStage.filter(id => before.some(w => w.id === id));
+      const waiting = [];
+      for (const win of live) {
+        // A link this person follows focuses its window
+        const place = arrivalPlace({ id: win.id, own: ownWindow(win), followed: win.id === localFocusedId, stage, places, focused: was, inUse });
+        if (!place.stage) { waiting.push(win); minimized.add(win.id); continue; }
+        stage = place.replaces ? stage.map(id => id === place.replaces ? win.id : id) : [...stage, win.id];
+      }
+      noticeArrivals(waiting);
+      arrivedStage = stage;
+    }
+    for (const w of newlyArrived) {
+      everListed.add(w.id);
+      if (!minimized.has(w.id)) touchMru(w.id);
+    }
     const focused = activeWindowId(all);
     if (focused) touchMru(focused);
-    const narrowViewport = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 860px)')?.matches;
+    // When this person last had each window focused (one they chose, not the stage's fallback)
+    const chosen = focused && focused === localFocusedId ? focused : null;
+    if (lastFocused && lastFocused !== chosen) focusedAt.set(lastFocused, performance.now());
+    if (chosen) focusedAt.set(chosen, performance.now());
+    lastFocused = chosen;
     const focusedWide = Boolean(focused && mounted.get(focused)?.el?.classList.contains('wide'));
     const maxVisible = (layout === 'focus' || narrowViewport || focusedWide) ? 1 : 2;
     const stageOrder = [];
-    // When a brand-new window arrives (from this tab or a remote peer), place it on stage alongside the focused window.
-    if (newlyArrived.length > 0 && maxVisible === 2) {
-      const latestNew = newlyArrived.at(-1);
+    const arrivedOnStage = newlyArrived.filter(w => !minimized.has(w.id)).map(w => w.id);
+    // Only someone else's windows arrived: the places stage-arrivals.mjs gave them, never one in use
+    if (arrivedStage && arrivedOnStage.length && arrivedOnStage.every(id => theirs.some(w => w.id === id)) && maxVisible === 2) {
+      stageSlots = arrivedStage.slice(0, 2);
+    } else if (arrivedOnStage.length > 0 && maxVisible === 2) {
+      // A brand-new window this person opened (or the room loading) goes on stage alongside the focused window.
+      const latestNew = arrivedOnStage.at(-1);
       if (latestNew && latestNew !== focused && focused) {
         stageSlots = [focused, latestNew];
       } else if (latestNew) {
@@ -1135,7 +1204,12 @@ const boot = async () => {
     if (maxVisible === 2 && focused && stageSlots.length === 2 && stageSlots.includes(focused)) {
       stageOrder.push(...stageSlots);
     } else {
-      for (const id of [focused, ...stageSlots, ...mruWindowIds, ...all.map(w => w.id).reverse()]) {
+      // Focus moving to a window off stage keeps the one this person is using beside it (a game they play in)
+      const usedAt = performance.now();
+      const using = id => windowInUse({ now: usedAt, playing: playingIn(all.find(w => w.id === id)),
+        focusedAt: focusedAt.get(id) ?? -Infinity, inputAt: inputAt.get(id) ?? -Infinity });
+      const slots = [...stageSlots].sort((x, y) => Number(using(y)) - Number(using(x)));
+      for (const id of [focused, ...slots, ...mruWindowIds, ...all.map(w => w.id).reverse()]) {
         if (id && activeIds.has(id) && !stageOrder.includes(id) && (id === focused || !minimized.has(id))) {
           stageOrder.push(id);
           if (stageOrder.length >= maxVisible) break;
@@ -1148,6 +1222,10 @@ const boot = async () => {
     const readingWelcome = !$('welcome').hidden;
     const welcomeState = welcomeTabState();
     const visibleIds = new Set(readingWelcome ? [] : stageOrder);
+    // What this person sees: nothing is on stage while they read Welcome
+    lastStage = [...visibleIds];
+    // From the first look at the room's shared windows on, a new one is someone's arrival
+    if (workspaceReady) arrivalsLive = true;
 
     desktop.classList.toggle('layout-focus', layout === 'focus' || narrowViewport);
     desktop.classList.toggle('layout-single', visibleIds.size <= 1);
