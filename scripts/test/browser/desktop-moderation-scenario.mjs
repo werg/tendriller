@@ -45,8 +45,10 @@ async function expectRole(tab, label, rights = {}) {
 
 export async function checkModeration(owner, open, { publicUrl }) {
   const guest = await open(publicUrl);
-  const name = (await guest.locator('#status').textContent()).split(' · ')[0];
-  assert.match(name, /^[A-Z][a-z]+ [A-Z][a-z]+ [0-9a-f]{2}$/u);
+  // The visitor's name lives in the session popover (the status bar keeps only Sign in)
+  const youAre = /you are ([A-Z][a-z]+ [A-Z][a-z]+ [0-9a-f]{2})$/u;
+  await expect(guest.locator('#session-pop-sub')).toHaveText(youAre, { timeout: 30_000 });
+  const name = (await guest.locator('#session-pop-sub').textContent()).match(youAre)[1];
   const lifeLink = new URL('/#/app/life', publicUrl).href;
   const life = '.wm-window.shared[data-app-name="life"]';
 
