@@ -243,6 +243,17 @@ export function stampCells(name, x, y, facing, width, height) {
   return stamp.cells.map(([dx, dy]) => [(ox + (a & 1 ? stamp.w - 1 - dx : dx)) % width, (oy + (a & 2 ? stamp.h - 1 - dy : dy)) % height]);
 }
 
+/**
+ * After a seat claim the page made for the person failed: how long until it tries again, or null
+ * when the log refused it (a `wm:` code, the log's answer, final). Anything else (the workspace
+ * still opening, the network) never reached the log: it is tried again, sooner first, so an opener
+ * ends up seated, or watching because every seat is taken, without waiting for anything to redraw.
+ */
+export function seatClaimRetryMs(error, tries) {
+  if (/^wm:/u.test(String(error?.message ?? error ?? ''))) return null;
+  return Math.min(250 * 2 ** tries, 8000);
+}
+
 // Quick play never takes over another player's seat, even an idle one.
 export function quickPlaySeat(view, offered = null) {
   const previous = view.cards.find(card => card.action === 'reclaim' && !card.disabled);
