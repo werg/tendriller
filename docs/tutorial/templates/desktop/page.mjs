@@ -276,8 +276,11 @@ const boot = async () => {
   function ensureLocalSandboxBranch() {
     return localSandboxBranch ??= localProcessBranch(session);
   }
+  // Anything the person opens or starts: the fork scene's warm (below) yields to it
+  let yieldSceneWarm = () => {};
 
   async function submitLocalProcBatch(updates, { authorTimeMs, signal } = {}) {
+    yieldSceneWarm();
     const branch = await ensureLocalSandboxBranch();
     const runBatch = async batch => {
       const res = await branch.submit({ updates: batch, authorTimeMs, ...(signal ? { signal } : {}) });
@@ -428,12 +431,14 @@ const boot = async () => {
 
   async function submitProcAndWindow(procCmd, windowArgs) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
+    yieldSceneWarm();
     await submitProcessWindow(session, procCmd, windowArgs, `proc.${procCmd.command}.${windowArgs.pid}`);
     await live.refresh();
   }
 
   async function wmCommand(name, args) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
+    if (name === 'openWindow') yieldSceneWarm();
     return activity.track('Workspace', async () => {
       const op = await session.command(name, args, { operationId: `wm.${name}.${crypto.randomUUID()}` });
       const done = await op.materialized();
@@ -1967,6 +1972,7 @@ const boot = async () => {
     const scene = availableScene(id, launcherContext());
     if (!scene) throw Error('This scene needs an app that is not on this desktop.');
     if (scene.run === 'fork') return startForkScene();
+    yieldSceneWarm();
     if (scene.run === 'terminal') return openTerminal();
     if (scene.run === 'rewind') return localApps.open('fifteen', { seed: FIFTEEN_SEED });
     return openAppById(scene.app);
@@ -1986,24 +1992,31 @@ const boot = async () => {
   // The fork scene's first Python start, warmed before its click (scene-warm.mjs): its own
   // operation, simulated on this browser's private branch, so the click finds Python's program
   // compiled and its library in this browser. Private mode only: a shared terminal runs elsewhere.
+  // Anything else the person opens or starts aborts it (`yieldSceneWarm`); it runs again once the
+  // desktop is quiet.
   const forkSceneWarm = createSceneWarm({
     ready: () => workspaceReady && isPrivateMode() && typeof terminalJobUpdates === 'function'
       && Boolean(availableScene('fork', launcherContext())),
     savesData,
     isHidden: () => document.hidden,
-    warm: async () => {
+    warm: async signal => {
       const pid = `scene-warm-${crypto.randomUUID().slice(0, 8)}`;
       const procTopic = processTreeTopic(pid);
       const started = performance.now();
       const result = await ensureLocalSandboxBranch().simulate({
         updates: forkSceneUpdates({ pid, procTopic, osTopic: OS_TOPIC, tty: { cols: 80, rows: 24 }, jobUpdates: terminalJobUpdates, argvOf: foregroundArgv }),
         selectProcess: { topic: procTopic, pid },
+        signal,
+      }).catch(error => {
+        if (signal.aborted) performance.measure('desktop.scene.fork.warm', { start: started, detail: { yielded: true } });
+        throw error;
       });
       const proc = result?.states?.[procTopic]?.procs?.[pid];
       performance.measure('desktop.scene.fork.warm', { start: started,
         detail: { accepted: Boolean(result?.outcomes?.every(o => o?.outcome === 'accepted')), status: proc?.status ?? null } });
     },
   });
+  yieldSceneWarm = () => forkSceneWarm.yieldTo();
   // Someone about to start it warms it at once
   for (const target of [$('launch-demo'), ...document.querySelectorAll('[data-scene="fork"]')]) {
     for (const type of ['pointerenter', 'focus', 'touchstart']) target?.addEventListener(type, () => forkSceneWarm.now(), { passive: true });
@@ -2022,6 +2035,7 @@ const boot = async () => {
   }
 
   function openLocalWorkspaceApp(id, title, kind, { replaces, ...extra } = {}) {
+    yieldSceneWarm();
     // A window that replaces another, like a game chosen in Puzzles, takes its place.
     if (replaces && localWindows.delete(replaces)) {
       stageSlots = stageSlots.map(slot => slot === replaces ? id : slot);
