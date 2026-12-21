@@ -79,3 +79,41 @@ test('process history stays hidden until opened, shows for an earlier step, and 
     delete globalThis.document;
   }
 });
+
+test('a step whose screen this device lacks says so: label and window agree on Live until the full history brings it back', async () => {
+  // Regression: a step the full history did not hold showed "Step 1 of 3" while the window kept
+  // the live screen, with nothing saying why
+  globalThis.document = fakeDocument();
+  try {
+    const { mountProcessScrubber } = await import('../../docs/tutorial/templates/desktop/scrubber.mjs');
+    const container = document.createElement('div');
+    container.root = true;
+    const shown = [];
+    let loads = 0, held = [{ step: 2, stdout: 's2' }];
+    const scrubber = mountProcessScrubber(container, {
+      open: true, render: proc => shown.push(proc.stdout),
+      loadFullHistory: async () => { loads += 1; return { step: 3, stepHistory: held }; },
+    });
+    const [label, range] = container.children[0].children;
+    // The bounded history keeps only the latest screen
+    scrubber.update({ step: 3, stdout: 'live', stepHistory: [{ step: 1 }, { step: 2 }, { step: 3, stdout: 'live' }] });
+    range.value = '0';
+    range.oninput();
+    assert.equal(label.textContent, 'Step 1 of 3 · loading, showing Live');
+    assert.equal(shown.at(-1), 'live');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(loads, 1);
+    assert.equal(label.textContent, 'Step 1 of 3 · not kept on this device, showing Live', 'the full history lacks it too');
+    assert.equal(range.attrs['aria-valuetext'], label.textContent);
+    assert.equal(shown.at(-1), 'live', 'the window shows what the label says');
+    // Asking again does not load again; a step the full history holds shows as itself
+    range.oninput();
+    assert.equal(loads, 1);
+    range.value = '1';
+    range.oninput();
+    assert.equal(label.textContent, 'Step 2 of 3');
+    assert.equal(shown.at(-1), 's2');
+  } finally {
+    delete globalThis.document;
+  }
+});
