@@ -711,6 +711,33 @@ export const UTILITY_CSS = `
     padding:9px 13px;border-radius:15px;white-space:pre-wrap;
     overflow-wrap:anywhere;word-break:break-word;font-size:13.5px;line-height:1.45;
   }
+  .chat-md{white-space:normal;display:flex;flex-direction:column;gap:6px;min-width:0}
+  .chat-md-p{margin:0}
+  .chat-md-h{font-weight:700;line-height:1.3;margin:2px 0 0}
+  .chat-md-h1{font-size:1.12em}
+  .chat-md-h2{font-size:1.06em}
+  .chat-md-list{margin:0;padding-inline-start:1.3em;display:flex;flex-direction:column;gap:3px}
+  .chat-md-task{list-style:none;margin-inline-start:-1.1em}
+  .chat-md-check{margin-inline-end:6px;opacity:.85}
+  .chat-md-code{
+    font:12px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;
+    padding:1px 5px;border-radius:5px;
+    background:color-mix(in srgb,var(--t-ink) 9%,transparent);
+  }
+  .chat-msg.self .chat-md-code{background:rgba(255,255,255,.18)}
+  .chat-body[data-room=true] .chat-msg.self .chat-md-code{background:color-mix(in srgb,var(--t-ink) 10%,transparent)}
+  .chat-md-link{color:var(--t-accent);text-decoration:underline;text-underline-offset:2px}
+  .chat-msg.self .chat-md-link{color:inherit}
+  .chat-body[data-room=true] .chat-msg.self .chat-md-link{color:var(--t-accent)}
+  .chat-md-quote{
+    margin:0;padding:4px 10px;border-inline-start:3px solid var(--t-border);
+    color:var(--t-muted);background:color-mix(in srgb,var(--t-ink) 4%,transparent);border-radius:0 6px 6px 0;
+  }
+  .chat-md-hr{border:0;border-top:1px solid var(--t-border);margin:2px 0}
+  .chat-md-table-wrap{overflow-x:auto;max-width:100%}
+  .chat-md-table{border-collapse:collapse;font-size:12.5px;width:100%}
+  .chat-md-table th,.chat-md-table td{border:1px solid var(--t-border);padding:4px 8px;text-align:start}
+  .chat-md-table th{background:color-mix(in srgb,var(--t-ink) 5%,transparent);font-weight:650}
   .chat-msg.self .chat-bubble{background:var(--t-accent);color:var(--t-accent-ink);border-bottom-right-radius:4px}
   .chat-msg.other .chat-bubble{background:var(--t-surface);border:1px solid var(--t-border);color:var(--t-ink);border-bottom-left-radius:4px}
   .chat-msg.system .chat-bubble{background:transparent;font-size:12px;color:var(--t-muted);padding:3px 8px}

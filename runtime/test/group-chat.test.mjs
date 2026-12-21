@@ -7,7 +7,7 @@ const load = async entry => {
   return import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 };
 const { createChatStore } = await load('../src/chat.ts');
-const { roomThreads, addressedDraft, roomAgentTarget, roomReactions } = await load('../src/utility/group-chat.ts');
+const { roomThreads, addressedDraft, roomAgentTarget, roomReactions, renderRoomText } = await load('../src/utility/group-chat.ts');
 const message = { id: 'm1', role: 'user', text: 'Ready to review?', senderRole: 'owner' };
 
 test('a page configures what the chat can do; the messages are always the conversation, and configure undoes exactly what it set', () => {
@@ -125,4 +125,75 @@ test('a page hands the next message a context, which configure validates and und
   assert.deepEqual(view.options.context, { label: 'Server CPU (92%)', data: { cpu: 0.92 } });
   undo();
   assert.equal(view.options.context, undefined);
+});
+
+test('renderRoomText formats markdown (bold, italic, inline/fenced code, lists, links, mentions) safely without innerHTML', () => {
+  class FakeEl {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.className = '';
+      this.attrs = {};
+      this.children = [];
+      this._text = '';
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    addEventListener() {}
+    append(...nodes) { this.children.push(...nodes); }
+    set textContent(v) { this._text = String(v); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); }
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const c of this.children) if (c instanceof FakeEl) c.findAll(pred, out);
+      return out;
+    }
+  }
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement: tag => new FakeEl(tag),
+    createTextNode: text => String(text),
+  };
+  try {
+    const container = new FakeEl('div');
+    const md = [
+      'Hello @ada! Here is **bold with `inline_code`** and *italic* and foo_bar_baz.',
+      '',
+      '• **Yes, install via** `/pkg/npm` — see [Docs](https://tendriller.dev/docs) or [bad](javascript:alert(1)) or [Plan](#/plans/v1)',
+      '- [x] Ready task',
+      '',
+      '```js',
+      'const x = "**not bold** @notmention";',
+      '```',
+    ].join('\n');
+    renderRoomText(container, md);
+
+    const strongs = container.findAll(n => n.tagName === 'STRONG');
+    assert.equal(strongs.length, 2);
+    assert.equal(strongs[0].textContent, 'bold with inline_code');
+    assert.equal(strongs[1].textContent, 'Yes, install via');
+
+    const codes = container.findAll(n => n.className === 'chat-md-code').map(n => n.textContent);
+    assert.deepEqual(codes, ['inline_code', '/pkg/npm']);
+
+    const ems = container.findAll(n => n.tagName === 'EM').map(n => n.textContent);
+    assert.deepEqual(ems, ['italic']);
+    assert.ok(container.textContent.includes('foo_bar_baz'), 'snake_case identifiers are not italicized');
+
+    const mentions = container.findAll(n => n.className === 'mention-pill').map(n => n.textContent);
+    assert.deepEqual(mentions, ['@ada']);
+
+    const listItems = container.findAll(n => n.tagName === 'LI');
+    assert.equal(listItems.length, 2);
+
+    const links = container.findAll(n => n.tagName === 'A');
+    assert.equal(links.length, 2, 'javascript: link is rejected while https: and #/ links render');
+    assert.equal(links[0].href, 'https://tendriller.dev/docs');
+    assert.equal(links[0].target, '_blank');
+    assert.equal(links[1].href, '#/plans/v1');
+
+    const fenced = container.findAll(n => n.className === 'room-code');
+    assert.equal(fenced.length, 1);
+    assert.ok(fenced[0].textContent.includes('const x = "**not bold** @notmention";'));
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
