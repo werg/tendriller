@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
+import { copySourceClosure } from './helpers/source-closure.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 function fixture(t) {
@@ -12,7 +13,10 @@ function fixture(t) {
     writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
   };
   for (const name of ['scripts', 'server/src', 'runtime/src', 'contract', 'dist/sdk']) mkdirSync(join(root, name), { recursive: true });
-  copyFileSync(resolve(import.meta.dirname, '../check-boundaries.mjs'), join(root, 'scripts/check-boundaries.mjs'));
+  // The check, and whatever it really loads (its imports, transitively), at the paths it has in the repository
+  copySourceClosure(resolve(import.meta.dirname, '../..'), ['scripts/check-boundaries.mjs'], root);
+  // A checkout, as the check lists the tracked files it holds to the temporary-directory rule
+  execFileSync('git', ['init', '-q'], { cwd: root });
   write('server/src/host-attestation.ts', "import {signRecord} from '@chronolog/peer-session/signing';\n");
   write('session/home-link.mjs', "export { link } from './home-link-helper.mjs';\n");
   write('session/home-link-helper.mjs', "export { link } from '@chronolog/peer-session/browser';\n");
@@ -21,8 +25,9 @@ function fixture(t) {
   write('dist/sdk/client.mjs', 'export const client = true;\n');
   write('dist/runtime/inputs.json', ['runtime/src/kernel.ts']);
   write('dist/tools-inputs.json', ['tools/cli/lib/session.mjs', 'node_modules/@chronolog/peer-session/signing.mjs', 'node_modules/@chronolog/peer-session/browser.mjs']);
-  return { write, run: () => spawnSync(process.execPath, [join(root, 'scripts/check-boundaries.mjs')], { encoding: 'utf8' }),
-    succeed: () => execFileSync(process.execPath, [join(root, 'scripts/check-boundaries.mjs')], { encoding: 'utf8' }) };
+  const track = () => execFileSync('git', ['add', '-A'], { cwd: root });
+  return { write, run: () => { track(); return spawnSync(process.execPath, [join(root, 'scripts/check-boundaries.mjs')], { encoding: 'utf8' }); },
+    succeed: () => { track(); return execFileSync(process.execPath, [join(root, 'scripts/check-boundaries.mjs')], { encoding: 'utf8' }); } };
 }
 
 test('portable signing is allowed in declared host controls and tools consume public companions', t => {
@@ -110,3 +115,13 @@ for (const specifier of ['@chronolog/peer-session', '@chronolog/peer-session/ker
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /session\/home-link-helper\.mjs loads an owner implementation in a main-window helper/);
   });
+
+test('a raw temporary directory in a tracked script fails the check, which reads the tracked files of its checkout', t => {
+  const f = fixture(t);
+  // (spelled out at run time, so this file holds no raw call itself)
+  f.write('scripts/leaky.mjs', `${'mkdtemp'}Sync(join(tmpdir(), 'leaky-'));\n`);
+  const result = f.run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /A raw temporary directory outlives a killed process/);
+  assert.match(result.stderr, /scripts\/leaky\.mjs:1 /);
+});
