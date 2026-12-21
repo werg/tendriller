@@ -564,7 +564,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     try {
       const entry = await shelf.make({ at, label: label ?? `Fork ${stamp(Date.now())}` });
       emit('forked', { moment: at?.factId ?? null, fork: entry.id });
-      const separate = deps.signedIn?.() ? { text: 'Make it a separate page', onClick: () => deps.openForks?.() } : undefined;
+      const separate = deps.hasAccount?.() ? { text: 'Make it a separate page', onClick: () => deps.openForks?.() } : undefined;
       toast(at ? `Forked the computer as it was at ${label?.replace(/^From /u, '') ?? 'that moment'}` : `Forked the computer: ${entry.label}`,
         { tone: 'ok', ...(separate ? { action: separate } : {}) });
       return entry;
@@ -736,7 +736,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     /**
      * Mount the timeline once the workspace is open. `deps`: `session` (the page session itself),
      * `windows()`, `procOf(win)`, `focusWindow(id)` → bool, `openFile(path)`, `openCell?(window,
-     * cell)`, `signedIn()`, `openForks()` (the separate-page copies).
+     * cell)`, `hasAccount()` (a separate page needs one), `openForks()` (the separate-page copies).
      */
     attach(next) {
       if (deps) return;

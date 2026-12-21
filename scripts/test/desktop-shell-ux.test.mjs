@@ -159,3 +159,53 @@ test('the OS update is a button whose popover says what updating does and copies
   ui.set(false);
   assert.equal(button.hidden, true);
 });
+
+test('an account and the right to write are separate: an anonymous collaborator writes and is still offered Sign in', async () => {
+  const { hasAccount, mayAuthor } = await import('../../docs/tutorial/templates/desktop/visitor-access.mjs');
+  // Regression: `member || names.signedIn` stood for "has an account", so in a Shared VM open to
+  // anonymous collaborators Sign in vanished, and Claim permanent VM, agent invites and the cloud
+  // agent were offered to a visitor the server refuses for want of an account
+  const anonymousCollaborator = { member: true, names: { mode: 'member', signedIn: false }, anonymousWrite: true };
+  assert.equal(mayAuthor(anonymousCollaborator), true);
+  assert.equal(hasAccount(anonymousCollaborator.names), false);
+  const signedInReader = { member: false, names: { mode: 'member', signedIn: true }, anonymousWrite: false };
+  assert.equal(mayAuthor(signedInReader), false, 'an account alone does not write');
+  assert.equal(hasAccount(signedInReader.names), true);
+  assert.equal(mayAuthor({ member: false, names: { mode: 'guest', signedIn: true } }), true, 'a signed-in guest writes');
+  assert.equal(mayAuthor({ member: false, names: { mode: 'guest', signedIn: false } }), false);
+  assert.equal(mayAuthor({ names: null, anonymousWrite: true }), true);
+  assert.equal(hasAccount(null), false);
+});
+
+test('the status bar keeps its Sign in link across re-renders: focus stays on it and it is not announced again', async () => {
+  const { showSignIn } = await import('../../docs/tutorial/templates/desktop/visitor-access.mjs');
+  const doc = {
+    createElement(tag) {
+      const attrs = new Map();
+      return { tag, dataset: {}, textContent: '', set href(value) { attrs.set('href', value); },
+        getAttribute: name => attrs.get(name) ?? null };
+    },
+  };
+  let mutations = 0;
+  const status = {
+    ownerDocument: doc, nodes: [],
+    get firstChild() { return status.nodes[0] ?? null; },
+    get firstElementChild() { return status.nodes.find(node => typeof node === 'object') ?? null; },
+    get textContent() { return status.nodes.map(node => typeof node === 'string' ? node : node.textContent).join(''); },
+    replaceChildren(...nodes) { mutations++; status.nodes = nodes; },
+  };
+  showSignIn(status, { url: '/signin', writer: false });
+  const link = status.firstElementChild;
+  assert.equal(status.textContent, 'Sign in to collaborate');
+  showSignIn(status, { url: '/signin', writer: false });
+  showSignIn(status, { url: '/signin', writer: false });
+  assert.equal(status.firstElementChild, link, 'the same link: a keyboard user on it keeps focus');
+  assert.equal(mutations, 1, 'an unchanged status is not rewritten');
+  showSignIn(status, { url: '/signin', writer: true });
+  assert.equal(status.textContent, 'Sign in');
+  assert.equal(mutations, 2);
+  showSignIn(status, { url: null });
+  assert.equal(status.textContent, '');
+  showSignIn(status, { url: null });
+  assert.equal(mutations, 3, 'an empty status stays untouched');
+});
