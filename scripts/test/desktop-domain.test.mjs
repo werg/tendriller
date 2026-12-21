@@ -593,12 +593,14 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   assert.equal(state.windows[id].sim.sealed,1);
   assert.equal(input('b',1,0).code,'wm:sim_sealed');
   state=input('b',1,1).state;
+  // Both holders committed segment 1: nobody seated can add to it, so it is sealed too
+  assert.equal(state.windows[id].sim.sealed,2);
   const save=wm.reduce(state,tx('a','saveGui',{id,build,base:null,point:{id:'p',file:'p',parent:null,size:1,length:1,
     gzip:false,path:'/',label:'P',digest:build,action:{summary:'P'}}}),ctx());
   assert.equal(save.code,'wm:sim_window');
   assert.equal(join('other',1,2,false).code,'wm:seat_owner');
   const fork=(tick)=>wm.reduce(state,tx('c','openWindow',{id:'fork',kind:'gui',appName:'life',build,source:{id,tick}}),ctx());
-  assert.equal(fork(S * 2).code,'wm:sim_unsealed');
+  assert.equal(fork(S * 3).code,'wm:sim_unsealed');
   const forked=fork(S).state.windows.fork;
   assert.deepEqual([forked.sim.start,forked.seats,forked.sim.origin.parts[0].from],[1,[null,null,null,null],0]);
 });

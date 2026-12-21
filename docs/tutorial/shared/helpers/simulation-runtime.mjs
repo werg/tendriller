@@ -13,14 +13,24 @@
 //   ordinary operation on the shared log. The reducer (`simulationLedger`) folds them with the
 //   freeze rule below; late joiners, rewind, forks and verification read the same facts.
 //
-// Freeze rule. Segment k (ticks [k*segment, (k+1)*segment)) is open until the log folds an
-// accepted input fact for segment k + lag or later, from any seat; that fact seals every segment
-// up to k. A fact for a sealed segment is refused (`wm:sim_sealed`); a fact more than `lag`
-// segments past the first open segment is refused (`wm:sim_ahead`), so one fact seals at most one
-// more segment. Inside a sealed segment a seat that committed nothing contributes the neutral
-// input. The decision depends only on the order of facts on the log and the tick numbers in
-// them, never on a wall clock, so every replica accepts and refuses exactly the same facts.
-// Live frames are predictions; the sealed fold is what every replica converges to.
+// Freeze rule. Segment k (ticks [k*segment, (k+1)*segment)) is open until either
+// - every seat's holder has committed segment k (a holder idle for IDLE sealed segments, who may
+//   be gone, is not waited for): nobody seated can add to it, since a seat commits a segment once;
+// - or the log folds an accepted input fact for segment k + lag or later, from any seat, so a
+//   silent holder holds nobody up for longer than `lag` segments.
+// Sealing is a prefix: the first open segment seals, then the next. A fact for a sealed segment
+// is refused (`wm:sim_sealed`); a fact more than `lag` segments past the first open segment is
+// refused (`wm:sim_ahead`). Inside a sealed segment a seat that committed nothing contributes the
+// neutral input. The decision depends only on the order of facts on the log, the seats on it and
+// the tick numbers in the facts, never on a wall clock, so every replica accepts and refuses
+// exactly the same facts. Live frames are predictions; the sealed fold is what every replica
+// converges to.
+//
+// A seat may commit its current segment early, the rest of it neutral, and move its clock to the
+// segment's end: pausing or stepping a paused board does (simulation-view.mjs). The others' clocks
+// follow it there (live frames, or the log's newest segment) and commit theirs, so the paused
+// moment is sealed as soon as the last holder's fact folds: rewind, take over and verify reach it
+// at once, with nobody's inputs dropped.
 
 const SNAPSHOT_RING = 512;
 
@@ -421,8 +431,16 @@ export function simulationLedger(profiles, sha256) {
       pending = [...pending, entry].sort((x, y) => x[0] - y[0]);
     }
     entry[1][seat] = runs;
-    // The freeze rule: a fact for segment k seals every segment up to k - lag
-    const sealed = Math.max(sim.sealed, k - p.lag + 1);
+    const seats = w.seats.slice();
+    seats[seat] = { ...holder, last: k };
+    // The freeze rule: a fact for segment k seals every segment up to k - lag, and then each first
+    // open segment that every live holder has committed
+    let sealed = Math.max(sim.sealed, k - p.lag + 1);
+    const complete = kk => {
+      const perSeat = pending.find(e => e[0] === kk)?.[1];
+      return Boolean(perSeat) && seats.every((h, s) => !h || perSeat[s] || stale(w, h));
+    };
+    while (complete(sealed)) sealed++;
     const tail = sim.tail.slice();
     for (let kk = sim.sealed; kk < sealed; kk++) tail.push(pending.find(e => e[0] === kk)?.[1] ?? Array(p.seats).fill(null));
     pending = pending.filter(e => e[0] >= sealed);
@@ -434,8 +452,6 @@ export function simulationLedger(profiles, sha256) {
         split = split === null ? tick : Math.min(split, tick);
       marks = [...marks, [tick, digest, seat]].slice(-MARKS_MAX);
     }
-    const seats = w.seats.slice();
-    seats[seat] = { ...holder, last: k };
     return { ok: true, w: { ...w, seats, sim: { ...sim, sealed, open: pending, tail, marks, split } } };
   }
 

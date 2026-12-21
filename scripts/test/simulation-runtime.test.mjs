@@ -8,6 +8,7 @@ import {
   createLiveLink, createRollback, decodeRuns, encodeRuns, foldSegments, ledgerProfile, simulationLedger,
   simulationProfile,
 } from '../../docs/tutorial/shared/helpers/simulation-runtime.mjs';
+import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
 
 const spec = {
   hz: 30, seats: 3, maxSeconds: 600, delay: 2, segment: 30, lag: 2, every: 2, window: 20, predict: 'repeat',
@@ -223,20 +224,88 @@ test('the log refuses facts out of turn: unseated, sealed, ahead, duplicate or m
   assert.equal(w.seats[2].last, 1);
 });
 
+// Game of Life as the catalog has it (20 s segments, lag 1). Ada pauses and steps; her client
+// commits the segment at once, the rest of it idle, and its clock skips to the segment's end
+// (simulation-view.mjs). Returns nothing; each check names what it shows.
+function checkPausedMoments(makeLedger) {
+  const life = simulations.find(s => s.id === 'life'), LS = life.segment;
+  const ledger = makeLedger({ life: ledgerProfile(life) }, sha);
+  const holder = author => ({ author, client: 't', since: 0, last: null });
+  const idle = [[LS, [0, 0, 0, 0, 0]]], draw = [[40, [0, 0, 0, 0, 0]], [1, [1, 3, 3, 3, 3]], [LS - 41, [0, 0, 0, 0, 0]]];
+  const stepped = k => [[100, [0, 0, 0, 0, 0]], [1, [5, 0, 0, 0, 0]], [29, [0, 0, 0, 0, 0]], [1, [7, 0, 0, 0, 0]], [LS - 131, [0, 0, 0, 0, 0]]];
+  const input = (w, seat, k, runs, author) => {
+    const r = ledger.input(w, { seat, k, runs }, author);
+    assert.ok(r.ok, `${author} commits segment ${k}: ${r.code}`);
+    return r.w;
+  };
+
+  // Alone at the board (Bob watches): the step's own fact seals the stepped moment
+  let w = { appName: 'life', epoch: 0, seats: [holder('ada'), null, null, null], sim: ledger.open('life') };
+  w = input(w, 0, 0, stepped(0), 'ada');
+  assert.equal(w.sim.sealed * LS, LS, 'the stepped moment is sealed as soon as the step\'s fact folds');
+  assert.equal(ledger.fork(w, LS).ok, true, 'a take-over at the stepped moment is accepted');
+  // Bob sits down and sends an input for a tick before it: refused like any late fact
+  w = ledger.seat(w, { slot: 1, join: true, client: 't' }, 'bob', false).w;
+  assert.equal(ledger.input(w, { seat: 1, k: 0, runs: draw }, 'bob').code, 'wm:sim_sealed', 'a late input for the stepped tick is refused');
+
+  // Bob drew in the same segment before Ada stepped: her fact waits for his, nothing of his is lost
+  w = input(w, 0, 1, stepped(1), 'ada');
+  assert.equal(w.sim.sealed, 1, 'another holder\'s inputs for the segment are still welcome');
+  w = input(w, 1, 1, draw, 'bob');
+  assert.equal(w.sim.sealed, 2, 'the last holder\'s fact seals the stepped moment');
+  assert.deepEqual(w.sim.tail[1], [stepped(1), draw, null, null], 'both holders\' inputs are in the sealed segment');
+
+  // After resume Bob's tab is gone, his seat still held: the lag rule seals each segment a segment late
+  w = input(w, 0, 2, idle, 'ada');
+  assert.equal(w.sim.sealed, 2, 'a silent holder is waited for');
+  w = input(w, 0, 3, idle, 'ada');
+  assert.equal(w.sim.sealed, 3, 'a silent holder holds the seal up for one segment, no longer');
+  // Once his seat is stale (free to take), he holds nobody up
+  let k = 4;
+  while (!ledger.stale(w, w.seats[1])) w = input(w, 0, k++, idle, 'ada');
+  assert.equal(w.sim.sealed, k - 1);
+  w = input(w, 0, k, stepped(k), 'ada');
+  assert.equal(w.sim.sealed, k + 1, 'a stale holder is not waited for');
+}
+
+test('a paused or stepped moment is sealed as soon as the last holder\'s fact folds; late inputs are refused', () => {
+  checkPausedMoments(simulationLedger);
+});
+
+// Each sealing rule, mutated, must fail the assertion named for it (fragment must match exactly once)
+const SEAL_MUTATIONS = [
+  ['while (complete(sealed)) sealed++;', '', 'the stepped moment is sealed as soon as the step\'s fact folds'],
+  ['seats.every((h, s) => !h || perSeat[s] || stale(w, h))', 'perSeat[seat]', 'another holder\'s inputs for the segment are still welcome'],
+  ['seats.every((h, s) => !h || perSeat[s] || stale(w, h))', 'seats.every((h, s) => !h || perSeat[s])', 'a stale holder is not waited for'],
+  ['let sealed = Math.max(sim.sealed, k - p.lag + 1);', 'let sealed = sim.sealed;', 'a silent holder holds the seal up for one segment, no longer'],
+];
+test('sealing rules: every mutation fails its designated assertion', () => {
+  const source = simulationLedger.toString();
+  for (const [fragment, replacement, designated] of SEAL_MUTATIONS) {
+    assert.equal(source.split(fragment).length - 1, 1, `the fragment for "${designated}" matches exactly once`);
+    const mutant = new Function(`return (${source.replace(fragment, replacement)});`)();
+    let error = null;
+    try { checkPausedMoments(mutant); } catch (e) { error = e; }
+    assert.ok(error, `the mutation for "${designated}" survived`);
+    assert.equal(error.code, 'ERR_ASSERTION', `the mutation for "${designated}" failed another way: ${error.message}`);
+    assert.ok(error.message.includes(designated), `the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
+  }
+});
+
 test('tape compaction must match the reducer\'s own digest; snapshots and marks flag a split', () => {
   let w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [{ author: 'a', client: 't', since: 0, last: null }, null, null] };
   for (let k = 0; k < 12; k++) w = ledger.input(w, { seat: 0, k, runs: [[S, [k % 3, 0]]] }, 'a').w;
-  assert.equal(w.sim.sealed, 10);
+  assert.equal(w.sim.sealed, 12, 'a lone holder\'s facts seal their segments at once');
   const text = ledger.tapeText(0, w.sim.tail.slice(0, 8));
   const point = { file: 'tape-1', size: text.length, digest: sha(text) };
   assert.equal(ledger.tape(w, { from: 0, to: 8, point: { ...point, digest: sha(text + ' ') } }, 'a').code, 'wm:sim_tape_mismatch');
   assert.equal(ledger.tape(w, { from: 1, to: 8, point }, 'a').code, 'wm:sim_stale');
   assert.equal(ledger.tape(w, { from: 0, to: 8, point }, 'b').code, 'wm:sim_not_seated');
   w = ledger.tape(w, { from: 0, to: 8, point }, 'a').w;
-  assert.deepEqual([w.sim.base, w.sim.tail.length, w.sim.tape.length], [8, 2, 1]);
+  assert.deepEqual([w.sim.base, w.sim.tail.length, w.sim.tape.length], [8, 4, 1]);
   const snap = { file: 'snap-1', size: 10, length: 20, digest: 'a'.repeat(64), gzip: true };
   assert.equal(ledger.snapshot(w, { tick: 5, state: 'ab', point: snap }, 'a').code, 'wm:sim_invalid');
-  assert.equal(ledger.snapshot(w, { tick: 11 * S, state: 'ab', point: snap }, 'a').code, 'wm:sim_invalid', 'not yet sealed');
+  assert.equal(ledger.snapshot(w, { tick: 13 * S, state: 'ab', point: snap }, 'a').code, 'wm:sim_invalid', 'not yet sealed');
   w = ledger.snapshot(w, { tick: 4 * S, state: 'ab', point: snap }, 'a', 1, 'sim.snap.snap-1').w;
   assert.deepEqual(w.sim.snaps.at(-1), { tick: 4 * S, state: 'ab', file: 'snap-1', size: 10, length: 20,
     digest: 'a'.repeat(64), gzip: true, time: 1, write: 'sim.snap.snap-1' }, 'a snapshot names the write that made it');
