@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prefetchOsProcess } from '@chronolog/wasm-os/browser';
-import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
+import { findWarmProcessTemplate, pythonReplProfile } from '@chronolog/wasm-os/proc-templates';
 import {
   createAdmissionCache,
   createDesktopSnapshotReader,
@@ -355,6 +355,9 @@ test('findWarmProcessTemplate enforces guest fork permission and clean prompt fo
     [tplTopic]: {
       [tplPid]: {
         pid: tplPid,
+        sharedTemplate: true,
+        ...pythonReplProfile(),
+        cwd: '/mnt/shared',
         step: 1,
         checkpointRoot: ckpt,
         status: 'waiting',
@@ -512,8 +515,8 @@ test('desktop keeps job names and only picks the template for the active Python 
   assert.deepEqual(snapshot.jobs, ['python3']);
   assert.deepEqual(Object.keys(snapshot.trees), [], 'dormant warm templates must not be eagerly materialized on boot');
   const treeMap = {
-    [trees[0]]: { ['tpl-python-repl-' + oldHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + oldHash.slice(0, 12), step: 1, checkpointRoot: ckpt, descriptorRef: oldRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
-    [trees[1]]: { ['tpl-python-repl-' + newHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + newHash.slice(0, 12), step: 1, checkpointRoot: ckpt, descriptorRef: newRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
+    [trees[0]]: { ['tpl-python-repl-' + oldHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + oldHash.slice(0, 12), sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', step: 1, checkpointRoot: ckpt, descriptorRef: oldRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
+    [trees[1]]: { ['tpl-python-repl-' + newHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + newHash.slice(0, 12), sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', step: 1, checkpointRoot: ckpt, descriptorRef: newRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
   };
   assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: treeMap, member: { role: 'guest' }, queryOnDemand: false }))?.topic, trees[1]);
   const proc = treeMap[trees[1]]['tpl-python-repl-' + newHash.slice(0, 12)];
@@ -527,7 +530,7 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
   const pid = 'tpl-python-repl-' + hash.slice(0, 12);
   const topic = 'proc-tree/' + pid;
   const checkpointRoot = 'cas:sha256-' + 'b'.repeat(64);
-  const proc = { pid, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
+  const proc = { pid, sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
     step: 7, checkpointRoot, tty: { cols: 80, rows: 24 }, permissions: { fork: 'writers' } };
   const ops = [];
   let result = { outcome: 'accepted' };
@@ -598,7 +601,7 @@ test('warm Python launch queries tpl-python-repl on demand when not preloaded in
       async query(topic, input) {
         queried.push([topic, input]);
         if (topic === tplTopic) {
-          return { pid: tplPid, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
+          return { pid: tplPid, sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
             step: 1, checkpointRoot, tty: { cols: 80, rows: 24 }, permissions: { fork: 'anyone' } };
         }
         return null;
