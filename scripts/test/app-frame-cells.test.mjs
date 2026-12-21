@@ -100,3 +100,23 @@ test('restore progress extends only the active restore deadline', async t => {
   assert.equal((await reply).restored, true);
   await save;
 });
+
+test('iframe pointer messages map to .wm-body coordinates and relay via app-presence', async t => {
+  const events = [];
+  const { view } = open(t);
+  const frame = frames.at(-1);
+  assert.match(frame.srcdoc, /type: 'pointer'/, 'app-frame injects pointer relay into srcdoc');
+  frame.dispatchEvent = ev => events.push(ev.detail);
+  frame.getBoundingClientRect = () => ({ left: 100, top: 200, width: 400, height: 200 });
+  frame.closest = sel => (sel === '.wm-body' ? { getBoundingClientRect: () => ({ left: 100, top: 160, width: 400, height: 240 }) } : null);
+  const { protocol, token } = JSON.parse(frame.name);
+  // Center of iframe (y = 200 + 100 = 300) is (300 - 160) / 240 = 0.583 of .wm-body
+  for (const fn of [...listeners]) fn({ source: frame.contentWindow, origin: 'null', data: { protocol, token, type: 'pointer', at: [0.5, 0.5] }, ports: [] });
+  for (const fn of [...listeners]) fn({ source: frame.contentWindow, origin: 'null', data: { protocol, token, type: 'pointer', at: [2, -1] }, ports: [] });
+  for (const fn of [...listeners]) fn({ source: frame.contentWindow, origin: 'null', data: { protocol, token, type: 'pointer', at: null }, ports: [] });
+  assert.deepEqual(events, [
+    { at: [0.5, 0.583], surface: 'body' },
+    { at: null, surface: 'body' },
+  ]);
+  void view;
+});

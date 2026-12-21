@@ -109,14 +109,21 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   // The operations this tab signed: its device ran them.
   const signedHere = new Set();
   // Active local runs and ephemeral peer runs received over session.signals (Freedoom-style presence).
-  const activeRuns = new Map();
-  const remoteRuns = new Map();
+  const activeRuns = new Map(); // `${mode}:${pid}` or `${mode}:win:${winId}` -> { by, cell, at, starting }
+  const remoteRuns = new Map(); // pid or `win:${winId}` -> { peerId, by, cell, at, starting }
   const remoteLeases = new Map(); // pid -> { peerId, by, step, leaseUntil }
-  const watchedSignals = new Map();
+  const watchedSignals = new Map(); // pid -> { address, controller }
+  const watchedWinSignals = new Map(); // winId -> { address, controller }
   const statusListeners = new Map(); // `${mode}:${pid}` -> Set<fn>
+  const winStatusListeners = new Map(); // `${mode}:${winId}` -> Set<{ fn, pid }>
   const coprocessors = new Map(); // pid -> { stop, tick, active }
   const localPeerId = 'peer-' + (globalThis.crypto?.randomUUID?.() ?? String(Math.random())).slice(0, 8);
   const REMOTE_TTL_MS = 30_000;
+  const RUN_HEARTBEAT_MS = 8_000;
+  const notebookWindowTopic = winId => {
+    const clean = String(winId ?? '').replace(/[^A-Za-z0-9_.:-]/gu, '_').slice(0, 120);
+    return clean ? `notebook/${clean}` : null;
+  };
 
   function backupDelayMs(step) {
     let h = 2166136261 >>> 0;
@@ -153,14 +160,43 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
 
   async function pushStatus(mode, pid) {
     const listeners = statusListeners.get(`${mode}:${pid}`);
-    if (!listeners || listeners.size === 0) return;
+    const winEntries = [];
+    for (const [key, set] of winStatusListeners) {
+      if (!key.startsWith(`${mode}:`)) continue;
+      for (const entry of set) if (entry.pid === pid) winEntries.push({ winId: key.slice(mode.length + 1), entry });
+    }
+    if ((!listeners || listeners.size === 0) && winEntries.length === 0) return;
     const status = await liveStatus(mode, pid).catch(error => {
       onError(error, 'Reading notebook status');
       return null;
     });
     if (!status) return;
-    for (const fn of [...listeners]) {
-      try { fn(status); } catch (error) { onError(error, 'Updating notebook status'); }
+    const called = new Set();
+    for (const { winId, entry } of winEntries) {
+      called.add(entry.fn);
+      const merged = status.running ? status : { ...status, running: currentRunner(mode, pid, winId) };
+      try { entry.fn(merged); } catch (error) { onError(error, 'Updating notebook status'); }
+    }
+    if (listeners) {
+      for (const fn of [...listeners]) {
+        if (called.has(fn)) continue;
+        try { fn(status); } catch (error) { onError(error, 'Updating notebook status'); }
+      }
+    }
+  }
+
+  async function pushWindowStatus(mode, winId) {
+    const set = winStatusListeners.get(`${mode}:${winId}`);
+    if (!set || set.size === 0) return;
+    for (const entry of [...set]) {
+      const status = entry.pid
+        ? await liveStatus(mode, entry.pid, winId).catch(error => { onError(error, 'Reading notebook status'); return null; })
+        : {
+          state: 'missing', pid: null, step: null, checkpointRoot: null, incarnation: null, ownerKey: null,
+          canContinue: false, waitingForOtherOwner: false, waiting: null, running: currentRunner(mode, null, winId),
+        };
+      if (!status) continue;
+      try { entry.fn(status); } catch (error) { onError(error, 'Updating notebook status'); }
     }
   }
 
@@ -270,7 +306,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           if (!record(p) || p.format !== NOTEBOOK_SIGNAL_FORMAT || p.pid !== pid) continue;
           if (typeof p.peerId !== 'string' || !p.peerId || p.peerId.length > 64 || p.peerId === localPeerId) continue;
           if (p.status === 'running' && typeof p.by === 'string') {
-            remoteRuns.set(pid, { peerId: p.peerId, by: p.by.slice(0, 64), cell: typeof p.cell === 'string' ? p.cell : null, at: now() });
+            remoteRuns.set(pid, {
+              peerId: p.peerId,
+              by: p.by.slice(0, 64),
+              cell: typeof p.cell === 'string' ? p.cell : null,
+              starting: p.starting === true,
+              at: Number.isSafeInteger(p.startedAt) ? p.startedAt : now(),
+              seenAt: now(),
+            });
           } else if (p.status === 'stepping' && Number.isSafeInteger(p.step)) {
             remoteLeases.set(pid, {
               peerId: p.peerId,
@@ -294,27 +337,89 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     })();
   }
 
-  function sendSignal(pid, payload) {
-    if (!signals?.available || typeof signals.send !== 'function' || !pid) return;
-    void Promise.resolve().then(() => signals.send(processTreeTopic(rootPidFor(pid)), {
-      ...payload, format: NOTEBOOK_SIGNAL_FORMAT, pid, peerId: localPeerId,
-    })).catch(error => onError(error, 'Sending notebook activity'));
+  function watchWindowSignal(winId) {
+    if (!signals?.available || typeof signals.subscribe !== 'function' || !winId) return;
+    const address = notebookWindowTopic(winId);
+    if (!address || watchedWinSignals.get(winId)?.address === address) return;
+    const watch = { address, controller: new AbortController() };
+    watchedWinSignals.set(winId, watch);
+    const winKey = `win:${winId}`;
+    (async () => {
+      try {
+        for await (const frame of signals.subscribe({ topics: [address], signal: watch.controller.signal })) {
+          if (watch.controller.signal.aborted) break;
+          const p = frame?.payload;
+          if (!record(p) || p.format !== NOTEBOOK_SIGNAL_FORMAT || p.winId !== winId) continue;
+          if (typeof p.peerId !== 'string' || !p.peerId || p.peerId.length > 64 || p.peerId === localPeerId) continue;
+          if (p.status === 'running' && typeof p.by === 'string') {
+            const info = {
+              peerId: p.peerId,
+              by: p.by.slice(0, 64),
+              cell: typeof p.cell === 'string' ? p.cell : null,
+              starting: p.starting === true,
+              at: Number.isSafeInteger(p.startedAt) ? p.startedAt : now(),
+              seenAt: now(),
+            };
+            remoteRuns.set(winKey, info);
+            if (typeof p.pid === 'string' && PID.test(p.pid)) remoteRuns.set(p.pid, info);
+          } else if (p.status === 'idle') {
+            if (remoteRuns.get(winKey)?.peerId === p.peerId) remoteRuns.delete(winKey);
+            if (typeof p.pid === 'string' && remoteRuns.get(p.pid)?.peerId === p.peerId) remoteRuns.delete(p.pid);
+          } else continue;
+          void pushWindowStatus('shared', winId);
+          if (typeof p.pid === 'string' && PID.test(p.pid)) void pushStatus('shared', p.pid);
+        }
+      } catch (error) {
+        if (!watch.controller.signal.aborted) onError(error, 'Receiving notebook activity');
+      } finally {
+        if (watchedWinSignals.get(winId) === watch) watchedWinSignals.delete(winId);
+      }
+    })();
   }
 
-  function currentRunner(mode, pid) {
-    const local = activeRuns.get(`${mode}:${pid}`);
-    if (local || mode !== 'shared') return local ?? null;
-    const remote = remoteRuns.get(pid);
-    if (remote && now() - remote.at <= REMOTE_TTL_MS) return { by: remote.by, cell: remote.cell, at: remote.at };
-    if (remote) remoteRuns.delete(pid);
+  function sendSignal(pid, payload, { winId = null } = {}) {
+    if (!signals?.available || typeof signals.send !== 'function') return;
+    const topics = new Set();
+    if (pid) {
+      try { topics.add(processTreeTopic(rootPidFor(pid))); } catch (error) { onError(error, 'Sending notebook activity'); }
+    }
+    const winTopic = winId ? notebookWindowTopic(winId) : null;
+    if (winTopic) topics.add(winTopic);
+    for (const address of topics) {
+      void Promise.resolve().then(() => signals.send(address, {
+        ...payload, format: NOTEBOOK_SIGNAL_FORMAT,
+        ...(pid ? { pid } : {}),
+        ...(winId ? { winId } : {}),
+        peerId: localPeerId,
+      })).catch(error => onError(error, 'Sending notebook activity'));
+    }
+  }
+
+  function currentRunner(mode, pid, winId = null) {
+    const local = (pid ? activeRuns.get(`${mode}:${pid}`) : null) ?? (winId ? activeRuns.get(`${mode}:win:${winId}`) : null);
+    if (local) return { by: local.by, cell: local.cell, at: local.at, ...(local.starting ? { starting: true } : {}), mine: true };
+    if (mode !== 'shared') return null;
+    const keys = [pid, winId ? `win:${winId}` : null].filter(Boolean);
+    for (const key of keys) {
+      const remote = remoteRuns.get(key);
+      if (!remote) continue;
+      if (now() - (remote.seenAt ?? remote.at) <= REMOTE_TTL_MS) {
+        return { by: remote.by, cell: remote.cell, at: remote.at, ...(remote.starting ? { starting: true } : {}), mine: false };
+      }
+      remoteRuns.delete(key);
+    }
     return null;
   }
 
-  async function liveStatus(mode, pid) {
-    const proc = (await read(mode, pid)).proc ?? null;
+  async function liveStatus(mode, pid, winId = null) {
+    const proc = pid ? ((await read(mode, pid)).proc ?? null) : null;
+    if (mode === 'shared' && pid && (statusListeners.has(`shared:${pid}`) || [...winStatusListeners.values()].some(set => [...set].some(e => e.pid === pid)))) {
+      // `read()` may have discovered the warm template's `proc-tree/tpl-*` topic for a forked kernel.
+      watchSignal(pid);
+    }
     if (!record(proc)) {
-      return { state: 'missing', pid, step: null, checkpointRoot: null, incarnation: null, ownerKey: null,
-        canContinue: false, waitingForOtherOwner: false, waiting: null, running: currentRunner(mode, pid) };
+      return { state: 'missing', pid: pid ?? null, step: null, checkpointRoot: null, incarnation: null, ownerKey: null,
+        canContinue: false, waitingForOtherOwner: false, waiting: null, running: currentRunner(mode, pid, winId) };
     }
     const basis = kernelBasis(proc, pid);
     const ownerKey = typeof proc.ownerKey === 'string' && proc.ownerKey ? proc.ownerKey : null;
@@ -342,7 +447,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return {
       state, pid: basis?.pid ?? pid, step: basis?.step ?? null, checkpointRoot: basis?.checkpointRoot ?? null,
       incarnation: basis?.incarnation ?? null, ownerKey, canContinue: isYielded && !kernelPending(proc), waitingForOtherOwner, waiting,
-      running: currentRunner(mode, pid),
+      running: currentRunner(mode, pid, winId),
       ...(localCoop || activeRemoteCoop ? { coprocessing: localCoop ?? activeRemoteCoop } : {}),
       ...(streams.length > 0 ? { streams, ...(activeCell && { activeCell }) } : {}),
     };
@@ -645,32 +750,62 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       try { return await handle(request, { signal, progress: loading.report }); } finally { loading.stop(); }
     };
   }
-  kernelFor.subscribeStatus = (mode, pid, listener) => {
-    if (!PID.test(pid ?? '') || typeof listener !== 'function') return () => {};
-    const key = `${mode}:${pid}`;
-    let set = statusListeners.get(key);
-    if (!set) statusListeners.set(key, set = new Set());
-    set.add(listener);
-    if (mode === 'shared') {
-      watchSignal(pid);
-      if (mayAutoCoprocess()) ensureAutoCoprocessor(pid);
-    }
-    void pushStatus(mode, pid);
-    return () => {
-      if (!set.delete(listener)) return;
-      if (set.size === 0) {
-        statusListeners.delete(key);
-        if (mode === 'shared') {
-          coprocessors.get(pid)?.stop();
-          watchedSignals.get(pid)?.controller.abort();
-          watchedSignals.delete(pid);
-          remoteRuns.delete(pid);
-          remoteLeases.delete(pid);
-        }
+  kernelFor.subscribeStatus = (mode, target, listener) => {
+    if (typeof listener !== 'function') return () => {};
+    const pid = typeof target === 'string' ? target : (typeof target?.pid === 'string' ? target.pid : null);
+    const winId = typeof target === 'object' && target && typeof target.winId === 'string' && target.winId ? target.winId : null;
+    const hasPid = Boolean(pid && PID.test(pid));
+    if (!hasPid && !winId) return () => {};
+    const cleanups = [];
+    if (hasPid) {
+      const key = `${mode}:${pid}`;
+      let set = statusListeners.get(key);
+      if (!set) statusListeners.set(key, set = new Set());
+      set.add(listener);
+      if (mode === 'shared') {
+        watchSignal(pid);
+        if (mayAutoCoprocess()) ensureAutoCoprocessor(pid);
       }
-    };
+      cleanups.push(() => {
+        if (!set.delete(listener)) return;
+        if (set.size === 0) {
+          statusListeners.delete(key);
+          const stillWatchedByWin = [...winStatusListeners.values()].some(s => [...s].some(e => e.pid === pid));
+          if (mode === 'shared' && !stillWatchedByWin) {
+            coprocessors.get(pid)?.stop();
+            watchedSignals.get(pid)?.controller.abort();
+            watchedSignals.delete(pid);
+            remoteRuns.delete(pid);
+            remoteLeases.delete(pid);
+          }
+        }
+      });
+    }
+    if (winId) {
+      const wKey = `${mode}:${winId}`;
+      let wSet = winStatusListeners.get(wKey);
+      if (!wSet) winStatusListeners.set(wKey, wSet = new Set());
+      const entry = { fn: listener, pid: hasPid ? pid : null };
+      wSet.add(entry);
+      if (mode === 'shared') watchWindowSignal(winId);
+      cleanups.push(() => {
+        if (!wSet.delete(entry)) return;
+        if (wSet.size === 0) {
+          winStatusListeners.delete(wKey);
+          if (mode === 'shared') {
+            watchedWinSignals.get(winId)?.controller.abort();
+            watchedWinSignals.delete(winId);
+            remoteRuns.delete(`win:${winId}`);
+          }
+        }
+      });
+    }
+    if (winId) void pushWindowStatus(mode, winId);
+    else if (hasPid) void pushStatus(mode, pid);
+    return () => { for (const fn of cleanups) fn(); };
   };
   kernelFor.notifyProcessChange = (pid = null) => {
+    const pushedPids = new Set();
     for (const key of statusListeners.keys()) {
       const idx = key.indexOf(':');
       const mode = key.slice(0, idx);
@@ -680,7 +815,16 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         watchSignal(targetPid);
         coprocessors.get(targetPid)?.tick();
       }
+      pushedPids.add(`${mode}:${targetPid}`);
       void pushStatus(mode, targetPid);
+    }
+    for (const [wKey, set] of winStatusListeners) {
+      const idx = wKey.indexOf(':');
+      const mode = wKey.slice(0, idx);
+      const winId = wKey.slice(idx + 1);
+      if (pid && ![...set].some(e => e.pid === pid)) continue;
+      if ([...set].some(e => e.pid && pushedPids.has(`${mode}:${e.pid}`))) continue;
+      void pushWindowStatus(mode, winId);
     }
   };
   const warming = new Map();
@@ -733,7 +877,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         return (await resolveTrust(request.operationId, request.by)) ?? { state: 'unknown', label: 'Not checked here' };
       }
       if (request.op === 'status') {
-        return liveStatus(mode, request.pid);
+        return liveStatus(mode, request.pid, win?.id ?? null);
       }
       if (request.op === 'continue') {
         const runs = [];
@@ -830,11 +974,19 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         return { reply: await stored(mode, result.reply), kernel: result.kernel, point: { step: point.step, timeMs: point.timeMs } };
       }
       const pidKey = named?.pid ?? null;
+      const winId = typeof win?.id === 'string' && win.id ? win.id : null;
       const runnerName = (await who(mode)) ?? 'someone';
-      if (pidKey) {
-        activeRuns.set(`${mode}:${pidKey}`, { by: runnerName, cell, at: now() });
-        if (mode === 'shared') sendSignal(pidKey, { status: 'running', by: runnerName, cell });
-      }
+      const startedAt = now();
+      const starting = !pidKey;
+      const runRecord = { by: runnerName, cell, at: startedAt, starting };
+      if (pidKey) activeRuns.set(`${mode}:${pidKey}`, runRecord);
+      if (winId) activeRuns.set(`${mode}:win:${winId}`, runRecord);
+      const emitRunning = () => {
+        if (mode !== 'shared') return;
+        sendSignal(pidKey, { status: 'running', by: runnerName, cell, startedAt, ...(starting ? { starting: true } : {}) }, { winId });
+      };
+      emitRunning();
+      const runHeartbeat = mode === 'shared' ? setInterval(emitRunning, RUN_HEARTBEAT_MS) : null;
       let result;
       try {
         if (mode === 'shared' && named?.pid && intent === 'run') {
@@ -846,9 +998,13 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           ...(stream === true && { stream: true }),
         });
       } finally {
-        if (pidKey) {
-          activeRuns.delete(`${mode}:${pidKey}`);
-          if (mode === 'shared') sendSignal(pidKey, { status: 'idle', by: runnerName, cell });
+        if (runHeartbeat !== null) clearInterval(runHeartbeat);
+        if (pidKey) activeRuns.delete(`${mode}:${pidKey}`);
+        if (winId) activeRuns.delete(`${mode}:win:${winId}`);
+        if (mode === 'shared') {
+          sendSignal(pidKey, { status: 'idle', by: runnerName, cell }, { winId });
+          if (pidKey) void pushStatus('shared', pidKey);
+          else if (winId) void pushWindowStatus('shared', winId);
         }
       }
       const ran = runs.at(-1);

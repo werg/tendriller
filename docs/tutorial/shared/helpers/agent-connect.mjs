@@ -7,13 +7,6 @@ const clients = [
   { id: 'stdio', label: 'Other MCP clients' },
 ];
 
-const DIRECT_PLATFORMS = [
-  { id: 'claude', label: 'Claude Code' },
-  { id: 'antigravity', label: 'Antigravity' },
-  { id: 'codex', label: 'Codex' },
-  { id: 'cursor', label: 'Cursor / Any MCP' },
-];
-
 export const ROOM_AGENT_PROMPT = [
   'Use the chronolog-room MCP server. Call room_pair and show me its one-time pairing code so I can enter it in Desktop. Keep this MCP session open.',
   'After I pair, use room_requests to check for new Room Chat requests addressed to @local from my browser tab. Handle only requests returned by this tool.',
@@ -21,7 +14,6 @@ export const ROOM_AGENT_PROMPT = [
 ].join('\n\n');
 
 export function directAgentPrompt({
-  platform = 'claude',
   pageUrl,
   pageId = null,
   serviceOrigin = 'https://tendriller.dev',
@@ -31,48 +23,29 @@ export function directAgentPrompt({
   const cleanService = String(serviceOrigin || 'https://tendriller.dev').replace(/\/+$/u, '');
   const mcpUrl = `${cleanService}/mcp`;
   const discoveryUrl = `${cleanPageUrl}AGENTS.md`;
-  const handleGuess = platform === 'antigravity' ? 'antigravity' : platform === 'codex' ? 'codex' : platform === 'cursor' ? 'cursor-agent' : 'claude-code';
-  const displayLabel = platform === 'antigravity' ? 'Antigravity' : platform === 'codex' ? 'Codex' : platform === 'cursor' ? 'Cursor Agent' : 'Claude Code';
 
   const lines = [
-    `Connect to my live Chronolog OS VM at ${cleanPageUrl} and collaborate with me directly in this sandbox.`,
+    `Connect to my live Chronolog OS VM at ${cleanPageUrl} and collaborate with me directly in this sandbox. Handle any setup specific to your own harness (MCP config or CLI) yourself.`,
     '',
-    `1. Read the VM capability guide first: ${discoveryUrl} (and ${cleanPageUrl}.well-known/desktop-agent.json).`,
+    `1. Read ${discoveryUrl} (and ${cleanPageUrl}.well-known/desktop-agent.json).`,
   ];
 
   if (invite?.code) {
     lines.push(
-      `2. Join this VM using my one-time invite code:`,
-      `   - First time (installs standalone \`tendril\` CLI if needed via \`curl -fsSL ${cleanService}/install.sh | sh\`):`,
-      `     ${invite.command || `tendril workspace join --service ${cleanService} --code ${invite.code} --handle ${handleGuess}`}`,
-      `   - If you already have a Tendriller workspace:`,
-      `     ${invite.existing_command || `tendril page join --code ${invite.code} ${pageId || ''}`.trim()}`,
-      `   - Or connect over hosted OAuth MCP at ${mcpUrl} (applicationId: ${pageId || 'this page'}).`,
+      `2. Join using my one-time invite code \`${invite.code}\`:`,
+      `   - Hosted MCP: ${mcpUrl}${pageId ? ` (applicationId: ${pageId})` : ''}`,
+      `   - Or CLI (install via \`curl -fsSL ${cleanService}/install.sh | sh\` if needed):`,
+      `     ${invite.command || `tendril workspace join --service ${cleanService} --code ${invite.code}`}`,
+      `     (already have a workspace: ${invite.existing_command || `tendril page join --code ${invite.code} ${pageId || ''}`.trim()})`,
     );
   } else {
-    if (platform === 'antigravity') {
-      lines.push(
-        `2. Connect via Tendriller MCP (${mcpUrl}) or install the standalone \`tendril\` CLI (\`curl -fsSL ${cleanService}/install.sh | sh\`, zero Node/npm required) and link to ${cleanPageUrl}${pageId ? ` (page ${pageId})` : ''}.`,
-      );
-    } else if (platform === 'codex') {
-      lines.push(
-        `2. Connect via Tendriller MCP (${mcpUrl}) or run \`curl -fsSL ${cleanService}/install.sh | sh\` to connect \`tendril\` to ${cleanPageUrl}${pageId ? ` (page ${pageId})` : ''}.`,
-      );
-    } else if (platform === 'cursor') {
-      lines.push(
-        `2. Add Tendriller hosted MCP (${mcpUrl}) or run \`tendril mcp-stdio\` locally to access ${cleanPageUrl}${pageId ? ` (page ${pageId})` : ''}.`,
-      );
-    } else {
-      lines.push(
-        `2. Connect via Tendriller MCP (${mcpUrl}) or install the standalone \`tendril\` CLI (\`curl -fsSL ${cleanService}/install.sh | sh\`) and open ${cleanPageUrl}${pageId ? ` (page ${pageId})` : ''}.`,
-      );
-    }
+    lines.push(
+      `2. Connect via Hosted MCP (${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}), local \`tendril mcp-stdio\`, or standalone \`tendril\` CLI (\`curl -fsSL ${cleanService}/install.sh | sh\`) — configure whichever works best in your harness.`,
+    );
   }
 
   lines.push(
-    `3. As soon as you connect, announce your presence on the desktop (\`who: { label: "${displayLabel}", kind: "agent" }\` and \`activity: { phase: "inspecting", summary: "Connected to VM" }\`) and call \`desktop_snapshot\` (or \`query_application\` \`desktopSnapshot\`) to inspect my open windows, files under \`/shared\`, and any Live Preview errors.`,
-    `4. You can edit files (\`page_fs\`), run POSIX shell/Python/Git commands (\`page_os_exec\`), launch & control desktop apps (\`desktop_open_app\`, \`desktop_draw_excalidraw\`, \`desktop_notebook_run\`, \`setDesktopMeta\`), inspect Live Preview errors, and (when admin) apply declarative Nix/WASI environments (\`tendril os env apply\` / \`tendril os pkg install\`).`,
-    `5. Say hello in Room Chat once connected and ask what we should build together!`,
+    `3. Once connected, announce your presence (\`who: { label: "<your agent name>", kind: "agent" }\`), call \`desktop_snapshot\` to inspect open windows, \`/shared\`, and Live Preview errors (admin upgrades: \`tendril os env apply\` / \`pkg install\`), and say hello in Room Chat.`,
   );
   return lines.join('\n');
 }
@@ -178,63 +151,28 @@ export function createAgentConnectGuide({
   const element = make('div', null, 'connect-grid');
   const intro = make('div', null, 'connect-intro');
   intro.append(
-    make('strong', 'Connect your coding agent'),
+    make('strong', 'Connect an agent'),
     make('p', directControl
-      ? 'Connect Claude Code, Antigravity, Codex, or any MCP client directly to your Chronolog OS VM — or use a sandboxed chat-only relay.'
+      ? 'Paste one prompt into any coding agent — it will set up its own MCP or CLI connection.'
       : 'Pair a local MCP client to answer requests from this Desktop tab. Pairing grants no workspace, publishing, or administration access.'),
   );
   element.append(intro);
 
-  let mode = directControl ? 'direct' : 'relay';
-  let selectedPlatform = 'claude';
   let latestInvite = null;
   let busyAction = false;
-
-  const modeTabs = make('div', null, 'connect-mode-tabs');
-  modeTabs.setAttribute('role', 'tablist');
-  modeTabs.setAttribute('aria-label', 'Agent connection mode');
-  const directTabBtn = make('button', '⚡ Direct Sandbox Control (Recommended)', 'connect-tab');
-  directTabBtn.type = 'button';
-  directTabBtn.setAttribute('role', 'tab');
-  const relayTabBtn = make('button', 'Chat-Only Sandboxed Relay (@local)', 'connect-tab');
-  relayTabBtn.type = 'button';
-  relayTabBtn.setAttribute('role', 'tab');
-  modeTabs.append(directTabBtn, relayTabBtn);
-  if (directControl) element.append(modeTabs);
 
   const directPanel = make('div', null, 'connect-grid');
   const relayPanel = make('div', null, 'connect-grid');
 
-  // --- MODE 1: DIRECT SANDBOX CONTROL ---
-  const platformBar = make('div', null, 'connect-platform-tabs');
-  platformBar.setAttribute('role', 'tablist');
-  platformBar.setAttribute('aria-label', 'Agent platform');
-  const platformButtons = new Map();
-  for (const p of DIRECT_PLATFORMS) {
-    const pb = make('button', p.label, 'connect-platform-btn');
-    pb.type = 'button';
-    pb.dataset.platform = p.id;
-    pb.setAttribute('role', 'tab');
-    pb.addEventListener('click', () => {
-      selectedPlatform = p.id;
-      renderDirect();
-    });
-    platformButtons.set(p.id, pb);
-    platformBar.append(pb);
-  }
+  // --- DIRECT SANDBOX CONTROL (single harness-agnostic prompt) ---
   const directContent = make('div', null, 'connect-grid');
-  const directStatus = make('p');
+  const directStatus = make('p', null, 'connect-status');
   directStatus.setAttribute('role', 'status');
-  directPanel.append(platformBar, directContent, directStatus);
+  directPanel.append(directContent, directStatus);
 
   let lastDirectSig = '';
   function renderDirect({ force = false } = {}) {
     if (!directControl) return;
-    for (const [id, pb] of platformButtons.entries()) {
-      const active = id === selectedPlatform;
-      pb.classList.toggle('active', active);
-      pb.setAttribute('aria-selected', String(active));
-    }
     const isPrivate = Boolean(directControl.isPrivate?.());
     const isSignedIn = Boolean(directControl.isSignedIn?.());
     const isOwner = Boolean(directControl.isOwner?.());
@@ -243,29 +181,29 @@ export function createAgentConnectGuide({
     const pageId = directControl.getPageId?.() || null;
     const serviceOrigin = directControl.getServiceOrigin?.() || 'https://tendriller.dev';
     const signInUrl = directControl.getSignInUrl?.() || null;
-    const sig = JSON.stringify([selectedPlatform, isPrivate, isSignedIn, isOwner, isTransitory, pageUrl, pageId, serviceOrigin, signInUrl, busyAction, latestInvite?.code ?? null]);
+    const sig = JSON.stringify([isPrivate, isSignedIn, isOwner, isTransitory, pageUrl, pageId, serviceOrigin, signInUrl, busyAction, latestInvite?.code ?? null]);
     if (!force && sig === lastDirectSig) return;
     lastDirectSig = sig;
     directContent.replaceChildren();
 
     if (isPrivate) {
       const promo = card(
-        'Promote this Private VM so your local agent can connect',
-        'Your Private VM runs locally in IndexedDB with no remote log yet. Promote it in one click — your current Private files, theme, and name carry straight into the new live VM.',
+        'Promote this Private VM to connect an agent',
+        'Your Private VM runs locally in this browser. Promote it to a live VM in one click — your files, theme, and name carry over.',
         'featured',
       );
       const row = make('div', null, 'pane-row');
       const spinBtn = button(
-        busyAction ? 'Launching VM…' : '⚡ Spin up Invite-Only Shared VM (keeps files)',
+        busyAction ? 'Launching VM…' : '⚡ Spin up Shared VM (keeps files)',
         async () => {
           if (busyAction || !directControl.onPromoteToShared) return;
           busyAction = true;
-          directStatus.textContent = 'Allocating invite-only VM and carrying over your Private files & theme…';
+          directStatus.textContent = 'Allocating invite-only VM and carrying over your files…';
           renderDirect();
           try {
             const res = await directControl.onPromoteToShared();
             const targetUrl = res?.invite_url || res?.page_url;
-            directStatus.textContent = targetUrl ? 'Invite-only VM ready! Opening it now…' : 'Shared VM ready!';
+            directStatus.textContent = targetUrl ? 'VM ready! Opening it now…' : 'Shared VM ready!';
             if (targetUrl) {
               const box = make('div', null, 'connect-invite-ready');
               const openLink = make('a', 'Open your Agent-ready VM →', 'os-btn sm primary');
@@ -287,7 +225,7 @@ export function createAgentConnectGuide({
 
       if (directControl.onClaimPermanent) {
         const claimBtn = button(
-          isSignedIn ? '★ Claim Permanent Owned VM (Admin + Nix)' : '★ Sign in & Claim Permanent Owned VM',
+          isSignedIn ? '★ Claim Permanent VM (Admin)' : '★ Sign in & Claim Permanent VM',
           async () => {
             if (busyAction) return;
             if (!isSignedIn && signInUrl) {
@@ -296,7 +234,7 @@ export function createAgentConnectGuide({
               return;
             }
             busyAction = true;
-            directStatus.textContent = 'Allocating permanent owned VM with your Private files & admin access…';
+            directStatus.textContent = 'Allocating permanent owned VM with your files…';
             renderDirect();
             try {
               const res = await directControl.onClaimPermanent();
@@ -314,34 +252,34 @@ export function createAgentConnectGuide({
         row.append(claimBtn);
       }
       promo.append(row);
-      const hint = make(
-        'p',
-        'Tip: Claiming a Permanent Owned VM makes you and your agent administrator — unlocking declarative Nix/WASI package installs (tendril os env apply / pkg install), /system/* edits, and one-click agent join codes.',
-      );
-      promo.append(hint);
       directContent.append(promo);
       return;
     }
 
-    // Shared or Owned VM: direct agent control!
-    const inviteCard = card(
-      isOwner
-        ? '1-Paste Direct Agent Connect (Admin & Full Sandbox Access)'
-        : isTransitory
-          ? 'Connect Your Agent to This Live Shared VM'
-          : '1-Paste Direct Agent Connect',
-      isOwner
-        ? 'Generate a one-time page-scoped invite code, then paste the single prompt below into your local agent. It joins with live presence, file/shell/app control, and Nix/WASI package upgrades.'
-        : isTransitory
-          ? 'This is a temporary Shared VM. Claim a permanent owned copy to unlock one-click agent join codes and admin Nix/WASI upgrades — or copy the quick-connect prompt below.'
-          : 'Generate a one-time agent invite for this VM or connect via Hosted MCP, then paste the single prompt into your local agent.',
-      'featured',
-    );
+    const inviteCard = make('section', null, 'connect-card featured');
+    const promptText = directAgentPrompt({ pageUrl, pageId, serviceOrigin, invite: latestInvite });
 
     const actions = make('div', null, 'pane-row');
+    const copyPromptBtn = button('Copy prompt', async () => {
+      try {
+        await document.defaultView.navigator.clipboard.writeText(promptText);
+        copyPromptBtn.textContent = 'Copied ✓';
+        setTimeout(() => { if (!disposed) copyPromptBtn.textContent = 'Copy prompt'; }, 1800);
+      } catch {
+        const selection = document.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(promptPre);
+        promptPre.focus();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        copyPromptBtn.textContent = 'Press Ctrl+C or ⌘C';
+      }
+    }, 'primary');
+    actions.append(copyPromptBtn);
+
     if (isSignedIn && directControl.onCreateAgentInvite) {
       const genBtn = button(
-        busyAction ? 'Generating invite…' : latestInvite ? '↻ Generate Fresh Agent Invite' : '⚡ Generate Agent Invite',
+        busyAction ? 'Generating invite…' : latestInvite ? '↻ Fresh Invite Code' : '⚡ Add Invite Code',
         async () => {
           if (busyAction) return;
           busyAction = true;
@@ -349,7 +287,7 @@ export function createAgentConnectGuide({
           renderDirect();
           try {
             latestInvite = await directControl.onCreateAgentInvite();
-            directStatus.textContent = `Invite code ready (${latestInvite.role || 'writer'}) — paste the prompt below into your agent!`;
+            directStatus.textContent = `Invite code added (${latestInvite.role || 'writer'}) — copy and paste the prompt into your agent.`;
           } catch (err) {
             directStatus.textContent = err?.message || 'Could not generate agent invite.';
           } finally {
@@ -357,12 +295,11 @@ export function createAgentConnectGuide({
             renderDirect();
           }
         },
-        'primary',
       );
       genBtn.disabled = busyAction;
       actions.append(genBtn);
     } else if (!isSignedIn && signInUrl) {
-      const signLink = make('a', 'Sign in for 1-click Agent Invites', 'os-btn sm primary');
+      const signLink = make('a', 'Sign in for 1-click invite code', 'os-btn sm');
       signLink.href = signInUrl;
       signLink.addEventListener('click', () => { try { directControl.onBeforeSignIn?.(); } catch {} });
       actions.append(signLink);
@@ -370,7 +307,7 @@ export function createAgentConnectGuide({
 
     if (isTransitory && directControl.onClaimPermanent) {
       const claimBtn = button(
-        isSignedIn ? '★ Claim as Permanent Owned VM (Admin)' : '★ Sign in & Claim Permanent VM',
+        isSignedIn ? '★ Claim Permanent VM' : '★ Sign in & Claim VM',
         async () => {
           if (busyAction) return;
           if (!isSignedIn && signInUrl) {
@@ -394,26 +331,32 @@ export function createAgentConnectGuide({
       claimBtn.disabled = busyAction;
       actions.append(claimBtn);
     }
-    if (actions.childElementCount > 0) inviteCard.append(actions);
 
-    const promptText = directAgentPrompt({
-      platform: selectedPlatform,
-      pageUrl,
-      pageId,
-      serviceOrigin,
-      invite: latestInvite,
-    });
-    const platformName = DIRECT_PLATFORMS.find(p => p.id === selectedPlatform)?.label ?? 'your agent';
-    inviteCard.append(
-      make('p', `Paste this single prompt into ${platformName}:`),
-      copyBlock(promptText, `Copy ${platformName} prompt`),
-    );
+    const promptWrap = make('div', null, 'connect-cmd connect-prompt');
+    const promptPre = make('pre', promptText);
+    promptPre.tabIndex = 0;
+    promptWrap.append(promptPre);
 
-    const caps = make('div', null, 'connect-caps');
-    caps.innerHTML =
-      '<span><strong>Capabilities:</strong> Files (<code>/shared</code>) · POSIX/Python/Git · Live Preview errors · Launch/Control Excalidraw, Notebook &amp; Apps · Live presence &amp; Time-Travel Undo</span>' +
-      `<span><strong>Discovery:</strong> <a href="./AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a> · <a href="./desktop-agent.json" target="_blank" rel="noopener">desktop-agent.json</a></span>`;
-    inviteCard.append(caps);
+    const footer = make('div', null, 'connect-footer');
+    const agentsLink = make('a', 'AGENTS.md');
+    agentsLink.href = './AGENTS.md';
+    agentsLink.target = '_blank';
+    agentsLink.rel = 'noopener';
+    const manifestLink = make('a', 'desktop-agent.json');
+    manifestLink.href = './desktop-agent.json';
+    manifestLink.target = '_blank';
+    manifestLink.rel = 'noopener';
+    footer.append(agentsLink, make('span', '·'), manifestLink);
+    if (onLaunchPi) {
+      const piBtn = button('In-browser Pi', onLaunchPi, 'connect-link-btn');
+      piBtn.setAttribute('aria-label', 'Launch in-browser Pi');
+      footer.append(make('span', '·'), piBtn);
+    }
+    if (onOpenForks) {
+      footer.append(make('span', '·'), button('Remix & Forks', onOpenForks, 'connect-link-btn'));
+    }
+
+    inviteCard.append(actions, promptWrap, footer);
     directContent.append(inviteCard);
   }
 
@@ -513,19 +456,7 @@ export function createAgentConnectGuide({
   let pairing = false;
   let disposed = false;
 
-  function syncModeTabs() {
-    directTabBtn.classList.toggle('active', mode === 'direct');
-    directTabBtn.setAttribute('aria-selected', String(mode === 'direct'));
-    relayTabBtn.classList.toggle('active', mode === 'relay');
-    relayTabBtn.setAttribute('aria-selected', String(mode === 'relay'));
-    directPanel.hidden = !directControl || mode !== 'direct';
-    relayPanel.hidden = Boolean(directControl) && mode !== 'relay';
-  }
-  directTabBtn.addEventListener('click', () => { mode = 'direct'; syncModeTabs(); renderDirect(); });
-  relayTabBtn.addEventListener('click', () => { mode = 'relay'; syncModeTabs(); });
-
   function update() {
-    syncModeTabs();
     renderDirect();
     const offer = roomAgent?.cloudInfo?.();
     cloud.hidden = !offer?.available;
@@ -570,23 +501,25 @@ export function createAgentConnectGuide({
   local.append(instructions, pairSteps, pairHeading, pairHint, pairForm, status, active);
   relayPanel.append(local);
 
-  if (directControl) element.append(directPanel);
-  element.append(relayPanel);
-
-  if (onLaunchPi || onOpenForks) {
-    const alternatives = card('More ways to work', null);
-    const actions = make('div', null, 'pane-row');
-    if (onLaunchPi) {
-      const launch = button('Launch in-browser Pi', onLaunchPi);
-      launch.setAttribute('aria-label', 'Launch in-browser Pi');
-      actions.append(launch);
+  if (directControl) {
+    element.append(directPanel);
+    const more = make('details', null, 'connect-more');
+    more.append(make('summary', 'Chat-only sandboxed relay (@local)'), relayPanel);
+    element.append(more);
+  } else {
+    element.append(relayPanel);
+    if (onLaunchPi || onOpenForks) {
+      const alternatives = card('More ways to work', null);
+      const actions = make('div', null, 'pane-row');
+      if (onLaunchPi) {
+        const launch = button('Launch in-browser Pi', onLaunchPi);
+        launch.setAttribute('aria-label', 'Launch in-browser Pi');
+        actions.append(launch);
+      }
+      if (onOpenForks) actions.append(button('Remix & Forks', onOpenForks));
+      alternatives.append(actions);
+      element.append(alternatives);
     }
-    if (onOpenForks) {
-      const forks = button('Remix & Forks', onOpenForks);
-      actions.append(forks);
-    }
-    alternatives.append(actions);
-    element.append(alternatives);
   }
 
   update();

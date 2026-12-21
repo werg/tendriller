@@ -155,22 +155,30 @@ export function attachLivePresence(signals, {
   const lifetime = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
   const room = createPresenceRoom({ selfTab: tab, ttlMs, now });
   const labelOf = () => clean(String((typeof label === 'function' ? label() : label) ?? 'Visitor')).slice(0, MAX_LABEL);
-  let n = 0, state = {}, dirty = false, lastSent = -Infinity, sendTimer = null, beatTimer = null, pruneTimer = null;
+  let n = 0, state = {}, dirty = false, forceNext = false, lastSent = -Infinity, sendTimer = null, beatTimer = null, pruneTimer = null;
   const notify = () => { try { onChange(room.list()); } catch { /* A listener's failure is its own */ } };
   const hasState = () => Object.values(state).some(value => value !== null && value !== undefined);
+  const hasViewers = () => Boolean(viewers() || room.size > 0);
 
   function sendNow() {
     sendTimer = null;
     if (lifetime.aborted || !dirty) return;
-    if (!viewers()) {
+    if (!hasViewers()) {
       // Nobody else here right now: keep state dirty and heartbeat armed so when a viewer
       // arrives or reconnects the cursor re-announces automatically without requiring motion.
       scheduleBeat();
       return;
     }
     dirty = false;
+    const force = forceNext;
+    forceNext = false;
     lastSent = now();
-    void Promise.resolve(signals.send(lane, { v: 1, tab, n: ++n, label: labelOf(), ...state })).catch(() => {});
+    const sendOptions = (force || room.size > 0)
+      ? { ...(force ? { force: true } : {}), ...(room.size > 0 ? { bypassAloneGate: true } : {}) }
+      : undefined;
+    void Promise.resolve(sendOptions
+      ? signals.send(lane, { v: 1, tab, n: ++n, label: labelOf(), ...state }, sendOptions)
+      : signals.send(lane, { v: 1, tab, n: ++n, label: labelOf(), ...state })).catch(() => {});
     scheduleBeat();
   }
   function schedule() {
@@ -182,7 +190,7 @@ export function attachLivePresence(signals, {
     if (beatTimer) clearTimer(beatTimer);
     beatTimer = null;
     if (lifetime.aborted || !hasState()) return;
-    beatTimer = setTimer(() => { beatTimer = null; dirty = true; sendNow(); }, heartbeatMs);
+    beatTimer = setTimer(() => { beatTimer = null; dirty = true; forceNext = true; sendNow(); }, heartbeatMs);
   }
   function schedulePrune() {
     if (lifetime.aborted) return;
@@ -207,14 +215,18 @@ export function attachLivePresence(signals, {
     sendTimer = beatTimer = pruneTimer = null;
   }, { once: true });
 
-  function announce() { if (hasState()) { dirty = true; schedule(); } }
+  function announce() { if (hasState()) { dirty = true; forceNext = true; schedule(); } }
   function clear() {
     if (lifetime.aborted) return;
     const had = hasState();
     state = {};
     dirty = false;
+    forceNext = false;
     if (beatTimer) { clearTimer(beatTimer); beatTimer = null; }
-    if (had && viewers()) void Promise.resolve(signals.send(lane, { v: 1, tab, n: ++n, gone: true })).catch(() => {});
+    if (had && hasViewers()) {
+      const sendOptions = { force: true, ...(room.size > 0 ? { bypassAloneGate: true } : {}) };
+      void Promise.resolve(signals.send(lane, { v: 1, tab, n: ++n, gone: true }, sendOptions)).catch(() => {});
+    }
   }
 
   return Object.freeze({
@@ -227,6 +239,7 @@ export function attachLivePresence(signals, {
       // Checked as a peer would check it: a bad local value is dropped, not sent
       if (!readPresencePayload({ v: 1, tab, n: 0, ...next })) return;
       if (JSON.stringify(next) === JSON.stringify(state)) return;
+      if ('at' in partial && next.at === null) forceNext = true;
       state = next;
       dirty = true;
       schedule();

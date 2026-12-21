@@ -829,3 +829,60 @@ test('execute returns inline trust badge directly in the reply without requiring
     detail: 'Signed by someone',
   });
 });
+
+test('window-level subscription pushes live running status even on the very first run before any kernel pid exists', async () => {
+  const desk = fakeDesktop();
+  const listeners = new Map();
+  const signals = {
+    available: true,
+    async send(topic, payload) {
+      for (const fn of listeners.get(topic) ?? []) fn({ payload });
+    },
+    subscribe({ topics, signal }) {
+      const queue = [];
+      let wake = null;
+      const push = frame => { queue.push(frame); wake?.(); wake = null; };
+      for (const t of topics) {
+        if (!listeners.has(t)) listeners.set(t, new Set());
+        listeners.get(t).add(push);
+      }
+      signal?.addEventListener('abort', () => {
+        for (const t of topics) listeners.get(t).delete(push);
+        wake?.();
+      }, { once: true });
+      return {
+        async *[Symbol.asyncIterator]() {
+          while (!signal?.aborted) {
+            if (queue.length) yield queue.shift();
+            else await new Promise(r => { wake = r; });
+          }
+        },
+      };
+    },
+  };
+  const hostA = notebookKernels({ ...desk.deps, who: () => 'Ada', signals });
+  const hostB = notebookKernels({ ...desk.deps, who: () => 'Bo', signals });
+  const pushed = [];
+  const unsub = hostB.subscribeStatus('shared', { winId: 'nb-fresh', pid: null }, st => pushed.push(st));
+  await new Promise(r => setTimeout(r, 15));
+
+  let release;
+  const paused = new Promise(r => { release = r; });
+  desk.before = async () => { await paused; };
+  const firstRun = hostA({ id: 'nb-fresh' }, 'shared')({ op: 'execute', cell: 'cell-1', source: '1 + 1' });
+  await new Promise(r => setTimeout(r, 25));
+
+  const active = pushed.findLast(st => st.running);
+  assert.ok(active, 'Peer B receives live running state even before any kernel pid exists');
+  assert.equal(active.running.by, 'Ada');
+  assert.equal(active.running.cell, 'cell-1');
+  assert.equal(active.running.starting, true);
+  assert.equal(active.running.mine, false);
+
+  release();
+  await firstRun;
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(pushed.at(-1)?.running, null, 'running status clears cleanly to null once peer finishes');
+  unsub();
+  assert.equal(listeners.get('notebook/nb-fresh')?.size ?? 0, 0, 'window signal listener cleans up on unsubscribe');
+});
