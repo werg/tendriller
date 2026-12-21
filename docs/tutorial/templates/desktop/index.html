@@ -1886,6 +1886,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .sb-avatars:empty, #sb-session[data-mode=private] .sb-avatars { display: none; }
 .sb-avatar { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: -5px; border-radius: 50%;
   background: color-mix(in srgb, var(--who, var(--os-muted)) 62%, #000); color: #fff; font: 700 8.5px/1 var(--os-font-sans); border: 1.5px solid var(--os-surface); }
+/* The initial is drawn here, not written into the chip: it is decoration, and the chip's name (sessionChipName) starts with the words the chip shows */
+.sb-avatar::before { content: attr(data-initial); }
 .sb-avatar:first-child { margin-left: 0; }
 .sb-avatar.more { background: var(--os-surface-3); color: var(--os-ink); }
 .sb-net-warn { display: none; width: 7px; height: 7px; border-radius: 99px; flex: none; background: var(--os-warn); }
@@ -2150,7 +2152,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <h1 class="sb-workspace"><button type="button" id="sb-desktop-name" title="Name, description &amp; look of this desktop"><span id="title">Chronolog Workspace</span></button></h1>
         <div class="sb-tray">
           <span id="status" role="status">Opening private desktop…</span>
-          <button type="button" class="sb-chip" id="sb-session" popovertarget="people-pop" data-mode="private" aria-label="Private VM: people, sharing and connection" title="Private VM · saved in this browser">
+          <button type="button" class="sb-chip" id="sb-session" popovertarget="people-pop" data-mode="private" aria-label="Private VM · Share · saved in this browser" title="Private VM · saved in this browser">
             <span class="sb-session-dot" aria-hidden="true"></span>
             <span class="sb-chip-text" id="sb-session-label">Private VM</span>
             <span class="sb-avatars" id="sb-session-avatars" aria-hidden="true"></span>

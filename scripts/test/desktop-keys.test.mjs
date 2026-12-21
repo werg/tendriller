@@ -315,3 +315,48 @@ test('reaching the taskbar on a phone focuses a button it shows, never an idle p
   focusTaskbar(doc);
   assert.equal(doc.activeElement, apps, 'nothing shown: the Apps button');
 });
+
+// WCAG 2.5.3 Label in Name, as axe-core's label-content-name-mismatch rule decides it: the words the
+// control shows (its visible text, decoration included) are a contiguous run of words in its name.
+const words = text => text.normalize('NFKD').replace(/\([^()]*\)/gu, ' ').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const nameHasWords = (name, shown) => {
+  const have = words(name), want = words(shown);
+  return want.every(Boolean) && have.some((_, at) => want.every((word, i) => have[at + i] === word));
+};
+
+test('the session chip is named with the words it shows, in a Shared and a Private VM, and its avatars add no words', async () => {
+  const { sessionChipLabel, sessionChipName } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
+  const { readFileSync } = await import('node:fs');
+  const read = file => readFileSync(new URL(`../../docs/tutorial/templates/desktop/${file}`, import.meta.url), 'utf8');
+  const html = read('index.html'), pageSrc = read('page.mjs');
+  const chipHtml = html.slice(html.indexOf('<button type="button" class="sb-chip" id="sb-session"'));
+  const chip = chipHtml.slice(0, chipHtml.indexOf('</button>'));
+  // What the eye reads on the chip: its label, and the Share cue while it is shown (a Private VM)
+  const shownPrivate = chip.replace(/<b [^>]*\bhidden\b[^>]*>.*?<\/b>/gsu, '').replace(/<[^>]*>/gu, ' ').replace(/\s+/gu, ' ').trim();
+  assert.equal(shownPrivate, 'Private VM Share', 'the Private VM chip shows its label and a Share cue');
+  assert.match(html, /#sb-session\[data-mode=shared\] \.sb-session-share \{ display: none; \}/u, 'a Shared VM chip shows no Share cue');
+
+  for (const [online, cap] of [[1, null], [3, null], [3, 10], [1, 10]]) {
+    const name = sessionChipName({ shared: true, online, cap });
+    assert.ok(nameHasWords(name, sessionChipLabel(true)), `a Shared VM chip's name has the words it shows: ${name}`);
+    assert.ok(name.startsWith('Shared VM · '), `a Shared VM chip's name starts with the words it shows: ${name}`);
+    assert.ok(/\bhere$/u.test(name), `and says how many are here: ${name}`);
+  }
+  assert.equal(sessionChipName({ shared: true, online: 1 }), 'Shared VM · 1 person here');
+  assert.equal(sessionChipName({ shared: true, online: 3, cap: 10 }), 'Shared VM · 3 of 10 people here');
+  assert.equal(sessionChipName({ shared: true, online: 2, degraded: 'Offline' }), 'Shared VM · 2 people here · connection: Offline');
+
+  const priv = sessionChipName({ shared: false });
+  assert.ok(nameHasWords(priv, shownPrivate), `a Private VM chip's name carries Private VM and Share together: ${priv}`);
+  assert.ok(priv.startsWith('Private VM · Share'), `a Private VM chip's name starts with them: ${priv}`);
+  assert.ok(nameHasWords(sessionChipName({ shared: false, degraded: 'Offline' }), 'Private VM'), 'a degraded connection follows the words');
+  // The page shows the same name before the script runs, and renders it with this function
+  assert.match(chip, new RegExp(`aria-label="${priv}"`, 'u'), 'the markup names the chip as the script does');
+  assert.match(pageSrc, /chip\.setAttribute\('aria-label', sessionChipName\(\{ shared, online, cap, degraded: networkDegraded\?\.label \?\? '' \}\)\);/u);
+
+  // A mismatch the rule found: avatar initials sit in the chip as text, visible though aria-hidden, and
+  // the name has none of them. They are drawn by CSS instead, so the chip's text is its label alone.
+  assert.match(html, /\.sb-avatar::before \{ content: attr\(data-initial\); \}/u, 'the avatar draws its initial');
+  assert.match(pageSrc, /dot\.dataset\.initial = initial;/u, 'an avatar keeps its initial in data-initial');
+  assert.doesNotMatch(pageSrc, /(?:dot|avatar|more)\.textContent\s*=|className: 'sb-avatar[^']*', textContent/u, 'an avatar has no text of its own');
+});
