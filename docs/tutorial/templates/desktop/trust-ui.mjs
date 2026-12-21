@@ -312,7 +312,7 @@ export function mountTrustStrip(host, { rows, badgeOf, open, visible = () => tru
  * how they are known. Read every `intervalMs` while the dialog is open, never otherwise.
  * `windows()` gives `[{ id, title, target }]`; `attestation(target)` the window's evidence.
  */
-export function openBrowserWork({ costs, attestation, windows = () => [], name, intervalMs = 1500, doc = document }) {
+export function openBrowserWork({ costs, attestation, windows = () => [], name, intervalMs = 1500, onFigures = () => {}, doc = document }) {
   installStyle(doc);
   const sentence = el(doc, 'p', { className: 'trust-work-sentence' });
   sentence.setAttribute('aria-live', 'polite');
@@ -327,6 +327,7 @@ export function openBrowserWork({ costs, attestation, windows = () => [], name, 
     const snapshot = await costs().catch(() => null);
     if (stopped) return;
     const { figures: f, sentence: text } = explainCosts(snapshot);
+    try { onFigures(snapshot ? f : null); } catch { /* The tray's own */ }
     sentence.textContent = text;
     figures.replaceChildren(
       figure(f.downloaded, 'downloaded', formatBytes), figure(f.fetches, 'downloads'), figure(f.programs, 'programs started'),
@@ -355,8 +356,17 @@ const OS_TOPIC = 'os/desktop';
  * one call. `session()` gives the page session (it may open later), `demand` the page's
  * `createDemand`, `windows()` the open shared windows as `[{ id, title, target }]`.
  */
+const COACH_SEEN = 'chronolog-desktop.trust-coach-seen';
+
 export function createDesktopTrust({ session, demand, windows = () => [], doc = document }) {
   const me = () => session()?.publicKeyHex ?? null;
+  let tray = null, coach = null;
+  const coachSeen = () => { try { return globalThis.localStorage?.getItem(COACH_SEEN) === '1'; } catch { return true; } };
+  function closeCoach(remember) {
+    if (remember) { try { globalThis.localStorage?.setItem(COACH_SEEN, '1'); } catch { /* Private mode: this view only */ } }
+    coach?.remove();
+    coach = null;
+  }
   const name = key => keyName(key, { me: me() });
   const submitted = new Set();
   const osTarget = { topic: OS_TOPIC };
@@ -432,12 +442,29 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
       toast(match.text, { tone: match.state === 'matches' ? 'ok' : 'danger', duration: 8000, doc });
       return match;
     },
-    /** The status-bar button that opens "What my browser did". */
+    /**
+     * The status bar's trust shield: opens "What my browser did". Named "Verified locally"; neutral
+     * while every check passes, amber (`data-trust="warn"`) when this browser cannot count its
+     * checks, red (`"danger"`) when a signed step turned out wrong. It reads the counts only when
+     * someone points at it or opens it, never on a timer.
+     */
     trayButton() {
-      const open = button('', { variant: 'ghost', size: 'sm', doc,
-        title: 'What this browser downloaded, ran, trusted and checked', onClick: () => openBrowserWork({
-          costs: () => demand.costs(), attestation: target => demand.attestation(target), windows, name, doc }) });
-      open.id = 'sb-browser-work';
+      if (tray) return tray;
+      const show = figures => {
+        const state = figures === null ? 'warn' : figures?.overturned ? 'danger' : '';
+        if ((tray.dataset.trust ?? '') === state) return;
+        if (state) tray.dataset.trust = state; else delete tray.dataset.trust;
+        tray.title = state === 'danger' ? `Verified locally · ${figures.overturned} signed step${figures.overturned === 1 ? '' : 's'} turned out wrong when checked`
+          : state === 'warn' ? 'Verified locally · this browser cannot count its checks yet'
+            : 'Verified locally: what this browser downloaded, ran, trusted and checked';
+      };
+      const peek = () => { void Promise.resolve().then(() => demand.costs()).then(c => show(c ? explainCosts(c).figures : null)).catch(() => show(null)); };
+      tray = button('', { variant: 'ghost', size: 'sm', doc, label: 'Verified locally',
+        title: 'Verified locally: what this browser downloaded, ran, trusted and checked', onClick: () => { closeCoach(true); openBrowserWork({
+          costs: () => demand.costs(), attestation: target => demand.attestation(target), windows, name, onFigures: show, doc }); } });
+      tray.id = 'sb-browser-work';
+      tray.addEventListener('pointerenter', peek);
+      tray.addEventListener('focus', peek);
       const ns = 'http://www.w3.org/2000/svg';
       const icon = doc.createElementNS(ns, 'svg');
       icon.setAttribute('viewBox', '0 0 24 24');
@@ -445,10 +472,36 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
       const path = doc.createElementNS(ns, 'path');
       path.setAttribute('d', 'M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3zm-2.5 9.2 1.8 1.8 3.6-3.8');
       icon.append(path);
-      const label = doc.createElement('span');
-      label.textContent = 'Verified locally';
-      open.append(icon, label);
-      return open;
+      tray.append(icon);
+      return tray;
+    },
+    /**
+     * Once per browser: a coach mark under the shield, "Everything here ran in your browser — open
+     * to see the proof". Dismissed by Got it, Escape, or opening the shield; remembered in localStorage.
+     */
+    coachTray() {
+      // Automated browsers (navigator.webdriver) get no onboarding overlay over the windows they drive
+      if (!tray?.isConnected || coach || coachSeen() || globalThis.navigator?.webdriver) return null;
+      const rect = tray.getBoundingClientRect();
+      if (!rect.width) return null;
+      coach = el(doc, 'div', { className: 'sb-coach' });
+      coach.setAttribute('role', 'dialog');
+      coach.setAttribute('aria-label', 'Verified locally');
+      const text = el(doc, 'p', { textContent: 'Everything here ran in your browser — open to see the proof.' });
+      const actions = el(doc, 'div', { className: 'sb-coach-actions' }, [
+        button('Show me', { variant: 'ghost', size: 'sm', doc, onClick: () => tray.click() }),
+        button('Got it', { size: 'sm', doc, onClick: () => closeCoach(true) }),
+      ]);
+      coach.append(text, actions);
+      const right = Math.max(8, doc.documentElement.clientWidth - rect.right - 8);
+      coach.style.right = right + 'px';
+      coach.style.setProperty('--coach-arrow', Math.max(10, rect.width / 2 + 8 - 5) + 'px');
+      coach.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); closeCoach(true); tray.focus(); } });
+      (doc.getElementById('computer-chassis') ?? doc.body).append(coach);
+      // Any click elsewhere puts it away for this visit; only Got it or the shield remember it
+      const away = event => { if (!coach?.contains(event.target)) closeCoach(false); };
+      doc.addEventListener('pointerdown', away, { capture: true, once: true });
+      return coach;
     },
   };
 }

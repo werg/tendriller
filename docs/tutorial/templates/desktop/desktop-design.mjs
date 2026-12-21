@@ -169,15 +169,15 @@ const A11Y_CSS = `
 .palette-box { max-height: calc(100dvh - 12vh - 16px); }
 .palette-box .palette-list { flex: 1 1 auto; min-height: 0; max-height: 340px; }
 @media (max-height: 520px) { #cmd-palette { padding-top: 8px; } .palette-box { max-height: calc(100dvh - 16px); } }
-/* A narrow window keeps its title and Close: Share and Fork show only their icon (their words
+/* A narrow window keeps its title and Close: Share (invite) and Fork show only their icon (their words
    stay for screen readers), other buttons shorten, and the badge and viewer count step aside */
 .wm-titlebar { container: wm-bar / inline-size; }
 .wm-titlebar > button:is([data-action=maximize], [data-action=close]) { flex-shrink: 0; }
 @container wm-bar (max-width: 380px) {
   .wm-titlebar .wm-badge, .wm-titlebar .wm-viewers { display: none; }
   .wm-titlebar .wm-sync-pill { max-width: 88px; }
-  .wm-titlebar button:is([data-action=share], [data-action=fork]) { font-size: 0; gap: 0; padding: 0; width: 30px; flex-shrink: 0; }
-  .wm-titlebar button[data-action]:not([data-action=share], [data-action=fork], [data-action=maximize], [data-action=close]) {
+  .wm-titlebar button:is([data-action=invite], [data-action=fork]) { font-size: 0; gap: 0; padding: 0; width: 30px; flex-shrink: 0; }
+  .wm-titlebar button[data-action]:not([data-action=invite], [data-action=fork], [data-action=maximize], [data-action=close]) {
     min-width: 0; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 }`;
 
@@ -413,17 +413,22 @@ export function joinNotice(labels, doc = document) {
 
 /**
  * A short message at the bottom of the screen. `tone`: 'neutral' | 'ok' | 'danger'.
- * `action: { text, onClick }` adds a button. Announced politely (danger: assertively).
+ * `action: { text, onClick }` adds a button; `actions: [{ text, onClick, id? }]` adds several. Announced politely (danger: assertively).
  * Plays the notification or error sound when sounds are on. Returns `{ element, dismiss() }`.
  */
-export function toast(message, { tone = 'neutral', action, duration = action ? 8000 : 4500, doc = document } = {}) {
+export function toast(message, { tone = 'neutral', action, actions = action ? [action] : [], duration = actions.length ? 8000 : 4500, doc = document } = {}) {
   const stack = region(doc, 'os-toasts', { className: 'os-toasts' });
   const node = make(doc, 'div', 'os-toast');
   node.dataset.tone = tone;
   node.append(make(doc, 'span', null, message));
   let timer;
   const dismiss = () => { clearTimeout(timer); node.remove(); };
-  if (action) node.append(button(action.text, { size: 'sm', doc, onClick: event => { action.onClick?.(event); dismiss(); } }));
+  // `action` is one button; `actions` several ("Review", "Rewind"), each closing the toast.
+  for (const act of actions) {
+    const btn = button(act.text, { size: 'sm', doc, onClick: event => { act.onClick?.(event); dismiss(); } });
+    if (act.id) btn.dataset.action = act.id;
+    node.append(btn);
+  }
   node.append(button('×', { variant: 'ghost', size: 'sm', label: 'Dismiss', doc, onClick: dismiss }));
   stack.append(node);
   // Keep a toast with a button until the pointer or focus leaves it.

@@ -1,7 +1,7 @@
 // First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
 import { engineSupport } from './engine-support.mjs';
 import { resolveDesktopDomain } from './domain-id.mjs';
-import { renderAgentPresenceBar, renderPresenceListEl } from './desktop-agent-presence.mjs';
+import { agentActivityWord, renderAgentPresenceBar, renderPresenceListEl } from './desktop-agent-presence.mjs';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess } from './startup.mjs';
 import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.mjs';
@@ -46,7 +46,7 @@ import { trustBadge } from '@tendriller/kit/helpers/trust';
 import { guestName } from './guest-name.mjs';
 // Time travel (UX1): the machine timeline, its write guard and deep links
 import { createTimeTravel } from './time-travel.mjs';
-import { windowMenuButton } from './window-menu.mjs';
+import { addWindowMenuItem, openMenu, refreshWindowMenus, windowMenuButton } from './window-menu.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 import { desktopBuildClaims } from './build-note.mjs';
@@ -170,7 +170,6 @@ const boot = async () => {
     opening = next;
     const queued = startup.size ? ` · ${startup.size} queued` : '';
     status.textContent = 'Private desktop · ' + opening + queued;
-    $('room-pill').textContent = (failed ? 'Workspace unavailable' : 'Connecting…') + queued;
     if (!workspaceReady && !failed) bootActivity.update(opening + queued);
   }
   function queueLaunch(event) {
@@ -222,8 +221,12 @@ const boot = async () => {
   const canWrite = () => workspaceReady && (signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite);
   // A visitor without a name shows a name from its device key, like "Calm Otter 3f", on every visit
   const shortWho = () => (names?.name || names?.account)?.slice(0, 14) || guestName(names?.alias) || 'Visitor';
-  // Queued pre-connect launches honor the user's selected scope once the workspace opens.
-  const sharedScope = () => canWrite() && $('app-scope').value === 'shared';
+  // The VM's scope, set from the page (renderStatus): in a Shared VM new windows open shared, in a
+  // private VM they stay in this browser. A launch may choose otherwise (launchPrivately: the Apps
+  // drawer's and palette's "Open privately"), and each window keeps the scope it opened with, shown
+  // by its title-bar badge. Queued pre-connect launches use the scope once the workspace opens.
+  let vmScope = 'private';
+  const sharedScope = () => canWrite() && vmScope === 'shared';
   const isPrivateMode = () => !sharedScope();
 
   // Per-client ephemeral windows & zero-sign-in local sandbox procs (0 log writes!)
@@ -507,6 +510,16 @@ const boot = async () => {
     } }]);
     await live.refresh();
   }
+  // A window keeps the scope it opened with. The one change the model has is a copy: a private
+  // process window's ⋯ menu shares a copy of it, at its current checkpoint, with the Shared VM and
+  // leaves the private window as it is. Other windows choose their scope at launch (launchPrivately).
+  const canShareCopy = win => {
+    if (!win?.isLocal || !win.pid || !publicWorkspace || !canWrite()) return false;
+    const proc = procOf(win);
+    return Boolean(proc?.checkpointRoot) && !(proc.httpRequest || (proc.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
+  };
+  addWindowMenuItem(win => canShareCopy(win)
+    ? { id: 'share-copy', text: 'Share a copy with the Shared VM', run: () => shareProcWindow(win).catch(reportError) } : null);
 
   // Every window has one Fork action in its title bar. It copies what the window shows:
   // the latest state, or the step selected in its history. Apps with their own
@@ -611,6 +624,7 @@ const boot = async () => {
   // helpers/presence.mjs). This device publishes who it is and what it is doing; Chronolog
   // republishes it and withdraws it when the tab closes, so there is no heartbeat here.
   let people = [];
+  let networkDegraded = null; // the network summary while the connection is degraded, else null (together.mjs)
   let followAgent = false;
   const followed = new Map(); // device -> the window it last focused
   const followedAgentPath = new Map(); // agent device -> last path
@@ -621,11 +635,47 @@ const boot = async () => {
       sharedScope: sharedScope(),
       followAgent,
       mounted,
-      pill: $('agent-activity-pill'),
+      chip: $('sb-agent'),
       textEl: $('agent-activity-text'),
+      listEl: $('agent-list'),
       followBtn: $('agent-follow-btn'),
     });
+    if ($('sb-agent')?.hidden && $('agent-pop')?.matches?.(':popover-open')) $('agent-pop').hidePopover();
+    // The desktop card's "Connect an agent" is an empty state: gone while an agent is here
+    if ($('widget-connect-agent')) $('widget-connect-agent').hidden = people.some(p => p.kind === 'agent');
   }
+
+  // After an agent changes files or apps, one toast offers Review (go there) and Rewind (time travel).
+  // The first sighting of an agent never toasts, nor does a moving agent you already follow.
+  const agentPathSeen = new Map(); // agent device -> its last path
+  let agentToastAt = 0;
+  function noticeAgentEdits() {
+    if (!sharedScope()) return;
+    for (const p of people) {
+      if (p.kind !== 'agent' || !p.path) continue;
+      const prev = agentPathSeen.get(p.device);
+      agentPathSeen.set(p.device, p.path);
+      if (prev === undefined || prev === p.path || agentActivityWord(p) !== 'working' || followAgent) continue;
+      if (Date.now() - agentToastAt < 45_000) continue;
+      agentToastAt = Date.now();
+      const where = allWindows().find(w => w.id === p.path);
+      toast(`${p.label ?? 'An agent'} changed ${where ? displayTitle(where) : String(p.path).split('/').filter(Boolean).at(-1) ?? p.path}`, { tone: 'info', actions: [
+        { text: 'Review', id: 'agent-review', onClick: () => reviewAgentPath(p.path) },
+        { text: 'Rewind', id: 'agent-rewind', onClick: () => openTimeTravel() },
+      ] });
+    }
+  }
+  function reviewAgentPath(path) {
+    const win = allWindows().find(w => w.id === path);
+    if (win) { minimizeWelcome(); focusAnyWindow(win); return; }
+    if (typeof path === 'string' && (path.startsWith('/shared/') || path.startsWith('/src/'))) void openFileInWorkspace(path);
+  }
+  const openTimeTravel = () => {
+    minimizeWelcome();
+    for (const pop of document.querySelectorAll('.sb-pop:popover-open')) pop.hidePopover?.();
+    if (!workspaceReady) { toast('Time travel opens once this desktop connects.', { tone: 'info' }); return; }
+    void timeTravel.open().catch(reportError);
+  };
 
   function announceSelf(phase = 'online', { path = localFocusedId, summary = '' } = {}) {
     if (!workspaceReady) return;
@@ -671,7 +721,8 @@ const boot = async () => {
       remoteAgentCount = agentCount;
       updateRoomPills();
       syncRoomChat();
-    }
+    } else renderSessionChip();
+    noticeAgentEdits();
     // Follow mode: go to the window someone focused most recently (or follow an active agent)
     let moved = null;
     for (const p of people) {
@@ -716,7 +767,9 @@ const boot = async () => {
       void loadTogether().then(({ mountTogether }) => {
         together = mountTogether({
           session, tabId, shortWho, people: () => people,
-          tray: document.querySelector('#topbar .sb-tray'), before: $('room-pill'),
+          // The connection row lives in the session popover; the chip shows a dot only when it is degraded
+          netHost: $('session-network'),
+          onNetwork: (summary, degraded) => { networkDegraded = degraded ? summary : null; renderSessionChip(); },
           pageUrl: pageLinkUrl, inviteNote,
           // The sites programs here may reach, as the owner allowed them (egress-approval.mjs)
           networkExtras: [egressList],
@@ -773,7 +826,7 @@ const boot = async () => {
     { id: 'os', title: 'Shared terminal commands', target: { topic: 'os/desktop' } },
     ...demand.views(v => v.visible && v.target).map(v => ({ id: v.id, title: mounted.get(v.id)?.titleSpan?.textContent || v.id, target: v.target })),
   ] });
-  (document.getElementById('sb-customize') ?? document.getElementById('sb-settings'))?.before(desktopTrust.trayButton());
+  $('sb-settings')?.before(desktopTrust.trayButton());
   // A compile is claimed as a build of its inputs on the OS topic (build-note.mjs), when the line is
   // the compile alone and its run kept its read set; the toast names who claimed the same build.
   let buildsHeld = null;
@@ -1040,7 +1093,10 @@ const boot = async () => {
 
     desktop.classList.toggle('layout-focus', layout === 'focus' || narrowViewport);
     desktop.classList.toggle('layout-single', visibleIds.size <= 1);
-    if ($('follow-toggle')) $('follow-toggle').textContent = followPeers ? 'Follow: On' : 'Follow: Off';
+    if ($('follow-toggle')) {
+      $('follow-toggle').textContent = followPeers ? 'Follow: On' : 'Follow: Off';
+      $('follow-toggle').setAttribute('aria-pressed', String(followPeers));
+    }
     $('empty-hint').hidden = stageOrder.length > 0 && !forceTour;
     if ($('close-tour')) $('close-tour').hidden = true;
     if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
@@ -1157,7 +1213,7 @@ const boot = async () => {
         const badge = document.createElement('span');
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
         badge.textContent = win.isLocal ? 'Private' : 'Shared';
-        const scopeTitle = win.isLocal ? 'Only you can see this window' : 'Everyone in the workspace sees this window';
+        const scopeTitle = win.isLocal ? 'Private · only you can see this window' : 'Shared · everyone in this Shared VM sees this window';
         badge.title = scopeTitle;
         badge.hidden = tool;
         // A shared window's live group: drafts, cursors and previews go to whoever else has it open
@@ -1214,7 +1270,6 @@ const boot = async () => {
           else delete syncPill.dataset.refused;
         };
 
-        let shareBtn = null;
         let forkBtn = null;
         let forkNotice = null;
         if (!tool) {
@@ -1248,20 +1303,6 @@ const boot = async () => {
               renderFork(win);
             }
           };
-          if (win.isLocal && win.pid) {
-            shareBtn = document.createElement('button');
-            shareBtn.type = 'button';
-            shareBtn.className = 'primary';
-            shareBtn.textContent = 'Share';
-            shareBtn.title = 'Copy this app into the shared workspace so others can use it';
-            shareBtn.dataset.action = 'share';
-            shareBtn.onclick = async () => {
-              shareBtn.disabled = true;
-              try { await shareProcWindow(win); }
-              catch (error) { reportError(error); }
-              finally { shareBtn.disabled = false; }
-            };
-          }
         }
         const minBtn = document.createElement('button');
         minBtn.type = 'button';
@@ -1316,16 +1357,16 @@ const boot = async () => {
         if (!win.isLocal && !tool) {
           inviteBtn = document.createElement('button');
           inviteBtn.type = 'button';
-          inviteBtn.textContent = 'Invite';
+          inviteBtn.textContent = 'Share';
           inviteBtn.dataset.action = 'invite';
-          inviteBtn.title = 'Copy a link that opens this window';
+          inviteBtn.title = 'Invite someone: copy a link that opens this window';
           inviteBtn.onclick = () => void loadInvite().then(({ showInvite }) => showInvite({ url: windowLinkUrl(win.id), title: displayTitle(win), note: inviteNote() }));
         }
 
         const agentBadge = document.createElement('span');
         agentBadge.className = 'wm-agent-badge';
         agentBadge.hidden = true;
-        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, agentBadge, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), minBtn, maxBtn, closeBtn);
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, agentBadge, badge, viewersEl, syncPill, ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), minBtn, maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -1350,7 +1391,7 @@ const boot = async () => {
                 app: win.app,
                 visible: visibleIds.has(win.id),
                 onReady: win.onReady,
-                onStartCoop: () => $('open-shared-rooms')?.click(),
+                onStartCoop: () => openSharedVms(),
               });
             }, `Loading ${win.app?.title ?? 'simulation'}…`, activity);
           } else {
@@ -1389,16 +1430,16 @@ const boot = async () => {
               getServiceOrigin: () => configuration?.serviceOrigin || 'https://tendriller.dev',
               getSignInUrl: () => signInUrl || null,
               getConnectedAgents: () => people.filter(p => p.kind === 'agent'),
+              // Zero-install `_tendril/mcp` answers only on open-write pages (server/src/mcp-public.ts)
+              hasOpenMcp: () => anonymousWrite,
               onBeforeSignIn: () => {
                 try { sessionStorage.setItem('chronolog.desktop.pendingAction', 'connect-agent'); } catch {}
               },
               onPromoteToShared: () => vmHub.promoteToSharedVm(),
-              onClaimPermanent: () => vmHub.claimPermanentVm(),
               onCreateAgentInvite: () => vmHub.createAgentInvite(),
             },
             onOpenChat: () => window.tendril?.chat?.open(),
-            onLaunchPi: () => $('open-pi')?.click(),
-            onOpenForks: () => $('open-forks')?.click(),
+            onRewind: () => $('agent-rewind-btn')?.click(),
           });
           pad.append(guide.element);
           body.replaceChildren(pad);
@@ -1470,7 +1511,7 @@ const boot = async () => {
           banner.append(pill, msg, dismiss);
           body.prepend(banner);
         }
-        entry = { el, titleSpan, agentBadge, controller, shareBtn, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl };
+        entry = { el, titleSpan, agentBadge, controller, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl };
         mounted.set(win.id, entry);
       }
 
@@ -1533,12 +1574,11 @@ const boot = async () => {
       }
       entry.titleSpan.textContent = displayTitle(win);
       entry.el.setAttribute('aria-label', `${displayTitle(win)} · ${win.isLocal ? 'Private' : 'Shared'} window`);
-      const proc = procOf(win);
-      if (entry.shareBtn) entry.shareBtn.hidden = !publicWorkspace || !canWrite() || !proc?.checkpointRoot ||
-        Boolean(proc.httpRequest || (proc.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
       renderFork(win);
       entry.controller.update?.(win, { vfsLastOpId: snapshot.vfsLastOpId ?? null });
     }
+    // An item may apply now that did not before (a process's first checkpoint): show its ⋯ button
+    refreshWindowMenus();
     renderInspector(all.find(w => w.id === focused));
     if (isPrivateMode() && privateWorkspaceHydrated) {
       savePrivateWindows(all, localFocusedId);
@@ -1566,20 +1606,19 @@ const boot = async () => {
     // Refresh from one coherent view even when no further changes arrive.
     void live?.refresh().catch(reportError);
   };
-  let renderPackages, scopeChosen = false;
+  let renderPackages;
   const syncScopeButtons = () => {
-    const scope = $('app-scope');
     renderPackages?.();
-    const isShared = scope.value === 'shared';
+    const isShared = vmScope === 'shared';
     document.documentElement.dataset.osMode = isShared ? 'shared' : 'private';
     const scopeNote = $('welcome-scope');
-    const note = isShared ? 'Shared windows open for everyone in this Shared VM. Choose Private to work on your own.' :
+    const note = isShared ? 'New windows open for everyone in this Shared VM. Right-click an app to open it privately.' :
       'Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.';
     if (scopeNote && scopeNote.textContent !== note) scopeNote.textContent = note;
     const drawerNote = $('local-app-status');
     if (drawerNote) {
       const nextDrawerNote = isShared
-        ? 'Shared windows are visible to everyone in this Shared VM. Private windows stay in this browser.'
+        ? 'Apps open in this Shared VM. Right-click (or long-press) an app to open it privately in this browser.'
         : 'Private VM mode — apps and files stay in this browser. Launch a Shared VM to collaborate live.';
       if (drawerNote.textContent !== nextDrawerNote) drawerNote.textContent = nextDrawerNote;
     }
@@ -1593,98 +1632,109 @@ const boot = async () => {
     if (nameLbl) nameLbl.textContent = isShared ? 'VM name' : 'Desktop name';
     const saveBtn = $('instance-save');
     if (saveBtn) saveBtn.textContent = isShared ? 'Save for VM' : 'Save locally';
-    const topSharedBtn = $('open-shared-rooms');
-    if (topSharedBtn) {
-      const nextLabel = isShared ? 'Shared VMs' : '⚡ Try a Shared VM';
-      if (topSharedBtn.textContent !== nextLabel) topSharedBtn.textContent = nextLabel;
-      topSharedBtn.title = isShared
-        ? 'Switch to another Shared VM or invite peers'
-        : 'Launch a live multiplayer Shared VM or join a public one';
-    }
-    const privBtn = $('scope-btn-private');
-    const sharedBtn = $('scope-btn-shared');
-    if (privBtn) {
-      privBtn.classList.toggle('active', !isShared);
-      privBtn.setAttribute('aria-pressed', String(!isShared));
-      privBtn.title = 'Windows stay private and saved in this browser';
-    }
-    if (sharedBtn) {
-      sharedBtn.disabled = !canWrite();
-      sharedBtn.classList.toggle('active', isShared);
-      sharedBtn.setAttribute('aria-pressed', String(isShared));
-      sharedBtn.title = canWrite() ? 'Everyone in this Shared VM sees shared windows and can collaborate live'
-        : !workspaceReady ? 'Shared windows open once the workspace connects'
-          : signInUrl && !signedIn() ? 'Sign in to open shared windows here'
-            : 'You can watch this workspace, but not change it';
-    }
     const resetPrivateBtn = $('instance-reset-private');
     if (resetPrivateBtn) resetPrivateBtn.hidden = isShared;
-    const scopeWrap = document.querySelector('.scope-wrap');
-    if (scopeWrap) scopeWrap.hidden = isPrivateFirstDemo() && !administrator;
     const visBtn = $('instance-vis-toggle');
     if (visBtn) visBtn.hidden = !isShared || !isTransitoryRoom();
     const copyInvBtn = $('instance-copy-invite');
     if (copyInvBtn) copyInvBtn.hidden = !isShared || !roomMeta?.inviteUrl;
-    const topInvBtn = $('copy-room-invite');
-    if (topInvBtn) topInvBtn.hidden = !isShared || !roomMeta?.inviteUrl;
+    // Keeping a private desktop or a temporary Shared VM as an owned VM (vm-hub-controller.mjs)
+    const claimVmBtn = $('instance-claim-vm');
+    if (claimVmBtn) claimVmBtn.hidden = !(isPrivateMode() || isTransitoryRoom());
+    const sessionInvBtn = $('session-copy-invite');
+    if (sessionInvBtn) sessionInvBtn.hidden = !isShared || !roomMeta?.inviteUrl;
   };
-  $('app-scope').onchange = () => { scopeChosen = true; syncScopeButtons(); syncWindows(); syncRoomChat(); together?.changed(); updateRoomPills(); };
-  if ($('scope-btn-private')) $('scope-btn-private').onclick = () => {
-    scopeChosen = true; $('app-scope').value = 'private'; syncScopeButtons(); syncWindows(); syncRoomChat(); together?.changed(); updateRoomPills();
-  };
-  if ($('scope-btn-shared')) $('scope-btn-shared').onclick = () => {
-    if (!canWrite()) return;
-    scopeChosen = true; $('app-scope').value = 'shared'; syncScopeButtons(); syncWindows(); syncRoomChat(); together?.changed(); updateRoomPills();
-  };
+  // "Open privately", the launch-time scope choice. In a Shared VM a launcher opens shared; this opens
+  // the same app in this browser instead. In a private VM every window is private already. Null for
+  // a launcher with no private form (Files, Workspace apps, the Puzzles picker).
+  const PI_LAUNCH = { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] }; // dock.mjs's open-pi
+  function privateLaunch(button) {
+    const target = button?.dataset?.launch ? $(button.dataset.launch) : button;
+    if (!target) return null;
+    if (target.id === 'open-local-shell') return () => openTerminal({ shared: false, forceNew: true });
+    if (target.id === 'open-pi') return () => launchProcApp('pi', { ...PI_LAUNCH, forceLocal: true });
+    const app = target.dataset.app;
+    if (app && guiCatalog.some(spec => spec.id === app)) return () => localApps.open(app, { privately: true });
+    return null;
+  }
+  function launchPrivately(button) {
+    const run = sharedScope() && !button.disabled ? privateLaunch(button) : null;
+    if (!run) return false;
+    closeDesktopDock();
+    minimizeWelcome();
+    void Promise.resolve(run()).catch(reportError);
+    return true;
+  }
+  // Right-click, long-press, the Menu key or Shift+F10 on a launcher in a Shared VM: where to open it
+  let closeLaunchMenu = null;
+  function launchMenu(event) {
+    const button = event.target.closest?.('#sidebar .dock-grid > button[id^="open-"], .tb-pinned [data-launch]');
+    if (!button || !sharedScope() || button.disabled || !privateLaunch(button)) return;
+    event.preventDefault();
+    closeLaunchMenu?.({ refocus: false });
+    const name = button.querySelector('.app-name')?.textContent?.trim() || button.getAttribute('aria-label') || 'this app';
+    const anchor = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : button.getBoundingClientRect();
+    closeLaunchMenu = openMenu([
+      { id: 'open-shared', text: 'Open in this Shared VM', run: () => button.click() },
+      { id: 'open-private', text: 'Open privately', run: () => launchPrivately(button) },
+    ], { anchor, label: `Open ${name}`, returnFocus: button, onClose: () => { closeLaunchMenu = null; } });
+  }
+  $('sidebar').addEventListener('contextmenu', launchMenu);
+  document.querySelector('.tb-pinned')?.addEventListener('contextmenu', launchMenu);
 
   let sharedVmDirectoryStats = null;
+  // The public Shared VMs directory (vm-hub-controller.mjs) as a hint on the session popover's launch buttons
   function renderSharedVmStats() {
-    const isShared = sharedScope();
-    const onlineHere = remotePeerCount + 1;
-    const cap = roomMeta?.participantCap ?? (isTransitoryRoom() ? 10 : null);
     const openVms = sharedVmDirectoryStats?.openVms ?? null;
     const totalOnline = sharedVmDirectoryStats?.totalOnline ?? null;
+    const hint = totalOnline > 0 ? `${totalOnline} online across ${openVms} public Shared VM${openVms === 1 ? '' : 's'}`
+      : openVms > 0 ? `${openVms} open public Shared VM${openVms === 1 ? '' : 's'}` : 'Launch a live Shared VM or join a public one';
+    for (const id of ['session-share', 'session-switch-vm']) if ($(id)) $(id).title = hint;
+  }
 
-    const tbBtn = $('tb-vm-switcher');
-    const tbLabel = $('tb-vm-label');
-    const tbStats = $('tb-vm-stats');
-    if (tbBtn && tbLabel && tbStats) {
-      if (isShared) {
-        tbLabel.textContent = 'Shared VM';
-        tbStats.textContent = cap ? `${onlineHere}/${cap} online` : `${onlineHere} online`;
-        tbBtn.dataset.live = 'true';
-        const dirExtra = openVms !== null ? ` · ${openVms} public VM${openVms === 1 ? '' : 's'} (${totalOnline} online)` : '';
-        tbBtn.title = `Switch Shared VM · ${onlineHere} online here${dirExtra}`;
-      } else {
-        tbLabel.textContent = 'Shared VMs';
-        if (totalOnline > 0) {
-          tbStats.textContent = `${totalOnline} online · ${openVms} VM${openVms === 1 ? '' : 's'}`;
-          tbBtn.dataset.live = 'true';
-          tbBtn.title = `${totalOnline} online across ${openVms} public Shared VM${openVms === 1 ? '' : 's'} · Click to join or launch`;
-        } else if (openVms > 0) {
-          tbStats.textContent = `${openVms} open`;
-          tbBtn.dataset.live = 'false';
-          tbBtn.title = `${openVms} open public Shared VM${openVms === 1 ? '' : 's'} · Click to join or launch your own`;
-        } else {
-          tbStats.textContent = 'Try live';
-          tbBtn.dataset.live = 'false';
-          tbBtn.title = 'Launch a live multiplayer Shared VM or join a public one';
-        }
+  // The status bar's one session chip: "Private VM · Share", or "Shared VM" with who is here, and a
+  // warning dot only while the connection is degraded. Its popover holds people, invite, chat and the
+  // connection's detail (together.mjs).
+  const avatarHue = text => { let h = 0; for (const ch of String(text)) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
+  function renderSessionChip() {
+    const chip = $('sb-session');
+    if (!chip) return;
+    const shared = sharedScope();
+    const online = remotePeerCount + 1;
+    const cap = roomMeta?.participantCap ?? (isTransitoryRoom() ? 10 : null);
+    const mode = shared ? 'shared' : 'private';
+    if (chip.dataset.mode !== mode) chip.dataset.mode = mode;
+    const label = shared ? 'Shared VM' : 'Private VM';
+    if ($('sb-session-label').textContent !== label) $('sb-session-label').textContent = label;
+    const net = networkDegraded ? 'warn' : '';
+    if ((chip.dataset.net ?? '') !== net) { if (net) chip.dataset.net = net; else delete chip.dataset.net; }
+    const here = shared ? `${online}${cap ? ` of ${cap}` : ''} here` : '';
+    chip.setAttribute('aria-label', [shared ? `Shared VM, ${here}` : 'Private VM, saved in this browser. Share',
+      networkDegraded ? `connection: ${networkDegraded.label}` : ''].filter(Boolean).join(' · '));
+    chip.title = shared
+      ? `Shared VM · ${here}${networkDegraded ? ` · ${networkDegraded.label}` : ''}`
+      : 'Private VM · saved in this browser. Choose Share to launch or join a Shared VM.';
+    const avatars = $('sb-session-avatars');
+    if (avatars) {
+      const humans = shared ? [{ label: shortWho(), device: session?.publicKeyHex ?? 'me' }, ...people.filter(p => p.kind !== 'agent')] : [];
+      const key = humans.map(p => `${p.device}:${p.label ?? ''}`).join('|');
+      if (avatars.dataset.key !== key) {
+        avatars.dataset.key = key;
+        avatars.replaceChildren(...humans.slice(0, 3).map(p => {
+          const dot = document.createElement('span');
+          dot.className = 'sb-avatar';
+          dot.style.setProperty('--who', `hsl(${avatarHue(p.device)} 52% 42%)`);
+          dot.textContent = (String(p.label ?? '?').trim()[0] ?? '?').toUpperCase();
+          return dot;
+        }), ...(humans.length > 3 ? [Object.assign(document.createElement('span'), { className: 'sb-avatar more', textContent: `+${humans.length - 3}` })] : []));
       }
     }
-    const welcomeStats = $('welcome-vm-stats');
-    if (welcomeStats && openVms !== null) {
-      if (totalOnline > 0) {
-        welcomeStats.textContent = `● ${openVms} public Shared VM${openVms === 1 ? '' : 's'} · ${totalOnline} online now`;
-        welcomeStats.dataset.live = 'true';
-      } else if (openVms > 0) {
-        welcomeStats.textContent = `● ${openVms} open Shared VM${openVms === 1 ? '' : 's'} · Launch yours in 1 click`;
-        welcomeStats.dataset.live = 'false';
-      } else {
-        welcomeStats.textContent = '● Instant P2P Shared VMs · up to 10 online';
-        welcomeStats.dataset.live = 'false';
-      }
-    }
+    const popName = $('session-pop-name');
+    if (popName) popName.textContent = shared ? ($('title')?.textContent?.trim() || 'Shared VM') : 'Private VM';
+    const popSub = $('session-pop-sub');
+    if (popSub) popSub.textContent = shared
+      ? `Shared VM · ${here} · you are ${shortWho()}`
+      : 'Saved in this browser. Only you see it.';
   }
 
   function updateRoomPills() {
@@ -1696,24 +1746,7 @@ const boot = async () => {
         ? `${sharedCount} SHARED LIVE · ${online} ACTIVE`
         : `${online} ACTIVE · READY`;
     }
-    const roomPill = $('room-pill');
-    if (roomPill) {
-      if (sharedScope()) {
-        const online = remotePeerCount + 1;
-        const cap = roomMeta?.participantCap ?? (isTransitoryRoom() ? 10 : null);
-        roomPill.className = '';
-        roomPill.textContent = cap
-          ? `● Shared VM · ${online} / ${cap}`
-          : `● Shared VM · ${online} online`;
-        roomPill.title = cap
-          ? `Shared VM (${online} of ${cap} soft cap · returning participants can rejoin)`
-          : 'You can open shared windows in this workspace';
-      } else {
-        roomPill.className = 'local';
-        roomPill.textContent = '● Private VM · Saved locally';
-        roomPill.title = 'Your private VM is saved locally in this browser and never shared';
-      }
-    }
+    renderSessionChip();
     renderSharedVmStats();
   }
 
@@ -1732,9 +1765,10 @@ const boot = async () => {
     } else if (!signed && anonymousWrite && signInUrl) {
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
-      statusEl.replaceChildren(shortWho() + ' · ', a);
+      statusEl.replaceChildren(a);
     } else {
-      statusEl.textContent = shortWho();
+      // Who you are shows in the session popover; the status bar keeps no standing text.
+      statusEl.replaceChildren();
     }
     if (osUpdate) statusEl.append(statusEl.textContent ? ' · ' : '', osUpdateNote());
     const apps = snapshot.wm?.apps ?? {};
@@ -1749,20 +1783,18 @@ const boot = async () => {
     bindAppBtn('open-pi', 'pi');
     for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = $('open-pi').disabled;
 
-    const scope = $('app-scope');
-    const prevScope = scope.value;
-    scope.querySelector('[value=shared]').disabled = !canWrite();
-    if (!scopeChosen || !canWrite()) {
-      scope.value = !canWrite()
-        ? 'private'
-        : isTransitoryRoom()
-          ? 'shared'
-          : isPrivateFirstDemo()
-            ? 'private'
-            : 'shared';
-    }
+    const prevScope = vmScope;
+    vmScope = !canWrite()
+      ? 'private'
+      : isTransitoryRoom()
+        ? 'shared'
+        // A private-first demo opens private windows for visitors; its administrators curate the
+        // shared windows and apps, so theirs open shared ("Open privately" is one right-click away).
+        : isPrivateFirstDemo() && !administrator
+          ? 'private'
+          : 'shared';
     syncScopeButtons();
-    if (scope.value !== prevScope) syncRoomChat();
+    if (vmScope !== prevScope) syncRoomChat();
     updateRoomPills();
     renderScenes();
   }
@@ -2176,6 +2208,46 @@ const boot = async () => {
       hideTrimTimer = null;
     }
   });
+  // The Shared VMs launcher (vm-hub-controller.mjs), once the desktop is connected
+  function openSharedVms() {
+    closeDesktopDock();
+    if (vmHub) void vmHub.openSharedRoomsHub().catch(reportError);
+    else toast('Shared VMs open once this desktop connects.', { tone: 'info' });
+  }
+  function openChat() {
+    closeDesktopDock();
+    if (!sharedScope() || !window.tendril?.chat) { toast('Chat is available inside Shared VMs.', { tone: 'info' }); return; }
+    window.tendril.chat.open();
+  }
+  function toggleFollowAgent() {
+    followAgent = !followAgent;
+    renderAgentPresence();
+    toast(followAgent ? 'Following the agent across windows and files' : 'Stopped following the agent', { tone: 'ok' });
+  }
+  const openPopover = id => {
+    for (const pop of document.querySelectorAll('.sb-pop:popover-open')) if (pop.id !== id) pop.hidePopover?.();
+    try { $(id)?.showPopover?.(); } catch { /* Already open */ }
+  };
+  // Everything the status bar keeps in popovers is one search away in the command palette (dock.mjs)
+  function paletteCommands() {
+    const shared = sharedScope();
+    const agents = people.filter(p => p.kind === 'agent');
+    const cmd = (icon, label, hint, run, extra = {}) => ({ cat: 'Action', icon, label, hint, run, ...extra });
+    return [
+      cmd('history', 'Time travel · Rewind this computer', 'History', openTimeTravel),
+      cmd('shield', 'Verified locally · What my browser did', 'Trust', () => $('sb-browser-work')?.click()),
+      cmd('rooms', shared ? 'Shared VM · People, invite & connection' : 'Private VM · Share it', 'Session', () => openPopover('people-pop')),
+      shared && roomMeta?.inviteUrl ? cmd('link', 'Copy invite link', 'Shared VM', () => $('session-copy-invite')?.click()) : null,
+      shared && together ? cmd('rooms', 'Invite people · QR code and link', 'Shared VM', () => together.invite()) : null,
+      shared ? cmd('chat', 'Chat with this Shared VM', 'Chat & voice', openChat) : null,
+      shared ? cmd('rooms', followPeers ? 'Stop following others' : 'Follow others', 'Shared VM', () => { followPeers = !followPeers; syncWindows(); }) : null,
+      agents.length ? cmd('agent', followAgent ? 'Stop following the agent' : 'Follow the agent', 'Agent', toggleFollowAgent) : null,
+      agents.length ? cmd('history', 'Review & rewind the agent\'s changes', 'Agent', openTimeTravel) : null,
+      cmd('agent', agents.length ? 'Connect another agent' : 'Connect an agent', 'Agent', () => openConnectAgent()),
+      cmd('palette', 'Settings', 'Settings', () => { setSettingsPanel('settings'); openPopover('settings-pop'); }),
+    ];
+  }
+
   function openConnectAgent() {
     if (!workspaceReady) {
       if (!failed) {
@@ -2209,16 +2281,16 @@ const boot = async () => {
   for (const tab of document.querySelectorAll('#settings-pop [data-pop-tab]')) {
     tab.addEventListener('click', () => setSettingsPanel(tab.dataset.popTab));
   }
-  $('sb-customize')?.addEventListener('click', () => setSettingsPanel('customize'));
-  $('sb-settings')?.addEventListener('click', () => setSettingsPanel('settings'));
+  // One settings popover with two tabs (Customize, Settings): the gear reopens the tab last shown
+  // (Customize at first); the desktop name and Customize open Customize, the palette's Settings opens Settings.
 
   const openCustomizePanel = () => {
     closeDesktopDock();
     setSettingsPanel('customize');
     const pop = $('settings-pop');
-    if (pop?.showPopover) {
-      try { pop.showPopover(); } catch { $('sb-customize')?.click(); }
-    } else $('sb-customize')?.click();
+    if (!pop?.matches?.(':popover-open')) {
+      try { pop?.showPopover?.(); } catch { /* Already shown or detached */ }
+    }
     requestAnimationFrame(() => {
       if (pop) pop.scrollTop = 0;
       $('instance-name')?.focus?.({ preventScroll: true });
@@ -2246,8 +2318,11 @@ const boot = async () => {
   const dock = mountDesktopDock({ getOs: () => os, canWrite, launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
     wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError,
     openConnectAgent,
+    // The palette lists "· private" rows for launchers that can also open privately here
+    openPrivately: button => (sharedScope() && privateLaunch(button) ? () => launchPrivately(button) : null),
     openCustomize: openCustomizePanel,
-    openSharedRooms: () => $('open-shared-rooms')?.click(),
+    openSharedRooms: () => openSharedVms(),
+    commands: paletteCommands,
     toggleTheme: () => {
       const next = appearance.toggleTheme();
       toast(`Switched to ${next} theme`, { tone: 'ok' });
@@ -2263,18 +2338,36 @@ const boot = async () => {
   // Standby card quick actions & desktop right-click context menu
   if ($('widget-customize')) $('widget-customize').onclick = openCustomizePanel;
   if ($('widget-connect-agent')) $('widget-connect-agent').onclick = () => openConnectAgent();
-  if ($('open-connect-agent-top')) $('open-connect-agent-top').onclick = () => { minimizeWelcome(); openConnectAgent(); };
-  if ($('welcome-connect-agent')) $('welcome-connect-agent').onclick = () => { minimizeWelcome(); openConnectAgent(); };
-  if ($('agent-follow-btn')) $('agent-follow-btn').onclick = () => {
-    followAgent = !followAgent;
-    renderAgentPresence();
-    toast(followAgent ? 'Following active agent across windows & files' : 'Stopped following agent', { tone: 'ok' });
+  if ($('widget-shared-rooms')) $('widget-shared-rooms').onclick = () => openSharedVms();
+  // The desktop name opens its details (name, description, look)
+  if ($('sb-desktop-name')) $('sb-desktop-name').onclick = openCustomizePanel;
+  // Session popover: Share (private), switch or launch, chat
+  const hideSessionPop = () => { try { $('people-pop')?.hidePopover?.(); } catch { /* Not open */ } };
+  if ($('session-share')) $('session-share').onclick = () => { hideSessionPop(); openSharedVms(); };
+  if ($('session-switch-vm')) $('session-switch-vm').onclick = () => { hideSessionPop(); openSharedVms(); };
+  if ($('session-chat')) $('session-chat').onclick = () => { hideSessionPop(); openChat(); };
+  // Agent popover: follow, review and rewind its changes, connect another
+  const hideAgentPop = () => { try { $('agent-pop')?.hidePopover?.(); } catch { /* Not open */ } };
+  if ($('agent-follow-btn')) $('agent-follow-btn').onclick = () => toggleFollowAgent();
+  if ($('agent-rewind-btn')) $('agent-rewind-btn').onclick = () => { hideAgentPop(); openTimeTravel(); };
+  if ($('agent-connect-btn')) $('agent-connect-btn').onclick = () => { hideAgentPop(); minimizeWelcome(); openConnectAgent(); };
+  // Welcome's "Things to try": each ticks once tried in this browser (launch-demo and hero-agent run their own launchers)
+  const TRIED = 'chronolog-desktop.tried';
+  const tried = () => { try { return new Set(JSON.parse(localStorage.getItem(TRIED) ?? '[]')); } catch { return new Set(); } };
+  const markTried = (key, set = tried()) => {
+    set.add(key);
+    try { localStorage.setItem(TRIED, JSON.stringify([...set])); } catch { /* Private mode: this view only */ }
+    for (const btn of document.querySelectorAll(`[data-try="${CSS.escape(key)}"]`)) btn.dataset.tried = 'true';
   };
-  if ($('agent-rewind-btn')) $('agent-rewind-btn').onclick = () => {
-    document.querySelector('.tt-trigger')?.click();
-  };
-  if ($('widget-shared-rooms')) $('widget-shared-rooms').onclick = () => $('open-shared-rooms')?.click();
-  if ($('widget-shared-rooms-alt')) $('widget-shared-rooms-alt').onclick = () => $('open-shared-rooms')?.click();
+  for (const key of tried()) for (const btn of document.querySelectorAll(`[data-try="${CSS.escape(key)}"]`)) btn.dataset.tried = 'true';
+  for (const btn of document.querySelectorAll('[data-try]')) {
+    btn.addEventListener('click', () => {
+      markTried(btn.dataset.try);
+      if (btn.dataset.try === 'rewind') openTimeTravel();
+      else if (btn.dataset.try === 'invite') { if (sharedScope() && together) together.invite(); else openSharedVms(); }
+      else if (btn.dataset.try === 'verify') $('sb-browser-work')?.click();
+    });
+  }
   const ctxMenu = $('desk-context-menu');
   const closeCtxMenu = () => { if (ctxMenu && !ctxMenu.hidden) ctxMenu.hidden = true; };
   if (ctxMenu) {
@@ -2298,7 +2391,7 @@ const boot = async () => {
       else if (act === 'files') $('open-files')?.click();
       else if (act === 'preview') $('open-preview')?.click();
       else if (act === 'customize') openCustomizePanel();
-      else if (act === 'rooms') $('open-shared-rooms')?.click();
+      else if (act === 'rooms') openSharedVms();
       else if (act === 'palette') dock.togglePalette();
       else if (act === 'welcome') openWelcome();
     });
@@ -2589,13 +2682,13 @@ const boot = async () => {
     renderPackages=packageShelf({os,session,launch:launchRoomPackage,command:wmCommand,admin:()=>administrator,
       shared:sharedScope,packages:()=>snapshot.wm?.packages??{}});
     $('package-install').onclick=()=>$('package-file').click();
-    // Room Chat is the room's conversation (the agent pipe in `os`), shown by the runtime chat:
+    // Chat is the Shared VM's conversation (the agent pipe in `os`), shown by the runtime chat:
     // @cloud / @local are relays this tab asks, and a file in a message saves to /shared/proposals/.
     const chat = window.tendril?.chat ?? null;
     roomAgent = roomAgents({ configuration, onChange(relays) { chat?.configure({ relays }); } });
     let cloudChecked = false;
     chat?.configure({
-      title: 'Room Chat',
+      title: 'Chat',
       relays: roomAgent.relays(),
       saveFile: reviewedSharedFile({session, submit: submitShared, canWrite}),
       connectAgent() { chat.close(); openConnectAgent(); },
@@ -2631,13 +2724,13 @@ const boot = async () => {
       chat?.configure({
         hidden: false,
         notice: next === 'loading'
-          ? { message: 'Loading room…', disableComposer: true }
+          ? { message: 'Loading Shared VM…', disableComposer: true }
           : next === 'signin'
-            ? { message: 'Sign in to join the room chat.', ...(signInUrl ? { actionLabel: 'Sign in', actionUrl: signInUrl } : {}), disableComposer: true }
+            ? { message: 'Sign in to join the chat.', ...(signInUrl ? { actionLabel: 'Sign in', actionUrl: signInUrl } : {}), disableComposer: true }
             : next === 'no-agent'
               ? {
                   message: 'No agent is connected to this Shared VM yet. Connect your local agent (Claude Code, Antigravity, or Codex) to chat with an AI here.',
-                  actionLabel: 'Connect Agent',
+                  actionLabel: 'Connect an agent',
                   actionKind: 'connect-agent',
                 }
               : null,
@@ -2651,6 +2744,7 @@ const boot = async () => {
       const title = count ? '(' + label + ') ' + customPageTitle : customPageTitle;
       if (document.title !== title) document.title = title;
       $('room-chat-tag').textContent = count ? String(count) : '';
+      if ($('session-chat-tag')) $('session-chat-tag').textContent = count ? String(count) : '';
     };
     if (window.tendril?.chat) {
       showRoomPings(window.tendril.chat.snapshot());
@@ -2739,6 +2833,9 @@ const boot = async () => {
         if (!workspaceReady) {
           workspaceReady = true;
           bootActivity.done();
+          // Once per browser, a coach mark points at the trust shield (trust-ui.mjs); after the Welcome closes
+          const coachTrust = () => { if ($('welcome').hidden) desktopTrust.coachTray(); else $('welcome').addEventListener('welcomechange', coachTrust, { once: true }); };
+          setTimeout(coachTrust, 1500);
           // Warm the OS shell reducer, WASI shell descriptor, VFS /shared dentries & run-lane Worker
           // during browser idle time so the very first cold `ls` runs with 0 cold-download latency.
           if (!savesData()) {
@@ -2950,7 +3047,6 @@ const boot = async () => {
     if (error?.limit?.kind === 'hard-quota' || error?.code === 'do_daily_quota_exceeded') {
       document.removeEventListener('click', queueLaunch, true);
       showOpening('service quota reached · local private apps remain available');
-      $('room-pill').textContent = 'Quota reached';
       reportError(error);
     } else {
       showOpening(discarded ? 'workspace unavailable · queued launches cancelled' : 'workspace unavailable');

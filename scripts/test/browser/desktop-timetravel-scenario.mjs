@@ -11,6 +11,14 @@ import { expect } from '@playwright/test';
 
 const SHELL = '.wm-window.shared[data-win-kind="terminal"]';
 
+// History has no always-on taskbar button: it opens from the command palette ("Time travel").
+async function openHistory(page) {
+  await page.locator('#open-palette').click();
+  await page.locator('#palette-input').fill('Time travel');
+  await page.locator('#palette-list .palette-item', { hasText: 'Time travel' }).first().click();
+  await expect(page.locator('#tt-bar')).toBeVisible();
+}
+
 export async function checkTimeTravel(a, b, { launch }) {
   await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
   await b.waitForFunction(() => window.fixtureReader());
@@ -25,7 +33,7 @@ export async function checkTimeTravel(a, b, { launch }) {
   await run('rm -rf ~/project; ls ~/project 2>&1 | head -1; echo gone-1', /\ngone-1\r?\n/);
 
   // History: the bar opens on now, with the moments so far
-  await a.locator('#tt-toggle').click();
+  await openHistory(a);
   const bar = a.locator('#tt-bar');
   const output = bar.locator('output');
   await expect(output).toHaveText(/^Now · \d+ moments$/u, { timeout: 30_000 });
@@ -87,7 +95,7 @@ export async function checkTimeTravel(a, b, { launch }) {
 // Fork this computer now, change main, and Compare: the fork has what main had, not the change.
 // The fork is recorded on the page, so Bob opens it from its link.
 async function forkAndCompare(a, b, run) {
-  await a.locator('#tt-toggle').click();
+  await openHistory(a);
   await a.locator('#tt-bar [data-action="tt-forks"]').click();
   const dialog = a.locator('dialog[open]', { hasText: 'Forks of this computer' });
   await dialog.locator('[data-action="tt-fork-now"]').click();
@@ -100,7 +108,7 @@ async function forkAndCompare(a, b, run) {
   await dialog.getByRole('button', { name: 'Close' }).click();
   await a.locator('#tt-bar').getByRole('button', { name: 'Close history' }).click();
   await run('echo only-in-main > ~/after-fork.txt; echo wrote-2', /\nwrote-2\r?\n/);
-  await a.locator('#tt-toggle').click();
+  await openHistory(a);
   await a.locator('#tt-bar [data-action="tt-forks"]').click();
   await a.locator('dialog[open] .tt-fork', { hasText: label }).getByRole('button', { name: 'Compare with main' }).click();
   const compare = a.locator(`dialog[open][data-compare="Main|${label}"]`);

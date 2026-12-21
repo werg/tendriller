@@ -106,7 +106,9 @@ export async function checkEgress(a, b, { launch }) {
   await expect(dialog(b)).toHaveCount(0);
 
   // What Ada allowed, and Revoke.
-  await a.locator('#net-pill').click();
+  // The connection details live in the session chip's popover, under its Connection row
+  await a.locator('#sb-session').click();
+  if (await a.locator('#net-pill').getAttribute('aria-expanded') !== 'true') await a.locator('#net-pill').click();
   await a.locator('#net-pop').getByRole('button', { name: 'Network access you allowed…' }).click();
   await expect(dialog(a).locator('.egress-approvals')).toContainText('pypi.org');
   await expect(dialog(a).locator('.egress-approvals')).not.toContainText('files.pythonhosted.org');

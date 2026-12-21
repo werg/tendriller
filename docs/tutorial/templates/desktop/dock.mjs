@@ -14,8 +14,8 @@ export function closeDesktopDock() {
 
 export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWorkspace,
   wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError = () => {},
-  openConnectAgent = () => {}, openTerminal,
-  openCustomize = null, openSharedRooms = null, toggleTheme = null, showDesktop = null,
+  openConnectAgent = () => {}, openTerminal, openPrivately = () => null,
+  openCustomize = null, openSharedRooms = null, toggleTheme = null, showDesktop = null, commands = () => [],
   getTour, setTour, setFocused, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
   // "New Terminal" always opens a fresh terminal in the active scope (private or shared).
   $('open-local-shell').onclick = () => {
@@ -115,19 +115,27 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   let paletteSeq = 0;
 
   function buildStaticPaletteItems() {
-    const items = [...document.querySelectorAll('#sidebar .dock-grid > button[id^="open-"]')]
-      .filter(button => !button.hidden && !button.disabled)
-      .map(button => ({
-        cat: 'App',
-        icon: button.querySelector('.app-icon')?.dataset?.icon || 'app',
-        label: button.querySelector('.app-name')?.textContent?.trim() || button.textContent.trim(),
-        hint: button.closest('.drawer-cat')?.querySelector('h3')?.textContent?.replace(/\s*\d+$/u, '').trim() || '',
-        run: () => button.click(),
-      }));
+    const launchers = [...document.querySelectorAll('#sidebar .dock-grid > button[id^="open-"]')]
+      .filter(button => !button.hidden && !button.disabled);
+    const appItem = button => ({
+      cat: 'App',
+      icon: button.querySelector('.app-icon')?.dataset?.icon || 'app',
+      label: button.querySelector('.app-name')?.textContent?.trim() || button.textContent.trim(),
+      hint: button.closest('.drawer-cat')?.querySelector('h3')?.textContent?.replace(/\s*\d+$/u, '').trim() || '',
+      run: () => button.click(),
+    });
+    const items = launchers.map(appItem);
+    // In a Shared VM an app opens shared; its "· private" row opens it in this browser instead
+    for (const button of launchers) {
+      const run = openPrivately(button);
+      if (run) items.push({ ...appItem(button), label: appItem(button).label + ' · private', hint: 'Open privately', run });
+    }
     const allWins = getWindows();
     if (openSharedRooms) items.push({ cat: 'Action', icon: 'rooms', label: 'Shared VMs · Join or Launch', hint: 'Multiplayer VM', run: () => openSharedRooms() });
     if (openCustomize) items.push({ cat: 'Action', icon: 'palette', label: 'Customize OS · Wallpaper, Theme & Name', hint: 'Appearance', run: () => openCustomize() });
     if (toggleTheme) items.push({ cat: 'Action', icon: 'palette', label: 'Toggle Dark / Light Theme', hint: 'Theme', run: () => toggleTheme() });
+    // What the status bar keeps in popovers (session, agent, trust, time travel) is one search away here.
+    try { items.push(...commands().filter(Boolean)); } catch (error) { reportError(error); }
     if (allWins.length > 0 && showDesktop) items.push({ cat: 'Action', icon: 'home', label: 'Show Desktop (Minimize all windows)', hint: 'Windows', run: () => showDesktop() });
     if (allWins.length > 1 && toggleLayout) items.push({ cat: 'Action', icon: 'app', label: 'Switch Side-by-Side / Focus Layout', hint: 'Layout', run: () => toggleLayout() });
     items.push({ cat: 'Help', icon: 'home', label: 'Welcome to Chronolog OS', hint: '', run: () => openWelcome() });
@@ -167,7 +175,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       btn.append(ico, lbl, cat, hint);
       btn.onclick = () => {
         closePalette();
-        if (item.cat !== 'Help') minimizeWelcome();
+        if (item.cat !== 'Help' && !item.keepWelcome) minimizeWelcome();
         item.run();
       };
       return btn;

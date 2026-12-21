@@ -88,7 +88,7 @@ export function createVmHubController(ctx) {
     const copyUrl = () => roomMeta?.visibility === 'closed'
       ? (roomMeta.inviteUrl || location.href)
       : (roomMeta?.bareUrl || roomMeta?.inviteUrl || location.href);
-    for (const btnId of ['copy-room-invite', 'instance-copy-invite']) {
+    for (const btnId of ['session-copy-invite', 'instance-copy-invite']) {
       const btn = $(btnId);
       if (!btn) continue;
       btn.onclick = () => {
@@ -199,7 +199,7 @@ export function createVmHubController(ctx) {
       if (!confirm('Reset your Private VM? This clears your local persisted files, terminal state, and customizations in this browser.')) return;
       resetPrivateBtn.disabled = true;
       try {
-        await activity.track('Private VM', () => ensureLocalSandboxBranch().reset(), { detail: 'Resetting local workspace…' });
+        await activity.track('Private VM', () => ensureLocalSandboxBranch().reset(), { detail: 'Resetting your private VM…' });
         saveCachedPrivateMeta(null);
         clearSavedPrivateWindows();
         metaFormDirty = false;
@@ -318,6 +318,26 @@ export function createVmHubController(ctx) {
     return data;
   };
 
+  // Settings → "Keep as my VM": the permanent owned copy (the fork provider opens it in a new tab)
+  const claimVmBtn = $('instance-claim-vm');
+  if (claimVmBtn) {
+    claimVmBtn.addEventListener('click', async () => {
+      if (!signedIn()) {
+        const url = getSignInUrl();
+        if (url) { location.href = url; return; }
+      }
+      claimVmBtn.disabled = true;
+      try {
+        await claimPermanentVm();
+        toast('Your permanent VM is ready', { tone: 'ok' });
+      } catch (err) {
+        toast(err?.message || 'Could not keep this VM', { tone: 'warn' });
+      } finally {
+        claimVmBtn.disabled = false;
+      }
+    });
+  }
+
   const openSharedRoomsHub = async () => {
     closeDesktopDock();
     if (!sharedRoomsHub) {
@@ -343,10 +363,11 @@ export function createVmHubController(ctx) {
     sharedRoomsHub.open();
   };
 
-  for (const triggerId of ['open-shared-rooms', 'tb-vm-switcher', 'open-shared-rooms-drawer', 'hero-try-shared-vm', 'welcome-choose-shared-vm', 'hero-shared-rooms', 'welcome-start-shared', 'settings-open-rooms']) {
+  // The status bar's session popover, palette, widget and context menu open it through page.mjs (openSharedVms)
+  for (const triggerId of ['open-shared-rooms-drawer', 'hero-try-shared-vm', 'settings-open-rooms']) {
     const btn = $(triggerId);
     if (btn) btn.addEventListener('click', () => {
-      if (triggerId === 'hero-try-shared-vm' || triggerId === 'welcome-choose-shared-vm' || triggerId === 'hero-shared-rooms' || triggerId === 'welcome-start-shared') minimizeWelcome();
+      if (triggerId === 'hero-try-shared-vm') minimizeWelcome();
       if (triggerId === 'settings-open-rooms') try { $('settings-pop')?.hidePopover?.(); } catch {}
       void openSharedRoomsHub().catch(reportError);
     });

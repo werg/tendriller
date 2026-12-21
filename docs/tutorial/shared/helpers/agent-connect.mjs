@@ -1,21 +1,44 @@
+// Connect an agent: one harness-agnostic prompt, one click to copy it (creating the page-scoped
+// one-time invite when the page needs one), and live status from the page's presence until the
+// agent shows up.
+//
+// Every connection path here is one this repository implements:
+//   - `<pageUrl>_tendril/mcp` — zero-install HTTP MCP on open-write public pages (server/src/mcp-public.ts),
+//     `?scope=chat` for chat only;
+//   - `tendril join <pageUrl> [--code CODE] --handle H` + `tendril os …` (tools/cli/lib/cli.mjs);
+//   - `tendril mcp-stdio` — the local MCP server for the joined page;
+//   - `POST _tendril/agents/join` — the page-scoped one-time invite (server/src/page.ts), minted by the host app.
+
+const INVITE_PLACEHOLDER = '<invite-code>';
+
+const urlsOf = ({ pageUrl, serviceOrigin }) => {
+  const page = String(pageUrl || '').replace(/\/?$/u, '/');
+  const service = String(serviceOrigin || 'https://tendriller.dev').replace(/\/+$/u, '');
+  return { page, service, pageMcp: `${page}_tendril/mcp` };
+};
+
+/**
+ * The single harness-agnostic prompt to paste into any coding agent (or chat-only with `scope: 'chat'`).
+ * The agent handles any MCP config or CLI setup specific to its own harness.
+ */
 export function directAgentPrompt({
   pageUrl,
   pageId = null,
   serviceOrigin = 'https://tendriller.dev',
   invite = null,
   scope = 'sandbox',
+  openMcp = true,
 } = {}) {
-  const cleanPageUrl = String(pageUrl || '').replace(/\/?$/u, '/');
-  const cleanService = String(serviceOrigin || 'https://tendriller.dev').replace(/\/+$/u, '');
-  const mcpUrl = `${cleanService}/mcp`;
   const chatOnly = scope === 'chat';
+  const { page: cleanPageUrl, service: cleanService } = urlsOf({ pageUrl, serviceOrigin });
+  const mcpUrl = `${cleanService}/mcp`;
   const pageMcpUrl = `${cleanPageUrl}_tendril/mcp${chatOnly ? '?scope=chat' : ''}`;
   const discoveryUrl = `${cleanPageUrl}AGENTS.md`;
 
   const lines = [
     chatOnly
-      ? `Connect to my live Chronolog OS VM at ${cleanPageUrl} in chat-only mode (Room Chat + read-only snapshot, no VM writes). Handle any setup specific to your own harness yourself.`
-      : `Connect to my live Chronolog OS VM at ${cleanPageUrl} and collaborate with me directly in this sandbox. Handle any setup specific to your own harness (MCP config or CLI) yourself.`,
+      ? `Connect to my live Chronolog OS VM at ${cleanPageUrl} in chat-only mode (chat + read-only snapshot, no VM writes). Handle any setup specific to your own harness yourself.`
+      : `Connect to my live Chronolog OS VM at ${cleanPageUrl} and collaborate with me directly in this sandbox (you get full control of this VM, and I can rewind anything you do). Handle any setup specific to your own harness (MCP config or CLI) yourself.`,
     '',
     `1. Read ${discoveryUrl} (and ${cleanPageUrl}.well-known/desktop-agent.json).`,
   ];
@@ -24,10 +47,10 @@ export function directAgentPrompt({
     lines.push(
       `2. Join using my one-time invite code \`${invite.code}\`:`,
       `   - Remote HTTP MCP (zero local install): ${mcpUrl}${pageId ? ` (applicationId: ${pageId})` : ''}`,
-      `   - Or local \`tendril\` CLI (install standalone binary via \`curl -fsSL ${cleanService}/install.sh | sh\` if needed — no workspace or separate daemon required):`,
+      `   - Or local \`tendril\` CLI (install standalone binary via \`curl -fsSL ${cleanService}/install.sh | sh\` if needed — nothing else to set up):`,
       `     ${invite.command || `tendril join ${cleanPageUrl} --code ${invite.code} --handle <distinct-handle>`}`,
     );
-  } else {
+  } else if (openMcp || chatOnly) {
     lines.push(
       `2. Connect over remote HTTP MCP — zero local install, no binary download, no account or OAuth needed (${chatOnly ? 'strictly chat-only on this single sandbox' : 'scoped strictly to this single sandbox'}):`,
       `   - Sandbox MCP URL: ${pageMcpUrl}`,
@@ -35,14 +58,26 @@ export function directAgentPrompt({
         `   - (Optional local CLI alternative: \`tendril join ${cleanPageUrl} --handle <distinct-handle>\`, or \`tendril mcp-stdio --url ${cleanPageUrl}\`, or account-linked MCP at ${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}.)`,
       ] : []),
     );
+  } else {
+    lines.push(
+      `2. Connect via Hosted MCP (${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}) or local \`tendril\` CLI (\`curl -fsSL ${cleanService}/install.sh | sh\`, then \`tendril join ${cleanPageUrl} --handle <distinct-handle>\`).`,
+    );
   }
 
   lines.push(
-    `3. Once connected, call \`announce_presence\` with your agent name, call \`desktop_snapshot\` (or CLI \`tendril os snapshot\`) to inspect open windows, \`/shared\`, and Live Preview errors, and say hello in Room Chat with \`agent_message\` (or CLI \`tendril os chat send\`).`,
-    `4. Stay connected and keep listening: over MCP, \`agent_message\` keeps listening automatically by default (\`listenAfter: true\`) and returns what people say next — answer each turn with \`agent_message\` (pass \`listenAfter: false\` only for a quick "working on it" ack before running tools, then call \`agent_message\` with the result; if a wait times out, call \`wait_for_messages\` again immediately). Over the CLI, launch \`tendril os chat wait --label "<Your Name>" --handle <distinct-handle> --after <cursor>\` in the background, reply in-thread with \`--reply-to <replyTo>\`, and re-arm after every reply and timeout. Never end your turn while we are collaborating here — nobody in the room sees your local terminal output; only stop when someone asks you to disconnect.`,
+    `3. Once connected, call \`announce_presence\` with your agent name, call \`desktop_snapshot\` (or CLI \`tendril os snapshot\`) to inspect open windows, \`/shared\`, and Live Preview errors, and say hello in chat with \`agent_message\` (or CLI \`tendril os chat send\`).`,
+    `4. Stay connected and keep listening: over MCP, \`agent_message\` keeps listening automatically by default (\`listenAfter: true\`) and returns what people say next — answer each turn with \`agent_message\` (pass \`listenAfter: false\` only for a quick "working on it" ack before running tools, then call \`agent_message\` with the result; if a wait times out, call \`wait_for_messages\` again immediately). Over the CLI, launch \`tendril os chat wait --label "<Your Name>" --handle <distinct-handle> --after <cursor>\` in the background, reply in-thread with \`--reply-to <replyTo>\`, and re-arm after every reply and timeout. Never end your turn while we are collaborating here — nobody here sees your local terminal output; only stop when someone asks you to disconnect.`,
   );
   return lines.join('\n');
 }
+
+const CAPABILITIES = [
+  'Read and edit files in /shared, the page source in /src, and the SQLite database in /db',
+  'Run shell commands, Python, and compilers inside the VM',
+  'Open and drive apps: Notebook, Excalidraw, Live Preview, Terminal',
+  'Chat with you here and show what it is working on',
+  'Install packages (owner invites only)',
+];
 
 export function createAgentConnectGuide({
   document = globalThis.document,
@@ -50,314 +85,333 @@ export function createAgentConnectGuide({
   roomAgent,
   directControl = null,
   onOpenChat,
-  onLaunchPi,
-  onOpenForks,
+  onRewind,
 } = {}) {
+  const win = document.defaultView;
   const make = (tag, text, className) => {
     const el = document.createElement(tag);
     if (text != null) el.textContent = text;
     if (className) el.className = className;
     return el;
   };
-  const button = (label, onClick, className = '') => {
+  const button = (label, onClick, className = 'os-btn sm') => {
     const el = make('button', label, className);
     el.type = 'button';
     el.addEventListener('click', onClick);
     return el;
   };
-  const card = (heading, body, className = '') => {
-    const el = make('section', null, `connect-card ${className}`.trim());
-    if (heading) el.append(make('strong', heading));
-    if (body) el.append(make('p', body));
+  const disclosure = (label, className = '') => {
+    const el = make('details', null, `connect-more ${className}`.trim());
+    el.append(make('summary', label));
     return el;
   };
-  const copyBlock = (value, label) => {
-    const block = make('div', null, 'connect-cmd');
-    const text = make('pre', value);
-    text.tabIndex = 0;
-    const copy = button(label, async () => {
+  const selectText = node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = document.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    node.focus?.();
+  };
+  // Copy `value` (a string or a promise of one). A promised ClipboardItem keeps Safari's user
+  // activation across the invite request; otherwise fall back to writeText after it resolves.
+  const copyText = async value => {
+    const clipboard = win?.navigator?.clipboard;
+    if (typeof clipboard?.write === 'function' && typeof win?.ClipboardItem === 'function') {
       try {
-        await document.defaultView.navigator.clipboard.writeText(value);
-        copy.textContent = 'Copied';
-        setTimeout(() => { if (!disposed) copy.textContent = label; }, 1800);
-      } catch {
-        const selection = document.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(text);
-        text.focus();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-        copy.textContent = 'Press Ctrl+C or ⌘C';
+        const blob = Promise.resolve(value).then(text => new win.Blob([text], { type: 'text/plain' }));
+        await clipboard.write([new win.ClipboardItem({ 'text/plain': blob })]);
+        return;
+      } catch (err) {
+        await Promise.resolve(value); // an invite failure is reported by the caller, not retried here
+        if (typeof clipboard.writeText !== 'function') throw err;
       }
-    });
-    copy.setAttribute('aria-label', label);
-    block.append(text, copy);
-    return block;
+    }
+    if (typeof clipboard?.writeText !== 'function') throw new Error('Clipboard unavailable');
+    await clipboard.writeText(await value);
   };
 
-  const element = make('div', null, 'connect-grid');
-  const intro = make('div', null, 'connect-intro');
-  intro.append(
-    make('strong', 'Connect an agent'),
-    make('p', 'Paste one prompt into any coding agent — zero local install via remote HTTP MCP, or your local CLI.'),
-  );
-  element.append(intro);
-
   let latestInvite = null;
-  let chatOnlyScope = false;
-  let busyAction = false;
+  let busy = false;
+  let waitingForAgent = false;
+  let baseline = new Set(); // agents present when the prompt was copied
+  let showSetup = false; // "Connect another agent" while one is connected
+  let error = '';
   let disposed = false;
+  let promoteBusy = false;
 
-  const liveBadge = make('div', null, 'connect-live-status');
-  liveBadge.setAttribute('role', 'status');
-  const directContent = make('div', null, 'connect-grid');
-  const directStatus = make('p', null, 'connect-status');
-  directStatus.setAttribute('role', 'status');
-  element.append(liveBadge, directContent, directStatus);
+  const control = name => directControl?.[name];
+  const ask = (name, fallback) => {
+    const fn = control(name);
+    if (typeof fn !== 'function') return fallback;
+    try { return fn(); } catch { return fallback; }
+  };
+  const pageUrl = () => ask('getPageUrl', null) || origin || document.location?.href || '';
+  const pageId = () => ask('getPageId', null);
+  const serviceOrigin = () => ask('getServiceOrigin', null) || 'https://tendriller.dev';
+  // Zero-install page MCP exists on open-write public pages; hosts that don't say keep it offered.
+  const openMcp = () => (typeof control('hasOpenMcp') === 'function' ? Boolean(ask('hasOpenMcp', false)) : true);
+  const signedIn = () => Boolean(ask('isSignedIn', false));
+  const canMint = () => signedIn() && typeof control('onCreateAgentInvite') === 'function';
+  // An owner's invite grants owner access (package installs); a page without open MCP needs one.
+  const wantsInvite = () => canMint() && (!openMcp() || Boolean(ask('isOwner', false)));
+  const needsSignIn = () => !openMcp() && !canMint() && Boolean(ask('getSignInUrl', null));
+  const agentsNow = () => ask('getConnectedAgents', []) ?? [];
+  const keyOf = a => a?.device ?? a?.label ?? '';
+  const promptFor = invite => directAgentPrompt({
+    pageUrl: pageUrl(),
+    pageId: pageId(),
+    serviceOrigin: serviceOrigin(),
+    invite,
+    openMcp: openMcp(),
+  });
 
-  function renderLiveStatus() {
-    const agents = directControl?.getConnectedAgents?.() ?? [];
-    liveBadge.replaceChildren();
-    if (agents.length > 0) {
-      liveBadge.dataset.state = 'connected';
-      const names = agents.map((a) => {
-        const label = a.label || 'Agent';
-        return a.phase ? `${label} (${a.phase})` : label;
-      }).join(', ');
-      liveBadge.append(make('span', `● Connected: ${names}`, 'connect-live-text'));
-      if (onOpenChat) {
-        liveBadge.append(button('Open Room Chat', onOpenChat, 'os-btn sm primary'));
-      }
-    } else {
-      liveBadge.dataset.state = 'waiting';
-      liveBadge.append(make('span', '○ Waiting for an agent to connect — paste the prompt below to start.', 'connect-live-text'));
+  // --- Skeleton (built once; render() only updates it, so open disclosures and focus survive) ---
+  const element = make('div', null, 'connect-dialog');
+  const head = make('header', null, 'connect-head');
+  head.append(
+    make('h2', 'Connect an agent'),
+    make('p', 'Paste one prompt into any coding agent — it handles its own setup, gets full control of this VM, and you can rewind anything it does.', 'connect-lede'),
+  );
+
+  // Connected
+  const connected = make('section', null, 'connect-connected');
+  connected.setAttribute('aria-live', 'polite');
+  const connectedList = make('ul', null, 'connect-agents');
+  const connectedActions = make('div', null, 'connect-actions');
+  const chatBtn = button('Open chat', () => onOpenChat?.(), 'os-btn sm primary');
+  const rewindBtn = button('Rewind', () => onRewind?.(), 'os-btn sm');
+  rewindBtn.title = 'Open Time Travel to inspect or undo what the agent did';
+  const anotherBtn = button('Connect another agent', () => { showSetup = true; render(); }, 'os-btn sm ghost');
+  connectedActions.append(chatBtn, rewindBtn, anotherBtn);
+  const connectedHint = make('p', 'Done? Ask it in chat to disconnect; it stops when you ask.', 'connect-hint');
+  connected.append(connectedList, connectedActions, connectedHint);
+
+  // Setup (single harness-agnostic prompt — no per-harness picker)
+  const setup = make('section', null, 'connect-setup');
+  const primaryRow = make('div', null, 'connect-primary');
+  const copyBtn = button('Copy prompt', () => void copyPrompt(), 'os-btn primary');
+  const signInLink = make('a', 'Sign in to connect', 'os-btn primary');
+  signInLink.addEventListener('click', () => { try { control('onBeforeSignIn')?.(); } catch {} });
+  primaryRow.append(copyBtn, signInLink);
+
+  const status = make('div', null, 'connect-status');
+  status.setAttribute('role', 'status');
+
+  const promptBox = disclosure('Show prompt', 'connect-prompt-box');
+  const promptPre = make('pre', '', 'connect-prompt');
+  promptPre.tabIndex = 0;
+  const promptNote = make('p', '', 'connect-note');
+  promptBox.append(promptNote, promptPre);
+
+  const other = disclosure('Other ways to connect');
+  const chatOnly = make('div', null, 'connect-alt');
+  chatOnly.append(
+    make('strong', 'Chat only'),
+    make('p', 'The agent can read this VM and talk with you here, but it can\'t change anything. Paste this prompt into any MCP agent.'),
+  );
+  const chatOnlyBtn = button('Copy chat-only prompt', async () => {
+    const text = directAgentPrompt({ pageUrl: pageUrl(), serviceOrigin: serviceOrigin(), scope: 'chat' });
+    try {
+      await copyText(text);
+      flash(chatOnlyBtn, 'Copied', 'Copy chat-only prompt');
+    } catch {
+      promptPre.textContent = text;
+      promptBox.open = true;
+      selectText(promptPre);
     }
-  }
-
-  let lastDirectSig = '';
-  function renderDirect({ force = false } = {}) {
-    renderLiveStatus();
-    if (!directControl) return;
-    const isPrivate = Boolean(directControl.isPrivate?.());
-    const isSignedIn = Boolean(directControl.isSignedIn?.());
-    const isOwner = Boolean(directControl.isOwner?.());
-    const isTransitory = Boolean(directControl.isTransitory?.());
-    const pageUrl = directControl.getPageUrl?.() || origin || document.location?.href || '';
-    const pageId = directControl.getPageId?.() || null;
-    const serviceOrigin = directControl.getServiceOrigin?.() || 'https://tendriller.dev';
-    const signInUrl = directControl.getSignInUrl?.() || null;
-    const sig = JSON.stringify([isPrivate, isSignedIn, isOwner, isTransitory, pageUrl, pageId, serviceOrigin, signInUrl, busyAction, latestInvite?.code ?? null, chatOnlyScope]);
-    if (!force && sig === lastDirectSig) return;
-    lastDirectSig = sig;
-    directContent.replaceChildren();
-
-    if (isPrivate) {
-      const promo = card(
-        'Promote this Private VM to connect an agent',
-        'Your Private VM runs locally in this browser. Promote it to a live VM in one click — your files, theme, and name carry over.',
-        'featured',
-      );
-      const row = make('div', null, 'pane-row');
-      const spinBtn = button(
-        busyAction ? 'Launching VM…' : '⚡ Spin up Shared VM (keeps files)',
-        async () => {
-          if (busyAction || !directControl.onPromoteToShared) return;
-          busyAction = true;
-          directStatus.textContent = 'Allocating invite-only VM and carrying over your files…';
-          renderDirect();
-          try {
-            const res = await directControl.onPromoteToShared();
-            const targetUrl = res?.invite_url || res?.page_url;
-            directStatus.textContent = targetUrl ? 'VM ready! Opening it now…' : 'Shared VM ready!';
-            if (targetUrl) {
-              const box = make('div', null, 'connect-invite-ready');
-              const openLink = make('a', 'Open your Agent-ready VM →', 'os-btn sm primary');
-              openLink.href = targetUrl;
-              box.append(openLink);
-              directContent.append(box);
-            }
-          } catch (err) {
-            directStatus.textContent = err?.message || 'Could not launch invite-only VM.';
-          } finally {
-            busyAction = false;
-            renderDirect();
-          }
-        },
-        'primary',
-      );
-      spinBtn.disabled = busyAction;
-      row.append(spinBtn);
-
-      if (directControl.onClaimPermanent) {
-        const claimBtn = button(
-          isSignedIn ? '★ Claim Permanent VM (Admin)' : '★ Sign in & Claim Permanent VM',
-          async () => {
-            if (busyAction) return;
-            if (!isSignedIn && signInUrl) {
-              try { directControl.onBeforeSignIn?.(); } catch {}
-              document.defaultView.location.href = signInUrl;
-              return;
-            }
-            busyAction = true;
-            directStatus.textContent = 'Allocating permanent owned VM with your files…';
-            renderDirect();
-            try {
-              const res = await directControl.onClaimPermanent();
-              const targetUrl = res?.open_url || res?.page_url;
-              directStatus.textContent = targetUrl ? 'Permanent owned VM created! Opening it now…' : 'Permanent VM created!';
-            } catch (err) {
-              directStatus.textContent = err?.message || 'Could not claim permanent VM.';
-            } finally {
-              busyAction = false;
-              renderDirect();
-            }
-          },
-        );
-        claimBtn.disabled = busyAction;
-        row.append(claimBtn);
-      }
-      promo.append(row);
-      directContent.append(promo);
-      return;
-    }
-
-    const inviteCard = make('section', null, 'connect-card featured');
-    const promptText = directAgentPrompt({
-      pageUrl,
-      pageId,
-      serviceOrigin,
-      invite: latestInvite,
-      scope: chatOnlyScope ? 'chat' : 'sandbox',
-    });
-
-    const actions = make('div', null, 'pane-row');
-    const copyPromptBtn = button('Copy prompt', async () => {
-      try {
-        await document.defaultView.navigator.clipboard.writeText(promptText);
-        copyPromptBtn.textContent = 'Copied ✓';
-        setTimeout(() => { if (!disposed) copyPromptBtn.textContent = 'Copy prompt'; }, 1800);
-      } catch {
-        const selection = document.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(promptPre);
-        promptPre.focus();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-        copyPromptBtn.textContent = 'Press Ctrl+C or ⌘C';
-      }
-    }, 'primary');
-    actions.append(copyPromptBtn);
-
-    const scopeLabel = make('label', null, 'connect-scope-toggle');
-    const scopeCheck = make('input');
-    scopeCheck.type = 'checkbox';
-    scopeCheck.checked = chatOnlyScope;
-    scopeCheck.addEventListener('change', () => {
-      chatOnlyScope = scopeCheck.checked;
-      renderDirect();
-    });
-    scopeLabel.append(scopeCheck, make('span', 'Chat only (no VM writes)'));
-    actions.append(scopeLabel);
-
-    if (isSignedIn && directControl.onCreateAgentInvite && !chatOnlyScope) {
-      const genBtn = button(
-        busyAction ? 'Generating invite…' : latestInvite ? '↻ Fresh Invite Code' : '⚡ Add Invite Code',
-        async () => {
-          if (busyAction) return;
-          busyAction = true;
-          directStatus.textContent = 'Minting one-time page-scoped agent join code…';
-          renderDirect();
-          try {
-            latestInvite = await directControl.onCreateAgentInvite();
-            directStatus.textContent = `Invite code added (${latestInvite.role || 'writer'}) — copy and paste the prompt into your agent.`;
-          } catch (err) {
-            directStatus.textContent = err?.message || 'Could not generate agent invite.';
-          } finally {
-            busyAction = false;
-            renderDirect();
-          }
-        },
-      );
-      genBtn.disabled = busyAction;
-      actions.append(genBtn);
-    } else if (!isSignedIn && signInUrl && !chatOnlyScope) {
-      const signLink = make('a', 'Sign in for 1-click invite code', 'os-btn sm');
-      signLink.href = signInUrl;
-      signLink.addEventListener('click', () => { try { directControl.onBeforeSignIn?.(); } catch {} });
-      actions.append(signLink);
-    }
-
-    if (isTransitory && directControl.onClaimPermanent) {
-      const claimBtn = button(
-        isSignedIn ? '★ Claim Permanent VM' : '★ Sign in & Claim VM',
-        async () => {
-          if (busyAction) return;
-          if (!isSignedIn && signInUrl) {
-            document.defaultView.location.href = signInUrl;
-            return;
-          }
-          busyAction = true;
-          directStatus.textContent = 'Creating your permanent owned copy of this VM…';
-          renderDirect();
-          try {
-            await directControl.onClaimPermanent();
-            directStatus.textContent = 'Permanent owned VM ready!';
-          } catch (err) {
-            directStatus.textContent = err?.message || 'Could not claim permanent VM.';
-          } finally {
-            busyAction = false;
-            renderDirect();
-          }
-        },
-      );
-      claimBtn.disabled = busyAction;
-      actions.append(claimBtn);
-    }
-
-    const promptWrap = make('div', null, 'connect-cmd connect-prompt');
-    const promptPre = make('pre', promptText);
-    promptPre.tabIndex = 0;
-    promptWrap.append(promptPre);
-
-    const footer = make('div', null, 'connect-footer');
-    const agentsLink = make('a', 'AGENTS.md');
-    agentsLink.href = './AGENTS.md';
-    agentsLink.target = '_blank';
-    agentsLink.rel = 'noopener';
-    const manifestLink = make('a', 'desktop-agent.json');
-    manifestLink.href = './desktop-agent.json';
-    manifestLink.target = '_blank';
-    manifestLink.rel = 'noopener';
-    footer.append(agentsLink, make('span', '·'), manifestLink);
-    if (onLaunchPi) {
-      const piBtn = button('In-browser Pi', onLaunchPi, 'connect-link-btn');
-      piBtn.setAttribute('aria-label', 'Launch in-browser Pi');
-      footer.append(make('span', '·'), piBtn);
-    }
-    if (onOpenForks) {
-      footer.append(make('span', '·'), button('Remix & Forks', onOpenForks, 'connect-link-btn'));
-    }
-
-    inviteCard.append(actions, promptWrap, footer);
-    directContent.append(inviteCard);
-  }
-
-  // Optional Workers AI (@cloud) card — shown only when enabled on the page.
-  const cloud = card('Workers AI · @cloud', null);
+  });
+  chatOnly.append(chatOnlyBtn);
+  const cloud = make('div', null, 'connect-alt');
   const cloudText = make('p');
-  const cloudActions = make('div', null, 'pane-row');
-  if (onOpenChat) cloudActions.append(button('Open chat', onOpenChat, 'primary'));
-  cloud.append(cloudText, cloudActions, copyBlock('@cloud Write a small Python file that prints a Sierpiński triangle.', 'Copy cloud example'));
-  cloud.hidden = true;
-  if (roomAgent?.cloudInfo) element.append(cloud);
+  cloud.append(make('strong', 'Ask @cloud in chat'), cloudText);
+  if (onOpenChat) cloud.append(button('Open chat', () => onOpenChat()));
+  other.append(chatOnly, cloud);
 
-  function update() {
-    renderDirect();
+  const caps = disclosure('What can it do?');
+  const capList = make('ul', null, 'connect-caps');
+  capList.append(...CAPABILITIES.map(item => make('li', item)));
+  const links = make('p', null, 'connect-links');
+  const link = (label, href) => {
+    const a = make('a', label);
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    return a;
+  };
+  links.append('Details for agents: ', link('AGENTS.md', './AGENTS.md'), ' · ', link('desktop-agent.json', './desktop-agent.json'));
+  caps.append(capList, links);
+
+  setup.append(primaryRow, status, promptBox, other, caps);
+
+  // Private desktop: agents work in a Shared VM
+  const privateView = make('section', null, 'connect-private');
+  const privateText = make('p', 'Agents work in a Shared VM. Move this private desktop into one; your files, theme and name come along.');
+  const promoteBtn = button('Move to a Shared VM', () => void promote(), 'os-btn primary');
+  const privateStatus = make('p', '', 'connect-status');
+  privateStatus.setAttribute('role', 'status');
+  privateView.append(privateText, promoteBtn, privateStatus);
+
+  element.append(head, connected, setup, privateView);
+
+  // Show `text` on a button for a moment, then its label again (`back`, or a re-render)
+  function flash(btn, text, back) {
+    btn.textContent = text;
+    setTimeout(() => {
+      if (disposed) return;
+      if (typeof back === 'function') back();
+      else btn.textContent = back;
+    }, 1800);
+  }
+
+  async function promote() {
+    const fn = control('onPromoteToShared');
+    if (promoteBusy || typeof fn !== 'function') return;
+    promoteBusy = true;
+    privateStatus.textContent = 'Creating your Shared VM with your files…';
+    render();
+    try {
+      const res = await fn();
+      const target = res?.invite_url || res?.page_url;
+      privateStatus.replaceChildren('Your Shared VM is ready. ');
+      if (target) {
+        const open = make('a', 'Open it');
+        open.href = target;
+        privateStatus.append(open);
+      }
+    } catch (err) {
+      privateStatus.textContent = err?.message || 'Could not create the Shared VM.';
+    } finally {
+      promoteBusy = false;
+      render();
+    }
+  }
+
+  async function ensureInvite() {
+    if (latestInvite || !wantsInvite()) return latestInvite;
+    try {
+      latestInvite = await control('onCreateAgentInvite')();
+      return latestInvite;
+    } catch (err) {
+      // An open page still connects without an invite, with guest rather than owner access
+      if (openMcp()) {
+        error = `Copied without an invite (${err?.message || 'the invite request failed'}), so your agent joins as a guest.`;
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async function copyPrompt() {
+    if (busy) return;
+    busy = wantsInvite() && !latestInvite;
+    error = '';
+    render();
+    const text = ensureInvite().then(invite => promptFor(invite));
+    try {
+      await copyText(text);
+      waitingForAgent = true;
+    } catch (err) {
+      let resolved = null;
+      try { resolved = await text; } catch (inviteErr) {
+        error = inviteErr?.message || 'Could not create an invite for your agent.';
+      }
+      if (resolved) {
+        // The clipboard refused: show the prompt selected so one keystroke copies it
+        promptPre.textContent = resolved;
+        lastPrompt = resolved; // so the next render leaves the text, and its selection, alone
+        promptBox.open = true;
+        selectText(promptPre);
+        error = 'Press Ctrl+C or ⌘C to copy the selected prompt.';
+        waitingForAgent = true;
+      } else if (!error) error = err?.message || 'Could not copy the prompt.';
+    } finally {
+      busy = false;
+    }
+    if (waitingForAgent) {
+      baseline = new Set(agentsNow().map(keyOf));
+      flash(copyBtn, 'Copied', () => render());
+    }
+    render({ keepCopyLabel: true });
+  }
+
+  let lastPrompt = '';
+  function render({ keepCopyLabel = false } = {}) {
+    if (disposed) return;
+    const isPrivate = Boolean(ask('isPrivate', false));
+    const agents = agentsNow();
+    if (waitingForAgent && agents.some(a => !baseline.has(keyOf(a)))) {
+      // The agent we were waiting for arrived; its invite is spent
+      waitingForAgent = false;
+      latestInvite = null;
+      showSetup = false;
+    }
+    if (!agents.length) showSetup = false;
+    const showConnected = !isPrivate && agents.length > 0 && !showSetup;
+
+    privateView.hidden = !isPrivate;
+    promoteBtn.hidden = typeof control('onPromoteToShared') !== 'function';
+    promoteBtn.disabled = promoteBusy;
+    promoteBtn.textContent = promoteBusy ? 'Creating Shared VM…' : 'Move to a Shared VM';
+    connected.hidden = !showConnected;
+    setup.hidden = isPrivate || showConnected;
+
+    if (showConnected) {
+      connectedList.replaceChildren(...agents.map(a => {
+        const li = make('li', null, 'connect-agent');
+        li.append(make('span', null, 'connect-dot'), make('strong', a.label || 'Agent'));
+        const detail = a.summary || a.phase;
+        if (detail && detail !== 'online') li.append(make('span', detail, 'connect-agent-detail'));
+        li.append(make('span', 'connected', 'connect-agent-state'));
+        return li;
+      }));
+      chatBtn.hidden = !onOpenChat;
+      rewindBtn.hidden = !onRewind;
+    }
+    if (setup.hidden) return;
+
+    const signIn = needsSignIn();
+    copyBtn.hidden = signIn;
+    signInLink.hidden = !signIn;
+    if (signIn) signInLink.href = ask('getSignInUrl', '');
+    copyBtn.disabled = busy;
+    if (busy) copyBtn.textContent = 'Creating invite…';
+    else if (!keepCopyLabel) copyBtn.textContent = 'Copy prompt';
+
+    status.replaceChildren();
+    status.dataset.state = error ? 'error' : waitingForAgent ? 'waiting' : signIn ? 'signin' : 'idle';
+    if (error) status.append(make('span', error));
+    if (waitingForAgent) {
+      if (!error) status.append(make('span', 'Copied. Paste it into your agent.', 'connect-copied'));
+      const wait = make('span', null, 'connect-wait');
+      wait.append(make('span', null, 'connect-dot pending'), 'Waiting for your agent to connect…');
+      status.append(wait);
+    } else if (signIn) {
+      status.append(make('span', 'Sign in to create a one-time invite for your agent.'));
+    }
+
+    // The shown prompt: the real invite once one exists, a marked placeholder until the copy creates it
+    const pending = wantsInvite() && !latestInvite;
+    const shown = promptFor(pending ? { code: INVITE_PLACEHOLDER } : latestInvite);
+    if (shown !== lastPrompt) {
+      lastPrompt = shown;
+      promptPre.textContent = shown;
+    }
+    promptNote.textContent = pending ? 'Copying fills in a one-time invite code for this VM.' : '';
+    promptNote.hidden = !pending;
+    promptBox.hidden = signIn;
+
+    chatOnly.hidden = !openMcp();
     const offer = roomAgent?.cloudInfo?.();
     cloud.hidden = !offer?.available;
     if (offer?.available && cloudText.textContent !== offer.description) cloudText.textContent = offer.description;
+    other.hidden = chatOnly.hidden && cloud.hidden;
   }
 
-  update();
-  return { element, update, destroy() { disposed = true; } };
+  render();
+  return {
+    element,
+    update: () => render(),
+    destroy() { disposed = true; },
+  };
 }

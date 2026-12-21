@@ -4,9 +4,10 @@
 //   and link (invite.mjs), and the guided tour (tour.mjs). It goes away when someone joins
 //   ("Brave Fox 10 joined") and does not come back in this tab once dismissed.
 // - Presence in windows: pointers, typing and title-bar avatars (presence-ui.mjs).
-// - The network indicator in the status bar: direct links, the host, waiting changes, a pause of
-//   the host connection, and "Synced 3 changes" when waiting changes went out (kit
-//   helpers/network-status.mjs says what each state means, from what the session reports).
+// - The connection row in the session popover (`netHost`): direct links, the host, waiting changes,
+//   a pause of the host connection, and "Synced 3 changes" when waiting changes went out (kit
+//   helpers/network-status.mjs says what each state means, from what the session reports). The
+//   session chip shows only a warning dot, and only while the connection is degraded (`onNetwork`).
 //
 // Two tabs of one browser profile are one device to the page: they share its key, so neither
 // lists the other as a person and live cursors do not pass between them (Chronolog never relays a
@@ -42,6 +43,7 @@ const STYLE = `
 .tour-card .tour-buttons{display:flex;flex-wrap:wrap;gap:var(--os-space-2,8px)}
 #net-pill{cursor:pointer}
 #net-pop{max-width:min(360px,calc(100vw - 24px))}
+#net-pill .net-pill-name{font-weight:600}
 #net-pop p{font-size:var(--os-text-sm,13px);color:var(--os-muted);margin:0 0 var(--os-space-2,8px)}
 #net-pop ul{margin:0 0 var(--os-space-2,8px);padding-left:1.1em;font-size:var(--os-text-sm,13px)}
 @media (max-width:520px){.alone-card,.tour-card{left:var(--os-space-3,12px);right:var(--os-space-3,12px);bottom:72px;max-width:none;width:auto}}
@@ -63,7 +65,10 @@ const toneOf = state => ({ offline: 'warn', paused: 'warn', 'host-off': 'warn', 
  *   session              the page session (presence, peers, status, network.pause/resume)
  *   tabId, shortWho      this tab's id and the visitor's display name
  *   people()             the other people online (kit presencePeople)
- *   tray                 the status bar element the network indicator goes into (before `before`)
+ *   netHost              the session popover's section the connection row and its details go into
+ *   tray                 without `netHost`: the status bar element the network indicator goes into (before `before`)
+ *   onNetwork(summary, degraded)  told each time the connection changes; degraded while offline,
+ *                        paused, not syncing with the host or relayed through it
  *   pageUrl()            the link that opens this page (no window, no demo flag)
  *   inviteNote()         who can use that link, in plain words
  *   hostCanRead()        true on a public page, false when its data is encrypted for members, null unknown
@@ -71,7 +76,7 @@ const toneOf = state => ({ offline: 'warn', paused: 'warn', 'host-off': 'warn', 
  * Returns { changed(), attachWindow(win, parts), renderAvatars(host, viewers, id), startTour(), destroy() }.
  * Call `changed()` whenever presence or the workspace changes.
  */
-export function mountTogether({ session, tabId, shortWho, people, tray, before = null, pageUrl, inviteNote, hostCanRead = () => null, isPrivateMode = () => false, tour, networkExtras = [] }) {
+export function mountTogether({ session, tabId, shortWho, people, tray = null, before = null, netHost = null, onNetwork = () => {}, pageUrl, inviteNote, hostCanRead = () => null, isPrivateMode = () => false, tour, networkExtras = [] }) {
   installStyle();
   const stop = new AbortController();
   const listeners = new Set();
@@ -152,19 +157,35 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   }
 
   // --- Network indicator -------------------------------------------------------------------
+  // In the session popover (`netHost`) it is a disclosure row: "Connection · Direct to 1 of 2", its
+  // details below it. Without one, a status bar button with its own popover.
+  const inline = Boolean(netHost);
   const pill = document.createElement('button');
   pill.type = 'button';
   pill.id = 'net-pill';
-  pill.className = 'sb-icon';
-  pill.setAttribute('popovertarget', 'net-pop');
-  pill.setAttribute('aria-label', 'Network');
   const pop = document.createElement('div');
   pop.id = 'net-pop';
-  pop.className = 'sb-pop';
-  pop.setAttribute('popover', '');
-  pop.setAttribute('aria-label', 'Network');
+  pop.setAttribute('aria-label', 'Connection');
+  if (inline) {
+    pill.setAttribute('aria-expanded', 'false');
+    pill.setAttribute('aria-controls', 'net-pop');
+    pop.hidden = true;
+    pill.addEventListener('click', () => showDetails(pop.hidden));
+  } else {
+    pill.className = 'sb-icon';
+    pill.setAttribute('popovertarget', 'net-pop');
+    pill.setAttribute('aria-label', 'Connection');
+    pop.className = 'sb-pop';
+    pop.setAttribute('popover', '');
+  }
+  function showDetails(open) {
+    pop.hidden = !open;
+    pill.setAttribute('aria-expanded', String(open));
+  }
+  const closeHost = () => (inline ? netHost.closest('[popover]') : pop)?.hidePopover?.();
   const popTitle = document.createElement('h3');
-  popTitle.textContent = 'Network';
+  popTitle.textContent = 'Connection';
+  popTitle.hidden = inline;
   const popDetail = document.createElement('p');
   const popLinks = document.createElement('ul');
   const popWire = document.createElement('p'); // the session's own counts: open links, the signal stream
@@ -179,15 +200,20 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   // Serverless direct WebRTC pairing (signed clrtc1.* tokens, no signaling server): the page's one
   // Direct P2P card is the runtime's, in Sync & connections, which also opens on a #clrtc1= invite link
   const manualDetails = button('Pair a browser directly…', { size: 'sm', title: 'Invite or join a peer over direct WebRTC with no signaling server', onClick: () => {
-    pop.hidePopover?.();
+    closeHost();
     globalThis.tendril.openDirectP2p();
   } });
   manualDetails.dataset.net = 'manual-p2p';
   manualDetails.hidden = typeof session.extensions?.call !== 'function' || typeof globalThis.tendril?.openDirectP2p !== 'function';
 
   pop.append(popTitle, popDetail, popWire, popLinks, pauseBtn, pauseNote, manualDetails, ...networkExtras);
-  if (tray) tray.insertBefore(pill, before && before.parentNode === tray ? before : tray.firstChild);
-  (tray?.closest('#computer-chassis') ?? document.body).append(pop);
+  if (inline) netHost.append(pill, pop);
+  else {
+    if (tray) tray.insertBefore(pill, before && before.parentNode === tray ? before : tray.firstChild);
+    (tray?.closest('#computer-chassis') ?? document.body).append(pop);
+  }
+  const DEGRADED = new Set(['offline', 'paused', 'host-off', 'relay']);
+  let wasDegraded = false;
 
   let paused = false;
   const tally = createSyncTally();
@@ -206,7 +232,12 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   }
   const linksNow = () => { try { return session.peers?.list?.() ?? []; } catch { return []; } };
   function renderNetwork() {
-    if (isPrivateMode()) { pill.hidden = true; return; }
+    if (isPrivateMode()) {
+      pill.hidden = true;
+      if (inline) pop.hidden = true;
+      if (wasDegraded) { wasDegraded = false; onNetwork(null, false); }
+      return;
+    }
     pill.hidden = false;
     const status = session.status ?? {};
     const browserOnline = globalThis.navigator?.onLine !== false;
@@ -218,7 +249,22 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
     const summary = networkSummary({ people: others, links, meshEnabled: session.peers?.enabled === true,
       network, hostOnline, signalStream: status.signalStream, browserOnline, pending: status.pendingOperations ?? 0, hostCanRead: hostCanRead() });
     const shown = grace.pill(summary, renderNetwork);
-    pill.replaceChildren(badge(shown.label, toneOf(shown.state), { title: shown.reconnecting ? 'Reconnecting…' : 'How this page is connected' }));
+    const shownBadge = badge(shown.label, toneOf(shown.state), { title: shown.reconnecting ? 'Reconnecting…' : 'How this page is connected' });
+    if (inline) {
+      const name = document.createElement('span');
+      name.className = 'net-pill-name';
+      name.textContent = 'Connection';
+      const caret = document.createElement('span');
+      caret.className = 'net-pill-caret';
+      caret.setAttribute('aria-hidden', 'true');
+      caret.textContent = '›';
+      pill.replaceChildren(name, shownBadge, caret);
+    } else pill.replaceChildren(shownBadge);
+    // The session chip shows a warning dot only while the connection is degraded (not while a short drop reconnects)
+    const degraded = DEGRADED.has(summary.state) && !shown.reconnecting;
+    if (degraded && !wasDegraded && inline) showDetails(true);
+    wasDegraded = degraded;
+    onNetwork(summary, degraded);
     pill.dataset.state = shown.reconnecting ? 'reconnecting' : summary.state;
     pill.title = shown.reconnecting ? 'Reconnecting…' : summary.label;
     popDetail.textContent = summary.detail;
@@ -271,18 +317,19 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
     if (nextIds.some(device => !prevSet.has(device))) windows.get(id)?.viewersChanged();
   }
 
-  // The tour is always one click away in the people popover, alone or not
+  // The invitation (QR code and link) and the tour are always one click away in the session popover
   const peoplePop = document.getElementById('people-pop');
   if (peoplePop && !peoplePop.querySelector('[data-together="tour"]')) {
-    const row = document.createElement('div');
-    row.className = 'pop-row';
-    const invitePeople = button('Invite', { size: 'sm', onClick: () => { peoplePop.hidePopover?.(); invite(); } });
+    const host = document.getElementById('session-invite-actions');
+    const row = host ?? document.createElement('div');
+    if (!host) row.className = 'pop-row';
+    const invitePeople = button('Show QR code', { size: 'sm', onClick: () => { peoplePop.hidePopover?.(); invite(); } });
     invitePeople.dataset.together = 'invite';
     const tourButton = button('Take the tour', { size: 'sm', onClick: () => { peoplePop.hidePopover?.(); beginTour(); } });
     tourButton.dataset.together = 'tour';
     row.append(invitePeople, tourButton);
-    peoplePop.append(row);
-    stop.signal.addEventListener('abort', () => row.remove(), { once: true });
+    if (!host) peoplePop.append(row);
+    stop.signal.addEventListener('abort', () => (host ? (invitePeople.remove(), tourButton.remove()) : row.remove()), { once: true });
   }
 
   function changed() {

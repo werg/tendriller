@@ -113,6 +113,22 @@ async function inDrawer(page, selector) {
 async function launch(page, selector, options) {
   await (await inDrawer(page, selector)).click(options);
 }
+// In a Shared VM a launcher opens shared; its context menu (right-click) opens it privately instead
+async function launchPrivately(page, selector) {
+  await (await inDrawer(page, selector)).click({ button: 'right' });
+  await page.locator('.wm-menu [data-item="open-private"]').click();
+}
+// An item of a window's ⋯ menu (window-menu.mjs): History, Undo my edit, Share a copy…
+// (retried: an item such as Undo my edit appears once the window's own edit has settled)
+async function windowMenu(win, item) {
+  const page = win.page();
+  await expect(async () => {
+    if (!await page.locator('.wm-menu').count()) await win.locator('.wm-titlebar [data-action="window-menu"]').click();
+    const entry = page.locator(`.wm-menu [data-item="${item}"]`);
+    if (!await entry.count()) { await page.keyboard.press('Escape'); throw Error(`No ${item} in the window menu yet`); }
+    await entry.click();
+  }).toPass({ timeout: 30_000 });
+}
 async function inWelcome(page, selector) {
   if (await page.locator('#welcome').isHidden()) await page.locator('#open-tour').click();
   return page.locator(selector);
@@ -433,7 +449,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       await chooseSeparateAccess(tab);
       await tab.waitForFunction(() => (
         !document.querySelector('#status a') &&
-        document.getElementById('app-scope')?.value === 'shared' &&
+        document.documentElement.dataset.osMode === 'shared' &&
         document.getElementById('open-life')?.disabled === false &&
         document.getElementById('open-pi')?.disabled === false
       ), null, { timeout: 90_000 });
@@ -529,7 +545,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         await expect(privateApp.locator('.local-history output')).toHaveText('5 / 5');
         await iframe.evaluate(frame => { frame.dataset.startupFrame = 'unchanged'; });
         assert.equal(await anon.locator('.wm-window.shared').count(), 0);
-        assert.equal(await anon.locator('#scope-btn-shared').isDisabled(), true);
+        // A visitor who cannot write here is in a private VM: every window opens privately
+        assert.equal(await anon.evaluate(() => document.documentElement.dataset.osMode), 'private');
         await launch(anon, '#open-local-shell');
         await launch(anon, '#open-local-shell');
         await expect(anon.locator('#status')).toContainText('1 queued');
@@ -576,7 +593,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         await (await inWelcome(unavailable, '#try-history')).click();
         await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some(mark => mark.detail.id === 'fifteen' && mark.detail.cached));
         await expect(unavailable.locator('.wm-window.local[data-local-app="fifteen"]')).toHaveCount(1);
-        await expect(unavailable.locator('#scope-btn-shared')).toBeDisabled();
+        await expect(unavailable.locator('html')).toHaveAttribute('data-os-mode', 'private');
         assert.equal(await unavailable.evaluate(() => performance.getEntriesByName('desktop.session-ready').length), 0);
         await (await inDrawer(unavailable, `[data-resume="${savedCopy}"]`)).click();
         const restored = unavailable.locator(`[data-win-id="local-app-${savedCopy}"]`);
@@ -585,7 +602,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         assertHealthy();
         return;
       }
-      await anon.locator('#room-pill.local', { hasText: 'Private VM' }).waitFor({ timeout: 15_000 });
+      await anon.locator('#sb-session[data-mode="private"]', { hasText: 'Private VM' }).waitFor({ timeout: 15_000 });
       await (await inWelcome(anon, '.tour-hero h2')).waitFor();
       await anon.locator('.tour-hero h2', { hasText: 'A rewindable UNIX OS in your browser.' }).waitFor({ timeout: 15_000 });
       await anon.locator('#launch-demo').waitFor({ timeout: 15_000 });
@@ -615,6 +632,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       await anonPi.locator('button[data-action="fork"]').click();
       await anon.waitForFunction(() => document.querySelectorAll('.wm-window.local[data-app-name="pi"]').length === 2, null, { timeout: 60_000 });
       await anon.locator('#sb-settings').click();
+      await anon.locator('#tab-settings').click();
       await anon.locator('#workspace-inspector summary').click();
       const inspector = anon.locator('#inspector-data');
       await inspector.waitFor({ state: 'visible' });
@@ -673,10 +691,9 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
 
     mark('1. Private Shell using the same scratchpad as local apps');
     // 1. Private Shell using the same scratchpad as local apps. A member's new windows open shared
-    // by default: Ada picks Private Sandbox for this one, and Shared again after it.
-    await tabA.locator('#scope-btn-private').evaluate(button => button.click());
-    assert.equal(await tabA.evaluate(() => document.getElementById('app-scope').value), 'private');
-    await launch(tabA, '#open-local-shell');
+    // by default: Ada opens this one privately (the launcher's context menu); the next opens shared.
+    assert.equal(await tabA.evaluate(() => document.documentElement.dataset.osMode), 'shared');
+    await launchPrivately(tabA, '#open-local-shell');
     const localWin = tabA.locator('.wm-window.local[data-win-kind="terminal"]').first();
     await localWin.waitFor({ timeout: 15_000 });
     await localWin.locator('.xterm').waitFor({ timeout: 15_000 });
@@ -685,8 +702,6 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     assert.equal(await localWin.locator('[data-action="publish"]').count(), 0);
     // Tab B must NOT see Tab A's private local ephemeral window!
     assert.equal(await tabB.locator('.wm-window').count(), 0, 'ephemeral local window must stay strictly in Tab A');
-    await tabA.locator('#scope-btn-shared').evaluate(button => button.click());
-    assert.equal(await tabA.evaluate(() => document.getElementById('app-scope').value), 'shared');
 
 
     // The Terminal launcher opens the Shared Terminal while new windows open shared.
@@ -849,19 +864,18 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
 
     mark('5. Promote an actual private checkpoint into the shared workspace');
     // 5. Promote an actual private checkpoint into the shared workspace, without replaying its steps.
-    await tabA.click('#scope-btn-private');
-    await launch(tabA, '#open-pi');
+    await launchPrivately(tabA, '#open-pi');
     const privatePi = tabA.locator('.wm-window.local[data-app-name="pi"]').first();
     await privatePi.waitFor({ timeout: 60_000 });
     await piModel(tabA, privatePi, 'gamma');
-    await privatePi.locator('[data-action="share"]').click();
+    // A private window keeps its scope; its ⋯ menu shares a copy of it with the Shared VM
+    await windowMenu(privatePi, 'share-copy');
     const sharedCopy = tabB.locator('.wm-window.shared[data-app-name="pi"]').filter({ hasText: 'shared copy' });
     await sharedCopy.waitFor({ timeout: 45_000 });
     await sharedCopy.locator('.xterm').click();
     await tabB.keyboard.type('/model', { delay: 10 });
     await tabB.keyboard.press('Enter');
     await sharedCopy.locator('.cterm-screen', { hasText: 'Current model: gamma' }).waitFor({ state: 'attached', timeout: 45_000 });
-    await tabA.click('#scope-btn-shared');
     await tabA.locator('.wm-window.shared[data-app-name="pi"] [data-action="close"]').first().evaluate(button => button.click());
     await expect(tabB.locator('.wm-window.shared[data-app-name="pi"]')).toHaveCount(0, { timeout: 60_000 });
     await privatePi.locator('[data-action="close"]').evaluate(button => button.click());
@@ -1063,7 +1077,7 @@ async function exercisePeers(owner,visitor) {
   }
   if(piTest){
     await (await inWelcome(owner, '#hero-agent')).click();
-    await owner.locator('.connect-card.featured select').waitFor();
+    await owner.locator('.connect-dialog').waitFor();
     await checkPi(owner);
     await visitor.locator('.wm-window.shared[data-app-name="pi"] .cterm-screen',{hasText:/pi-e2e\.txt/i}).waitFor({state:'attached',timeout:45000});
     return;
@@ -1574,7 +1588,8 @@ async function checkGuiReconciliation(a,b) {
     api.updateScene({captureUpdate:'IMMEDIATELY', elements:api.getSceneElementsIncludingDeleted().map(e => e.id !== id ? e :
       {...e,strokeColor:color,version:e.version+1,versionNonce:Math.floor(Math.random()*2**31),updated:Date.now()})});
   },[id,color]);
-  const seen = (page,text) => win(page).locator('.local-history output').filter({hasText:text}).waitFor();
+  // The history bar stays hidden until History is chosen; its counter still counts the window's points
+  const seen = (page,text) => win(page).locator('.local-history output').filter({hasText:text}).waitFor({state:'attached'});
   const described = (page,text) => win(page).locator('.local-detail').filter({hasText:text}).waitFor({timeout:30000});
   const hold = () => b.evaluate(() => window.fixtureGuiHold());
   const queued = () => b.waitForFunction(() => window.fixtureGuiQueued);
@@ -1611,7 +1626,7 @@ async function checkGuiReconciliation(a,b) {
   }
   await described(a,'Merged · Added rectangle');
   assert.ok((await submitted(b)).ids.includes(ellipse),'The merged checkpoint keeps the concurrent shape');
-  await win(b).getByRole('button',{name:'Undo my edit'}).click();
+  await windowMenu(win(b),'undo-edit');
   for (const page of [a,b]) {
     await seen(page,'4 / 4');
     await present(win(page),rectangle,false);
@@ -1738,8 +1753,7 @@ async function checkRoom(a,b){
     await wait(b,'Back to everyone');
     assert.deepEqual(cloudCalls.map(call=>call.text),['@cloud Show me a Python example','@cloud First follow-up','@cloud Another follow-up']);
     await a.getByRole('button',{name:'Connect your agent'}).click();
-    await a.getByLabel('Agent client').selectOption('codex');
-    await a.getByText(/codex mcp add chronolog-room/).first().waitFor();
+    await a.getByRole('button',{name:'Copy prompt',exact:true}).waitFor();
     await b.reload();
     await wait(b,'Here is a short Python example.');
     assert.equal(cloudCalls.length,3);
@@ -1776,6 +1790,7 @@ async function checkControls(a,b) {
   await sum(b,17);
   await a.reload();
   await sum(a,17);
+  await windowMenu(win(a),'history');
   await win(a).locator('[data-step="back"]').click();
   await sum(a,11);
   await sum(b,17);
@@ -1798,8 +1813,7 @@ async function checkAnonymous(browser, w, contexts, logs) {
     await tab.goto(url);
     // Anyone may write here: Shared is the default without signing in
     await tab.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
-    await tab.waitForFunction(() => document.getElementById('app-scope')?.value === 'shared' &&
-      document.getElementById('scope-btn-shared')?.disabled === false, null, { timeout: 90_000 });
+    await tab.waitForFunction(() => document.documentElement.dataset.osMode === 'shared', null, { timeout: 90_000 });
     return tab;
   };
   const a = await open('anon-a', w.publicUrl);

@@ -16,8 +16,8 @@ export async function openGuest(browser, url, { contextOptions = {}, contexts, l
   const tab = await ctx.newPage();
   await tab.goto(url);
   await tab.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
-  await tab.waitForFunction(() => document.getElementById('app-scope')?.value === 'shared' &&
-    document.getElementById('scope-btn-shared')?.disabled === false, null, { timeout: 90_000 });
+  // Anyone may write here, so the guest is in the Shared VM: new windows open shared
+  await tab.waitForFunction(() => document.documentElement.dataset.osMode === 'shared', null, { timeout: 90_000 });
   return tab;
 }
 

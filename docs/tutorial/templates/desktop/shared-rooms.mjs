@@ -118,7 +118,7 @@ export function mountSharedRooms({
         const claimBtn = document.createElement('button');
         claimBtn.type = 'button';
         claimBtn.className = 'os-btn sm';
-        claimBtn.textContent = isSignedIn() ? '★ Claim permanent VM' : '★ Sign in & Claim VM';
+        claimBtn.textContent = isSignedIn() ? 'Claim permanent VM' : 'Sign in & claim VM';
         claimBtn.onclick = () => {
           if (!isSignedIn()) {
             const url = getSignInUrl?.();
@@ -130,11 +130,11 @@ export function mountSharedRooms({
             claimBtn.textContent = 'Claimed ✓';
             setTimeout(() => {
               claimBtn.disabled = false;
-              claimBtn.textContent = isSignedIn() ? '★ Claim permanent VM' : '★ Sign in & Claim VM';
+              claimBtn.textContent = isSignedIn() ? 'Claim permanent VM' : 'Sign in & claim VM';
             }, 2500);
           }, err => {
             claimBtn.disabled = false;
-            claimBtn.textContent = isSignedIn() ? '★ Claim permanent VM' : '★ Sign in & Claim VM';
+            claimBtn.textContent = isSignedIn() ? 'Claim permanent VM' : 'Sign in & claim VM';
             if (createStatusEl) createStatusEl.textContent = err?.message || 'Could not claim permanent VM.';
           });
         };
@@ -149,7 +149,7 @@ export function mountSharedRooms({
     const instantCopy = document.createElement('div');
     instantCopy.className = 'sr-instant-copy';
     const instantTitle = document.createElement('strong');
-    instantTitle.textContent = '⚡ Instant Shared VM';
+    instantTitle.textContent = 'Instant Shared VM';
     const instantSub = document.createElement('small');
     instantSub.textContent = 'Spin up a live multiplayer VM in one click — share a POSIX terminal, Python, Excalidraw, or Doom Clone right away.';
     instantCopy.append(instantTitle, instantSub);

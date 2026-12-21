@@ -47,11 +47,6 @@ async function drawer(page, selector) {
   if (!(await page.locator('#sidebar').isVisible())) await page.locator('#dock-toggle').click();
   return page.locator(selector);
 }
-/** Where new windows open: the Desktop's Private/Shared scope, as its own e2e switches it (the controls may be hidden). */
-async function chooseScope(page, scope) {
-  await page.locator(`#scope-btn-${scope}`).evaluate(button => button.click());
-  await page.waitForFunction(scope => document.getElementById('app-scope')?.value === scope, scope, { timeout: 30_000 });
-}
 const desktopMarks = page => page.evaluate(names => Object.fromEntries(names.filter(name => name.startsWith('desktop.')).map(name => [name, performance.getEntriesByName(name)[0]?.startTime ?? null])), MARKS);
 /** Which host routes a step caused (count, bytes down and up), largest first. */
 const briefRoutes = items => aggregateRoutes(items).slice(0, 8).map(({ endpoint, count, statuses, bytes, requestBytes, errors }) => ({ endpoint, count, statuses, bytes, requestBytes, ...(errors ? { errors } : {}) }));
@@ -133,13 +128,13 @@ try {
     run.samples.push(await timed('sign in to shared', async () => {
       const link = page.locator('#status a', { hasText: 'Sign in' });
       if (await link.count()) { await link.click(); await chooseSeparateAccess(page); }
-      await page.waitForFunction(() => !document.querySelector('#status a') && document.getElementById('scope-btn-shared')?.disabled === false, null, { timeout: 180_000, polling: 50 });
+      await page.waitForFunction(() => !document.querySelector('#status a') && document.documentElement.dataset.osMode === 'shared', null, { timeout: 180_000, polling: 50 });
       return { marks: { ...await desktopMarks(page), canWrite: await page.evaluate(() => performance.now()) }, perf: await bootPerf(page) };
     }));
-    // Private shell: a local window, nothing on the log.
-    await chooseScope(page, 'private');
+    // Private shell: a local window, nothing on the log. In the Shared VM the launcher's context menu opens it privately.
+    await (await drawer(page, '#open-local-shell')).click({ button: 'right' });
     run.samples.push(await timed('local shell window', async () => {
-      await (await drawer(page, '#open-local-shell')).click();
+      await page.locator('.wm-menu [data-item="open-private"]').click();
       const win = page.locator('.wm-window.local[data-win-kind="terminal"]').last();
       await win.waitFor({ timeout: 60_000 });
       const frameMs = Date.now();
@@ -148,8 +143,7 @@ try {
     }));
     const local = page.locator('.wm-window.local[data-win-kind="terminal"]').last();
     for (let k = 0; k < commands; k++) run.samples.push(await timed('local echo', async () => ({ roundTripMs: await roundTrip(page, local, 'local') })));
-    // Shared shell: a process and window on the log (the Terminal launcher opens in the Shared scope).
-    await chooseScope(page, 'shared');
+    // Shared shell: a process and window on the log (in a Shared VM the Terminal launcher opens shared).
     run.samples.push(await timed('shared shell window', async () => {
       const before = await page.locator('.wm-window.shared[data-win-kind="terminal"]').count();
       await (await drawer(page, '#open-local-shell')).click();

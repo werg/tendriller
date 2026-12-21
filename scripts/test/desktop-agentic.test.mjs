@@ -210,12 +210,17 @@ test('Desktop ships AGENTS.md, desktop-agent.json, Connect Agent CTAs, Agent Pre
   assert.doesNotMatch(agentsMd, /`agent\/chat`/u);
 
   const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
-  assert.match(html, /id="open-connect-agent-top"/u);
-  assert.match(html, /id="welcome-connect-agent"/u);
+  // Connect an agent: one CTA each in the drawer, the desktop widget and the Welcome checklist (no top bar button)
+  assert.doesNotMatch(html, /id="open-connect-agent-top"/u);
+  assert.match(html, /id="open-connect-agent"/u);
   assert.match(html, /id="widget-connect-agent"/u);
-  assert.match(html, /id="agent-activity-pill"/u);
+  assert.match(html, /id="hero-agent" data-try="agent" data-quick-exp="connect"/u);
+  // The agent chip (shown only while an agent is here) opens Follow, Review & rewind, Connect another
+  assert.match(html, /id="sb-agent" popovertarget="agent-pop" hidden/u);
   assert.match(html, /id="agent-follow-btn"/u);
   assert.match(html, /id="agent-rewind-btn"/u);
+  assert.match(html, /id="agent-connect-btn"/u);
+  assert.doesNotMatch(html.slice(html.indexOf('<header id="topbar"'), html.indexOf('</header>')), /🤖|⚡|↺|★/u, 'no emoji in the status bar');
   assert.match(html, /href="\.\/AGENTS\.md"/u);
 
   const pageTs = readFileSync(new URL('../../server/src/page.ts', import.meta.url), 'utf8');

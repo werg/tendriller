@@ -255,7 +255,7 @@ async function gotoAndReady(peer, url, { dismissWelcome = true } = {}) {
     const diag = await peer.page.evaluate(() => ({
       href: location.href,
       status: document.getElementById('status')?.textContent ?? '',
-      pill: document.getElementById('room-pill')?.textContent ?? '',
+      pill: document.getElementById('sb-session')?.textContent?.trim() ?? '',
       hasShellBtn: Boolean(document.getElementById('open-local-shell')),
       bodyHead: (document.body?.innerText ?? '').slice(0, 180),
     })).catch(() => null);
@@ -378,7 +378,6 @@ async function waitTermText(peer, winId, regex, { timeout = 35_000, fromOffset =
 
 async function ensureSharedTerminalAll(peersList, { forceNew = true } = {}) {
   const host = peersList[0];
-  await host.page.locator('#scope-btn-shared').click().catch(() => {});
   const prevIds = await host.page.locator('.wm-window.shared[data-win-kind="terminal"]').evaluateAll(els => els.map(e => e.dataset.winId));
   let id;
   if (!forceNew && prevIds.length > 0) {
@@ -495,10 +494,10 @@ try {
       const check = await p1.page.evaluate(() => {
         const mode = document.documentElement.dataset.osMode;
         const heroPrimary = document.querySelector('#hero-enter-desktop')?.classList.contains('btn-hero-primary');
-        const heroSharedVm = Boolean(document.querySelector('#hero-try-shared-vm')?.classList.contains('btn-hero-shared'));
-        const welcomeCallout = Boolean(document.querySelector('#welcome-shared-vm-callout #welcome-choose-shared-vm'));
-        const tbSwitcher = Boolean(document.querySelector('#tb-vm-switcher #tb-vm-stats'));
-        const topbarCtaText = document.getElementById('open-shared-rooms')?.textContent?.trim() ?? '';
+        const heroSharedVm = Boolean(document.querySelector('#hero-try-shared-vm'));
+        const welcomeCallout = Boolean(document.querySelector('#welcome-try [data-try="invite"]'));
+        const tbSwitcher = Boolean(document.querySelector('#sb-session[data-mode="private"]'));
+        const topbarCtaText = document.getElementById('session-share')?.textContent?.trim() ?? '';
         const widgetCallout = Boolean(document.querySelector('.widget-shared-callout #widget-shared-rooms'));
         const hasStaleRoomCopy = /\bshared rooms?\b/iu.test(document.body.innerText);
         const util = document.querySelector('tendril-utility')?.shadowRoot;
@@ -507,10 +506,10 @@ try {
       });
       if (check.mode !== 'private') throw new Error(`Expected private mode, got ${check.mode}`);
       if (!check.heroPrimary) throw new Error('Expected #hero-enter-desktop to be btn-hero-primary');
-      if (!check.heroSharedVm) throw new Error('Expected #hero-try-shared-vm prominent Shared VM CTA in Welcome hero');
-      if (!check.welcomeCallout) throw new Error('Expected #welcome-shared-vm-callout inside Welcome window');
-      if (!check.tbSwitcher) throw new Error('Expected #tb-vm-switcher with live stats in taskbar');
-      if (!/Shared VM/u.test(check.topbarCtaText)) throw new Error(`Expected topbar CTA to say Shared VM, got "${check.topbarCtaText}"`);
+      if (!check.heroSharedVm) throw new Error('Expected #hero-try-shared-vm Shared VM CTA in Welcome hero');
+      if (!check.welcomeCallout) throw new Error('Expected the Welcome "Things to try" checklist with Invite');
+      if (!check.tbSwitcher) throw new Error('Expected the status bar session chip in Private VM mode');
+      if (!/Shared VM/u.test(check.topbarCtaText)) throw new Error(`Expected the session popover's Share to say Shared VM, got "${check.topbarCtaText}"`);
       if (!check.widgetCallout) throw new Error('Expected .widget-shared-callout in standby desktop card');
       if (check.hasStaleRoomCopy) throw new Error('Found stale "Shared Room" verbiage on Private landing page');
       // Note: talkPillHidden requires the updated hosted runtime (/runtime/tendril.js) deployed to the Worker.
@@ -534,7 +533,8 @@ try {
       if (!drawerCheck.remixIcon) throw new Error('Remix Workspace icon missing inside #open-forks');
       if (!drawerCheck.pkgHidden) throw new Error('Empty Workspace apps shelf should be hidden for non-admin');
       // Check Customize popover: Window style not clipped & Theme hidden in Settings tab
-      await p1.page.locator('#sb-customize').click();
+      await p1.page.locator('#sb-settings').click();
+      await p1.page.locator('#tab-customize').click();
       await p1.page.waitForTimeout(200);
       const popCheck = await p1.page.evaluate(() => {
         const pop = document.getElementById('settings-pop');
@@ -558,7 +558,8 @@ try {
 
     if (want('ux')) {
       await measure('ux.2_private_customize_reload_persists', p1, [], async t0 => {
-        await p1.page.locator('#sb-customize').click();
+        await p1.page.locator('#sb-settings').click();
+        await p1.page.locator('#tab-customize').click();
         await p1.page.locator('#instance-name').fill(`Multi Lab ${tag}`);
         await p1.page.locator('.swatch-btn[data-wallpaper="botanical"]').click();
         await p1.page.locator('#instance-save').click();
@@ -572,7 +573,7 @@ try {
     }
 
     await measure('room.1_create_closed_shared_room', p1, [], async t0 => {
-      await p1.page.locator('#open-shared-rooms').click();
+      await p1.page.evaluate(() => document.getElementById('open-shared-rooms-drawer').click());
       const dlg = p1.page.locator('#shared-rooms-dialog');
       await dlg.waitFor({ state: 'visible', timeout: 10_000 });
       await dlg.locator('input[type="text"]').nth(0).fill(`MultiPeer ${PEER_COUNT}P ${tag}`);
@@ -613,7 +614,8 @@ try {
 
   if (want('room')) {
     await measure(`room.3_customize_syncs_all_${PEER_COUNT}_peers`, p1, peers.slice(1), async t0 => {
-      await p1.page.locator('#sb-customize').click();
+      await p1.page.locator('#sb-settings').click();
+      await p1.page.locator('#tab-customize').click();
       await p1.page.locator('.swatch-btn[data-wallpaper="dusk"]').click();
       await p1.page.locator('.accent-dot[data-accent="sky"]').click();
       const actorMs = Math.round(performance.now() - t0);
@@ -837,7 +839,6 @@ try {
     console.log(`\n=== GROUP 8: ${PEER_COUNT}-Peer Excalidraw Concurrent Drawing & Merge [RSS=${sampleChildRssMiB()}MiB] ===`);
     let exId = null;
     await measure(`excalidraw.1_open_all_${PEER_COUNT}_peers`, p1, peers.slice(1), async t0 => {
-      await p1.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(p1, '#open-excalidraw');
       const win1 = p1.page.locator('.wm-window.shared[data-app-name="excalidraw"]').last();
       await win1.waitFor({ state: 'attached', timeout: 25_000 });
@@ -917,7 +918,6 @@ try {
     console.log(`\n=== GROUP 9: ${PEER_COUNT}-Peer Shared Python Notebook [RSS=${sampleChildRssMiB()}MiB] ===`);
     let nbId = null;
     await measure(`notebook.1_open_all_${PEER_COUNT}_peers`, p1, peers.slice(1), async t0 => {
-      await p1.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(p1, '#open-notebook');
       const win1 = p1.page.locator('.wm-window.shared[data-app-name="notebook"]').last();
       await win1.waitFor({ state: 'attached', timeout: 25_000 });
@@ -985,7 +985,6 @@ try {
     console.log(`\n=== GROUP 10: ${PEER_COUNT}-Peer Multiplayer Apps (Game of Life + Chess) ===`);
     let lifeId = null;
     await measure(`life.1_open_paint_and_stream_all_${PEER_COUNT}_peers`, p1, peers.slice(1), async t0 => {
-      await p1.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(p1, '#open-life');
       const win1 = p1.page.locator('.wm-window.shared[data-app-name="life"]').last();
       await win1.waitFor({ state: 'attached', timeout: 25_000 });
