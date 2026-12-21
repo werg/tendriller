@@ -94,7 +94,8 @@ export function sharedGui({
       const slot = latest.seats.findIndex(s => !s);
       if (slot < 0) return;
       autoSeated = true;
-      void Promise.resolve(setSeat({ id: latest.id, slot, client: tabId, join: true, epoch: latest.epoch }))
+      // Two people opening together race for the same free seat: the loser tries the next one
+      void Promise.resolve(setSeat({ id: latest.id, slot, client: tabId, join: true, epoch: latest.epoch }, { auto: true }))
         .catch(() => { autoSeated = false; });
     }
     let opening = openings.get(win.id);

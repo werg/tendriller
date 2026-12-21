@@ -424,10 +424,12 @@ const boot = async () => {
     await live.refresh();
   }
 
-  async function wmCommand(name, args) {
+  // `auto`: a write the page makes for the person, not on their word (an automatic turn seat):
+  // its refusal is retried, not shown in the refused-changes tray (refused-writes.mjs autoWrite)
+  async function wmCommand(name, args, { auto = false } = {}) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
-      const op = await session.command(name, args, { operationId: `wm.${name}.${crypto.randomUUID()}` });
+      const op = await session.command(name, args, { operationId: `${auto ? 'auto.' : ''}wm.${name}.${crypto.randomUUID()}` });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'wm_refused');
       await live.refresh();
@@ -2715,7 +2717,7 @@ const boot = async () => {
       window.addEventListener('pagehide', () => egress?.stop?.());
     }).catch(err => console.warn('Network access setup failed:', err));
     egressList.hidden = false;
-    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:(args,options)=>wmCommand('setSeat',args,options),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       pictures: configuration.privateLog === false,
       contentVisibility: configuration.privateLog === true ? 'private' : 'public',
