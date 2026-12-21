@@ -155,22 +155,6 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
 }
 .cta:hover{background:var(--orange-hover);transform:translateY(-1px)}
 .cta:active{transform:translateY(0)}
-.button{
-  display:inline-flex;align-items:center;justify-content:center;gap:.4rem;
-  min-height:2.85rem;padding:.64rem 1.05rem;border-radius:12px;
-  background:var(--stage-btn-bg);border:1px solid var(--stage-btn-border);
-  color:var(--stage-ink);text-decoration:none;
-  font-size:.93rem;font-weight:680;letter-spacing:-.01em;
-  transition:background .15s,border-color .15s,transform .08s;
-}
-.button:hover{background:var(--stage-btn-hover);border-color:var(--stage-btn-hover-border);transform:translateY(-1px)}
-.button:active{transform:translateY(0)}
-.hero-link{
-  display:inline-flex;align-items:center;gap:.35rem;
-  padding:.5rem .35rem;margin-left:.15rem;
-  color:var(--stage-link);font-size:.9rem;font-weight:660;text-decoration:none;
-}
-.hero-link:hover{color:var(--stage-link-hover);text-decoration:underline}
 .hero-ribbon{
   position:relative;z-index:1;
   display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.55rem 1.1rem;
@@ -627,8 +611,6 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
         ${(editable || h.hero.sub.trim()) ? `<p class="sub"${c("home.hero.sub", h.hero.sub)}>${txt(h.hero.sub)}</p>` : ""}
         <div class="actions">
           <a class="cta" href="#start"><span${c("home.hero.ctaPrimary", h.hero.ctaPrimary)}>${txt(h.hero.ctaPrimary)}</span></a>
-          <a class="button" href="${base}/docs/BUILD_AN_APP.md">${icon("terminal")} <span${c("home.hero.ctaAgent", h.hero.ctaAgent)}>${txt(h.hero.ctaAgent)}</span></a>
-          <a class="hero-link" href="https://cookbooks.tendriller.dev/"><span${c("home.hero.ctaCookbooks", h.hero.ctaCookbooks)}>${txt(h.hero.ctaCookbooks)}</span> ${icon("arrow")}</a>
         </div>
       </div>
     </div>
