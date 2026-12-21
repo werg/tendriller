@@ -79,16 +79,23 @@ export async function checkChess(a, b, { launch }) {
       await expect(game(window).getByRole('button', { name: /^(Play|Take over) / })).toHaveCount(0);
     }
   };
-  // Lazy by default: the other browser shows the signed move and re-runs the search on Verify.
-  const verified = async window => {
-    await expect(game(window).locator('#proof')).toHaveClass(/\bsigned\b/, { timeout: 60_000 });
-    await game(window).getByRole('button', { name: 'Verify' }).click();
-    await expect(game(window).locator('#proof')).toHaveClass(/\bok\b/, { timeout: 60_000 });
-    await expect(game(window).locator('#proof .detail')).toContainText('Verified in this browser');
+  // Lazy by default: a window shows the other browser's engine move signed and re-runs the search on
+  // Verify. A window its person is playing in (shown and focused) is one they act on, and there the
+  // Desktop runs others' steps itself (demand.mjs `interacting`): the chess app re-runs the search and
+  // must find the same move and analysis (performCommand), so the move reads checked as it arrives,
+  // with nothing left to press. `acting` says which window this is.
+  const verified = async (window, { acting = false } = {}) => {
+    const proof = game(window).locator('#proof');
+    if (!acting) {
+      await expect(proof).toHaveClass(/\bsigned\b/, { timeout: 60_000 });
+      await game(window).getByRole('button', { name: 'Verify' }).click();
+    }
+    await expect(proof).toHaveClass(/\bok\b/, { timeout: 60_000 });
+    await expect(proof.locator('.detail')).toContainText('Verified in this browser');
     // The Desktop's badge, from this browser's own re-run: same move, same depth, score and line
-    await expect(game(window).locator('#proof')).toHaveAttribute('data-trust', 'checked');
+    await expect(proof).toHaveAttribute('data-trust', 'checked');
     await expect(game(window).locator('#proof [data-trust=checked]')).toContainText('checked in your browser');
-    await expect(game(window).locator('#verify-progress')).toContainText('Matches what');
+    if (!acting) await expect(game(window).locator('#verify-progress')).toContainText('Matches what');
   };
   const hold = () => b.evaluate(() => window.fixtureGuiHold());
   const queued = () => b.waitForFunction(() => window.fixtureGuiQueued);
@@ -205,7 +212,10 @@ export async function checkChess(a, b, { launch }) {
   await seen(forked(a), '2 / 2');
   await engineMove(forked(a));
   await described(forked(a), 'Engine: ');
-  await verified(forked(b));
+  // Bob plays in this fork, so his browser runs Ada's engine step itself and shows it checked at once
+  await verified(forked(b), { acting: true });
+  // The fork took the stage, so the shared game may have left it: Bob goes back before he asks its engine
+  await showWindow(b, winId, 'Chess');
   await engineMove(original(b));
   await described(original(b), 'Engine: ');
   await verified(original(a));
