@@ -476,6 +476,31 @@ test('desktop startup reuses the initial snapshot and syncs once if room binding
   }
 });
 
+test('a cold visitor whose replica lacks the window manager after one sync waits for the live view, not a boot failure', async () => {
+  // Regression: a refresh that still found no `wm` topic failed the boot, which cancelled queued
+  // launches; the live view then opened the Desktop moments later with nothing left to open.
+  const { initialDesktopSnapshot } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
+  const calls = [];
+  let listener = null;
+  const live = {
+    async ready() { calls.push('ready'); throw Error('UNKNOWN_TOPIC:wm'); },
+    async refresh() { calls.push('refresh'); throw Error('UNKNOWN_TOPIC:wm'); },
+    subscribe(fn) { calls.push('subscribe'); listener = fn; return () => { calls.push('unsubscribe'); listener = null; }; },
+  };
+  const session = { async sync() { calls.push('sync'); } };
+  let settled = false;
+  const opened = initialDesktopSnapshot(live, session).then(value => { settled = true; return value; });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(settled, false, 'the boot waits instead of failing');
+  assert.deepEqual(calls, ['ready', 'sync', 'refresh', 'subscribe']);
+  listener({ value: { wm: {} } });
+  assert.deepEqual(await opened, { value: { wm: {} } });
+  assert.deepEqual(calls.at(-1), 'unsubscribe');
+  // Another error still fails the boot at once
+  const other = { ...live, async refresh() { throw Error('offline'); } };
+  await assert.rejects(initialDesktopSnapshot(other, session), { message: 'offline' });
+});
+
 test('draft file metadata uses a warm tree exactly once and stays on the captured root during an edit',async()=>{
   const { desktopSnapshot } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
   const cache = {};
