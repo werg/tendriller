@@ -228,6 +228,11 @@ export const sites = [
       '  return seatsItself({ canWrite, could: Boolean(could), mounting: could === null, playing, stopped: false }) && seats.some(s => !s);',
       'a player who left their side stays a watcher'],
   ]],
+  // On a touch screen only the person's tap puts the caret in a terminal (touch-wm.mjs)
+  ['scripts/test/desktop-touch.test.mjs', 'showing a window puts the caret in its terminal with a mouse or keyboard, never on a touch screen',
+    'docs/tutorial/templates/desktop/touch-wm.mjs', [
+      ['  return Boolean(asked) && !touch;', '  return Boolean(asked);', 'a swipe or tab on a phone raises no keyboard and no key bar'],
+    ]],
   // Someone else's new window never takes the stage from a window this person uses (stage-arrivals.mjs)
   [arrivalsTest, 'someone else\'s window waits in the taskbar while this person uses the stage, never displacing a window in use',
     arrivals, [

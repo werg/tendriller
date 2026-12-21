@@ -10,11 +10,22 @@
 //
 //   swipeDirection(dx, dy)          'next' | 'previous' | null for a finished swipe
 //   keyboardInset(viewport, height) the part of the layout the soft keyboard covers, in px
+//   focusesInput(asked, { touch })  whether showing a window puts the caret in its terminal
 //   mountTouchWm({ desktop, swap, focus })  install once; `swap(sourceId, targetId)` swaps two panes,
 //                                    `focus(id)` shows the window a phone swipe goes to
 
 const DRAG_START = 10;   // px a finger moves before a press becomes a drag
 const SWIPE_MIN = 64;    // px a swipe travels to switch windows
+
+/**
+ * Whether showing a window (opening it, a swipe, its taskbar button, the palette) puts the caret
+ * in its terminal, as `asked`. On a touch screen it never does: the caret raises the soft
+ * keyboard and the key bar over the one window on screen, so only the person's own tap into the
+ * terminal does that. With a mouse or a keyboard the caret follows the window as asked.
+ */
+export function focusesInput(asked, { touch = false } = {}) {
+  return Boolean(asked) && !touch;
+}
 
 /** Which way a finished title-bar swipe goes: mostly sideways and far enough, else null. */
 export function swipeDirection(dx, dy) {

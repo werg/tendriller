@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { KEY_BAR_KEYS, ctrlChar, keySequence, modifyText } from '../../docs/tutorial/templates/desktop/key-bar.mjs';
-import { keyboardInset, swipeDirection } from '../../docs/tutorial/templates/desktop/touch-wm.mjs';
+import { focusesInput, keyboardInset, swipeDirection } from '../../docs/tutorial/templates/desktop/touch-wm.mjs';
 
 test('the bar has the keys a phone keyboard lacks, Ctrl-C included', () => {
   assert.deepEqual(KEY_BAR_KEYS.map(k => k.id), ['esc', 'tab', 'ctrl', 'alt', 'left', 'up', 'down', 'right', 'ctrl-c', 'pipe', 'tilde', 'slash', 'dash']);
@@ -49,6 +49,12 @@ test('a title-bar swipe switches windows only when it is long and mostly sideway
   assert.equal(swipeDirection(120, -20), 'previous');
   assert.equal(swipeDirection(40, 0), null, 'too short');
   assert.equal(swipeDirection(-90, 60), null, 'too diagonal');
+});
+
+test('showing a window puts the caret in its terminal with a mouse or keyboard, never on a touch screen', () => {
+  assert.equal(focusesInput(true), true, 'a desktop types into the terminal it switched to');
+  assert.equal(focusesInput(false), false, 'a window not asked to take the caret');
+  assert.equal(focusesInput(true, { touch: true }), false, 'a swipe or tab on a phone raises no keyboard and no key bar');
 });
 
 test('the soft keyboard inset: what iOS covers, nothing when the layout resizes or the page is zoomed', () => {
