@@ -28,7 +28,7 @@ import { resultMoment } from '../../docs/tutorial/shared/helpers/trust.mjs';
 
 let loads = 0;
 
-async function loadWm() {
+async function loadWm(mutate = source => source) {
   const stub = `const defineApplicationReducer = spec => ({
     reduce: (state, tx, ctx) => {
       const cmd = tx?.payload?.command;
@@ -38,7 +38,7 @@ async function loadWm() {
     },
     query: (state, req, ctx) => spec.queries?.[req?.query ?? 'wm']?.run(state, req?.arguments ?? {}, ctx) ?? null,
   });`;
-  const source = imports['app/wm'].replace("import { open as openImage } from 'chronolog:pages';",'')
+  const source = mutate(imports['app/wm']).replace("import { open as openImage } from 'chronolog:pages';",'')
     .replace("import { sha256 } from 'chronolog:crypto';", "")
     .replace("import { defineReducer as defineApplicationReducer } from 'chronolog/reducer';", stub);
   const mod = await import(`data:text/javascript,${encodeURIComponent(`${source}\n// load ${++loads}`)}`);
@@ -576,8 +576,8 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   state=join('a',0,0).state;
   assert.equal(join('b',0,1).code,'wm:seat_taken');
   assert.equal(join('a',1,1).code,'wm:already_seated');
-  assert.equal(join('b',1,0).code,'wm:seat_changed');
-  state=join('b',1,1).state;
+  // A join is decided on the window as the log has it: a claim made before 'a' sat still takes a free seat
+  state=join('b',1,0).state;
   const runs=[[S,[0,0,0,0,0]]];
   const input=(who,seat,k,r=runs)=>wm.reduce(state,tx(who,'simInput',{id,seat,k,runs:r}),ctx());
   assert.equal(input('b',0,0).code,'wm:sim_not_seated');
@@ -602,6 +602,58 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   const forked=fork(S).state.windows.fork;
   assert.deepEqual([forked.sim.start,forked.seats,forked.sim.origin.parts[0].from],[1,[null,null,null,null],0]);
 });
+// People who open a shared window together each take a seat: a claim without a slot is decided in
+// log order on the seats as they are, so none is refused for coming second
+async function checkSeats(wm) {
+  const build='d'.repeat(64);
+  for (const [appName,slots] of [['life',4],['chess',2]]) {
+    const id='w-'+appName;
+    let state=wm.reduce(null,tx('a','openWindow',{id,kind:'gui',appName,build}),ctx()).state;
+    // Everyone saw the window with every seat free (epoch 0) and asks for any seat at once
+    const anySeat=(who,client=who)=>wm.reduce(state,tx(who,'setSeat',{id,client,join:true,epoch:0}),ctx());
+    const authors=['a','b','c','d','e'].slice(0,slots+1);
+    for (const who of authors) {
+      const r=anySeat(who);
+      assert.equal(r.ok,true,`${appName}: every claim is accepted (${who}: ${r.code ?? ''})`);
+      state=r.state;
+    }
+    assert.deepEqual(state.windows[id].seats.map(s=>s?.author),authors.slice(0,slots),`${appName}: seats go in log order; the one left over watches`);
+    const epoch=state.windows[id].epoch;
+    assert.deepEqual(anySeat('a').state,state,`${appName}: asking again from the same tab changes nothing`);
+    // From another tab it takes the author's own seat there
+    const moved=anySeat('a','tab-2').state.windows[id];
+    assert.deepEqual([moved.seats[0].author,moved.seats[0].client,moved.seats.filter(Boolean).length],['a','tab-2',slots]);
+    // Leaving needs no epoch; leaving a seat already free changes nothing
+    const left=wm.reduce(state,tx('a','setSeat',{id,client:'a',slot:0,join:false}),ctx());
+    assert.equal(left.state.windows[id].seats[0],null);
+    assert.deepEqual(wm.reduce(left.state,tx('a','setSeat',{id,client:'a',slot:0,join:false}),ctx()).state,left.state);
+    // The owner frees someone else's seat only as it saw the seating
+    assert.equal(wm.reduce(state,tx('a','setSeat',{id,client:'a',slot:1,join:false,epoch:epoch-1}),ctx()).code,'wm:seat_changed',
+      `${appName}: freeing another's seat never frees someone who sat down since`);
+    assert.equal(wm.reduce(state,tx('a','setSeat',{id,client:'a',slot:1,join:false,epoch}),ctx()).state.windows[id].seats[1],null);
+  }
+}
+test('people who open a shared window together each take a seat: any-seat claims are decided in log order, none refused',async()=>{
+  await checkSeats(await loadWm());
+});
+// Each seat rule, mutated, must fail the assertion named for it (fragment must match exactly once)
+const SEAT_MUTATIONS=[
+  ['slot = own >= 0 ? own : w.seats.findIndex(s => !s);','slot = own >= 0 ? own : 0;','every claim is accepted'],
+  ['if (slot < 0) return { ok: true, w, slot: -1 };','','every claim is accepted'],
+  ['if (own >= 0 && w.seats[own].client === client) return { ok: true, w, slot: own };','','asking again from the same tab changes nothing'],
+  ["if (w.epoch !== a.epoch) return fail('wm:seat_changed');",'','never frees someone who sat down since'],
+];
+test('seat rules: every mutation fails its designated assertion',async()=>{
+  const source=imports['app/wm'];
+  for (const [fragment,replacement,designated] of SEAT_MUTATIONS) {
+    assert.equal(source.split(fragment).length-1,1,`the fragment for "${designated}" matches exactly once`);
+    const error=await checkSeats(await loadWm(s=>s.replace(fragment,replacement))).then(()=>null,e=>e);
+    assert.ok(error,`the mutation for "${designated}" survived`);
+    assert.equal(error.code,'ERR_ASSERTION',`the mutation for "${designated}" failed another way: ${error.message}`);
+    assert.ok(error.message.includes(designated),`the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
+  }
+});
+
 test('a chess window has White and Black seats: only a side\'s holder saves its move, a watcher saves nothing',async()=>{
   const wm=await loadWm(),id='chess-1',build='c'.repeat(64);
   let state=wm.reduce(null,tx('a','openWindow',{id,kind:'gui',appName:'chess',build}),ctx()).state;

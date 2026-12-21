@@ -67,8 +67,6 @@ const COMMAND_WORDS = {
 // terminal showed it, it is kept here too, so it outlives the window's pill. The keys' signals
 // (^C, ^\) are typed input too; ending a process (SIGTERM, SIGKILL) is not, and its refusal is
 // always told here.
-// Writes the page made for the person on its own (an automatic turn seat): retried, never shown
-export const autoWrite = submission => /^auto\./u.test(submission?.operationId ?? '');
 const PROCESS_INPUT = new Set(['interact', 'deliver', 'resize', 'step']);
 const TERMINAL_SIGNALS = new Set(['SIGINT', 'SIGQUIT']);
 const typedInput = u => isProcessTreeTopic(u?.topic) && (PROCESS_INPUT.has(commandOf(u)) ||
@@ -87,7 +85,7 @@ export function followRefusals(session, { onRefused, explain } = {}) {
     onRefused?.({ id: op.id, label: describeWrite(submission), late, ...refusalWords(outcome.rejectionCode, explain) });
   };
   const follow = (op, submission) => {
-    if (!op || typeof op.materialized !== 'function' || backgroundWrite(submission) || autoWrite(submission)) return op;
+    if (!op || typeof op.materialized !== 'function' || backgroundWrite(submission)) return op;
     void Promise.resolve().then(() => op.materialized()).then(done => {
       if (done?.outcome === 'rejected') return typedOnly(submission) ? undefined : report(op, submission, done, false);
       // A provisional acceptance: the service's verdict may still refuse it (a listener, never a wait)

@@ -68,7 +68,7 @@ test('a fork this device showed and the service then refused is told once, with 
 test('a write refused as it folds is told in the OS\'s words without following it further; accepted, background and typed writes tell nothing', async () => {
   const outcomes = submission => {
     if (submission.operationId === 'proc.fork.denied') return { materialized: { outcome: 'rejected', rejectionCode: 'proc:fork_denied' } };
-    if (/^(wake|sim|auto)\./u.test(submission.operationId) || submission.updates.every(u => u.command === 'deliver')) {
+    if (/^(wake|sim)\./u.test(submission.operationId) || submission.updates.every(u => u.command === 'deliver')) {
       return { materialized: { outcome: 'rejected', rejectionCode: 'proc:prompt_changed' } };
     }
     return { materialized: { outcome: 'accepted' }, finalized: { outcome: 'accepted' } };
@@ -79,16 +79,14 @@ test('a write refused as it folds is told in the OS\'s words without following i
   await followed.submit({ ...forkSubmission, operationId: 'proc.fork.denied' });
   await followed.submit({ operationId: 'wake.pi.4', updates: [update('proc-tree/pi', 'step', { pid: 'pi' })] });
   await followed.submit({ operationId: 'sim.life.seg', updates: [update('wm', 'simSegment', { id: 'life' })] });
-  // An automatic turn seat lost to someone who opened the app at the same moment: retried, not told
-  await followed.submit({ operationId: 'auto.wm.setSeat.1', updates: [update('wm', 'setSeat', { id: 'chess', slot: 0 })] });
   await followed.submit({ updates: [update('proc-tree/pi', 'deliver', { pid: 'pi', data: 'x' })] });
   await followed.submit({ ...forkSubmission, operationId: 'proc.fork.fine' });
   for (const { decide } of ops) decide();
   await settle();
   assert.deepEqual(told.map(r => [r.label, r.code, r.late, r.title]), [['Fork “pi · fork”', 'proc:fork_denied', false, 'You cannot copy this program.']],
-    'only the refused fork is told here: due wake-ups, a simulation\'s clock, an automatic seat and typed input are reported where they were made');
+    'only the refused fork is told here: due wake-ups, a simulation\'s clock and typed input are reported where they were made');
   assert.equal(ops[0].op.finalizedCalls, 0, 'a write refused here is not followed further');
-  assert.equal(ops[5].op.finalizedCalls, 1, 'an accepted write is followed to its verdict');
+  assert.equal(ops[4].op.finalizedCalls, 1, 'an accepted write is followed to its verdict');
 });
 
 test('a write names its window, or its commands; an unknown code still reads in plain words', () => {

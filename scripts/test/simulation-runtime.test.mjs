@@ -255,7 +255,7 @@ test('a stale seat is free to take; a live one is not', () => {
   assert.equal(claim(0, 'a'), 'ok');
   assert.equal(claim(1, 'b'), 'ok');
   assert.equal(claim(0, 'c'), 'wm:seat_taken');
-  assert.equal(ledger.seat(w, { slot: 0, join: true, client: 'tab', epoch: w.epoch - 1 }, 'c').code, 'wm:seat_changed');
+  assert.equal(ledger.seat(w, { slot: 0, join: true, client: 'tab', epoch: w.epoch - 1 }, 'c').code, 'wm:seat_taken', 'a join is decided on the seats as they are, whatever epoch it saw');
   for (let k = 0; k < 20; k++) w = ledger.input(w, { seat: 1, k, runs: [[S, [0, 0]]] }, 'b').w;
   assert.equal(claim(0, 'c'), 'ok', 'seat 0 committed nothing for more than 15 sealed segments');
   assert.equal(claim(1, 'd'), 'wm:seat_taken');
