@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { owedVerdicts, runLedger, useInventory } from './lib/mutation-ledger.mjs';
 
 const timeline = 'docs/tutorial/templates/desktop/machine-timeline.mjs';
 const runtime = 'docs/tutorial/shared/helpers/simulation-runtime.mjs';
@@ -377,40 +378,60 @@ export const sites = [
       ['mine.bytes,theirs,{ordered:!!ordered}', 'bytes,theirs,{ordered:!!ordered}', 'the merge keeps the typing after the stale save'],
       ["'Merged · ')+mine.label;", "'Merged · ')+label;", 'the merge is named for the newer snapshot'],
     ]],
+  // The ledger that replaces a hand-kept mutation count (scripts/lib/mutation-ledger.mjs)
+  ['scripts/test/mutation-ledger.test.mjs', 'a list that lost a mutation or a site fails its inventory; one that gained entries passes and says so', 'scripts/lib/mutation-ledger.mjs', [
+    ['.filter(([key, count]) => (have[key] ?? 0) < count)', '.filter(([key, count]) => (have[key] ?? 0) === 0 && count > 0)', 'a mutation dropped from a site is refused'],
+  ]],
+  ['scripts/test/mutation-ledger.test.mjs', 'every declared mutation owes one detected verdict: a skipped, repeated, reordered or undetected one, or an empty run, fails', 'scripts/lib/mutation-ledger.mjs', [
+    ['    if (at(owed, i) !== at(verdicts, i)) {', '    if (false) {', 'a mutation that never ran has no verdict'],
+    ["  const other = verdicts.filter(v => v.outcome !== 'detected');\n  if (other.length)", '  const other = [];\n  if (other.length)', 'a survived mutation has no detected verdict'],
+  ]],
+  ['scripts/test/mutation-ledger.test.mjs', 'runLedger gives each declared mutation its verdict, in order, and fails a check that skips, survives or answers nothing', 'scripts/lib/mutation-ledger.mjs', [
+    ["      if (outcome !== 'detected') throw new Error(`Mutation ", "      if (false) throw new Error(`Mutation ", 'a check that gives no detected verdict'],
+    ['mutations.length === 0 ||', '', 'a site with no mutation runs only its baseline'],
+  ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
   'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
-const EXPECTED = 113;
+// The committed counts the list above must still satisfy (scripts/lib/mutation-ledger.mjs):
+// node scripts/desktop-mutations.mjs --update-inventory records the list's current counts
+export const inventory = 'scripts/desktop-mutations.inventory.json';
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
 if (import.meta.main ?? process.argv[1] === import.meta.filename) {
   const root = resolve(import.meta.dirname, '..');
-  const cwd = mkdtempSync(join(root, '.desktop-mutations-'));
-  let killed = 0;
-  try {
-    for (const path of new Set([...inputs, ...sites.map(([file]) => file)])) cpSync(join(root, path), join(cwd, path), { recursive: true });
-    const run = (file, name) => spawnSync(process.execPath, ['--test', '--test-reporter=spec', `--test-name-pattern=^${escape(name)}$`, file],
-      { cwd, encoding: 'utf8', timeout: 120_000 });
-    for (const [file, name, path, mutations] of sites) {
-      const target = join(cwd, path);
-      const source = readFileSync(target, 'utf8');
-      const clean = run(file, name);
-      assert.equal(clean.status, 0, 'Baseline failed: ' + name + '\n' + clean.stdout + clean.stderr);
-      assert.match(clean.stdout, /pass 1\b/u, 'Baseline ran no test: ' + name);
-      for (const [from, to, witness] of mutations) {
-        assert.ok(from !== to && source.split(from).length === 2, 'Missing or ambiguous mutation ' + from);
-        writeFileSync(target, source.replace(from, () => to));
-        const result = run(file, name);
-        writeFileSync(target, source);
-        assert.ok(result.status !== 0 && /fail 1\b/u.test(result.stdout) && result.stdout.includes(witness),
-          'Survived or failed for the wrong reason: ' + from + '\n' + result.stdout.slice(-2000));
-        console.log('Detected', ++killed, path, '→', witness);
-      }
+  // With --update-inventory only the inventory is rewritten; otherwise the list is checked against it first
+  if (!useInventory(sites, join(root, inventory))) {
+    const cwd = mkdtempSync(join(root, '.desktop-mutations-'));
+    try {
+      for (const path of new Set([...inputs, ...sites.map(([file]) => file)])) cpSync(join(root, path), join(cwd, path), { recursive: true });
+      const run = (file, name) => spawnSync(process.execPath, ['--test', '--test-reporter=spec', `--test-name-pattern=^${escape(name)}$`, file],
+        { cwd, encoding: 'utf8', timeout: 120_000 });
+      const owed = owedVerdicts(sites).length;
+      // Every declared mutation must end with a detected verdict (runLedger fails a skipped or undetected one)
+      const detected = await runLedger(sites, {
+        site(file, name, path) {
+          const target = join(cwd, path);
+          const clean = run(file, name);
+          assert.equal(clean.status, 0, 'Baseline failed: ' + name + '\n' + clean.stdout + clean.stderr);
+          assert.match(clean.stdout, /pass 1\b/u, 'Baseline ran no test: ' + name);
+          return { file, name, target, source: readFileSync(target, 'utf8') };
+        },
+        mutation({ file, name, target, source }, { from, to, witness }) {
+          assert.ok(from !== to && source.split(from).length === 2, 'Missing or ambiguous mutation ' + from);
+          writeFileSync(target, source.replace(from, () => to));
+          const result = run(file, name);
+          writeFileSync(target, source);
+          assert.ok(result.status !== 0 && /fail 1\b/u.test(result.stdout) && result.stdout.includes(witness),
+            'Survived or failed for the wrong reason: ' + from + '\n' + result.stdout.slice(-2000));
+          return 'detected';
+        },
+      }, (n, path, _from, witness) => console.log(`Detected ${n} of ${owed}`, path, '→', witness));
+      console.log(`All ${detected} declared mutations detected`);
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
     }
-    assert.equal(killed, EXPECTED, 'Review the expected mutation count');
-  } finally {
-    rmSync(cwd, { force: true, recursive: true });
   }
 }
