@@ -56,6 +56,8 @@ export function mount(container, initialCtx) {
   let activePageId = ctx.query?.page || null;
   let mountedTree = null;
   let mountedTreeId = null;
+  let loadingTreeId = null;
+  let queuedTreeReload = false;
   let treeLoading = false;
   let statusMessage = '';
   let pendingActionId = null;
@@ -233,7 +235,13 @@ export function mount(container, initialCtx) {
       loadActivePreviewPage();
       return;
     }
+    if (treeLoading) {
+      if (loadingTreeId !== targetId) queuedTreeReload = true;
+      return;
+    }
     treeLoading = true;
+    loadingTreeId = targetId;
+    queuedTreeReload = false;
     loadActivePreviewPage();
     try {
       const nextTree = await ctx.mountAssetTree(manifestRef);
@@ -242,9 +250,12 @@ export function mount(container, initialCtx) {
       mountedTree = nextTree;
       mountedTreeId = targetId;
       treeLoading = false;
+      loadingTreeId = null;
+      if (statusMessage.startsWith('Preview load failed:')) setStatus('');
       loadActivePreviewPage();
     } catch (err) {
       treeLoading = false;
+      loadingTreeId = null;
       try { window.tendril?.errors?.report?.(err, 'tool:copy-editor:preview'); } catch {}
       setStatus(`Preview load failed: ${err.message}`, 'warn');
       iframe.hidden = true;
@@ -257,6 +268,11 @@ export function mount(container, initialCtx) {
         el('span', '', err.message || 'The encrypted preview assets may still be syncing from your agent.'),
         retryBtn,
       );
+    } finally {
+      if (queuedTreeReload && !destroyed) {
+        queuedTreeReload = false;
+        void ensurePreviewTree();
+      }
     }
   }
 

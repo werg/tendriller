@@ -305,3 +305,41 @@ test('mountAssetTree retries transient CONTENT_CACHE_CONTENTION without failing 
     mounted.unmount();
   }
 });
+
+test('overlapping mountAssetTree calls on the same session serialize content.get reads', async () => {
+  const html = '<h1>Home</h1>';
+  const manifest = {
+    format: 'tendril-asset-tree/v1',
+    id: 'c'.repeat(64),
+    files: {
+      'pages/home.html': { ref: 'ref-home', type: 'text/html', bytes: html.length },
+      'pages/pricing.html': { ref: 'ref-pricing', type: 'text/html', bytes: html.length },
+    },
+  };
+  let activeReads = 0;
+  let maxConcurrentReads = 0;
+  const fakeSession = {
+    content: {
+      async get(ref) {
+        activeReads++;
+        maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        activeReads--;
+        if (ref === 'ref-manifest') return new TextEncoder().encode(JSON.stringify(manifest));
+        return new TextEncoder().encode(html);
+      },
+    },
+  };
+  const [a, b] = await Promise.all([
+    mountAssetTree(fakeSession, 'ref-manifest', { verifyHashes: false, preferServiceWorker: false }),
+    mountAssetTree(fakeSession, 'ref-manifest', { verifyHashes: false, preferServiceWorker: false }),
+  ]);
+  try {
+    assert.equal(maxConcurrentReads, 1, 'overlapping mounts must never race on session.content.get');
+    assert.equal(a.readText('pages/home.html'), html);
+    assert.equal(b.readText('pages/pricing.html'), html);
+  } finally {
+    a.unmount();
+    b.unmount();
+  }
+});
