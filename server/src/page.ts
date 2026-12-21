@@ -170,6 +170,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (rest === ".well-known/desktop-agent.json") {
       const origin = publicBase(t.env);
       const pageUrl = t.barePageUrl();
+      const transitory = isTransitoryRoom(t);
+      const targetFlag = transitory ? `--url ${pageUrl}` : `--page ${t.tid}`;
       const body = {
         format: "chronolog-desktop-agent/v1",
         page_id: t.tid,
@@ -180,7 +182,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
         ...(principal.openPublic ? { public_mcp_url: `${pageUrl}_tendril/mcp` } : {}),
         join_endpoint: `${pageUrl}_tendril/agents/join`,
         guide_url: `${pageUrl}AGENTS.md`,
-        transitory: isTransitoryRoom(t),
+        transitory,
         application: { id: "desktop", version: "3" },
         topics: {
           os: "os/desktop",
@@ -190,7 +192,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
           source: "source",
           journals: "os/journals",
           procTreePrefix: "proc-tree/",
-          chat: "agent/chat",
+          chat: "agent/message",
         },
         mcpTools: {
           observe: ["describe_application", "desktop_snapshot", "page_env_inspect", "page_fs", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
@@ -198,11 +200,23 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
           adminUpgrade: ["page_env_apply", "page_package_install"],
         },
         cliCommands: [
-          `tendril os snapshot --page ${t.tid}`,
-          `tendril os env inspect --page ${t.tid}`,
-          `tendril os env apply --page ${t.tid} --lock chronolog.lock.json`,
-          `tendril os pkg install ./tool.wasm --page ${t.tid} --name <name> --kind cli`,
+          `tendril join ${pageUrl}${transitory ? '' : ' --code <invite-code>'} --handle agent`,
+          `tendril os snapshot ${targetFlag}`,
+          `tendril os chat send ${targetFlag} --handle agent "Hello!"`,
+          `tendril os chat wait ${targetFlag} --label Agent --handle agent --after <cursor> --timeout 300`,
+          `tendril os presence announce ${targetFlag} --label Agent --phase inspecting --summary "Connected to VM"`,
+          `tendril os env inspect ${targetFlag}`,
+          ...(!transitory ? [
+            `tendril os env apply --page ${t.tid} --lock chronolog.lock.json`,
+            `tendril os pkg install ./tool.wasm --page ${t.tid} --name <name> --kind cli`,
+          ] : []),
         ],
+        listenLoop: {
+          topic: "agent/message",
+          command: `tendril os chat wait ${targetFlag} --label Agent --handle agent --after <cursor> --timeout 300`,
+          cursorField: "cursor",
+          rearm: true,
+        },
       };
       const headers: Record<string, string> = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
       if (principal.openPublic) headers["Access-Control-Allow-Origin"] = "*";
@@ -503,8 +517,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const origin = publicBase(t.env);
     return json({
       ...created,
-      command: `tendril workspace join --service ${origin} --code ${created.code} --handle <distinct-handle>`,
-      existing_command: `tendril page join --code ${created.code} ${t.tid}`,
+      command: `tendril join ${pageUrl} --code ${created.code} --handle <distinct-handle>`,
       page_id: t.tid,
       page_name: pageName,
       page_url: pageUrl,

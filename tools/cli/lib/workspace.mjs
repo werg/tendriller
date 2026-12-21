@@ -101,12 +101,53 @@ export async function withWorkspaceConfigLock(paths, fn) {
   }
 }
 
+/** Default global Tendriller store (`~/.local/share/tendriller/workspace`) when no repo-local workspace exists. */
+export function globalWorkspaceDir(env = process.env) {
+  if (env.TENDRIL_HOME) return join(resolve(env.TENDRIL_HOME), 'workspace');
+  const base = env.XDG_DATA_HOME ? resolve(env.XDG_DATA_HOME) : join(env.HOME || homedir(), '.local', 'share');
+  return join(base, 'tendriller', 'workspace');
+}
+
 export function findWorkspace({ cwd = process.cwd(), env = process.env } = {}) {
   if (env.TENDRIL_WORKSPACE) return resolve(env.TENDRIL_WORKSPACE);
   for (let current = resolve(cwd); ; current = dirname(current)) {
     if (existsSync(join(current, WORKSPACE_FILE))) return current;
     if (dirname(current) === current) return null;
   }
+}
+
+/**
+ * Resolve the active workspace root from anywhere:
+ * 1. Explicit `workspaceDir` or `TENDRIL_WORKSPACE`
+ * 2. Nearest `tendriller.json` walking up from `cwd`
+ * 3. Nearest `.tendriller-workspace` pointer walking up from `cwd`
+ * 4. User default (`~/.config/tendriller/workspace.json`)
+ * 5. Global Tendriller store (`~/.local/share/tendriller/workspace`) when initialized
+ * When `env.TENDRIL_WORKSPACE === ''` (explicitly cleared), skips user/global fallbacks.
+ */
+export function resolveWorkspaceRoot({ workspaceDir, cwd = process.cwd(), env = process.env } = {}) {
+  if (workspaceDir) return resolve(workspaceDir);
+  const direct = findWorkspace({ cwd, env });
+  if (direct) return direct;
+  if (env.TENDRIL_WORKSPACE === '') return null;
+  for (let current = resolve(cwd); ; current = dirname(current)) {
+    const pointer = join(current, '.tendriller-workspace');
+    if (existsSync(pointer)) {
+      try {
+        const target = readFileSync(pointer, 'utf8').trim();
+        if (target) {
+          const candidate = resolve(current, target);
+          if (existsSync(join(candidate, WORKSPACE_FILE))) return candidate;
+        }
+      } catch { /* ignore unreadable pointer */ }
+    }
+    if (dirname(current) === current) break;
+  }
+  const userDefault = readDefaultWorkspace({ env });
+  if (userDefault) return userDefault;
+  const globalDir = globalWorkspaceDir(env);
+  if (existsSync(join(globalDir, WORKSPACE_FILE))) return globalDir;
+  return null;
 }
 
 /** User-level pointer storing the default workspace for per-repo `tendril session …` commands. */
@@ -475,8 +516,8 @@ export async function joinExistingPage(workspace, { pageRef, code, slug, handle,
     logExists,
     admissionPhase,
     next: admissionPhase === 'waiting-admission'
-      ? `Start \`tendril agent run\` and ask the owner to keep ${page.bare_url ?? page.page_url} open so encryption keys transfer (or approve this device in Devices & access if Paranoid mode is on). Then qualify your harness receive route via ${workspace.config.service}/docs/CONVERSATION_DELIVERY.md.`
-      : `Start \`tendril agent run\` and qualify your harness receive route via ${workspace.config.service}/docs/CONVERSATION_DELIVERY.md. To inspect or edit app source, run \`tendril source checkout ${page.slug}\`.`,
+      ? `Ask the owner to keep ${page.bare_url ?? page.page_url} open so encryption keys transfer (or approve this device in Devices & access if Paranoid mode is on). The local owner daemon starts automatically on demand.`
+      : `Connected to ${page.slug}. Use \`tendril os snapshot\`, \`tendril os chat send\`, \`tendril os chat wait\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
   };
 }
 
@@ -1010,12 +1051,9 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
           }),
         };
       }
-      const initRecord = await readJson(join(pageDirectory(page.id), 'initialized.json'), true);
-      if (initRecord?.joined) {
-        const nativeMod = await loadNative();
-        return { openPage: context => nativeMod.openNativePage(context) };
-      }
-      return import(pathToFileURL(agentPath).href);
+      // Any joined or granted page without a local pages/<slug>/ scaffold opens directly via openNativePage(context).
+      const nativeMod = await loadNative();
+      return { openPage: context => nativeMod.openNativePage(context) };
     },
   };
   return workspace;

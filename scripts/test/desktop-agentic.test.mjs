@@ -162,14 +162,24 @@ test('directAgentPrompt builds 1-paste prompts for sandbox, chat-only, and invit
     serviceOrigin: 'https://tendriller.dev',
     invite: {
       code: 'JOIN-XYZ',
-      command: 'tendril workspace join --service https://tendriller.dev --code JOIN-XYZ --handle claude-code',
+      command: 'tendril join https://demo.tendriller.site/ --code JOIN-XYZ --handle claude-code',
     },
   });
   assert.match(invitePrompt, /AGENTS\.md/u);
   assert.match(invitePrompt, /JOIN-XYZ/u);
+  assert.match(invitePrompt, /tendril join https:\/\/demo\.tendriller\.site\//u);
   assert.match(invitePrompt, /desktop_snapshot/u);
   assert.match(invitePrompt, /wait_for_messages/u);
   assert.match(invitePrompt, /listenAfter/u);
+  assert.match(invitePrompt, /tendril os chat wait/u);
+
+  const publicPrompt = directAgentPrompt({
+    pageUrl: 'https://demo.tendriller.site/',
+    pageId: 'abc123def456',
+    serviceOrigin: 'https://tendriller.dev',
+  });
+  assert.match(publicPrompt, /tendril join https:\/\/demo\.tendriller\.site\//u);
+  assert.match(publicPrompt, /_tendril\/mcp/u);
 
   const chatPrompt = directAgentPrompt({
     pageUrl: 'https://demo.tendriller.site/',
@@ -189,8 +199,15 @@ test('Desktop ships AGENTS.md, desktop-agent.json, Connect Agent CTAs, Agent Pre
   assert.equal(existsSync(new URL('../../docs/tutorial/templates/desktop/AGENTS.md', import.meta.url)), true);
   const manifest = JSON.parse(readFileSync(new URL('../../docs/tutorial/templates/desktop/desktop-agent.json', import.meta.url), 'utf8'));
   assert.equal(manifest.format, 'chronolog-desktop-agent/v1');
+  assert.equal(manifest.topics.chat, 'agent/message');
+  assert.equal(manifest.listenLoop?.topic, 'agent/message');
+  assert.match(manifest.listenLoop?.command ?? '', /tendril os chat wait/u);
   assert.ok(manifest.mcpTools.observe.includes('desktop_snapshot'));
   assert.ok(manifest.mcpTools.adminUpgrade.includes('page_env_apply'));
+  const agentsMd = readFileSync(new URL('../../docs/tutorial/templates/desktop/AGENTS.md', import.meta.url), 'utf8');
+  assert.match(agentsMd, /`agent\/message`/u);
+  assert.match(agentsMd, /tendril os chat wait/u);
+  assert.doesNotMatch(agentsMd, /`agent\/chat`/u);
 
   const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="open-connect-agent-top"/u);

@@ -74,7 +74,7 @@ Page creation or package installation alone is not completion. Verify a locally 
 - [Choose an update](https://tendriller.dev/docs/AGENT_RESTART.md#choose-the-update) for a binary, kit, template, page, source repository or host.
 - [Protected merges](https://tendriller.dev/docs/PROTECTED_MERGES.md) cover proposal branches and Home review.
 - [Release administration](https://tendriller.dev/docs/RELEASE_ADMINISTRATION.md) covers trusted pins, approvals and deployment.
-- [CLI](https://tendriller.dev/docs/tools/CLI.md): `tendril guide --server URL`, `tendril service --server URL`, the agent workspace (`workspace`, `page`, `agent run`), and session inspection.
+- [CLI](https://tendriller.dev/docs/tools/CLI.md): `tendril join <url-or-page-id>` (public URL rooms & private pages), `tendril os snapshot|chat|presence|fs|env|pkg`, `tendril mcp-stdio` (works with or without a workspace), `tendril guide --server URL`, `tendril service --server URL`, workspace/page commands, and session inspection.
 - [Preview](https://tendriller.dev/docs/tools/PREVIEW.md): static and live authored-file preview.
 - [Releases](https://github.com/werg/tendriller/releases): SDK, runtime, tools, and first-app kit archives.
 - [Chronolog](https://github.com/werg/chronolog): native/browser session implementation and package builder.

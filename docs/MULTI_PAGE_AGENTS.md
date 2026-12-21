@@ -165,11 +165,8 @@ my-pages/
     pages/<page-id>/       # log.sqlite (the page log's store), descriptor and setup records, page.json, initialized.json after tendril page init
 ```
 
-- `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates the
-  workspace, the shared ML-DSA-65 signing and ML-KEM-768 wrap keys and an unclaimed agent credential;
-  `workspace join --code <code> --handle <handle>` joins an account with a dashboard code;
-  `workspace key` then `workspace adopt --credential <file>` registers through
-  an account-linked MCP `register_agent`.
+- `tendril join <url-or-page-id> [--code <code>] --handle <handle>` is the single entry point for joining a public URL room (zero workspace setup), redeeming a page/account invite code (auto-reusing `~/.local/share/tendriller/workspace` and starting an on-demand local daemon), or attaching an already-granted page.
+- `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates a project workspace, the shared ML-DSA-65 signing and ML-KEM-768 wrap keys and an unclaimed agent credential; `workspace key` then `workspace adopt --credential <file>` registers through an account-linked MCP `register_agent`.
 - `tendril page new <slug>` creates a page and its source folder; `tendril page new [slug] --template NAME`
   creates, initializes, builds and publishes a thin template instance in one call, and
   Check `tendril page sync-template <slug> --dry-run` before updating an instance. Omitting the slug can update multiple pages. See [update scope](AGENT_RESTART.md#choose-the-update). Templates and
@@ -193,7 +190,7 @@ my-pages/
   grant`, `page handle`, `agent profile`, the running program) serialize over a write lock on
   `.tendriller/config.lock.sqlite`, so concurrent sessions never drop each other's page registrations; the
   operating system releases the lock if its holder dies.
-- `tendril mcp-stdio` serves every page; each tool takes `page`.
+- `tendril mcp-stdio` works with or without a workspace: it serves every enrolled page (auto-starting the on-demand daemon on first attach) as well as public `https://…` room URLs and saved URL contexts; each tool takes `page`.
 - A workspace moves by copying its stopped `.tendriller/` (the agent keys and
   credential, every page's log store and private records) and `tendriller.json`
   into an empty folder, then deleting the source copy (see

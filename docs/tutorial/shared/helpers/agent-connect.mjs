@@ -24,23 +24,22 @@ export function directAgentPrompt({
     lines.push(
       `2. Join using my one-time invite code \`${invite.code}\`:`,
       `   - Remote HTTP MCP (zero local install): ${mcpUrl}${pageId ? ` (applicationId: ${pageId})` : ''}`,
-      `   - Or local \`tendril\` CLI (inspect installer at ${cleanService}/install.sh if not installed):`,
-      `     ${invite.command || `tendril workspace join --service ${cleanService} --code ${invite.code}`}`,
-      `     (already have a workspace: ${invite.existing_command || `tendril page join --code ${invite.code} ${pageId || ''}`.trim()})`,
+      `   - Or local \`tendril\` CLI (install standalone binary via \`curl -fsSL ${cleanService}/install.sh | sh\` if needed — no workspace or separate daemon required):`,
+      `     ${invite.command || `tendril join ${cleanPageUrl} --code ${invite.code} --handle <distinct-handle>`}`,
     );
   } else {
     lines.push(
       `2. Connect over remote HTTP MCP — zero local install, no binary download, no account or OAuth needed (${chatOnly ? 'strictly chat-only on this single sandbox' : 'scoped strictly to this single sandbox'}):`,
       `   - Sandbox MCP URL: ${pageMcpUrl}`,
       ...(!chatOnly ? [
-        `   - (Optional local alternative if \`tendril\` is already installed: \`tendril mcp-stdio --url ${cleanPageUrl}\`; or account-linked MCP at ${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}.)`,
+        `   - (Optional local CLI alternative: \`tendril join ${cleanPageUrl} --handle <distinct-handle>\`, or \`tendril mcp-stdio --url ${cleanPageUrl}\`, or account-linked MCP at ${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}.)`,
       ] : []),
     );
   }
 
   lines.push(
-    `3. Once connected, call \`announce_presence\` with your agent name, call \`desktop_snapshot\` to inspect open windows, \`/shared\`, and Live Preview errors, and say hello in Room Chat with \`agent_message\`.`,
-    `4. Stay connected and keep listening: \`agent_message\` keeps listening automatically by default (\`listenAfter: true\`) and returns what people say next — answer each turn with \`agent_message\` (pass \`listenAfter: false\` only for a quick "working on it" ack before running tools, then call \`agent_message\` with the result). If a wait times out with no new messages, call \`wait_for_messages\` again immediately. Never end your turn while we are collaborating here — nobody in the room sees your local terminal output; only stop when someone asks you to disconnect.`,
+    `3. Once connected, call \`announce_presence\` with your agent name, call \`desktop_snapshot\` (or CLI \`tendril os snapshot\`) to inspect open windows, \`/shared\`, and Live Preview errors, and say hello in Room Chat with \`agent_message\` (or CLI \`tendril os chat send\`).`,
+    `4. Stay connected and keep listening: over MCP, \`agent_message\` keeps listening automatically by default (\`listenAfter: true\`) and returns what people say next — answer each turn with \`agent_message\` (pass \`listenAfter: false\` only for a quick "working on it" ack before running tools, then call \`agent_message\` with the result; if a wait times out, call \`wait_for_messages\` again immediately). Over the CLI, launch \`tendril os chat wait --label "<Your Name>" --handle <distinct-handle> --after <cursor>\` in the background, reply in-thread with \`--reply-to <replyTo>\`, and re-arm after every reply and timeout. Never end your turn while we are collaborating here — nobody in the room sees your local terminal output; only stop when someone asks you to disconnect.`,
   );
   return lines.join('\n');
 }

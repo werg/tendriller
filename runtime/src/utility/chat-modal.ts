@@ -1364,16 +1364,51 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
             at: typeof item.atMs === "number" ? item.atMs : undefined,
           });
         }
-        // A person is named by the page's signed admission (its account's handle), never by what a message claims
+        // A person is named by the page's signed admission (its account's handle), never by what a message claims.
+        // For unadmitted/public-room agents (e.g. connected to a transitory VM via URL), prefer their signed
+        // presence agent card / label, or a non-colliding valid `fromHandle` over an opaque `anon-xxxx`.
         const people = currentPeople();
-        const personOf = (author: string) => {
+        const reservedHandles = new Set<string>([
+          ...people.map(p => String(p.handle ?? "").toLowerCase()).filter(Boolean),
+          ...roster.agents.map(a => String(a.handle ?? "").toLowerCase()).filter(Boolean),
+        ]);
+        const presenceAgentByKey = new Map<string, { handle: string; label?: string }>();
+        const backendPresence = (backend as any)?.presence;
+        const rawPresenceEntries: readonly any[] = typeof backendPresence?.entries === "function"
+          ? backendPresence.entries()
+          : typeof backendPresence?.list === "function"
+            ? backendPresence.list()
+            : [];
+        for (const entry of rawPresenceEntries) {
+          const key = normalizeKeyHex(entry?.device);
+          const st = entry?.state;
+          if (!key || !st || typeof st !== "object") continue;
+          const cardHandle = typeof st.agent?.handle === "string" && /^[a-z][a-z0-9_-]{1,31}$/u.test(st.agent.handle)
+            ? st.agent.handle
+            : "";
+          const whoSlug = st.who?.kind === "agent" && typeof st.who?.label === "string"
+            ? st.who.label.trim().toLowerCase().replace(/[^a-z0-9_-]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 32)
+            : "";
+          const chosen = cardHandle || (/^[a-z][a-z0-9_-]{1,31}$/u.test(whoSlug) ? whoSlug : "");
+          if (chosen && !reservedHandles.has(chosen)) {
+            presenceAgentByKey.set(key, { handle: chosen, ...(typeof st.who?.label === "string" ? { label: st.who.label } : {}) });
+          }
+        }
+        const personOf = (author: string, claimedHandle?: string): { handle: string; role: "owner" | "guest"; self: boolean } => {
           const authorHex = normalizeKeyHex(author) ?? author;
           const member = admissionMember(api.transport, author);
           const person = member?.accountId ? people.find(p => p.id === member.accountId) : undefined;
           const self = (selfPublicKey !== null && authorHex === selfPublicKey) || member?.self === true || person?.is_self === true;
+          const role: "owner" | "guest" = person?.role === "owner" ? "owner" : "guest";
+          if (self) return { handle: currentUserHandle(), role, self: true };
+          if (person?.handle) return { handle: person.handle, role, self: false };
+          const cleanClaim = typeof claimedHandle === "string" ? claimedHandle.trim().toLowerCase() : "";
+          if (!member && /^[a-z][a-z0-9_-]{1,31}$/u.test(cleanClaim) && !reservedHandles.has(cleanClaim)) {
+            return { handle: cleanClaim, role: "guest", self: false };
+          }
           const memberDisplay = cleanAuthorLabel((member as { displayName?: unknown } | null)?.displayName);
-          const fallback = resolveAuthorLabel(authorHex, self) ?? memberDisplay ?? `anon-${authorHex.slice(0, 4)}`;
-          return { handle: self ? currentUserHandle() : person?.handle ?? fallback, role: person?.role ?? "guest", self };
+          const fallback = resolveAuthorLabel(authorHex, false) ?? memberDisplay ?? `anon-${authorHex.slice(0, 4)}`;
+          return { handle: fallback, role, self: false };
         };
         const room = chatRoom();
         hushed = Boolean(declaredFeed.controls?.[room]?.hushed ?? declaredFeed.controls?.["*"]?.hushed);
@@ -1382,13 +1417,14 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         for (const item of inRoom) {
           const authorHex = normalizeKeyHex(item.author) ?? item.author;
           const agent = byKey.get(authorHex) ?? byKey.get(item.author);
+          const guestAgent = !agent ? presenceAgentByKey.get(authorHex) : undefined;
           const toHandles = formatToHandles(Array.isArray(item.to) ? item.to : []);
           const id = item.operationId || `${item.author}:${item.eventId ?? ""}`;
-          const person = agent ? null : personOf(item.author);
+          const person = (agent || guestAgent) ? null : personOf(item.author, (item as any).fromHandle);
           const isOwn = optimistic.has(id) || ownOperationIds.has(id) || Boolean(person?.self);
           // A relayed answer is the agent's words posted by a person: shown as the agent's, labeled with who posted it
-          const isAgent = Boolean(agent) || Boolean(item.relay);
-          const isSelf = !agent && isOwn && !item.relay;
+          const isAgent = Boolean(agent) || Boolean(guestAgent) || Boolean(item.relay);
+          const isSelf = !agent && !guestAgent && isOwn && !item.relay;
           const refKey = `${item.author}:${item.operationId}`;
           const rStates = (declaredFeed.receipts[refKey] ?? [])
             .filter(r => !r.author || r.author !== item.author)
@@ -1407,7 +1443,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
             }
           }
           const itemAttachments = parseAttachments((item as any).attachments, (item as any).data);
-          const handleOfKey = (key: string) => byKey.get(normalizeKeyHex(key) ?? key)?.handle ?? personOf(key).handle;
+          const handleOfKey = (key: string) => {
+            const hex = normalizeKeyHex(key) ?? key;
+            return byKey.get(hex)?.handle ?? presenceAgentByKey.get(hex)?.handle ?? personOf(key).handle;
+          };
           msgs.push({
             id,
             ref: { author: item.author, operationId: item.operationId },
@@ -1417,7 +1456,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
             at: typeof item.atMs === "number" ? item.atMs : undefined,
             status: isSelf ? status : undefined,
             senderId: item.author,
-            senderHandle: item.relay ? item.relay.handle : agent ? agent.handle : person!.handle,
+            senderHandle: item.relay ? item.relay.handle : agent ? agent.handle : guestAgent ? guestAgent.handle : person!.handle,
             senderRole: isAgent ? "agent" : person!.role,
             isSelf,
             isPrimary: agent ? (agent.id === roster.primary_agent_id || agent.is_primary) : undefined,

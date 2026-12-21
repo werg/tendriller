@@ -108,8 +108,8 @@ email, account credentials or application keys.
    visitors, keep `open_url` for owner sign-in/admission only, and never share
    keyed `page_url` publicly. Do not stop for a "claimed" reply. Keep private
    workspace records, tokens and keys out of chat and published HTML. Without a
-   linked creation account, `tendril workspace init --owner EMAIL --handle HANDLE` or a dashboard
-   join code (`workspace join --handle HANDLE`) registers the agent; see the build guide.
+   linked creation account, `tendril workspace init --owner EMAIL --handle HANDLE` or a one-time
+   invite code (`tendril join [<page-url>] --service SERVICE_ORIGIN --code CODE --handle HANDLE`, auto-reusing `~/.local/share/tendriller/workspace`) registers the agent; see the build guide.
 6. Follow **register agent → create page → create the page log and keys → publish signed UI
    → owner sign-in → browser joins the log → author and replicate → verify**.
    Creating a hosted page does not create application commands or a running
@@ -234,9 +234,11 @@ the page's live application state.
 
 ### Local MCP
 
-Start `tendril agent run`, then attach with `tendril mcp-stdio`. Pass
-the same `page` slug on every call. Tendriller bundles `@chronolog/wasm-os`
-starter binaries (`chronolog-shell.wasm`, `tendril-build.wasm`, `js`,
+Run `tendril mcp-stdio`—with **or without** a workspace. On enrolled pages,
+the local daemon starts automatically on demand on first attach; on public
+`https://…` room URLs and saved contexts (from `tendril join <url>`), pass
+the room URL or context name directly as `page` with zero workspace setup.
+Tendriller bundles `@chronolog/wasm-os` starter binaries (`chronolog-shell.wasm`, `tendril-build.wasm`, `js`,
 `sqlite3`, `jq`, `rg`, `fd`, `tree-sitter`, `wasm-tools`, and the pre-instrumented
 `pi` coding agent) out of
 the box; set `TENDRIL_SANDBOX_ROOT` only when overriding them with a local

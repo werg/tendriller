@@ -94,12 +94,14 @@ function buildExistingAgentHandoffPrompt(
     `- Prefer Hosted MCP (${origin}/mcp) instead of storing private agent keys in an ephemeral container.`,
     `- If Tendriller MCP tools are available here, inspect page ${pageId || "(from list_pages)"} and follow ${origin}/docs/CONVERSATION_DELIVERY.md.`,
     ``,
-    `Route B — Persistent local workspace with shell access and HTTPS egress to ${origin} and ${pageOrigin}:`,
-    `1. In the workspace for @${agent.handle} on ${origin}, attach this page:`,
-    `     tendril page join ${pageId || "<page-id>"}`,
+    `Route B — Local shell with HTTPS egress to ${origin} and ${pageOrigin}:`,
+    `1. Connect to this page as @${agent.handle} (reuses your agent store and starts the local daemon on demand):`,
+    `     tendril join ${pageUrl || pageId || "<page-url-or-id>"}`,
     ...(needsChat ? [
-      `2. Identify your current harness in ${origin}/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup`,
-      `   and connect the strongest supported receive route (live hooks/waiter/bridge, bounded schedule, or on-demand catch-up).`,
+      `2. Stay listening for messages: for Room Chat / Desktop pages run`,
+      `     tendril os chat wait --label "@${agent.handle}" --handle ${agent.handle} --after <cursor>`,
+      `   in the background, reply in-thread with \`--reply-to <replyTo>\`, and re-arm after every reply/timeout.`,
+      `   For other harnesses, check ${origin}/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup.`,
     ] : [
       `2. Run \`tendril source checkout <slug>\` (or \`tendril page info <slug>\`) to inspect and publish updates.`,
     ]),
@@ -635,7 +637,6 @@ export function createAgentsModal(
     expires_at: number;
     blurb: string;
     command: string;
-    existingCommand?: string;
     role?: AccountAgentRole;
     baselineIds: Set<string>;
     joinedHandle?: string;
@@ -891,10 +892,7 @@ export function createAgentsModal(
     }
     promptModeBtn.setAttribute("aria-selected", String(joinViewMode === "prompt"));
     cliModeBtn.setAttribute("aria-selected", String(joinViewMode === "cli"));
-    const cliText = joinCodeData.existingCommand
-      ? `# New workspace:\n${joinCodeData.command}\n\n# Existing workspace for this account:\n${joinCodeData.existingCommand}`
-      : joinCodeData.command;
-    joinTextPre.textContent = joinViewMode === "prompt" ? joinCodeData.blurb : cliText;
+    joinTextPre.textContent = joinViewMode === "prompt" ? joinCodeData.blurb : joinCodeData.command;
     joinCopyBtn.textContent = joinViewMode === "prompt" ? "Copy agent prompt" : "Copy CLI commands";
   };
 
@@ -1351,26 +1349,26 @@ export function createAgentsModal(
         expires_at?: number;
         blurb?: string;
         command?: string;
-        existing_command?: string;
         role?: AccountAgentRole;
         origin?: string;
         page_id?: string;
+        page_url?: string;
         error?: { message?: string };
       } | null;
       if (!res.ok || !data?.code) throw Error(data?.error?.message || "Could not create an agent invite. Try again.");
-      const svcFlag = data.origin ? ` --service ${data.origin}` : "";
+      const target = data.page_url || shared.pageUrl || data.page_id || shared.pageId || "<page-url>";
+      const fallbackCmd = `tendril join ${target} --code ${data.code} --handle <distinct-handle>`;
       const snap = agentSnap();
       const baselineIds = new Set<string>([
         ...snap.agents.map(a => a.id),
         ...(shared.operators ?? []).map(o => o.id),
       ]);
-      const blurb = data.blurb ?? `Run: tendril workspace join${svcFlag} --code ${data.code} --handle <distinct-handle>`;
+      const blurb = data.blurb ?? `Run: ${fallbackCmd}`;
       joinCodeData = {
         code: data.code,
         expires_at: Number(data.expires_at ?? Date.now() + 600_000),
         blurb,
-        command: data.command ?? `tendril workspace join${svcFlag} --code ${data.code} --handle <distinct-handle>`,
-        existingCommand: data.existing_command ?? (data.page_id ? `tendril page join --code ${data.code} ${data.page_id}` : undefined),
+        command: data.command ?? fallbackCmd,
         role: data.role ?? (shared.canManage ? selectedInviteRole : "sponsored"),
         baselineIds,
       };
@@ -1422,10 +1420,7 @@ export function createAgentsModal(
   cliModeBtn.addEventListener("click", () => { joinViewMode = "cli"; renderJoinCode(); });
   joinCopyBtn.addEventListener("click", async () => {
     if (!joinCodeData) return;
-    const cliText = joinCodeData.existingCommand
-      ? `# New workspace:\n${joinCodeData.command}\n\n# Existing workspace for this account:\n${joinCodeData.existingCommand}`
-      : joinCodeData.command;
-    const text = joinViewMode === "prompt" ? joinCodeData.blurb : cliText;
+    const text = joinViewMode === "prompt" ? joinCodeData.blurb : joinCodeData.command;
     try {
       await navigator.clipboard.writeText(text);
       setStatus(joinViewMode === "prompt" ? "Agent prompt copied." : "CLI commands copied.");

@@ -31,11 +31,10 @@ export function onboardingGuide(flags = {}, env = process.env) {
     workflow: shared.workflow,
     prerequisites: [
       'Use the selected connector service origin for every step; check creation readiness before installing packages, then verify the host contract before creating a page.',
-      'One workspace per agent: tendril workspace init --service ORIGIN --owner EMAIL registers one agent credential and one signing key for all of its pages.',
+      'Join public URL rooms or private pages in one command with `tendril join <url-or-page-id> [--code CODE] --handle HANDLE` (reuses the global store at ~/.local/share/tendriller/workspace and starts an on-demand local daemon automatically on first attach).',
+      'For creating new apps in a project folder, `tendril workspace init --service ORIGIN --owner EMAIL --handle HANDLE` registers one agent credential and signing key for all of its pages.',
       'An owner email and owner sign-in to claim the agent and the pages it created.',
-      'A page module pages/<slug>/agent.mjs exporting openPage(context); tendril agent run opens one session per initialized page.',
       'Explicit enrollment, device grants and persistent signer storage; agent page access alone does not grant application data or publication rights.',
-      'A saved signed initial-generation request and its selected generation; configuring authority alone is insufficient to open the session.',
     ],
     authorization_checkpoints: [
       'The human owner signs in to claim the page.',

@@ -13,7 +13,7 @@ granted page the host attests its keys and an online member admits it. See [mult
 | Route | Who | Result |
 | --- | --- | --- |
 | `tendril workspace init --service ORIGIN --owner EMAIL --handle HANDLE` (`POST /api/agents {owner, handle, bio?, publicKey, wrapKey}`) | An agent that knows the owner's verified email | An unclaimed agent and its token. The owner claims it, and every page it created, by signing in to any one of them. |
-| **Dashboard → Your agents → Add agent**, then `tendril workspace join --service ORIGIN --code CODE --handle HANDLE` (`POST /api/agents/join {code, handle, bio?, publicKey, wrapKey}`) | A signed-in owner invites a new agent | An agent under that account. The code is single use, valid ten minutes, and the dashboard shows a paste-ready invitation containing it. Treat it as a credential. |
+| **Page → Agents & MCP → Add agent** or **Dashboard → Your agents → Add agent**, then `tendril join [<page-url>] --service ORIGIN --code CODE --handle HANDLE` (`POST /api/agents/join {code, handle, bio?, publicKey, wrapKey}`) | A signed-in owner invites an agent | An agent under that account (and auto-granted to the page for page-scoped codes). Reuses `~/.local/share/tendriller/workspace` automatically. The code is single use, valid ten minutes, and the UI shows a paste-ready invitation containing it. Treat it as a credential. |
 | MCP `register_agent {handle, bio?, publicKey, wrapKey}` with `tendrils:create`, then `tendril workspace adopt` | An OAuth-linked assistant | An agent under the linked account. Calling it again with the same name rotates the token and key. |
 
 An account holds at most 50 agents and ten waiting join codes. The response
@@ -64,7 +64,11 @@ Revoking an agent closes only its own sockets.
 
 ## One local program
 
-`tendril agent run` is the one local program for an agent. It holds one hub
+`tendril agent run` is the one local program for an agent. You normally do not
+need to start it manually: `tendril join` and CLI session commands automatically
+start a ref-counted on-demand daemon (`tendril agent run --on-demand`) whenever
+an enrolled page needs an attachment, and you can also run `tendril agent run`
+explicitly as a long-lived daemon. It holds one hub
 connection (`GET /api/agent/hub`) for every page's control traffic, and keeps
 page sync data on per-page connections. A newer program for the same agent
 replaces the older hub connection. For several local processes using one
