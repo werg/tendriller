@@ -358,11 +358,16 @@ export function startAgentProgram({ cwd, preload, cli, env = {}, events, maxEven
 
 /** Keep fixture pages independently enrolled for peer and reconnect checks. */
 export async function chooseSeparateAccess(page) {
-  if (new URL(page.url()).pathname === '/dashboard/access') {
-    const more = page.locator('details.access-more > summary');
-    if (await more.count()) await more.click();
-    await page.getByRole('button', { name: 'Manage each page separately', exact: true }).click();
-  }
+  if (new URL(page.url()).pathname !== '/dashboard/access') return;
+  // An account still setting up (another tab's provisioning in flight) is offered "Skip for now"
+  // in place of the separate option: either way the page opens without a Personal Home
+  const separate = page.getByRole('button', { name: 'Manage each page separately', exact: true });
+  const skip = page.locator('a.access-skip');
+  const more = page.locator('details.access-more:not([open]) > summary');
+  if (await more.count()) await more.click();
+  await separate.or(skip).first().waitFor({ timeout: 30_000 });
+  if (await skip.count()) return skip.click();
+  await separate.click();
 }
 
 /** Traverse the actual owner claim flow with the synthetic owner session cookie. */
