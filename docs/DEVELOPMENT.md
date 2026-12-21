@@ -359,12 +359,23 @@ The Worker suite (`test:server`, workerd) and `test:consumer` (npm installs) alw
 
 ## Temporary directories
 
-A test removes every temporary directory it makes, however it ends: make them with
-`tempDir(t, prefix)` or `tempDirSync(t, prefix)` from `scripts/test/helpers/temp-dir.mjs`,
-which register their removal with the test. A script that keeps a directory for its whole run
-(`scripts/e2e-server.mjs`, the first-app and chaos harnesses) uses `ownedTempDir(prefix)` from
-`scripts/lib/owned-temp-dir.mjs`: it goes on exit, on an uncaught error and on SIGINT, SIGTERM or
-SIGHUP, and the next run sweeps what a process killed outright left. The node test suites run
-through `scripts/private-tmp.mjs`, which gives the run its own `TMPDIR` and fails it on anything
-left there, naming each entry. Test workspaces copy the starter's templates without the desktop's
+Tests, scripts, benches and fixtures make temporary directories one way: owned by their process,
+named for it (`<prefix><pid>-XXXXXX`) and removed however it ends. `ownedTempDir(prefix)` from
+`scripts/lib/owned-temp-dir.mjs` goes on exit, on an uncaught error and on SIGINT, SIGTERM or
+SIGHUP; a process killed outright (SIGKILL, an OOM kill, a crashed parent) cannot clean up, so the
+next one to ask for the same prefix sweeps the directories of processes that are gone. A test uses
+`tempDir(t, prefix)` from `scripts/test/helpers/temp-dir.mjs`, built on it, which also removes the
+directory when the test ends (the helper re-exports `ownedTempDir` for a suite's `before`/`after`).
+`ownedTempDir(prefix, { keep: true })` is for a run someone wants to inspect (`--keep`): it is named
+for no process and lands outside any run's private `TMPDIR`. `npm run check:boundaries`
+(`scripts/lib/temp-dir-guard.mjs`) fails on a raw `mkdtemp(join(tmpdir(), …))` outside shipped code.
+
+Every test, e2e and bench entry point (`npm test`, `test:ci` and the other suites of
+`scripts/test-cache/run.mjs`, the `test:*` and `bench*` scripts, `tools/`'s tests) runs under
+`scripts/private-tmp.mjs`, which points `TMPDIR` (`TMP`, `TEMP`) at a `tendriller-run-<pid>-XXXXXX`
+directory owned the same way, so what Miniflare, Chrome, workerd or a killed test leave there goes
+with the run. With `--strict` (the Node suites) anything left there also fails the run, naming each
+entry. Caches meant to outlive a run stay outside it: `NODE_COMPILE_CACHE` (turned on for every
+process of the run) and Playwright's transform cache point into the system's temporary directory
+(`OUTER_TMPDIR`), and `.cache/` lives in the checkout. Test workspaces copy the starter's templates without the desktop's
 content packs (`tools/cli/test/support/starter-templates.mjs`): they are about 60 MB.
