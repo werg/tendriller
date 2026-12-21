@@ -258,3 +258,19 @@ test('a status-bar popover: its triggers say open or closed, focus moves in on o
   fire('toggle', 'closed');
   assert.equal(doc.activeElement, chip);
 });
+
+test('a window closed from the keyboard hands focus on once it has gone, unless something took it', async () => {
+  // Regression: a shared window closes when the Shared VM agrees, after focus has fallen to the page
+  const { refocusWhenGone } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
+  const body = { tag: 'body' };
+  const run = async ({ goneAfter, focusAfter = null }) => {
+    let polls = 0, refocused = 0;
+    const doc = { body, activeElement: body, querySelector: () => (++polls > goneAfter ? null : {}) };
+    if (focusAfter) setTimeout(() => { doc.activeElement = focusAfter; }, 5);
+    refocusWhenGone('terminal', { doc, every: 5, within: 1_000, refocus: () => { refocused++; } });
+    await new Promise(resolve => setTimeout(resolve, 120));
+    return refocused;
+  };
+  assert.equal(await run({ goneAfter: 4 }), 1, 'the window in front gets focus once the closed one has gone');
+  assert.equal(await run({ goneAfter: 4, focusAfter: { tag: 'input' } }), 0, 'focus someone moved meanwhile stays where it is');
+});
