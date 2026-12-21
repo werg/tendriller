@@ -1483,7 +1483,7 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     return;
   }
 
-  if (basisState === 'provisional') {
+  if (basisState === 'provisional' && typeof session.queryFinal !== 'function') {
     const waiting = el('p', 'empty', `Syncing changes before opening ${active.title}…`);
     waiting.style.padding = '22px 24px';
     host.replaceChildren(waiting);
