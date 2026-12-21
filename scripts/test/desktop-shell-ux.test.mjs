@@ -231,3 +231,88 @@ test('a copy button says Copied for a moment and goes back to its own words, als
   assert.equal(await copyWithFeedback(refused, 'x', { clipboard: { writeText: async () => { throw Error('denied'); } } }), false);
   assert.equal(refused.textContent, 'Copy');
 });
+
+// A small DOM for modules that build real nodes: children, attributes, events, focus, and the
+// selectors they use ('#id', '.class', '[data-x="v"]', 'tag')
+function miniDocument() {
+  const doc = new EventTarget();
+  const matches = (node, selector) => {
+    const attr = /^\[data-([a-z-]+)="([^"]*)"\]$/u.exec(selector);
+    if (attr) return node.dataset[attr[1].replace(/-([a-z])/gu, (_, c) => c.toUpperCase())] === attr[2];
+    if (selector.startsWith('#')) return node.id === selector.slice(1);
+    if (selector.startsWith('.')) return node.className.split(/\s+/u).includes(selector.slice(1));
+    return node.tagName === selector.toUpperCase();
+  };
+  class Node extends EventTarget {
+    constructor(tag) {
+      super();
+      Object.assign(this, { tagName: tag.toUpperCase(), id: '', className: '', hidden: false, title: '', value: '', type: '', dataset: {}, children: [], parentNode: null, attrs: new Map() });
+      this.style = { setProperty() {} };
+    }
+    get textContent() { return this.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); }
+    set textContent(text) { this.replaceChildren(String(text)); }
+    append(...kids) { for (const kid of kids) { if (typeof kid !== 'string') { kid.remove(); kid.parentNode = this; } this.children.push(kid); } }
+    prepend(...kids) { this.append(...kids); this.children.unshift(...this.children.splice(this.children.length - kids.length)); }
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; }
+    replaceChildren(...kids) { for (const kid of this.children) if (typeof kid !== 'string') kid.parentNode = null; this.children = []; this.append(...kids); }
+    setAttribute(name, value) { this.attrs.set(name, String(value)); }
+    getAttribute(name) { return this.attrs.get(name) ?? null; }
+    removeAttribute(name) { this.attrs.delete(name); }
+    hasAttribute(name) { return this.attrs.has(name); }
+    contains(node) { for (let at = node; at; at = at.parentNode) if (at === this) return true; return false; }
+    focus() { doc.activeElement = this; }
+    click() { this.dispatchEvent(new Event('click')); }
+    select() {}
+    getBoundingClientRect() { return { left: 120, top: 0, width: 90, height: 28 }; }
+    querySelectorAll(selector) { return this.children.filter(c => typeof c !== 'string').flatMap(c => [...(matches(c, selector) ? [c] : []), ...c.querySelectorAll(selector)]); }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  }
+  Object.assign(doc, {
+    head: new Node('head'), body: new Node('body'), documentElement: { clientWidth: 1200 }, activeElement: null,
+    createElement: tag => new Node(tag),
+    getElementById: id => doc.head.querySelector('#' + id) ?? doc.body.querySelector('#' + id),
+  });
+  doc.activeElement = doc.body;
+  return doc;
+}
+
+test('the name home reads the state it holds: no second name.state per update, and the hint hands focus back to the chip', async () => {
+  // Regression: every update fetched name.state again (one more after mounting, one per access
+  // refresh and per choice), right after the page had fetched it
+  const doc = miniDocument();
+  const previous = globalThis.document;
+  globalThis.document = doc;
+  try {
+    const { mountNameHome } = await import('../../docs/tutorial/templates/desktop/name-prompt.mjs');
+    const calls = [];
+    const known = { mode: 'member', signedIn: true, acknowledged: false, name: 'Ada', choice: null };
+    const call = async (name, ...args) => {
+      calls.push(name);
+      return name === 'name.choose' ? { ...known, acknowledged: true, choice: args[0]?.choice } : known;
+    };
+    const section = doc.createElement('section'), line = doc.createElement('div'), chip = doc.createElement('button');
+    doc.body.append(section, line, chip);
+    const changes = [];
+    const home = mountNameHome({ section, line, chip, call, doc, hint: true, onChange: next => changes.push(next) });
+    home.update(known);
+    home.update({ ...known });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(calls, [], 'the page owner is not asked again for what it just said');
+    assert.equal(section.hidden, false);
+    assert.match(line.textContent, /Ada/u, 'the popover line shows the name it was given');
+    // The hint: a group of buttons; keeping from the keyboard returns focus to the session chip
+    const hint = home.hint;
+    assert.equal(hint?.getAttribute('role'), 'group');
+    const ok = hint.querySelector('[data-action="keep"]');
+    ok.focus();
+    ok.click();
+    assert.equal(home.hint, null);
+    assert.equal(doc.activeElement, chip, 'focus is not dropped on the page');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(calls, ['name.choose'], 'keeping asks once, and nothing after');
+    assert.equal(changes.at(-1)?.acknowledged, true);
+    home.close();
+  } finally {
+    globalThis.document = previous;
+  }
+});
