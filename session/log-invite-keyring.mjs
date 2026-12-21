@@ -9,7 +9,7 @@
 // rotations seal to the keyring like to any member, until it is retired: when the invite is withdrawn,
 // and by any administrator device that opens the page once the invite expired or was used up.
 // Paranoid (approval) pages have no keyrings.
-import { bytesToHex } from '@chronolog/peer-session';
+import { bytesToHex } from './log-primitives.mjs';
 import { keyringIdentity } from '../contract/keyring.mjs';
 
 /** The scope of an invite's keyring is `invite:<inviteId>` (`keyring:invite:<inviteId>` names it). */

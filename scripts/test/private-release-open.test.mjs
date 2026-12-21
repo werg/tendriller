@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openPrivateRelease, privateReleaseTreeRoot, sha256Hex } from '../../session/private-publication.mjs';
+import { generateEncryptedPublicShell } from '../../contract/sandbox-package.mjs';
 
 async function release(sizes) {
   const bodies = new Map(), files = [];
@@ -74,4 +75,29 @@ test('closing a page during cache contention stops recovery before another read'
   };
   await assert.rejects(openPrivateRelease(app, record), { name: 'AbortError' });
   assert.equal(calls, 1);
+});
+
+test('openPrivateRelease batch-prefetches missing eager roots in one closure RPC and caches decrypted opens', async () => {
+  const { app, reads, record } = await release([['app.mjs', 256], ['app.html', 128], ['app.css', 64], ['page.mjs', 512]]);
+  const fetched = [];
+  app.cas = { getRaw: async () => null };
+  app.session = {
+    fetchContent: async (hashes, _opts, extra) => {
+      fetched.push({ hashes: [...hashes].sort(), links: extra?.links === true });
+      return { fetched: hashes.length };
+    },
+  };
+  const first = await openPrivateRelease(app, record);
+  const second = await openPrivateRelease(app, record);
+  assert.equal(first, second, 'repeated opens of the same treeRoot reuse the cached decrypted release');
+  assert.equal(fetched.length, 1, 'all eager files prefetch in one batched closure RPC');
+  assert.equal(fetched[0].links, true);
+  assert.equal(fetched[0].hashes.length, 4);
+  assert.equal(reads.length, 4, 'each eager file is read and decrypted once');
+});
+
+test('generateEncryptedPublicShell modulepreloads kit-private-shell alongside shell.mjs', () => {
+  const files = generateEncryptedPublicShell({ configuration: { applicationId: 'a'.repeat(64) } });
+  const html = new TextDecoder().decode(files.get('index.html'));
+  assert.match(html, /<link rel="modulepreload" href="\/_tendril\/sdk\/kit-private-shell\.mjs">/u);
 });

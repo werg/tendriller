@@ -130,7 +130,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       creator: owner,
       domains: [
         { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
-        { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, isDefaultDomain: true, topics: ['notes'] },
+        { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, topics: ['notes'] },
       ],
       initialGroups: [groupEpoch(group, key, 1, [memberPseudonym.publicKey])],
     });

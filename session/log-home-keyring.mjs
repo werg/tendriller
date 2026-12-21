@@ -10,7 +10,7 @@
 // (session/home-link.mjs). Home also manages the page's access as that keyring (session/log-home.mjs
 // `homePages.*`: join requests, devices, invites that carry keys, central access) without the page
 // being open. Paranoid (approval) pages have no keyrings.
-import { bytesToHex } from '@chronolog/peer-session';
+import { bytesToHex } from './log-primitives.mjs';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity } from '../contract/keyring.mjs';
 import { delegateToHome, delegateToRoster } from './log-home-delegation.mjs';

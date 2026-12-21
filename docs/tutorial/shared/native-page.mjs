@@ -213,8 +213,12 @@ export async function openNativePage(context, { deferInitialBindings = false, de
       rtc.close();
       links.close();
       await owned.close?.().catch(() => {});
-      // The open's housekeeping (roles, Home, central access) lands before the agent lets go
-      await traceSpan('session:close:background', () => opened.background);
+      // The open's housekeeping (roles, Home, central access) lands before the agent lets go,
+      // bounded when shutting down via an aborted signal so SIGTERM exits promptly.
+      const bg = opened.background;
+      await traceSpan('session:close:background', () => context.signal?.aborted
+        ? Promise.race([bg, new Promise(resolve => { const t = setTimeout(resolve, 3_000); t.unref?.(); })])
+        : bg);
       try { await traceSpan('session:close:app', () => app.close()); } finally { await store.close?.(); }
     }),
   };

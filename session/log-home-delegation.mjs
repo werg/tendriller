@@ -25,7 +25,7 @@
 // cut is published (server/src/home-delegation.ts), and any member device of the page as it opens
 // (`followHomeDelegation`): on paranoid pages, or with central access off, that is the only way.
 import { connectLogService, delegationViewRoot, parseDelegationViewEntries } from '@chronolog/peer-session/log-service';
-import { deviceSubjectOf } from '@chronolog/peer-session';
+import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, registersOf, setGrant, signedInRoleOf } from './log-grants.mjs';
 
 /** The alias a page log imports Home's delegation view under. */

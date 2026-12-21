@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Verify detached builder attestations separately from authority to publish.
-import { domainLabel } from '@chronolog/peer-session';
+import { domainLabel } from './log-primitives.mjs';
 import { preparePublication, uploadReleaseAssets, releaseFileRecord } from './publication.mjs';
 
 const fail = code => { throw Object.assign(Error(code), { code }); };

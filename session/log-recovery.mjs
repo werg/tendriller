@@ -16,7 +16,7 @@
 // these methods. Home's trusted contacts are guardian keys Home derives per account; a page's CLI
 // guardian is the agent's own device key (`recovery.approve`).
 import { DEFAULT_RECOVERY_DELAY_MS } from '@chronolog/peer-session/log-service';
-import { deviceSubjectOf } from '@chronolog/peer-session';
+import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { confirmMemberKeys } from './log-member-keys.mjs';
 
 const SIGNING_KEY = /^[0-9a-f]{3904}$/u;

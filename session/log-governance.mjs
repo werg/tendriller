@@ -7,7 +7,7 @@
 // approvers endorse; it applies once `threshold` approver accounts endorsed it. `governed(app, change)`
 // runs a change and turns a quorum's refusal into that proposal, so every caller (a page's devices
 // view, Home acting on a page) works the same either way.
-import { isQuorumRequired } from '@chronolog/peer-session';
+import { isQuorumRequired } from './log-primitives.mjs';
 
 const refused = (code, message) => Object.assign(Error(message), { code });
 

@@ -625,12 +625,12 @@ test('the report example and the resume trace agree in both layouts',async t=>{
     for(const mode of ['race','fork','race']){
       await page.locator('input[name=process-path][value='+mode+']').check();
       const fork=mode==='fork';
-      assert.equal(await section.getByText('Prompt already answered').isVisible(),!fork);
-      const json=section.locator('.process-paths code.two-paths');
-      assert.equal(await json.isVisible(),fork);
-      if(fork)assert.deepEqual(JSON.parse(await json.innerText()),{passed:48,failed:2});
+      assert.equal(await section.getByText('Step already taken').isVisible(),!fork);
+      const code=section.locator('.process-paths code.two-paths');
+      assert.equal(await code.isVisible(),fork);
+      if(fork)assert.equal(await code.innerText(),'total == 0');
       const trace=await section.locator('.reducer-trace dl').innerText();
-      assert.match(trace,fork?/branch B → print JSON/:/17 ≠ 18 → refuse/);
+      assert.match(trace,fork?/branch B → total = 0/:/17 ≠ 18 → refused/);
       assert.equal(await section.evaluate(s=>[s,...s.querySelectorAll('*')].every(e=>!e.clientWidth||e.scrollWidth<=e.clientWidth+1)),true);
     }
     for(const pair of await section.locator('.explain-pair').all()){
@@ -683,11 +683,11 @@ test('Welcome intro states P2P eventually consistent UNIX on Wasm with uniform, 
   assert.equal(layout.featured.length,2,'two spotlight cards share the featured row');
   assert.ok(Math.abs(layout.featured[0].top-layout.featured[1].top)<=1,'spotlight cards align on one row');
   assert.ok(Math.abs(layout.featured[0].width-layout.featured[1].width)<=2,'spotlight cards have uniform width');
-  assert.ok(layout.cards.length >= 6 && layout.cards.length % 3 === 0, `uniform app cards fill 3-column rows (got ${layout.cards.length})`);
+  assert.ok(layout.cards.length >= 6, `app cards populate the 3-column grid (got ${layout.cards.length})`);
+  assert.ok(layout.cards.every(r=>Math.abs(r.width-layout.cards[0].width)<=2),'all app cards share uniform column width');
   for(let i = 0; i < layout.cards.length; i += 3){
     const row = layout.cards.slice(i, i + 3);
     assert.ok(row.every(r=>Math.abs(r.top-row[0].top)<=1),'cards in a row share the same top');
-    assert.ok(row.every(r=>Math.abs(r.width-row[0].width)<=2),'cards in a row have uniform width');
   }
   for(const width of [1440,860,390,320]){
     await page.setViewportSize({width,height:900});
