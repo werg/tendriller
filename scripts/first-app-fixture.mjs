@@ -20,6 +20,7 @@ export { createLocalDispatcher };
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { unstable_getMiniflareWorkerOptions, unstable_splitSqlQuery } from 'wrangler';
 import { FIRST_APP_WEBSOCKET_PROXY_WORKER } from './first-app-websocket-host.mjs';
+import { ensureLocalDesktopAssets } from './publish-runtime.mjs';
 
 const require = createRequire(import.meta.url);
 // Harnesses are hermetic: the CLIs and agent programs they spawn find their workspace from their own
@@ -118,6 +119,17 @@ export function fixtureBrowserOptions({ certificatePin, port = DEFAULT_FIXTURE_P
       `--ignore-certificate-errors-spki-list=${certificatePin}`] };
 }
 
+/** The Desktop's external app bundles in a fixture host's FILES bucket (publish-runtime.mjs). */
+export async function seedDesktopAssets(host, { root, directory }) {
+  const files = await host.getR2Bucket('FILES', 'first-app-packed-host');
+  return ensureLocalDesktopAssets({
+    manifestPath: join(root, 'dist/kit/templates/desktop/desktop-assets.mjs'),
+    sourceDir: join(root, 'docs/tutorial/templates/desktop-assets'),
+    stateDir: join(directory, 'host-state'),
+    upload: async ({ key, path, type }) => { await files.put(key, await readFile(path), { httpMetadata: { contentType: type } }); },
+  });
+}
+
 /**
  * Start the unchanged packed engine Worker (behind the test-only WebSocket
  * forwarding Worker) with isolated persistent storage. On first start the
@@ -182,6 +194,9 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
     dispose() { return fixture.host.dispose(); } };
   await fixture.host.ready;
   const accounts = fixture.accounts = await fixture.host.getD1Database('ACCOUNTS', 'first-app-packed-host');
+  // The Desktop's large app bundles (Chess, Freedoom, Excalidraw, puzzles) are served from the FILES
+  // bucket under _tendril/assets, as on a deployment: put them in this host's own bucket, once
+  await seedDesktopAssets(fixture.host, { root, directory });
   if (!seed) return fixture;
   for (const migration of (await readdir(join(engine, 'package/migrations')))
     .filter(name => /^\d+_[a-z0-9_]+\.sql$/.test(name)).sort())

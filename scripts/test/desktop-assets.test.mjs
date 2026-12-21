@@ -145,3 +145,28 @@ test('the e2e server seeds desktop assets into its own local store, once', async
   assert.deepEqual(await ensureLocalDesktopAssets({ manifestPath, sourceDir: dir, persistTo, upload }), { installed: 0, total: 1 });
   assert.equal(uploads.length, 1, 'a second start uploads nothing');
 });
+
+test('the browser e2e host (startPackedHost) puts the desktop assets in its own FILES bucket, once', async t => {
+  // Regression: the desktop e2e runs in-process Miniflare, not scripts/e2e-server.mjs, so Chess 404ed
+  const { seedDesktopAssets } = await import('../first-app-fixture.mjs');
+  const scratch = join(root, '.build');
+  await mkdir(scratch, { recursive: true });
+  const dir = await mkdtemp(join(scratch, 'desktop-assets-fixture-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bytes = Buffer.from(JSON.stringify({ ok: 'chess' }));
+  await mkdir(join(dir, 'docs/tutorial/templates/desktop-assets'), { recursive: true });
+  await mkdir(join(dir, 'dist/kit/templates/desktop'), { recursive: true });
+  await writeFile(join(dir, 'docs/tutorial/templates/desktop-assets/chess.json'), bytes);
+  await writeFile(join(dir, 'dist/kit/templates/desktop/desktop-assets.mjs'),
+    `export const EXTERNAL_DESKTOP_ASSETS = Object.freeze(${JSON.stringify({ 'chess.json': { sha256: sha256(bytes), size: bytes.length, etag: md5(bytes) } })});\n`);
+  const put = [];
+  const host = { getR2Bucket: async (binding, worker) => {
+    assert.deepEqual([binding, worker], ['FILES', 'first-app-packed-host']);
+    return { put: async (key, body, options) => { put.push([key, Buffer.from(body).toString(), options.httpMetadata.contentType]); } };
+  } };
+  const directory = join(dir, 'fixture');
+  assert.deepEqual(await seedDesktopAssets(host, { root: dir, directory }), { installed: 1, total: 1 });
+  assert.deepEqual(put, [[`assets/${sha256(bytes)}/chess.json`, bytes.toString(), 'application/json']]);
+  assert.deepEqual(await seedDesktopAssets(host, { root: dir, directory }), { installed: 0, total: 1 });
+  assert.equal(put.length, 1, 'a restart of the same host uploads nothing');
+});
