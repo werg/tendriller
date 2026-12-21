@@ -2053,7 +2053,10 @@ async function checkAnonymous(browser, w, contexts, logs) {
   for (const tab of [a, b]) await lifeGeneration(tab, lifeB, generation + 1);
   await b.goto(new URL('/#/app/pi', w.publicUrl).href);
   await b.locator('.wm-window.shared[data-app-name="pi"]').first().waitFor({ timeout: 90_000 });
-  await a.locator('.wm-window.shared[data-app-name="pi"]').first().waitFor({ timeout: 60_000 });
+  // B's Pi reaches A while A's stage holds windows A uses (its shell, and Life, where a writer plays
+  // from the moment the board opens): it waits in A's taskbar, with a notice that lasts seconds
+  // (stage-arrivals.mjs), and A looks at it from there
+  await showWindow(a, await b.locator('.wm-window.shared[data-app-name="pi"]').first().getAttribute('data-win-id'), 'Pi Agent');
   const replay = await open('anon-replay', new URL('/?demo=replay#fifteen=9.13.11', w.publicUrl).href);
   const tour = replay.locator('.wm-window.local[data-local-app="fifteen"]');
   await expect(tour.locator('.local-history output')).toHaveText('4 / 4', { timeout: 60_000 });
