@@ -12,6 +12,7 @@ import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
+import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 
 // Reloads with the runtime's Worker prestart (runtime/src/prestart.ts): the packed host under
 // Miniflare serves the downloaded first-app notes starter, published browser-first, with the
@@ -28,14 +29,8 @@ const RELOADS = 6;
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 setGlobalDispatcher(createLocalDispatcher());
 
-async function chronologArchives() {
-  const out = {};
-  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
-    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
-    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`);
-  }
-  return out;
-}
+// The pinned Chronolog archives (scripts/lib/chronolog-archives.mjs)
+const chronologArchives = async () => resolveChronologArchives(root);
 
 async function world(directory) {
   const version = (await jsonFile(join(root, 'package.json'))).version;

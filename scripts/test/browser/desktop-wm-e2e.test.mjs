@@ -48,6 +48,7 @@ import {
 } from '../../first-app-fixture.mjs';
 import { staleDist } from './dist-provenance.mjs';
 import { DIAGNOSTICS_MS, FILL_BOUND_MS, fillHostImages, hostImages, steps, within } from './e2e-steps.mjs';
+import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 
 const lifeTest = process.env.DESKTOP_LIFE === '1';
 const directTest = process.env.DESKTOP_DIRECT === '1';
@@ -134,14 +135,8 @@ async function inWelcome(page, selector) {
   return page.locator(selector);
 }
 
-async function chronologArchives() {
-  const out = {};
-  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
-    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
-    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}${proof.dirty ? "-dirty" : ""}.tgz`);
-  }
-  return out;
-}
+// The pinned Chronolog archives (scripts/lib/chronolog-archives.mjs)
+const chronologArchives = async () => resolveChronologArchives(root);
 
 async function seedGuestAccount(accounts, user) {
   const now = Date.now();

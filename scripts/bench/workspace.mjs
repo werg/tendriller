@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { FIXTURE_OWNER, startPackedHost, writeLocalNetworkPreload } from '../first-app-fixture.mjs';
 import { benchConfigRoot, benchProxyWorker } from './host.mjs';
 import { listOfficialTemplates, officialTemplateCreateArgs, readOfficialPageMetadata, syncWorkspaceTemplate } from '../publish-official-templates.mjs';
+import { chronologArchives } from '../lib/chronolog-archives.mjs';
 
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -21,15 +22,7 @@ const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 
 /** The Chronolog archives that match the repository's installed (engine-bundled) packages. */
 export async function selectChronologArchives(root) {
-  const archives = {};
-  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
-    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
-    const candidates = [join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`),
-      join(root, 'dist', `chronolog-${name}-${proof.source}.tgz`)];
-    for (const path of candidates) if (await stat(path).then(() => true, () => false)) { archives[role] = path; break; }
-    if (!archives[role]) throw Error(`No archive for installed @chronolog/${name} ${proof.source} (looked in ${candidates.join(', ')})`);
-  }
-  return archives;
+  return chronologArchives(root);
 }
 
 /** Engine identity and build time of the dist/ artifacts this run measures. */
