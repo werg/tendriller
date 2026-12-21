@@ -187,6 +187,14 @@ export const sites = [
     ['  return Boolean(canWrite) && !playing && !stopped && (mounting || !could);',
       '  return Boolean(canWrite) && !playing && !stopped;', 'a watcher joins only by pressing Join'],
   ]],
+  ['scripts/test/turn-seats.test.mjs', 'a writer takes a free side when the board opens or when it is admitted with the board open; never after it left or watched', lobby, [
+    ['  return seatsItself({ canWrite, could: Boolean(could), mounting: could === null, playing, stopped }) && seats.some(s => !s);',
+      '  return seatsItself({ canWrite, could: Boolean(could), mounting: true, playing, stopped }) && seats.some(s => !s);',
+      'a writer who watched a full board is not seated when a side frees'],
+    ['  return seatsItself({ canWrite, could: Boolean(could), mounting: could === null, playing, stopped }) && seats.some(s => !s);',
+      '  return seatsItself({ canWrite, could: Boolean(could), mounting: could === null, playing, stopped: false }) && seats.some(s => !s);',
+      'a player who left their side stays a watcher'],
+  ]],
   [lobbyTest, 'a gated match holds its clock only before its first input, until everyone playing is ready', lobby, [
     ['  return seat >= 0 && !started && !allReady && !override && !peerAhead;', '  return !started && !allReady && !override && !peerAhead;',
       'a spectator never holds the clock'],

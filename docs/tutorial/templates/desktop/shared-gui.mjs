@@ -7,7 +7,7 @@ import { builtin } from './app-frame.mjs';
 import { record, readPoint, writePoint } from './shared-points.mjs';
 import { mountLocalApp } from './app-timeline.mjs';
 import { frameSeats } from './turn-seats.mjs';
-import { seatClaimRetryMs } from './sim-lobby.mjs';
+import { seatClaimRetryMs, turnSeatClaim } from './sim-lobby.mjs';
 import { keyName } from './trust-ui.mjs';
 import { appSaves, encode } from './app-saves.mjs';
 import { guiCheckpointFormat, guiRecoveryBasis, reconcileGuiCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
@@ -86,24 +86,28 @@ export function sharedGui({
       retryTimer,
       // Lazy by default: off stage, the window neither replays nor reloads; it catches up when shown.
       shown = visible;
-    let autoSeated = false, explicitlyLeftSeat = false, seatRetry = null, seatTries = 0;
+    // White and Black (Chess): a writer takes a free side by itself when the board opens, or when it
+    // gains write access with the board open; never after it left its side, and never later for
+    // someone who already watched with write access (sim-lobby `turnSeatClaim`)
+    let couldWrite = null, explicitlyLeftSeat = false, seatRetry = null, seatTries = 0;
     function ensureTurnSeat() {
+      if (closed || !latest.seats || latest.sim) return;
+      const can = canWrite();
+      const claim = turnSeatClaim({ seats: latest.seats, me: session.identity?.publicKey, canWrite: can, could: couldWrite,
+        stopped: explicitlyLeftSeat });
+      couldWrite = can;
+      if (claim) claimTurnSeat();
+    }
+    // Any free side, picked by the log in its order: people who open the board together each sit.
+    // A claim that never reached the log (the workspace still opening) is made again; the log's
+    // refusal (a guest in a watch-only window) is its answer
+    function claimTurnSeat() {
       clearTimeout(seatRetry);
-      if (closed || !latest.seats || latest.sim || !canWrite() || autoSeated || explicitlyLeftSeat) return;
-      const me = session.identity?.publicKey;
-      if (!me) return;
-      if (latest.seats.some(s => s && s.author === me)) { autoSeated = true; return; }
-      if (!latest.seats.some(s => !s)) return;
-      autoSeated = true;
-      // Any free seat, picked by the log in its order: people who open the app together each sit
-      // A claim that never reached the log (the workspace still opening) is made again; the log's
-      // refusal (a guest in a watch-only window) is its answer
+      if (closed || explicitlyLeftSeat) return;
       void Promise.resolve(setSeat({ id: latest.id, client: tabId, join: true }))
         .then(() => { seatTries = 0; }, error => {
           const retryMs = seatClaimRetryMs(error, seatTries++);
-          if (retryMs === null) return;
-          autoSeated = false;
-          if (!closed) seatRetry = setTimeout(ensureTurnSeat, retryMs);
+          if (retryMs !== null && !closed) seatRetry = setTimeout(claimTurnSeat, retryMs);
         });
     }
     let opening = openings.get(win.id);
@@ -660,6 +664,8 @@ export function sharedGui({
         latest = w;
         sync();
         controller?.seatsChanged?.();
+        // Write access can arrive with the board open (an admitted visitor): it sits as an opener does
+        if (couldWrite !== null) ensureTurnSeat();
       },
       visibility(visible) {
         if (shown === visible) return;

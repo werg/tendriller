@@ -59,3 +59,17 @@ test('a seat whose holder saved nothing for ten minutes is free to take; a busy 
   assert.equal(turnSeatFreed(sim, 0, 10 ** 9), sim, 'a simulation\'s seats go stale by ticks, not here');
   assert.deepEqual(turnSeatActive(w.seats, bo, 900_000).map(s => s.activeMs), [1_000, 900_000], 'a save marks its author\'s seat active');
 });
+
+test('a writer takes a free side when the board opens or when it is admitted with the board open; never after it left or watched', async () => {
+  const { turnSeatClaim } = await import('../../docs/tutorial/templates/desktop/sim-lobby.mjs');
+  const free = [{ author: ada, client: 't' }, null], full = [{ author: ada, client: 't' }, { author: bo, client: 't' }];
+  const claim = (extra) => turnSeatClaim({ seats: free, me: cy, canWrite: true, ...extra });
+  assert.equal(claim({ could: null }), true, 'an opener who may write sits at once');
+  assert.equal(claim({ canWrite: false, could: null }), false, 'a reader watches');
+  assert.equal(claim({ could: false }), true, 'admitted while the board is open: sits as an opener does');
+  assert.equal(claim({ could: true }), false, 'a writer who watched a full board is not seated when a side frees');
+  assert.equal(claim({ could: false, stopped: true }), false, 'a player who left their side stays a watcher');
+  assert.equal(turnSeatClaim({ seats: free, me: ada, canWrite: true, could: false }), false, 'a device holding a side takes no other');
+  assert.equal(turnSeatClaim({ seats: full, me: cy, canWrite: true, could: false }), false, 'a full board: watch');
+  assert.equal(turnSeatClaim({ seats: null, me: cy, canWrite: true }), false, 'a window without sides');
+});
