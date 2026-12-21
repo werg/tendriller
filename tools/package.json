@@ -4,8 +4,8 @@
   "type": "module",
   "description": "Authored-page preview and native tools for the common application session",
   "scripts": {
-    "test": "node --test cli/test/*.test.mjs preview/test/*.test.mjs test/*.test.mjs",
-    "test:browser": "playwright test --config preview/test/preview.playwright.config.ts"
+    "test": "node ../scripts/private-tmp.mjs --strict node --test cli/test/*.test.mjs preview/test/*.test.mjs test/*.test.mjs",
+    "test:browser": "node ../scripts/private-tmp.mjs playwright test --config preview/test/preview.playwright.config.ts"
   },
   "engines": {
     "node": ">=24"
