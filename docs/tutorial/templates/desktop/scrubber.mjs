@@ -63,6 +63,8 @@ export function mountProcessScrubber(container, { render, onSelect = () => {}, l
     range.max = String(Math.max(0, count - 1));
     range.value = String(idx === -1 ? Math.max(0, count - 1) : idx);
     label.textContent = selected ? `Step ${selected.step} of ${proc.step}` : `Live · Step ${proc.step}`;
+    // The slider says the step, not its index in the bounded history
+    range.setAttribute('aria-valuetext', label.textContent);
     bar.classList.toggle('historical', Boolean(selected));
     live.hidden = !selected;
     if (selected && !stepHasContent(selected)) {

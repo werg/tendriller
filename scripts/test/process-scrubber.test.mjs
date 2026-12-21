@@ -55,6 +55,8 @@ test('process history stays hidden until opened, shows for an earlier step, and 
     range.oninput();
     assert.equal(history.historical, true);
     assert.equal(bar.children[0].textContent, 'Step 1 of 3');
+    // Regression: a screen reader heard the slider's index ("0") rather than the step it shows
+    assert.equal(range.attrs['aria-valuetext'], 'Step 1 of 3');
     assert.equal(selected.at(-1), 1, 'Fork step follows the selected step');
     assert.equal(shown.at(-1), 1);
 
