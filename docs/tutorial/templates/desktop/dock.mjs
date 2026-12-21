@@ -1,4 +1,4 @@
-import { openWelcome, closeWelcome } from './desktop-shell.mjs';
+import { openWelcome, minimizeWelcome } from './desktop-shell.mjs';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
 import { keyLabel } from './desktop-keys.mjs';
 
@@ -76,10 +76,10 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   };
   $('open-tour').onclick = () => {
     setTour(false);
-    if ($('welcome').hidden) openWelcome(); else closeWelcome();
+    if ($('welcome').hidden) openWelcome(); else minimizeWelcome();
   };
   const triggerDemo = () => {
-    closeWelcome();
+    minimizeWelcome();
     void launchDemoWorkspace();
   };
   if ($('launch-demo')) $('launch-demo').onclick = triggerDemo;
@@ -167,7 +167,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       btn.append(ico, lbl, cat, hint);
       btn.onclick = () => {
         closePalette();
-        if (item.cat !== 'Help') closeWelcome();
+        if (item.cat !== 'Help') minimizeWelcome();
         item.run();
       };
       return btn;

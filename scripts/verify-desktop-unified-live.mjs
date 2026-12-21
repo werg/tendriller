@@ -247,10 +247,17 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
     // Popup tab IS Peer A's live Shared VM tab; wait for its session-ready directly (0 redundant reload!)
     await popupA.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, { timeout: 60_000 });
     const sharedA = popupA;
+    // Welcome stays open on first Shared VM visit until the visitor enters the desktop
+    await sharedA.locator('#welcome').waitFor({ state: 'visible', timeout: 10_000 });
+    await sharedA.locator('#hero-enter-desktop').click();
+    await sharedA.locator('#window-tabs [data-tab-win-id="welcome"]').waitFor({ state: 'visible', timeout: 10_000 });
 
     // 2. Peer B (independent browser profile + ML-DSA-65 identity) joins the exact same Shared VM URL
     await pageB.goto(sharedVmUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
     await pageB.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, { timeout: 60_000 });
+    await pageB.locator('#welcome').waitFor({ state: 'visible', timeout: 10_000 });
+    await pageB.locator('#hero-enter-desktop').click();
+    await pageB.locator('#window-tabs [data-tab-win-id="welcome"]').waitFor({ state: 'visible', timeout: 10_000 });
 
     // 3. Verify live Shared VM window replication (Peer A opens a shared Terminal -> appears on Peer B)
     const beforeWinsB = await pageB.locator('.wm-window').count();

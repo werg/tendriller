@@ -26,7 +26,7 @@ import { describeOsProgram, isProcessTreeTopic, processGroupRoot, processTreeTop
 import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
-import { closeWelcome, minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.mjs';
+import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.mjs';
 import { renderTasks } from './task-stacks.mjs';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
 import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
@@ -721,10 +721,10 @@ const boot = async () => {
           hostCanRead: () => configuration?.privateLog === false ? true : null,
           isPrivateMode,
           tour: {
-            openScene: id => { closeWelcome(); return startScene(id); },
-            openApp: id => { closeWelcome(); return openAppById(id); },
+            openScene: id => { minimizeWelcome(); return startScene(id); },
+            openApp: id => { minimizeWelcome(); return openAppById(id); },
             has: id => Boolean(resolveLauncher(id, launcherContext())),
-            runShared: cmd => { closeWelcome(); return runInSharedTerminal(cmd); },
+            runShared: cmd => { minimizeWelcome(); return runInSharedTerminal(cmd); },
             state: () => ({ windows: allWindows(), canWrite: canWrite(), me: shortWho(), shellLast: lastShellRun() }),
           },
         });
@@ -1569,6 +1569,11 @@ const boot = async () => {
     const note = isShared ? 'Shared windows open for everyone in this Shared VM. Choose Private to work on your own.' :
       'Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.';
     if (scopeNote && scopeNote.textContent !== note) scopeNote.textContent = note;
+    const enterCta = $('hero-enter-desktop')?.querySelector('[data-copy="welcome.hero.cta.enter"]');
+    if (enterCta && (enterCta.textContent === 'Enter Private Desktop' || enterCta.textContent === 'Enter Shared Desktop')) {
+      const nextEnter = isShared ? 'Enter Shared Desktop' : 'Enter Private Desktop';
+      if (enterCta.textContent !== nextEnter) enterCta.textContent = nextEnter;
+    }
     const drawerNote = $('local-app-status');
     if (drawerNote) {
       const nextDrawerNote = isShared
@@ -2308,7 +2313,7 @@ const boot = async () => {
   const wmFocus = id => {
     const win = allWindows().find(w => w.id === id);
     if (!win) return;
-    closeWelcome();
+    minimizeWelcome();
     focusAnyWindow(win);
     const entry = mounted.get(id);
     if (!entry) return;

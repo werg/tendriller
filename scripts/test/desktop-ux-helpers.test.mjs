@@ -289,6 +289,11 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   const shellSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/desktop-shell.mjs', import.meta.url), 'utf8');
   const tasksSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/task-stacks.mjs', import.meta.url), 'utf8');
   assert.match(shellSrc, /export function minimizeWelcome\(/u, 'Entering desktop minimizes Welcome so it stays in the taskbar');
+  assert.match(shellSrc, /remember\('minimized'\)/u, 'Minimizing Welcome persists minimized state across reloads');
+  assert.match(shellSrc, /else if \(saved !== 'closed'\)/u, 'Reloading or deep-linking keeps Welcome pinned in the taskbar unless explicitly closed');
+  const vmHubSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/vm-hub-controller.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(vmHubSrc, /closeWelcome\s*\(/u, 'Entering a Shared VM must not yank Welcome away or remove it from the taskbar');
+  assert.match(pageSrc, /Enter Shared Desktop/u, 'Welcome primary CTA adapts to Shared VM scope');
   assert.match(tasksSrc, /resolvedWelcome === 'open' \|\| resolvedWelcome === 'minimized'/u, 'Taskbar keeps minimized Welcome tab visible');
   assert.doesNotMatch(html, /Shared Rooms?\b/u, 'No confusing "Shared Room" copy remains in index.html');
   assert.doesNotMatch(roomsSrc, /Shared Rooms?\b|Open public rooms|Start Instant Room/u, 'No confusing "Shared Room" copy remains in shared-rooms.mjs');
