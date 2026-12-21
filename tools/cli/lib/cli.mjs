@@ -195,7 +195,6 @@ Workspace (one agent credential and signing key for many pages):
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
   connection connect <provider> --tier agent-held|host-brokered [--custody personal|page] [--scopes S] [--actions A] [--page SLUG]
   connection list | pull | revoke <id>  Manage external OAuth connections (pull unseals Tier A tokens locally)
-  room-mcp --origin URL                 Pair one room tab with a local coding agent for reviewed proposals only
   mcp-stdio                             Local MCP server for every page; each tool takes page
 
 Page host (--page <slug|id>; optional when the workspace has one page):
@@ -266,7 +265,6 @@ const flagsByCommand = {
   bench:['transport','scenario','peers','workers','runs','out','json','budget'], up:['port','json'], down:['json'], context:['workspace','url','page','project'],
   cp:['url','force','json'], inspect:['url','json','operation','wait'],
   shell: ['cwd','attach','keep','close','url','history','wait','timings'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait'], ps: ['json','url','all'],
-  'room-mcp': ['origin'],
   self: [], endpoints: [], doctor: [], describe: [], status: [], query: [], command: ['operation', 'author-time', 'wait'],
   'command-batch': ['wait'], operation: [],
   retry: ['wait'], events: ['cursor', 'topics', 'limit'], watch: ['events', 'cursor', 'topics', 'limit'],
@@ -293,14 +291,14 @@ const flagsByCommand = {
     'vfs-path', 'lock', 'prune', 'app', 'id', 'seed', 'shapes', 'window', 'replace', 'label', 'source', 'pid', 'cell', 'path'],
   activity: ['after'], remove: ['yes'],
 };
-const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], 'room-mcp':[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
+const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], handoff: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 3] };
-const workspaceFree = new Set(['room-mcp', 'guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback']);
+const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback']);
 
 /**
  * Update the standalone binary from its pinned channel (`tendril upgrade`, and the first step of
@@ -327,7 +325,6 @@ const invalid = message => Object.assign(Error(message), { exit: 64 });
 const checkedName = value => { if (!value) throw invalid('Supply an identity'); return encodeURIComponent(value); };
 
 async function publicCommand(command, args, flags, signal, emit) {
-  if (command === 'room-mcp') return (await import('./room-mcp.mjs')).serveRoomMcp(flags.origin, signal);
   if (command === 'guide') return onboardingGuide(flags);
   if (command === 'probe') {
     const server = flags.server || process.env.TENDRIL_SERVER;
@@ -1837,7 +1834,7 @@ export async function main(argv, { attach } = {}) {
       watchOptions.topics.some(topic => typeof topic !== 'string' || topic.length > 128))) throw invalid('Use --topics with an array of at most 128 bounded topic names');
   if (watchOptions?.limit !== undefined && (watchOptions.limit < 1 || watchOptions.limit > 1024)) throw invalid('--limit must be between 1 and 1024');
   // `session wait` bounds itself with --timeout (default 1800 s).
-  const unbounded = cmd==='bench' || (cmd === 'exec' && flags.tty) || (cmd === 'logs' && (!jobLogs || flags.follow)) || ['shell', 'watch', 'mcp-stdio', 'room-mcp', 'agent'].includes(cmd)
+  const unbounded = cmd==='bench' || (cmd === 'exec' && flags.tty) || (cmd === 'logs' && (!jobLogs || flags.follow)) || ['shell', 'watch', 'mcp-stdio', 'agent'].includes(cmd)
     || (cmd === 'session' && args[0] === 'wait')
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
     || (cmd === 'tunnel' && args[0] === 'start');

@@ -601,27 +601,45 @@ const implementation = {
     }
     const list = Object.values(cur.windows).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     const buildList = Object.values(cur.builds).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+    const compactWindow = w => ({
+      id: w.id,
+      kind: w.kind,
+      title: w.title ?? w.appName ?? w.kind,
+      ...(w.appName ? { appName: w.appName } : {}),
+      ...(w.pid ? { pid: w.pid } : {}),
+      ...(w.procTopic ? { procTopic: w.procTopic } : {}),
+      ...(w.owner ? { owner: w.owner } : {}),
+      ...(w.pinned ? { pinned: true } : {}),
+      ...(w.guests ? { guests: w.guests } : {}),
+      ...(Array.isArray(w.points) ? { pointCount: w.points.length, latestPointId: w.points.at(-1)?.id ?? null } : {}),
+      ...(w.seats ? { seats: w.seats } : {}),
+    });
     if (req?.query === 'desktopSnapshot') {
       return {
         format: cur.format,
         ...(cur.demoMode && { demoMode: true }),
         desktopMeta: cur.desktopMeta ?? null,
         previewStatus: cur.previewStatus ?? null,
-        openWindows: list.map(w => ({
-          id: w.id,
-          kind: w.kind,
-          title: w.title ?? w.appName ?? w.kind,
-          ...(w.appName ? { appName: w.appName } : {}),
-          ...(w.pid ? { pid: w.pid } : {}),
-          ...(w.procTopic ? { procTopic: w.procTopic } : {}),
-          ...(w.owner ? { owner: w.owner } : {}),
-          ...(w.pinned ? { pinned: true } : {}),
-          ...(w.guests ? { guests: w.guests } : {}),
-          ...(Array.isArray(w.points) ? { pointCount: w.points.length, latestPointId: w.points.at(-1)?.id ?? null } : {}),
-          ...(w.seats ? { seats: w.seats } : {}),
-        })),
+        openWindows: list.map(compactWindow),
         installedPackages: Object.values(cur.packages).map(p => ({ name: p.name, title: p.title, build: p.build, bytes: p.bytes })),
         registeredApps: Object.keys(cur.apps),
+        forkCount: Object.keys(cur.forks).length,
+      };
+    }
+    if (!req) {
+      // Compact summary for /sys/topics/wm.json so shell tools (jq, cat) never hit the JSON payload ceiling
+      // when GUI windows accumulate checkpoints or build outputs. Explicit { query: 'wm' } returns the full state.
+      return {
+        format: cur.format,
+        ...(cur.demoMode && { demoMode: true }),
+        ...(cur.desktopMeta && { desktopMeta: cur.desktopMeta }),
+        ...(cur.privateMeta && { privateMeta: cur.privateMeta }),
+        ...(cur.previewStatus && { previewStatus: cur.previewStatus }),
+        windows: Object.fromEntries(list.map(w => [w.id, compactWindow(w)])),
+        openWindows: list.map(compactWindow),
+        installedPackages: Object.values(cur.packages).map(p => ({ name: p.name, title: p.title, build: p.build, bytes: p.bytes })),
+        registeredApps: Object.keys(cur.apps),
+        buildCount: buildList.length,
         forkCount: Object.keys(cur.forks).length,
       };
     }

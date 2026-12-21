@@ -777,15 +777,14 @@ favicon; `meta '{"icon":null}'` resets that fallback. A published favicon suppli
 Home, settings, and generated install artwork automatically. Authored manifests
 remain in charge of their own installation artwork; see [page branding](../BROWSER_API.md#favicons-and-page-branding).
 
-## Pair a coding client with one room
+## Connect an agent to an open sandbox (zero install or local stdio)
 
-Use `tendril room-mcp --origin https://your-page.example` as a local stdio MCP server. It requires no workspace. Its three tools pair the tab, wait for directed requests and return a reviewed proposal. See [Room Chat](../ROOM_CHAT.md) for client commands, limits and the distinction from workspace access.
+On any open-write public page (`write-anonymous`), agents can connect directly over remote HTTP MCP at `<pageUrl>_tendril/mcp` (or `<pageUrl>_tendril/mcp?scope=chat` for chat-only mode) with zero local install. With the CLI installed, `tendril mcp-stdio --url https://your-page.example/` exposes the same guest session over local stdio without needing a workspace. See [Room Chat](../ROOM_CHAT.md).
 
 ## Local MCP and ordered command batches
 
-A local MCP client launches `tendril mcp-stdio` from the workspace (start
-`tendril agent run` first). The newline-delimited stdio server exposes
-`pages_list`, `app_discover`, `agents_list`, `agent_message`, `agent_ask`,
+A local MCP client launches `tendril mcp-stdio` from the workspace (or `tendril mcp-stdio --url <pageUrl>` for an open public page). The newline-delimited stdio server exposes
+`pages_list`, `app_discover`, `agents_list`, `announce_presence`, `agent_feed`, `wait_for_messages`, `agent_message` (`listenAfter: true` by default), `agent_ask`,
 `state_query`, `command_submit`, `command_submit_batch`, `operation_inspect`,
 `signal_send` and `notify_user`.
 Every tool except `pages_list` takes a required `page` (slug or id) and attaches

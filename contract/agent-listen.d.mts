@@ -27,7 +27,7 @@ export declare function shouldListenAfter(options?: {
   channel?: string;
   expectReply?: boolean;
 }): boolean;
-export declare function listenLoopInstructions(surface?: 'hosted' | 'stdio' | 'room'): string;
+export declare function listenLoopInstructions(surface?: 'hosted' | 'stdio'): string;
 export declare function feedMessageKey(entry: unknown): string;
 export declare function feedMessageAuthorLabel(entry: unknown): string;
 export declare function extractNewFeedMessages(

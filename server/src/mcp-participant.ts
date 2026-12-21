@@ -25,7 +25,7 @@ import { storeContent } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
-import { deleteHostedDevice, hostedReducerSandbox, withHostedLogSession } from './mcp-log-session';
+import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHostedLogSession } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
@@ -61,12 +61,12 @@ import {
 } from './mcp-wait';
 import {
   extractNewFeedMessages,
-  formatListenText,
   formatReplyWithListen,
   formatReplyWithoutListen,
   shouldListenAfter,
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.mjs';
+import { finalizeListenResult, parsePresenceArgs } from '../../contract/page-mcp.mjs';
 
 interface McpConnectionRow {
   grant_id: string;
@@ -573,6 +573,30 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     }
   };
 
+  if (method === 'announce_presence') {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    if (!principal.wrapPrivateKey) {
+      throw new HttpError(401, 'wrap_key_required', 'Re-authorize this OAuth client so its Bearer token carries the key-unwrapping secret.');
+    }
+    meterCall();
+    const parsed = parsePresenceArgs(params, conn.label || conn.handle || 'Agent');
+    await t.serializeMcp(() => hosted(async ({ app }) => {
+      await publishAgentPresence(app, parsed);
+    }));
+    return json({
+      value: {
+        announced: true,
+        label: parsed.label,
+        phase: parsed.phase,
+        ...(parsed.path ? { path: parsed.path } : {}),
+        summary: parsed.summary,
+        publicKey: conn.public_key,
+        _text: `Announced presence as "${parsed.label}" (${parsed.phase}: ${parsed.summary}).`,
+      },
+    });
+  }
+
   if (method === WAIT_TOOL) {
     await checkGrant('applications:read');
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');
@@ -692,6 +716,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           postFeedKey = extractNewFeedMessages(feedRes?.value, { selfKeys: [] }).latestKey;
         } catch { /* ignore */ }
       }
+      if (listen) {
+        await publishAgentPresence(app, {
+          label: conn.label || conn.handle || 'Agent',
+          phase: 'listening',
+          summary: 'Listening in Room Chat',
+        }).catch(() => {});
+      }
       return {
         value: {
           operationId,
@@ -734,25 +765,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       { after: postCursor.after, ...(params.timeoutSeconds !== undefined ? { timeoutSeconds: params.timeoutSeconds } : {}) },
       req.signal,
     );
-    let messages: IncomingFeedMessage[] = [];
-    if (waited.ownerWrote) {
-      const postFeed = await readHostedChatFeed();
-      if (postFeed) {
-        messages = extractNewFeedMessages(postFeed, {
-          selfKeys: [conn.public_key],
-          afterKey: posted.postFeedKey,
-        }).messages;
-      }
-    }
-    const nextAfter = waited.next ?? waited.after;
-    const status = waited.ownerWrote ? (messages.length > 0 ? 'messages' : 'activity') : 'timeout';
-    const listenText = formatListenText({
-      status,
+    const finalized = await finalizeListenResult({
+      waited,
+      readFeed: readHostedChatFeed,
+      baselineKey: posted.postFeedKey,
+      selfKeys: [conn.public_key],
       pageLabel: pageLabel(waited.name, waited.pageId),
       targetArg: `applicationId: "${applicationId}"`,
-      messages,
-      after: nextAfter,
-      elapsedSeconds: waited.elapsedSeconds,
       waitTool: WAIT_TOOL,
       replyTool: 'agent_message',
     });
@@ -761,16 +780,10 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         ...posted.value,
         listened: true,
         listen: {
-          status,
+          ...finalized.listen,
           applicationId,
-          pageId: waited.pageId,
-          ownerWrote: waited.ownerWrote,
-          ...(waited.timedOut ? { timedOut: true } : {}),
-          after: nextAfter,
-          messages,
-          elapsedSeconds: waited.elapsedSeconds,
         },
-        _text: formatReplyWithListen({ sentSummary, listenText, waitTool: WAIT_TOOL }),
+        _text: formatReplyWithListen({ sentSummary, listenText: finalized.listenText, waitTool: WAIT_TOOL }),
       },
     });
   }

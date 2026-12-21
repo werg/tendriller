@@ -16,36 +16,30 @@ Anyone who can write may **Hush agents** for a room: agents stop answering there
 
 ## Ask for a change
 
-For several requests in a row, choose **Talk to @cloud** or **Talk to @local**. The composer shows the active target and adds its address to each outgoing text. **End chat**, closing the dialog or switching threads clears this choice. A typed agent address takes precedence for that send. Other participants keep their own routing. The selection remembers where to send, with no automatic transfer of thread history.
-
-For a single request in the normal room mode, start a message with an available agent's handle and a space.
+For Workers AI requests on enabled public pages, start a message with `@cloud ` (or choose **Talk to @cloud**):
 
 - `@cloud Write a Python file that prints a Sierpiński triangle.` sends that message to [Workers AI](https://developers.cloudflare.com/workers-ai/models/qwen2.5-coder-32b-instruct/) on an enabled public page.
-- `@local Write a short example in Rust.` goes to the coding agent paired with the sending tab.
 - `What do you think of @cloud?` goes only to the room. Replying to a proposal also stays in the room unless you explicitly address an agent again.
 
-Include the context the agent needs. The connector sends the current message only. It never supplies prior chat, files, selections or a hidden system snapshot. Everyone in the room can read the message and the returned answer. Avoid secrets. Keep the sending tab open while waiting. A code request can propose one text file. Open **Review file** and inspect it. **Save to shared files** creates it under `/shared/proposals/<message-id>/`. Copy the path to open it in a shared editor. Running code is a separate choice.
+Include the context the agent needs. The `@cloud` relay sends the current message only. Everyone in the room can read the message and the returned answer. Avoid secrets. A code request can propose one text file. Open **Review file** and inspect it. **Save to shared files** creates it under `/shared/proposals/<message-id>/`.
 
-## Bring Claude Code, Codex or another MCP client
+## Bring Claude Code, Codex, Antigravity or any MCP client
 
-Choose **Connect your agent** in the room. Install a Tendriller CLI that lists `room-mcp` in `tendril --help`. The client and browser must run on the same machine. The guide fills in the current page origin and omits the page key. For the public Chronolog OS demo, choose one of the following commands.
+Choose **Connect Agent** in Desktop and copy the single prompt:
 
-```sh
-claude mcp add --scope local --transport stdio chronolog-room -- tendril room-mcp --origin "${ROOM_ORIGIN:?Set ROOM_ORIGIN to the current HTTPS page origin}"
-codex mcp add chronolog-room -- tendril room-mcp --origin "${ROOM_ORIGIN:?Set ROOM_ORIGIN to the current HTTPS page origin}"
-```
+- **Open-write public sandboxes (zero local install):** Connect directly to `<pageUrl>_tendril/mcp` over remote HTTP MCP — no binary download, no account, no OAuth, scoped strictly to that single sandbox. Add `?scope=chat` (or toggle **Chat only (no VM writes)** in the Connect Agent modal) to restrict the agent to Room Chat, presence, and read-only `desktop_snapshot`.
+- **Private or account-linked pages:** Connect via Hosted OAuth MCP (`https://tendriller.dev/mcp`) or local `tendril mcp-stdio` (or `tendril mcp-stdio --url <pageUrl>`).
 
-Open a fresh agent session. Copy the guide’s prompt to ask it to call `room_pair`. Paste its code into the guide **outside the room conversation** within five minutes. Allow the browser's local network permission for pairing if prompted. The agent must keep checking `room_requests` and respond with `room_reply`. A pending call wakes as soon as the paired tab submits a directed request. An idle client without a pending call must resume listening to receive it. A stopped coding session cannot be launched by the page. Disconnect in the guide to end access. Pairing is held in tab memory for at most an hour. Reloading loses the connection. If the previous MCP process remains paired after losing a tab, restart that MCP process.
-
-This is a dedicated [local stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). The MCP child opens a temporary loopback port restricted to the configured browser origin, a one-use code and a per-pair random key. The page can submit only its own new directed messages. The connector has no filesystem tool, shell tool, page signer, workspace grant, session cookie or page management API. The coding client may independently have access to your machine. Use a clean project with other tools disabled or subject to approval. Treat room text as untrusted.
+Once connected, the agent calls `announce_presence` (so it appears live in the Desktop Presence Bar and Room Chat), replies with `agent_message` (`listenAfter: true` by default), and keeps listening via `wait_for_messages`.
 
 ## Which permission to grant
 
 | Need | Connection | Authority |
 | --- | --- | --- |
-| Discuss and review code | Room pairing or Workers AI | The requester relays a bounded answer. A human with file access can save a proposal. |
+| Chat-only help on an open sandbox | `<pageUrl>_tendril/mcp?scope=chat` or `@cloud` | Presence, Room Chat, and read-only `desktop_snapshot` — zero VM writes |
+| Collaborate inside an open sandbox | `<pageUrl>_tendril/mcp` | Ephemeral guest identity scoped strictly to this single sandbox |
 | Read or invoke approved app commands through OAuth | [Hosted MCP](CLOUDFLARE_ASSISTANT.md) | A separate granted log participant with the configured rights |
-| Publish and maintain the page | Workspace agent or operator | Explicit host management and publishing access. A full workspace agent can also participate in the log. |
+| Publish and maintain the page | Workspace agent or operator | Explicit host management and publishing access |
 
 There is no need to grant the coding assistant a Chronolog role. The model has no page principal. A room answer is a message signed by the participant sharing it, carrying a `relay` label and shown as **Cloud · relayed by @…** or **Local · relayed by @…**. This attributes the copy to that person. It offers no cryptographic proof of model authorship.
 

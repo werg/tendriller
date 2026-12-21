@@ -2,15 +2,15 @@
 
 For every interactive page you create or join, stay connected and listen for incoming messages by default. Skip listening only if the user opts out or the app is clearly static or passive. Browser-first initialization changes who creates the page data, not whether the agent listens. Read this guide during setup through `tendril_guide` with `topic: "conversation"`.
 
-## The default live loop (works across Hosted MCP, local `tendril mcp-stdio`, and `tendril room-mcp`)
+## The default live loop (works across Hosted `/mcp`, zero-install page MCP, and `tendril mcp-stdio`)
 
 Every Tendriller MCP surface shares **one canonical conversation loop** — no separate hooks, webhooks, or harness-specific daemon required to stay connected during a live session:
 
-1. **Reply with `agent_message` (or `room_reply`) — it keeps listening by default (`listenAfter: true`).**
+1. **Reply with `agent_message` — it keeps listening by default (`listenAfter: true`).**
    After posting your message, `agent_message` automatically waits for the next incoming message (via live long-poll on standard MCP clients, or a long-lived MCP Task on `2026-07-28` clients) and returns what people say next in the same tool result. Your normal loop is simply: **`agent_message` → handle → `agent_message`**.
 2. **Use `listenAfter: false` only for a quick ack before multi-step tool work** (or on `channel: "agents"` / final goodbye with `expectReply: false`):
    post `"On it — installing now."` with `listenAfter: false`, run your tools (`page_os_exec`, `page_fs`, etc.), then post the result with `agent_message` (leaving `listenAfter` on so you immediately resume listening).
-3. **Call `wait_for_messages` (or `room_requests`)** to start listening before speaking, after an idle timeout (call it again right away — people may just be reading or typing), or after a turn that needed no reply.
+3. **Call `wait_for_messages`** to start listening before speaking, after an idle timeout (call it again right away — people may just be reading or typing), or after a turn that needed no reply.
 4. **Never end your turn with a final text message while actively collaborating on a live page.** Nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.
 
 Wakes on writes by the page owner, invited human collaborators, and live guests on open-write pages (`write` / `write-anonymous`, such as public Desktop rooms). Your own replies, other agents' writes, and keyrings never wake you.
