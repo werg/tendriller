@@ -236,6 +236,19 @@ function mountSkipLinks() {
 }
 
 let wmRef = null;
+// A shared window closes once the Shared VM agrees, after the key was pressed: when it has gone and
+// focus fell to the page (nothing else took it meanwhile), focus goes to the window now in front
+export function refocusWhenGone(id, { doc = document, within = 30_000, every = 100, refocus = focusDesktop } = {}) {
+  const key = globalThis.CSS?.escape ? CSS.escape(id) : String(id).replace(/["\\]/gu, "\\$&");
+  const gone = () => !doc.querySelector(`.wm-window[data-win-id="${key}"]:not([hidden], .os-closing)`);
+  const lost = () => !doc.activeElement || doc.activeElement === doc.body;
+  const started = Date.now();
+  const check = () => {
+    if (gone()) { if (lost()) refocus(); return; }
+    if (Date.now() - started < within) setTimeout(check, every);
+  };
+  setTimeout(check, 0);
+}
 function focusDesktop() {
   const id = wmRef?.focusedId();
   if (id) wmRef.focus(id);
@@ -352,7 +365,10 @@ export function mountDesktopA11y(wm) {
       wm.minimize(id);
       announce(`${title} minimized. Alt+Shift+T to reach the taskbar.`);
     }),
-    'window-close': withFocused(id => { if (wm.close(id) === false) announce('You cannot close this window'); }),
+    'window-close': withFocused(id => {
+      if (wm.close(id) === false) { announce('You cannot close this window'); return; }
+      refocusWhenGone(id);
+    }),
   };
   // Alt+N is the Nth window button in the taskbar (a running pinned app counts where its pin is)
   const taskbarWindow = n => {
