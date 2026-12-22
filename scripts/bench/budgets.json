@@ -601,39 +601,35 @@
     "note": "Every .finalized( call in shipped code (scripts/bench/finality-guard.mjs). opt-in: the flow asked for finality; debt: a normal flow waiting for finality, a list that may only shrink.",
     "maxDebt": 0,
     "sites": {
-      "tools/cli/lib/terminal-delivery.mjs: const final=await op.finalized({signal});": {
+      "tools/cli/lib/terminal-delivery.mjs: op.finalized": {
         "kind": "opt-in",
         "why": "Only tendril exec --wait finalized explicitly requests the final outcome."
       },
-      "contract/serverless.mjs: else if (wait === 'finalized') await handle.finalized({signal, timeoutMs});": {
+      "contract/serverless.mjs: handle.finalized": {
         "kind": "opt-in",
         "why": "the caller asked for wait: \"finalized\""
       },
-      "docs/tutorial/templates/desktop/shared-gui.mjs: if (operation && !closed) await operation.finalized().then(final => settledHeld(copy, final));": {
+      "docs/tutorial/templates/desktop/shared-gui.mjs: operation.finalized": {
         "kind": "opt-in",
         "why": "background (void): after a reload, re-attaches the settlement listener of an unsettled shared save so its device copy is dropped or offered back in Resume; the window opens and shows the save at once"
       },
-      "docs/tutorial/shared/helpers/hub-tools.mjs: const finalized = await session.queryFinal('hub', { query: 'hubView', arguments: null });": {
+      "docs/tutorial/shared/helpers/hub-tools.mjs: session.queryFinal": {
         "kind": "opt-in",
         "why": "security boundary: executable hub tool descriptors require a finalized hub prefix so provisional/offline writes on sibling topics never block or spoof approved tool views"
       },
-      "docs/tutorial/templates/desktop/shared-points.mjs: if (onSettled) void Promise.resolve().then(() => op.finalized()).then(onSettled, () => {});": {
+      "docs/tutorial/templates/desktop/shared-points.mjs: op.finalized": {
         "kind": "opt-in",
         "why": "background (void) and opt-in by onSettled: the save returns on materialized(); only a caller keeping a device copy listens for settlement"
       },
-      "docs/tutorial/shared/ui/finality.mjs: const final = await op.finalized({ signal });": {
+      "docs/tutorial/shared/ui/finality.mjs: op.finalized": {
         "kind": "opt-in",
         "why": "opt-in: confirmTransaction, the documented finality hook for a genuine transaction (payment, unique claim); pages show materialized()"
       },
-      "docs/tutorial/shared/helpers/proc-operation.mjs: void Promise.resolve().then(() => ref.finalized()).then(() => recheck(task.id), () => {});": {
-        "kind": "opt-in",
-        "why": "background (void): follows a reported provisional process input until final and re-reports it if the log revised its outcome (revised: true); nothing waits on it"
-      },
-      "docs/tutorial/templates/desktop/refused-writes.mjs: if (typeof op.finalized === 'function') return op.finalized().then(final => report(op, submission, final, true));": {
+      "docs/tutorial/templates/desktop/refused-writes.mjs: op.finalized": {
         "kind": "opt-in",
         "why": "listener only, no await; replaced by session refusal records (DX12) — remove then"
       },
-      "session/log-page.mjs: const result = await app.session.queryFinal(app.session.domainOfTopic(topic), topic, {});": {
+      "session/log-page.mjs: app.session.queryFinal": {
         "kind": "opt-in",
         "why": "a build claim is trusted only under the page's final builder policy (readPageBuilderPolicy): a governance decision, which reads the final state and throws PAGE_BUILDERS_UNSETTLED instead of waiting for it"
       }

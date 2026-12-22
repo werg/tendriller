@@ -5,7 +5,7 @@
 //   debt    a normal flow that still waits for finality and should not (a performance finding: the
 //           user waits for the notary's watermark). The list may only shrink.
 // A call site that is not listed fails `bench:gate`; a listed one that is gone is reported so the
-// list stays exact. Sites are keyed by file and the call's trimmed line (stable across line moves).
+// list stays exact. Sites are keyed by file and call (`op.finalized`), so editing the line changes nothing.
 //
 //   node scripts/bench/finality-guard.mjs [--root DIR] [--budgets FILE] [--json]
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -17,7 +17,7 @@ import { parseArgs } from 'node:util';
 export const FINALITY_SCAN_DIRS = ['session', 'runtime/src', 'contract', 'tools/cli/lib', 'collaboration', 'docs/tutorial/templates', 'docs/tutorial/shared'];
 const SOURCE = /\.(mjs|js|ts|mts)$/;
 const SKIP = /(^|\/)(test|tests|node_modules|dist)(\/|$)|\.test\.|\.spec\.|\.d\.m?ts$/;
-const CALL = /\.(finalized|whenFinal|queryFinal)\s*\(/;
+const CALL = /([\w$]+(?:\([^()]*\))?(?:\??\.[\w$]+)*)?\??\.(finalized|whenFinal|queryFinal)\s*\(/;
 
 function* files(root, directory) {
   let entries;
@@ -41,9 +41,11 @@ export function finalityCallSites(root, dirs = FINALITY_SCAN_DIRS) {
       const trimmed = source.trim();
       if (!CALL.test(trimmed) || /^(\/\/|\*|\/\*)/.test(trimmed)) return;
       const text = trimmed.replace(/\s+/g, ' ').slice(0, 160);
-      // The same call text twice in one file: the second is `#2`, and so on.
-      const nth = (repeats.get(text) ?? 0) + 1; repeats.set(text, nth);
-      sites.push({ key: `${relative(root, join(root, file))}: ${text}${nth > 1 ? ` #${nth}` : ''}`, file, line: index + 1, text });
+      const [, on = '', wait] = /** @type {RegExpExecArray} */ (CALL.exec(trimmed));
+      const call = `${on}.${wait}`;
+      // The same call twice in one file: the second is `#2`, and so on.
+      const nth = (repeats.get(call) ?? 0) + 1; repeats.set(call, nth);
+      sites.push({ key: `${relative(root, join(root, file))}: ${call}${nth > 1 ? ` #${nth}` : ''}`, file, line: index + 1, text });
     });
   }
   return sites;
