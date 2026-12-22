@@ -36,7 +36,7 @@ async function load(name) {
   const dir = join(root, 'node_modules', '@tendriller', pkg);
   const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
   const entry = manifest.exports['./' + subpath];
-  return import(pathToFileURL(join(dir, entry.import ?? entry)).href);
+  return import(pathToFileURL(join(dir, entry.default ?? entry.import ?? entry)).href);
 }
 const [{ openWorkspace }, { attachNativeSession }, { readPrivateJson }] =
   await Promise.all(['tools/workspace','core/native-owner','core/ipc'].map(load));

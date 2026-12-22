@@ -45,6 +45,7 @@ import { handleSharedContent } from "./shared-content-http";
 import { BROADCAST_ID_RE, TENDRIL_ID_RE } from "./ids";
 import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentPlatformMd } from "./agent-platforms";
 import { internalHeaders, routeAgentApi } from "./agents";
+import { connectPage } from "./agent-access";
 import { agentLogApexResponse, isAgentLogPath } from "./agent-log-route";
 import { serviceDescriptor } from "./descriptor";
 import { hostAttestationKey } from "./host-attestation";
@@ -683,6 +684,7 @@ async function routeInner(
       return toErrorResponse(error);
     }
   }
+  if (!onPagesDomain && (path === "/connect" || path.startsWith("/connect/"))) return connectPage(env, req, url).catch(toErrorResponse);
   if (!onPagesDomain && path.startsWith("/review-agent/")) return reviewAction(env, req, url);
   if (!onPagesDomain && path.startsWith('/team/releases/')) return releaseRoute(env, req, url);
   if (path === "/passkey/broker") return passkeyBroker(req, env);

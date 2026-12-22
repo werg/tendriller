@@ -21,7 +21,7 @@ function emitTypes(root, project, out) {
 function coreModules(sdk) {
   /** @type {Map<string, string>} each core module's file -> the subpath that exports it */
   const core = new Map(Object.entries(JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8')).exports)
-    .map(([name, target]) => [typeof target === 'string' ? target : target.import ?? target.types.replace(/\.d\.mts$/u, '.mjs'), name]));
+    .map(([name, target]) => [typeof target === 'string' ? target : target.default ?? target.types.replace(/\.d\.mts$/u, '.mjs'), name]));
   return (folder, module, from) => {
     const subpath = core.get((folder === 'session' ? './session/' : './') + module.replace(/-types$/u, '') + '.mjs');
     if (subpath === undefined) throw new Error(`PACKAGE_TYPES_PRIVATE:${from}:${folder}/${module}`);
@@ -94,16 +94,17 @@ export function writeEntryTypes({ root, sdk, project, source, entries, out }) {
 
 /**
  * An export map whose every module names its declarations. A pattern gets the matching pattern; a
- * module without declarations is an error, so no export is silently `any`.
+ * module without declarations is an error, so no export is silently `any`. The module goes under
+ * `default`: `require.resolve` finds it there too, which `import` would hide.
  * @param {string} directory
- * @param {Record<string, string | { types?: string, import?: string }>} exports
+ * @param {Record<string, string | { types?: string, default?: string }>} exports
  */
 export function typedExports(directory, exports) {
   return Object.fromEntries(Object.entries(exports).map(([name, target]) => {
-    const module = typeof target === 'string' ? target : target.import;
+    const module = typeof target === 'string' ? target : target.default;
     if (module === undefined || !module.endsWith('.mjs')) return [name, target];
     const types = module.replace(/\.mjs$/u, '.d.mts');
     if (!types.includes('*') && !existsSync(join(directory, types))) throw new Error('PACKAGE_TYPES_MISSING:' + name);
-    return [name, { types, import: module }];
+    return [name, { types, default: module }];
   }));
 }

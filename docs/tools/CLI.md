@@ -119,6 +119,24 @@ When `tendril agent run` is active, it also runs a best-effort pre-upgrade data 
 
 `tendril host init|run|upgrade|status|set|caddyfile` runs a complete Tendriller service on one machine, without a Cloudflare account or Node: a verified release on a pinned workerd, with every page and account in one directory. Upgrades copy that directory first and go back if the new release does not start. See [self-hosting](../SELF_HOSTING.md#on-your-own-machine).
 
+## Connect to a page from any machine
+
+```sh
+tendril connect https://<page>.tendriller.site/     # or the page's 12-character id
+tendril connect                                     # you do not know which page
+tendril connect --owner EMAIL_OR_ACCOUNT_ID         # the same, and the request shows at that person's /connect
+```
+
+Nobody has to prepare anything first. The command prints a link and a code and ends with exit code 75. Give both to the person who owns the page. They open the link signed in, compare the code, choose what you may do and approve. Then run the same command again: it resumes the same request, waits up to 100 seconds for the answer (`--wait SECONDS` changes that) and connects. In a terminal, or with `--open` (which also opens the browser), one run waits throughout. A request waits a day for its answer.
+
+- **What the owner chooses.** Full access, Publish only, or Chat and edit. `--role participant|operator|collaborator` suggests one.
+- **If you do not know the page.** The owner picks pages on the approval page. They can also let you see the names and addresses of all their pages. `tendril pages --all` then lists them, and `tendril connect <page-id>` asks for the one you need. Seeing a page's name gives no access to it.
+- **With `--owner`.** The request also appears at `SERVICE_ORIGIN/connect` for that person, who types the code you show. The answer never says whether the account or page exists.
+- **Publishing from a second machine.** A page made from a template gets its settings back from the page's public `configuration.json`, so `tendril page publish <slug>` works. For a page with its own source, get the source with `tendril source checkout <slug>` or copy `pages/<slug>/`.
+- **`publish_role_pending`.** One of the owner's devices has to give your agent its role on the page's log. The owner opens the page signed in and leaves it open, and you publish again.
+
+The private link of a page is never sent: only its host name or id is.
+
 ## Join a room or page (zero-ceremony)
 
 ```sh

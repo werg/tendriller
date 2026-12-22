@@ -84,9 +84,12 @@ function pageLinkKey(/** @type {string | null | undefined} */ pageUrl) {
  * @param {{ configuration?: Record<string, unknown>, template?: { name: string, version: unknown }, params?: Record<string, unknown> }} [options]
  */
 export async function pageConfiguration(context, { configuration = {}, template, params = {} } = {}) {
-  const prepared = /** @type {{ applicationId?: string, publisherKey?: string }} */ (await context.readPrivate('prepared.json'));
-  if (prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
-    throw failure('page_not_prepared', 'Resume preparation for this exact workspace page first.');
+  // The machine that made the page prepared it; one that joined it later has the join's record instead
+  const joined = /** @type {{ joined?: boolean, applicationId?: string, publicKey?: string } | null} */ (await context.readPrivate('initialized.json', true));
+  const prepared = /** @type {{ applicationId?: string, publisherKey?: string } | null} */ (await context.readPrivate('prepared.json', true))
+    ?? (joined?.joined === true ? { applicationId: joined.applicationId, publisherKey: joined.publicKey } : null);
+  if (!prepared || prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
+    throw failure('page_not_prepared', `This machine has neither made nor joined this page. Join it with \`tendril connect ${context.page.id}\`, or finish creating it with \`tendril page init\`.`);
   }
   const passkey = /** @type {{ scope?: string } | null} */ (await context.readPrivate('passkey.json', true).catch(() => null))?.scope;
   return assertNoOwnerLinks({

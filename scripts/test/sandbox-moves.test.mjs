@@ -58,7 +58,7 @@ test('a fork shows the files its command moved', async () => {
     { command: 'move', arguments: { from: '/work/e/one.txt', to: '/work/uno.txt' } }];
   const query = async (/** @type {string} */ _topic, /** @type {{ query: string, arguments: { path: string } }} */ request) => read(request.query, request.arguments.path);
   const out = await forkAndTestSandbox(sessionOf({ genesis, query, branch: async () => ({ query, close: async () => {},
-    submit: async () => ({ accepted: true, outcomes: [], states: { 'os/dev': { results: [{ result: { exitCode: 0 } }], driveOutput: { commands } } } }) }) }), { topic: 'os/dev', cmd: 'mv d e && mv e/one.txt uno.txt' });
+    submit: async () => ({ accepted: true, outcomes: [{ outcome: 'accepted', result: { result: { exitCode: 0 } } }], states: { 'os/dev': { driveOutput: { commands } } } }) }) }), { topic: 'os/dev', cmd: 'mv d e && mv e/one.txt uno.txt' });
   assert.deepEqual(out.diff.map(({ path, change }) => [path, change]),
     [['/work/d/one.txt', 'deleted'], ['/work/d/two.txt', 'deleted'], ['/work/e/two.txt', 'added'], ['/work/uno.txt', 'added']]);
 });
@@ -76,7 +76,7 @@ async function suite(options) {
       if (command === 'run' && typeof input.command === 'object') ran.push(cmd = String(input.command.cmd));
     }
     const result = { exitCode: 0, stdout: '__CHRONOLOG_TEST_JSON__{"passed":1,"failed":0,"total":1,"cases":[]}\n', stderr: cmd.includes('unittest') ? 'Ran 2 tests in 0.001s\n\nOK\nRan 1 test in 0.001s\n\nOK (skipped=1)\n' : '' };
-    return { accepted: true, outcomes: [{ outcome: 'accepted' }], states: { 'os/dev': { results: [{ result }] } } };
+    return { accepted: true, outcomes: updates.map(({ command }) => ({ outcome: 'accepted', ...(command === 'run' ? { result: { result } } : {}) })), states: { 'os/dev': {} } };
   };
   const query = async () => null;
   const receipt = await runSandboxTestSuite(sessionOf({ genesis, query, simulate: submit, branch: async () => ({ query, submit, close: async () => {} }) }), { topic: 'os/dev', ...options });

@@ -11,7 +11,7 @@ async function fixtureModule(root, name, subpath) {
   const dir = join(root, 'node_modules', name);
   const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
   const entry = pkg.exports['./' + subpath];
-  return import(pathToFileURL(join(dir, entry.import ?? entry)).href);
+  return import(pathToFileURL(join(dir, entry.default ?? entry.import ?? entry)).href);
 }
 
 // Only aggregate fixed counters. Session costs may also contain functions
