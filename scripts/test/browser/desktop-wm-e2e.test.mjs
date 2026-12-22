@@ -1085,7 +1085,7 @@ async function exercisePeers(owner,visitor) {
     await row(owner,'42');
     // A terminal program runs as a foreground job of the shared window: one screen for both.
     await send(owner,'sqlite3');
-    await seen(visitor,'memory ->');
+    await seen(visitor,/memory ?->/);
     await send(owner,'select 6 * 7 + 1;');
     await seen(visitor,/\b43\b/);
     await send(owner,'.quit');
