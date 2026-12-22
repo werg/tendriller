@@ -32,7 +32,7 @@ import {
 import { clearHomeTendril, getAccountHomes, homeInboxKey, isCanonicalPersonalHome, listVerifiedOrgs, setHomeInboxKey, setHomeTendril } from './home-tendrils';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { mcpListExternalConnections, revokeOutboundConnection } from './oauth-outbound/routes';
-import { allocateFork, forkLifetime } from './owner-pages';
+import { allocateFork } from './owner-pages';
 import {
   bulkLifecycle, freeArchivedHostData, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck,
 } from './page-lifecycle';
@@ -532,8 +532,7 @@ export async function handleHomeAccountRequest(
   if (forkMatch && m === 'POST') {
     const body = await readJson(req, 4096).catch(() => ({}));
     const name = isPlainObject(body) && typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
-    const lifetime = isPlainObject(body) ? forkLifetime(body.lifetime) : 'ad_hoc';
-    const created = await allocateFork(t.env, forkMatch[1], { accountId, name, lifetime });
+    const created = await allocateFork(t.env, forkMatch[1], { accountId, name });
     return json(created, 201, HEADERS);
   }
 

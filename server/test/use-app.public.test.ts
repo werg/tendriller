@@ -44,7 +44,7 @@ describe('"Use this app" (/fork?mode=use)', () => {
   it('makes a private page that says which app its source builds on, with the link\'s config', async () => {
     const h = await app(), from = await inDO(h.id, t => t.barePageUrl());
     const accountId = await person('acct_use_app_1');
-    const page = await allocateFork(env, h.id, { accountId, lifetime: 'ad_hoc', name: 'Mine', use: { config: 'space=42&x="1"' } });
+    const page = await allocateFork(env, h.id, { accountId, name: 'Mine', use: { config: 'space=42&x="1"' } });
     const made = await configurationOf(page);
     expect(made).toMatchObject({ applicationId: page.application.id, page_url: page.page_url, feature: 'kept', privateLog: true, config: 'space=42&x="1"',
       params: { colour: 'red' }, upstreamStart: { from, log: h.logId, title: 'Mine' } });
@@ -53,19 +53,19 @@ describe('"Use this app" (/fork?mode=use)', () => {
     expect(await inDO(page.id, t => t.db.get<boolean>('open_readers', false))).toBe(false);
 
     // Without a config, the app's own is not taken; an ordinary copy of either page is what it was
-    const plain = await configurationOf(await allocateFork(env, h.id, { accountId, lifetime: 'ephemeral', use: {} }));
+    const plain = await configurationOf(await allocateFork(env, h.id, { accountId, use: {} }));
     expect('config' in plain).toBe(false);
-    const copy = await configurationOf(await allocateFork(env, h.id, { accountId, lifetime: 'ad_hoc' }));
+    const copy = await configurationOf(await allocateFork(env, h.id, { accountId }));
     expect(copy.upstreamStart).toBeUndefined();
     expect(copy.params.upstream).toMatchObject({ logId: h.logId });
     await inDO(page.id, t => { t.db.set('open_readers', true); });
-    expect((await configurationOf(await allocateFork(env, page.id, { accountId, lifetime: 'ad_hoc' }))).upstreamStart).toBeUndefined();
+    expect((await configurationOf(await allocateFork(env, page.id, { accountId }))).upstreamStart).toBeUndefined();
   });
 
   it('refuses a private page, even to its owner', async () => {
     const h = await app(false), owner = await inDO(h.id, t => t.db.get<string>('owner_account', ''));
-    await expect(allocateFork(env, h.id, { accountId: owner, lifetime: 'ad_hoc', use: {} })).rejects.toMatchObject({ status: 409, code: 'app_not_public' });
-    await expect(allocateFork(env, h.id, { accountId: await person('acct_use_app_2'), lifetime: 'ad_hoc', use: {} })).rejects.toMatchObject({ status: 403 });
+    await expect(allocateFork(env, h.id, { accountId: owner, use: {} })).rejects.toMatchObject({ status: 409, code: 'app_not_public' });
+    await expect(allocateFork(env, h.id, { accountId: await person('acct_use_app_2'), use: {} })).rejects.toMatchObject({ status: 403 });
   });
 
   it('has an address on the app\'s own page, and keeps the config through sign-in', async () => {
