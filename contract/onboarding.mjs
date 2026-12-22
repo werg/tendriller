@@ -110,13 +110,14 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
       create_page: { method: 'POST', url: url('/api/agent/pages'), authorization: 'agent token' },
     },
     workflow: [
+      { id: 'route', action: 'Choose how this agent will hear the page before creating it: identify the current harness and open its entry in the conversation delivery guide, or declare the page passive (--passive). The creating commands start listening before they publish and stop with PAGE_LISTENER_UNAVAILABLE where nobody could hear the page.' },
       { id: 'create', action: 'Register the agent once (one token, one signing key for all its pages), then create a page in the workspace and keep its stable application.id. Continue preparing without waiting for claim.' },
       { id: 'define', action: 'Define domain commands, queries and state in one Chronolog application.' },
       { id: 'configure', action: 'Choose explicit finality/availability semantics (none by default), prepare host execution metadata and an independent publisher policy, and create the page keys as the agent (tendril page init); no fixed schema is required.' },
       { id: 'publish', action: 'Publish the complete signed UI before owner sign-in; the publisher right is independent of data access.' },
       { id: 'claim', action: 'Give the owner the ready page URL and any permission-review URL. The owner signs in to the existing published code; any online page member (the agent program or an earlier device) admits the owner-account browser and wraps its keys. No claimed reply or new deployment is needed.' },
       { id: 'connect', action: 'Every further device or agent is admitted by one mechanism: host account attestation, invite redemption or paranoid-mode approval, then signed membership and keys wrapped to its own key. Background peers/finalizers never gate local Save.' },
-      { id: 'listen', action: 'Connect an authorized agent receive route by default for interactive pages unless opted out or clearly static or passive. Scope receipt to addressed requests and app-defined meaningful updates; verify a fresh event at its destination. Browser-first genesis does not opt out. Report live, scheduled, on-demand, pending or unavailable coverage.' },
+      { id: 'listen', action: 'Wait for messages before sharing the page (tendril listen, or wait_for_messages with its page id on a linked connection), and connect an authorized receive route by default for interactive pages unless opted out or clearly static or passive. Scope receipt to addressed requests and app-defined meaningful updates; verify a fresh event at its destination. Browser-first genesis does not opt out. Report live, scheduled, on-demand, pending or unavailable coverage.' },
       { id: 'verify', action: 'Verify browser-only local authoring, offline CRUD/reload, second-device admission, Remove device key rotation, operation-set convergence, revisable outcomes and the signed publication receipt.' },
     ],
     delivery: {

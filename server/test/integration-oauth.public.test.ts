@@ -24,6 +24,7 @@ import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { advance, create, inDO, ownerHeaders, runAlarm } from './helpers';
 import { clearIsolateCaches } from '../src/isolate-cache';
+import { startOwnerWait } from '../src/mcp-wait';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
 const REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -1042,9 +1043,9 @@ async function waitFixture(t: { onTestFinished(fn: () => unknown): void }) {
     await hosted.owner.app.sync();
   };
   /** Poll `tasks/get` until the task leaves `working`. */
-  const settle = async (taskId: string) => {
+  const settle = async (taskId: string, token?: string | null) => {
     for (let i = 0; i < 100; i++) {
-      const polled = await get(taskId);
+      const polled = await get(taskId, token);
       if (polled.result?.status !== 'working') return polled;
       await new Promise(r => setTimeout(r, 20));
     }
@@ -1474,4 +1475,105 @@ it('MCP Events are not offered until the operator names callback origins', async
   const call = async (method: string) => (await (await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method, params: {} }, f.settings, issued.access_token)).json()) as any;
   expect((await call('initialize')).result.capabilities).toEqual({ tools: {}, resources: {} });
   expect((await call('events/list')).error).toBeDefined();
+});
+
+it('a linked connection waits on any page the account owns, with no per-page connection and no content', async t => {
+  const w = await waitFixture(t), page = w.f.page.id;
+  // Another connection of the same account, which no page was ever connected to
+  const linked = await tokens(w.f), token = linked.access_token;
+  const call = (name: string, args: Record<string, unknown>, options: { tasks?: boolean } = {}) => w.rpc('tools/call', { name, arguments: args }, { token, ...options });
+  const wait = (args: Record<string, unknown>, options?: { tasks?: boolean }) => call('wait_for_messages', args, options);
+  expect((await wait({})).result.content[0].text).toContain('Pass `page`');
+
+  const made = await wait({ page });
+  expect(made.result).toMatchObject({ resultType: 'task', status: 'working', pollIntervalMs: 5000 });
+  const taskId = made.result.taskId as string;
+  expect(taskId.length).toBeLessThanOrEqual(128);
+  // An agent's write is not a person's
+  await w.call('call_application_command', { command: 'putNote', input: { id: 'h1', text: 'from hosted MCP' }, operationId: 'hosted-1' });
+  expect((await w.get(taskId, token)).result.status).toBe('working');
+  await w.ownerWrites();
+  const done = await w.settle(taskId, token);
+  expect(done.result).toMatchObject({ status: 'completed', result: { isError: false, structuredContent: { status: 'activity', pageId: page, ownerWrote: true, access: 'activity-only' } } });
+  expect(done.result.result.content[0].text).toContain(`tendril listen ${page}`);
+  expect(JSON.stringify(done.body)).not.toContain('secret owner text');
+  const after = done.result.result.structuredContent.after as string;
+  expect(done.result.result.content[0].text).toContain(`wait_for_messages(page: "${page}", after: "${after}")`);
+  expect((await w.get(taskId, token)).result).toEqual(done.result);
+
+  // Clients without tasks long-poll the same way
+  const idle = await wait({ page, after, timeoutSeconds: 0 }, { tasks: false });
+  expect(idle.result.structuredContent).toMatchObject({ status: 'timeout', timedOut: true, pageId: page, ownerWrote: false, access: 'activity-only', after });
+  await w.ownerWrites();
+  expect((await wait({ page, after, timeoutSeconds: 0 }, { tasks: false })).result.structuredContent).toMatchObject({ status: 'activity', ownerWrote: true });
+  // The connection that takes part in the page keeps its full wait when it names the page
+  expect((await w.wait({ page, timeoutSeconds: 0 }, { tasks: false })).result.structuredContent).toMatchObject({ applicationId: w.applicationId, pageId: page });
+
+  // It learned nothing else: it is no participant and holds no keys
+  expect((await call('agent_feed', { applicationId: w.applicationId })).result.isError).toBe(true);
+  expect((await call('agent_message', { applicationId: w.applicationId, text: 'hello' })).result.isError).toBe(true);
+  expect(await inDO(page, d => d.db.all('SELECT grant_id FROM mcp_connections').length)).toBe(1);
+
+  // The task belongs to its grant and cannot pass for a connected one
+  const next = (await wait({ page })).result.taskId as string;
+  expect((await w.get(next)).error?.code).toBe(-32602);
+  expect((await w.get(next.replace(/^tw2/u, 'tw1'), token)).error?.code).toBe(-32602);
+  expect((await wait({ page, applicationId: w.applicationId })).result.isError).toBe(true);
+  // Somebody else's page is not there; a page that changes hands ends the wait
+  const foreign = await create();
+  expect((await wait({ page: foreign.id })).result.content[0].text).toContain('page_not_owned');
+  await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account=? WHERE id=?').bind(foreign.account!, page).run();
+  expect((await w.get(next, token)).result).toMatchObject({ status: 'failed', error: { data: { code: 'page_not_owned' } } });
+});
+
+it('a token narrowed after a wait began no longer follows it', async t => {
+  const w = await waitFixture(t), linked = await tokens(w.f);
+  const made = await w.rpc('tools/call', { name: 'wait_for_messages', arguments: { page: w.f.page.id } }, { token: linked.access_token });
+  const taskId = made.result.taskId as string;
+  let refresh = linked.refresh_token;
+  for (const scope of ['tendrils:list', 'tendrils:list']) {
+    const answer = await serviceForm('/oauth/token', { grant_type: 'refresh_token', refresh_token: refresh, client_id: 'chatgpt', resource: RESOURCE, scope }, w.f.settings);
+    expect(answer.status, await answer.clone().text()).toBe(200);
+    const narrow = await answer.json() as { access_token: string; refresh_token: string };
+    refresh = narrow.refresh_token;
+    expect((await w.get(taskId, narrow.access_token)).result).toMatchObject({ status: 'failed', error: { data: { code: 'insufficient_scope' } } });
+  }
+});
+
+it('a long-poll on an owned page tells nothing once its grant is revoked', async t => {
+  const w = await waitFixture(t), linked = await tokens(w.f), page = w.f.page.id;
+  const args = { page, after: (await inDO(page, d => startOwnerWait(d, {}))).after, timeoutSeconds: 20 };
+  const waiting = w.rpc('tools/call', { name: 'wait_for_messages', arguments: args }, { token: linked.access_token, tasks: false });
+  await new Promise(resolve => setTimeout(resolve, 500));
+  expect((await serviceForm('/oauth/revoke', { client_id: 'chatgpt', token: linked.refresh_token, token_type_hint: 'refresh_token' }, w.f.settings)).status).toBe(200);
+  await w.ownerWrites();
+  const answer = JSON.stringify((await waiting).body);
+  expect(answer).toContain('authorization_revoked');
+  expect(answer).not.toContain('ownerWrote');
+});
+
+it('a wait goes on past more agent writes than one scan reads', async t => {
+  const w = await waitFixture(t), page = w.f.page.id;
+  const start = (await inDO(page, d => startOwnerWait(d, {}))).after;
+  for (const id of ['h1', 'h2', 'h3']) await w.call('call_application_command', { command: 'putNote', input: { id, text: 'from hosted MCP' }, operationId: `hosted-${id}` });
+  await w.ownerWrites();
+  let after = start, seen: Awaited<ReturnType<typeof startOwnerWait>> | null = null;
+  for (let i = 0; i < 40 && !seen?.ownerWrote; i++) { seen = await inDO(page, d => startOwnerWait(d, { after }, 1)); after = seen.after; }
+  expect(seen).toMatchObject({ ownerWrote: true });
+  expect(after).not.toBe(start);
+});
+
+it('a wait on an owned page needs the scope that lists pages, and a cancel holds', async t => {
+  const w = await waitFixture(t), page = w.f.page.id;
+  const reader = await tokens(w.f, 'applications:read');
+  const refused = await w.rpc('tools/call', { name: 'wait_for_messages', arguments: { page } }, { token: reader.access_token });
+  expect(JSON.stringify(refused.body)).toContain('insufficient_scope');
+  const linked = await tokens(w.f), options = { token: linked.access_token };
+  const task = (await w.rpc('tools/call', { name: 'wait_for_messages', arguments: { page } }, options)).result.taskId as string;
+  expect((await w.rpc('tasks/cancel', { taskId: task }, options)).result.status).toBe('cancelled');
+  await w.ownerWrites();
+  expect((await w.get(task, linked.access_token)).result.status).toBe('cancelled');
+  // Paranoid mode turns hosted MCP off, this wait included
+  await w.hosted.owner.app.setAdmissionMode('approval');
+  expect(JSON.stringify((await w.rpc('tools/call', { name: 'wait_for_messages', arguments: { page } }, options)).body)).toContain('paranoid_hosted_mcp');
 });

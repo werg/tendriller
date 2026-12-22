@@ -84,6 +84,8 @@ function runTendril(workspace, args) {
     cwd: workspace,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    // A release job publishes read-only template pages and ends: it leaves no agent program behind.
+    env: { ...process.env, TENDRIL_NO_AUTO_AGENT: '1' },
   }).trim();
 }
 

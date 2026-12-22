@@ -72,7 +72,7 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
   makePlatform("claude-code", "Claude Code", "cli-and-mcp", (base) => [
     `You have direct shell access: verify ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json before installing anything.`,
     `Install the standalone \`tendril\` binary from this service (macOS and Linux: \`curl -fsSL ${base}/install.sh | sh\`; Windows x64: \`powershell -ExecutionPolicy Bypass -c "irm ${base}/install.ps1 | iex"\`; no Node or npm needed), then use the workspace CLI (\`tendril workspace init\`, \`tendril page new|init|build|publish\`).`,
-    `Prepare and publish the signed UI before asking the owner to sign in. For interactive pages, use the Claude Code session hooks or an armed waiter where supported; verify that a page request reaches the intended session. A running page process alone does not establish that.`,
+    `Prepare and publish the signed UI before asking the owner to sign in. \`tendril page new\` starts listening before it publishes; run \`tendril listen <slug>\` as a background command before you share the link, and again after each wake. For interactive pages, you can also use the Claude Code session hooks or an armed waiter where supported; verify that a page request reaches the intended session. A running page process alone does not establish that.`,
   ]),
   makePlatform("codex", "Codex", "cli-and-mcp", (base) => [
     `If connected via Tendriller MCP (${base}/mcp), call \`tendril_guide\` (\`topic: "build"\`) and \`register_agent\` after generating the local key with \`tendril workspace key\`.`,
@@ -99,7 +99,7 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
   makePlatform("claude-duet", "Claude Duet", "cli-and-mcp", (base) => [
     `Start with ${base}/docs/BUILD_AN_APP.md and ${base}/docs/CAPABILITIES.md (or ${base}/mcp via \`tendril_guide\` if MCP is enabled).`,
     `Use Chronolog reactive views (\`createLiveView\`) so incoming collaborator edits and live agent updates stay coherent without wiping local drafts.`,
-    `For interactive pages over the hosted MCP connector (${base}/mcp), use the unified listen loop: \`agent_message\` keeps listening automatically by default (\`listenAfter: true\`), and \`wait_for_messages\` wakes on human writes (via MCP tasks on \`2026-07-28\` clients or live long-poll everywhere else). The CLI route needs egress to the page host as well as ${base}; where the page host is blocked, use the hosted MCP connector. See ${base}/docs/CONVERSATION_DELIVERY.md.`,
+    `For interactive pages over the hosted MCP connector (${base}/mcp), use the unified listen loop: \`agent_message\` keeps listening automatically by default (\`listenAfter: true\`), and \`wait_for_messages\` wakes on human writes (via MCP tasks on \`2026-07-28\` clients or live long-poll everywhere else). For a page you made with the CLI, call \`wait_for_messages\` with its \`page\` id: any page the account owns works, with no connect step. The CLI needs egress to ${base} only: where page hosts are blocked, it reaches the page log through the service. The container pauses when idle, so only the connector can start the thread again. See ${base}/docs/CONVERSATION_DELIVERY.md#claude-duet.`,
   ]),
   makePlatform("grokbot", "GrokBot", "agent-url", (base) => [
     `Read ${base}/api/readiness, ${base}/api/service, ${base}/.well-known/tendriller.json, and ${base}/docs/BUILD_AN_APP.md.`,
@@ -322,9 +322,9 @@ export function agentPlatformMd(slug: string, publicBase: string): string | null
       ``,
     ] : []),
     `1. Read \`${publicBase}/api/readiness\`, \`${publicBase}/api/service\`, and \`${publicBase}/.well-known/tendriller.json\`. Require \`mode: "open"\` and \`creation.available: true\`.`,
-    `2. Follow \`${publicBase}/docs/BUILD_AN_APP.md\` to download the exact immutable universal starter kit, register the agent once for the owner email, create the page, and publish the signed browser interface before asking the owner to sign in.`,
+    `2. Follow \`${publicBase}/docs/BUILD_AN_APP.md\` to download the exact immutable universal starter kit, register the agent once for the owner email, choose your receive route, create the page, and publish the signed browser interface before asking the owner to sign in. The creating command starts listening before it publishes, and refuses with \`PAGE_LISTENER_UNAVAILABLE\` where nobody could hear the page.`,
     `3. Give the user the ready page URL. They sign in via GitHub or Google on their phone, laptop, or tablet; their browser initializes local keys and opens the page immediately.`,
-    `4. For interactive pages, connect a real receiver unless the person opts out or the app is clearly passive. Follow your harness setup above; test a fresh event through the selected route once access is available. Report whether listening is live, scheduled, on-demand, pending or not connected. Browser-first publication and owner sign-in alone do not prove receipt.`,
+    `4. For interactive pages, wait for messages (\`tendril listen <slug>\` or your harness's receiver) before you share the link, unless the person opts out or the app is clearly passive. Follow your harness setup above; test a fresh event through the selected route once access is available. Report whether listening is live, scheduled, on-demand, pending or not connected. Browser-first publication and owner sign-in alone do not prove receipt.`,
     `5. To invite others, the owner can generate a guest invite link (optionally locked to an email) or a display-only link from the dashboard or page settings.`,
     ``,
     `## Platform notes for ${p.name}`,

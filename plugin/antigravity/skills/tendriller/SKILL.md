@@ -22,7 +22,8 @@ Use this skill when the user wants to launch a live Tendriller dashboard, connec
   2. Install the `tendril` binary from the same origin with its one verified command: `curl -fsSL <origin>/install.sh | sh` (macOS, Linux) or `powershell -ExecutionPolicy Bypass -c "irm <origin>/install.ps1 | iex"` (Windows x64). It needs no Node, npm or `node_modules`; on channel-aware builds, pin the trusted release log and run `tendril upgrade --check` before `tendril upgrade`. Developers on Node 24+ can use the npm kit instead (`<origin>/docs/BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24`).
   3. Register once (`tendril workspace key` + `register_agent` + `tendril workspace adopt`, `tendril workspace init --owner EMAIL --handle HANDLE`, or `tendril join --service <origin> --code <CODE> --handle antigravity`).
   4. `tendril page new <slug> --template inventory|notes|knowledge|call` (creates the page, initializes its log and builds and publishes it; `--no-publish` stops after init, `tendril page init <slug>` and `tendril page publish <slug>` run those steps separately). The local daemon starts automatically on demand when attaching (or run `tendril agent run` explicitly with `IsDaemon: true`).
-  5. Hand the ready page URL to the owner without waiting for a claimed reply.
+  5. Creation starts listening before it publishes, and publishes nothing where this machine could not hear the page (`PAGE_LISTENER_UNAVAILABLE` names the ways on; `--passive` declares a page no agent answers). Run `tendril listen <slug>` as a non-daemon background task (`IsDaemon: false`), or the bridge below, before you share the link.
+  6. Hand the ready page URL to the owner without waiting for a claimed reply.
 
 ## 2. Wake this Antigravity conversation from live pages
 

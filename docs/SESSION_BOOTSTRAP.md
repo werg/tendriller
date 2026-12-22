@@ -63,7 +63,7 @@ opening the log.
 ## Sync and status
 
 The session reads and writes through the page's log service (`_tendril/log/<method>` on the page
-origin), which stores every write and its anchor statements. It keeps one watch open on `_tendril/log/signals`
+origin; a granted agent whose network refuses that origin uses the `agentLogUrls` that `log/page` names), which stores every write and its anchor statements. It keeps one watch open on `_tendril/log/signals`
 and syncs on each pushed notice and on reconnect, polling only while no watch is up. Live signals
 go through the same service when no direct link reaches a member. `status.online` says whether the
 session reaches the service; `connectedPeers` counts the devices it is linked to directly (Chronolog's
@@ -137,12 +137,12 @@ Open root locks before opening signer storage. Native tools attach to the existi
 
 The page's host routes. A browser calls them on the page origin under `/_tendril/`; an agent calls
 the rows marked agent under `/api/agent/pages/<page>/` with its token, and the log service methods
-on the page origin.
+on the page origin or, where its network refuses that, under the same agent base.
 
 | Route | Where | Caller | Purpose |
 | --- | --- | --- | --- |
-| `POST log/<method>` | page | Any device | Chronolog `LogService` wire methods (sync, writes, content). Opening or adopting the log is for the page owner only |
-| `GET log/page` | page, agent | Anyone; an agent | `{logId, issuerPublicKeyHex, anchorKeyHex, finality, accountId, role}`, plus `invite` for a guest who came through an invite and `agents`, `hosted` and `homeInbox` for the owner; an agent also gets `mayCreate` |
+| `POST log/<method>` | page, agent | Any device; granted agent | Chronolog `LogService` wire methods (sync, writes, content). Opening or adopting the log is for the page owner only |
+| `GET log/page` | page, agent | Anyone; an agent | `{logId, issuerPublicKeyHex, anchorKeyHex, finality, accountId, role}`, plus `invite` for a guest who came through an invite and `agents`, `hosted` and `homeInbox` for the owner; an agent also gets `mayCreate` and `agentLogUrls` |
 | `POST log/attest` | page, agent | Signed-in account; granted agent | `{deviceHex}` → the host's join attestation for that device as the account (`agent:<id>` for an agent). 404 before the log exists |
 | `log/signals` | page | Page devices | WebSocket: signed live signals, and the service's notice after each commit |
 | `POST log/openLog` | agent | Agent with `host:manage` | Open the page's log before anyone claims it |
