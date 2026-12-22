@@ -59,15 +59,17 @@ export function pageFinality(t: Tendril): PageFinality {
 }
 
 type Policy = Exclude<SettlementPolicy, 'none'>;
+/** What a genesis may name as a domain's finality: signers of statements, or an agreed order (which the host does not sign). */
+type Finality = NonNullable<NonNullable<DomainLogGenesis['domains']>[number]['finality']>['policy'];
 /** The keys a policy names as signers, each as its hex: a key that weighs more than one is written `{ key, weight }`. */
-function policyKeys(p: SettlementPolicy | undefined): readonly string[] {
+function policyKeys(p: Finality | undefined): readonly string[] {
   if (p === undefined || p === 'none' || typeof p !== 'object') return [];
   const keys: readonly (string | { readonly key: string })[] = (p as Policy).signers?.keys ?? [];
   return keys.map(k => typeof k === 'string' ? k : k.key);
 }
 
 /** A genesis's finality policies: the authority domain's, and each application domain's. */
-const genesisPolicies = (genesis: Partial<Pick<DomainLogGenesis, 'authorityFinality' | 'domains'>>): (SettlementPolicy | undefined)[] =>
+const genesisPolicies = (genesis: Partial<Pick<DomainLogGenesis, 'authorityFinality' | 'domains'>>): (Finality | undefined)[] =>
   [genesis.authorityFinality?.policy, ...(genesis.domains ?? []).map(d => d.finality?.policy)];
 
 /** The policies of a genesis that name `keyHex` as a signer (the authority domain's, and each domain's). */

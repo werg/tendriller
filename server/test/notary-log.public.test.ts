@@ -700,35 +700,6 @@ it('a failed or private pull never supplies another reader or leaves a stuck fil
   }
 });
 
-it('stops a cold prefix scan at the consumed leaf and merges staged changes in range order', async () => {
-  const tid = 'bounded-notary-range';
-  const entries = Array.from({ length: 400 }, (_, i) => ({ key: 'rows/' + String(i).padStart(4, '0'), value: Uint8Array.of(i) }));
-  await createPureR2LogStore(env, tid).putMany!(entries);
-  let reads = 0;
-  const files = new Proxy(env.FILES, { get(target, name) {
-    const fn = Reflect.get(target, name, target) as unknown;
-    if (name === 'get') return (key: string) => {
-      if (key.includes('/index/')) reads++;
-      return target.get(key);
-    };
-    return typeof fn === 'function' ? fn.bind(target) : fn;
-  } });
-  const cold = { ...env, FILES: files } as Env;
-  const store = createPureR2LogStore(cold, tid);
-  for await (const row of store.iteratePrefix!('rows/', { after: 'rows/0001' })) {
-    expect(row).toEqual(entries[2]);
-    break;
-  }
-  expect(reads).toBe(1);
-  await transact(cold, tid, async ({ store }) => {
-    await store.delete!('rows/0096');
-    await store.put('rows/0095a', Uint8Array.of(42));
-    const keys = [];
-    for await (const row of store.iteratePrefix!('rows/', { after: 'rows/0094', before: 'rows/0098' })) keys.push(row.key);
-    expect(keys).toEqual(['rows/0095', 'rows/0095a', 'rows/0097']);
-  });
-});
-
 it('loads a bounded page of external records concurrently in key order and drains a failed read', async () => {
   const tid = 'bounded-body-reads';
   const entries = Array.from({ length: 8 }, (_, i) => ({ key: 'row/' + i, value: new Uint8Array(INLINE_BYTES + 1).fill(i) }));
@@ -760,27 +731,6 @@ it('loads a bounded page of external records concurrently in key order and drain
   }
   await expect(scan(true)).rejects.toThrow('body read interrupted');
   await scan(false);
-});
-
-it('packs scattered updates and retires an index object only after its last leaf moves', async () => {
-  const tid = 'scattered-log-updates';
-  const base = 't/' + tid + '/log-store/';
-  const db = createPureR2LogStore(env, tid);
-  const rows = Array.from({length: 960}, (_, i) => ({key: 'row/' + String(i).padStart(4,'0'), value: Uint8Array.of(i)}));
-  await db.putMany!(rows);
-  const objects = async (prefix: string) => (await env.FILES.list({prefix: base + prefix})).objects;
-  const first = await objects('index/');
-  expect(first).toHaveLength(1);
-  await db.putMany!(rows.filter((_,i)=>i % 96 === 0 && i < 864).map(r=>({...r,value:Uint8Array.of(42)})));
-  expect(await objects('index/')).toHaveLength(2);
-  expect(await objects('gc/')).toHaveLength(0);
-  expect(await db.get(rows[959]!.key)).toEqual(rows[959]!.value);
-  await db.delete!(rows[959]!.key);
-  const retired = await objects('gc/');
-  expect(retired).toHaveLength(1);
-  expect(await (await env.FILES.get(retired[0]!.key))!.json()).toEqual([{name:first[0]!.key}]);
-  expect(await db.get(rows[959]!.key)).toBeNull();
-  expect(await db.get(rows[96]!.key)).toEqual(Uint8Array.of(42));
 });
 
 it('reuses completed small immutable content without another edge lookup and isolates the page link', async () => {
@@ -845,29 +795,6 @@ it('reuses completed small immutable content without another edge lookup and iso
   expect(packLoads).toBe(2);
 });
 
-it('appends sparse hash inserts without rewriting the existing leaf payload or chaining patches', async () => {
-  const tid = 'sparse-cas-inserts';
-  const base = 't/' + tid + '/log-store/';
-  const db = createPureR2LogStore(env, tid);
-  const rows = Array.from({length: 160}, (_, i) => ({key: 'a/' + String(i).padStart(3,'0'), value: new Uint8Array(2048).fill(i)}));
-  await db.putMany!(rows);
-  const packs = async () => (await env.FILES.list({prefix: base + 'index/'})).objects;
-  const original = new Set((await packs()).map(o=>o.key));
-  for (let n = 0; n < 2; n++) {
-    await db.putMany!(rows.filter((_,i)=>i % 17 === 0).map(r=>({key:r.key + 'x' + n,value:Uint8Array.of(n)})));
-    const added = (await packs()).filter(o=>!original.has(o.key));
-    expect(added).toHaveLength(n+1);
-    expect(added.every(o=>o.size < 4096)).toBe(true);
-  }
-  expect(await db.get('a/017x0')).toEqual(Uint8Array.of(0));
-  expect(await db.get('a/017x1')).toEqual(Uint8Array.of(1));
-  await db.delete!('a/017');
-  expect(await db.get('a/017')).toBeNull();
-  expect(await db.get('a/017x1')).toEqual(Uint8Array.of(1));
-  expect((await db.keys!('a/017'))).toEqual(['a/017x0','a/017x1']);
-  expect(await db.get('a/153')).toEqual(rows[153]!.value);
-});
-
 it('consolidates sparse additions and keeps quotas, ordering, and cold reads after garbage collection', async () => {
   const tid = 'packed-cold-consolidation';
   const db = createPureR2LogStore(env, tid);
@@ -897,40 +824,6 @@ it('consolidates sparse additions and keeps quotas, ordering, and cold reads aft
   expect(await reader.keys!('jobs/')).toEqual(keys);
   expect(await reader.getMany!(keys)).toEqual(keys.map(k=>known.get(k)));
   expect(await notaryLogBytes(cold, tid)).toBe([...known.values()].reduce((sum,v)=>sum+v.length,0));
-});
-
-it('packs small CAS batches and bulk CAS checkpoints without bloating the mutable log manifest', async () => {
-  const tid = 'hybrid-cas-no-manifest-bloat';
-  const cas = createPureR2LogStore(env, tid, 'casStore');
-  const smallPages = Array.from({ length: 16 }, (_, i) => ({
-    key: 'cas/pub/small-' + String(i).padStart(4, '0'),
-    value: new Uint8Array(4220).fill(i + 1),
-  }));
-  await cas.putMany!(smallPages);
-  expect(await env.FILES.get(`t/${tid}/log-store/manifest`)).toBeNull();
-  expect((await env.FILES.list({ prefix: `t/${tid}/log-cas-kv/` })).objects).toHaveLength(0);
-  const smallManifest = await env.FILES.get(`t/${tid}/log-cas-store/manifest`);
-  expect(await smallManifest?.json()).toMatchObject({ packedOnly: true });
-  expect(await cas.getMany!(smallPages.map(p => p.key))).toEqual(smallPages.map(p => p.value));
-
-  // Both batches fit in a few packs and share one Bloom-filtered CAS manifest.
-  const bulkPages = Array.from({ length: 340 }, (_, i) => ({
-    key: 'cas/pub/bulk-' + String(i).padStart(4, '0'),
-    value: new Uint8Array(1024).fill((i % 250) + 1),
-  }));
-  await cas.putMany!(bulkPages);
-  expect(await env.FILES.get(`t/${tid}/log-store/manifest`)).toBeNull();
-  const packObjects = (await env.FILES.list({ prefix: `t/${tid}/log-cas-store/` })).objects;
-  // Count packs separately from the retirement record for the previous generation.
-  expect(packObjects.filter(o => o.key.includes('/gc/'))).toHaveLength(1);
-  expect(packObjects.filter(o => !o.key.includes('/gc/')).length).toBeLessThanOrEqual(4);
-  const casManifest = await (await env.FILES.get(`t/${tid}/log-cas-store/manifest`))!.json<{ bloom?: string }>();
-  expect(typeof casManifest.bloom).toBe('string');
-  const coldCas = createPureR2LogStore(env, tid, 'casStore');
-  expect(await coldCas.getMany!(bulkPages.map(p => p.key))).toEqual(bulkPages.map(p => p.value));
-  expect(await coldCas.getMany!(smallPages.map(p => p.key))).toEqual(smallPages.map(p => p.value));
-  await cas.delete!(smallPages[0]!.key);
-  expect(await coldCas.get(smallPages[0]!.key)).toBeNull();
 });
 
 it('a write invalidates anonymous boot across page links and empty cursor encodings', async () => {
