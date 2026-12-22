@@ -69,13 +69,13 @@ test('unit helpers: diffSqlSchemas, personalBranchName, proposalBranchId, and sh
       },
     },
   };
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs }).branch, 'custom-def');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfLinkId: 'lnk_1' }).branch, 'byLink');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfLinkId: 'lnk_1', selfInviteId: 'b'.repeat(64) }).branch, 'byInvite');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfInviteIds: ['c'.repeat(64), 'b'.repeat(64)] }).branch, 'byInvite');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfInviteId: 'b'.repeat(64), selfPublicKey: 'a'.repeat(64) }).branch, 'byPk');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfPublicKey: 'a'.repeat(64), selfAccountId: 'acc_1' }).branch, 'byAccount');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfAccountId: 'acc_1', fragmentBranch: 'main' }).branch, 'main');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs) }).branch, 'custom-def');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfLinkId: 'lnk_1' }).branch, 'byLink');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfLinkId: 'lnk_1', selfInviteId: 'b'.repeat(64) }).branch, 'byInvite');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfInviteIds: ['c'.repeat(64), 'b'.repeat(64)] }).branch, 'byInvite');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfInviteId: 'b'.repeat(64), selfPublicKey: 'a'.repeat(64) }).branch, 'byPk');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfPublicKey: 'a'.repeat(64), selfAccountId: 'acc_1' }).branch, 'byAccount');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfAccountId: 'acc_1', fragmentBranch: 'main' }).branch, 'main');
 });
 
 test('wasm-page-build byte-budget + CAS-ref staging compiles >160 KiB files with zero ATOMIC_FACT_ROLLED_BACK', { timeout: 60_000 }, async () => {
@@ -150,7 +150,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     }],
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
-  const app = await LogApplicationSession.open({
+  const /** @type {any} */ app = await LogApplicationSession.open({
     genesis,
     identity: owner,
     host,
@@ -175,7 +175,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     app.extensions = {
       async call(name, args = []) {
         if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
-        if (name === 'source.put') return putSourceObjects(app, ...args);
+        if (name === 'source.put') return putSourceObjects(app, .../** @type {[any, any]} */ (args));
         if (name === 'branches.route') { routes.set(args[0], args[1]); return { ok: true }; }
         if (Object.hasOwn(privExt.methods, name)) return privExt.methods[name](...(args ?? []));
         throw new Error(`Unexpected extension call: ${name}`);
@@ -198,7 +198,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     // 1. Verifiable in-log build + encrypted release with buildAttestation
     const built = await buildPageOnSandbox(app, { topic: 'os/dev', domain: 'app', pageDir: '/src', outDir: '/mnt/dist', preview: true, minify: true, lint: true });
     assert.equal(built.ok, true);
-    const pub = await publishSandboxBuild({
+    const /** @type {any} */ pub = await publishSandboxBuild({
       request: async () => ({ ok: true }),
       session: app,
       built,
@@ -217,7 +217,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
 
     // 2. In-log CI / pre-merge gate (`source_check` via shared contract/sandbox-mcp.mjs)
     const countBeforeCheck = (await app.history('app')).length;
-    const checkOk = await dispatchSandboxMcpTool(app, 'source_check', {
+    const /** @type {any} */ checkOk = await dispatchSandboxMcpTool(app, 'source_check', {
       ref: 'refs/heads/main',
       cmd: 'echo check-passed',
     });
@@ -227,7 +227,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.equal(checkOk.tests?.stdout?.trim(), 'check-passed');
     assert.equal((await app.history('app')).length, countBeforeCheck, 'source_check must commit zero facts');
 
-    const checkFail = await dispatchSandboxMcpTool(app, 'source_check', {
+    const /** @type {any} */ checkFail = await dispatchSandboxMcpTool(app, 'source_check', {
       ref: 'refs/heads/main',
       cmd: 'exit 7',
       build: false,

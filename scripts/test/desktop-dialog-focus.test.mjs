@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openDialog } from '../../docs/tutorial/templates/desktop/desktop-design.mjs';
 
-/** A document with as much DOM as openDialog uses. */
+/** A document with as much DOM as openDialog uses.
+ * @returns {any} */
 function fakeDocument() {
   const doc = { activeElement: null, fullscreenElement: null };
   class Node {

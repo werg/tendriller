@@ -16,7 +16,7 @@ test('Home shows who holds access to each page, removes a device and switches ce
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async () => {
-      const { mountCentralAccess, mountConnectedPageAccess, mountGovernance } = await import('/access.mjs');
+      const { mountCentralAccess, mountConnectedPageAccess, mountGovernance } = await import(/** @type {any} */ ('/access.mjs'));
       const key = c => c.repeat(3904);
       window.calls = [];
       const state = { central: 'on', members: [
@@ -109,7 +109,7 @@ test('central access says it is saving until the host holds the keys, and keeps 
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async () => {
-      const { mountCentralAccess } = await import('/access.mjs');
+      const { mountCentralAccess } = await import(/** @type {any} */ ('/access.mjs'));
       let central = 'off', attempts = 0;
       // homeCentral.set resolves once the host holds the keyring's keys: the first attempt waits, then fails
       window.answer = null;

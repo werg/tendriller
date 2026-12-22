@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fetchUpstreamDescriptor, normalizeUpstreamSpec, inspectUpstream, applyFastForwardUpgrade } from '../../session/upstream.mjs';
+import { normalizeUpstreamSpec, inspectUpstream, applyFastForwardUpgrade } from '../../session/upstream.mjs';
 const json = value => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
 
 test('HTTP claims and caller-created inspection objects cannot authorize publishing', async () => {
   let downloads = 0;
-  await assert.rejects(() => applyFastForwardUpgrade(null, { fastForwardEligible: true,
+  await assert.rejects(() => applyFastForwardUpgrade(null, /** @type {any} */ ({ fastForwardEligible: true,
     upstream: normalizeUpstreamSpec({ url: 'https://source.example/', logId: 'a'.repeat(64) }),
-    remote: { kind: 'tendril', verified: true, files: [] } }, { fetcher: async () => { downloads++; return json({}); } }), { code: 'UPSTREAM_VERIFICATION_REQUIRED' });
+    remote: /** @type {any} */ ({ kind: 'tendril', verified: true, files: [] }) }), { fetcher: async () => { downloads++; return json({}); } }), { code: 'UPSTREAM_VERIFICATION_REQUIRED' });
   assert.equal(downloads, 0);
   const unsigned = await inspectUpstream(null, { upstream: { kind: 'home-bundle', url: 'https://service.example/_tendril/home-bundle/manifest.json' },
     fetcher: async () => json({ format: 'tendriller-home-bundle/v1', files: [] }) });
@@ -32,7 +32,7 @@ test('template inspection uses the pinned release log before accepting a new Hom
   const { treeRoot } = await preparePublication([{ path: 'index.html', bytes: asset, type: 'text/html' }]);
   const publisher = await LogApplicationSession.open({ genesis, host: service, identity: owner, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   const baseUrl = '/_tendril/runtime/test-release/sdk';
-  const sdk = await prepareTendrillerSdkPackage(publisher.cas, {
+  const /** @type {any} */ sdk = await prepareTendrillerSdkPackage(publisher.cas, {
     baseUrl, imports: { example: baseUrl + '/example.mjs' }, extraFiles: { 'example.mjs': 'export default 42;' },
   });
   await publisher.session.publishContent([sdk.ref.slice('cas:sha256-'.length)]);
@@ -49,10 +49,10 @@ test('template inspection uses the pinned release log before accepting a new Hom
     }))],
   ] };
   const draftRequest = signHostRequest({ logId: genesis.logId, action: 'publish_export', body, signer: owner, issuedAtMs: now });
-  const draft = await service.draftExportedView(genesis.logId, draftRequest);
+  const draft = await service.draftExportedView(genesis.logId, /** @type {any} */ (draftRequest));
   const cut = signExportedViewCutQuorum([owner, signer], { logId: genesis.logId, domain: body.domain, viewName: body.viewName, viewRoot: draft.viewRoot, cutTimeMs: now, authoritySeq: 0 });
-  await service.publishExportedView(genesis.logId, signHostRequest({ logId: genesis.logId, action: 'publish_export', body: { ...body, cut }, signer: owner, issuedAtMs: now }));
-  const handle = createLogServiceHandler({ call: (method, args) => service[method](...args) });
+  await service.publishExportedView(genesis.logId, /** @type {any} */ (signHostRequest({ logId: genesis.logId, action: 'publish_export', body: { ...body, cut }, signer: owner, issuedAtMs: now })));
+  const handle = createLogServiceHandler(/** @type {any} */ ({ call: (method, args) => service[method](...args) }));
   const url = 'https://service.example/_tendril/home-bundle/manifest.json';
   const upstream = { kind: 'home-bundle', url, releaseChannel: { logId: genesis.logId, logUrl: 'https://channel.example/log' } };
   let manifestReads = 0;
@@ -68,10 +68,10 @@ test('template inspection uses the pinned release log before accepting a new Hom
   assert.equal(inspection.remote.revision, 2);
   assert.equal(inspection.remote.version, '2.0.0');
   assert.equal(inspection.remote.treeRoot, treeRoot);
-  const applied = await applyFastForwardUpgrade({}, inspection, { fetcher, publishPublicRelease: async () => ({ revision: 3 }) });
+  const applied = await applyFastForwardUpgrade(/** @type {any} */ ({}), inspection, { fetcher, publishPublicRelease: async () => ({ revision: 3 }) });
   assert.equal(applied.treeRoot, treeRoot);
   const replicaCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const replicaSdk = await prepareTendrillerSdkPackage(replicaCas, { fetcher, releaseChannel: upstream.releaseChannel });
+  const /** @type {any} */ replicaSdk = await prepareTendrillerSdkPackage(replicaCas, { fetcher, releaseChannel: upstream.releaseChannel });
   assert.equal(replicaSdk.ref, sdk.ref);
   assert.deepEqual(replicaSdk.importmap.integrity, sdk.importmap.integrity);
   assert.equal(manifestReads, 1);
@@ -85,7 +85,7 @@ test('template inspection uses the pinned release log before accepting a new Hom
   // ahead of the channel leaves it current but never verified, with the signed entry beside it
   const localBundle = 'b'.repeat(64);
   hostServes = JSON.stringify({ format: 'tendriller-home-bundle/v1', bundleHash: localBundle, sourceCommit: 'c'.repeat(40), files: [] });
-  const ahead = await inspectUpstream(null, { upstream: { ...upstream, bundleHash: localBundle, sourceCommit: 'c'.repeat(40) }, fetcher });
+  const /** @type {any} */ ahead = await inspectUpstream(null, { upstream: { ...upstream, bundleHash: localBundle, sourceCommit: 'c'.repeat(40) }, fetcher });
   assert.equal(ahead.status, 'up-to-date');
   assert.equal(ahead.verified, false);
   assert.equal(ahead.remote, null);
@@ -114,7 +114,7 @@ test('the SDK package commits to its actual module bytes and rejects mismatched 
   const moduleUrl = baseUrl + '/example.mjs';
   const imports = { example: moduleUrl };
   const extraFiles = { 'example.mjs': 'export default 42;' };
-  const pinned = await prepareTendrillerSdkPackage(cas, { baseUrl, imports, extraFiles });
+  const /** @type {any} */ pinned = await prepareTendrillerSdkPackage(cas, { baseUrl, imports, extraFiles });
   const pkg = decodePackageNode((await cas.get(parseCasRef(pinned.ref), 'public')).bytes);
   const lib = decodeTreeNode((await cas.get(parseCasRef(pkg.tool.libRoot), 'public')).bytes);
   const map = JSON.parse(new TextDecoder().decode(await readBlobDag(cas, parseCasRef(lib.entries['importmap.json']), 'public')));

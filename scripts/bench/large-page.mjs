@@ -33,7 +33,7 @@ import { parseArgs } from 'node:util';
 import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 export const LARGE_PAGE_DEFAULTS = Object.freeze({
-  ops: 5000, notes: null, deletes: null, largeRecords: 0, largeRecordBytes: Object.freeze([2000, 2000]),
+  ops: 5000, notes: null, deletes: null, largeRecords: /** @type {number} */ (0), largeRecordBytes: Object.freeze([2000, 2000]),
   maxNoteBytes: 2000, stateBytes: 5 * 1024 * 1024, seed: 1,
 });
 const SMALL_MIN = 120, SMALL_MAX = 6_000;
@@ -171,7 +171,7 @@ export function opInputs(plan, ops) {
  * Seed `plan` into the page open in `tab` (an owner device that can author and stays online for
  * the whole seeding). Returns timings.
  */
-export async function seedLargePage({ tab, plan, batch = 16, log = () => {}, timeoutMs = 180_000 }) {
+export async function seedLargePage({ tab, plan, batch = 16, log = /** @type {(message: string) => void} */ (() => {}), timeoutMs = 180_000 }) {
   const started = Date.now();
   const applicationId = await tab.evaluate(() => window.tendril.application.backend.applicationId);
   const timing = { opsMs: 0 };

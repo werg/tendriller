@@ -26,12 +26,12 @@ function fixture() {
 
 test('static page build never loads the SDK or signs, preview pins the exact commit and output', async () => {
   const state = fixture();
-  const receipt = await runBuildTool('page_build', { ref: 'feature' }, state);
+  const receipt = /** @type {any} */ (await runBuildTool('page_build', { ref: 'feature' }, /** @type {any} */ (state)));
   assert.equal(receipt.published, false);
   assert.equal(receipt.bytes, 5);
   assert.equal(receipt.treeRoot, treeRoot);
   assert.deepEqual(state.calls, [['read', 'feature']]);
-  const preview = await runBuildTool('page_preview', args, state);
+  const preview = /** @type {any} */ (await runBuildTool('page_preview', args, /** @type {any} */ (state)));
   assert.equal(preview.url, 'https://demo.example/~review/');
   assert.deepEqual(state.calls.slice(1), [['read', commitSha], ['upload'], ['sign', 'review', treeRoot]]);
 });
@@ -40,26 +40,26 @@ test('private or indeterminate visibility, default branches and malformed pins f
   for (const privacy of [true, null, undefined]) {
     const state = fixture();
     state.repo.isPrivateLog = async () => privacy;
-    await assert.rejects(runBuildTool('page_build', {}, state), { code: 'private_source' });
+    await assert.rejects(runBuildTool('page_build', {}, /** @type {any} */ (state)), { code: 'private_source' });
     assert.deepEqual(state.calls, []);
   }
   for (const override of [{ branch: 'main' }, { branch: 'stable' }, { branch: '../' }, { commitSha: 'head' }, { treeRoot: '' }]) {
     const state = fixture();
-    await assert.rejects(runBuildTool('page_preview', { ...args, ...override }, state));
+    await assert.rejects(runBuildTool('page_preview', { ...args, ...override }, /** @type {any} */ (state)));
     assert.deepEqual(state.calls, []);
   }
 });
 
 test('refuse an output mismatch, reserved path, custom hook or cancellation before upload', async () => {
   const state = fixture();
-  await assert.rejects(runBuildTool('page_preview', { ...args, treeRoot: 'cas:sha256-' + '0'.repeat(64) }, state),
+  await assert.rejects(runBuildTool('page_preview', { ...args, treeRoot: 'cas:sha256-' + '0'.repeat(64) }, /** @type {any} */ (state)),
     { code: 'preview_tree_mismatch' });
   for (const path of ['build.mjs', 'publish.mjs', 'instance.json', '_tendril/path']) {
     state.files.set(path, { bytes: Buffer.from('throw Error()') });
-    await assert.rejects(runBuildTool('page_preview', args, state));
+    await assert.rejects(runBuildTool('page_preview', args, /** @type {any} */ (state)));
     state.files.delete(path);
   }
-  await assert.rejects(runBuildTool('page_preview', args, { ...state, signal: AbortSignal.abort() }));
+  await assert.rejects(runBuildTool('page_preview', args, /** @type {any} */ ({ ...state, signal: AbortSignal.abort() })));
   assert.equal(state.calls.every(([kind]) => kind === 'read'), true);
 });
 
@@ -71,7 +71,7 @@ test('default public MCP build uses served SDK imports and records a replayable 
   const runtime = await servedRuntime();
   const { ref } = await putTreeDag(cas, Object.fromEntries(runtime.files), 'public');
   assert.equal(ref, runtime.treeRoot);
-  const reloaded = await readRuntimeBundle(cas, ref);
+  const reloaded = /** @type {any} */ (await readRuntimeBundle(cas, ref));
   assert.equal(reloaded.served, true);
   assert.equal(reloaded.imports['@tendriller/kit'], '/_tendril/sdk/kit.mjs');
   const changed = await putTreeDag(cas, { 'importmap.json': Buffer.from('{"imports":{}}') }, 'public');

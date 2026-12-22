@@ -368,7 +368,7 @@ if (flags.wait) {
     return items.length > baselineLen ? items[baselineLen] : null;
   };
 
-  await new Promise((resolvePromise, reject) => {
+  await new Promise((/** @type {(value?: unknown) => void} */ resolvePromise, reject) => {
     let settled = false;
     const finish = (batch) => {
       if (settled) return;
@@ -495,7 +495,7 @@ if (!flags["no-watch"]) {
   });
 }
 
-for (const sig of ["SIGINT", "SIGTERM"]) {
+for (const sig of /** @type {NodeJS.Signals[]} */ (["SIGINT", "SIGTERM"])) {
   process.on(sig, () => {
     healthMonitor.stop();
     sourceWatcher?.close();

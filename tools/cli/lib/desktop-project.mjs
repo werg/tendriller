@@ -33,7 +33,7 @@ export function desktopUrl(value) {
     throw Error('Use an HTTPS Desktop page without credentials, query or fragment.');
   return url.href;
 }
-export async function contextCommand([action='list',name],flags) {
+export async function contextCommand(/** @type {string[]} */ [action='list',name],flags) {
   const file = contextFile();
   const config = await read(file) ?? {current:null, targets:{}};
   const targets = new Map(Object.entries(config.targets));

@@ -56,7 +56,7 @@ export async function runSignedWebhook(session, {
   const url = webhookDestination(destination);
   if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) throw fail('WEBHOOK_SECRET_REQUIRED');
   if (typeof page !== 'string' || !page || !/^[\w.-]{1,64}$/u.test(consumerId ?? '')) throw fail('WEBHOOK_CONFIG_INVALID');
-  const { announceAgentPresence, shouldAgentRespond, normalizePublicKeyHex, consumeNativeEvents, openConsumerCheckpoint } = hooks ?? {
+  const { announceAgentPresence, shouldAgentRespond, normalizePublicKeyHex, consumeNativeEvents, conversationTopic, openConsumerCheckpoint } = hooks ?? {
     ...await import('@tendriller/kit/helpers/agent-requests'), ...await import('@tendriller/kit/helpers/agent-consumer'),
   };
   const stop = new AbortController(), lifetime = AbortSignal.any([signal, stop.signal, session.signal].filter(Boolean));
@@ -95,7 +95,7 @@ export async function runSignedWebhook(session, {
     };
     const self = normalizePublicKeyHex(session.identity.publicKey);
     await consumeNativeEvents(session, {
-      topics: ['agent/message'], signal: lifetime, loadCursor: () => cursor,
+      topics: [await conversationTopic(session)], signal: lifetime, loadCursor: () => cursor,
       // Let the shared consumer rescan on EVENT_CURSOR_STALE. Preserve skipped
       // baseline, settled and accepted-but-not-receipted IDs across every scan.
       onReady({ signal: connection }) {

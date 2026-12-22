@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { announceAgentPresence, shouldAgentRespond } from '@tendriller/kit/helpers/agent-requests';
-import { consumeNativeEvents, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
+import { consumeNativeEvents, conversationTopic, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
 import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 
 const review = () => Object.assign(Error('AGENT_CONSUMER_REVIEW_REQUIRED: reconcile the retained in-progress handler result before resuming.'),
@@ -54,7 +54,7 @@ export async function runRequestWorker(session, {
     }
     if (state.pending?.rows.some(row => ['handling', 'uncertain'].includes(row.phase))) throw review();
     await consumeNativeEvents(session, {
-      topics: ['agent/message'], signal: lifetime,
+      topics: [await conversationTopic(session)], signal: lifetime,
       loadCursor: () => state.cursor,
       onReady({ signal: observationSignal }) {
         presence = announceAgentPresence(session, { ...card, consumerId,

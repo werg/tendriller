@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
@@ -10,8 +9,6 @@ import { ownedTempDir } from '../helpers/temp-dir.mjs';
 // Real Chromium: a private release is fetched alongside service-worker readiness, and a
 // participant routed to a branch view can open another one.
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const html = await readFile(root + 'docs/tutorial/templates/notes/index.html', 'utf8');
-const css = html.match(/<style>([\s\S]*?)<\/style>/u)[1];
 const plugin = { name: 'public-branch-sdk', setup(builder) {
   builder.onResolve({ filter: /^@tendriller\/core\/(log-forks|browser-forks|home-link)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
 } };
@@ -20,8 +17,6 @@ const bundle = async (contents, sourcefile) => (await build({ stdin: { contents,
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
 test.after(() => browser.close());
 
-const sendJson = (response, value) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(value)); };
-const shell = (content, script) => `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><main>${content}</main><script type="module" src="${script}"></script>`;
 // The private loader and the helpers it imports, as a page serves them
 const helper = name => readFile(new URL(`../../../docs/tutorial/shared/helpers/${name}`, import.meta.url), 'utf8');
 const loaderScripts = async () => ({
@@ -30,16 +25,6 @@ const loaderScripts = async () => ({
   '/page-storage.mjs': await helper('page-storage.mjs'),
   '/release.mjs': await bundle("export * from './session/private-publication.mjs';", 'private-release.mjs'),
 });
-async function listen(handler) {
-  const server = createServer((request, response) => void handler(request, response).catch(error => {
-    response.statusCode = 500; sendJson(response, { error: error.message });
-  }));
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  return { origin: `http://127.0.0.1:${server.address().port}`, close: async () => {
-    server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
-  } };
-}
-
 test('private release retrieval overlaps service-worker readiness before mounting the app', async t => {
   const page = await browser.newPage();
   t.after(() => page.close());
@@ -155,7 +140,7 @@ test('a participant routed to supervisor can explicitly open main and reload it'
   // A tracked private group can exist before its first readable release arrives.
   // Change it while the initial list is in flight, with no peer or polling tick.
   const reads = await page.evaluate(async () => {
-    const {waitForEncryptedPublication} = await import('/loader.mjs');
+    const {waitForEncryptedPublication} = await import(/** @type {any} */ ('/loader.mjs'));
     let notify, first, calls = 0;
     const listed = {default:{branches:{main:{current:{files:[]}}}}};
     const session = {
@@ -173,7 +158,7 @@ test('a participant routed to supervisor can explicitly open main and reload it'
     return {calls, readable:Boolean(found?.default.branches.main)};
   });
   assert.deepEqual(reads, {calls:2, readable:true});
-  await page.evaluate(() => window.__TENDRIL_PRIVATE__.switchBranch('main'));
+  await page.evaluate(() => /** @type {any} */ (window.__TENDRIL_PRIVATE__).switchBranch('main'));
   await page.waitForFunction(() => document.querySelector('#app').textContent === 'main');
   assert.equal(new URL(page.url()).hash, '#~main');
   await page.reload();
@@ -233,7 +218,7 @@ test('a page opened before its newest private release reached this device runs t
   await page.goto('https://private-offline.test/?v=2');
   // The page runs release 1, not an error
   await page.waitForFunction(() => document.querySelector('#app').textContent === 'Release 1');
-  assert.equal(await page.evaluate(() => window.__TENDRIL_PRIVATE__.treeRoot.slice(-1)), '1');
+  assert.equal(await page.evaluate(() => /** @type {any} */ (window.__TENDRIL_PRIVATE__.treeRoot).slice(-1)), '1');
   // Online again: release 2 is fetched for the next load (the app keeps running release 1 meanwhile)
   const before = await page.evaluate(() => window.opens.length);
   await page.evaluate(() => { window.fetchedTwo = true; window.online = true; window.dispatchEvent(new Event('online')); });
@@ -254,7 +239,7 @@ test('a private page holds a release switch until its newest private release is 
   });
   await page.goto('https://private-guard.test/');
   const steps = await page.evaluate(async () => {
-    const { guardPrivateSwitch, PRIVATE_RELEASE_PENDING } = await import('/loader.mjs');
+    const { guardPrivateSwitch, PRIVATE_RELEASE_PENDING } = await import(/** @type {any} */ ('/loader.mjs'));
     // The update controller's contract: a switch waits for every hold, then asks each before-reload handler
     const holds = new Set(); let handler; let reloads = 0;
     const attempt = async () => { if (holds.size === 0 && await handler({}) !== false) reloads++; };

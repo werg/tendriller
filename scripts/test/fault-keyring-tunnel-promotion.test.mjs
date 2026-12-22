@@ -14,9 +14,12 @@ import test from 'node:test';
 import { createServer } from 'node:http';
 import { createLogIdentity, createLogServiceHandler, LogService, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
-import { admissionExtensions, setAccess } from '../../session/log-admission.mjs';
+import { admissionExtensions as logAdmissionExtensions, setAccess } from '../../session/log-admission.mjs';
 import { createTunnelClient, serveLocalTunnel, watchTunnels } from '../../session/tunnel.mjs';
-import { memorySignalSockets, pageClient, pageLogHost, PAGE_BASE, testBuiltins } from './page-log-fixture.mjs';
+import { memorySignalSockets, pageClient, PAGE_BASE, testBuiltins } from './page-log-fixture.mjs';
+
+// The extension's methods answer `unknown`; these tests read their answers.
+const admissionExtensions = /** @type {(...args: Parameters<typeof logAdmissionExtensions>) => { methods: Record<string, (...args: any[]) => any> }} */ (logAdmissionExtensions);
 
 const notesSource = `
 export default {
@@ -66,7 +69,7 @@ async function startEchoServer() {
 function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
   const seqIdentity = createLogIdentity();
   const service = new LogService({ identity: seqIdentity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
   const signalSockets = memorySignalSockets(service);
   let logId = null;
   let httpFaultsRemaining = 0;
@@ -88,7 +91,7 @@ function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
     injectStoreLockbox500s(count) { httpFaultsRemaining = count; },
     async open({ account = owner, store = new MemoryBytesStore(), syncIntervalMs = 0 } = {}) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, settlement: { slackMs: 3_000, intervalMs: 20 }, fetch, signals: signalSockets.Socket, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: { slackMs: 3_000, intervalMs: 20 }, fetch, signals: /** @type {any} */ (signalSockets.Socket), syncIntervalMs,
         builtins: testBuiltins(),
         pageInfo: async () => ({
           logId,
@@ -144,7 +147,7 @@ function makeCapturingWebSocketClass() {
       if (this.readyState === 3) return;
       this.readyState = 3;
       this.closed = { code, reason };
-      const ev = new Event('close');
+      const ev = /** @type {any} */ (new Event('close'));
       ev.code = code;
       ev.reason = reason;
       this.dispatchEvent(ev);
@@ -192,7 +195,7 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
     port: echo.port,
     authorHeader: 'x-tendril-author',
     announceIntervalMs: 150,
-    WebSocketImpl: CapturingWebSocket,
+    WebSocketImpl: /** @type {any} */ (CapturingWebSocket),
   });
   const watcher = watchTunnels(visiting, { tunnelId: 'studio' });
   t.after(async () => { watcher.close(); await tunnel.close(); });
@@ -223,15 +226,14 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
   assert.equal(parsed.authorHeader, guest.app.publicKeyHex, 'tunnel overwrites spoofed author header with authenticated key');
 
   // Open a tunneled WebSocket and verify authorHeader injection + bidirectional echo
-  let resolveOpen, rejectOpen, resolveMsg, resolveClose;
+  let resolveOpen, rejectOpen, resolveMsg;
   const openedPromise = new Promise((res, rej) => { resolveOpen = res; rejectOpen = rej; });
   const msgPromise = new Promise(res => { resolveMsg = res; });
-  const closedPromise = new Promise(res => { resolveClose = res; });
   const ws = client.openWebSocket('/live', [], {
     onOpen: () => resolveOpen(),
     onError: msg => rejectOpen(new Error(msg)),
     onMessage: msg => resolveMsg(msg),
-    onClose: info => resolveClose(info),
+    onClose: () => {},
   });
   await Promise.race([openedPromise, new Promise((_, rej) => setTimeout(() => rej(new Error('WS_OPEN_TIMEOUT')), 10_000))]);
   assert.equal(wsInstances.length, 1);
@@ -254,7 +256,7 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
   assert.equal(wsInstances[0].closed?.code, 4403, 'revoked member upstream WebSocket is terminated with 4403');
 
   // Subsequent tunnel HTTP request must either be refused at the log service or return 403 from the tunnel
-  const afterRevoke = await client.fetch({ method: 'GET', path: '/api/ping' }).catch(err => ({ error: err }));
+  const afterRevoke = /** @type {any} */ (await client.fetch({ method: 'GET', path: '/api/ping' }).catch(err => ({ error: err })));
   assert.ok(afterRevoke.error || afterRevoke.status === 403, `revoked member tunnel HTTP must fail or 403, got ${JSON.stringify(afterRevoke)}`);
 });
 
@@ -286,5 +288,5 @@ test('injected HTTP 500 lockbox faults mid-enrollment repair in the same session
   const phone = await host.open({ account: 'acct:owner' });
   const unlocked = await admissionExtensions(phone.app).methods['admission.keyring.unlock'](secret);
   assert.ok(unlocked.keys > 0);
-  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['secret under fault']);
+  assert.deepEqual(/** @type {any[]} */ (phone.app.topic('notes')).map(n => n.text), ['secret under fault']);
 });

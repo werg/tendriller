@@ -28,7 +28,7 @@ export const NOTES_SHOWN = 200;
 export const MILESTONES = ['runtimeDefined', 'applicationReady', 'sessionStatus', 'canAuthor', 'tendrilReady', 'firstItem', 'dataRendered', 'usable'];
 
 export function instrument({ expected }) {
-  const bench = window.__bench = { marks: {}, expected, waiters: [] };
+  const bench = window.__bench = /** @type {any} */ ({ marks: {}, expected, waiters: [] });
   const mark = name => {
     if (!(name in bench.marks)) bench.marks[name] = performance.now();
     if (!('usable' in bench.marks) && ['canAuthor','tendrilReady','dataRendered'].every(key => key in bench.marks)) bench.marks.usable = performance.now();
@@ -82,7 +82,7 @@ export function instrument({ expected }) {
  * Closing the browser stops the server process. `frontPort`: reach the host through its HTTP/2
  * front (scripts/harness/h2-front.mjs), as browsers reach Cloudflare.
  */
-export async function launchBrowser({ certificatePin, port, frontPort, headless = true, launchOptions = fixtureBrowserOptions({ certificatePin, port, frontPort }) }) {
+export async function launchBrowser(/** @type {{ certificatePin?: string, port?: number, frontPort?: number, headless?: boolean, launchOptions?: { executablePath?: string, args?: string[] } }} */ { certificatePin, port, frontPort, headless = true, launchOptions = fixtureBrowserOptions({ certificatePin, port, frontPort }) }) {
   const child = spawn(process.execPath, [fileURLToPath(new URL('./browser-server.mjs', import.meta.url)), JSON.stringify({ ...launchOptions, headless })],
     { stdio: ['pipe', 'pipe', 'pipe'] });
   // Its stderr is passed on, and its start and end kept for a launch failure's message (Playwright
@@ -126,7 +126,7 @@ export async function launchBrowser({ certificatePin, port, frontPort, headless 
     await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 10_000))]);
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
   };
-  browser.serverPid = started.pid;
+  /** @type {any} */ (browser).serverPid = started.pid;
   return browser;
 }
 
@@ -136,7 +136,7 @@ export async function launchBrowser({ certificatePin, port, frontPort, headless 
  * keeps every request of the profile, its body included, in this process until the page closes,
  * so a profile whose requests no measurement reads (the owner's, which seeds the pages) leaves it off.
  */
-export async function newProfile(browser, { expected = 0, viewport = { width: 1280, height: 900 }, label = 'profile', storageState, recordRequests = true } = {}) {
+export async function newProfile(browser, { expected = 0, viewport = { width: 1280, height: 900 }, label = 'profile', storageState, recordRequests = true } = /** @type {any} */ ({})) {
   // `storageState` (e.g. a captured staging sign-in) replaces the loopback owner cookie.
   const context = await browser.newContext({ viewport, ignoreHTTPSErrors: false, ...(storageState ? { storageState } : {}) });
   if (!storageState) await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/',
@@ -225,7 +225,8 @@ export async function hostMemory({ heapSnapshot = null } = {}) {
   return metrics;
 }
 
-export async function measureLoad({ profile, page, url, reload = false, until = 'usable', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null, profileUntil = null, heapSnapshot = null }) {
+/** @returns {Promise<any>} */
+export async function measureLoad(/** @type {any} */ { profile, page, url, reload = false, until = 'usable', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null, profileUntil = null, heapSnapshot = null }) {
   const profiler = cpuProfile ? await startCpuProfiles(page) : null;
   const fromRequest = profile.requests.length;
   const hostSeq = hostLog ? await hostLog.seq() : 0;
@@ -244,7 +245,7 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   await page.waitForTimeout(settleMs);
   const snapshot = await page.evaluate(() => {
     const navigation = performance.getEntriesByType('navigation')[0]?.toJSON() ?? null;
-    const resources = performance.getEntriesByType('resource').map(entry => ({ name: entry.name, initiatorType: entry.initiatorType,
+    const resources = performance.getEntriesByType('resource').map((/** @type {any} */ entry) => ({ name: entry.name, initiatorType: entry.initiatorType,
       startTime: entry.startTime, responseStart: entry.responseStart, responseEnd: entry.responseEnd, duration: entry.duration,
       transferSize: entry.transferSize, encodedBodySize: entry.encodedBodySize, decodedBodySize: entry.decodedBodySize,
       nextHopProtocol: entry.nextHopProtocol, serverTiming: entry.serverTiming?.map(item => ({ name: item.name, duration: item.duration })) ?? [] }));
@@ -255,7 +256,7 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   });
   const { timeOrigin, marks, navigation, resources } = snapshot;
   const doneAt = marks[until] ?? null;
-  const metrics = {
+  const metrics = /** @type {any} */ ({
     ttfb: navigation?.responseStart ?? null,
     htmlDone: navigation?.responseEnd ?? null,
     domContentLoaded: navigation?.domContentLoadedEventEnd || null,
@@ -265,7 +266,7 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
     // Where the document came from: the Service Worker's saved copy, the HTTP cache, or the network.
     documentFromServiceWorker: navigation ? (navigation.workerStart > 0 ? 1 : 0) : null,
     documentTransferBytes: navigation?.transferSize ?? null,
-  };
+  });
   // Requests of the whole context (page + workers) started before the milestone (or the timeout).
   const cutoffWall = timeOrigin + (doneAt ?? (Date.now() - timeOrigin));
   const contextRequests = profile.requests.slice(fromRequest)

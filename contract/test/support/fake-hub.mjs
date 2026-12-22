@@ -1,4 +1,5 @@
 /** In-memory hub endpoint speaking the tendriller.hub.v1 JSON frames. */
+/** @returns {{ WebSocket: any, connections: any[], readonly last: any }} */
 export function fakeHub() {
   const connections = [];
   class HubSocket extends EventTarget {

@@ -15,7 +15,8 @@ export function logBindings(app) {
   const registers = app.session.authority?.latest().registers;
   const topics = {};
   for (const [topic, b] of [...(registers?.bindings ?? new Map())].sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))) {
-    topics[topic] = { domain: b.domain, module: b.module, export: b.exportName, imports: b.imports, programHash: b.programHash };
+    topics[topic] = { domain: b.domain, module: b.module, export: b.exportName, imports: b.imports, programHash: b.programHash,
+      ...(b.config == null ? {} : { config: b.config }) };
   }
   // A domain's topics: those the log was created with and those bound into it since
   const bound = [...(registers?.bindings ?? new Map())];

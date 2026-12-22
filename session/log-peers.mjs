@@ -139,7 +139,7 @@ function createManualPeerManager(app, { ice, endpoint }) {
  *   serverless out-of-band WebRTC handshakes (`clrtc1.*` tokens) pinned into `app.peers`.
  * Which peers are linked comes with the session itself (`session.peers`).
  */
-export function logPeerExtensions(app, { ice, endpoint = null } = {}) {
+export function logPeerExtensions(app, /** @type {{ ice?: any, endpoint?: any }} */ { ice, endpoint = null } = {}) {
   const holds = peerHolds(app);
   const manual = createManualPeerManager(app, { ice, endpoint });
   return {
@@ -177,7 +177,7 @@ export function logPeerExtensions(app, { ice, endpoint = null } = {}) {
  * session)`, `onPeer`; one handle per linked session), `connect(peer, session)` /
  * `release(peer, session)` to hold a link beside the neighbourhood, and the ICE status.
  */
-export function nativePeerHandles(app, { ice } = {}) {
+export function nativePeerHandles(app, /** @type {{ ice?: any }} */ { ice } = {}) {
   const holds = peerHolds(app);
   const handles = new Map(); // memberKey -> handle of that session's current connection
   const listeners = new Set();

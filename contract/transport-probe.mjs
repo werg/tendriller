@@ -31,7 +31,7 @@ export function detectProxyEnvironment(env = process.env) {
 function detectLibc() {
   if (platform() !== 'linux') return null;
   try {
-    const report = process.report?.getReport?.();
+    const report = /** @type {any} */ (process.report?.getReport?.());
     const header = typeof report === 'object' && report !== null ? report.header : null;
     if (header?.glibcVersionRuntime) return `glibc-${header.glibcVersionRuntime}`;
     return 'musl-or-unknown';
@@ -108,7 +108,7 @@ async function probeLocalIpc() {
   });
 }
 
-async function probeHttpEndpoint(url, { fetcher = globalThis.fetch, timeoutMs = 4000, signal } = {}) {
+async function probeHttpEndpoint(url, /** @type {{ fetcher?: typeof fetch, timeoutMs?: number, signal?: AbortSignal }} */ { fetcher = globalThis.fetch, timeoutMs = 4000, signal } = {}) {
   if (!url) return 'unknown';
   const start = Date.now();
   try {
@@ -125,7 +125,7 @@ async function probeHttpEndpoint(url, { fetcher = globalThis.fetch, timeoutMs = 
  * Probe HTTPS and WebRTC capabilities independently.
  * Never infers WebRTC availability from a passing HTTPS check.
  */
-export async function probeTransports({ serviceOrigin, npmRegistryUrl, releaseAssetsUrl, fetcher = globalThis.fetch, timeoutMs = 4000, signal } = {}) {
+export async function probeTransports(/** @type {{ serviceOrigin?: any, npmRegistryUrl?: any, releaseAssetsUrl?: any, fetcher?: typeof fetch, timeoutMs?: number, signal?: AbortSignal }} */ { serviceOrigin, npmRegistryUrl, releaseAssetsUrl, fetcher = globalThis.fetch, timeoutMs = 4000, signal } = {}) {
   const origin = serviceOrigin ? serviceOrigin.replace(/\/+$/u, '') : null;
   const httpsCheck = origin ? await probeHttpEndpoint(`${origin}/api/readiness`, { fetcher, timeoutMs, signal }) : 'unknown';
   const gatewayCheck = origin ? await probeHttpEndpoint(`${origin}/.well-known/oauth-protected-resource/mcp`, { fetcher, timeoutMs, signal }) : 'unknown';
@@ -145,7 +145,7 @@ export async function probeTransports({ serviceOrigin, npmRegistryUrl, releaseAs
 /**
  * Run the compact, non-intrusive Tendriller capability probe (`tendril probe --json`).
  */
-export async function probeCapabilities({
+export async function probeCapabilities(/** @type {{ product?: string, executionSurface?: string, plan?: string, projectPath?: any, serviceOrigin?: any, checkNetwork?: boolean, fetcher?: typeof fetch, timeoutMs?: number, signal?: AbortSignal }} */ {
   product = 'local',
   executionSurface = 'shell',
   plan = 'unknown',
@@ -189,8 +189,8 @@ export async function probeCapabilities({
   }
   recommendedRoutes.push({
     route: 'remote-https-mcp-connector',
-    available: networking.https443 === 'unknown' ? 'unknown' : Boolean(networking.https443?.reachable),
-    reason: networking.https443 === 'unknown' ? 'Network probe not executed; supply --server with --check-network.' : networking.https443?.reachable ? 'HTTPS 443 service origin reachable.' : 'HTTPS 443 service origin unreachable.',
+    available: networking.https443 === 'unknown' ? 'unknown' : Boolean(/** @type {any} */ (networking.https443)?.reachable),
+    reason: networking.https443 === 'unknown' ? 'Network probe not executed; supply --server with --check-network.' : /** @type {any} */ (networking.https443)?.reachable ? 'HTTPS 443 service origin reachable.' : 'HTTPS 443 service origin unreachable.',
   });
   recommendedRoutes.push({
     route: 'browser-participant',

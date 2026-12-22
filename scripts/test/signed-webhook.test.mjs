@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { shouldAgentRespond, normalizePublicKeyHex } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
-import { consumeNativeEvents, openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
+import { consumeNativeEvents, openConsumerCheckpoint, conversationTopic } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 import { postSignedWebhook, runSignedWebhook, webhookDestination } from '../../docs/tutorial/consumers/signed-webhook.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
@@ -97,7 +97,7 @@ test('real cursor loop resumes after acceptance and restart without reposting hi
   const checkpoint = join(directory, 'checkpoint.json'), sent = [];
   const session = retainedSession(Array.from({ length: 68 }, (_, i) => event('private-history-' + i)));
   let handle = 'bot';
-  const hooks = { shouldAgentRespond, normalizePublicKeyHex, openConsumerCheckpoint, consumeNativeEvents,
+  const hooks = { shouldAgentRespond, normalizePublicKeyHex, openConsumerCheckpoint, consumeNativeEvents, conversationTopic,
     announceAgentPresence(_session, { role, topics, route }) {
       assert.deepEqual([role, topics, route], ['conversation', ['chat'], 'signed-webhook']);
       return { setState() {}, async close() {} };

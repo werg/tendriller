@@ -89,7 +89,7 @@ bootPrivateShell({ baseUrl: import.meta.url });
  * Contains ZERO app code, ZERO domain schemas, and ZERO private params — only the generic
  * 2-line shell + generic Worker pointing at `/_tendril/sdk/*`.
  */
-export function generateEncryptedPublicShell({
+export function generateEncryptedPublicShell(/** @type {{ configuration?: any, baseUrl?: string, publicBranding?: any, paranoid?: boolean, extraImports?: any, publicAssets?: any }} */ {
   configuration = {},
   baseUrl = '/_tendril/sdk',
   publicBranding = false,
@@ -210,7 +210,7 @@ export function createBuildAttestation(built, {
   });
 }
 
-export async function packageEncryptedSandboxBuild(built, {
+export async function packageEncryptedSandboxBuild(built, /** @type {{ configuration?: any, params?: any, pageName?: string, publication?: any, paranoid?: boolean, baseUrl?: string, sourceDerivation?: any, buildAttestation?: any, rawHtml?: any, entry?: string, extraEncryptedFiles?: any[], externalBlobs?: any[] }} */ {
   configuration = {},
   params = {},
   pageName = '',

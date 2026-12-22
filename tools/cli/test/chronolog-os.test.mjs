@@ -37,15 +37,16 @@ test('local computer operations on real owner', async t => {
   assert.equal(WebAssembly.validate(wasmBytes), true);
   const { descriptorRef } = await bindProcTree(app, { wasmBytes, maxMemoryBytes: 262144 });
   const { port1, port2 } = new MessageChannel();
-  const stop = serveLogApplication(app, port1, { extensions: bindingExtensions(app) });
+  const stop = serveLogApplication(app, port1, { extensions: /** @type {any} */ (bindingExtensions(app)) });
   t.after(() => { stop(); port1.close(); port2.close(); });
   const remote = await connectLogApplication(port2);
+  /** @type {(name: string, args?: any) => Promise<any>} */
   const call = (name, args = {}) => runComputerTool(remote, 'page_' + name, args);
   const { lock } = await call('env_lock', { manifest: { format: 'chronolog-env/v1', packages: { jq: 'starter:jq' },
     seeds: { '/mnt/work/seed': 'hello' }, sql: ['CREATE TABLE setup(v TEXT)'], daemons: { watcher: { descriptorRef } } } });
   const root = lock.packages.jq.ref.slice('cas:sha256-'.length);
   const env = { lock, stageStarters: true };
-  const plan = await call('env_apply', env);
+  const plan = /** @type {any} */ (await call('env_apply', env));
   assert.equal(plan.accepted, true);
   assert.deepEqual(plan.plan.transfer, ['jq']);
   const changed = structuredClone(lock);
@@ -53,30 +54,30 @@ test('local computer operations on real owner', async t => {
   await assert.rejects(call('env_apply', { ...env, lock: changed, preview: false, operationId: 'bad.env' }),
     { code: 'starter_pin_mismatch' });
   assert.equal(await app.cas.get(root, 'public'), null);
-  assert.equal((await call('env_inspect')).revision, 0);
+  assert.equal(/** @type {any} */ ((await call('env_inspect'))).revision, 0);
   const before = await remote.extensions.call('log.bindings', []);
-  assert.equal((await call('env_apply', { ...env, preview: false, operationId: 'my.env' })).materialized.outcome, 'accepted');
+  assert.equal(/** @type {any} */ ((await call('env_apply', { ...env, preview: false, operationId: 'my.env' }))).materialized.outcome, 'accepted');
   assert.deepEqual(await remote.extensions.call('log.bindings', []), before);
   assert.ok(await app.cas.get(root, 'public'));
   assert.equal((await runOnOs(app, { name: 'dev', cmd: 'jq -n 42' })).result.stdout, '42\n');
-  assert.equal((await call('env_inspect')).revision, 1);
-  assert.equal((await call('env_apply', env)).changed, false);
-  assert.equal((await call('proc_list')).processes[0].pid, 'watcher');
-  assert.equal((await call('proc_deliver', { pid: 'watcher', data: 'hello' })).accepted, true);
-  assert.equal((await call('proc_signal', { pid: 'watcher', signal: 'SIGTERM' })).accepted, true);
-  const fork = await call('branch_fork');
+  assert.equal(/** @type {any} */ ((await call('env_inspect'))).revision, 1);
+  assert.equal(/** @type {any} */ ((await call('env_apply', env))).changed, false);
+  assert.equal(/** @type {any} */ ((await call('proc_list'))).processes[0].pid, 'watcher');
+  assert.equal(/** @type {any} */ ((await call('proc_deliver', { pid: 'watcher', data: 'hello' }))).accepted, true);
+  assert.equal(/** @type {any} */ ((await call('proc_signal', { pid: 'watcher', signal: 'SIGTERM' }))).accepted, true);
+  const fork = /** @type {any} */ (await call('branch_fork'));
   const branch = { branchId: fork.branchId };
-  const ran = await call('branch_run', { ...branch, cmd: 'cat /mnt/work/seed; echo edit > /mnt/result' });
+  const ran = /** @type {any} */ (await call('branch_run', { ...branch, cmd: 'cat /mnt/work/seed; echo edit > /mnt/result' }));
   assert.deepEqual(ran.writes, [{ command: 'writeFile', path: '/result' }]);
   assert.equal(ran.result.stdout, 'hello');
   assert.equal(await app.query('vfs', { query: 'stat', arguments: { path: '/result' } }), null);
-  assert.equal((await call('proc_spawn', { ...branch, pid: 'test', descriptorRef, runFirstQuantum: false })).accepted, true);
-  const diff = await call('branch_diff', branch);
+  assert.equal(/** @type {any} */ ((await call('proc_spawn', { ...branch, pid: 'test', descriptorRef, runFirstQuantum: false }))).accepted, true);
+  const diff = /** @type {any} */ (await call('branch_diff', branch));
   assert.equal(diff.factIds.length, 2);
-  const promoted = await call('branch_publish', { ...branch, factIds: diff.factIds });
+  const promoted = /** @type {any} */ (await call('branch_publish', { ...branch, factIds: diff.factIds }));
   assert.equal(promoted.operations.length, 2);
   assert.equal((await runOnOs(app, { name: 'dev', cmd: 'cat /mnt/result' })).result.stdout, 'edit\n');
-  assert.equal((await call('proc_list')).processes.length, 2);
+  assert.equal(/** @type {any} */ ((await call('proc_list'))).processes.length, 2);
 });
 
 test('Oxc builds a fresh TypeScript page and generated Worker per fork with the same SDK', async t => {
@@ -113,14 +114,14 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   let output;
   const run = async () => {
     const started = performance.now();
-    const receipt = await runBuildTool('page_build', { engine: 'wasm' }, {
+    const receipt = await runBuildTool('page_build', { engine: 'wasm' }, /** @type {any} */ ({
       wasm, source, context, runtime, repo,
       publication: { preparePublication(items) { output = new Map(items.map(item => [item.path, item.bytes])); return publication.preparePublication(items); } },
-    });
+    }));
     t.diagnostic('Wasm build ' + Math.round(performance.now() - started) + ' ms');
     return receipt;
   };
-  const first = await run();
+  const first = /** @type {any} */ (await run());
   const second = await run();
   assert.equal(first.protocol, 'tendriller-page-build/v3-wasm');
   assert.equal(first.treeRoot, second.treeRoot);
@@ -168,9 +169,9 @@ test('pin verification survives a CAS round-trip and rejects changed SDK mirror 
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const sdk = await buildRuntimeBundle({
     workspaceRoot: directory, cas, modules: ['@tendriller/kit'],
-    esbuild: { async build({ outdir }) {
+    esbuild: /** @type {any} */ ({ async build({ outdir }) {
       return { outputFiles: [{ path: resolve(outdir, 'sdk-0.mjs'), contents: Buffer.from('export const name = "Kit"') }] };
-    } },
+    } }),
   });
   const loaded = await readRuntimeBundle(cas, sdk.treeRoot);
   await exportRuntimeBundle(mirror, loaded);

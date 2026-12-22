@@ -44,6 +44,7 @@ export function closeTcpServer(server, sockets, { drainMs = 1000, timeoutMs = 50
   });
 }
 
+/** @param {{ faults?: any, openProbes?: any, echo?: any, server?: any, tcpShutdown?: any, saveReport?: (report: any) => any }} [options] */
 export async function runControlProbe({
   faults = createFaults(), openProbes = openUdpProbes, echo = tcpEcho,
   server = createServer(socket => { socket.on('error', () => {}); socket.on('data', bytes => socket.write(bytes)); }),

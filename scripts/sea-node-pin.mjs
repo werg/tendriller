@@ -69,7 +69,7 @@ export function pinnedNodeBinary(pin, platform, archiveBytes) {
 }
 
 /** Download (or read from `cacheDirectory`) the pinned archive for `platform`; the cache is verified on every use. */
-export async function fetchPinnedNode(pin, platform, { cacheDirectory, fetcher = globalThis.fetch } = {}) {
+export async function fetchPinnedNode(pin, platform, /** @type {{ cacheDirectory?: string, fetcher?: typeof fetch }} */ { cacheDirectory, fetcher = globalThis.fetch } = {}) {
   const entry = pin.platforms[platform];
   if (!entry) throw fail('sea_platform_unknown', `No pinned Node for ${platform}.`);
   const cached = cacheDirectory ? join(cacheDirectory, entry.sha256) : null;

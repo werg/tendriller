@@ -12,7 +12,7 @@ const ADHOC = 0x2, PAGE_SIZE_LOG2 = 12, SHA256 = 2;
 const fail = message => { throw Object.assign(new Error(message), { code: 'macho_signature_invalid' }); };
 
 /** The facts of a valid ad-hoc signature; throws `macho_signature_invalid` naming what is wrong. `cpu` is 'arm64' or 'x64'. */
-export function verifyAdhocMachoSignature(bytes, { cpu } = {}) {
+export function verifyAdhocMachoSignature(bytes, /** @type {{ cpu?: string }} */ { cpu } = {}) {
   const buffer = Buffer.from(bytes.buffer ?? bytes, bytes.byteOffset ?? 0, bytes.byteLength);
   if (buffer.length < 32 + 8 || buffer.readUInt32LE(0) !== MH_MAGIC_64) fail('Not a thin 64-bit Mach-O executable.');
   if (cpu !== undefined && buffer.readUInt32LE(4) !== CPU[cpu]) fail(`The Mach-O is not built for ${cpu}.`);

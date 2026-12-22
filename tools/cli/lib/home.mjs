@@ -21,7 +21,7 @@ async function withAttached(workspace, pageRef, fn, signal, attach = attachPage)
 }
 
 /** Resolve Personal & Org Home Tendrils from the host `/api/agent/home` merged with local workspace slugs. */
-export async function resolveWorkspaceHomes(workspace, { signal } = {}) {
+export async function resolveWorkspaceHomes(workspace, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const localById = new Map();
   for (const [slug, entry] of Object.entries(workspace.config?.pages ?? {})) {
     if (entry?.id) localById.set(entry.id, slug);
@@ -88,7 +88,7 @@ function resolveTendrilTargetFromSpecifier(spec, homeInfo) {
 }
 
 /** Run `tendril template sources|search|install|update|publish`. */
-export async function templateLibraryCommand(workspace, action, args, flags, { signal, openSourceLibrary = makeSourceLibraryOpener(workspace, signal) } = {}) {
+export async function templateLibraryCommand(workspace, action, args, flags, /** @type {{ signal?: AbortSignal, openSourceLibrary?: (target: any, fn: any) => Promise<any> }} */ { signal, openSourceLibrary = makeSourceLibraryOpener(workspace, signal) } = {}) {
   const repoRoot = flags.repo ? flags.repo : detectRepoRoot(process.cwd());
   const homeInfo = await resolveWorkspaceHomes(workspace, { signal });
   const serviceOrigin = workspace.config?.service ?? null;
@@ -185,7 +185,7 @@ export async function templateLibraryCommand(workspace, action, args, flags, { s
 }
 
 /** Run `tendril home show|init|set|clear|link`. */
-export async function homeCommand(workspace, args, flags, { signal, attach = attachPage } = {}) {
+export async function homeCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const [action, targetArg] = args;
   if (action === 'show' || !action) {
     return { home: await resolveWorkspaceHomes(workspace, { signal }) };
@@ -222,7 +222,7 @@ export async function homeCommand(workspace, args, flags, { signal, attach = att
 }
 
 /** First-class Teams CLI (`tendril team list|show|create|invite|mount|unmount|transfer`) with owner review for mutations. */
-export async function teamCommand(workspace, args, flags, { signal } = {}) {
+export async function teamCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const [action, slug, arg3, arg4] = args;
   const usage = 'Use: tendril team actions | setup-releases <slug> | request <id> | list | show <slug> | create <slug> [--name "..."] [--description "..."] | invite <slug> [--role member|admin|billing|owner] [--email "..."] [--label "..."] | mount <slug> <path> <page-slug-or-id> [--kind page|template] | unmount <slug> <path> | transfer <slug> <page-slug-or-id> [--path <path>] [--kind page|template]';
   const counts = { actions: 1, 'setup-releases': 2, request: 2, list: 1, show: 2, create: 2, invite: 2, mount: 4, unmount: 3, transfer: 3 };
@@ -283,7 +283,7 @@ export async function teamCommand(workspace, args, flags, { signal } = {}) {
 }
 
 /** Run `tendril action list | check <action> [--input JSON] | run <action> [--input JSON] | status <id> | delegation [scoped|review]`. */
-export async function actionCommand(workspace, args, flags, { signal } = {}) {
+export async function actionCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const [sub, target] = args;
   const usage = 'Use: tendril action list | check <action> [--input JSON] | run <action> [--input JSON] | status <id> | delegation [scoped|review]';
   if (!sub || !['list', 'check', 'run', 'status', 'delegation'].includes(sub)) throw failure('invalid_arguments', usage);

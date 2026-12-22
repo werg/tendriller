@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { diagnosePageSession, diagnosticFinding } from '../../session/diagnostics.mjs';
 
 // A page session: `pageStatus` over the page log's `LogApplicationStatus`
+/** @type {(status?: any) => any} */
 const session = status => ({ applicationId:'a'.repeat(64),identity:{publicKey:'b'.repeat(64)},
   status:{phase:'ready',database:'ready',online:true,pendingOperations:0,lastSyncAtMs:1,syncError:null,canAuthor:true,
     awaitingKeys:false,diverged:false,hostMissing:false,canRestoreHost:false,connectedPeers:1,extensions:{history:'complete'},...status},
@@ -24,7 +25,7 @@ test('doctor stays protocol-only and redacts unknown endpoint, state and definit
   assert.notEqual(report.endpoints[0],value.endpoint);
 });
 test('missing keys, a diverged log, a lost host copy and owner loss have distinct actions without inventing a coordinator',async()=>{
-  for(const [state,code] of [[{awaitingKeys:true},'KEYS_UNAVAILABLE'],[{diverged:true},'LOG_DIVERGED'],[{hostMissing:true,online:false},'HOST_LOG_MISSING'],[{phase:'closed',canAuthor:false},'OWNER_UNREACHABLE']]){
+  for(const [state,code] of /** @type {[any,string][]} */ ([[{awaitingKeys:true},'KEYS_UNAVAILABLE'],[{diverged:true},'LOG_DIVERGED'],[{hostMissing:true,online:false},'HOST_LOG_MISSING'],[{phase:'closed',canAuthor:false},'OWNER_UNREACHABLE']])){
     const report=await diagnosePageSession(session(state)),finding=report.findings.find(item=>item.code===code);
     assert.ok(finding);assert.equal(finding.scope.applicationId,'a'.repeat(64));assert.equal(finding.scope.publicKey,'b'.repeat(64));
     assert.equal(finding.retrySafe,false);assert.ok(finding.nextAction.length>40);
@@ -51,7 +52,7 @@ test('diagnostic error mapping preserves exact codes without exposing arbitrary 
 });
 test('cancelled diagnostics do not observe a session or convert cancellation into a healthy report',async()=>{
   const signal=AbortSignal.abort(Error('cancelled'));
-  await assert.rejects(diagnosePageSession(new Proxy({}, {get(){throw Error('must not observe');}}),{signal}),/cancelled/);
+  await assert.rejects(diagnosePageSession(/** @type {any} */ (new Proxy({}, {get(){throw Error('must not observe');}})),{signal}),/cancelled/);
   const controller=new AbortController(),value=session();
   value.endpoints=async()=>{controller.abort(Error('cancelled while observing'));return[];};
   await assert.rejects(diagnosePageSession(value,{signal:controller.signal}),/cancelled while observing/);

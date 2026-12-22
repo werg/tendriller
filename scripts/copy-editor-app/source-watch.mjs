@@ -106,10 +106,10 @@ export function createDebouncedRepublisher({
   debounceMs = 5000,
   computeFingerprint,
   readPublishedFingerprint = () => null,
-  writePublishedFingerprint = () => {},
+  writePublishedFingerprint = /** @type {(fingerprint: string) => unknown} */ (() => {}),
   verify,
   publish,
-  log = () => {},
+  log = /** @type {(line: string) => void} */ (() => {}),
 }) {
   let timer = null;
   let running = false;

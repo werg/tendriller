@@ -115,7 +115,7 @@ export async function fixtureCertificate(directory) {
  * route every *.localhost page origin to the fixture port. With `frontPort` (an HTTP/2 front,
  * scripts/harness/h2-front.mjs), the browser reaches the host through that front instead; the
  * origins (and their ports) stay the host's. */
-export function fixtureBrowserOptions({ certificatePin, port = DEFAULT_FIXTURE_PORT, frontPort }) {
+export function fixtureBrowserOptions(/** @type {{ certificatePin: string, port?: number, frontPort?: number }} */ { certificatePin, port = DEFAULT_FIXTURE_PORT, frontPort }) {
   const target = frontPort ?? port;
   return { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
     args: [`--host-resolver-rules=MAP *.localhost:443 127.0.0.1:${target}, MAP *.localhost:${port} 127.0.0.1:${target}, MAP *.localhost 127.0.0.1`,
@@ -154,7 +154,7 @@ export async function seedDesktopAssets(host, { root, directory }) {
  * account migrations run and a synthetic owner session plus an MCP OAuth grant
  * are seeded. `restart()` disposes and reopens the same storage (same OAuth key).
  */
-export async function startPackedHost({ root, engine, directory, kit, port = DEFAULT_FIXTURE_PORT, seed = true,
+export async function startPackedHost(/** @type {{ root: string, engine: string, directory: string, kit?: any, port?: number, seed?: boolean, proxyScript?: string, oauthScopes?: string[], pageSettlement?: any, certificate?: { key: string, cert: string } }} */ { root, engine, directory, kit, port = DEFAULT_FIXTURE_PORT, seed = true,
   // Callers may supply their own proxy (the bench counts frames, chaos tracks sockets); the
   // default proxy is dependency-free and gate-inert.
   proxyScript = FIRST_APP_WEBSOCKET_PROXY_WORKER,
@@ -164,7 +164,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
   // a run that checks the host settles a write passes them; others keep the default.
   pageSettlement,
   // `fixtureCertificate()` to serve instead of Miniflare's built-in one (which names only localhost).
-  certificate } = {}) {
+  certificate } = /** @type {any} */ ({})) {
   const SERVICE = serviceOrigin(port);
   // Use the public runtime API directly: address-printing in the dev CLI needs
   // network-interface inspection that restricted execution hosts may disallow.
@@ -188,19 +188,19 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
     await writeFile(attestationKeyPath, attestationKey, { mode: 0o600 });
   }
   const engineModules = await packedEngineModules(join(engine, 'package'));
-  const options = () => ({ ...convertV4MiniflareOptions({
+  const options = () => ({ ...convertV4MiniflareOptions(/** @type {any} */ ({
     host: '127.0.0.1', port, https: true, cf: false, ...(certificate ? { httpsKey: certificate.key, httpsCert: certificate.cert } : {}),
     workers: [
       { name: 'first-app-network', modules: true, script: proxyScript,
         compatibilityDate: workerOptions.compatibilityDate, serviceBindings: { PACKED_HOST: 'first-app-packed-host' } },
       { ...workerOptions, name: 'first-app-packed-host',
         ...engineModules,
-        bindings: { ...workerOptions.bindings, PUBLIC_BASE: SERVICE, PAGE_BASE_DOMAIN: 'pages.localhost',
+        bindings: { .../** @type {any} */ (workerOptions.bindings), PUBLIC_BASE: SERVICE, PAGE_BASE_DOMAIN: 'pages.localhost',
           OAUTH_SIGNING_JWK: JSON.stringify(oauthJwk), OAUTH_CONFIG_JSON: JSON.stringify(oauthConfiguration), HOST_ATTESTATION_KEY: attestationKey,
           ...(pageSettlement ? { TEST_PAGE_SETTLEMENT_JSON: JSON.stringify(pageSettlement) } : {}),
           ...(kit ? { SERVICE_SOURCE_COMMIT: kit.composition.core.source, SERVICE_COMPOSITION_ID: kit.composition.id } : {}) } },
     ],
-  }), resourcePersistencePath: join(directory, 'host-state'), resourceTmpPath: join(directory, 'host-tmp'),
+  })), resourcePersistencePath: join(directory, 'host-state'), resourceTmpPath: join(directory, 'host-tmp'),
   enableDevRegistry: false, logRequests: false });
   const stateDir = join(directory, 'host-state');
   const fixture = { service: SERVICE, port, oauthJwk, ownerToken: FIXTURE_OWNER.token, oauthToken: undefined,
@@ -221,8 +221,8 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
      * FILES bucket (it refuses a bucket in use). `copy: false` fills from this checkout every time
      * (a cold fill to measure). Returns `{ source, key, roots, ms }`.
      */
-    provideImages({ log = () => {}, copy = true, timeoutMs = 1_800_000, env = process.env } = {}) {
-      const bucket = workerOptions.r2Buckets?.FILES?.id ?? workerOptions.r2Buckets?.FILES;
+    provideImages({ log = /** @type {(...args: any[]) => void} */ (() => {}), copy = true, timeoutMs = 1_800_000, env = process.env } = {}) {
+      const bucket = /** @type {any} */ (workerOptions.r2Buckets)?.FILES?.id ?? /** @type {any} */ (workerOptions.r2Buckets)?.FILES;
       const files = () => fixture.host.getR2Bucket('FILES', 'first-app-packed-host');
       const dispatch = (url, init) => fixture.host.dispatchFetch(url, init && { ...init, signal: undefined });
       return provideHostImages({
@@ -230,11 +230,11 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
         roots: async () => {
           const listed = await dispatch(`${SERVICE}/_tendril/shared/roots`);
           if (!listed.ok) throw Error(`SHARED_IMAGES_UNLISTED:${listed.status}`);
-          return (await listed.json()).images;
+          return /** @type {any} */ (await listed.json()).images;
         },
         // What the host's own records say of each root
         lacking: async roots => {
-          const { states } = await (await import('./fill-shared-images.mjs')).hostImageStates(SERVICE, { fetch: dispatch });
+          const { states } = await (await import('./fill-shared-images.mjs')).hostImageStates(SERVICE, { fetch: /** @type {any} */ (dispatch) });
           return roots.filter(root => states[root] !== 'complete');
         },
         bucketKeys: async () => {
@@ -321,13 +321,13 @@ async function syntheticWrapPublicKey() {
  * to `events` (bounded by `maxEvents`); `waitFor` resolves on the first event
  * since this start that matches. `stderr()` keeps the last 6,000 characters.
  */
-export function startAgentProgram({ cwd, preload, cli, env = {}, events, maxEvents = 2_000, stderrLimit = 6_000, onLine }) {
+export function startAgentProgram(/** @type {{ cwd: string, preload: string, cli: string, env?: Record<string, string | undefined>, events: any[], maxEvents?: number, stderrLimit?: number, onLine?: (line: string) => void }} */ { cwd, preload, cli, env = {}, events, maxEvents = 2_000, stderrLimit = 6_000, onLine }) {
   const child = spawn(process.execPath, ['--import', preload, cli, 'agent', 'run'], { cwd, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...env } });
   let stderr = '';
   child.stderr.on('data', bytes => { stderr = (stderr + bytes.toString()).slice(-stderrLimit); });
   // A refused signal (some container profiles deny kill) must fail the step, not crash the report.
-  child.on('error', error => { stderr = (stderr + `\n[harness] ${error.code ?? error.message}`).slice(-stderrLimit); });
+  child.on('error', error => { stderr = (stderr + `\n[harness] ${/** @type {NodeJS.ErrnoException} */ (error).code ?? error.message}`).slice(-stderrLimit); });
   const waiters = new Set();
   createInterface({ input: child.stdout }).on('line', line => {
     onLine?.(line);

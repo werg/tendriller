@@ -18,13 +18,13 @@ export const definition = defineApplication({
   commands: {
     ...pipe.commands,
     ...Object.fromEntries(Object.entries(inventoryCommands).map(([command, contract]) => [command,
-      defineCommand({ ...contract, topic: 'inventory', command }),
+      defineCommand({ .../** @type {any} */ (contract), topic: 'inventory', command }),
     ])),
   },
   queries: {
     ...pipe.queries,
     ...Object.fromEntries(Object.entries(inventoryQueries).map(([query, contract]) => [query,
-      defineQuery({ ...contract, topic: 'inventory', query }),
+      defineQuery({ .../** @type {any} */ (contract), topic: 'inventory', query }),
     ])),
   },
 });

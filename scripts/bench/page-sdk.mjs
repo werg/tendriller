@@ -34,7 +34,7 @@ try {
       symlink(join(repo, 'node_modules', name), join(root, 'node_modules', name), 'junction')),
   ]);
   const paths = ['index.html', 'page.mjs', 'worker.mjs', 'domain.mjs', 'evidence.mjs'];
-  const pageFiles = new Map(await Promise.all(paths.map(async path => [path, await readFile(join(pageDir, path))])));
+  const pageFiles = new Map(await Promise.all(paths.map(async path => /** @type {[string, Buffer]} */ ([path, await readFile(join(pageDir, path))]))));
   const files = new Map([...pageFiles].map(([path, bytes]) => ['page/' + path, bytes]));
   await loadPageBuilder();
   const start = performance.now();

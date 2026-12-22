@@ -111,14 +111,14 @@ test('a connected device still catching up says it is syncing existing records; 
 
 test('a fold waiting for an older key another member shares reads as a wait; another interruption does not', () => {
   const ready = { canAuthor: true, keyState: 'ready', extensions: { history: 'current' } };
-  const waiting = describeAdmissionStatus({ ...ready, interruptedFolds: [{ domain: 'notes', reason: 'key-missing', missing: [], key: { group: 'g', epoch: 1 }, message: 'FOLD_INTERRUPTED: waiting for the key of group g epoch 1' }] });
+  const /** @type {any} */ waiting = describeAdmissionStatus({ ...ready, interruptedFolds: [{ domain: 'notes', reason: 'key-missing', missing: [], key: { group: 'g', epoch: 1 }, message: 'FOLD_INTERRUPTED: waiting for the key of group g epoch 1' }] });
   assert.equal(waiting.phase, 'connected', 'Save stays available while it waits');
   assert.equal(waiting.waitingForOlderKey, true);
   assert.equal(waiting.title, 'Waiting for access to older content from another member…');
   assert.doesNotMatch(waiting.title + waiting.detail, /fault|FOLD_INTERRUPTED|CONTENT_KEY_MISSING/);
   // Nearest other: a host fault or a pending derivation is no wait for a member
   for (const reason of ['host-fault', 'derivation-pending']) {
-    const other = describeAdmissionStatus({ ...ready, interruptedFolds: [{ domain: 'notes', reason, missing: [], message: 'x' }] });
+    const /** @type {any} */ other = describeAdmissionStatus({ ...ready, interruptedFolds: [{ domain: 'notes', reason, missing: [], message: 'x' }] });
     assert.equal(other.waitingForOlderKey, undefined, reason);
     assert.match(other.title, /Local session ready/);
   }

@@ -161,7 +161,7 @@ test('an ordered lane batches packets into few frames, resends until acknowledge
   const sent = [];
   let deliver = null;
   const signals = {
-    async send(lane, body) { sent.push(body); },
+    async send(_lane, body) { sent.push(body); },
     async *subscribe({ signal }) {
       const queue = [];
       let wake = null;

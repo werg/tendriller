@@ -164,11 +164,11 @@ try {
           input:{command:'applyFrom',arguments:{topic}}})),
         { topic:'os/journals', command:'record', input:{command:'record', arguments:{stream}} },
       ];
-      await measure({name,
+      await measure(/** @type {any} */ ({name,
         wait: (group, opId) => group.wait(opId, stream, expected),
         submit: operationId => s.submit({domain:'os', operationId, authorTimeMs:Date.now(), updates, attest:true}),
         verify: async operationId => checkShell(await s.query(topic, {query:'result', operationId}), operationId, expected),
-      });
+      }));
     }
     if (scenario === 'cli-nano') {
       const { cliNano } = await import('./desktop-cli-native.mjs');

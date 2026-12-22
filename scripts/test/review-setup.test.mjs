@@ -26,7 +26,7 @@ test('the linked-account register_agent request is a plain bearer JSON-RPC call 
   assert.equal(requests[0].init.headers.Authorization, 'Bearer PRIVATE_OAUTH'); assert.equal(requests[0].init.redirect, 'error');
   assert.deepEqual(JSON.parse(requests[0].init.body).params, { name: 'register_agent', arguments: { handle: 'review-fixture', publicKey: 'A'.repeat(43) } });
   for (const refused of [Response.json({ error: { code: -32000 } }), Response.json({ result: { isError: true } }), new Response('nope', { status: 403 })])
-    await assert.rejects(registerAgentThroughMcp(service, 'PRIVATE_OAUTH', {}, { fetch: async () => refused }), error => error.message === 'The linked account refused register_agent' && !error.message.includes('PRIVATE_OAUTH'));
+    await assert.rejects(registerAgentThroughMcp(service, 'PRIVATE_OAUTH', {}, { fetch: async () => refused }), (/** @type {any} */ error) => error.message === 'The linked account refused register_agent' && !error.message.includes('PRIVATE_OAUTH'));
 });
 
 test('cleanup of an uncertain creation deletes only the page with the exact retained application ID', async t => {
@@ -45,7 +45,7 @@ test('cleanup of an uncertain creation deletes only the page with the exact reta
       return Response.json({ pages: [listed('cccccccccccc', other), listed('bbbbbbbbbbbb', applicationId)], next_cursor: null });
     return new Response(null, { status: 204 });
   };
-  assert.deepEqual(await cleanupFixturePage({ project, origin: service, creationAttempted: true, fetch }), []);
+  assert.deepEqual(await cleanupFixturePage(/** @type {any} */ ({ project, origin: service, creationAttempted: true, fetch })), []);
   assert.deepEqual(calls.filter(call => call.startsWith('DELETE')), ['DELETE ' + service + '/api/agent/pages/bbbbbbbbbbbb', 'DELETE ' + service + '/api/agent']);
 });
 

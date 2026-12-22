@@ -20,7 +20,7 @@ export function reconnectDelayMs(failures, { retryAfter = null, random = Math.ra
 }
 
 /** Page-origin metadata only, shared by holding pages and published-page utilities. */
-export function watchPublicationUpdates({ base, branch, onCurrent, onAgents = () => {}, onMcpSync = () => {}, onStatus = () => {}, signal }) {
+export function watchPublicationUpdates(/** @type {{ base?: string, branch?: string, onCurrent?: (notice: any) => void, onAgents?: (notice: any) => void, onMcpSync?: (notice: any) => void, onStatus?: (status: any) => void, signal?: AbortSignal }} */ { base, branch, onCurrent, onAgents = () => {}, onMcpSync = () => {}, onStatus = () => {}, signal }) {
   const protocol = 'tendriller.publication.v1';
   const endpoint = new URL('_tendril/publication-ready', base);
   if (endpoint.origin !== location.origin || !['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)

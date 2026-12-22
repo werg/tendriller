@@ -30,7 +30,7 @@ export const FORK_EXECUTORS = {
       violations: checkForkBootstrap({ fork: params.slug, error: opened.ok ? null : `the fork never answered a query: ${JSON.stringify(opened.value).slice(0, 300)}`, forkTokens, parentTokens }) };
   },
 
-  async 'fork.edit'(world, runtime, params) {
+  async 'fork.edit'(world, _runtime, params) {
     try {
       const reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
         '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });

@@ -476,7 +476,7 @@ test.after(async () => {
 });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function openHub(t, { viewport = { width: 1360, height: 900 }, colorScheme = 'light', hash = '#/overview' } = {}) {
+async function openHub(t, /** @type {{ viewport?: { width: number, height: number }, colorScheme?: any, hash?: string }} */ { viewport = { width: 1360, height: 900 }, colorScheme = 'light', hash = '#/overview' } = {}) {
   const context = await browser.newContext({ viewport, colorScheme });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -484,7 +484,7 @@ async function openHub(t, { viewport = { width: 1360, height: 900 }, colorScheme
   page.setDefaultTimeout(8000);
   page.on('pageerror', err => errors.push(err.message));
   await page.addInitScript(() => {
-    window.tendril = {
+    window.tendril = /** @type {any} */ ({
       application: { install() {} },
       signals: { install() {} },
       transport: { install() {} },
@@ -492,7 +492,7 @@ async function openHub(t, { viewport = { width: 1360, height: 900 }, colorScheme
       privateApp: { available: [{ branch: 'review-42' }] },
       on: () => () => {},
       ready() { window.tendrilReady = true; },
-    };
+    });
   });
   await page.goto(url + hash);
   await page.waitForFunction(() => window.tendrilReady && document.querySelector('#view-root')?.children.length > 0);
@@ -660,11 +660,11 @@ test('interactive command flows: human decision approval, milestone toggle, orph
   // 1. A live update keeps the decision draft and leaves the cursor in place.
   const note = page.getByRole('textbox', { name: 'Note for Deploy Project Hub to production?' });
   await note.fill('Looks good to me');
-  await note.evaluate(input => input.setSelectionRange(5, 5));
+  await note.evaluate((/** @type {any} */ input) => input.setSelectionRange(5, 5));
   await page.evaluate(() => window.fixture.burstUpdate('approval'));
   await page.waitForFunction(() => document.body.textContent.includes('Background tick #approval'));
   assert.equal(await note.inputValue(), 'Looks good to me');
-  assert.equal(await note.evaluate(input => document.activeElement === input && input.selectionStart === 5), true);
+  assert.equal(await note.evaluate((/** @type {any} */ input) => document.activeElement === input && input.selectionStart === 5), true);
   await page.locator('button', { hasText: 'Approve' }).click();
   await page.waitForFunction(() => window.fixture.calls.some(c => c.name === 'agentDecide' && c.input.decision === 'approve' && c.input.messageOperationId === 'ask-d-deploy'));
 

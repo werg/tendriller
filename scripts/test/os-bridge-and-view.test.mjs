@@ -100,20 +100,20 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
   assert.equal(listed.length, 2);
 
   // Auto-ephemeral read-only run -> 0 shared submits!
-  const ro = await os.run('ls /mnt/shared', { mode: 'auto' });
+  const /** @type {any} */ ro = await os.run('ls /mnt/shared', { mode: 'auto' });
   assert.equal(ro.ok, true);
   assert.equal(ro.ephemeral, true);
   assert.equal(sharedSubmits, 0);
   assert.equal(branchSubmits, 1);
 
   // Mutating run -> commits once to shared log!
-  const rw = await os.run('echo hi > /mnt/shared/x.txt', { mode: 'auto' });
+  const /** @type {any} */ rw = await os.run('echo hi > /mnt/shared/x.txt', { mode: 'auto' });
   assert.equal(rw.ok, true);
   assert.equal(rw.ephemeral, false);
   assert.equal(sharedSubmits, 1);
 
   // Structured execBin escapes arguments safely
-  const q = await os.execBin('jq', ['-n', '{ok: true}'], { mode: 'ephemeral' });
+  const /** @type {any} */ q = await os.execBin('jq', ['-n', '{ok: true}'], { mode: 'ephemeral' });
   assert.equal(q.ephemeral, true);
   assert.match(q.stdout, /jq '-n'/u);
 
@@ -178,7 +178,7 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
   };
 
   const os = createOsBridge(mockSession, { topic: 'os/desktop' });
-  const ro = await os.run('ls /mnt/shared', { mode: 'auto' });
+  const /** @type {any} */ ro = await os.run('ls /mnt/shared', { mode: 'auto' });
   assert.equal(ro.ok, true);
   assert.equal(ro.ephemeral, true);
   assert.equal(ro.stdout, 'sim:ls /mnt/shared\n');
@@ -187,7 +187,7 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
   assert.equal(branchesOpened, 0);
   assert.equal(sharedSubmits, 0);
 
-  const rw = await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto' });
+  const /** @type {any} */ rw = await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto' });
   assert.equal(rw.ok, true);
   assert.equal(rw.ephemeral, false);
   assert.deepEqual(rw.reads, keptReads, 'a committed run says what the kept run read');
@@ -236,8 +236,8 @@ for (const writeTarget of ['log', 'family']) {
     const genesis = await createLog(host, { creator: identity, domains: [
       { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'mail', 'sudo'] },
     ] });
-    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(),
-      syncIntervalMs: 0, writeTarget, derive: { policy: { mode: 'execute' } } });
+    const /** @type {any} */ app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(),
+      syncIntervalMs: 0, writeTarget: /** @type {any} */ (writeTarget), derive: { policy: { mode: 'execute' } } });
     t.after(() => app.close());
     await app.sync();
     await createOs(app, { name: 'desktop' });
@@ -255,7 +255,7 @@ for (const writeTarget of ['log', 'family']) {
       async submit(submission) { return operation = await app.submit(submission); },
     };
     const os = createOsBridge(bridgeSession);
-    const run = await os.run('echo once > /mnt/once', { cwd: '/mnt' });
+    const /** @type {any} */ run = await os.run('echo once > /mnt/once', { cwd: '/mnt' });
     assert.equal(run.ok, true, run.reason ?? run.stderr);
     assert.equal(run.ephemeral, false);
     assert.equal(executions, 1);
@@ -280,7 +280,7 @@ for (const writeTarget of ['log', 'family']) {
     }
 
     const signed = createOsBridge(bridgeSession, { writeTopics: ['mail', 'sudo'] });
-    const staged = await signed.run('chronolog mail send admin hello && chronolog sudo touch /mnt/must-not-run', { cwd: '/mnt' });
+    const /** @type {any} */ staged = await signed.run('chronolog mail send admin hello && chronolog sudo touch /mnt/must-not-run', { cwd: '/mnt' });
     assert.equal(staged.ok, true, staged.reason ?? staged.stderr);
     assert.equal(staged.ephemeral, false);
     assert.equal(executions, 2, 'the signed topic mutation also shares one Wasm execution');
@@ -319,7 +319,7 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
     },
   };
   const os = createOsBridge(mockSession, { topic: 'os/desktop', writeTopics: ['mail', 'sudo'], domain: 'os' });
-  const first = await os.run('chronolog mail list', { mode: 'auto' });
+  const /** @type {any} */ first = await os.run('chronolog mail list', { mode: 'auto' });
   assert.equal(first.ok, true);
   assert.equal(first.stdout, 'hello\n');
   assert.deepEqual(seen, [
@@ -328,7 +328,7 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
     ['os/desktop', 'vfs'],
   ]);
   // Subsequent runs remember the compatible writeTopics and never hit CROSS_DOMAIN_WRITE again.
-  const second = await os.run('chronolog mail list', { mode: 'auto' });
+  const /** @type {any} */ second = await os.run('chronolog mail list', { mode: 'auto' });
   assert.equal(second.ok, true);
   assert.equal(seen.length, 4);
   assert.deepEqual(seen[3], ['os/desktop', 'vfs']);
@@ -338,7 +338,7 @@ test('a run or process write given an AbortSignal hands it to the preview and th
   const seen = [];
   const mockSession = {
     async readView() {
-      return { async query(topic, req) { return { operationId: req.operationId, result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }; }, release() {} };
+      return { async query(_topic, req) { return { operationId: req.operationId, result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }; }, release() {} };
     },
     async simulate(submission) {
       seen.push(['simulate', submission.signal]);
@@ -358,7 +358,7 @@ test('a run or process write given an AbortSignal hands it to the preview and th
   assert.deepEqual(seen, [['simulate', stop.signal], ['submit', stop.signal], ['submit', stop.signal]], 'the signal reaches every preview and write');
   stop.abort();
   seen.length = 0;
-  await assert.rejects(os.run('echo hi > /mnt/shared/out.txt', { mode: 'commit', signal: stop.signal }), error => error.name === 'AbortError',
+  await assert.rejects(os.run('echo hi > /mnt/shared/out.txt', { mode: 'commit', signal: stop.signal }), (/** @type {any} */ error) => error.name === 'AbortError',
     'an aborted run rejects with the abort, not as an unknown status');
   await os.run('ls', { mode: 'auto' });
   assert.equal(seen.at(-1)[1], undefined, 'a run without a signal passes none');
@@ -384,13 +384,13 @@ test('os.run forwards AbortSignal to branch.submit and aborts promptly while wai
   const branchAbort = new AbortController();
   const branchRun = os.run('sleep 30', { mode: 'ephemeral', branch: mockBranch, signal: branchAbort.signal });
   setTimeout(() => branchAbort.abort(), 5);
-  await assert.rejects(branchRun, error => error.name === 'AbortError', 'private branch run aborts promptly');
+  await assert.rejects(branchRun, (/** @type {any} */ error) => error.name === 'AbortError', 'private branch run aborts promptly');
   assert.equal(branchSeen[0], branchAbort.signal, 'signal is forwarded to branch.submit');
 
   const commitAbort = new AbortController();
   const commitRun = os.run('sleep 30', { mode: 'commit', signal: commitAbort.signal });
   setTimeout(() => commitAbort.abort(), 5);
-  await assert.rejects(commitRun, error => error.name === 'AbortError', 'shared commit run aborts promptly during materialized()');
+  await assert.rejects(commitRun, (/** @type {any} */ error) => error.name === 'AbortError', 'shared commit run aborts promptly during materialized()');
 });
 
 test('os.job.deliver defaults to attest: true for instant local provisional fold and supports explicit override', async () => {
@@ -408,7 +408,7 @@ test('os.job.deliver defaults to attest: true for instant local provisional fold
   };
   const os = createOsBridge(mockSession);
   await os.job.deliver('kilo-1', { kind: 'stdin', data: 'hi', step: true });
-  await os.job.deliver('kilo-1', { kind: 'stdin', data: 'bg', step: true, attest: 'deferred' });
+  await os.job.deliver('kilo-1', { kind: 'stdin', data: 'bg', step: true, attest: /** @type {any} */ ('deferred') });
   await os.tree('/shared/demo-folder').mkdir();
   assert.equal(submissions[0].attest, true);
   assert.equal(submissions[1].attest, 'deferred');
@@ -883,7 +883,7 @@ test('releasing a draft overlay broadcasts its removal even before a commit exis
   const {createProvisionalProcController}=await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
   const sent=[];
   const ctrl=createProvisionalProcController({pid:'a',authorId:'self',signalThrottleMs:0,
-    signals:{available:true,async send(topic,payload){sent.push(payload.draftOverlay)},async *subscribe(){}}});
+    signals:{available:true,async send(_topic,payload){sent.push(payload.draftOverlay)},async *subscribe(){}}});
   t.after(()=>ctrl.destroy());
   ctrl.setDraftOverlay({x:1});
   ctrl.setDraftOverlay(null);
@@ -1117,7 +1117,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     });
     assert.match(compiled.drvHash, /^[0-9a-f]{64}$/);
     assert.match(compiled.outputSha256, /^[0-9a-f]{64}$/);
-    const wm=await app.query('wm',{query:'wm',arguments:{}});
+    const /** @type {any} */ wm=await app.query('wm',{query:'wm',arguments:{}});
     const receipt=wm.builds[compiled.drvHash];
     assert.equal(receipt.rawDigest,compiled.receipt.rawDigest);
     assert.deepEqual(receipt.usage,compiled.receipt.usage);
@@ -1125,12 +1125,12 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     assert.equal(receipt.operationId,compiled.receipt.operationId);
     const {publishCompiledRoomApp}=await import('../../docs/tutorial/shared/helpers/wasm-builder.mjs');
     const wmCommand=async(command,args)=>{
-      const op=await app.submit({domain:'os',updates:[{topic:'wm',command,input:{command,arguments:args}}]});
+      const op=await app.submit(/** @type {any} */ ({domain:'os',updates:[{topic:'wm',command,input:{command,arguments:args}}]}));
       const result=await op.materialized();
       if(result.outcome!=='accepted')throw Error(result.rejectionCode);
     };
     await publishCompiledRoomApp({os,compiled,wmCommand,prefix:'/shared/packages'});
-    const after=await app.query('wm',{query:'wm',arguments:{}});
+    const /** @type {any} */ after=await app.query('wm',{query:'wm',arguments:{}});
     assert.equal(after.packages['pkg-'+starter.name].derivation.intent,receipt.intent);
     const {buildPackage}=await import('../../docs/tutorial/shared/helpers/build-plan.mjs');
     const fake=buildPackage(receipt.drv,receipt.drvHash,'AAAA');
@@ -1138,7 +1138,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     const forged={name:'pkg-'+starter.name,title:starter.title,bytes:fake.length,build:await sha256Hex(fake),
       base:compiled.packageBuild,prefix:'/shared/packages',recipe:receipt.drvHash,artifact:'AAAA'};
     await assert.rejects(wmCommand('installPackage',forged),/wm:artifact_mismatch/);
-    const cold=await LogApplicationSession.open({
+    const /** @type {any} */ cold=await LogApplicationSession.open({
       genesis, host, identity, store:new MemoryBytesStore(), syncIntervalMs:0,
       derive:{policy:{mode:'execute'},attest:false},
     });
@@ -1172,13 +1172,13 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     // Actually instantiate and step the compiled Wasm module!
     const mem = new WebAssembly.Memory({ initial: 1 });
     const inst = await WebAssembly.instantiate(await WebAssembly.compile(inspected.module), { env: { memory: mem } });
-    inst.exports.step(0, 0, 0);
+    /** @type {any} */ (inst.exports).step(0, 0, 0);
     const pixels = new Uint8Array(mem.buffer, starter.stateBytes, starter.width * starter.height * 4);
     assert.equal(pixels[3], 255, `${starter.name} rendered opaque RGBA pixels`);
     const { linkStep } = await import('../../docs/tutorial/shared/helpers/step-link.mjs');
     const { executeWasiProcV3 } = await import('@chronolog/peer-session/kernel');
     const program='cas:sha256-'+await app.cas.put(linkStep(inspected.module, inspected.length), [], 'public');
-    const { output }=await executeWasiProcV3({cas:app.cas,partition:'public',context:null,inputs:{stdinBase64:'AAAA'},
+    const /** @type {any} */ { output }=await executeWasiProcV3({cas:app.cas,partition:'public',context:null,inputs:{stdinBase64:'AAAA'},
       descriptor:{format:'chronolog-wasi-process-descriptor/v2',profile:'wasi-proc-v3',maxMemoryBytes:196608,maxFuel:100000000,program}});
     assert.equal(output.exitCode,0,output.rejected);
     assert.deepEqual(Buffer.from(output.stdout,'base64'),Buffer.from(mem.buffer,0,inspected.length));
@@ -1240,11 +1240,11 @@ test('interrupted reads, missing receipts and stale editors never report success
       return null;
     }}),
     submit:async()=>{submissions++;return {materialized:async()=>({outcome:'accepted'})}},
-    write:async(_,cmd,input)=>{captured=input.arguments;return {materialized:async()=>({outcome:'rejected',rejectionCode:'vfs:version_conflict'})}},
+    write:async(_,_cmd,input)=>{captured=input.arguments;return {materialized:async()=>({outcome:'rejected',rejectionCode:'vfs:version_conflict'})}},
   });
   const file=os.file('/test');
   for(const read of [file.stat,file.readText,file.readBytes,os.tree('/').list])await assert.rejects(read,/FOLD_INTERRUPTED/);
-  await assert.rejects(os.run('ls',{mode:'commit',operationId:'first'}),e=>e.operationId==='first'&&e.accepted&&e.cause.message==='FOLD_INTERRUPTED');
+  await assert.rejects(os.run('ls',{mode:'commit',operationId:'first'}),(/** @type {any} */ e)=>e.operationId==='first'&&e.accepted&&e.cause.message==='FOLD_INTERRUPTED');
   interrupted=false;
   await assert.rejects(os.run('ls',{mode:'commit',operationId:'second'}),/no longer retained/);
   assert.equal(submissions,2);
@@ -1323,14 +1323,14 @@ test('shared shell reads its materialized result in one topic query and rejects 
   };
   const os = createOsBridge(session, { topic: 'os/desktop' });
   const run = operationId => os.run('ls', { mode: 'commit', operationId, journal: { topic: 'os/journals', stream: 'terminal' } });
-  assert.equal((await run('one')).stdout, 'one.txt\n');
-  await assert.rejects(run('two'), err => err.operationId === 'two' && err.accepted && /no longer retained/.test(err.message));
+  assert.equal(/** @type {any} */ (await run('one')).stdout, 'one.txt\n');
+  await assert.rejects(run('two'), (/** @type {any} */ err) => err.operationId === 'two' && err.accepted && /no longer retained/.test(err.message));
   assert.deepEqual(calls, ['one', 'ready', ['os/desktop', { query: 'result', operationId: 'one' }],
     'two', 'ready', ['os/desktop', { query: 'result', operationId: 'two' }]]);
 });
 
 test('a bound query named like the OS topic cannot redirect a command receipt', async () => {
-  const os = createOsBridge({
+  const /** @type {any} */ os = createOsBridge({
     definition: { queries: { 'os/desktop': { topic: 'other' } } },
     async query() { assert.fail('named application route shadows direct topic queries'); },
     async submit() { return { async materialized() { return { outcome: 'accepted' }; } }; },
@@ -1360,11 +1360,11 @@ test('native shell submits the caller ID and validates the scoped receipt withou
   };
   const os = createOsBridge(session, { topic: 'os/desktop' });
   const run = () => os.run('ls', { mode: 'commit', operationId: 'shell' });
-  const result = await run();
+  const /** @type {any} */ result = await run();
   assert.equal(result.operationId, 'shell');
   assert.equal(result.stdout, 'sales.csv\n');
   receipt = 'shell';
-  await assert.rejects(run(), err => err.operationId === 'shell' && err.accepted && /no longer retained/.test(err.message));
+  await assert.rejects(run(), (/** @type {any} */ err) => err.operationId === 'shell' && err.accepted && /no longer retained/.test(err.message));
 });
 
 test('file delete checks the revision opened by the editor and refuses a replacement', async () => {
@@ -1420,7 +1420,7 @@ test('process refusals expose the failed update and operation id to agent caller
     },
   }, { topic: 'os/desktop' });
   await assert.rejects(os.job.submitBatch([{ topic: 'procs' }, { topic: 'procs' }], { operationId: 'retry' }),
-    error => error.outcome === 'rejected' && error.code === 'proc:input_moved' && error.operationId === 'retry');
+    (/** @type {any} */ error) => error.outcome === 'rejected' && error.code === 'proc:input_moved' && error.operationId === 'retry');
 });
 
 test('bridge retains caller identity on lost write and process acknowledgements', async () => {
@@ -1430,7 +1430,7 @@ test('bridge retains caller identity on lost write and process acknowledgements'
     return { async materialized() { throw Error('worker went away'); } };
   };
   const os = createOsBridge({
-    write: async (_, cmd, input, options) => fail(options),
+    write: async (_, _cmd, _input, options) => fail(options),
     submit: async options => fail(options),
   });
   const uncertain = error => error.operationId === 'same' && error.phase === 'materialized' && error.message === 'worker went away';
@@ -1449,7 +1449,7 @@ test('a lost batch response exposes the parent ID and retries the same chunks', 
     },
   });
   const entries = Array.from({ length: 17 }, (_, i) => ({ path: '/f' + i, expectedVersion: 0, text: 'a' }));
-  await assert.rejects(os.writeFiles(entries, { operationId: 'batch' }), err =>
+  await assert.rejects(os.writeFiles(entries, { operationId: 'batch' }), (/** @type {any} */ err) =>
     err.batchOperationId === 'batch' && err.operationId === 'batch.2' && err.phase === 'submit');
   await os.writeFiles(entries, { operationId: 'batch' });
   assert.deepEqual(ids, ['batch', 'batch.2', 'batch', 'batch.2']);

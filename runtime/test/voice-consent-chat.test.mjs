@@ -16,7 +16,7 @@ const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve();
 function setup(options = {}) {
   const spoken = [], handlers = new Map(), settings = new Map();
   let starts = 0;
-  const window = Object.assign(new EventTarget(), {
+  const window = /** @type {any} */ (Object.assign(new EventTarget(), {
     setTimeout, clearTimeout,
     speechSynthesis: {
       speaking: false,
@@ -29,12 +29,12 @@ function setup(options = {}) {
       },
       cancel() { this.speaking = false; },
     },
-  });
+  }));
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   class Recognition extends EventTarget {
     processLocally = false;
-    start() { starts++; this.onstart?.(); }
-    abort() { this.onend?.(); }
+    start() { starts++; /** @type {any} */ (this).onstart?.(); }
+    abort() { /** @type {any} */ (this).onend?.(); }
     static async available() { return 'available'; }
     static async install() { return true; }
   }

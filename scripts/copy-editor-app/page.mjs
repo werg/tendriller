@@ -210,7 +210,7 @@ function renderDrawer() {
         });
         setStatus('Reverted in Chronolog');
       } catch (err) {
-        setStatus(err.message ?? String(err));
+        setStatus(/** @type {any} */ (err).message ?? String(err));
       }
     });
   });
@@ -313,7 +313,7 @@ function positionBoxToolbar() {
   bar.style.left = `${left}px`;
 }
 
-async function persistElementEdit(el, { formatDom = false, forceRaw } = {}) {
+async function persistElementEdit(el, /** @type {{ formatDom?: boolean, forceRaw?: string }} */ { formatDom = false, forceRaw } = {}) {
   const key = el.getAttribute('data-copy');
   if (!key) return;
   const existingTimer = saveTimers.get(key);
@@ -352,7 +352,7 @@ async function persistElementEdit(el, { formatDom = false, forceRaw } = {}) {
         setStatus('Restored original copy');
       }
     } catch (err) {
-      setStatus(err.message ?? String(err));
+      setStatus(/** @type {any} */ (err).message ?? String(err));
     } finally {
       if (inflightRaw.get(key) === raw) inflightRaw.delete(key);
       syncIframeWithState();
@@ -557,7 +557,7 @@ function loadPage(path, { hash = '', pushHash = true } = {}) {
   pageSelect.value = currentPath;
   local.writeDraft(currentPath, 'page');
   if (pushHash) {
-    const targetHash = `#page=${encodeURIComponent(currentPath)}`;
+    const targetHash = `#page=${encodeURIComponent(/** @type {string} */ (currentPath))}`;
     if (location.hash !== targetHash) history.pushState(null, '', targetHash);
   }
   const baseHref = new URL('./', import.meta.url).href;
@@ -629,7 +629,7 @@ sendBtn.addEventListener('click', async () => {
     local.writeDraft('', 'note');
     setStatus(reached ? `Sent to agent (${batchId})` : `Signed & queued (${batchId})`);
   } catch (err) {
-    setStatus(err.message ?? String(err));
+    setStatus(/** @type {any} */ (err).message ?? String(err));
   } finally {
     sendBtn.disabled = !canAuthor;
   }
@@ -705,7 +705,7 @@ const connection = createOwnerConnection({
     }
     live = createLiveView(session, deriveCopyState, {
       onError(err) {
-        if (canAuthor) setStatus(err.message ?? String(err));
+        if (canAuthor) setStatus(/** @type {any} */ (err).message ?? String(err));
       },
     });
     live.subscribe((snapshot) => {

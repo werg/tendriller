@@ -31,7 +31,7 @@ test('real stdio child handles turns, server requests, reasoning exclusion, RPC 
   const directory = tempDir(t, 'acceptance-protocol-');
   const path = join(directory, 'host.mjs'); writeFileSync(path, fixture);
   const events = [], host = new AppServer({ cwd: directory, env: process.env, deadlineMs: 5000,
-    spawnHost: (_cmd, _args, options) => spawn(process.execPath, [path], options), onEvent: e => events.push(e) });
+    spawnHost: /** @type {any} */ ((_cmd, _args, options) => spawn(process.execPath, [path], options)), onEvent: /** @type {any} */ (e => { events.push(e); }) });
   t.after(() => host.close());
   await host.initialize(); assert.equal((await host.rpc('thread/start')).thread.id, 'fresh');
   await host.rpc('turn/start');
@@ -39,7 +39,7 @@ test('real stdio child handles turns, server requests, reasoning exclusion, RPC 
   assert(!JSON.stringify(events).includes('SECRET_THOUGHT'));
   assert(!JSON.stringify(events).includes('PRIVATE_START_PAYLOAD'));
   assert(Number.isFinite(Date.parse(events[1].startedAt))); assert(Number.isFinite(Date.parse(events[1].completedAt)));
-  await assert.rejects(host.rpc('bad'), error => /RPC failed/.test(error.message) && !error.message.includes('PRIVATE_CREDENTIAL'));
+  await assert.rejects(host.rpc('bad'), (/** @type {any} */ error) => /RPC failed/.test(error.message) && !error.message.includes('PRIVATE_CREDENTIAL'));
   host.deadlineMs = 25;
   await assert.rejects(host.rpc('hang'), /deadline/);
   host.deadlineMs = 5000;
@@ -60,10 +60,10 @@ test('typed timing retains only ID/start time, never starts or reasoning payload
   assert.equal(tick, 0);
   track({ method: 'item/started', params: { item: { id: 'mcp', type: 'mcpToolCall', arguments: { private: 'SECRET' } } } });
   track({ method: 'item/started', params: { item: { id: 'mcp', type: 'mcpToolCall' } } });
-  const event = track({ method: 'item/completed', params: { item: { id: 'mcp', type: 'mcpToolCall', server: 'tendriller', tool: 'get_profile' } } });
+  const event = /** @type {any} */ (track({ method: 'item/completed', params: { item: { id: 'mcp', type: 'mcpToolCall', server: 'tendriller', tool: 'get_profile' } } }));
   assert.equal(event.startedAt, new Date(1000).toISOString()); assert.equal(event.completedAt, new Date(2000).toISOString());
   assert(!JSON.stringify(event).includes('SECRET'));
-  const missing = track({ method: 'item/completed', params: { item: { id: 'missing', type: 'commandExecution' } } });
+  const missing = /** @type {any} */ (track({ method: 'item/completed', params: { item: { id: 'missing', type: 'commandExecution' } } }));
   assert.equal(missing.startedAt, null);
 });
 
@@ -125,7 +125,7 @@ test('external adapter protocol is bounded, JSON-only, and suppresses diagnostic
   writeFileSync(path, `#!/usr/bin/env node\nlet x='';for await(const c of process.stdin)x+=c;console.log(JSON.stringify({received:JSON.parse(x).check}));`, { mode: 0o700 });
   assert.deepEqual(await adapterCall(path, { check: 'native-reopen' }), { received: 'native-reopen' });
   writeFileSync(path, '#!/usr/bin/env node\nconsole.error("PRIVATE_DIAGNOSTIC");process.exit(1);');
-  await assert.rejects(adapterCall(path, {}), e => e.message === 'Observer adapter failed');
+  await assert.rejects(adapterCall(path, {}), (/** @type {any} */ e) => e.message === 'Observer adapter failed');
   writeFileSync(path, '#!/usr/bin/env node\nsetInterval(()=>{},1000);');
   await assert.rejects(adapterCall(path, {}, { timeoutMs: 40 }), /deadline/);
 });

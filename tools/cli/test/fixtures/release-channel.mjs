@@ -19,7 +19,7 @@ export async function releaseChannelFixture(viewName = 'channel/production') {
     async call(method, args) {
       if (method === 'readExportedView') {
         const [id, stream, options] = args;
-        const result = await host.readExportedView(id, stream, { ...options, ...(servedAt === null ? {} : { cutTimeMs: servedAt }) });
+        const result = await host.readExportedView(/** @type {any} */ (id), /** @type {any} */ (stream), { .../** @type {any} */ (options), ...(servedAt === null ? {} : { cutTimeMs: servedAt }) });
         if (tampered) return { ...result, cut: { ...result.cut, auth: { ...result.cut.auth, signers: [] } } };
         return result;
       }
@@ -34,9 +34,9 @@ export async function releaseChannelFixture(viewName = 'channel/production') {
       lastTime = now;
       const body = { domain: 'release', viewName: stream, keyMode: 'order-keyed',
         entries: Object.entries(entries).map(([key, value]) => [key, Buffer.from(JSON.stringify(value))]) };
-      const draft = await host.draftExportedView(logId, signHostRequest({ logId, action: 'publish_export', body, signer, issuedAtMs: now }));
+      const draft = await host.draftExportedView(logId, /** @type {any} */ (signHostRequest({ logId, action: 'publish_export', body, signer, issuedAtMs: now })));
       const cut = signExportedViewCutQuorum(members, { logId, viewName: stream, domain: 'release', cutTimeMs: now, viewRoot: draft.viewRoot, authoritySeq: 0 });
-      await host.publishExportedView(logId, signHostRequest({ logId, action: 'publish_export', body: { ...body, cut }, signer, issuedAtMs: now }));
+      await host.publishExportedView(logId, /** @type {any} */ (signHostRequest({ logId, action: 'publish_export', body: { ...body, cut }, signer, issuedAtMs: now })));
       return cut;
     },
     serveAt(cutTimeMs) { servedAt = cutTimeMs; },

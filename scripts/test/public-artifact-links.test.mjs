@@ -38,8 +38,8 @@ test('a built release names only the bare page address: no public artifact carri
   await writeFile(join(page, 'index.html'), '<html>Notes</html>');
   await writeFile(join(page, 'page.mjs'), 'document.title = "Notes";\n');
   await writeFile(join(page, 'worker.mjs'), 'self.ready = true;\n');
-  await buildPageDirectory({ workspaceRoot: directory, pageDir: page, output, label: 'notes',
-    params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration } });
+  await buildPageDirectory(/** @type {any} */ ({ workspaceRoot: directory, pageDir: page, output, label: 'notes',
+    params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration } }));
 
   const published = await files(output);
   assert.ok(published.some(file => file.path === 'configuration.json'));
@@ -51,8 +51,8 @@ test('a built release names only the bare page address: no public artifact carri
   assert.doesNotThrow(() => refuseLinkKey(published, OWNER_LINK));
 
   // The owner's browser, opened at its own link, still addresses the page through that link.
-  assert.equal(pageApiBase(configuration, { href: `${OWNER_LINK}#notes` }), OWNER_LINK);
-  assert.equal(pageApiBase(configuration, { href: `${BARE}notes` }), BARE);
+  assert.equal(pageApiBase(configuration, /** @type {any} */ ({ href: `${OWNER_LINK}#notes` })), OWNER_LINK);
+  assert.equal(pageApiBase(configuration, /** @type {any} */ ({ href: `${BARE}notes` })), BARE);
 });
 
 test('a configuration or release that would name a keyed page link is refused before publishing', async () => {

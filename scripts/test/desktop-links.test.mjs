@@ -9,6 +9,7 @@ import {
 } from '../../docs/tutorial/templates/desktop/desktop-scenes.mjs';
 
 // What page.mjs and desktop-shell.mjs read: the hash through the kit router, rooted at '/'
+/** @type {(href: string) => any} */
 const linkOf = href => {
   const url = new URL(href, 'https://desk.example/');
   return desktopLink({ route: parseRouteHash(url.hash, { defaultPath: '/' }), search: url.search });

@@ -20,7 +20,7 @@ const topics = { book: { module: 'app/book', initialState: [] } };
 function pageHost() {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
   let logId = null, owner = null;
   const fetch = async (input, init = {}) => {
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
@@ -38,7 +38,7 @@ function pageHost() {
     open(account) {
       return openLogPage({
         base: BASE, store: new MemoryBytesStore(), imports: book, topics, privateLog: false, fetch, signals: false, syncIntervalMs: 0, builtins,
-        pageInfo: pageInfo(account),
+        pageInfo: /** @type {any} */ (pageInfo(account)),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         fetchName: async () => ({ confirmed: null, suggested: null, choice: null }),
         homeSeal: async () => null, inviteEmail: async () => null, stateDefinition: async () => {},
@@ -57,7 +57,7 @@ async function until(check, what, ms = 30_000) {
 
 test('the owner of a public page claimed while its agent runs joins and gets the owner role, while a visitor stays a guest', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const agent = await host.open(AGENT);
+  const /** @type {any} */ agent = await host.open(AGENT);
   assert.equal(agent.created, true);
   await admissionExtensions(agent.app).methods['admission.access']('write');
   // The agent keeps account roles in step, as `tendril agent run` does (docs/tutorial/shared/native-page.mjs)

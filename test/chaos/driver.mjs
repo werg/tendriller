@@ -3,7 +3,6 @@
 // that feeds the action's model effect, and may return `violations` they observe
 // directly (for example a draft lost across reload).
 import { measureDetailNavigation } from '../../scripts/harness/detail-navigation.mjs';
-import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
 import { ACCOUNTS, launchProfile, markUiVersion, uiMarker, OWNER_PROFILE } from './environment.mjs';
@@ -251,6 +250,7 @@ async function admitFromOnlineMember(world, runtime, page, slug) {
 }
 
 /** Navigate a page to a slug; a browser not yet admitted there is admitted automatically by an online member. */
+/** @returns {Promise<any>} */
 async function openSlug(world, runtime, page, profileId, slug, { enrollMs = 90_000, readyMs = 60_000 } = {}) {
   await gotoLikeAPerson(runtime, page, entryUrl(world, runtime, profileId, slug));
   const known = runtime.deviceOf.has(`${profileId}/${slug}`);
@@ -311,7 +311,7 @@ async function openPending(world, runtime, page, profileId, slug, url = entryUrl
 }
 
 /** A stranger opens a link: the host must refuse it before any application code runs. */
-async function openRefused(world, runtime, page, url) {
+async function openRefused(_world, runtime, page, url) {
   const response = await page.goto(url, { timeout: 60_000 }).catch(error => ({ status: () => null, error }));
   await sleep(2_000);
   const loaded = await page.evaluate(() => Boolean(window.tendril?.application)).catch(() => false);
@@ -520,7 +520,7 @@ export const EXECUTORS = {
     return { ...await addNoteIn(world, page, params), at: Date.now() };
   },
 
-  async 'browser.burst'(world, runtime, params, model) {
+  async 'browser.burst'(world, runtime, params) {
     const started = Date.now();
     const [items, native] = await Promise.all([
       Promise.all(params.items.map(item => EXECUTORS['browser.addNote'](world, runtime, item).catch(error => ({ error: String(error.message).slice(0, 300) })))),
@@ -596,9 +596,9 @@ export const EXECUTORS = {
     if (replay.outcome !== 'accepted') {
       // Where the call stands on the submitting device and in the agent program, and the tab's last boot/fold steps.
       const diagnosis = await page.evaluate(async ({ id }) => {
-        const operation = await window.tendril.application.backend.operations.get(id).catch(error => ({ error: String(error?.message ?? error) }));
+        const operation = await /** @type {Promise<any>} */ (window.tendril.application.backend.operations.get(id)).catch(error => ({ error: String(error?.message ?? error) }));
         const inspected = operation?.inspect ? await operation.inspect().catch(error => ({ error: String(error?.message ?? error) })) : operation;
-        const perf = window.tendril?.perf?.();
+        const perf = /** @type {any} */ (window.tendril?.perf?.());
         return { inspected: JSON.parse(JSON.stringify(inspected ?? null, (_k, v) => typeof v === 'bigint' ? String(v) : v)),
           perf: perf?.entries?.slice(-25).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) ?? null };
       }, { id: submitted.id }).catch(error => ({ error: String(error?.message ?? error).slice(0, 300) }));
@@ -613,7 +613,7 @@ export const EXECUTORS = {
       violations: violations.filter(item => { const key = `${item.tab ?? item.probe}:${item.detail ?? ''}`; if (seen.has(key)) return false; seen.add(key); return true; }) };
   },
 
-  async 'net.shape'(world, runtime, params) {
+  async 'net.shape'(world, _runtime, params) {
     const { kind: _kind, ...config } = params;
     const active = await world.control.shape(config);
     return { active: { latencyMs: active.latencyMs, jitterMs: active.jitterMs, failRate: active.failRate, truncateRate: active.truncateRate, routes: active.routes } };
@@ -621,7 +621,7 @@ export const EXECUTORS = {
   async 'net.clear'(world) { const active = await world.control.clear(); return { faults: active.faults }; },
   async 'net.dropSockets'(world) { return world.control.dropSockets(); },
 
-  async 'agent.skew'(world, runtime, params) {
+  async 'agent.skew'(world, _runtime, params) {
     const started = Date.now();
     world.agentSkewMs = params.skewMs;
     const exit = await world.killAgent('SIGTERM');
@@ -650,7 +650,7 @@ async function dismissComposerOverlay(page) {
 export async function composerUnusable(page, { timeoutMs = 5_000 } = {}) {
   const submission = await page.locator('#submission-status').textContent({ timeout: 1_000 }).catch(() => null);
   const shown = page.evaluate(() => {
-    const navigation = performance.getEntriesByType('navigation')[0];
+    const navigation = /** @type {any} */ (performance.getEntriesByType('navigation')[0]);
     const publication = window.tendril?.publication;
     const submit = document.querySelector('#submit');
     return {
@@ -677,6 +677,7 @@ export async function composerUnusable(page, { timeoutMs = 5_000 } = {}) {
  * overlay dismissed, a reload into a new release, the page still opening), and `storedMs` from the
  * click until the page shows the save stored on this device.
  */
+/** @returns {Promise<any>} */
 async function addNoteIn(world, page, params) {
   const startedAt = Date.now();
   await dismissComposerOverlay(page);
@@ -728,7 +729,7 @@ async function addNoteIn(world, page, params) {
   }, id).catch(() => false);
   const facts = id => page.evaluate(async id => {
     const pending = document.querySelector(`#outbox li[data-operation-id="${CSS.escape(id)}"]`);
-    const operation = await window.tendril.application.backend.operations.get(id).catch(() => null);
+    const operation = await /** @type {Promise<any>} */ (window.tendril.application.backend.operations.get(id)).catch(() => null);
     const inspection = operation ? await operation.inspect() : null;
     return `Operation: ${id}\nStored locally: ${inspection?.stored ? 'yes' : 'no'}\nMaterialized: ${inspection?.materialized?.outcome ?? 'none'}\nExcluded: ${inspection?.excluded ? 'yes' : 'no'}`
       + (pending ? `\nNeeds attention (${pending.dataset.state}): ${pending.querySelector('.why')?.textContent ?? ''}` : '');
@@ -779,7 +780,7 @@ Object.assign(EXECUTORS, {
       expected: draftText.slice(0, 120), actual: typeof kept.value === 'string' ? kept.value.slice(0, 120) : kept.value }] };
   },
 
-  async 'browser.reload'(world, runtime, params) {
+  async 'browser.reload'(_world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
     await page.reload({ timeout: 60_000 });
     await waitReady(page);
@@ -802,7 +803,7 @@ Object.assign(EXECUTORS, {
     return { violations: opened.violation ? [opened.violation] : [] };
   },
 
-  async 'browser.closeTab'(world, runtime, params) {
+  async 'browser.closeTab'(_world, runtime, params) {
     const handle = profileHandle(runtime, params.profile);
     await handle.tabs.get(params.tab)?.close({ runBeforeUnload: false });
     handle.tabs.delete(params.tab);
@@ -854,8 +855,8 @@ Object.assign(EXECUTORS, {
     return { violations: opened.violation ? [opened.violation] : [] };
   },
 
-  async 'browser.offline'(world, runtime, params) { await profileHandle(runtime, params.profile).context.setOffline(true); return {}; },
-  async 'browser.online'(world, runtime, params) { await profileHandle(runtime, params.profile).context.setOffline(false); return {}; },
+  async 'browser.offline'(_world, runtime, params) { await profileHandle(runtime, params.profile).context.setOffline(true); return {}; },
+  async 'browser.online'(_world, runtime, params) { await profileHandle(runtime, params.profile).context.setOffline(false); return {}; },
 
   async 'browser.closeProfile'(world, runtime, params) {
     await stopTrace(world, runtime, params.profile, 'closed');
@@ -884,9 +885,9 @@ Object.assign(EXECUTORS, {
     return { tabs: profile.tabs.length, violations };
   },
 
-  async 'race.saveKill'(world, runtime, params, model) {
+  async 'race.saveKill'(world, runtime, params) {
     const kill = sleep(params.delayMs).then(() => world.killAgent('SIGKILL'));
-    const [saved, exit] = await Promise.all([EXECUTORS['browser.addNote'](world, runtime, params, model), kill]);
+    const [saved, exit] = await Promise.all([EXECUTORS['browser.addNote'](world, runtime, params), kill]);
     return { ...saved, exit };
   },
 
@@ -914,7 +915,7 @@ Object.assign(EXECUTORS, {
   async 'agent.pause'(world) { world.signalAgent('SIGSTOP'); return {}; },
   async 'agent.resume'(world) { world.signalAgent('SIGCONT'); return {}; },
 
-  async 'publish'(world, runtime, params) {
+  async 'publish'(world, _runtime, params) {
     // The page source carries the version marker: `tendril page publish` rebuilds from it
     await markUiVersion(join(world.app, 'pages', params.slug), params.version);
     try {
@@ -932,18 +933,18 @@ Object.assign(EXECUTORS, {
     return { ms: Date.now() - started };
   },
 
-  async 'net.fault'(world, runtime, params) {
+  async 'net.fault'(world, _runtime, params) {
     if (!world.faults) throw Error('Network faults are unavailable outside the Docker lab');
     if (params.kind === 'udp-blocked') await world.faults.blockUdp(); else await world.faults.impair();
     return {};
   },
-  async 'net.restore'(world, runtime, params, model) {
+  async 'net.restore'(world, _runtime, _params, model) {
     if (!world.faults) throw Error('Network faults are unavailable outside the Docker lab');
     if (model.network === 'udp-blocked') await world.faults.restoreUdp(); else await world.faults.restoreImpairment();
     return {};
   },
 
-  async 'wait'(world, runtime, params) { await sleep(params.ms); return {}; },
+  async 'wait'(_world, _runtime, params) { await sleep(params.ms); return {}; },
 });
 
 /**
@@ -956,7 +957,7 @@ Object.assign(EXECUTORS, {
 export async function readTabRows(page) {
   const result = await page.evaluate(async () => {
     const isSql = Boolean(document.getElementById('stock'));
-    const backend = window.tendril?.application?.backend;
+    const backend = /** @type {any} */ (window.tendril?.application?.backend);
     if (!backend) throw Error('No installed application backend');
     if (isSql) {
       const dom = [...document.querySelectorAll('#stock a.ds-item[data-ds-item]')].map(link => link.dataset.dsItem);
@@ -1055,7 +1056,7 @@ export async function readExcludedFacts(page, operationIds) {
   return page.evaluate(async ids => {
     const out = {};
     for (const id of ids) {
-      const operation = await window.tendril.application.backend.operations.get(id).catch(error => ({ error: error.message }));
+      const operation = await /** @type {Promise<any>} */ (window.tendril.application.backend.operations.get(id)).catch(error => ({ error: error.message }));
       if (!operation) { out[id] = null; continue; }
       if (operation.error) { out[id] = { error: operation.error }; continue; }
       const facts = await operation.inspect();
@@ -1195,7 +1196,7 @@ function watchRemovalWipe(runtime, removal, model) {
           removal.wipedAt = Date.now(); sample(runtime, 'removal.wipe', removal.wipedAt - removal.at);
           // Each tab's own wipe marks (`local:ack-window`, `local:wiped`), ms after the removal.
           removal.wipeMarks = await Promise.all(pages.map(item => item.isClosed() ? null : item.evaluate(at => {
-            const perf = window.tendril?.perf?.();
+            const perf = /** @type {any} */ (window.tendril?.perf?.());
             return (perf?.entries ?? []).filter(e => e.name.startsWith('local:')).map(e => ({ t: Math.round(perf.timeOrigin + e.t - at), name: e.name, ...(e.detail ? { detail: e.detail } : {}) }));
           }, removal.at).catch(() => null)));
           return;
@@ -1212,7 +1213,7 @@ function watchRemovalWipe(runtime, removal, model) {
 /** The removed tab's timeline entries since the removal (ms after it), plus what is still open. */
 async function removedTimeline(page, at) {
   return page.evaluate(at => {
-    const perf = window.tendril?.perf?.();
+    const perf = /** @type {any} */ (window.tendril?.perf?.());
     const entries = (perf?.entries ?? []).map(e => ({ t: Math.round(perf.timeOrigin + e.t - at), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.scopes ? { scopes: e.detail.scopes } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) }))
       .filter(e => e.t >= -2_000);
     return { entries: entries.slice(-80), closed: Boolean(window.tendril?.local?.closed) };

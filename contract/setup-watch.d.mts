@@ -12,6 +12,6 @@ export interface SetupWatchStatus {
 }
 export function validateSetupNotice(value: unknown): SetupNotice;
 export function watchApplicationSetup(options: { page: Pick<import('./client.mjs').PageClient, 'request' | 'socket'>; signal?: AbortSignal;
-  onChange(notice: SetupNotice): void | Promise<void>; onStatus?(status: SetupWatchStatus): void;
+  onChange(notice: SetupNotice): unknown; onStatus?(status: SetupWatchStatus): void;
   openSocket?(path: 'setup/watch', protocols: string[]): import('./client.mjs').HubSocket;
 }): { readonly closed: Promise<void>; close(): Promise<void> };

@@ -43,7 +43,7 @@ function pinFor(archive) {
 }
 const nodeArchive = (version, bytes = 'node binary') => Buffer.from(packTarGz([{ path: `node-v${version}-linux-x64/bin/node`, bytes, mode: 0o755 }]));
 
-test('the pinned Node is enforced: only a download that hashes to the pin is accepted', t => {
+test('the pinned Node is enforced: only a download that hashes to the pin is accepted', _t => {
   const version = readSeaNodePin().version, archive = nodeArchive(version), pin = pinFor(archive);
   assert.equal(pinnedNodeBinary(pin, 'linux-x64', archive).toString(), 'node binary');
   const tampered = Buffer.from(archive); tampered[tampered.length - 20] ^= 1;
@@ -61,15 +61,15 @@ test('a Node download is verified before anything is cached, and a corrupted cac
   let calls = 0, body = archive;
   const fetcher = async url => { calls++; assert.equal(url, `${pin.baseUrl}/${pin.platforms['linux-x64'].archive}`); return new Response(body, { status: 200 }); };
   body = Buffer.from('not the pinned archive');
-  await assert.rejects(fetchPinnedNode(pin, 'linux-x64', { cacheDirectory, fetcher }), { code: 'sea_node_mismatch' });
+  await assert.rejects(fetchPinnedNode(pin, 'linux-x64', /** @type {any} */ ({ cacheDirectory, fetcher })), { code: 'sea_node_mismatch' });
   assert.deepEqual(readdirSync(cacheDirectory), [], 'nothing unverified is kept');
   body = archive;
-  assert.equal((await fetchPinnedNode(pin, 'linux-x64', { cacheDirectory, fetcher })).toString(), 'node binary');
+  assert.equal((await fetchPinnedNode(pin, 'linux-x64', /** @type {any} */ ({ cacheDirectory, fetcher }))).toString(), 'node binary');
   const before = calls;
-  assert.equal((await fetchPinnedNode(pin, 'linux-x64', { cacheDirectory, fetcher })).toString(), 'node binary');
+  assert.equal((await fetchPinnedNode(pin, 'linux-x64', /** @type {any} */ ({ cacheDirectory, fetcher }))).toString(), 'node binary');
   assert.equal(calls, before, 'a verified cache entry is reused');
   writeFileSync(join(cacheDirectory, pin.platforms['linux-x64'].sha256), 'corrupted');
-  assert.equal((await fetchPinnedNode(pin, 'linux-x64', { cacheDirectory, fetcher })).toString(), 'node binary');
+  assert.equal((await fetchPinnedNode(pin, 'linux-x64', /** @type {any} */ ({ cacheDirectory, fetcher }))).toString(), 'node binary');
   assert.equal(calls, before + 1, 'a cache entry that no longer hashes to the pin is refetched');
 });
 
@@ -115,7 +115,7 @@ test('the executable embeds Binaryen\'s library, not its command-line tools; any
     : (writeFileSync(join(f.dist, 'session.tgz'), archives.session), { ...item, size: archives.session.length, sha256: sha256Hex(archives.session) }));
   const lock = { packages: { ...f.lock.packages, 'node_modules/binaryen': { version: '123.0.0', resolved: 'https://registry.example/binaryen-123.0.0.tgz', integrity: srI(binaryen) } } };
   const fetcher = async url => new Response(String(url).includes('binaryen') ? binaryen : f.dep, { status: 200 });
-  await stageSeaRuntime({ dist: f.dist, components, lock, directory: f.directory, fetcher });
+  await stageSeaRuntime(/** @type {any} */ ({ dist: f.dist, components, lock, directory: f.directory, fetcher }));
   const staged = path => existsSync(join(f.directory, 'node_modules', path));
   assert.deepEqual(['binaryen/index.js', 'binaryen/LICENSE', 'binaryen/package.json'].filter(staged).length, 3, 'the library stays');
   assert.equal(staged('binaryen/bin/wasm-opt'), false, 'its tools do not');
@@ -125,12 +125,12 @@ test('the executable embeds Binaryen\'s library, not its command-line tools; any
 test('a tampered release archive, a lock that disagrees, or a package that fails its integrity stops the build', async t => {
   const f = stageFixture(t);
   writeFileSync(join(f.dist, 'sdk.tgz'), Buffer.concat([f.archives.sdk, Buffer.from([0])]));
-  await assert.rejects(stageSeaRuntime({ dist: f.dist, components: f.components, lock: f.lock, directory: scratch(t), fetcher: f.fetcher }), { code: 'sea_input_mismatch' });
+  await assert.rejects(stageSeaRuntime(/** @type {any} */ ({ dist: f.dist, components: f.components, lock: f.lock, directory: scratch(t), fetcher: f.fetcher })), { code: 'sea_input_mismatch' });
   const g = stageFixture(t);
-  await assert.rejects(stageSeaRuntime({ dist: g.dist, components: g.components.filter(item => item.role !== 'kit'), lock: g.lock, directory: scratch(t), fetcher: g.fetcher }), { code: 'sea_input_missing' });
-  await assert.rejects(stageSeaRuntime({ dist: g.dist, components: g.components, lock: { packages: { 'node_modules/dep': { ...g.lock.packages['node_modules/dep'], version: '2.0.1' } } }, directory: scratch(t), fetcher: g.fetcher }), { code: 'sea_lock_mismatch' });
-  await assert.rejects(stageSeaRuntime({ dist: g.dist, components: g.components, lock: { packages: {} }, directory: scratch(t), fetcher: g.fetcher }), { code: 'sea_lock_missing' });
-  await assert.rejects(stageSeaRuntime({ dist: g.dist, components: g.components, lock: g.lock, directory: scratch(t), fetcher: async () => new Response(Buffer.from('other bytes'), { status: 200 }) }), { code: 'sea_npm_mismatch' });
+  await assert.rejects(stageSeaRuntime(/** @type {any} */ ({ dist: g.dist, components: g.components.filter(item => item.role !== 'kit'), lock: g.lock, directory: scratch(t), fetcher: g.fetcher })), { code: 'sea_input_missing' });
+  await assert.rejects(stageSeaRuntime(/** @type {any} */ ({ dist: g.dist, components: g.components, lock: { packages: { 'node_modules/dep': { ...g.lock.packages['node_modules/dep'], version: '2.0.1' } } }, directory: scratch(t), fetcher: g.fetcher })), { code: 'sea_lock_mismatch' });
+  await assert.rejects(stageSeaRuntime(/** @type {any} */ ({ dist: g.dist, components: g.components, lock: { packages: {} }, directory: scratch(t), fetcher: g.fetcher })), { code: 'sea_lock_missing' });
+  await assert.rejects(stageSeaRuntime(/** @type {any} */ ({ dist: g.dist, components: g.components, lock: g.lock, directory: scratch(t), fetcher: async () => new Response(Buffer.from('other bytes'), { status: 200 }) })), { code: 'sea_npm_mismatch' });
 });
 
 test('executable assets have their own bounds, and only they do', async () => {
@@ -158,14 +158,14 @@ test('the pinned ad-hoc signing tool is accepted only at its pinned SHA-256', as
   const cacheDirectory = scratch(t);
   let calls = 0;
   const serve = body => async () => { calls++; return new Response(body, { status: 200 }); };
-  await assert.rejects(fetchPinnedCodesign(synthetic, { host: 'linux-x64', cacheDirectory, fetcher: serve(Buffer.from('a different download')) }), { code: 'sea_codesign_mismatch' });
+  await assert.rejects(fetchPinnedCodesign(synthetic, /** @type {any} */ ({ host: 'linux-x64', cacheDirectory, fetcher: serve(Buffer.from('a different download')) })), { code: 'sea_codesign_mismatch' });
   assert.deepEqual(readdirSync(cacheDirectory), [], 'nothing unverified is kept');
-  const path = await fetchPinnedCodesign(synthetic, { host: 'linux-x64', cacheDirectory, fetcher: serve(tgz) });
+  const path = await fetchPinnedCodesign(synthetic, /** @type {any} */ ({ host: 'linux-x64', cacheDirectory, fetcher: serve(tgz) }));
   assert.equal(readFileSync(path, 'utf8'), tool.toString());
   const before = calls;
-  assert.equal(await fetchPinnedCodesign(synthetic, { host: 'linux-x64', cacheDirectory, fetcher: serve(tgz) }), path);
+  assert.equal(await fetchPinnedCodesign(synthetic, /** @type {any} */ ({ host: 'linux-x64', cacheDirectory, fetcher: serve(tgz) })), path);
   assert.equal(calls, before, 'a verified cached tool is reused');
-  await assert.rejects(fetchPinnedCodesign(synthetic, { host: 'freebsd-x64', cacheDirectory, fetcher: serve(tgz) }), { code: 'sea_codesign_unavailable' });
+  await assert.rejects(fetchPinnedCodesign(synthetic, /** @type {any} */ ({ host: 'freebsd-x64', cacheDirectory, fetcher: serve(tgz) })), { code: 'sea_codesign_unavailable' });
   const file = join(scratch(t), 'pin.json');
   writeFileSync(file, JSON.stringify({ ...pin, hosts: { 'linux-x64': { ...pin.hosts['linux-x64'], sha256: 'nope' } } }));
   assert.throws(() => readCodesignPin(file), { code: 'sea_codesign_pin_invalid' });

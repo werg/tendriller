@@ -23,6 +23,8 @@ function webStorage() {
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
 }
 
+/** @param {{ after(fn: () => unknown): void }} t
+ * @param {{ piAgent?: boolean, nano?: boolean | 'root' | 'shared', others?: Record<string, any> }} [options] */
 async function makeLog(t, { piAgent = false, nano = false, others = {} } = {}) {
   const identity = createLogIdentity();
   const hostIdentity = createLogIdentity();
@@ -38,7 +40,7 @@ async function makeLog(t, { piAgent = false, nano = false, others = {} } = {}) {
     const app = await LogApplicationSession.open({
       host, genesis, identity: principal, store: storage, syncIntervalMs: 0,
       builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
-      derive: { policy, attest: true },
+      derive: { policy: /** @type {any} */ (policy), attest: true },
     });
     t.after(() => app.close());
     await app.sync();
@@ -58,7 +60,7 @@ async function makeLog(t, { piAgent = false, nano = false, others = {} } = {}) {
       format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
       maxMemoryBytes: manifest.maxMemoryBytes, maxFuel,
     });
-    const binding = await app.session.bindTopic({
+    const /** @type {any} */ binding = await app.session.bindTopic({
       domain: 'os', topic: 'procs', module: await putProcTreeProgram(app.cas), imports,
       config: { derive: { descriptors: [descriptorRef] } },
     });
@@ -74,7 +76,7 @@ async function makeLog(t, { piAgent = false, nano = false, others = {} } = {}) {
         : { argv: ['pi', '/mnt/shared'] }),
       tty: { cols: 80, rows: 24, raw: true },
       halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel, quantumFuel: nano ? maxFuel : 20_000_000 },
-    } }, { operationId: nano ? 'launch-nano' : 'launch-pi', attest: true });
+    } }, /** @type {any} */ ({ operationId: nano ? 'launch-nano' : 'launch-pi', attest: true }));
     const receipt = await launch.materialized();
     await app.sync();
     assert.equal(receipt.outcome, 'accepted', receipt.rejectionCode);
@@ -214,13 +216,13 @@ test('missing receipt retries the identical prepared submission, which lands aft
 
 test('partial probing keeps one continuation step and skips dependencies of rejected input', async () => {
   const observed = [];
-  const scratch = localSandboxExtensions({ app: { can: () => true, branch: async () => ({
+  const scratch = localSandboxExtensions(/** @type {any} */ ({ app: { can: () => true, branch: async () => ({
     async simulate({ updates }) {
       observed.push(updates.map(update => ({ ...update.input.arguments })));
       return { outcomes: updates.map(update => ({ outcome: update.input.arguments.data === 'reject' ? 'rejected' : 'accepted', reason: 'refused' })) };
     },
     async close() {},
-  }) } });
+  }) } }));
   const result = await scratch.methods['sandbox.resolveConflict']({
     pid, authorTimeMs: frozenNow, dependencies: [[], [], [1], [0]],
     opUpdates: ['first', 'reject', 'dependent', 'last'].map(build),
@@ -469,7 +471,7 @@ test('a gesture over a peer preview waits for its signed base and cancels cleanl
           format:PROVISIONAL_SIGNAL_FORMAT,rev:2,status:'committed',committedStep:2,ops:[]}};
         await stopped.promise;
       }},
-      onDisplayProc(proc,meta){if(meta.remoteCount)ready.resolve();},
+      onDisplayProc(_proc,meta){if(meta.remoteCount)ready.resolve();},
       previewProvisional:async ({batches})=>({proc:next,batchResults:batches.map(b=>({batchId:b.batchId,accepted:true}))}),
       commitUpdates:async()=>sent.push(current.step),
     });
@@ -538,8 +540,8 @@ async function sharedTerminal(t, { interleave = null, now = undefined } = {}) {
   // The peer device writes and pushes; ours reaches the service later (when the test syncs).
   let peerWrites = 0;
   const peerWrite = async (target, data, options = {}) => {
-    const ref = await peer.submit({ domain: 'os', operationId: `peer.${target}.${++peerWrites}`, attest: true, ...options,
-      updates: [{ topic: 'procs', command: 'deliver', input: { command: 'deliver', arguments: { pid: target, data, step: true } } }] });
+    const ref = await peer.submit(/** @type {any} */ ({ domain: 'os', operationId: `peer.${target}.${++peerWrites}`, attest: true, ...options,
+      updates: [{ topic: 'procs', command: 'deliver', input: { command: 'deliver', arguments: { pid: target, data, step: true } } }] }));
     assert.equal((await ref.materialized()).outcome, 'accepted');
     await peer.sync();
   };
@@ -592,7 +594,7 @@ test('terminal input and a later peer write to another process that reaches the 
   assert.equal(term.stdout, 'calc 6 * 7\r', 'the input runs exactly once');
   assert.equal(term.step, 1);
   assert.equal((await procOf(app, 'other')).stdout, 'unrelated\r');
-  assert.equal((await app.query('vfs', { query: 'readRange', arguments: { path: '/saved.txt', encoding: 'utf8' } })).text, 'calc 6 * 7\r');
+  assert.equal(/** @type {any} */ (await app.query('vfs', { query: 'readRange', arguments: { path: '/saved.txt', encoding: 'utf8' } })).text, 'calc 6 * 7\r');
   // An executing replica folds the same state.
   const replica = await log.open(createLogIdentity(), new MemoryBytesStore());
   assert.deepEqual(await procOf(replica, pid), term);
@@ -694,7 +696,7 @@ test('a peer\'s input to the same terminal authored earlier but arriving later r
 // a scratchpad's run does: the prompt typed while it commits still runs, once, on what it drew.
 test('a prompt typed while a resize commits survives it and is submitted on the frame the resize drew', async t => {
   const resize = { opKind: 'resize', cols: 100, rows: 30 };
-  for (const [parent, survives] of [[[resize], true], [[{ opKind: 'stdin', data: 'x' }, resize], false]]) {
+  for (const [parent, survives] of /** @type {[any[], boolean][]} */ ([[[resize], true], [[{ opKind: 'stdin', data: 'x' }, resize], false]])) {
     let current = { incarnation: 1, step: 1, checkpointRoot: 'one' };
     let release;
     const gate = new Promise(resolve => { release = resolve; });
@@ -736,7 +738,7 @@ test('a prompt typed while a resize commits survives it and is submitted on the 
 // projection and runs, never held as a changed prompt.
 test('a private Pi window runs a command typed while the previous one commits, on the state that one reached', { timeout: 60_000 }, async t => {
   const { app } = await makeLog(t, { piAgent: true });
-  const branch = await app.branch({ domain: 'os', follow: false, scratchpad: true });
+  const /** @type {any} */ branch = await app.branch({ domain: 'os', follow: false, scratchpad: true });
   t.after(() => branch.close());
   let procs = (await branch.query('procs', { query: 'list', arguments: {} })).procs;
   let release;
@@ -750,7 +752,7 @@ test('a private Pi window runs a command typed while the previous one commits, o
       read: async () => ({ proc: procs[pid] }), simulate: ({ updates, authorTimeMs }) => branch.simulate({ updates, authorTimeMs }) }),
     commitUpdates: async ({ updates, authorTimeMs, expected }) => {
       if (sent.length === 0) await gate;
-      const res = await branch.submit({ updates, authorTimeMs });
+      const /** @type {any} */ res = await branch.submit({ updates, authorTimeMs });
       assert.equal(res.accepted, true);
       procs = res.states.procs.procs;
       sent.push(expected);
@@ -831,7 +833,7 @@ test('input the log refuses after this tab showed it stays on the pill until dis
 const vfsChange = (command, args) => ({ topic: 'vfs', command, input: { command, arguments: args } });
 
 async function nanoDraft(t, { root = false } = {}) {
-  const { app } = await makeLog(t, { nano: root ? 'root' : 'shared' });
+  const { app } = await makeLog(t, { nano: /** @type {any} */ (root ? 'root' : 'shared') });
   const read = () => readDesktopProcessBasis(app, pid, {}, 'procs');
   const original = await read();
   const options = { id: 'proc.nano', scope: app.applicationId, pid, expected: procBasis(original.proc),
@@ -849,7 +851,7 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   const { app, original, options, read, peer } = await nanoDraft(t);
   assert.match(original.proc.stdout, /GNU nano/);
   const question = await planProcOperation({ ...options, updates: build('hello\x18') });
-  const prompt = await app.simulate(question.intent.submission);
+  const /** @type {any} */ prompt = await app.simulate(question.intent.submission);
   assert.match(prompt.states.procs.procs[pid].stdout, /Save modified buffer\?/);
   assert.equal(prompt.states.procs.procs[pid].status, 'waiting');
   assert.deepEqual(await read(), original);
@@ -867,7 +869,7 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   const dir = await stat();
   await peer([...buildProcUpdates('peer', [{ opKind: 'stdin', data: 'other' }]),
     vfsChange('writeFile', { path: '/shared/peer.txt', text: 'peer' })]);
-  const preview = await app.simulate(submission);
+  const /** @type {any} */ preview = await app.simulate(submission);
   assert.match(preview.states.procs.procs[pid].stdout, /Wrote 1 line/);
   assert.equal(preview.states.procs.procs[pid].status, 'exited');
   const storage = webStorage();
@@ -892,8 +894,8 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   assert.equal((await read()).proc.exitCode, 0);
   assert.deepEqual(await stat(), dir);
   const contents = path => app.query('vfs', { query: 'readRange', arguments: { path, encoding: 'utf8' } });
-  assert.equal((await contents('/shared/saved.txt')).text, 'hello\n');
-  assert.equal((await contents('/shared/peer.txt')).text, 'peer');
+  assert.equal(/** @type {any} */ (await contents('/shared/saved.txt')).text, 'hello\n');
+  assert.equal(/** @type {any} */ (await contents('/shared/peer.txt')).text, 'peer');
 });
 
 for (const race of ['input', 'target', 'directory']) test('conditional Nano rejects moved ' + race + ' without publishing any changes', async t => {
@@ -914,7 +916,7 @@ for (const race of ['input', 'target', 'directory']) test('conditional Nano reje
 });
 
 test('root saves guard the destination and accept unrelated concurrent writes', async t => {
-  const { app, options, peer, read } = await nanoDraft(t, { root: true });
+  const { app, options, peer } = await nanoDraft(t, { root: true });
   const question = await planProcOperation({ ...options, updates: build('hello\x18') });
   assert.deepEqual(question.intent.submission.assumes, []);
   const task = await planProcOperation(options);
@@ -1027,12 +1029,12 @@ test('staged Nano cancellation followed by another exit can save the same buffer
   const {app,options}=await nanoDraft(t);
   const draft='hello\x18\x03\x18';
   const ask=await planProcOperation({...options,updates:build(draft)});
-  const preview=await app.simulate(ask.intent.submission);
+  const /** @type {any} */ preview=await app.simulate(ask.intent.submission);
   const output=preview.states.procs.procs[pid].stdout;
   assert.ok(output.lastIndexOf('Save modified buffer?')>output.lastIndexOf('Cancelled'),output.slice(-220));
   const task=await planProcOperation({...options,updates:buildProcUpdates(pid,[{opKind:'stdin',data:draft+'y\r'}],{stepMode:'editor'})});
   assert.equal((await (await app.submit(task.intent.submission)).materialized()).outcome,'accepted');
-  assert.equal((await app.query('vfs',{query:'readRange',arguments:{path:'/shared/saved.txt',encoding:'utf8'}})).text,'hello\n');
+  assert.equal(/** @type {any} */ (await app.query('vfs',{query:'readRange',arguments:{path:'/shared/saved.txt',encoding:'utf8'}})).text,'hello\n');
 });
 
 test('staged Nano keeps text visible while choosing a save destination', async t=>{
@@ -1040,7 +1042,7 @@ test('staged Nano keeps text visible while choosing a save destination', async t
   const input = [{opKind:'stdin',data:'hello\x18y'}];
   const updates=buildProcUpdates(pid,input,{stepMode:'editor'});
   const task=await planProcOperation({...options,updates});
-  const result=await app.simulate(task.intent.submission);
+  const /** @type {any} */ result=await app.simulate(task.intent.submission);
   const output=result.states.procs.procs[pid].stdout;
   assert.match(output,/Write to File|File Name to Write/);
   assert.match(output,/hello/);
@@ -1097,7 +1099,7 @@ test('an immediate action displays the planned frame before submission without a
       calls.push(spec);
       return { outcomes: [{ outcome: 'accepted' }], states: { procs: { procs: { [pid]: next, other: {} } } } };
     };
-    const { methods } = localSandboxExtensions({ app: { can: () => true, simulate, branch: async () => ({ simulate }) } });
+    const { methods } = localSandboxExtensions(/** @type {any} */ ({ app: { can: () => true, simulate, branch: async () => ({ simulate }) } }));
     const ctrl = createProvisionalProcController({
       pid, mode, authorId: 'tab', getCommittedProc: () => current,
       signals: { available: true, async send(_, packet) { packets.push(packet.status); }, async *subscribe() {} },
@@ -1133,9 +1135,9 @@ test('scoped worker simulations keep outcomes, staged effects and requested proc
   } };
   for (const mode of ['shared', 'private']) for (const writer of [true, false]) {
     const simulate = async input => { assert.equal(input.selectProcess, undefined); return full; };
-    const { methods } = localSandboxExtensions({ app: {
+    const { methods } = localSandboxExtensions(/** @type {any} */ ({ app: {
       can: () => writer, genesis: {}, simulate, branch: async () => ({ simulate, async close() {} }),
-    } });
+    } }));
     const run = methods['sandbox.simulate'];
     assert.deepEqual(await run({ mode }), full);
     const selected = await run({ mode, selectProcess: { topic: 'procs', pid } });
@@ -1272,8 +1274,8 @@ test('one launch builder applies Python templates and editor file protection in 
     [['nano','-v','saved.txt'],{}], [['nano','../../tmp/out'],{}],
   ]) {
     const job={topic,pid,argv,cwd,tty};
-    const local=terminalJobUpdates(job);
-    const shared=terminalJobUpdates({...job,permissions:{deliver:'anyone'},win:{id:'win',title:'Terminal'}});
+    const local=terminalJobUpdates(/** @type {any} */ (job));
+    const shared=terminalJobUpdates(/** @type {any} */ ({...job,permissions:{deliver:'anyone'},win:{id:'win',title:'Terminal'}}));
     assert.deepEqual(local.map(u=>u.command),['exec','applyFrom']);
     assert.deepEqual(shared.map(u=>u.command),['exec','applyFrom','openWindow']);
     assert.deepEqual(local[1].input.arguments,{topic,...extra});
@@ -1429,7 +1431,7 @@ test('transient FOLD_INTERRUPTED during prepareOperation or pre-custody submit r
     lookup: async () => null,
     submit: async () => { throw Object.assign(new Error('FOLD_INTERRUPTED: waiting for content abcd'), { code: 'FOLD_INTERRUPTED' }); },
   });
-  await assert.rejects(box.send(task), err => err.unsent === true);
+  await assert.rejects(box.send(task), (/** @type {any} */ err) => err.unsent === true);
   assert.equal(box.status().unknown, false);
   assert.equal(box.status().pending, 0);
 
@@ -1462,7 +1464,7 @@ test('prepareOperation reports granular download/execution progress and flips ca
     getCommittedProc: () => base,
     refreshCommitted: async () => base,
     previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
-    prepareOperation: async (input, { onProgress, signal } = {}) => {
+    prepareOperation: async (input, /** @type {any} */ { onProgress, signal } = {}) => {
       assert.equal(signal instanceof AbortSignal, true);
       assert.equal(typeof onProgress, 'function');
       onProgress({ stage: 'downloading', detail: 'Downloading checkpoint (2.4 MB / 12 MB · 20%)…', received: 2_400_000, total: 12_000_000, fraction: 0.2 });
@@ -1521,7 +1523,7 @@ test('prepareTimeoutMs aborts a stalled prepareOperation, moves draft to suspend
     getCommittedProc: () => base,
     refreshCommitted: async () => base,
     previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
-    prepareOperation: async (input, { onProgress, signal } = {}) => {
+    prepareOperation: async (input, /** @type {any} */ { onProgress, signal } = {}) => {
       attempt += 1;
       if (attempt === 1) {
         onProgress({ stage: 'downloading', detail: 'Downloading checkpoint (128 KB)…', received: 128_000 });
@@ -1574,7 +1576,7 @@ test('active download byte progress extends prepareTimeoutMs until prepareMaxTim
     getCommittedProc: () => base,
     refreshCommitted: async () => base,
     previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
-    prepareOperation: async (input, { onProgress } = {}) => {
+    prepareOperation: async (input, /** @type {any} */ { onProgress } = {}) => {
       for (let i = 1; i <= 4; i++) {
         await new Promise(resolve => setTimeout(resolve, 25));
         onProgress({ stage: 'downloading', detail: `Downloading (${i * 25}%)…`, received: i * 100_000, total: 400_000, fraction: i * 0.25 });
@@ -1608,7 +1610,7 @@ test('cancelCommit aborts pre-sign prepareOperation cleanly without onError and 
     getCommittedProc: () => base,
     refreshCommitted: async () => base,
     previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
-    prepareOperation: async (_input, { signal } = {}) => {
+    prepareOperation: async (_input, /** @type {any} */ { signal } = {}) => {
       prepareStarted();
       signal.addEventListener('abort', () => { signalAborted = true; }, { once: true });
       return new Promise(() => {});

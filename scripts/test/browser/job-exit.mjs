@@ -9,6 +9,8 @@ const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
  * A pattern for a job's exit line in a terminal screen's text. `program` is the command the job
  * runs (`python3`, `pip`, `sqlite3`); `status` is its exit code (a number, matched whole: 7 is not
  * 70) or a regular expression's source for several (`'[1-9]'`: any failure; the default: any).
+ * @param {string} program
+ * @param {string | number} [status]
  */
 export function exitedWithStatus(program, status = '\\d+') {
   const code = typeof status === 'number' ? `${status}(?!\\d)` : status;

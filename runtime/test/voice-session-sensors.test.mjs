@@ -28,7 +28,7 @@ function locks() {
     },
   };
 }
-function environment(manager, pendingNative = null, { holdMetadata = false, consent = () => true } = {}) {
+function environment(manager, pendingNative = null, /** @type {any} */ { holdMetadata = false, consent = () => true } = {}) {
   const events = new Map(), storage = new Map(), transcripts = [], states = [], tracks = [], workers = [];
   const resourceRequests = [];
   let nativeCalls = 0, recorderStarts = 0;
@@ -47,11 +47,11 @@ function environment(manager, pendingNative = null, { holdMetadata = false, cons
     state = 'inactive'; mimeType = 'audio/webm';
     constructor(stream) { this.stream = stream; }
     start() { this.state = 'recording'; recorderStarts++; }
-    stop() { this.state = 'inactive'; queueMicrotask(() => this.onstop?.()); }
+    stop() { this.state = 'inactive'; queueMicrotask(() => /** @type {any} */ (this).onstop?.()); }
   }
   class Worker {
     constructor() { workers.push(this); }
-    postMessage(message) { if (message.action === 'init') queueMicrotask(() => this.onmessage?.({ data: { id: message.id, ready: true } })); }
+    postMessage(message) { if (message.action === 'init') queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, ready: true } })); }
     terminate() { this.terminated = true; }
   }
   class OfflineAudioContext {}

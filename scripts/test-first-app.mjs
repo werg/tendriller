@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
@@ -14,7 +13,6 @@ import { chromium, expect } from '@playwright/test';
 import { measureDetailNavigation } from './harness/detail-navigation.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
-import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
 import { chooseSeparateAccess, createLocalDispatcher, fixtureCertificate, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
   fixtureBrowserOptions, FIRST_APP_PAGE_SETTLEMENT, FIRST_APP_SETTLE_WAIT_MS } from './first-app-fixture.mjs';
 import { verifyFirstAppComposition } from './first-app-composition.mjs';
@@ -47,7 +45,7 @@ function captureSession() {
 function settleDiagnostics(target, operationId) {
   return target.evaluate(async id => {
     const call = name => window.__firstAppSession?.extensions?.call?.(name, []).catch(error => ({ error: String(error?.message ?? error) })) ?? null;
-    const operation = await window.tendril.application.backend.operations.get(id).catch(error => ({ error: String(error?.message ?? error) }));
+    const operation = await /** @type {any} */ (window.tendril.application.backend.operations.get(id)).catch(error => ({ error: String(error?.message ?? error) }));
     const inspected = operation && typeof operation.inspect === 'function' ? await operation.inspect().catch(error => ({ error: String(error?.message ?? error) })) : operation;
     const plain = value => JSON.parse(JSON.stringify(value ?? null, (_, v) => typeof v === 'bigint' ? String(v) : v));
     return { operation: plain(inspected), checkpoints: plain(await call('log.checkpointStatus')),
@@ -56,7 +54,6 @@ function settleDiagnostics(target, operationId) {
 }
 
 const root = resolve(import.meta.dirname, '..');
-const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
 const { values } = parseArgs({ options: {
   'session-archive': { type: 'string' }, 'first-app-archive': { type: 'string' },
@@ -136,13 +133,6 @@ async function files(directory) {
   return (await Promise.all(entries.map(entry => entry.isDirectory()
     ? files(join(directory, entry.name)) : [join(directory, entry.name)]))).flat();
 }
-async function packDependency(name) {
-  const path = dirname(require.resolve(`${name}/package.json`));
-  const result = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--offline', '--json',
-    '--cache', npmCache, '--pack-destination', directory, path]));
-  return join(directory, result[0].filename);
-}
-
 try {
   await mkdir(app);
   await mkdir(dirname(reportPath), { recursive: true });
@@ -436,8 +426,8 @@ try {
     const selectedCaret=values['ux-second-pass']?await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]):null;
     // How long after its author time the late note reached the log: the host's window must outlast it
     report.late_earlier_note = { submittedAfterMs: await page.evaluate(async authorTimeMs => {
-      const operation = await window.tendril.application.backend.submit({ operationId: 'late-earlier-note', authorTimeMs,
-        updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'earlier-stable-id', text: 'late earlier note'  } } }] });
+      const operation = await window.tendril.application.backend.submit(/** @type {any} */ ({ operationId: 'late-earlier-note', authorTimeMs,
+        updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'earlier-stable-id', text: 'late earlier note'  } } }] }));
       await operation.materialized();
       return Date.now() - authorTimeMs;
     }, openedAtMs) };
@@ -639,7 +629,7 @@ try {
     if(profile.page.isClosed())continue;
     const details=await Promise.race([profile.page.evaluate(async()=>{
       const text=Object.fromEntries(['connection-status','session-status','submission-status','result','operation-status','view-error','provision-status'].map(id=>[id,document.getElementById(id)?.textContent??null]));
-      let owner,transport,endpoints;try{const backend=window.tendril.application.backend;owner={applicationId:backend.applicationId,status:backend.status};const id=document.getElementById('op-id')?.value??document.getElementById('operation-id')?.value;if(id){const op=await backend.operations.get(id);if(op)owner.selectedOperation=await op.inspect();}}catch(error){owner={error:error.message};}
+      let owner,transport;try{const backend=window.tendril.application.backend;owner={applicationId:backend.applicationId,status:backend.status};const id=document.getElementById('op-id')?.value??document.getElementById('operation-id')?.value;if(id){const op=await backend.operations.get(id);if(op)owner.selectedOperation=await op.inspect();}}catch(error){owner={error:error.message};}
       try{transport=await window.tendril.transport.refresh();}catch(error){transport={error:error.message};}
       return{text,owner,transport};
     }).catch(error=>({error:error.message})),new Promise(resolve=>setTimeout(()=>resolve({error:'DIAGNOSTICS_DEADLINE'}),6000))]);

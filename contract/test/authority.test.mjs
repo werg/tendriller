@@ -11,6 +11,7 @@ test('control record hex round trips without JSON number narrowing', () => {
   }
 });
 test('runtime accepts the owned operation-set facade without ordering or recovery capabilities', async () => {
+  /** @type {any} */
   const session = { applicationId, status: { phase: 'ready', database: 'ready', connectedPeers: 0 },
     onStatus() {}, submit() {}, readView() {}, changes() {}, operations: { get() {}, retry() {}, subscribe() {} } };
   const binding = createApplicationBinding({ id: applicationId });

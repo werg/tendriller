@@ -70,7 +70,7 @@ export async function runProjectHubBench() {
       await settle(await hub.repos.upsert(r, { name: r, path: `/src/${r}`, role: r === 'tendriller' ? 'primary' : 'linked' }));
     }
     for (let m = 0; m < 3; m++) {
-      await settle(await hub.machines.report(`devbox-${m}`, { hostname: `devbox-${m}`, os: 'linux', arch: 'x64', cpuPct: 25 + m * 10, memUsedMb: 10_000, memTotalMb: 32_768, harnesses: ['claude-code', 'codex', 'antigravity'], runnerOnline: true }));
+      await settle(await hub.machines.report(`devbox-${m}`, /** @type {any} */ ({ hostname: `devbox-${m}`, os: 'linux', arch: 'x64', cpuPct: 25 + m * 10, memUsedMb: 10_000, memTotalMb: 32_768, harnesses: ['claude-code', 'codex', 'antigravity'], runnerOnline: true })));
     }
 
     const sessionLatencies = [];

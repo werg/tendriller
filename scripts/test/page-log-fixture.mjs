@@ -69,7 +69,7 @@ export function memorySignalSockets(service) {
     }
     send(text) {
       if (this.readyState !== 1) throw new Error('InvalidStateError: the socket is not open');
-      const message = decodeLogWire(String(text));
+      const /** @type {any} */ message = decodeLogWire(String(text));
       if (this.#state === null) {
         service.authorizeSignalWatch(message).then(answer => {
           this.#state = { logId: message.logId, signerHex: answer.signerHex, signerId: answer.signerId, ring: answer.ring };
@@ -102,7 +102,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const signalSockets = memorySignalSockets(service);
-  const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
   let logId = null;
   const fetch = async (input, init = {}) => {
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
@@ -119,6 +119,12 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
      * the log with `imports`, `topics` and `groups`, private unless `privateLog: false`. A device
      * syncs when told to (`syncAll`, `app.sync()`), or every `syncIntervalMs`.
      */
+    /**
+     * @param {{ account?: string | null, imports?: Record<string, string>, topics?: Record<string, any>, groups?: Record<string, any>,
+     *   definition?: any, privateLog?: boolean, store?: any, syncIntervalMs?: number, peers?: any, fetchIce?: () => Promise<unknown>,
+     *   gate?: { paused?: boolean, refused?: number }, requests?: string[], wrapFetch?: (f: any) => any }} [options]
+     * @returns {Promise<import('./helpers/log-page-host.mjs').TestPage>}
+     */
     async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0, peers, fetchIce, gate, requests, wrapFetch = f => f } = {}) {
       // `wrapFetch(fetch)` sees this device's calls to the log service (the lazy conformance tests
       // count them). `gate.paused` refuses this device's fact pulls from the service (as Chronolog's
@@ -132,7 +138,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
       } : fetch;
       const page = await openLogPage({
         // The host anchors the log (as a page's host does), with windows short enough for tests
-        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: wrapFetch(gated), signals: signalSockets.Socket, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: wrapFetch(gated), signals: /** @type {any} */ (signalSockets.Socket), syncIntervalMs,
         ...(peers !== undefined ? { peers } : {}),
         // The page host's ICE policy (`peers/ice`): none here, unless a test gives one
         fetchIce: fetchIce ?? (async () => ({ iceServers: [], turnEnabled: false, sfuAvailable: false, expiresAtMs: Date.now() + 3_600_000 })),

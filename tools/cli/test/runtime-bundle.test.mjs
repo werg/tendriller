@@ -60,7 +60,7 @@ test('one default browser SDK covers the starter page and Worker imports without
     if (name === 'commons') paths.push('processes.mjs');
     if (name === 'notes') paths.push('evidence.mjs');
     if (name === 'verified-poll') paths.push('view.mjs');
-    const files = new Map(await Promise.all(paths.map(async path => ['page/' + path, await readFile(join(dir, path))])));
+    const files = new Map(/** @type {any} */ (await Promise.all(paths.map(async path => ['page/' + path, await readFile(join(dir, path))]))));
     const built = await buildRuntimePage({ runtime: sdk, params: { ...params, workerEntry: null }, files, esbuild });
     for (const path of ['page.mjs', 'worker.mjs']) {
       const script = text(built.get(path));
@@ -86,13 +86,13 @@ test('parallel page and worker builds reuse the SDK and never resolve the Worker
     assert.ok(mapped.external);
     return { outputFiles: [{ path: '/dist/' + name + '.mjs', contents: bytes(mapped.path) }] };
   } };
-  const output = await buildRuntimePage({ runtime, params, files, esbuild });
+  const output = await buildRuntimePage({ runtime, params, files, esbuild: /** @type {any} */ (esbuild) });
   assert.equal(text(output.get('worker.mjs')), './runtime/sdk-2.mjs');
   const html = text(output.get('index.html'));
   assert.ok(html.indexOf('type="importmap"') < html.indexOf('type="module"'));
   assert.equal(output.get('runtime/sdk-1.mjs'), runtime.files.get('runtime/sdk-1.mjs'));
   assert.equal(text(output.get('configuration.json')), '{\n  "a": 2,\n  "b": 1\n}\n');
-  await assert.rejects(buildRuntimePage({ runtime, params: { ...params, protocol: PAGE_BUILD_PROTOCOL }, files, esbuild }),
+  await assert.rejects(buildRuntimePage({ runtime, params: { ...params, protocol: PAGE_BUILD_PROTOCOL }, files, esbuild: /** @type {any} */ (esbuild) }),
     { code: 'page_build_protocol' });
 });
 

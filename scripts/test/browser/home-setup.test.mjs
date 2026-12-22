@@ -15,7 +15,7 @@ test('a device that asked to join is let in only after an explicit approval, on 
       const page=await browser.newPage({viewport});
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       await page.evaluate(async()=>{
-        const {approveHomeDevice}=await import('/setup.mjs');
+        const {approveHomeDevice}=await import(/** @type {any} */ ('/setup.mjs'));
         window.calls=[];window.requests=[];
         const session={extensions:{call:async(name,args)=>{window.calls.push([name,...args]);return name==='homePages.approve'?true:{phase:'admitted'};}}};
         window.start=request=>{window.requests.push(approveHomeDevice(session,request).then(value=>({value}),error=>({error:error.message})));};

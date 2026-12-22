@@ -7,6 +7,13 @@ import { homeSealSlot } from './home-seal.mjs';
 
 // Windows short enough for finality within a test, long enough that a write pushed after its
 // local fold still reaches the host's signer in time (a shorter window refuses it as late).
+/** @typedef {import('../../../session/log-page.mjs').OpenedLogPage} Opened */
+/**
+ * A device as the tests read it: its session is `any`, as topic state, query answers and extension
+ * results are whatever the page's reducers and extensions return.
+ * @typedef {Omit<Opened, 'app'> & { app: any }} TestPage
+ */
+/** @type {(options: Parameters<typeof openPage>[0]) => Promise<TestPage>} */
 export const openLogPage = options => openPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, ...options });
 
 // A device that may admit seals the page keys to new members as soon as it folds their admission
@@ -60,7 +67,7 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
   // The owner's Home inbox key (set by a test) and the page's Home seal the host keeps
   let homeInbox = null;
   const homeSeal = homeSealSlot();
-  const fetchAs = (account, { role } = {}) => async (input, init = {}) => {
+  const fetchAs = (account, /** @type {any} */ { role } = {}) => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {

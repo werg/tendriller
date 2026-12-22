@@ -649,7 +649,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         // `room`: what the scratchpad kept for its signer goes to the room, by the rules of every
         // shared window (guests who may write processes type into it and fork it, 596751b6)
         permissions: control === 'room'
-          ? roomProcessPermissions(guests, processPermissions(proc.permissions, 'owner', 'writers')) : proc.permissions,
+          ? roomProcessPermissions(guests, /** @type {any} */ (processPermissions(proc.permissions, 'owner', 'writers'))) : proc.permissions,
         runFirstQuantum: false,
         initialCheckpointRoot: proc.checkpointRoot, initialRamRoot: proc.ramRoot, initialFrame: proc.frame,
         initialStdout: String(proc.stdout ?? '').slice(-8192),

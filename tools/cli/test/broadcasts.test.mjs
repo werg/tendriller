@@ -105,7 +105,7 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
   // Local stdio MCP exposes system_broadcasts tool so the agent decides how to act.
   const mcpRes = await handleStdioMcpMessage({
     list: async () => [],
-    broadcasts: async ({ acknowledgeId } = {}) => acknowledgeId
+    broadcasts: async (/** @type {any} */ { acknowledgeId } = {}) => acknowledgeId
       ? acknowledgeWorkspaceBroadcast(workspace, acknowledgeId)
       : syncWorkspaceBroadcasts(workspace),
   }, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'system_broadcasts', arguments: {} } });
@@ -114,7 +114,7 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
   // Acknowledging removes it from active() without deleting history.
   const ackRes = await handleStdioMcpMessage({
     list: async () => [],
-    broadcasts: async ({ acknowledgeId } = {}) => acknowledgeId
+    broadcasts: async (/** @type {any} */ { acknowledgeId } = {}) => acknowledgeId
       ? acknowledgeWorkspaceBroadcast(workspace, acknowledgeId)
       : syncWorkspaceBroadcasts(workspace),
   }, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'system_broadcasts', arguments: { acknowledgeId: upgradeNotice.payload.id } } });
@@ -271,9 +271,9 @@ test('workspace MCP notices keep the release cut and host signature in separate 
     title: 'Host maintenance', summary: '', body: 'Local maintenance details', docs_url: null, action: null, match: null,
     dismissible: true, created_at: Date.now() - 1000, expires_at: null, superseded_by: null,
   }, privateKey);
-  const cut = await log.publish({ ['advisory/' + id]: {
+  const cut = /** @type {any} */ (await log.publish({ ['advisory/' + id]: {
     id, kind: 'security', severity: 'critical', title: 'Channel security release', body: 'Release notes', audiences: ['mcp'],
-  } });
+  } }));
   let offline = false;
   let requests = 0;
   const fetcher = async (input, init) => {

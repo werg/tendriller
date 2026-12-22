@@ -19,24 +19,24 @@ function sharedLocks() {
     get held() { return !!owner; },
   };
 }
-function environment({ locks = sharedLocks(), consent = () => true, media, metadata, autoInit = true, delayedEnd = false,
+function environment(/** @type {any} */ { locks = sharedLocks(), consent = () => true, media, metadata, autoInit = true, delayedEnd = false,
   onTranscript, onStatus } = {}) {
   const workers = [], recorders = [], tracks = [], recognizers = [], consents = [], statuses = [], transcripts = [], spoken = [], fetches = [];
   const settings = new Map(), listeners = new Map(), timers = new Map(); let serial = 0, prompts = 0;
   const clock = { setTimeout(fn, ms) { const id = ++serial; timers.set(id, { fn, ms }); return id; }, clearTimeout(id) { timers.delete(id); } };
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
-  const window = Object.assign(new EventTarget(), { ...clock, speechSynthesis: {
+  const window = /** @type {any} */ (Object.assign(new EventTarget(), { ...clock, speechSynthesis: {
     speaking: false, cancel() {}, speak(utterance) { spoken.push({ text: utterance.text, activeMicrophones: tracks.filter(track => track.readyState === 'live').length }); },
-  } });
+  } }));
   class Recognition {
     processLocally = false; results = []; started = false; aborted = false;
     constructor() { recognizers.push(this); }
-    start() { this.started = true; this.onstart?.(); }
-    abort() { this.aborted = true; if (!delayedEnd) this.onend?.(); }
+    start() { this.started = true; /** @type {any} */ (this).onstart?.(); }
+    abort() { this.aborted = true; if (!delayedEnd) /** @type {any} */ (this).onend?.(); }
     heard(transcript) {
       const resultIndex = this.results.length;
       this.results.push({ isFinal: true, 0: { transcript } });
-      this.onresult?.({ resultIndex, results: this.results });
+      /** @type {any} */ (this).onresult?.({ resultIndex, results: this.results });
     }
     static async available() { return 'available'; }
     static async install() { return true; }
@@ -52,7 +52,7 @@ function environment({ locks = sharedLocks(), consent = () => true, media, metad
     respond(action, result = {}) {
       const message = this.messages.findLast(item => item.action === action);
       assert.ok(message, `Missing worker ${action}`);
-      this.onmessage?.({ data: { id: message.id, ...result } });
+      /** @type {any} */ (this).onmessage?.({ data: { id: message.id, ...result } });
     }
     terminate() { this.terminated = true; }
   }
@@ -62,7 +62,7 @@ function environment({ locks = sharedLocks(), consent = () => true, media, metad
     start() { this.state = 'recording'; }
     stop() {
       this.state = 'inactive';
-      queueMicrotask(() => { this.ondataavailable?.({ data: new Blob(['utterance']) }); this.onstop?.(); });
+      queueMicrotask(() => { /** @type {any} */ (this).ondataavailable?.({ data: new Blob(['utterance']) }); /** @type {any} */ (this).onstop?.(); });
     }
   }
   const stream = () => {
@@ -76,7 +76,7 @@ function environment({ locks = sharedLocks(), consent = () => true, media, metad
   const runtime = { identity: { page: 'page', base: 'https://example.test/page/' },
     assetUrl: name => `https://example.test/runtime/${name}`,
     on(type, listener) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(listener); return () => listeners.get(type).delete(listener); } };
-  const context = { window, document, navigator: { language: 'en-US', locks,
+  const context = /** @type {any} */ ({ window, document, navigator: { language: 'en-US', locks,
       mediaDevices: { getUserMedia: async () => { prompts++; return media ? media(stream) : stream(); } } },
     location: { href: runtime.identity.base }, isSecureContext: true, ...clock,
     Error, TypeError, DOMException, AbortController, URL, Blob, Float32Array, Worker, MediaRecorder, OfflineAudioContext, queueMicrotask,
@@ -86,7 +86,7 @@ function environment({ locks = sharedLocks(), consent = () => true, media, metad
       fetches.push({ url, options });
       return metadata ? metadata(options) : { ok: true, json: async () => ({ features: structuredClone(RUNTIME_FEATURES) }) };
     },
-  };
+  });
   runInNewContext(built.outputFiles[0].text, context);
   const voice = context.Voice.createVoice(runtime, {
     consent(request) { consents.push(request); return consent(request); },
@@ -117,7 +117,7 @@ test('session consent reuses approval across recordings while prompt mode reques
 
 test('stopping during resource loading prevents a late worker or microphone', async () => {
   let resolve;
-  const env = environment({ metadata: () => new Promise(done => { resolve = done; }) });
+  const env = environment(/** @type {any} */ ({ metadata: () => new Promise(done => { resolve = done; }) }));
   const pending = env.voice.startCapture(); await tick(); assert.equal(env.fetches.length, 1);
   env.voice.stop(); assert.equal(env.fetches[0].options.signal.aborted, true);
   resolve({ ok: true, json: async () => ({ features: structuredClone(RUNTIME_FEATURES) }) });
@@ -135,7 +135,7 @@ test('stopping while the worker initializes terminates setup and releases an uno
 
 test('a cancelled late microphone permission keeps all adapters excluded until its stream is stopped', async () => {
   const locks = sharedLocks(); let grant;
-  const first = environment({ locks, media: stream => new Promise(resolve => { grant = () => resolve(stream()); }) });
+  const first = environment(/** @type {any} */ ({ locks, media: stream => new Promise(resolve => { grant = () => resolve(stream()); }) }));
   const other = environment({ locks });
   const pending = first.voice.startCapture(); await tick(); assert.equal(first.prompts, 1); assert.equal(locks.held, true);
   first.voice.stop(); await pending; await tick(); assert.equal(locks.held, true);
@@ -168,7 +168,7 @@ test('recognizer restart after a completed stop does not race its own Web Lock r
 
 test('settings mutation during consent cannot change local recognition into a network provider', async () => {
   let decide;
-  const env = environment({ consent: () => new Promise(resolve => { decide = resolve; }) });
+  const env = environment({ consent: () => /** @type {any} */ (new Promise(resolve => { decide = resolve; })) });
   const settings = { phrase: 'Hey Tendril', mode: 'local' };
   const pending = env.voice.startWake(settings); await tick();
   settings.phrase = 'Different Phrase'; settings.mode = 'browser';
@@ -192,7 +192,7 @@ test('throwing consent, transcript, and status callbacks cannot retain microphon
   const denied = environment({ consent: () => { throw new Error('consent failed'); } });
   assert.equal(await denied.voice.startWake({ phrase: 'Hey Tendril', mode: 'browser' }), false);
   assert.equal(denied.locks.held, false); assert.equal(denied.recognizers.length, 0); denied.voice.dispose();
-  const env = environment({ onTranscript: () => { throw new Error('page callback failed'); }, onStatus: () => { throw new Error('UI observer failed'); } });
+  const env = environment(/** @type {any} */ ({ onTranscript: () => { throw new Error('page callback failed'); }, onStatus: () => { throw new Error('UI observer failed'); } }));
   assert.equal(await env.voice.startWake({ phrase: 'Hey Tendril', mode: 'browser' }), true);
   env.recognizers.at(-1).heard('Hey Tendril, command'); await tick();
   assert.equal(env.voice.listening, false); assert.equal(env.voice.microphoneActive, false); assert.equal(env.locks.held, false);

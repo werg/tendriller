@@ -31,7 +31,7 @@ const SCRIPTS = {
       state: async client => (await client.query('notes', null)).value.map(note => [note.id, note.text, note.source?.reference?.id ?? null]),
       folded: state => state.some(([id, , refId]) => id === 'n2' && refId === ref.id),
       open: async client => (await client.query('notes', null)).value.length,
-      interact: async (client, page) => (await page.app.content.get(ref)).byteLength,
+      interact: async (_client, page) => (await page.app.content.get(ref)).byteLength,
     };
   },
   async session({ actor }) {

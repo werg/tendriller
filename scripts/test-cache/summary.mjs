@@ -22,7 +22,7 @@ const short = id => (id ?? 'unknown').slice(0, 12);
 function findFiles(dir, name) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true, recursive: true })
-    .filter(entry => entry.isFile() && entry.name === name).map(entry => join(entry.parentPath ?? entry.path, entry.name)).sort();
+    .filter(entry => entry.isFile() && entry.name === name).map(entry => join(entry.parentPath ?? /** @type {any} */ (entry).path, entry.name)).sort();
 }
 
 /** Check coverage and outcomes; returns `{ problems, rows }`. */
@@ -100,7 +100,7 @@ function main(argv) {
     for (const dir of [args.reports, ...args.entries]) {
       if (!existsSync(dir)) continue;
       for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
-        const parent = entry.parentPath ?? entry.path;
+        const parent = entry.parentPath ?? /** @type {any} */ (entry).path;
         if (!entry.isFile() || !/^[0-9a-f]{64}\.json$/.test(entry.name) || !parent.endsWith('entries')) continue;
         mkdirSync(store.entriesDir, { recursive: true });
         copyFileSync(join(parent, entry.name), join(store.entriesDir, entry.name));

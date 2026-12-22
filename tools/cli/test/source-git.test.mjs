@@ -14,7 +14,6 @@ import { connectPageOwner } from '@tendriller/core/native-owner';
 import { createSourceRepo } from '@tendriller/core/source';
 import { checkoutSourceToDirectory, commitDirectoryToSource, exportSourceToDirectory, mirrorSourceWithGitRemote, runGitRemoteHelper, stageGitRelease } from '../lib/source-git.mjs';
 import { listTools, serveStdioMcp } from '../lib/mcp-stdio.mjs';
-import { runSessionCommand } from '../lib/session.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const env = { GIT_AUTHOR_NAME: 'Alice Dev', GIT_AUTHOR_EMAIL: 'alice@example.com', GIT_COMMITTER_NAME: 'Alice Dev', GIT_COMMITTER_EMAIL: 'alice@example.com', GIT_CONFIG_NOSYSTEM: '1', HOME: tmpdir() };
@@ -59,7 +58,7 @@ async function helper(session, cwd, lines, options = {}) {
   let out = '', err = '';
   stdout.on('data', chunk => { out += chunk; });
   stderr.on('data', chunk => { err += chunk; });
-  const done = runGitRemoteHelper({ remoteName: 'origin', remoteUrl: 'tendril://page/notes', stdin, stdout, stderr, cwd, withTargetSession: (_target, fn) => fn(session), ...options });
+  const done = runGitRemoteHelper(/** @type {any} */ ({ remoteName: 'origin', remoteUrl: 'tendril://page/notes', stdin, stdout, stderr, cwd, withTargetSession: (_target, fn) => fn(session), ...options }));
   stdin.end(lines.join('\n') + '\n\n');
   await done;
   return { out, err };

@@ -18,7 +18,7 @@ import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import {
   adoptDesign, mountAppShell, mountSheet, mountCollection, mountSmartInput, localSuggestions,
-  emptyState, identityChip, setIdentityResolver, toast, confirmInPlace, whatsThis, badge, chip, el, icon, renderValue,
+  emptyState, setIdentityResolver, toast, confirmInPlace, whatsThis, chip, el, icon, renderValue,
 } from '@tendriller/kit/ui/design';
 
 // A shared stock list: bins with counts, moves between them, and a short history of moves. Every bin opens on its
@@ -505,7 +505,7 @@ void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.s
 try {
   attachment = await openBrowserOwner({
     workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, configuration,
-    requiresDedicatedWorker: true, context: { viewId }, timeoutMs: 30_000,
+    context: { viewId }, timeoutMs: 30_000,
     // Transient failures (host unreachable, 429, 5xx, timeouts) retry by themselves.
     onRetry: ({ delayMs }) => { retryNotice = `Can’t reach the server. Trying again in ${Math.ceil(delayMs / 1000)} s; your drafts stay on this device.`; renderConnection(); },
   });

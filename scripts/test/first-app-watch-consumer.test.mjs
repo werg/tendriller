@@ -35,7 +35,7 @@ test('the consumer accepts the real watch stream as the settled history grows', 
       if (!signal.aborted) yield { kind: 'materialized' };
       await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
     },
-    async history({ cursor } = {}) {
+    async history(/** @type {{ cursor?: any }} */ { cursor } = {}) {
       const from = cursor === undefined ? 0 : Number(cursor);
       return { commands: settled.slice(from), next: String(settled.length), more: false };
     } };

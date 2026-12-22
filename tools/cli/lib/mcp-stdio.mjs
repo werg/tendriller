@@ -2,7 +2,6 @@ import { RELEASE_ADVISORY_ID } from './release-channels.mjs';
 // Local stdio MCP server for coding agents. JSON-RPC 2.0 over newline-delimited
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
-import { buildTools } from './sandbox-build.mjs';
 import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
 import { handleMcpBuildTool, isMcpBuildTool, unifiedBuildTools } from './mcp-build-handlers.mjs';
@@ -669,7 +668,7 @@ export async function listTools() {
   return [...TOOLS, ...sourceToolDescriptors({ page: PAGE })];
 }
 export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool : { ...tool, inputSchema: { ...tool.inputSchema,
-  properties: { page: PAGE, ...tool.inputSchema.properties }, required: ['page', ...(tool.inputSchema.required ?? [])] } });
+  properties: { page: PAGE, ...tool.inputSchema.properties }, required: ['page', ...(/** @type {{ required?: string[] }} */ (tool.inputSchema).required ?? [])] } });
 
 async function observationOf(session, operationId) {
   const operation = await session.operations.get(operationId);
@@ -813,7 +812,7 @@ async function seedLocalListenStateIfNeeded(session, { includeAgentsChannel = fa
   return state;
 }
 
-async function listenForLocalMessages({ session, page, after, timeoutSeconds, includeAgentsChannel = false, signal }) {
+async function listenForLocalMessages(/** @type {{ session: any, page: any, after?: any, timeoutSeconds?: any, includeAgentsChannel?: boolean, signal?: AbortSignal }} */ { session, page, after, timeoutSeconds, includeAgentsChannel = false, signal }) {
   const startedAt = Date.now();
   const waitSec = clampListenSeconds(timeoutSeconds, STDIO_LISTEN_DEFAULT_SECONDS, STDIO_LISTEN_MAX_SECONDS);
   const selfKeys = [session?.identity?.publicKey, session?.publicKeyHex].filter(Boolean);
@@ -895,7 +894,7 @@ async function listenForLocalMessages({ session, page, after, timeoutSeconds, in
     } else {
       // Fallback polling when a session mock/implementation does not expose `changes()`.
       while (!waitSignal.aborted) {
-        await new Promise((resolve) => {
+        await new Promise((/** @type {(value?: unknown) => void} */ resolve) => {
           const timer = setTimeout(resolve, 250);
           waitSignal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
         });
@@ -928,7 +927,7 @@ async function listenForLocalMessages({ session, page, after, timeoutSeconds, in
 }
 
 /** `pages` = { list(), open(page, { signal }) -> { session, notify? } }; attachments are cached by the caller. */
-export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
+export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const id = message?.id ?? null;
   const ok = result => ({ jsonrpc: '2.0', id, result });
   const err = (code, msg) => ({ jsonrpc: '2.0', id, error: { code, message: msg } });
@@ -1218,7 +1217,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           async dryRunReducer(path, source) {
             const { checkReducerModule } = await import('./reducer-publish.mjs');
             const dry = await checkReducerModule({ specifier: `@app/${path}`, source });
-            if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+            if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${/** @type {{ error?: string }} */ (dry).error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
           },
         }));
       }
@@ -1274,7 +1273,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
 }
 
 // Read bounded frames rather than letting readline retain an unbounded line.
-export async function serveStdioMcp(pages, { input = process.stdin, output = process.stdout, signal, handle = handleStdioMcpMessage } = {}) {
+export async function serveStdioMcp(pages, /** @type {{ input?: import('node:stream').Readable, output?: NodeJS.WritableStream, signal?: AbortSignal, handle?: typeof handleStdioMcpMessage }} */ { input = process.stdin, output = process.stdout, signal, handle = handleStdioMcpMessage } = {}) {
   const active = new Map(), pending = new Set();
   const disconnected = new AbortController();
   const lifetime = AbortSignal.any([disconnected.signal, ...(signal ? [signal] : [])]);

@@ -20,7 +20,7 @@ test('timeouts and recorded errors fail without depending on an optional failure
 });
 
 test('desktop interactions only accept local URLs and explicit scenarios', async () => {
-  const { localUrl, runBench } = await import('../bench/desktop-interactions.mjs');
+  const { localUrl, runBench } = /** @type {any} */ (await import('../bench/desktop-interactions.mjs'));
   assert.equal(localUrl('https://room.pages.localhost:19871/s/demo/').port, '19871');
   assert.equal(localUrl('http://127.0.0.1:8000').hostname, '127.0.0.1');
   for (const url of ['https://localhost.example.com', 'https://localhost@public.example', 'https://fakelocalhost', 'file:///tmp/index.html']) {

@@ -8,10 +8,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
-import { admissionExtensions } from '../../session/log-admission.mjs';
-import { privateReleaseExtensions, resolveEncryptedBranch } from '../../session/private-publication.mjs';
+import { admissionExtensions as logAdmissionExtensions } from '../../session/log-admission.mjs';
+import { privateReleaseExtensions as logPrivateReleaseExtensions, resolveEncryptedBranch } from '../../session/private-publication.mjs';
 import { inviteLinkHint } from '../../docs/tutorial/shared/helpers/access-feedback.mjs';
 import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
+
+// The extensions' methods answer `unknown`; these tests read their answers.
+/** @typedef {{ methods: Record<string, (...args: any[]) => any> }} Extensions */
+const admissionExtensions = /** @type {(...args: Parameters<typeof logAdmissionExtensions>) => Extensions} */ (logAdmissionExtensions);
+const privateReleaseExtensions = /** @type {(...args: Parameters<typeof logPrivateReleaseExtensions>) => Extensions} */ (logPrivateReleaseExtensions);
 
 /** Everything a device sends the host: each request's URL, headers and body, as text. */
 function recorded(fetch, sent) {

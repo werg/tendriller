@@ -69,7 +69,7 @@ function installReleaseArchive(dist, component, name, nodeModules, keep = noDevJ
 }
 
 /** The npm tarball of `name`, at the exact version and SRI integrity package-lock.json records. */
-async function npmTarball(lock, name, { cacheDirectory, fetcher = globalThis.fetch } = {}) {
+async function npmTarball(lock, name, /** @type {{ cacheDirectory?: string, fetcher?: typeof fetch }} */ { cacheDirectory, fetcher = globalThis.fetch } = {}) {
   const entry = lock.packages?.[`node_modules/${name}`];
   if (!entry?.resolved || !/^sha512-/u.test(entry.integrity ?? '')) throw fail('sea_lock_missing', `package-lock.json does not record ${name} with a resolved URL and sha512 integrity.`);
   const expected = Buffer.from(entry.integrity.slice(7), 'base64').toString('hex');
@@ -85,7 +85,7 @@ async function npmTarball(lock, name, { cacheDirectory, fetcher = globalThis.fet
 }
 
 /** The runtime tree the executable embeds: verified release archives, then the third-party dependencies they declare, verified against the lock. Oxc Wasm (`tendril-build.wasm`) replaces `esbuild-wasm` in the standalone SEA binary by default. */
-export async function stageSeaRuntime({ dist, components, lock, directory, cacheDirectory, fetcher, includeEsbuild = false }) {
+export async function stageSeaRuntime(/** @type {{ dist?: any, components?: any, lock?: any, directory?: string, cacheDirectory?: string, fetcher?: typeof fetch, includeEsbuild?: boolean }} */ { dist, components, lock, directory, cacheDirectory, fetcher, includeEsbuild = false }) {
   const nodeModules = join(directory, 'node_modules');
   mkdirSync(nodeModules, { recursive: true });
   writeFileSync(join(directory, 'package.json'), JSON.stringify({ name: 'tendriller-sea-runtime', private: true, type: 'module' }, null, 2) + '\n');
@@ -129,7 +129,7 @@ function packDirectory(directory) {
  * third-party notices. `nodeBinary` is the verified Node binary (see fetchPinnedNode); it is the one the SEA blob is generated
  * with when it runs on this machine, otherwise this machine's Node must be exactly the pinned version.
  */
-export async function buildSeaAsset({ root, dist, output = dist, version, platform, components, nodeBinary, pin = readSeaNodePin(), cacheDirectory, fetcher }) {
+export async function buildSeaAsset(/** @type {{ root?: string, dist?: string, output?: string, version?: any, platform?: string, components?: any, nodeBinary?: any, pin?: any, cacheDirectory?: string, fetcher?: typeof fetch }} */ { root, dist, output = dist, version, platform, components, nodeBinary, pin = readSeaNodePin(), cacheDirectory, fetcher }) {
   const spec = SEA_PLATFORMS[platform];
   if (!spec) throw fail('sea_platform_unknown', `Unknown SEA platform ${platform}.`);
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
@@ -181,7 +181,7 @@ export async function buildSeaAsset({ root, dist, output = dist, version, platfo
 }
 
 /** Build the asset for every pinned platform (or `only`), returning the component records for the release manifest. */
-export async function buildSeaAssets({ root = resolve(import.meta.dirname, '..'), dist = join(root, 'dist'), output = dist, version, components, only, ...rest }) {
+export async function buildSeaAssets(/** @type {{ root?: string, dist?: string, output?: string, version?: any, components?: any, only?: string[], cacheDirectory?: string, fetcher?: typeof fetch }} */ { root = resolve(import.meta.dirname, '..'), dist = join(root, 'dist'), output = dist, version, components, only, ...rest }) {
   const pin = readSeaNodePin();
   const cacheDirectory = rest.cacheDirectory ?? join(root, '.cache', 'sea');
   const built = [];

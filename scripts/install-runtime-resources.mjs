@@ -42,7 +42,7 @@ export function declaredRuntimeResources(manifest, registry = RUNTIME_RESOURCES)
   });
 }
 
-export async function uploadRuntimeFile({ bucket, key, path, type, remote = false, configPath, jurisdiction, persistTo }) {
+export async function uploadRuntimeFile(/** @type {{ bucket: string, key: string, path: string, type: string, remote?: boolean, configPath?: string, jurisdiction?: string, persistTo?: string }} */ { bucket, key, path, type, remote = false, configPath, jurisdiction, persistTo }) {
   if (!/^[a-z0-9-]+$/.test(bucket ?? '')) throw Error('Pass an R2 bucket name');
   const args = [join(root, 'node_modules/wrangler/bin/wrangler.js'), 'r2', 'object', 'put',
     `${bucket}/${key}`, '--file', path, '--content-type', type,
@@ -72,7 +72,7 @@ function matchesIntegrity(bytes, resource) {
   return true;
 }
 
-export async function installRuntimeResources({ bucket, manifest, registry = RUNTIME_RESOURCES,
+export async function installRuntimeResources(/** @type {{ bucket: string, manifest: any, registry?: any, remote?: boolean, configPath?: string, jurisdiction?: string, cacheDir?: string, fetcher?: typeof fetch, upload?: typeof uploadRuntimeFile, needed?: (key: string) => boolean }} */ { bucket, manifest, registry = RUNTIME_RESOURCES,
   remote = false, configPath, jurisdiction, cacheDir, fetcher = fetch, upload = uploadRuntimeFile, needed = () => true }) {
   if (!/^[a-z0-9-]+$/.test(bucket ?? '')) throw Error('Pass an R2 bucket name');
   const resources = declaredRuntimeResources(manifest, registry).filter(resource => needed(resource.url.slice('_tendril/'.length)));

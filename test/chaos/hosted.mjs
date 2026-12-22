@@ -143,7 +143,7 @@ export const HOSTED_EXECUTORS = {
     return { notes: rows.length, events, ms: Date.now() - started, violations };
   },
 
-  async 'open.fill'(world, runtime, params) {
+  async 'open.fill'(world, _runtime, params) {
     const at = Date.now();
     const batch = params.items.map(item => ({ operationId: item.operation, command: 'putNote', input: { noteId: item.operation, text: item.text } }));
     try {

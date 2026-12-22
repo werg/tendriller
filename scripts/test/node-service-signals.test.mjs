@@ -31,7 +31,7 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
     const a = await open(owner);
     await a.sync();
     await a.admitMember({ principalHex: bob.publicKeyHex, role: 'writer' });
-    const b = await open(bob);
+    const /** @type {any} */ b = await open(bob);
     try {
       await b.sync();
       // Both watches are up once a signal from one reaches the other
@@ -81,7 +81,7 @@ test('signals travel over the Node signal socket only: a dropped socket reconnec
     const a = await open(owner, host);
     await a.sync();
     await a.admitMember({ principalHex: bob.publicKeyHex, role: 'writer' });
-    const b = await open(bob, connect());
+    const /** @type {any} */ b = await open(bob, connect());
     try {
       await b.sync();
       assert.equal(a.signals.canSend, true);

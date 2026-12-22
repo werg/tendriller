@@ -26,7 +26,7 @@ test('trusted contacts: set up, cancel a request, approve as a helper, recover a
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       // The owner: two accepted contacts, one invited, nothing on the log yet; then a request from a device
       await page.evaluate(async () => {
-        const { mountTrustedContacts } = await import('/contacts.mjs');
+        const { mountTrustedContacts } = await import(/** @type {any} */ ('/contacts.mjs'));
         const hour = 3_600_000, now = Date.now();
         window.calls = [];
         const state = {
@@ -93,7 +93,7 @@ test('trusted contacts: set up, cancel a request, approve as a helper, recover a
 
       // A device that lost access: ask, show the code and who to ask, then finish once enough approved
       await page.evaluate(async () => {
-        const { mountRecoveryRequest } = await import('/contacts.mjs');
+        const { mountRecoveryRequest } = await import(/** @type {any} */ ('/contacts.mjs'));
         const root = document.getElementById('root');
         root.replaceChildren();
         const hour = 3_600_000;

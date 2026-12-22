@@ -29,7 +29,7 @@ export async function observeReceipt(reader, expected, signal) {
   } finally { wake.close(); }
 }
 
-export function deliveryTracker({wait, progress, signal, reader, attachMs, readerSetupMs} = {}) {
+export function deliveryTracker(/** @type {{ wait?: string, progress?: any, signal?: AbortSignal, reader?: any, attachMs?: number, readerSetupMs?: number }} */ {wait, progress, signal, reader, attachMs, readerSetupMs} = {}) {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now()-started);
   const state = {local:'pending', publication:'unconfirmed', observed:false,attachMs,readerSetupMs};

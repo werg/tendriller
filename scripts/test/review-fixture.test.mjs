@@ -32,8 +32,8 @@ test('the retained workspace is the only cleanup handle: its agent credential, s
 
 test('failed setup child cleanup recovers its already-retained workspace without creating again', async t => {
   const calls = [];
-  const errors = await cleanupFixturePage({ project: project(t), origin, creationAttempted: true,
-    fetch: async (url, options) => { calls.push({ url, options }); return Response.json({ deleted: true }); } });
+  const errors = await cleanupFixturePage(/** @type {any} */ ({ project: project(t), origin, creationAttempted: true,
+    fetch: async (url, options) => { calls.push({ url, options }); return Response.json({ deleted: true }); } }));
   assert.deepEqual(errors, []); assert.equal(calls.length, 2);
   assert.equal(calls[0].url, handle.api); assert.equal(calls[0].options.method, 'DELETE');
   assert.equal(calls[0].options.redirect, 'error');
@@ -43,14 +43,14 @@ test('failed setup child cleanup recovers its already-retained workspace without
 
 test('an agent registered without a page is revoked, and a missing workspace or cross-origin handle sends nothing', async t => {
   const calls = [];
-  assert.deepEqual(await cleanupFixturePage({ project: project(t, { page: false }), origin, creationAttempted: true,
-    fetch: async (url, options) => { calls.push({ url, method: options.method }); return new Response(null, { status: 204 }); } }), []);
+  assert.deepEqual(await cleanupFixturePage(/** @type {any} */ ({ project: project(t, { page: false }), origin, creationAttempted: true,
+    fetch: async (url, options) => { calls.push({ url, method: options.method }); return new Response(null, { status: 204 }); } })), []);
   assert.deepEqual(calls, [{ url: origin + '/api/agent', method: 'DELETE' }]);
   let requests = 0;
   const fetch = async () => { requests++; throw Error('must not send'); };
-  const unknown = await cleanupFixturePage({ project: project(t, { credential: false }), origin, creationAttempted: true, fetch });
+  const unknown = await cleanupFixturePage(/** @type {any} */ ({ project: project(t, { credential: false }), origin, creationAttempted: true, fetch }));
   assert.match(unknown[0], /outcome is unknown/);
-  const wrong = await cleanupFixturePage({ project: project(t), origin: 'https://another.example', creationAttempted: true, fetch });
+  const wrong = await cleanupFixturePage(/** @type {any} */ ({ project: project(t), origin: 'https://another.example', creationAttempted: true, fetch }));
   assert.match(wrong[0], /no cleanup request/); assert.equal(requests, 0);
   assert(!JSON.stringify([...unknown, ...wrong]).includes(token));
 });
@@ -58,9 +58,9 @@ test('an agent registered without a page is revoked, and a missing workspace or 
 test('no attempted creation needs no cleanup, while failed deletion remains explicitly incomplete', async t => {
   let requests = 0;
   const fetch = async () => { requests++; return new Response(null, { status: 503 }); };
-  assert.deepEqual(await cleanupFixturePage({ project: project(t), origin, creationAttempted: false, fetch }), []);
+  assert.deepEqual(await cleanupFixturePage(/** @type {any} */ ({ project: project(t), origin, creationAttempted: false, fetch })), []);
   assert.equal(requests, 0);
-  const errors = await cleanupFixturePage({ project: project(t), origin, creationAttempted: true, fetch });
+  const errors = await cleanupFixturePage(/** @type {any} */ ({ project: project(t), origin, creationAttempted: true, fetch }));
   assert.match(errors[0], /Could not delete/); assert.equal(requests, 1);
 });
 
@@ -116,13 +116,13 @@ test('every enumerated fixture source imports only copied sources or public pack
 test('after a timed-out page deletion the same page is checked again before agent revocation', async t => {
   for (const status of [204, 404, 403]) {
     const calls = [];
-    const errors = await cleanupFixturePage({ project: project(t), origin, creationAttempted: true,
+    const errors = await cleanupFixturePage(/** @type {any} */ ({ project: project(t), origin, creationAttempted: true,
       fetch: async (url, options) => {
         assert.equal(options.method, 'DELETE');
         calls.push(url);
         if (calls.length === 1) throw new DOMException('lost reply', 'TimeoutError');
         return new Response(null, { status: calls.length === 2 ? status : 204 });
-      } });
+      } }));
     assert.deepEqual(calls, [handle.api, handle.api, ...(status === 403 ? [] : [origin + '/api/agent'])]);
     assert.equal(errors.length, status === 403 ? 1 : 0);
   }

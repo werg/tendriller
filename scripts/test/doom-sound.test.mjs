@@ -71,7 +71,7 @@ test('the player plays nothing until a gesture unlocks audio, and never more tha
     destination = {};
     resume() { this.state = 'running'; return Promise.resolve(); }
     close() { return Promise.resolve(); }
-    createBuffer(channels, length, rate) { return { length, rate, copyToChannel() {} }; }
+    createBuffer(_channels, length, rate) { return { length, rate, copyToChannel() {} }; }
     createGain() { return { gain: { value: 0 }, connect: n => n }; }
     createStereoPanner() { return { pan: { value: 0 }, connect: n => n }; }
     createBufferSource() {

@@ -21,9 +21,12 @@ import {
 } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
 import { pageClient } from './page-log-fixture.mjs';
 import {
-  createLocalDispatcher, FIXTURE_OWNER, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
+  createLocalDispatcher, FIXTURE_OWNER, startAgentProgram as startAgentProgramImpl, startPackedHost as startPackedHostImpl, writeLocalNetworkPreload,
 } from '../first-app-fixture.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+const startAgentProgram = /** @type {(...args: any[]) => ReturnType<typeof startAgentProgramImpl>} */ (startAgentProgramImpl);
+// Options without defaults are left out of the inferred type.
+const startPackedHost = /** @type {(...args: any[]) => ReturnType<typeof startPackedHostImpl>} */ (startPackedHostImpl);
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const execute = promisify(execFile);

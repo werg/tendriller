@@ -32,13 +32,13 @@ export function validateSetupNotice(value) {
   }
   throw fail('INVALID_SETUP_NOTICE');
 }
-const pause = (ms, signal) => new Promise(resolve => {
+const pause = (ms, signal) => new Promise((/** @type {(value?: any) => void} */ resolve) => {
   const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
   const timer = setTimeout(done, ms); signal.addEventListener('abort', done, { once: true }); if (signal.aborted) done();
 });
 
 /** Notifications wake the running native process, never imply a future model turn. */
-export function watchApplicationSetup({ page, signal, onChange, onStatus = () => {},
+export function watchApplicationSetup(/** @type {{ page?: any, signal?: AbortSignal, onChange?: (notice: any) => any, onStatus?: (status: any) => void, openSocket?: (path: string, protocols: string[]) => any }} */ { page, signal, onChange, onStatus = () => {},
   openSocket = (path, protocols) => page.socket(path, protocols) }) {
   if (!page || typeof page.request !== 'function' || typeof openSocket !== 'function' || typeof onChange !== 'function')
     throw fail('INVALID_SETUP_WATCH');
@@ -49,7 +49,7 @@ export function watchApplicationSetup({ page, signal, onChange, onStatus = () =>
       let terminal = false;
       try {
         const transport = socket = openSocket('setup/watch', [SETUP_WATCH_PROTOCOL]);
-        await new Promise(resolve => {
+        await new Promise((/** @type {(value?: any) => void} */ resolve) => {
           let timer, ended = false;
           const done = code => {
             if (ended) return;

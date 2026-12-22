@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { nativeReady, quietBoundary } from '../idle-soak/warmup.mjs';
+import { nativeReady as nativeReadyImpl, quietBoundary } from '../idle-soak/warmup.mjs';
+// `signal` has no default, so inference leaves it out of the options.
+const nativeReady = /** @type {(...args: any[]) => ReturnType<typeof nativeReadyImpl>} */ (nativeReadyImpl);
 
 test('native startup requires its actual ready message, not process spawn or coverage', async () => {
  const child = new EventEmitter(); let ready = false;
@@ -27,7 +29,7 @@ test('continuous boundary traffic reaches its deadline instead of being hidden a
 
 test('an in-flight startup request cannot be credited as quiet even when no new request starts', async t => {
  t.mock.timers.enable({apis:['setTimeout']});let pending=1,done=false;
- const b=quietBoundary({busy:()=>pending>0}),waiting=b.wait().then(()=>{done=true;});
+ const b=quietBoundary({busy:/** @type {any} */ (()=>pending>0)}),waiting=b.wait().then(()=>{done=true;});
  t.mock.timers.tick(5000);await Promise.resolve();assert.equal(done,false);
  pending=0;b.activity();t.mock.timers.tick(1999);await Promise.resolve();assert.equal(done,false);
  t.mock.timers.tick(1);await waiting;assert.equal(done,true);

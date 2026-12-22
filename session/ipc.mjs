@@ -83,7 +83,7 @@ export async function ensurePrivateDirectory(path, create = false) {
  * Listen on the best available cross-platform local IPC transport:
  * Unix domain socket (Linux/macOS), Windows named pipe (win32), or loopback TCP with 256-bit token fallback.
  */
-export async function listenLocalIpc(root, onConnection, { preferredTransport = 'auto', fence } = {}) {
+export async function listenLocalIpc(root, onConnection, /** @type {{ preferredTransport?: string, fence?: any }} */ { preferredTransport = 'auto', fence } = {}) {
   // Only the holder of the exclusive SQLite owner fence may bind (and replace a stale socket).
   if (!fence?.held) throw fail('OWNER_FENCE_REQUIRED', 'Hold the exclusive owner fence (openExclusiveSqliteFence) before listening.');
   const transportOrder = preferredTransport === 'loopback-tcp'
@@ -96,7 +96,7 @@ export async function listenLocalIpc(root, onConnection, { preferredTransport = 
   for (const kind of transportOrder) {
     let server, boundAddress;
     const cleanup = async () => {
-      if (server?.listening) await new Promise(done => server.close(() => done()));
+      if (server?.listening) await new Promise((/** @type {(value?: any) => void} */ done) => server.close(() => done()));
       if (boundAddress) await unlink(boundAddress).catch(() => {});
     };
     if (kind === 'unix-socket') {
@@ -105,7 +105,7 @@ export async function listenLocalIpc(root, onConnection, { preferredTransport = 
         const st = await lstat(address).catch(() => null);
         if (st?.isSocket() && fence.held) await unlink(address).catch(() => {});
         server = createServer(onConnection);
-        await new Promise((resolvePromise, reject) => {
+        await new Promise((/** @type {(value?: any) => void} */ resolvePromise, reject) => {
           server.once('error', reject);
           server.listen(address, () => { server.removeListener('error', reject); resolvePromise(); });
         });
@@ -118,7 +118,7 @@ export async function listenLocalIpc(root, onConnection, { preferredTransport = 
           descriptor,
           verifyLoopbackToken: () => true,
           async close() {
-            await new Promise(done => server.close(() => done()));
+            await new Promise((/** @type {(value?: any) => void} */ done) => server.close(() => done()));
             await unlink(address).catch(() => {});
             await unlink(join(root, 'endpoint.json')).catch(() => {});
           },
@@ -131,7 +131,7 @@ export async function listenLocalIpc(root, onConnection, { preferredTransport = 
       const address = resolveWindowsPipePath(root);
       try {
         server = createServer(onConnection);
-        await new Promise((resolvePromise, reject) => {
+        await new Promise((/** @type {(value?: any) => void} */ resolvePromise, reject) => {
           server.once('error', reject);
           server.listen(address, () => { server.removeListener('error', reject); resolvePromise(); });
         });
@@ -142,7 +142,7 @@ export async function listenLocalIpc(root, onConnection, { preferredTransport = 
           descriptor,
           verifyLoopbackToken: () => true,
           async close() {
-            await new Promise(done => server.close(() => done()));
+            await new Promise((/** @type {(value?: any) => void} */ done) => server.close(() => done()));
             await unlink(join(root, 'endpoint.json')).catch(() => {});
           },
         });
@@ -155,7 +155,7 @@ export async function listenLocalIpc(root, onConnection, { preferredTransport = 
         const loopbackToken = randomBytes(32).toString('hex');
         const expectedBuf = Buffer.from(loopbackToken, 'hex');
         server = createServer(onConnection);
-        await new Promise((resolvePromise, reject) => {
+        await new Promise((/** @type {(value?: any) => void} */ resolvePromise, reject) => {
           server.once('error', reject);
           server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolvePromise(); });
         });
@@ -171,7 +171,7 @@ export async function listenLocalIpc(root, onConnection, { preferredTransport = 
             return timingSafeEqual(expectedBuf, Buffer.from(presented, 'hex'));
           },
           async close() {
-            await new Promise(done => server.close(() => done()));
+            await new Promise((/** @type {(value?: any) => void} */ done) => server.close(() => done()));
             await unlink(join(root, 'endpoint.json')).catch(() => {});
           },
         });

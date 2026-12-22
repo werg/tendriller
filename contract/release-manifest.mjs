@@ -112,6 +112,7 @@ export function releaseEntries(bytes) {
   )
     throw Error('Invalid release manifest');
   const root = `https://github.com/werg/tendriller/releases/download/source-${commitSha}/`;
+  /** @type {any[]} */
   const entries = [{ key: HOST, commitSha, version, sha256: digest(bytes), urls: [root + 'manifest.json'] }];
   for (const { role, sha256: hash, file, url } of artifacts) {
     const key =

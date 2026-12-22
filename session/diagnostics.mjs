@@ -93,7 +93,7 @@ const missingCapabilityAction = names => {
  * session's status, its description and (on an attached owner) its endpoints; makes no host call
  * and activates nothing.
  */
-export async function diagnosePageSession(session, { mode = 'own', signal } = {}) {
+export async function diagnosePageSession(session, /** @type {{ mode?: string, signal?: AbortSignal }} */ { mode = 'own', signal } = {}) {
   signal?.throwIfAborted();
   const endpoint=endpointOf(session.endpoint),scope=pick({applicationId:session.applicationId,publicKey:session.identity?.publicKey,...endpoint,...endpoint?.identity,...endpoint?.context},scopeKeys);
   const findings=[];let status={},definition=null,endpoints;

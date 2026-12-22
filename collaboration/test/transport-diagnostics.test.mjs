@@ -51,7 +51,7 @@ test('only well-formed links are reported, with bounded metadata and never the k
 
 test('peer descriptions come only from the supplied local lookup, use a closed vocabulary and never expose the key', async () => {
   const m = mesh(), seen = [];
-  let next = { role: 'agent', handle: 'notekeeper' };
+  let next = /** @type {any} */ ({ role: 'agent', handle: 'notekeeper' });
   const view = createTransportDiagnostics(m.source, { describePeer: peerId => { seen.push(peerId); return next; } });
   const report = await view.refresh();
   assert.deepEqual(report.connections[0].peer, { role: 'agent', handle: 'notekeeper', label: null, email: null, administrator: null });
@@ -69,7 +69,7 @@ test('peer descriptions come only from the supplied local lookup, use a closed v
   await thrower.refresh();
   assert.equal(thrower.status().connections[0].peer.role, 'unknown');
   thrower.close(); view.close();
-  assert.throws(() => createTransportDiagnostics(m.source, { describePeer: 'notekeeper' }), /describePeer/);
+  assert.throws(() => createTransportDiagnostics(m.source, /** @type {any} */ ({ describePeer: 'notekeeper' })), /describePeer/);
 });
 
 test('a link list is capped before iterating an oversized sparse result', async () => {
@@ -97,7 +97,7 @@ test('a session without a mesh, or a source without a session, is unavailable', 
   assert.equal(off.authenticatedPeers, null);
   assert.equal(off.error, null);
   assert.equal((await readTransportDiagnostics(undefined)).state, 'unavailable');
-  assert.equal((await readTransportDiagnostics({ status: { connectedPeers: [id] } })).state, 'unavailable');
+  assert.equal((await readTransportDiagnostics(/** @type {any} */ ({ status: { connectedPeers: [id] } }))).state, 'unavailable');
 });
 
 test('close detaches the push and ends the report', async () => {

@@ -18,7 +18,7 @@ test('branch.encryptedSwitch works when runtime.profiles tabs store Playwright P
     off: ev => listeners.delete(ev),
     evaluate: async (fn, arg) => {
       const orig = globalThis.location;
-      globalThis.location = { get hash() { return hash; }, set hash(v) { hash = v; } };
+      /** @type {any} */ (globalThis).location = { get hash() { return hash; }, set hash(v) { hash = v; } };
       try { return fn(arg); } finally { globalThis.location = orig; }
     },
     waitForTimeout: async () => {},

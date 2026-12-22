@@ -1,4 +1,7 @@
 import { declaresConversation, readConversationReport, recordConversationDeclaration } from './conversation-delivery.mjs';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { once } from 'node:events';
 import { parseArgs, intFlag } from './args.mjs';
 import { jsonInput, runSessionCommand, watchPages, watchSession, watchSignals, withSession } from './session.mjs';
@@ -309,7 +312,7 @@ const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'servic
  * Update the standalone binary from its pinned channel (`tendril upgrade`, and the first step of
  * `tendril workspace upgrade` in the binary). The service is --server / TENDRIL_SERVER, else the workspace's, else the default.
  */
-async function upgradeStandaloneBinary(flags, signal, { workspaceRoot, check = false } = {}) {
+async function upgradeStandaloneBinary(flags, signal, /** @type {{ workspaceRoot?: string, check?: boolean }} */ { workspaceRoot, check = false } = {}) {
   const { runningAsBinary, upgradeBinary } = await import('./binary-upgrade.mjs');
   if (!runningAsBinary()) throw Object.assign(Error('This tendril is the npm kit\'s CLI: `tendril workspace upgrade` updates it with the kit (npm, Node 24+). ' +
     'To use the standalone binary instead, run the install command in https://tendriller.dev/docs/tools/CLI.md#install.'), { code: 'not_the_binary', exit: 64 });
@@ -329,7 +332,7 @@ async function upgradeStandaloneBinary(flags, signal, { workspaceRoot, check = f
 const invalid = message => Object.assign(Error(message), { exit: 64 });
 const checkedName = value => { if (!value) throw invalid('Supply an identity'); return encodeURIComponent(value); };
 
-async function publicCommand(command, args, flags, signal, emit) {
+async function publicCommand(command, args, flags, signal) {
   if (command === 'guide') return onboardingGuide(flags);
   if (command === 'probe') {
     const server = flags.server || process.env.TENDRIL_SERVER;
@@ -467,7 +470,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         signal,
       });
       let republished = null;
-      if (flags.republish && upgraded?.upgraded) {
+      if (flags.republish && upgraded && 'upgraded' in upgraded && upgraded.upgraded) {
         const ws = await openWorkspace({ root: targetRoot });
         const { readFile } = await import('node:fs/promises');
         const { existsSync } = await import('node:fs');
@@ -654,7 +657,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     } else {
       const ws = await openWorkspace({ root });
       joinedResult = await joinExistingPage(ws, {
-        pageId: pageId ?? (!isUrl ? rawTarget : null),
+        pageRef: pageId ?? (!isUrl ? rawTarget : null),
         code: hasCode ? flags.code.trim() : undefined,
         slug: flags.slug,
         handle: flags.handle,
@@ -1030,7 +1033,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           ]);
           const holdSec = flags.hold !== undefined ? intFlag(flags.hold, 'hold') : 0;
           if (holdSec > 0) {
-            await new Promise((resolveHold) => {
+            await new Promise((/** @type {(value?: unknown) => void} */ resolveHold) => {
               const timer = setTimeout(resolveHold, Math.min(holdSec, 3600) * 1000);
               signal?.addEventListener('abort', () => { clearTimeout(timer); resolveHold(); }, { once: true });
             });
@@ -1210,7 +1213,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         search: (filters = {}, requestSignal) => listPages(ws, filters, { signal: requestSignal ?? signal }),
         lifecycle: (action, ref, requestSignal) => changePageLifecycle(ws, action, ref, { signal: requestSignal ?? signal }),
         broadcasts: options => workspaceBroadcastFeed(ws, { ...options, signal: options?.signal ?? signal }),
-        changelog: async ({ since, sinceCore, category, limit, signal: requestSignal } = {}) =>
+        changelog: async (/** @type {{ since?: string, sinceCore?: string, category?: 'feature' | 'deprecation' | 'breaking' | 'security', limit?: number, signal?: AbortSignal }} */ { since, sinceCore, category, limit, signal: requestSignal } = {}) =>
           fetchChangelog(ws.config.service, { since, sinceCore, category, limit, signal: requestSignal ?? signal }),
         workspaceDir: ws.paths.root,
         buildContext: (ref, reqSignal) => ws.pageContext(ref, { signal: reqSignal }),
@@ -1255,8 +1258,9 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         }
         return [...workspacePages, ...urlRooms];
       },
-      async open(ref, { signal: requestSignal } = {}) {
+      async open(ref, /** @type {{ signal?: AbortSignal }} */ { signal: requestSignal } = {}) {
         const directFlagUrl = typeof flags.url === 'string' && flags.url.trim() ? flags.url.trim() : null;
+        /** @type {{ key?: string, url: string, name: string } | null} */
         let urlTarget = await resolvePublicUrlTarget(ref);
         if (!urlTarget && directFlagUrl) {
           let flagSlug = 'public';
@@ -1523,7 +1527,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (action === 'grant' && args.length === 2 && flags['publish-only']) {
       const page = await workspace.pageContext(slug, { signal });
       const narrowed = await page.host.request('/grant', { method: 'PATCH', body: { role: 'operator' }, signal });
-      return { slug, id: page.id, role: 'operator', scopes: narrowed.scopes, agents: narrowed.agents };
+      return { slug, id: page.page.id, role: 'operator', scopes: narrowed.scopes, agents: narrowed.agents };
     }
     if (action === 'grant' && args.length === 3) {
       const client = await workspace.client();
@@ -1547,7 +1551,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const [sourceGit, { createSourceRepo }, { runSourceTool }] = await Promise.all([
       import('./source-git.mjs'), import('@tendriller/core/source'), import('@tendriller/core/source-tools')]);
     const { existsSync } = await import('node:fs');
-    const { join, resolve } = await import('node:path');
+    const { join } = await import('node:path');
     const { readFile } = await import('node:fs/promises');
     const { execFileSync } = await import('node:child_process');
     const pageDir = maybeArg || join(workspace.root, 'pages', slug);
@@ -1577,7 +1581,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       return { name: `@${handle}`, email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' };
     };
     const csvFlag = name => typeof flags[name] === 'string' && flags[name].trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
-    const pick = keys => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, '--limit', 1, 10_000) : flags[key]]));
+    const pick = keys => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, 'limit') : flags[key]]));
     // This agent's branch is the page log's participant route for its key (`tendril source route
     // <slug> pk:<key> <branch>`), the same route root `P` follows.
     const agentDefaultBranch = async session => {
@@ -1609,7 +1613,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         }, {
           async dryRunReducer(path, source) {
             const dry = await checkReducerModule({ specifier: `@app/${path}`, source });
-            if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+            if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${/** @type {{ error?: string }} */ (dry).error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
           },
         });
         if (!checked.ok) {
@@ -1782,7 +1786,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           }, {
             async dryRunReducer(path, source) {
               const dry = await checkReducerModule({ specifier: `@app/${path}`, source });
-              if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+              if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${/** @type {{ error?: string }} */ (dry).error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
             },
           });
           if (!checked.ok) {
@@ -2214,7 +2218,7 @@ export function jsonText(value, pretty) {
 }
 
 /** Parse, validate and run one invocation. `attach` replaces the agent attachment in tests only. */
-export async function main(argv, { attach } = {}) {
+export async function main(argv, /** @type {{ attach?: (options: any) => Promise<any> }} */ { attach } = {}) {
   if (argv.length === 1 && (argv[0] === '--version' || argv[0] === '-v')) {
     const { CORE_RELEASE, CONTRACT_VERSION } = await import('@tendriller/core/contract');
     process.stdout.write(jsonText({ tendril: CORE_RELEASE, contract: CONTRACT_VERSION }) + '\n');
@@ -2238,7 +2242,7 @@ export async function main(argv, { attach } = {}) {
     };
     const res = spawnSync('git', argv.slice(1), { stdio: 'inherit', env });
     if (res.error) {
-      if (res.error.code === 'ENOENT') {
+      if (/** @type {NodeJS.ErrnoException} */ (res.error).code === 'ENOENT') {
         throw Object.assign(new Error('git is not installed on PATH. Use git-less commands instead: tendril source export|push|publish|read|tree|log|diff.'), { code: 'git_missing', exit: 1 });
       }
       throw res.error;
@@ -2428,7 +2432,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
       let entry = null;
       const pages = {
         list: async () => [{ slug, id: slug, url: targetUrl, anonymous: true }],
-        async open(ref, { signal: requestSignal } = {}) {
+        async open(ref, /** @type {{ signal?: AbortSignal }} */ { signal: requestSignal } = {}) {
           if (ref && ref !== slug && ref !== targetUrl) {
             throw Object.assign(new Error(`Unknown page "${ref}". Connected anonymous page is "${slug}" (${targetUrl}).`), { code: 'page_not_found' });
           }
@@ -2512,7 +2516,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
       else if (cmd === 'logs') console.error(jsonText({ logs: completedResult }));
       else if (cmd !== 'watch') await emit(completedResult);
     } else if (workspaceFree.has(cmd)) {
-      const result = await publicCommand(cmd, args, flags, lifetime.signal, emit);
+      const result = await publicCommand(cmd, args, flags, lifetime.signal);
       if (result !== undefined) await emit(result);
     }
     else {

@@ -42,7 +42,7 @@ export default {
   const parent = await open(parentHost, new MemoryBytesStore());
   await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept in the copy' } })).finalized();
   for (const name of ['first', 'second']) await (await parent.app.write('table', 'add', { command: 'add', arguments: { name } })).finalized();
-  const forks = forkExtensions(parent.app).methods;
+  const /** @type {any} */ forks = forkExtensions(parent.app).methods;
 
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore);
@@ -87,10 +87,10 @@ test('a copy of a public page follows its parent and merges back with the origin
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-follow-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'open' };
-  const { sealed } = await parentForks['page.branch.prepare'](request);
+  const /** @type {any} */ { sealed } = await parentForks['page.branch.prepare'](request);
   const child = await open(childHost, childStore, 'acct:owner', { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
   const childForks = forkExtensions(child.app).methods;
-  const lineage = childForks['forks.describe']();
+  const /** @type {any} */ lineage = childForks['forks.describe']();
   assert.equal(lineage.parentLogId, parent.app.logId);
   assert.equal(lineage.familyRootLogId, parent.app.logId);
   assert.equal(lineage.canFollow, true);
@@ -99,8 +99,8 @@ test('a copy of a public page follows its parent and merges back with the origin
   // Where the parent stood when copied: following takes only what comes after
   const seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
   const follow = async (from, to, after, options = {}) => {
-    const page = await forkExtensions(from.app).methods['forks.familyFacts']({ after });
-    const { results } = await forkExtensions(to.app).methods['forks.importFamily']({ facts: page.facts.map(f => f.fact), ...options });
+    const /** @type {any} */ page = await forkExtensions(from.app).methods['forks.familyFacts']({ after });
+    const /** @type {any} */ { results } = await forkExtensions(to.app).methods['forks.importFamily']({ facts: page.facts.map(f => f.fact), ...options });
     await to.app.sync();
     return { results, next: page.next };
   };
@@ -160,23 +160,23 @@ test('a copy that closed a window past its parent\'s write still keeps that writ
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-follow-late', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'open' };
-  const { sealed, familyPlace } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
+  const /** @type {any} */ { sealed, familyPlace } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
   const child = await open(childHost, childStore, { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
 
   // The parent writes, then the copy: the copy's host closes its write's window past the parent's
   const parentWrite = await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'parent, first' } });
   const copyWrite = await child.app.write('notes', 'add', { command: 'add', arguments: { text: 'copy, after' } });
   await Promise.all([parentWrite.finalized(), copyWrite.finalized()]);
-  const page = await forkExtensions(parent.app).methods['forks.familyFacts']({ after: familyPlace });
+  const /** @type {any} */ page = await forkExtensions(parent.app).methods['forks.familyFacts']({ after: familyPlace });
   assert.equal(page.facts.length, 1);
   const importing = () => forkExtensions(child.app).methods['forks.importFamily']({ facts: page.facts.map(f => f.fact), admitAuthors: true });
   // The copy takes it in as an import dated now: its closed window cannot refuse it
-  const { results } = await importing();
+  const /** @type {any} */ { results } = await importing();
   assert.deepEqual(results.map(r => [r.factId, r.ok, r.known === true]), [[page.facts[0].factId, true, false]], JSON.stringify(results));
   await child.app.sync();
   assert.deepEqual(child.app.topic('notes').map(n => n.text).sort(), ['copy, after', 'parent, first']);
   // Importing it again is known and folds nothing twice
-  assert.deepEqual((await importing()).results.map(r => [r.ok, r.known === true]), [[true, true]]);
+  assert.deepEqual(/** @type {any} */ (await importing()).results.map(r => [r.ok, r.known === true]), [[true, true]]);
   await child.app.sync();
   assert.equal(child.app.topic('notes').length, 2);
   // A reopened copy holds the same notes
@@ -198,7 +198,7 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-browser-follow', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'follow', mode: 'open' };
-  const { sealed } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
+  const /** @type {any} */ { sealed } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
   const child = await open(childHost, childStore, 'acct:owner', { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
   // The copy reads the parent's page log as anyone may on a public page: no account, no cookie
   const handoff = { requestId: request.requestId, mode: 'open', starter: 'follow', parentLogId: parent.app.logId, parentUrl: BASE, keepParentWriters: false };
@@ -207,7 +207,7 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
   const fetchParent = (input, init) => { reads.push(init?.credentials); return anyone(input, init); };
   const copyOf = (store, keepParentWriters = false) => forkExtensions(child.app, { store, fetch: fetchParent,
     configuration: { privateLog: false, forkHandoff: { ...handoff, keepParentWriters } } });
-  const forks = copyOf(childStore);
+  const /** @type {any} */ forks = copyOf(childStore);
   assert.equal(forks.methods['forks.describe']().follows, true);
   assert.deepEqual(await forks.methods['forks.followParent'](), { following: true, imported: 0, refused: 0 }, 'Nothing new since the copy');
 
@@ -236,7 +236,7 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
   await reader.close();
 
   // Another device of the copy has no place in the parent: it does not follow
-  assert.equal((await copyOf(new MemoryBytesStore()).methods['forks.followParent']()).following, false);
+  assert.equal(/** @type {any} */ (await copyOf(new MemoryBytesStore()).methods['forks.followParent']()).following, false);
   // A page that is not a following copy refuses
   await assert.rejects(Promise.resolve().then(() => forkExtensions(parent.app, { store: new MemoryBytesStore() }).methods['forks.followParent']()), { code: 'PAGE_FORK_NOT_FOLLOWING' });
   await guest.app.close();
@@ -252,7 +252,7 @@ test('private releases: the owner seals the app as the page group\'s content; me
   const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
   const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
   const owner = await open('acct:owner');
-  const ext = privateReleaseExtensions(owner.app);
+  const /** @type {any} */ ext = privateReleaseExtensions(owner.app);
   assert.deepEqual(ext.methods['privatePub.meta'](), { privateLog: true, paranoid: false, hasPublicShell: false });
   const text = value => new TextEncoder().encode(value);
   const big = new Uint8Array(700 * 1024).fill(7);
@@ -262,7 +262,7 @@ test('private releases: the owner seals the app as the page group\'s content; me
     { path: 'style.css', bytes: text('main{color:red}') },
     { path: 'large.bin', bytes: big },
   ];
-  const published = await ext.methods['privatePub.publish']({ files: app, entry: 'app.mjs', css: ['style.css'], params: { title: 'PARAM_MARKER_93' } });
+  const /** @type {any} */ published = await ext.methods['privatePub.publish']({ files: app, entry: 'app.mjs', css: ['style.css'], params: { title: 'PARAM_MARKER_93' } });
   assert.equal(published.group, 'default');
   assert.equal(published.revision, 1);
   // The release's identity names no content: the tree node (its entries are the private paths) is never stored
@@ -283,17 +283,17 @@ test('private releases: the owner seals the app as the page group\'s content; me
   const guest = await open('acct:guest');
   await handKeys(owner);
   await guest.app.sync();
-  const guestExt = privateReleaseExtensions(guest.app);
+  const /** @type {any} */ guestExt = privateReleaseExtensions(guest.app);
   const listed = guestExt.methods['privatePub.list']().publicationsByGroup;
   assert.deepEqual(Object.keys(listed), ['default']);
   const record = listed.default.branches.main.current;
   assert.equal(record.treeRoot, published.treeRoot);
-  const opened = await guestExt.methods['privatePub.open']({ release: record });
+  const /** @type {any} */ opened = await guestExt.methods['privatePub.open']({ release: record });
   assert.deepEqual(opened.files.map(f => f.path).sort(), ['app.html', 'app.mjs', 'style.css']);
   assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<main id="secret">SECRET_UI_MARKER</main>');
   assert.deepEqual(opened.lazy.map(f => f.path), ['large.bin']);
   assert.deepEqual(opened.params, { title: 'PARAM_MARKER_93' });
-  const lazy = await guestExt.methods['privatePub.readFile']({ release: record, path: 'large.bin' });
+  const /** @type {any} */ lazy = await guestExt.methods['privatePub.readFile']({ release: record, path: 'large.bin' });
   assert.equal(lazy.bytes.byteLength, big.byteLength);
   // A reader cannot open a forged or malformed release, nor publish
   // A record the device does not hold must still rebuild its treeRoot from its files
@@ -301,7 +301,7 @@ test('private releases: the owner seals the app as the page group\'s content; me
   await assert.rejects(guestExt.methods['privatePub.open']({ release: { treeRoot: 'x', files: [] } }), { code: 'private_release_unknown' });
   await assert.rejects(guestExt.methods['privatePub.publish']({ files: app, entry: 'app.mjs' }), { code: 'private_release_bind_required' });
   // A confidential branch for the owner-only group: the guest never sees it
-  const secret = await ext.methods['privatePub.publish']({ files: [{ path: 'index.html', bytes: text('ONLY_THE_OWNER') }], entry: 'index.html', group: 'journal', branch: 'supervisor' });
+  const /** @type {any} */ secret = await ext.methods['privatePub.publish']({ files: [{ path: 'index.html', bytes: text('ONLY_THE_OWNER') }], entry: 'index.html', group: 'journal', branch: 'supervisor' });
   assert.equal(secret.group, owner.app.groupOfTopic('journal'));
   for (const plain of ['ONLY_THE_OWNER', 'supervisor']) assert.equal(await host.serviceStore.holds(plain), false, plain);
   await handKeys(owner);
@@ -312,9 +312,9 @@ test('private releases: the owner seals the app as the page group\'s content; me
   const again = await open('acct:owner');
   await handKeys(owner);
   await again.app.sync();
-  const both = privateReleaseExtensions(again.app).methods['privatePub.list']().publicationsByGroup;
+  const both = /** @type {any} */ (privateReleaseExtensions(again.app).methods)['privatePub.list']().publicationsByGroup;
   const supervisor = both[secret.group].branches.supervisor.current;
-  const read = await privateReleaseExtensions(again.app).methods['privatePub.open']({ release: supervisor });
+  const /** @type {any} */ read = await privateReleaseExtensions(again.app).methods['privatePub.open']({ release: supervisor });
   assert.equal(new TextDecoder().decode(read.files[0].bytes), 'ONLY_THE_OWNER');
   for (const s of [again, guest, owner]) await s.app.close();
 });
@@ -327,7 +327,7 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   const open = (host, account, store = new MemoryBytesStore(), extra = {}) => openLogPage({ base: BASE, store, imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account), ...extra });
   const text = value => new TextEncoder().encode(value);
   const host = pageHost();
-  const owner = await open(host, 'acct:owner');
+  const /** @type {any} */ owner = await open(host, 'acct:owner');
   const ext = privateReleaseExtensions(owner.app).methods;
   const big = new Uint8Array(700 * 1024).map((_, i) => i % 251);
   const app = [
@@ -343,7 +343,7 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   await guest.app.sync();
   assert.ok(guest.app.holdsGroup(guest.app.groupOfTopic('notes')));
   assert.equal(guest.app.holdsGroup(guest.app.groupOfTopic('journal')), false);
-  const guestForks = forkExtensions(guest.app).methods;
+  const /** @type {any} */ guestForks = forkExtensions(guest.app).methods;
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-release-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'closed' };
@@ -351,7 +351,7 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   await assert.rejects(guestForks['page.branch.prepare'](request), { code: 'PAGE_FORK_RELEASE_UNREADABLE' });
   await assert.rejects(guestForks['page.branch.prepare']({ ...request, starter: 'clean' }), { code: 'PAGE_FORK_RELEASE_UNREADABLE' });
   // The owner seals the app for the whole page group
-  const published = await ext['privatePub.publish']({ files: app, entry: 'app.mjs', params: { title: 'FORK_PARAM_MARKER' } });
+  const /** @type {any} */ published = await ext['privatePub.publish']({ files: app, entry: 'app.mjs', params: { title: 'FORK_PARAM_MARKER' } });
   await handKeys(owner);
   await guest.app.sync();
 
@@ -374,7 +374,7 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   assert.equal(child.app.session.authority.latest().registers.bindings.get('notes').module, parentNotes.module);
   await (await child.app.write('notes', 'add', { command: 'add', arguments: { text: 'only in the copy' } })).finalized();
   assert.deepEqual(child.app.topic('notes').map(n => n.text), ['note kept in the copy', 'only in the copy']);
-  const childExt = privateReleaseExtensions(child.app).methods;
+  const /** @type {any} */ childExt = privateReleaseExtensions(child.app).methods;
   const listed = childExt['privatePub.list']().publicationsByGroup;
   assert.deepEqual(Object.keys(listed), ['default']);
   assert.deepEqual(Object.keys(listed.default.branches), ['main']);
@@ -385,7 +385,7 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   assert.notDeepEqual(record.files.map(f => f.content.id), parentRecord.files.map(f => f.content.id));
   assert.notEqual(record.treeRoot, published.treeRoot);
   assert.equal(record.entry, 'app.mjs');
-  const opened = await childExt['privatePub.open']({ release: record });
+  const /** @type {any} */ opened = await childExt['privatePub.open']({ release: record });
   assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<main id="secret">FORKED_APP_MARKER</main>');
   assert.deepEqual(opened.params, { title: 'FORK_PARAM_MARKER' });
   assert.deepEqual((await childExt['privatePub.readFile']({ release: record, path: 'large.bin' })).bytes, big);
@@ -396,12 +396,12 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   const phone = await open(childHost, 'acct:guest', new MemoryBytesStore(), shell);
   await handKeys(child);
   await phone.app.sync();
-  const phoneExt = privateReleaseExtensions(phone.app).methods;
+  const /** @type {any} */ phoneExt = privateReleaseExtensions(phone.app).methods;
   const phoneRecord = phoneExt['privatePub.list']().publicationsByGroup.default.branches.main.current;
   assert.equal(new TextDecoder().decode((await phoneExt['privatePub.open']({ release: phoneRecord })).files.find(f => f.path === 'app.html').bytes), '<main id="secret">FORKED_APP_MARKER</main>');
   assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['note kept in the copy', 'only in the copy']);
   // The parent's devices cannot decrypt the copy's content: its key is the copy's
-  await assert.rejects(privateReleaseExtensions(owner.app).methods['privatePub.open']({ release: record }));
+  await assert.rejects(/** @type {any} */ (privateReleaseExtensions(owner.app).methods['privatePub.open']({ release: record })));
   for (const s of [phone, child, guest, owner]) await s.app.close();
 });
 
@@ -415,15 +415,15 @@ test('a public copy of a private page publishes its app as public content a sign
   const text = value => new TextEncoder().encode(value);
   const parentExt = privateReleaseExtensions(parent.app).methods;
   await parentExt['privatePub.publish']({ files: [{ path: 'app.html', bytes: text('<main>PUBLIC_COPY_APP</main>'), type: 'text/html' }], entry: 'app.html', params: { title: 'Field' } });
-  const groupRelease = await parentExt['privatePub.publish']({ files: [{ path: 'index.html', bytes: text('GROUP_APP_SECRET') }], entry: 'index.html', group: 'journal', branch: 'supervisor' });
+  const /** @type {any} */ groupRelease = await parentExt['privatePub.publish']({ files: [{ path: 'index.html', bytes: text('GROUP_APP_SECRET') }], entry: 'index.html', group: 'journal', branch: 'supervisor' });
   await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept in the public copy' } })).finalized();
   await (await parent.app.write('journal', 'add', { command: 'add', arguments: { text: 'JOURNAL_SECRET' } })).finalized();
 
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-public-copy', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'closed', publicRead: true };
-  const { sealed, skipped } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
-  const seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
+  const /** @type {any} */ { sealed, skipped } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
+  const /** @type {any} */ seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
   // What stays encrypted: the key group's topic and its releases never enter the copy, though
   // the forking device holds the group; neither do its domain or programs
   assert.ok(parent.app.holdsGroup(parent.app.groupOfTopic('journal')));
@@ -435,7 +435,7 @@ test('a public copy of a private page publishes its app as public content a sign
   assert.deepEqual(seed.publicAccess, { openRead: true });
   for (const secret of ['JOURNAL_SECRET', 'GROUP_APP_SECRET', groupRelease.treeRoot]) assert.equal(encodeLogWire(seed).includes(secret), false, secret);
   // A private copy of the same page still takes what its member reads, sealed for the copy's keys
-  const sealedCopy = await forkExtensions(parent.app).methods['page.branch.prepare']({ ...request, requestId: 'page-fork-private-copy', publicRead: undefined });
+  const /** @type {any} */ sealedCopy = await forkExtensions(parent.app).methods['page.branch.prepare']({ ...request, requestId: 'page-fork-private-copy', publicRead: undefined });
   assert.deepEqual(sealedCopy.skipped, []);
 
   // The copy is a public page served by the generic Worker: no topics, programs or groups of its own
@@ -446,21 +446,21 @@ test('a public copy of a private page publishes its app as public content a sign
   assert.deepEqual(child.app.genesis.domains.map(d => [d.domain, domainLabel(d)]), [['app', 'public']]);
   assert.deepEqual(child.app.topic('notes').map(n => n.text), ['kept in the public copy']);
   assert.equal(child.app.session.authority.latest().registers.bindings.has('journal'), false);
-  const release = privateReleaseExtensions(child.app).methods['privatePub.list']().publicationsByGroup.default.branches.main.current;
+  const release = /** @type {any} */ (privateReleaseExtensions(child.app).methods)['privatePub.list']().publicationsByGroup.default.branches.main.current;
   assert.ok(release.files.every(f => f.content.profile === 'chronolog-blob-v2' && f.content.visibility === 'public'));
   assert.equal(await childHost.serviceStore.holds('PUBLIC_COPY_APP'), true, 'the public app is unencrypted');
   for (const secret of ['JOURNAL_SECRET', 'GROUP_APP_SECRET']) assert.equal(await childHost.serviceStore.holds(secret), false, secret);
   // Listed as a public fork, the copy is open to readers: its host serves it to anyone
-  assert.equal((await admissionExtensions(child.app).methods['admission.access']()).access, 'read');
+  assert.equal(/** @type {any} */ (await admissionExtensions(child.app).methods['admission.access']()).access, 'read');
   await child.app.sync();
 
   // A signed-out visitor opens the copy's app and its notes, as the generic shell does
   const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), ...shell, fetch: childHost.fetchAs(null) });
   assert.equal(visitor.app.isMember(), false);
-  const visitorExt = privateReleaseExtensions(visitor.app).methods;
+  const /** @type {any} */ visitorExt = privateReleaseExtensions(visitor.app).methods;
   const listed = visitorExt['privatePub.list']().publicationsByGroup;
   assert.deepEqual(Object.keys(listed), ['default']);
-  const opened = await visitorExt['privatePub.open']({ release: listed.default.branches.main.current });
+  const /** @type {any} */ opened = await visitorExt['privatePub.open']({ release: listed.default.branches.main.current });
   assert.equal(new TextDecoder().decode(opened.files[0].bytes), '<main>PUBLIC_COPY_APP</main>');
   assert.deepEqual(opened.params, { title: 'Field' });
   assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['kept in the public copy']);
@@ -496,7 +496,7 @@ test('a copy of a private page carries every release branch and the parent\'s pr
   const text = value => new TextEncoder().encode(value);
   const big = new Uint8Array(700 * 1024).fill(9); // opened on demand, past the eager size
   const files = [{ path: 'app.html', bytes: text('<main>COPIED_APP_MARKER</main>'), type: 'text/html' }, { path: 'large.bin', bytes: big }];
-  const parentExt = privateReleaseExtensions(parent.app).methods;
+  const /** @type {any} */ parentExt = privateReleaseExtensions(parent.app).methods;
   await parentExt['privatePub.publish']({ files, entry: 'app.html', params: { title: 'Copied' } });
   await parentExt['privatePub.publish']({ files: files.slice(0, 1), entry: 'app.html', branch: 'draft' });
   await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept with the app' } })).finalized();
@@ -508,9 +508,9 @@ test('a copy of a private page carries every release branch and the parent\'s pr
     const childStore = new MemoryBytesStore();
     const target = await deviceLogIdentity(childStore);
     const request = { requestId: `page-fork-release-${starter}`, publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter, mode: 'closed' };
-    const { sealed, skipped } = await forks['page.branch.prepare'](request);
+    const /** @type {any} */ { sealed, skipped } = await forks['page.branch.prepare'](request);
     assert.deepEqual(skipped, []);
-    const seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
+    const /** @type {any} */ seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
     assert.deepEqual(seed.releases.map(r => r.branch).sort(), ['draft', 'main']);
     assert.deepEqual(Object.keys(seed.layout.bindings), ['notes']);
     // The generic Worker of a private release names no topics or imports of its own
@@ -523,16 +523,16 @@ test('a copy of a private page carries every release branch and the parent\'s pr
     await (await child.app.write('notes', 'add', { command: 'add', arguments: { text: 'only in the copy' } })).finalized();
     assert.deepEqual(child.app.topic('notes').map(n => n.text), starter === 'state' ? ['kept with the app', 'only in the copy'] : ['only in the copy']);
     // The copy's release is its own content, under its own keys: it opens with the same bytes
-    const childExt = privateReleaseExtensions(child.app).methods;
+    const /** @type {any} */ childExt = privateReleaseExtensions(child.app).methods;
     const listed = childExt['privatePub.list']().publicationsByGroup.default.branches;
     assert.deepEqual(Object.keys(listed).sort(), ['draft', 'main']);
     assert.notEqual(listed.main.current.files[0].content.id, parentContent.id);
     // A private copy keeps its app encrypted: its host holds ciphertext only
     assert.equal(await childHost.serviceStore.holds('COPIED_APP_MARKER'), false);
-    const opened = await childExt['privatePub.open']({ release: listed.main.current });
+    const /** @type {any} */ opened = await childExt['privatePub.open']({ release: listed.main.current });
     assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<main>COPIED_APP_MARKER</main>');
     assert.deepEqual(opened.params, { title: 'Copied' });
-    const large = await childExt['privatePub.readFile']({ release: listed.main.current, path: 'large.bin' });
+    const /** @type {any} */ large = await childExt['privatePub.readFile']({ release: listed.main.current, path: 'large.bin' });
     assert.deepEqual(large.bytes, big);
     // Reopened on the same device, the copy opens its log and binds nothing again
     await child.app.close();
@@ -547,18 +547,18 @@ test('a copy of a private page carries every release branch and the parent\'s pr
 test('a private page rolls back to an earlier private release through the owner extensions, keeping its bytes', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
-  const ext = privateReleaseExtensions(owner.app);
+  const /** @type {any} */ ext = privateReleaseExtensions(owner.app);
   const session = { extensions: { call: async (name, args) => ext.methods[name](...args) } };
   const text = value => new TextEncoder().encode(value);
   await ext.methods['privatePub.publish']({ files: [{ path: 'app.html', bytes: text('<title>First</title>'), type: 'text/html' }], entry: 'app.html' });
   const original = ext.methods['privatePub.list']().publicationsByGroup.default.branches.main.current;
   await ext.methods['privatePub.publish']({ files: [{ path: 'app.html', bytes: text('<title>Second</title>'), type: 'text/html' }], entry: 'app.html' });
-  const restored = await rollbackToRelease(session, original, { encrypted: true });
+  const restored = await rollbackToRelease(/** @type {any} */ (session), original, { encrypted: true });
   assert.equal(restored.rolledBack, true);
   assert.equal(restored.revision, 3);
   assert.equal(restored.treeRoot, original.treeRoot);
   const current = ext.methods['privatePub.list']().publicationsByGroup.default.branches.main.current;
-  const opened = await ext.methods['privatePub.open']({ release: current });
+  const /** @type {any} */ opened = await ext.methods['privatePub.open']({ release: current });
   assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<title>First</title>');
   await owner.app.close();
 });
@@ -567,11 +567,11 @@ test('branch rules on the log: an administrator restricts a branch to an invite 
   const host = pageHost();
   const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, syncIntervalMs: 0, fetch: host.fetchAs(account) });
   const owner = await open('acct:owner');
-  const ext = branchExtensions(owner.app);
+  const /** @type {any} */ ext = branchExtensions(owner.app);
   const inviteId = 'a'.repeat(64);
   const routed = await ext.methods['branches.inviteRoute']({ branch: 'supervisor', inviteId, restricted: true, hidden: true });
   assert.deepEqual(routed, { branch: 'supervisor', readLinkToken: `invite:${inviteId}`, restricted: true, hidden: true });
-  const listed = await ext.methods['branches.list']();
+  const /** @type {any} */ listed = await ext.methods['branches.list']();
   assert.equal(listed.defaultBranch, 'main');
   assert.deepEqual(listed.routes, { [`invite:${inviteId}`]: 'supervisor' });
   assert.deepEqual(listed.branches, [{ name: 'supervisor', policy: { read: { mode: 'restricted', links: [`invite:${inviteId}`], hidden: true } } }]);
@@ -585,7 +585,7 @@ test('branch rules on the log: an administrator restricts a branch to an invite 
   // A writer reads the rules and cannot change them
   const guest = await open('acct:guest');
   await guest.app.sync();
-  const guestExt = branchExtensions(guest.app);
+  const /** @type {any} */ guestExt = branchExtensions(guest.app);
   assert.equal((await guestExt.methods['branches.list']()).branches[0].name, 'supervisor');
   await assert.rejects(guestExt.methods['branches.setPolicy']('supervisor', null), { code: 'branch_admin_required' });
   await ext.methods['branches.setPolicy']('supervisor', null);
@@ -597,11 +597,11 @@ test('page access: the owner opens a public page to readers, to signed-in guests
   const builtins = createBuiltinRuntime();
   const host = pageHost();
   const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
-  const access = admissionExtensions(page.app).methods['admission.access'];
+  const /** @type {any} */ access = admissionExtensions(page.app).methods['admission.access'];
   assert.equal((await access(null)).access, 'private');
   // What `@anyone` and `@signed-in` are granted on the page, and who writes as a guest
   for (const [level, openRole, signedInRole, guests] of [['read', 'reader', 'reader', null], ['write', 'reader', 'reader', 'signed-in'], ['write-anonymous', 'reader', 'reader', 'anyone'], ['private', null, 'writer', null]]) {
-    const set = await access(level);
+    const /** @type {any} */ set = await access(level);
     assert.equal(set.access, level);
     assert.equal(set.openRole ?? null, openRole);
     assert.equal(set.signedInRole, signedInRole);
@@ -616,9 +616,9 @@ test('page access: the owner opens a public page to readers, to signed-in guests
   await page.app.close();
 
   const privateHost = pageHost();
-  const secret = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, fetch: privateHost.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
-  await assert.rejects(admissionExtensions(secret.app).methods['admission.access']('read'), { code: 'ACCESS_PRIVATE_LOG' });
-  assert.equal((await admissionExtensions(secret.app).methods['admission.access']('private')).access, 'private');
+  const /** @type {any} */ secret = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, fetch: privateHost.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  await assert.rejects(/** @type {any} */ (admissionExtensions(secret.app).methods)['admission.access']('read'), { code: 'ACCESS_PRIVATE_LOG' });
+  assert.equal((await /** @type {any} */ (admissionExtensions(secret.app).methods)['admission.access']('private')).access, 'private');
   await secret.app.close();
 });
 
@@ -653,10 +653,10 @@ test('a public page\'s Git source is read without signing in (git clone tendril:
   await admissionExtensions(page.app).methods['admission.access']('read');
   const opened = await openPublicSource(BASE, { fetch: host.fetchAs(null), builtins });
   assert.equal(opened.logId, page.app.logId);
-  const meta = await opened.session.extensions.call('source.meta');
+  const /** @type {any} */ meta = await opened.session.extensions.call('source.meta');
   assert.equal(meta.privateLog, false);
   assert.equal(meta.canPush, false);
-  const repo = createSourceRepo(opened.session);
+  const repo = createSourceRepo(/** @type {any} */ (opened.session));
   assert.equal((await repo.summary()).defaultBranch, 'main');
   await assert.rejects(opened.session.extensions.call('source.init'), { code: 'PUBLIC_SOURCE_READ_ONLY' });
   await assert.rejects(opened.session.content.put(new Uint8Array(1)), { code: 'PUBLIC_SOURCE_READ_ONLY' });
@@ -676,7 +676,7 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   const builtins = createBuiltinRuntime();
   const host = pageHost();
   const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
-  const admission = admissionExtensions(owner.app).methods;
+  const /** @type {any} */ admission = admissionExtensions(owner.app).methods;
   await admission['admission.access']('write');
   await new Promise(r => setTimeout(r, 2));
   // The service meters guests in fixed windows of wall time (`floor(now / windowMs)`) and a
@@ -714,7 +714,7 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   // Banned: the account writes no more; withdrawn: its entries never happened
   await admission['admission.ban']({ subject: 'account:acct:visitor' });
   assert.deepEqual((await admission['admission.ban'](null)).banned, ['account:acct:visitor']);
-  const withdrawn = await admission['admission.withdraw']({ by: 'account:acct:visitor' });
+  const /** @type {any} */ withdrawn = await admission['admission.withdraw']({ by: 'account:acct:visitor' });
   assert.equal(withdrawn.withdrawn, 2);
   assert.deepEqual(await owner.app.query('book', null), []);
   assert.equal((await admission['admission.withdraw']({ by: 'account:acct:visitor' })).withdrawn, 0);
@@ -736,9 +736,9 @@ test('a remembered private release is sealed under its group\'s key on the devic
   const text = value => new TextEncoder().encode(value);
   const ownerStore = new RecordingStore();
   const owner = await open('acct:owner', ownerStore);
-  const ext = privateReleaseExtensions(owner.app).methods;
+  const /** @type {any} */ ext = privateReleaseExtensions(owner.app).methods;
   await ext['privatePub.publish']({ files: [{ path: 'REMEMBER_PATH_MARKER.mjs', bytes: text('export const x = 1;') }], entry: 'REMEMBER_PATH_MARKER.mjs' });
-  const secret = await ext['privatePub.publish']({ files: [{ path: 'SUPERVISOR_PATH_MARKER.html', bytes: text('ONLY_THE_OWNER') }], entry: 'SUPERVISOR_PATH_MARKER.html', group: 'journal', branch: 'supervisor' });
+  const /** @type {any} */ secret = await ext['privatePub.publish']({ files: [{ path: 'SUPERVISOR_PATH_MARKER.html', bytes: text('ONLY_THE_OWNER') }], entry: 'SUPERVISOR_PATH_MARKER.html', group: 'journal', branch: 'supervisor' });
   const listed = ext['privatePub.list']().publicationsByGroup;
   const main = listed.default.branches.main.current;
   const supervisor = listed[secret.group].branches.supervisor.current;
@@ -773,7 +773,7 @@ test('a remembered private release is sealed under its group\'s key on the devic
   await handKeys(owner);
   await guest.app.sync();
   for (const [key, value] of [...mine.written, ...theirs.written]) if (value) await guestStore.put(key, value);
-  const guestExt = privateReleaseExtensions(guest.app).methods;
+  const /** @type {any} */ guestExt = privateReleaseExtensions(guest.app).methods;
   assert.equal((await guestExt['privatePub.recall']({ ref: mine.ref }))?.treeRoot, main.treeRoot);
   assert.equal(await guestExt['privatePub.recall']({ ref: theirs.ref }), null);
   await assert.rejects(guestExt['privatePub.remember']({ release: supervisor, group: secret.group }), { code: 'private_release_group_not_held' });

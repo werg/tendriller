@@ -67,7 +67,7 @@ test('a private page\'s source push is accepted and read back, and the host hold
   const second = await repo.commit({ patch: { 'PRIVATE_PATH_MARKER.md': 'PRIVATE_SOURCE_MARKER second' }, message: 'second' });
   assert.equal(second.outcome, 'updated', JSON.stringify(second));
   await app.sync();
-  const read = await repo.read('main', 'PRIVATE_PATH_MARKER.md');
+  const /** @type {any} */ read = await repo.read('main', 'PRIVATE_PATH_MARKER.md');
   assert.equal(new TextDecoder().decode(read.bytes ?? read), 'PRIVATE_SOURCE_MARKER second');
   assert.deepEqual((await repo.tree('main')).files.map(f => f.path).sort(), ['PRIVATE_PATH_MARKER.md', 'src/app.mjs']);
   for (const plain of ['PRIVATE_SOURCE_MARKER', 'PRIVATE_PATH_MARKER', 'PRIVATE_MESSAGE_MARKER', first.treeHash.replace(/^cas:sha256-/u, '')]) {
@@ -86,7 +86,7 @@ test('an attachment on a private page is the group\'s content: the write naming 
   const op = await app.write('notes', 'add', { text: 'see attached', attachment: ref });
   // Applied on this device: the page never waits for finality
   assert.equal((await op.materialized()).outcome, 'accepted');
-  const [note] = app.topic('notes');
+  const [note] = /** @type {any} */ (app.topic('notes'));
   assert.equal(new TextDecoder().decode(await app.content.get(note.attachment)), 'PRIVATE_ATTACHMENT_MARKER');
   // The host holds the sealed write and its content, never their plaintext
   await app.sync();

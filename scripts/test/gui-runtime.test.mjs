@@ -224,6 +224,7 @@ test('verification detects a divergent successor and a refusal that changes stat
 test('a shared save holds on the session\'s fold and never waits for settlement; a later refusal reaches its device copy', async () => {
   const writes = [], puts = [];
   let final;
+  /** @type {any} */
   const options = {
     os: {},
     session: {
@@ -264,7 +265,7 @@ test('a shared save holds on the session\'s fold and never waits for settlement;
     materialized: async () => ({ outcome: 'rejected', rejectionCode: 'wm:gui_stale' }),
     finalized: () => assert.fail('a refused fold has nothing to settle for'),
   });
-  await assert.rejects(writePoint({ ...options, id: 'edit-789' }), error => error.rejected === true && error.code === 'wm:gui_stale');
+  await assert.rejects(writePoint({ ...options, id: 'edit-789' }), (/** @type {any} */ error) => error.rejected === true && error.code === 'wm:gui_stale');
   // A large checkpoint stores in CAS with background publish without waiting for settlement either
   options.session.submit = async update => { writes.push(update); return { materialized: async () => ({ outcome: 'accepted' }) }; };
   const big = new Uint8Array(196_608);
@@ -307,7 +308,7 @@ test('all bundled puzzle interpreters offer reversible probes',async()=>{
 });
 
 test('high trust follows private and demo defaults with a per-device override',async()=>{
-  const {highTrust,intervening,rebasePreference}=await import('../../docs/tutorial/templates/desktop/rebase.mjs');
+  const {highTrust,intervening,rebasePreference}=/** @type {any} */ (await import('../../docs/tutorial/templates/desktop/rebase.mjs'));
   const personal={access:'private'},shared={access:'write-anonymous'};
   assert.equal(highTrust({admission:personal}),true);
   assert.equal(highTrust({admission:shared}),false);
@@ -339,7 +340,7 @@ test('high trust keeps remote changes outside a later edit and refuses ambiguous
 });
 
 test('desktop startup caches a bounded display index only and ignores corrupt storage', async () => {
-  const { desktopIndex, canWarm } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
+  const { desktopIndex, canWarm } = /** @type {any} */ (await import('../../docs/tutorial/templates/desktop/startup.mjs'));
   const storage=new Map();
   const index=desktopIndex({getItem:key=>storage.get(key),setItem:(key,v)=>storage.set(key,v)});
   index.record([{id:'first',title:'private project',kind:'terminal',secret:'data'},

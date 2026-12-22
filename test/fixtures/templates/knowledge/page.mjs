@@ -56,6 +56,7 @@ const STARTERS = [
   { emoji: '👤', label: 'About a person', title: '', body: 'Role:\nGood to know:\n', tags: ['people'] },
   { emoji: '🔗', label: 'A link worth keeping', title: '', body: 'https://\n\nWhy it matters:', tags: ['link'] },
 ];
+/** @type {[RegExp, string][]} */
 const KIND_ICONS = [[/decision|decided/i, '🧭'], [/how|guide|steps|setup/i, '🛠'], [/people|person|contact/i, '👤'], [/link|https?:/i, '🔗'],
   [/idea|maybe/i, '💡'], [/meeting|call/i, '📅'], [/bug|issue|incident/i, '🐞'], [/recipe|cook/i, '🍳'], [/travel|trip/i, '🧳'], [/password|wifi|key/i, '🔑']];
 const memoryIcon = item => {
@@ -70,6 +71,7 @@ const preview = item => {
   if (text === null) return 'Private · shared with a circle you’re not in';
   return text.replace(/\s+/g, ' ').trim().slice(0, 160);
 };
+/** @type {(item: any) => any} */
 const when = item => { const t = Date.parse(`${(item.updatedAt || item.createdAt || '').replace(' ', 'T')}Z`); return Number.isNaN(t) ? null : new Date(t); };
 const matchWhy = item => {
   if (!params.query || item.score == null) return null;
@@ -522,7 +524,7 @@ void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.s
 try {
   attachment = await openBrowserOwner({
     workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, configuration,
-    requiresDedicatedWorker: true, context: { viewId }, timeoutMs: 30_000,
+    context: { viewId }, timeoutMs: 30_000,
     // Transient failures (host unreachable, 429, 5xx, timeouts) retry by themselves.
     onRetry: ({ delayMs }) => { retryNotice = `Can’t reach the server. Trying again in ${Math.ceil(delayMs / 1000)} s.`; renderConnection(); },
   });
@@ -540,7 +542,7 @@ try {
   shell.bindSession(session, { stale: () => lastSnapshot?.stale === true });
   agent = createAgentSuggestions(session);
   govBanner = mountGovernanceBanner({ root: governance, session });
-  hostedMcp = enableHostedMcp({ session, label: 'Knowledge & AI memory' });
+  hostedMcp = enableHostedMcp(/** @type {any} */ ({ session, label: 'Knowledge & AI memory' }));
   devices = mountDevices({ root: $('#devices'), session, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
     onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
   pageForks = mountPageForks({ root: $('#forks'), session, configuration });

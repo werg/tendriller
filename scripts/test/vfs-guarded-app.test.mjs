@@ -19,7 +19,7 @@ class App {
 
 test('the prewarm app reaches the real app: methods and getters that read private fields work through it', async () => {
   const app = new App();
-  const guarded = vfsGuardedApp(app, 'desktop');
+  const /** @type {any} */ guarded = vfsGuardedApp(app, 'desktop');
   assert.equal(await guarded.sync(), 'synced', 'a method reading a private field throws through the wrapper');
   assert.equal(guarded.head, 'op-7');
   assert.equal(typeof guarded.readView, 'function');

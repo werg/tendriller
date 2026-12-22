@@ -17,11 +17,13 @@ import { requiredStorageSchema } from '../storage-schema.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 const expectedStorageSchema = await requiredStorageSchema();
-import { localNetworkSource, startDevHost } from '../dev-host.mjs';
+import { localNetworkSource, startDevHost as startHost } from '../dev-host.mjs';
 
 import { FIRST_APP_PROFILES } from '../release-composition.mjs';
+// Every option but the release and its state directory may be left out.
+const startDevHost = /** @type {(options: Partial<Parameters<typeof startHost>[0]>) => ReturnType<typeof startHost>} */ (startHost);
 const run = promisify(execFile), require = createRequire(import.meta.url);
-const hash = value => createHash('sha256').update(value).digest('hex');
+const hash = (/** @type {string | Uint8Array} */ value) => createHash('sha256').update(value).digest('hex');
 const json = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
 const source = 'a'.repeat(40), tree = 'b'.repeat(40), runtime = 'c'.repeat(64), version = '1.2.3-rc.4';
 async function temporary(t) {
@@ -40,6 +42,7 @@ async function freePort() {
 async function fixture(t) {
   const directory = await temporary(t), bytes = new Map(), calls = [];
   const base = `https://github.com/werg/tendriller/releases/download/source-${source}/`;
+  /** @type {(role: string, file: string, content?: any) => any} */
   const artifact = (role, file, content = `public ${role} bytes`) => {
     const value = Buffer.from(content); bytes.set(file, value);
     return { role, file, url: base + file, sha256: hash(value), size: value.length };
@@ -144,13 +147,13 @@ test('source mismatch and releases without sealed deployment are rejected', asyn
 });
 
 test('authenticated deployment archives still reject foreign paths, missing files and changed engine bytes', async t => {
-  for (const [name, change, message] of [
+  for (const [name, change, message] of /** @type {[string, (f: any) => void, RegExp][]} */ ([
     ['outside public roots', f => f.files.set('outside.txt', Buffer.from('unrelated')), /outside the public release graph/],
     ['missing public guide', f => f.files.delete('server/public/llms.txt'), /missing server\/public\/llms.txt/],
     ...['0031_do_quotas_and_d1_offload.sql', '0032_stateless_notary_log.sql', '0033_turn_metering.sql', '0034_relay_authority_mark.sql'].map(name =>
       [name, f => { f.files.delete('dist/engine/migrations/' + name); delete f.proof.files['migrations/' + name]; }, /missing dist\/engine\/migrations\/003[1234]_/]),
     ['changed packed Worker', f => f.files.set('dist/engine/worker.mjs', Buffer.from('different executable')), /packed engine failed verification/],
-  ]) await t.test(name, async t => {
+  ])) await t.test(name, async t => {
     const f = await fixture(t); change(f); f.seal();
     await assert.rejects(f.prepare(), message);
     await assert.rejects(stat(join(f.directory, 'release')), { code: 'ENOENT' });
@@ -158,7 +161,7 @@ test('authenticated deployment archives still reject foreign paths, missing file
 });
 
 test('engine provenance must retain the selected clean source, tree and supported schema', async t => {
-  for (const [key, value] of [['source', 'e'.repeat(40)], ['sourceTree', 'e'.repeat(40)], ['dirty', true], ['storageSchemaRevision', 10]])
+  for (const [key, value] of /** @type {[string, any][]} */ ([['source', 'e'.repeat(40)], ['sourceTree', 'e'.repeat(40)], ['dirty', true], ['storageSchemaRevision', 10]]))
     await t.test(key, async t => {
       const f = await fixture(t); f.proof[key] = value; f.seal();
       await assert.rejects(f.prepare(), new RegExp(`clean matching engine with storage schema ${expectedStorageSchema}`));
@@ -242,7 +245,7 @@ test('the listening host forwards to the packed Worker, serves assets and resume
       return env.ASSETS.fetch(request);
     } };`);
   const migration = await readFile(resolve(import.meta.dirname, '../../server/migrations/0001_accounts.sql'));
-  for (const [path, content] of [['worker.mjs', worker], ['migrations/0001_accounts.sql', migration]]) {
+  for (const [path, content] of /** @type {[string, any][]} */ ([['worker.mjs', worker], ['migrations/0001_accounts.sql', migration]])) {
     f.files.set('dist/engine/' + path, content); f.proof.files[path] = hash(content);
   }
   f.seal();
@@ -276,13 +279,13 @@ test('the listening host forwards to the packed Worker, serves assets and resume
 
 test('CLI rejects mutable release refs, invalid ports and incomplete browser options before creating state', async t => {
   const directory = await temporary(t), state = join(directory, 'unused'), command = resolve(import.meta.dirname, '../dev-host.mjs');
-  for (const [args, message] of [
+  for (const [args, message] of /** @type {[string[], RegExp][]} */ ([
     [['--release', 'main'], /full 40-character source commit SHA/],
     [['--release', source, '--port', '65536'], /integer between 1024 and 65535/],
     [['--release', source, '--port', 'NaN'], /integer between 1024 and 65535/],
     [['--release', source, '--headless'], /--headless requires --open/],
-  ]) {
-    await assert.rejects(run(process.execPath, [command, ...args, '--state', state], { timeout: 10_000 }), error => {
+  ])) {
+    await assert.rejects(run(process.execPath, [command, ...args, '--state', state], { timeout: 10_000 }), (/** @type {any} */ error) => {
       assert.equal(error.code, 1); assert.match(error.stderr, message); return true;
     });
     await assert.rejects(stat(state), { code: 'ENOENT' });

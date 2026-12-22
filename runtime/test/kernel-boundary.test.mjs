@@ -38,7 +38,7 @@ test('startup keeps the page URL so reloads and new tabs open the latest release
   for (const documentPath of ['index.html', 'notes #1?/café 100%/review.html']) {
     const rewritten = [], stop = new Error('stop before connecting the core');
     const context = { URL, location: new URL('https://fixture.test/page/?review=1#draft'),
-      history: { state: { draft: true }, replaceState(state, title, url) { rewritten.push(url); } } };
+      history: { state: { draft: true }, replaceState(_state, _title, url) { rewritten.push(url); } } };
     // A non-browser policy is inert; sensor bootstrap is the deliberate boundary.
     context.navigator = {};
     context.window = { get MediaStreamTrack() { throw stop; } };

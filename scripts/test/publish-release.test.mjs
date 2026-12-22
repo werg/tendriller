@@ -97,7 +97,7 @@ function fixture(t) {
     first_app: firstApp, artifacts, sea: { node: sea.version, platforms: Object.keys(SEA_PLATFORMS) } };
   writeFileSync(join(root, 'dist/manifest.json'), JSON.stringify(manifest));
   const commands = () => existsSync(join(root, 'remote/commands.jsonl'))
-    ? readFileSync(join(root, 'remote/commands.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+    ? readFileSync(join(root, 'remote/commands.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(/** @type {any} */ (JSON.parse)) : [];
   return {
     root, source, manifest, commands, files: artifacts.map(item => item.file), composition,
     publish: (ref = 'refs/heads/main', extraFiles = [], env = {}) => spawnSync(process.execPath, [join(root, 'scripts/publish-release.mjs'), ref, ...extraFiles], {

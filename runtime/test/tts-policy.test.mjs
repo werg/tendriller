@@ -8,14 +8,14 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function environment() {
   const spoken = [], state = new Map();
-  globalThis.window = Object.assign(new EventTarget(), { speechSynthesis: { speak: utterance => spoken.push(utterance.text), cancel() {} } });
-  globalThis.document = new EventTarget();
-  globalThis.location = { href: 'https://example.test/page/' };
+  globalThis.window = /** @type {any} */ (Object.assign(new EventTarget(), { speechSynthesis: { speak: utterance => spoken.push(utterance.text), cancel() {} } }));
+  globalThis.document = /** @type {any} */ (new EventTarget());
+  globalThis.location = /** @type {any} */ ({ href: 'https://example.test/page/' });
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'en-US' } });
-  globalThis.localStorage = { getItem: key => state.get(key), setItem: (key, value) => state.set(key, value) };
-  globalThis.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
-  globalThis.Worker = class {};
-  globalThis.AudioContext = class { state = 'running'; async resume() {} async close() {} };
+  globalThis.localStorage = /** @type {any} */ ({ getItem: key => state.get(key), setItem: (key, value) => state.set(key, value) });
+  globalThis.SpeechSynthesisUtterance = /** @type {any} */ (class { constructor(text) { this.text = text; } });
+  globalThis.Worker = /** @type {any} */ (class {});
+  globalThis.AudioContext = /** @type {any} */ (class { state = 'running'; async resume() {} async close() {} });
   const events = [];
   const bus = { on: () => () => {}, emit: (type, data) => events.push({ type, data }) };
   return { spoken, state, events, bus, preferences: (() => { const preferences = createPreferences('fixture'); preferences.update({ audio: true }); return preferences; })() };

@@ -42,7 +42,9 @@ test('a deep link URL keeps the page, its branch and its search, without one-tim
 
 test('the address follows the view: a deep link replaces the last one, keeps the route, and leaves no hash when dropped', () => {
   const calls = [];
+  /** @type {any} */
   const loc = { pathname: '/s/abc/', search: '?x=2', hash: '#~team/notes?w=old&keep=1' };
+  /** @type {any} */
   const hist = { state: { s: 1 }, replaceState: (state, _, url) => { calls.push([state, url]); const u = new URL(url, 'https://p.example'); loc.hash = u.hash; } };
   assert.equal(replaceDeepLink({ at: FACT, file: '/a.txt' }, { location: loc, history: hist }), `/s/abc/?x=2#~team/notes?keep=1&t=${FACT}&f=%2Fa.txt`);
   assert.deepEqual(calls[0][0], { s: 1 }, 'history state is kept');
@@ -51,10 +53,12 @@ test('the address follows the view: a deep link replaces the last one, keeps the
   // Unchanged: no new history entry
   replaceDeepLink(null, { location: loc, history: hist });
   assert.equal(calls.length, 2);
+  /** @type {any} */
   const root = { pathname: '/', search: '', hash: '#/?w=w1' };
-  replaceDeepLink(null, { location: root, history: { state: null, replaceState: (_, __, url) => { root.hash = new URL(url, 'https://p.example').hash; } } });
+  replaceDeepLink(null, { location: root, history: /** @type {any} */ ({ state: null, replaceState: (_, __, url) => { root.hash = new URL(url, 'https://p.example').hash; } }) });
   assert.equal(root.hash, '');
   // An invite is never rewritten
+  /** @type {any} */
   const invite = { pathname: '/', search: '', hash: '#invite=abc' };
   assert.equal(replaceDeepLink({ window: 'w' }, { location: invite, history: hist }), null);
 });
@@ -88,8 +92,8 @@ test('each part resolves on its own; what is gone or out of reach is said plainl
 
 test('copying a link reports a refused clipboard instead of failing', async () => {
   const copied = [];
-  assert.equal(await copyDeepLink('https://p.example/#/?w=1', { clipboard: { writeText: async t => { copied.push(t); } } }), true);
+  assert.equal(await copyDeepLink('https://p.example/#/?w=1', { clipboard: /** @type {any} */ ({ writeText: async t => { copied.push(t); } }) }), true);
   assert.deepEqual(copied, ['https://p.example/#/?w=1']);
-  assert.equal(await copyDeepLink('x', { clipboard: { writeText: async () => { throw Error('denied'); } } }), false);
+  assert.equal(await copyDeepLink('x', { clipboard: /** @type {any} */ ({ writeText: async () => { throw Error('denied'); } }) }), false);
   assert.equal(await copyDeepLink('x', { clipboard: undefined }), false);
 });

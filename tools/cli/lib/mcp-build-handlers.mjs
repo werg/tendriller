@@ -185,7 +185,7 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
       const { files: commitFiles, commit } = await repo.readAllFiles(input.commitSha);
       if (commit.sha !== input.commitSha) throw Object.assign(Error('Commit changed.'), { code: 'preview_commit_mismatch' });
       const dec = new TextDecoder();
-      const sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(v.bytes ?? v)]));
+      const sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(/** @type {any} */ (v).bytes ?? v)]));
       const built = await buildPageOnSandbox(session, {
         ...(topic !== undefined ? { topic } : {}),
         ...(domain !== undefined ? { domain } : {}),
@@ -240,7 +240,7 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
     const { files: commitFiles, commit } = await createSourceRepo(session).readAllFiles(args.ref.trim());
     commitSha = commit.sha;
     const dec = new TextDecoder();
-    sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(v.bytes ?? v)]));
+    sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(/** @type {any} */ (v).bytes ?? v)]));
   }
   const built = await buildPageOnSandbox(session, {
     ...(args.topic !== undefined ? { topic: args.topic } : {}),

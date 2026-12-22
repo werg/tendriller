@@ -188,7 +188,7 @@ test('a large live write is chunked under the wire limit, in guarded batches tha
 test('a refused live write is an error, never a success carrying the refusal', async () => {
   const { session, files } = makeStudioFixture({ refuse: 'vfs:version_conflict' });
   await assert.rejects(runStudioTool(session, 'page_vfs_write', { path: '/shared/app/page.tsx', text: 'x', preview: false, operationId: 'op.vfs.3' }),
-    error => error.code === 'vfs:version_conflict' && /vfs_write_rejected:vfs:version_conflict/.test(error.message));
+    (/** @type {any} */ error) => error.code === 'vfs:version_conflict' && /vfs_write_rejected:vfs:version_conflict/.test(error.message));
   assert.match(files.get('/shared/app/page.tsx'), /"v1"/, 'the refused write changed nothing');
   // A write made against a revision that has since moved is refused by the same guard
   const moved = makeStudioFixture();

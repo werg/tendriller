@@ -133,7 +133,7 @@ export async function resolveConfiguredUpstream(session, { upstream = null, conf
  * `tendriller-home-bundle/v1` manifest, or a public Tendril page's release read from its page log
  * (`kind: 'tendril'`).
  */
-export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.fetch, signal, store } = {}) {
+export async function fetchUpstreamDescriptor(upstream, /** @type {{ fetcher?: typeof fetch, signal?: AbortSignal, store?: any }} */ { fetcher = globalThis.fetch, signal, store } = {}) {
   if (!upstream) throw fail('UPSTREAM_REQUIRED', 'Upstream specification is required.');
   let release = null;
   if (upstream.releaseChannel) {
@@ -299,7 +299,7 @@ async function boundedResponseBytes(response, maximum) {
  * Inspect upstream vs local page state and classify whether an agent-free fast-forward
  * upgrade is safe, whether the page has diverged (requiring an agent merge), or is blocked.
  */
-export async function inspectUpstream(session, { upstream = null, configuration = null, serviceOrigin = null, fetcher = globalThis.fetch, signal, store } = {}) {
+export async function inspectUpstream(session, /** @type {{ upstream?: any, configuration?: any, serviceOrigin?: any, fetcher?: typeof fetch, signal?: AbortSignal, store?: any }} */ { upstream = null, configuration = null, serviceOrigin = null, fetcher = globalThis.fetch, signal, store } = {}) {
   const resolved = await resolveConfiguredUpstream(session, { upstream, configuration, serviceOrigin });
   if (!resolved) {
     return { status: 'none', fastForwardEligible: false, blockedReason: null, upstream: null, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
@@ -425,7 +425,7 @@ export async function inspectUpstream(session, { upstream = null, configuration 
  * Apply a verified agent-free fast-forward upgrade directly in the browser or Node,
  * reusing upstream's verified build outputs (public or re-encrypted in-Worker for private releases).
  */
-export async function applyFastForwardUpgrade(session, inspection, {
+export async function applyFastForwardUpgrade(session, inspection, /** @type {{ fetcher?: typeof fetch, configuration?: any, pageBaseUrl?: any, encrypted?: boolean, group?: string, branch?: string, publishPublicRelease?: any, onProgress?: any, signal?: AbortSignal }} */ {
   fetcher = globalThis.fetch,
   configuration = null,
   pageBaseUrl = null,
@@ -433,7 +433,7 @@ export async function applyFastForwardUpgrade(session, inspection, {
   group = 'default',
   branch = 'main',
   publishPublicRelease = null,
-  onProgress = () => {},
+  onProgress = /** @type {(progress: any) => void} */ (() => {}),
   signal,
 } = {}) {
   if (!inspection || !inspection.fastForwardEligible || !inspection.remote) {
@@ -597,7 +597,7 @@ async function logAssetsRequest(pageBaseUrl, body, { fetcher, signal }) {
 
 /** Store the release files (`assets`: `{ hash, bytes: base64 }`) the page's host does not hold yet. */
 function uploadLogAssets(pageBaseUrl, files, assets, options) {
-  return uploadReleaseAssets((path, init) => logAssetsRequest(pageBaseUrl, init.body, options), files, assets);
+  return uploadReleaseAssets((_path, init) => logAssetsRequest(pageBaseUrl, init.body, options), files, assets);
 }
 
 // ============================================================================
@@ -740,7 +740,7 @@ export async function listRollbackTargets(session, { branch = 'main', encrypted 
  * Append-only 1-click rollback: publishes a new page log release (or private group release)
  * pointing to a verified prior release's `treeRoot` — never rewrites log history.
  */
-export async function rollbackToRelease(session, target, {
+export async function rollbackToRelease(session, target, /** @type {{ branch?: string, encrypted?: any, group?: string, appId?: any, pageBaseUrl?: any, fetcher?: typeof fetch, publishPublicRelease?: any, storage?: any, signal?: AbortSignal }} */ {
   branch = target?.branch ?? 'main',
   encrypted = Boolean(target?.encrypted),
   group = target?.group ?? 'default',
@@ -786,7 +786,7 @@ export async function rollbackToRelease(session, target, {
 export function detectActivePreviewBranch({ branch = null, location = globalThis.location } = {}) {
   const candidates = [];
   if (typeof branch === 'string' && branch.trim()) candidates.push({ name: branch.trim(), transport: 'explicit' });
-  const runtimeBranch = globalThis.window?.tendril?.branch;
+  const runtimeBranch = globalThis.window?.tendril?.identity?.branch?.id;
   if (typeof runtimeBranch === 'string' && runtimeBranch.trim()) candidates.push({ name: runtimeBranch.trim(), transport: 'public' });
   const hash = typeof location?.hash === 'string' ? location.hash : '';
   const hashMatch = /^#~([a-zA-Z0-9._-]+)(?:\/|$)/u.exec(hash);
@@ -801,7 +801,7 @@ export function detectActivePreviewBranch({ branch = null, location = globalThis
 }
 
 /** Inspect commits, file diff, and current published release of an `upgrade-*` preview branch vs `baseBranch`. */
-export async function inspectPreviewBranch(session, { branch, baseBranch = 'main', encrypted = false, group = 'default' } = {}) {
+export async function inspectPreviewBranch(session, /** @type {{ branch?: string, baseBranch?: string, encrypted?: boolean, group?: string }} */ { branch, baseBranch = 'main', encrypted = false, group = 'default' } = {}) {
   if (!branch) throw fail('PREVIEW_BRANCH_REQUIRED', 'Preview branch name is required.');
   const release = await currentRelease(session, { branch, encrypted, group });
   let commits = [];
@@ -811,7 +811,7 @@ export async function inspectPreviewBranch(session, { branch, baseBranch = 'main
     if (await repo.isInitialized()) {
       const logRes = await repo.log?.({ ref: `refs/heads/${branch}`, limit: 12 }).catch(() => null);
       if (Array.isArray(logRes?.commits)) commits = logRes.commits;
-      const diffRes = await repo.diff?.({ base: `refs/heads/${baseBranch}`, head: `refs/heads/${branch}` }).catch(() => null);
+      const diffRes = await repo.diff?.(`refs/heads/${baseBranch}`, `refs/heads/${branch}`).catch(() => null);
       if (Array.isArray(diffRes?.files)) diffFiles = diffRes.files;
       else if (Array.isArray(diffRes?.changes)) diffFiles = diffRes.changes;
     }
@@ -820,7 +820,7 @@ export async function inspectPreviewBranch(session, { branch, baseBranch = 'main
 }
 
 /** Promote a verified `upgrade-*` preview branch release onto `targetBranch` (`main`). */
-export async function promotePreviewBranch(session, {
+export async function promotePreviewBranch(session, /** @type {{ branch?: string, targetBranch?: string, encrypted?: boolean, group?: string, appId?: any, pageBaseUrl?: any, fetcher?: typeof fetch, publishPublicRelease?: any, storage?: any, signal?: AbortSignal }} */ {
   branch,
   targetBranch = 'main',
   encrypted = false,
@@ -879,7 +879,7 @@ export async function promotePreviewBranch(session, {
 }
 
 /** Discard an `upgrade-*` preview branch (removes preview ref and unpublishes preview branch when supported). */
-export async function discardPreviewBranch(session, { branch, encrypted = false, group = 'default' } = {}) {
+export async function discardPreviewBranch(session, /** @type {{ branch?: string, encrypted?: boolean, group?: string }} */ { branch, encrypted = false, group = 'default' } = {}) {
   if (!branch || branch === 'main') throw fail('PREVIEW_BRANCH_INVALID', 'Cannot discard main branch.');
   try {
     if (encrypted) await session.extensions.call('privatePub.unpublish', [{ group, branch }]);

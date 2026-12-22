@@ -64,9 +64,9 @@ if (revision !== deployedRevision) {
   execFileSync(process.execPath, [join(root, record.deployed.fixtureMaker), '--out', out,
     ...(existsSync(productionDir) ? ['--production-dir', productionDir] : [])], { stdio: ['ignore', 'ignore', 'inherit'] });
   const fixture = JSON.parse(readFileSync(out, 'utf8'));
-  const genesis = decodeLogWire(JSON.stringify(fixture.genesis));
+  const /** @type {any} */ genesis = decodeLogWire(JSON.stringify(fixture.genesis));
   const identity = name => deriveLogPrincipal(Buffer.from(fixture.secrets[name], 'hex'), `${fixture.identityInfo.prefix}${name}`,
-    { accountId: fixture.identityInfo.accounts[name] });
+    /** @type {any} */ ({ accountId: fixture.identityInfo.accounts[name] }));
   const storeOf = async rows => {
     const store = new MemoryBytesStore();
     for (const [key, value] of rows) await store.put(key, new Uint8Array(Buffer.from(value, 'base64')));

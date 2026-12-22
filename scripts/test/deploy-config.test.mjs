@@ -119,7 +119,7 @@ test('a credential renewal must keep the build the host reports: a version witho
   assert.deepEqual(await confirmBuildIdentityKept('https://host.test', before, { fetch: host([build]), ...quick }), before);
   // The new version goes live on the second read and reports no source commit: the renewal fails
   await assert.rejects(confirmBuildIdentityKept('https://host.test', before, { fetch: host([build, { ...build, sourceCommit: null, compositionId: null }]), ...quick }),
-    error => error.code === 'BUILD_IDENTITY_CHANGED' && error.after.sourceCommit === null);
+    (/** @type {any} */ error) => error.code === 'BUILD_IDENTITY_CHANGED' && error.after.sourceCommit === null);
   await assert.rejects(readBuildIdentity('https://host.test', { fetch: async () => new Response('', { status: 503 }) }), /answered 503/);
 });
 

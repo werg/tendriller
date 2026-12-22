@@ -6,10 +6,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { memoryIndexedDB } from './helpers/memory-indexeddb.mjs';
 
-globalThis.indexedDB = memoryIndexedDB();
+globalThis.indexedDB = /** @type {any} */ (memoryIndexedDB());
 const { sharedGui } = await import('../../docs/tutorial/templates/desktop/shared-gui.mjs');
 const { appSaves, encode } = await import('../../docs/tutorial/templates/desktop/app-saves.mjs');
-const { record } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
+await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
 
 const app = { id: 'notes', build: 'notes-b1', title: 'Notes' };
 const json = value => new TextEncoder().encode(JSON.stringify(value));
@@ -51,7 +51,7 @@ async function desktop(initial = { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3' }
   const validated = [];
   let timeline, handle;
   const mounted = new Promise(resolve => {
-    timeline = (body, options) => {
+    timeline = (_body, options) => {
       const controller = {
         async validateCheckpoint(bytes, route) { validated.push({ bytes, route }); return 'observed-' + validated.length; },
         async advance() { return true; },

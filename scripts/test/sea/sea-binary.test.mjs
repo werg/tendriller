@@ -144,6 +144,6 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
   assert.equal(sha256(readFileSync(installed)), sha256(newer), 'the running executable was replaced by the verified one');
   assert.equal(JSON.parse((await run(installed, ['--version'], { env })).stdout).tendril, version.tendril, 'the replaced executable runs');
   await publish(3, '0'.repeat(64));
-  await assert.rejects(run(installed, ['upgrade', '--server', upgradeHost], { cwd: directory, env: upgradeEnv }), error => /upgrade_binary_checksum_mismatch/.test(error.stderr));
+  await assert.rejects(run(installed, ['upgrade', '--server', upgradeHost], { cwd: directory, env: upgradeEnv }), (/** @type {any} */ error) => /upgrade_binary_checksum_mismatch/.test(error.stderr));
   assert.equal(sha256(readFileSync(installed)), sha256(newer), 'a checksum mismatch changes nothing');
 });

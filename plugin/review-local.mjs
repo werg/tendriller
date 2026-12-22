@@ -14,7 +14,7 @@ export { REVIEW_SLUG };
 const timed = signal => (url, options = {}) => fetch(url, { ...options,
   signal: AbortSignal.any([AbortSignal.timeout(60_000), ...[signal, options.signal].filter(Boolean)]) });
 
-export const workspace = ({ signal } = {}) => openWorkspace({ root: workspaceRoot, fetch: timed(signal) });
+export const workspace = (/** @type {{ signal?: AbortSignal }} */ { signal } = {}) => openWorkspace({ root: workspaceRoot, fetch: timed(signal) });
 
 /** The public page context: page client, private records and the shared signer's device. */
 export async function pageContext(options = {}) {

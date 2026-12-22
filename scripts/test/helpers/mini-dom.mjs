@@ -24,7 +24,7 @@ function matches(node, selector) {
 }
 
 export function miniDocument() {
-  const doc = new EventTarget();
+  const /** @type {any} */ doc = new EventTarget();
   doc.mutations = 0;
   class Element extends EventTarget {
     constructor(tag) {
@@ -104,10 +104,10 @@ export function miniDocument() {
     matches(selector) { return selector === ':popover-open' ? this.popoverOpen : matches(this, selector); }
     closest(selector) { for (let at = this; at instanceof Element; at = at.parentNode) if (at.matches(selector)) return at; return null; }
     focus() { this.focusCount++; doc.activeElement = this; }
-    click() { const event = new Event('click', { bubbles: true, cancelable: true }); this.dispatchEvent(event); this.onclick?.(event); }
+    click() { const event = new Event('click', { bubbles: true, cancelable: true }); this.dispatchEvent(event); /** @type {any} */ (this).onclick?.(event); }
     select() {}
-    showPopover() { if (this.popoverOpen) return; this.onbeforetoggle?.({ newState: 'open' }); this.popoverOpen = true; }
-    hidePopover() { if (!this.popoverOpen) return; this.onbeforetoggle?.({ newState: 'closed' }); this.popoverOpen = false; }
+    showPopover() { if (this.popoverOpen) return; /** @type {any} */ (this).onbeforetoggle?.({ newState: 'open' }); this.popoverOpen = true; }
+    hidePopover() { if (!this.popoverOpen) return; /** @type {any} */ (this).onbeforetoggle?.({ newState: 'closed' }); this.popoverOpen = false; }
     getBoundingClientRect() { return { left: 120, top: 0, right: 210, bottom: 28, width: 90, height: 28 }; }
     getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()]; }
     get offsetWidth() { return 90; }
@@ -127,7 +127,7 @@ export function miniDocument() {
   doc.mutations = 0;
   doc.createElement = tag => new Element(tag);
   doc.createDocumentFragment = () => {
-    const holder = new Element('fragment');
+    const /** @type {any} */ holder = new Element('fragment');
     holder.fragment = true;
     holder.take = () => { const nodes = holder.childNodes; holder.childNodes = []; for (const node of nodes) if (typeof node !== 'string') node.parentNode = null; return nodes; };
     return holder;

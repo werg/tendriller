@@ -47,6 +47,7 @@ test('the bench measures its own memory after a full collection, with the bytes 
   let dropped = Array.from({ length: 64 }, (_, i) => Buffer.alloc(2 ** 20, i));
   const kept = Buffer.alloc(8 * 2 ** 20, 1);
   const before = process.memoryUsage().arrayBuffers;
+  assert.equal(dropped.length, 64);
   dropped = null;
   const metrics = await hostMemory();
   meterHostFront(null);

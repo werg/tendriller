@@ -3,7 +3,7 @@ import test from 'node:test';
 import { verifyAdhocMachoSignature } from '../macho-signature.mjs';
 import { adhocMachO } from './helpers/macho.mjs';
 
-const invalid = (bytes, pattern, options = {}) => assert.throws(() => verifyAdhocMachoSignature(bytes, options), error => error.code === 'macho_signature_invalid' && pattern.test(error.message));
+const invalid = (bytes, pattern, options = {}) => assert.throws(() => verifyAdhocMachoSignature(bytes, options), (/** @type {any} */ error) => error.code === 'macho_signature_invalid' && pattern.test(error.message));
 
 test('a valid ad-hoc Mach-O signature verifies: every 4 KiB page, the special slots, the executable segment', () => {
   for (const cpu of ['arm64', 'x64']) {

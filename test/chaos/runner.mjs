@@ -4,7 +4,7 @@ import { ACTIONS, applyEntry, paramsStillValid } from './actions.mjs';
 import { createModel, liveTabs, requiredNotes, parkedNotes, allNotes, revokedTabs, pendingTabs } from './model.mjs';
 import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INJECTED_FAULTS, checkFalseEmpty, checkHistoryWhilePending, leftoverLocalData } from './invariants.mjs';
 export { INJECTED_FAULTS };
-import { EXECUTORS, isConnectedAndReady, isLocallyReady, hasConnectedPeers, reloadRecovery, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, readLocalData, sample, waitReady } from './driver.mjs';
+import { EXECUTORS, isLocallyReady, hasConnectedPeers, reloadRecovery, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, readLocalData, sample, waitReady } from './driver.mjs';
 import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
 import { uiMarker } from './environment.mjs';
 import { callPage, participantKey, readCallView, MEDIA_EXECUTORS } from './media.mjs';
@@ -24,10 +24,12 @@ const clip = (value, limit = 4_000) => { const text = JSON.stringify(value); ret
 
 /**
  * @param {object} options
- * @param {object} options.world opened environment
- * @param {object} options.config { browsers, pages, healEvery, steps, durationMs, healDeadlineMs, network, hostRestart, failFast }
- * @param {object} [options.planner] seed planner (generated mode)
- * @param {object[]} [options.replay] entries to replay exactly
+ * @param {any} options.world opened environment
+ * @param {any} options.config { browsers, pages, healEvery, steps, durationMs, healDeadlineMs, network, hostRestart, failFast }
+ * @param {any} [options.planner] seed planner (generated mode)
+ * @param {any[]} [options.replay] entries to replay exactly
+ * @param {any} [options.injectFault] test-only fault over the entry log
+ * @param {(line: string) => void} [options.log]
  */
 export async function runChaos({ world, config, planner, replay, injectFault, log = console.log }) {
   const model = createModel({ pages: Object.keys(world.golden.pages), browsers: config.browsers,
@@ -268,7 +270,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         // The stuck tab's boot timeline (page + Worker) before the reload: which phase never finished,
         // plus its direct links' phase and last read error (`window.tendril.transport`).
         stuckTimeline[id] = await page.evaluate(async () => {
-          const perf = window.tendril?.perf?.();
+          const perf = /** @type {any} */ (window.tendril?.perf?.());
           let transport = null;
           try {
             const api = window.tendril?.transport;

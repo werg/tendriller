@@ -53,6 +53,7 @@ export function describeRequests(requests) {
     (requests.length > 16 ? `, and ${requests.length - 16} more` : '');
 }
 
+/** @param {any} before @param {any} after @param {{ requests?: any[] | null }} [options] */
 export function assertIdle(before, after, { requests } = {}) {
   const delta = counterDelta(before, after);
   const named = describeRequests(requests);
@@ -75,6 +76,8 @@ export function assertSyncedWork(before, after) {
  * measurement endpoint, and return the requests waited out so they stay visible in evidence.
  * Bounded: after `timeoutMs` the caller measures anyway and a persistent poller fails idle.
  */
+/** @param {{ counters: () => Promise<any>, quietMs?: number, pollMs?: number, timeoutMs?: number, signal?: AbortSignal,
+ *   now?: () => number, wait?: (ms: number) => Promise<any> }} options */
 export async function waitForHostQuiet({ counters, quietMs = 2000, pollMs = 250, timeoutMs = 30_000, signal,
   now = () => performance.now(), wait = ms => sleep(ms, undefined, { signal }) }) {
   const started = now();

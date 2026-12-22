@@ -23,8 +23,8 @@ async function world() {
   const openOwner = (store = ownerStore) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const agentStore = new MemoryBytesStore();
   const agentIdentity = createLogIdentity();
-  const openAgent = () => openLogPage({ base: BASE, store: agentStore, imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
-    identity: agentIdentity, ...host.agentRoutes('a1') });
+  const openAgent = () => openLogPage(/** @type {any} */ ({ base: BASE, store: agentStore, imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
+    identity: agentIdentity, ...host.agentRoutes('a1') }));
   return { host, openOwner, openAgent };
 }
 
@@ -102,7 +102,7 @@ test('waiting for keys counts only the groups a device is entitled to: an agent 
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
   const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
   const open = (fetch, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch, ...extra });
-  const waiting = async page => (await admissionExtensions(page.app).methods['admission.state']()).waitingForKeys;
+  const waiting = async page => /** @type {any} */ (await admissionExtensions(page.app).methods['admission.state']()).waitingForKeys;
   host.agents.add('agent:a1');
   const owner = await open(host.fetchAs('acct:owner'));
   const agent = await open(host.fetchAs(null), { identity: createLogIdentity(), ...host.agentRoutes('a1') });

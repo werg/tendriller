@@ -17,7 +17,7 @@ test('the bench keeps no browser request body in its own process; a recording pr
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}/`;
-  const browser = await launchBrowser({ launchOptions });
+  const browser = /** @type {any} */ (await launchBrowser({ launchOptions }));
   t.after(() => browser.close());
   // Playwright's server side is another process
   assert.ok(Number.isSafeInteger(browser.serverPid));
@@ -63,5 +63,5 @@ test('the bench keeps no browser request body in its own process; a recording pr
 
 test('a browser server that cannot launch says why: its own error is in the message', { timeout: 60_000 }, async () => {
   await assert.rejects(launchBrowser({ launchOptions: { executablePath: '/nonexistent/chrome-for-bench-test' } }),
-    error => /The browser server exited \(1\) before it listened/u.test(error.message) && /nonexistent\/chrome-for-bench-test/u.test(error.message));
+    (/** @type {any} */ error) => /The browser server exited \(1\) before it listened/u.test(error.message) && /nonexistent\/chrome-for-bench-test/u.test(error.message));
 });

@@ -4,7 +4,7 @@ import { ARCHIVE_METADATA } from './archive-metadata.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { TUTORIAL_DOWNLOAD, TUTORIAL_FILES, tutorialSource, copyTutorialSources } from './onboarding.mjs';
 import { verifyRuntimeManifest } from './runtime-manifest.mjs';
 import { isDeepStrictEqual } from 'node:util';

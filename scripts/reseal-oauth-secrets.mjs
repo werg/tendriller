@@ -108,7 +108,7 @@ async function readJournal(path) {
   return (await readFile(path, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 
-export async function main(argv, { env = process.env, fetch = globalThis.fetch, log = console.log, reseal } = {}) {
+export async function main(argv, /** @type {{ env?: NodeJS.ProcessEnv, fetch?: typeof globalThis.fetch, log?: (line: string) => void, reseal?: any }} */ { env = process.env, fetch = globalThis.fetch, log = console.log, reseal } = {}) {
   const { command, flags } = parseArgs(argv);
   const { config, database } = await readConfig(flags.config);
   const accountId = config.vars?.CLOUDFLARE_ACCOUNT_ID ?? env.CLOUDFLARE_ACCOUNT_ID;
