@@ -4,6 +4,7 @@ import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, noteAnchorDue, pa
 import { createPureR2LogStore, notaryLogBytes } from './log-r2-store';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
+import { findSourceCommit } from '../../contract/source-commits.mjs';
 // Page-owner, attestation and ephemeral relay operations beside the Worker/R2 log service.
 
 import {
@@ -1404,6 +1405,31 @@ async function checkLogStorageBudget(tendril: Tendril): Promise<void> {
   }
 }
 
+/**
+ * `GET _tendril/log/source-commit?sha=`: one Git commit object of a public page's source, for a page
+ * that pins it (contract/source-upstreams.mjs), so it need not open this page's log. Its trees and
+ * files are public content (`getContent`). A page that is not open to every reader answers as if it
+ * had none; 202 while the host still reads the log for commits.
+ */
+async function handleSourceCommit(tendril: Tendril, sha: string): Promise<Response> {
+  if (!/^[0-9a-f]{40}$/u.test(sha)) throw new HttpError(400, 'bad_request', 'Expected ?sha=<40 hex>.');
+  const logId = pageLogId(tendril);
+  if (logId === null || !tendril.db.get<boolean>('open_readers', false)) throw new HttpError(404, 'not_found');
+  const { service } = logServiceHost(tendril);
+  const genesis = await service.genesisOf(logId);
+  const found = await findSourceCommit({
+    sha,
+    domains: genesis.domains.filter(domain => domain.privacy?.content === 'public').map(domain => domain.domain),
+    pull: (domain, cursor, limit) => service.pullAfter(logId, domain, cursor, { limit }),
+    entry: async (domain, factId) => (await service.getEntriesByFactIds(logId, domain, [factId]))[0],
+    state: { get: key => tendril.db.get(key, null), set: (key, value) => tendril.db.set(key, value) },
+  });
+  // Named by its hash, so it may be cached (`json` never is)
+  if (found.status === 'found') return Response.json({ logId, sha, raw: found.raw }, { headers: { 'Cache-Control': 'public, max-age=3600' } });
+  if (found.status === 'reading') return json({ status: 'reading' }, 202);
+  throw new HttpError(404, 'not_found');
+}
+
 const cachedGenesisWire = new WeakMap<Tendril, { readonly logId: string; readonly wire: string }>();
 
 export async function handleLogService(tendril: Tendril, req: Request, url: URL): Promise<Response> {
@@ -1494,6 +1520,12 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(principal?.role === 'owner' ? { centralAccess } : {}),
       ...(principal?.role === 'owner' ? openerHints(tendril) : {}),
     });
+  }
+
+  if (subPath === '/source-commit') {
+    if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use GET' });
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    return handleSourceCommit(tendril, url.searchParams.get('sha') ?? '');
   }
 
   // Who anchors the page log (log-anchors.ts): the page owner chooses before the log exists

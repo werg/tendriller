@@ -35,6 +35,9 @@ const contractCodecImports = new Map([
   // Reducer dry runs load a module as the page log runs programs
   ['contract/source-tools.mjs', new Set(['@chronolog/peer-session/log-service'])],
   ['contract/source-tools.d.mts', new Set(['@chronolog/peer-session/log-service'])],
+  // Fetching a pinned upstream: its page log's host client, content store and (for updates) session
+  ['contract/source-upstreams.mjs', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
+  ['contract/source-upstreams.d.mts', new Set(['@chronolog/peer-session/log-service'])],
   // CAS-backed VFS write planner loads putBlobDag/readBlobDag lazily from the portable kernel codec
   ['contract/vfs-write-tree.mjs', new Set(['@chronolog/peer-session/kernel'])],
 ]);

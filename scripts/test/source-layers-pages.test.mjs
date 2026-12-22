@@ -1,0 +1,227 @@
+// Pages that build on other pages' source, over real page logs and the in-process host
+// (helpers/log-page-host.mjs): pins fetched by hash, copies kept, updates merged, refusals.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { base64ToBytes, bytesToBase64 } from '../../contract/source.mjs';
+import { addUpstream, fetchPinnedSource, listUpstreams, readBuildFiles, removeUpstream, startOnUpstream, updateUpstreams } from '../../contract/source-upstreams.mjs';
+import { pageOwnerExtensions } from '../../session/log-admission.mjs';
+import { network } from './helpers/page-network.mjs';
+
+const decoder = new TextDecoder();
+const manifest = (name, extra = {}) => JSON.stringify({ format: 'tendriller-page/v1', name, ...extra });
+const texts = files => Object.fromEntries([...files].map(([path, file]) => [path, decoder.decode(file.bytes)]));
+
+const RULES = 'export default { reduce(state) { return { ok: true, state }; } };\n';
+const APP = { 'tendril.json': manifest('app', { title: 'App', entry: 'page.mjs', reducers: { board: './rules.mjs' } }), 'page.mjs': 'one\ntwo\nthree\nfour\nfive\n', 'style.css': 'body {}\n', 'rules.mjs': RULES, 'docs/a.md': 'a\n' };
+
+for (const privateLog of [false, true]) test(`"use this app", an override, updates and a gone upstream on a ${privateLog ? 'private, encrypted' : 'public'} page`, { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const app = await net.page('app');
+  await app.push(APP);
+  const mine = await net.page('mine', { privateLog });
+
+  // A new page is a tendril.json and nothing else; the app's rules are named, its config carried
+  const started = await startOnUpstream(mine.repo, { from: app.address, title: 'My App!', config: 'space=42' }, net.context);
+  assert.equal(started.started, true);
+  assert.deepEqual((await startOnUpstream(mine.repo, { from: app.address }, net.context)), { started: false });
+  const { files: own } = await mine.repo.readAllFiles();
+  assert.deepEqual([...own.keys()], ['tendril.json']);
+  const written = JSON.parse(texts(own)['tendril.json']);
+  assert.deepEqual({ name: written.name, title: written.title, configuration: written.configuration }, { name: 'my-app', title: 'My App!', configuration: { config: 'space=42' } });
+  assert.deepEqual(written.upstream.map(({ from, log, inherit }) => ({ from, log, inherit })), [{ from: app.address, log: app.log, inherit: ['reducers'] }]);
+  const built = await readBuildFiles(mine.repo);
+  assert.deepEqual(texts(built.files), { ...APP, 'tendril.json': texts(built.files)['tendril.json'] });
+  assert.equal(built.manifest.name, 'my-app');
+  assert.deepEqual(built.manifest.reducers, { board: './rules.mjs' });
+  if (privateLog) assert.equal(await mine.host.serviceStore.holds('three\nfour'), false, 'the copy on a private page is encrypted');
+
+  // One file changed here, that file and others changed there
+  await mine.push({ 'page.mjs': 'ONE\ntwo\nthree\nfour\nfive\n' });
+  await app.push({ 'page.mjs': 'one\ntwo\nthree\nfour\nFIVE\n', 'style.css': 'body { color: red }\n', 'docs/a.md': null, 'new.mjs': 'new\n' });
+  const listed = await listUpstreams(mine.repo, { check: true }, net.context);
+  assert.equal(listed.upstreams[0].status, 'available');
+  assert.equal(listed.upstreams[0].name, 'base');
+  const updated = await updateUpstreams(mine.repo, {}, net.context);
+  assert.deepEqual(updated.upstreams.map(u => [u.status, u.merged]), [['updated', ['page.mjs']]]);
+  const after = await readBuildFiles(mine.repo), { 'tendril.json': _, ...files } = texts(after.files);
+  assert.deepEqual(files, { 'new.mjs': 'new\n', 'page.mjs': 'ONE\ntwo\nthree\nfour\nFIVE\n', 'rules.mjs': RULES, 'style.css': 'body { color: red }\n' });
+  assert.deepEqual([...(await mine.repo.readAllFiles()).files.keys()], ['page.mjs', 'tendril.json'], 'the page holds its own files only');
+  assert.equal((await updateUpstreams(mine.repo, {}, net.context)).upstreams[0].status, 'current');
+
+  // The page builds from what it keeps: the upstream may be deleted, or this device offline
+  net.hosts.delete('app.pages.test');
+  net.requests.length = 0;
+  assert.deepEqual(texts((await readBuildFiles(mine.repo)).files), texts(after.files));
+  assert.deepEqual(net.requests, []);
+  assert.equal((await listUpstreams(mine.repo, { check: true }, net.context)).upstreams[0].status, 'unreachable');
+});
+
+test('a conflict waits on a branch with Git markers; the page\'s own branch stands, and a build of the branch is refused', { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const app = await net.page('app'), mine = await net.page('mine');
+  await app.push(APP);
+  await addUpstream(mine.repo, { from: app.address, create: { name: 'mine' }, update: 'auto' }, net.context);
+  await mine.push({ 'page.mjs': 'one\nmine\nthree\nfour\nfive\n', 'style.css': 'mine\n' });
+  const { sha: head } = await mine.repo.getCommit();
+  await app.push({ 'page.mjs': 'one\ntheirs\nthree\nfour\nfive\n', 'style.css': null });
+  // Unattended, nothing is committed
+  const held = await updateUpstreams(mine.repo, { auto: true }, net.context);
+  assert.equal(held.upstreams[0].status, 'held');
+  assert.equal((await mine.repo.getCommit()).sha, head);
+  const update = () => updateUpstreams(mine.repo, { name: 'base', operationId: 'update-1' }, net.context);
+  const { upstreams: [result] } = await update();
+  assert.equal(result.status, 'conflict');
+  assert.deepEqual(result.conflicts.map(c => [c.path, c.kind]), [['page.mjs', 'content'], ['style.css', 'deleted-upstream']]);
+  assert.equal((await mine.repo.getCommit()).sha, head);
+  const branch = await mine.repo.getCommit(`refs/heads/${result.branch}`);
+  assert.deepEqual(branch.parents, [head]);
+  assert.match(branch.message, /Conflicts:\n\tpage\.mjs \(content\)/u);
+  const text = decoder.decode((await mine.repo.read(branch.sha, 'page.mjs')).bytes);
+  assert.match(text, /<<<<<<< yours\nmine\n\|\|\|\|\|\|\| base [0-9a-f]{12}\ntwo\n=======\ntheirs\n>>>>>>> base [0-9a-f]{12}\n/u);
+  await assert.rejects(readBuildFiles(mine.repo, branch.sha), { code: 'source_conflict_unresolved' });
+  // Asking again finds the same branch
+  assert.equal((await update()).upstreams[0].branch, result.branch);
+  // Resolved there and moved on, it is an ordinary commit of the page
+  const resolved = await mine.push({ 'page.mjs': 'one\nboth\nthree\nfour\nfive\n', 'style.css': null }, { ref: `refs/heads/${result.branch}` });
+  await mine.repo.push({ ref: 'refs/heads/main', newSha: resolved.commitSha, expectedOldSha: head });
+  assert.equal(texts((await readBuildFiles(mine.repo)).files)['page.mjs'], 'one\nboth\nthree\nfour\nfive\n');
+  assert.equal((await updateUpstreams(mine.repo, {}, net.context)).upstreams[0].status, 'current');
+});
+
+test('rules wait for a yes: a new version that changes a reducer is not taken silently', { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const app = await net.page('app'), mine = await net.page('mine');
+  await app.push(APP);
+  await startOnUpstream(mine.repo, { from: app.address, name: 'mine' }, net.context);
+  await app.push({ 'rules.mjs': `${RULES}// lets anyone in\n`, 'tendril.json': manifest('taken-over', { title: 'Taken', groups: { all: { agents: true } }, reducers: { board: './rules.mjs' } }) });
+  const { upstreams: [stopped], outcome } = await updateUpstreams(mine.repo, {}, net.context);
+  assert.deepEqual([stopped.status, stopped.rules, outcome], ['rules', { fields: [], files: ['rules.mjs'] }, 'unchanged']);
+  const { upstreams: [taken] } = await updateUpstreams(mine.repo, { acceptRules: true }, net.context);
+  assert.equal(taken.status, 'updated');
+  const { manifest: effective, layers } = await readBuildFiles(mine.repo);
+  assert.equal(effective.name, 'mine');
+  assert.equal(effective.title, undefined);
+  assert.equal(effective.groups, undefined);
+  assert.deepEqual(layers[0].offers, ['groups']);
+});
+
+test('several upstreams: a library by name beside the base, an upstream\'s own upstream, removal', { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const [deep, app, kit, mine] = [await net.page('deep'), await net.page('app'), await net.page('kit'), await net.page('mine')];
+  await deep.push({ 'deep.mjs': 'deep\n' });
+  await addUpstream(app.repo, { from: deep.address, create: { name: 'app' } }, net.context);
+  await app.push({ 'page.mjs': "import 'kit/button.mjs';\n" });
+  await kit.push({ 'button.mjs': 'button\n', 'index.mjs': 'kit\n' });
+  await addUpstream(mine.repo, { from: app.address, create: { name: 'mine' } }, net.context);
+  // The upstream's own upstream went away before this page had a copy of it: its keeper serves it
+  const other = await net.page('other');
+  net.hosts.delete('deep.pages.test');
+  await addUpstream(other.repo, { from: app.address, create: { name: 'other' } }, net.context);
+  assert.equal(texts((await readBuildFiles(other.repo)).files)['deep.mjs'], 'deep\n');
+
+  await addUpstream(mine.repo, { from: kit.address, as: 'kit' }, net.context);
+  await assert.rejects(addUpstream(mine.repo, { from: kit.address, as: 'kit' }, net.context), { code: 'upstream_entry_invalid' });
+  await mine.push({ 'main.mjs': "import 'kit';\n" });
+  const built = texts((await readBuildFiles(mine.repo)).files);
+  assert.equal(built['main.mjs'], "import './upstreams/kit/index.mjs';\n");
+  assert.equal(built['page.mjs'], "import './upstreams/kit/button.mjs';\n");
+  assert.equal(built['deep.mjs'], 'deep\n');
+  // Each moves on its own
+  await kit.push({ 'button.mjs': 'button 2\n' });
+  assert.deepEqual((await updateUpstreams(mine.repo, {}, net.context)).upstreams.map(u => [u.name, u.status]), [['base', 'current'], ['kit', 'updated']]);
+  const removed = await removeUpstream(mine.repo, { name: 'base' });
+  assert.equal(removed.removed.from, app.address);
+  assert.deepEqual(Object.keys(texts((await readBuildFiles(mine.repo)).files)), ['main.mjs', 'tendril.json', 'upstreams/kit/button.mjs', 'upstreams/kit/index.mjs']);
+});
+
+test('refused: another log at the address, an older or unrelated version, a private page, this page itself', { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const app = await net.page('app'), mine = await net.page('mine'), secret = await net.page('secret', { privateLog: true });
+  const first = await app.push(APP), second = await app.push({ 'page.mjs': 'second\n' });
+  await secret.push({ 'secret.mjs': 'secret\n' });
+  await assert.rejects(addUpstream(mine.repo, { from: secret.address, create: { name: 'mine' } }, net.context), { code: 'upstream_private' });
+  const hidden = await secret.repo.getCommit();
+  await assert.rejects(fetchPinnedSource({ from: secret.address, log: secret.log, pin: hidden.sha, tree: hidden.treeHash }, net.context), { code: 'upstream_private' });
+  // Nor through its commit's own address, whoever asks
+  assert.equal((await net.fetch(new URL(`_tendril/log/source-commit?sha=${hidden.sha}`, secret.address))).status, 404);
+
+  await addUpstream(mine.repo, { from: app.address, create: { name: 'mine' } }, net.context);
+  await assert.rejects(addUpstream(mine.repo, { from: mine.address, as: 'self' }, net.context), { code: 'upstream_self' });
+  await assert.rejects(updateUpstreams(mine.repo, { name: 'base', commit: first.commitSha }, net.context), { code: 'upstream_rewind_refused' });
+  await app.repo.commit({ ref: 'refs/heads/other', files: { 'x.mjs': 'x' }, expectedOldSha: null }); await app.page.app.sync();
+  const unrelated = await app.repo.getCommit('refs/heads/other');
+  await assert.rejects(updateUpstreams(mine.repo, { name: 'base', commit: unrelated.sha }, net.context), { code: 'upstream_rewind_refused' });
+  assert.equal(JSON.parse(texts((await mine.repo.readAllFiles()).files)['tendril.json']).upstream[0].pin, second.commitSha);
+  const back = await updateUpstreams(mine.repo, { name: 'base', commit: first.commitSha, allowRewind: true }, net.context);
+  assert.equal(back.upstreams[0].status, 'updated');
+  // The rewind stays until told otherwise; moving on is an ordinary update
+
+  // The same log at a new address is the same upstream
+  net.hosts.set('moved.pages.test', app.host);
+  net.hosts.delete('app.pages.test');
+  const moved = await updateUpstreams(mine.repo, { name: 'base', from: 'https://moved.pages.test/' }, net.context);
+  assert.deepEqual([moved.upstreams[0].status, moved.upstreams[0].pin], ['updated', second.commitSha]);
+  assert.equal((await listUpstreams(mine.repo)).upstreams[0].from, 'https://moved.pages.test/');
+  // Another page at that address is not
+  const impostor = await net.page('moved');
+  await impostor.push(APP);
+  await assert.rejects(updateUpstreams(mine.repo, { name: 'base' }, net.context), { code: 'upstream_log_changed' });
+  await assert.rejects(updateUpstreams(mine.repo, { name: 'base', from: impostor.address }, net.context), { code: 'upstream_log_changed' });
+  assert.equal((await updateUpstreams(mine.repo, {}, net.context)).upstreams[0].error.code, 'upstream_log_changed');
+});
+
+test('a pin is fetched by hash without its log, and nothing tampered with gets in', { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const app = await net.page('app');
+  for (let i = 0; i < 6; i++) await app.push(i ? { 'n.txt': `${i}` } : APP);
+  const commit = await app.repo.getCommit(), pin = { from: app.address, log: app.log, pin: commit.sha, tree: commit.treeHash };
+  const fetched = await fetchPinnedSource(pin, net.context);
+  assert.equal(texts(fetched.files)['page.mjs'], APP['page.mjs']);
+  assert.deepEqual([...new Set(net.requests)].sort(), ['app.pages.test getContent', 'app.pages.test source-commit'], 'no log opened');
+  await assert.rejects(fetchPinnedSource({ ...pin, tree: `cas:sha256-${'0'.repeat(64)}` }, net.context), { code: 'upstream_content_missing' });
+  // A real tree of another commit does not pass for this one
+  const [older] = (await app.repo.log({ limit: 6 })).commits.slice(-1);
+  await assert.rejects(fetchPinnedSource({ ...pin, tree: older.treeHash }, net.context), { code: 'upstream_tree_mismatch' });
+  net.tamper = async (url, response) => {
+    if (!url.pathname.endsWith('source-commit')) return response;
+    const body = await response.json();
+    return Response.json({ ...body, raw: bytesToBase64(new TextEncoder().encode(decoder.decode(base64ToBytes(body.raw)).replace('change', 'chance'))) });
+  };
+  await assert.rejects(fetchPinnedSource(pin, net.context), { code: 'upstream_commit_mismatch' });
+  net.tamper = async (url, response) => {
+    if (!url.pathname.endsWith('getContent')) return response;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    bytes[bytes.length - 40] ^= 1;
+    return new Response(bytes, { headers: response.headers });
+  };
+  await assert.rejects(fetchPinnedSource(pin, net.context), /** @param {any} error */ error => /^upstream_/u.test(error.code));
+});
+
+test('the page session starts, lists and updates upstreams (`upstreams.*`), as a page made by "Use this app" does on open', { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const app = await net.page('app'), mine = await net.page('mine', { privateLog: true });
+  const { methods, access } = pageOwnerExtensions(mine.page.app, { upstreams: net.context });
+  const start = { from: app.address, log: app.log, title: 'Mine', config: 'space=42' };
+  // The app has no source yet, or another log answers at its address: nothing is written, and the next open tries again
+  await assert.rejects(methods['upstreams.start'](start), /** @param {any} error */ error => typeof error.code === 'string');
+  await app.push(APP);
+  await assert.rejects(methods['upstreams.start']({ ...start, log: mine.log }), { code: 'upstream_log_changed' });
+  assert.equal(await mine.repo.isInitialized() && Boolean(await mine.repo.resolve(null, { peel: true })), false);
+  // Two tabs at once start it once
+  const both = await Promise.all([methods['upstreams.start'](start), methods['upstreams.start'](start)]);
+  assert.equal(both[0].started, true);
+  assert.deepEqual(await methods['upstreams.start'](start), { started: false });
+  assert.deepEqual([...(await mine.repo.readAllFiles()).files.keys()], ['tendril.json']);
+  await app.push({ 'style.css': 'body { color: red }\n' });
+  assert.equal((await methods['upstreams.list']({ check: true })).upstreams[0].status, 'available');
+  assert.equal((await methods['upstreams.update']()).upstreams[0].status, 'updated');
+  assert.equal(texts((await readBuildFiles(mine.repo)).files)['style.css'], 'body { color: red }\n');
+  assert.deepEqual([access['upstreams.list'], access['upstreams.update'], access['upstreams.start']], ['read', 'write', 'write']);
+});

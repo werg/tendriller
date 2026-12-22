@@ -749,7 +749,37 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   const refused = await call('source_default_branch', { branch: 'main', operationId: 'hosted-default-1' });
   expect(refused.result.isError).toBe(true);
   expect(failure(refused)).toContain('admin_required');
-}, 90_000);
+
+  // It builds on another page of this service, read as any visitor reads it: public pages only
+  const other = await create(), otherOwner = ownerHeaders(other.page_url), builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })] });
+  const upstream = await openLogPage({
+    base: other.page_url, store: new LogMemoryStore(), imports: { 'app/notes': 'export default { reduce(state) { return { ok: true, state }; } };' }, topics: { notes: { module: 'app/notes', initialState: {} } },
+    privateLog: false, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins, syncIntervalMs: 0,
+    fetch: (input: RequestInfo | URL, init: RequestInit = {}) => request(String(input instanceof Request ? input.url : input), f.settings, { ...init, headers: { ...otherOwner, ...Object.fromEntries(new Headers(init.headers)) } }),
+  });
+  t.onTestFinished(() => upstream.app.close());
+  await upstream.background;
+  const theirs = pageOwnerExtensions(upstream.app), from = await inDO(other.id, d => d.barePageUrl());
+  const theirRepo = createSourceRepo({
+    identity: { publicKey: upstream.app.publicKeyHex }, content: upstream.app.content,
+    query: (topic: string, input: unknown) => upstream.app.query(topic, input), submit: (params: never) => upstream.app.submit(params),
+    extensions: { call: async (name: string, args: unknown[] = []) => (theirs.methods as Record<string, (...args: unknown[]) => unknown>)[name]!(...args) },
+  } as never) as ReturnType<typeof createSourceRepo>;
+  const published = await theirRepo.commit({ files: { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'app' }), 'style.css': 'body {}\n' }, message: 'App' });
+  await upstream.app.sync();
+  const closed = await call('source_upstream_add', { from, as: 'kit', operationId: 'hosted-upstream-0' });
+  expect(closed.result.isError, failure(closed)).toBe(true);
+  await (theirs.methods as Record<string, (...args: unknown[]) => unknown>)['admission.access']!('read');
+  await upstream.app.sync();
+  const manifest = await call('source_commit', { ref: 'refs/heads/main', message: 'Manifest', patch: { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'mine' }) }, expectedOldSha: second.value.commitSha, operationId: 'hosted-push-2' });
+  expect(manifest.result.isError, failure(manifest)).not.toBe(true);
+  const added = await call('source_upstream_add', { from, as: 'kit', operationId: 'hosted-upstream-1' });
+  expect(added.result.isError, failure(added)).not.toBe(true);
+  const upstreams = await call('source_upstreams', { check: true });
+  expect(upstreams.value.upstreams, failure(upstreams)).toEqual([expect.objectContaining({ name: 'kit', pin: published.commitSha, log: upstream.app.logId, status: 'current' })]);
+  // No address inside a network, and none over plain HTTP
+  for (const address of ['https://127.0.0.1/', 'https://localhost/']) expect((await call('source_upstream_add', { from: address, as: 'x', operationId: crypto.randomUUID() })).result.isError).toBe(true);
+}, 150_000);
 
 it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App with plain-text fallback', async () => {
   const agyClientId = 'https://antigravity.google/oauth/client-metadata.json';

@@ -46,6 +46,8 @@ export declare function pageOwnerExtensions(app: LogApplicationSession, options?
   readonly verifier?: unknown;
   /** Declared key groups (`tendril.json` "groups"). */
   readonly groups?: Readonly<Record<string, unknown>> | null;
+  /** What `upstreams.*` runs other pages' logs in, and how it reaches them (session/log-upstreams.mjs). */
+  readonly upstreams?: import('./log-upstreams.mjs').UpstreamReach;
 }): OwnerExtensions;
 export declare function groupExtensions(app: LogApplicationSession): OwnerExtensions;
 /** Where this device's content stands on the page log: `content.status`, `content.retry`, `content.release`. */

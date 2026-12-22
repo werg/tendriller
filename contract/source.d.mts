@@ -48,21 +48,23 @@ export interface PageManifest {
   readonly kit?: string;
   readonly starter?: Record<string, unknown>;
   readonly upstreamUrl?: string;
-  readonly upstream?: {
-    readonly name?: string;
-    readonly url: string;
-    readonly logId?: string;
-    readonly manifestHash?: string;
-    readonly kind?: 'home-bundle' | 'tendril';
-    readonly releaseKey?: string;
-    readonly releaseChannel?: Record<string, unknown>;
-    readonly branch?: string;
-    readonly baseCommitSha?: string | null;
-    readonly baseReleaseRev?: number | null;
-    readonly baseTreeRoot?: string | null;
-    readonly policy?: 'auto' | 'prompt' | 'auto-ff' | 'manual';
-    readonly trustedSigners?: readonly string[];
-  };
+  /** A list: the public pages this one builds on (source-upstreams.mjs). An object: a template it follows. */
+  readonly upstream?: readonly import('./source-layers.mjs').UpstreamEntry[] | TemplateUpstream;
+}
+export interface TemplateUpstream {
+  readonly name?: string;
+  readonly url: string;
+  readonly logId?: string;
+  readonly manifestHash?: string;
+  readonly kind?: 'home-bundle' | 'tendril';
+  readonly releaseKey?: string;
+  readonly releaseChannel?: Record<string, unknown>;
+  readonly branch?: string;
+  readonly baseCommitSha?: string | null;
+  readonly baseReleaseRev?: number | null;
+  readonly baseTreeRoot?: string | null;
+  readonly policy?: 'auto' | 'prompt' | 'auto-ff' | 'manual';
+  readonly trustedSigners?: readonly string[];
 }
 
 /** The path rules every source writer and reader applies. */

@@ -16,7 +16,7 @@ export const BOOLEAN = new Set([
   // session, hub, tunnel & on-demand daemon
   "on-demand", "no-auto-agent", "replay-pending", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
   // source & os
-  "publish-preview", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
+  "publish-preview", "auto", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
   "cargo", "preview", "prune", "remove", "replace", "install", "no-build", "no-lint", "require-check", "use",
 ]);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */

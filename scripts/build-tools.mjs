@@ -64,7 +64,7 @@ async function bundle(source, target, plugins = []) {
     // @chronolog/pack (the pinned page and reducer builds) is bundled: it is tooling, not part of
     // the application's session, and it loads its pinned esbuild-wasm from this package's own
     // dependencies (see `dependencies` below).
-    external: ['bufferutil', 'utf-8-validate', '@chronolog/peer-session', '@chronolog/peer-session/*', 'esbuild-wasm', 'esbuild', '@tendriller/core/native-owner', '@tendriller/core/ipc', '@tendriller/core/source', '@tendriller/core/source-tools', '@tendriller/core/upstream', '@tendriller/core/publication', '@tendriller/core/sandbox-build', '@tendriller/core/os-bridge', '@tendriller/core/view-protocol', '@tendriller/kit', '@tendriller/kit/*'], plugins: [embeddedRuntime, ...plugins],
+    external: ['bufferutil', 'utf-8-validate', '@chronolog/peer-session', '@chronolog/peer-session/*', 'esbuild-wasm', 'esbuild', '@tendriller/core/native-owner', '@tendriller/core/ipc', '@tendriller/core/source', '@tendriller/core/source-tools', '@tendriller/core/source-upstreams', '@tendriller/core/upstream', '@tendriller/core/publication', '@tendriller/core/sandbox-build', '@tendriller/core/os-bridge', '@tendriller/core/view-protocol', '@tendriller/kit', '@tendriller/kit/*'], plugins: [embeddedRuntime, ...plugins],
     banner: { js: "import {createRequire as bundleRequire} from 'node:module'; const require=bundleRequire(import.meta.url);" },
   }, { name: `tools:${target}`, pluginKeys: { 'target-preview-runtime': embeddedRuntimeKey, 'shared-preview-library': 'v1', 'command-libraries': 'v1', 'terminal-entry': 'v1' } });
   for (const input of Object.keys(result.metafile.inputs)) inputs.add(input);
