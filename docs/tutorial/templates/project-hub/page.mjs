@@ -1350,8 +1350,9 @@ function renderTools(root, toolIdParam, queryObj = {}) {
   const codeKey = isBuiltinTunnel
     ? `builtin-tunnel:${active.id}`
     : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}:${active.executableApproved === true}`;
-  const basisState = live?.snapshot?.revision?.basis?.state || 'settled';
-  const moduleKey = isBuiltinTunnel ? codeKey : `${codeKey}:${basisState}`;
+  // Writes this device authored that the service has not taken yet are in the hub view it reads.
+  const unsentWrites = session?.status?.pendingOperations > 0;
+  const moduleKey = isBuiltinTunnel ? codeKey : `${codeKey}:${unsentWrites ? 'unsent' : 'sent'}`;
   const reuse = mountedTool
     && root.contains(mountedTool.wrap)
     && (mountedTool.verified ? mountedTool.codeKey === codeKey : mountedTool.key === moduleKey);
@@ -1483,7 +1484,7 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     return;
   }
 
-  if (basisState === 'provisional' && typeof session.queryFinal !== 'function') {
+  if (unsentWrites && typeof session.queryFinal !== 'function') {
     const waiting = el('p', 'empty', `Syncing changes before opening ${active.title}…`);
     waiting.style.padding = '22px 24px';
     host.replaceChildren(waiting);
@@ -1993,7 +1994,14 @@ async function connect() {
     window.tendril.application.install(createApplicationBackend(session));
     window.tendril.signals.install(session.signals);
     window.tendril.transport.install(session);
+    let hadUnsentWrites = session.status?.pendingOperations > 0;
     session.onStatus(status => {
+      // A tool that waits for this device's writes to be taken (see `unsentWrites`) opens when the last of them is
+      const unsentWrites = status.pendingOperations > 0;
+      if (unsentWrites !== hadUnsentWrites) {
+        hadUnsentWrites = unsentWrites;
+        if ((router.current.segments[0] || 'overview') === 'tools') renderCurrentRoute();
+      }
       const sync = syncState(status);
       if (sync.text) {
         const tone = sync.kind === 'offline' || sync.kind === 'joining' ? 'warn' : 'syncing';

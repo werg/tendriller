@@ -9,6 +9,12 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Breaking: a revision no longer has `basis`.** For Chronolog 0.2.10, the application contract's
+  revision carries `evidence` (a digest of what each domain's state rests on), and so does a
+  serverless operation's `materialized.revision`. Whether this device's own writes still wait for
+  the service is `status.pendingOperations`. Hub tool views load from the current fold only when
+  no write waits; otherwise from the final prefix.
+
 - Online workspace kit upgrades require a signed channel entry. Staging and production
   deployments require separate quorum cuts for the qualified release. Operators must
   provision the release authority before enabling these jobs. See [release administration](docs/RELEASE_ADMINISTRATION.md).

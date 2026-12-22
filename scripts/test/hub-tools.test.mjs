@@ -212,7 +212,7 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
   const finalStateA = await bridge.query();
   assert.equal(finalStateA.batches[0].applied, true);
 
-  // The second device verifies and loads the publisher-approved tool via `loadToolModule` against the real page-log revision (`basis.state === 'settled'`).
+  // The second device verifies and loads the publisher-approved tool via `loadToolModule` against the real page-log revision, with no write of its own unsent.
   const loadedFacet = await loadToolModule(sessB, (await hubB.view()).tools[0], {
     runtime: {
       publication: {
