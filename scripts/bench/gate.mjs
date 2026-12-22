@@ -84,13 +84,25 @@ const isCount = name => !name.endsWith('.ms') && !/\.bytes(?::|$)/u.test(name);
  */
 export const counterKey = name => name.replace(/^(reducer\.[a-z]+\.)[0-9a-f]{8}:/u, '$1');
 
-/** `counters` ({ name: { max, median, ... } }) keyed by `counterKey`; colliding entries add up. */
+// Checked messages of other devices (presence, connection setup): how many arrive before a page is
+// usable is a matter of timing, so they have their own ceiling and are no part of the total
+const VERIFY = 'mldsa65.verify', LIVE_VERIFY = VERIFY + ':chronolog/log-signal/v1';
+
+const sum = (known, value) => Object.fromEntries(Object.entries(value).map(([field, number]) =>
+  [field, field === 'n' ? Math.max(known.n ?? 0, number) : (known[field] ?? 0) + number]));
+
+/** `counters` ({ name: { max, median, ... } }) keyed by `counterKey`; colliding entries add up.
+ * The signature checks' total is that of the page's own work: every kind but live messages. */
 export function byCounterKey(counters = {}) {
   const out = {};
   for (const [name, value] of Object.entries(counters)) {
     const key = counterKey(name), known = out[key];
     out[key] = known === undefined ? { ...value }
-      : Object.fromEntries(Object.entries(value).map(([field, number]) => [field, field === 'n' ? Math.max(known.n ?? 0, number) : (known[field] ?? 0) + number]));
+      : sum(known, value);
+  }
+  if (out[LIVE_VERIFY]) {
+    const own = Object.keys(out).filter(key => key.startsWith(VERIFY + ':') && key !== LIVE_VERIFY && isCount(key));
+    out[VERIFY] = own.map(key => out[key]).reduce(sum, { max: 0 });
   }
   return out;
 }

@@ -2,7 +2,7 @@
 // and on a slower page only when time budgets are enforced.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { budgetsFrom, check, checkCheckpointCost, counterKey, mergeBudgets } from '../bench/gate.mjs';
+import { budgetsFrom, byCounterKey, check, checkCheckpointCost, counterKey, mergeBudgets } from '../bench/gate.mjs';
 import { readFileSync } from 'node:fs';
 
 const stat = (median, max = median, p90 = max) => ({ median, max, p90, min: median });
@@ -135,6 +135,17 @@ test('reducer counters are budgeted by export, not module hash: a standard-modul
   assert.deepEqual(check(after, budgets).filter(row => !row.ok), []);
   const hot = result({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': Math.ceil(312 * 1.35 + 15) + 1, 'reducer.metered.3333cccc:default.calls': 10 });
   assert.deepEqual(check(hot, budgets).filter(row => !row.ok).map(row => row.metric), Array(5).fill('reducer.metered.attestedAdmission.fuel'));
+});
+
+test('live messages of other devices are not in the signature total; an extra check of the page\'s own is', () => {
+  const total = (live, own) => byCounterKey({
+    'mldsa65.verify': { n: 1, max: live + own }, 'mldsa65.verify.ms': { n: 1, max: 9 },
+    'mldsa65.verify:chronolog/log-signal/v1': { n: 1, max: live },
+    'mldsa65.verify:chronolog/join-attestation/v4': { n: 1, max: own }, 'mldsa65.verify:chronolog/join-attestation/v4.ms': { n: 1, max: 4 },
+  })['mldsa65.verify'].max;
+  assert.equal(total(17, 2), 2);
+  assert.equal(total(40, 2), 2);
+  assert.equal(total(17, 3), 3);
 });
 
 test('hostRoutes ceilings catch endpoint storms (e.g. redundant GET _tendril/forks during page load)', () => {
