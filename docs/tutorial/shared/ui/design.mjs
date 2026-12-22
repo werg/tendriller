@@ -989,7 +989,7 @@ export function mountSheet({ path = '/item', title = '', render, onClose, label 
     return seg.length === prefix.length + 1 && prefix.every((p, i) => seg[i] === p) ? /** @type {string} */ (seg.at(-1)) : null; // the length was just checked
   };
   const cleanup = () => {
-    try { if (typeof handle === 'function') handle(); else handle?.destroy?.(); }
+    try { if (typeof handle === 'function') handle(); else /** @type {SheetContent | null | undefined} */ (handle)?.destroy?.(); }
     catch (error) { reportFailure(error, 'cleanup'); }
     finally { handle = null; body.replaceChildren(); footer.replaceChildren(); }
   };
@@ -1441,7 +1441,7 @@ export function mountSmartInput(container, {
     const my = ++seq, q = query();
     /** @type {Suggestion[]} */ const results = [];
     for (const p of local) {
-      try { const r = typeof p === 'function' ? p(q) : p.suggest(q, {}); results.push(...((await r) ?? []).map(asSuggestion)); } catch { /* a provider must never break typing */ }
+      try { const r = typeof p === 'function' ? p(q) : p.suggest(q, {}); results.push(.../** @type {readonly SuggestionLike[]} */ ((await r) ?? []).map(asSuggestion)); } catch { /* a provider must never break typing */ }
     }
     if (my !== seq) return;
     const seen = new Set(); items = results.filter(s => s.value && !seen.has(s.value.toLocaleLowerCase()) && seen.add(s.value.toLocaleLowerCase())).slice(0, 8);
@@ -1497,7 +1497,7 @@ export function mountSmartInput(container, {
     /** @type {Suggestion[]} */ const got = [];
     /** @type {string | undefined} */ let by;
     await Promise.all(manual.filter(p => p.available !== false).map(async p => {
-      try { const r = await p.suggest(query(), { signal }); got.push(...(r ?? []).map(asSuggestion)); by ??= p.label; } catch { /* silent: suggestions are optional */ }
+      try { const r = await p.suggest(query(), { signal }); got.push(.../** @type {readonly SuggestionLike[]} */ (r ?? []).map(asSuggestion)); by ??= p.label; } catch { /* silent: suggestions are optional */ }
     }));
     suggestBtn.removeAttribute('aria-busy'); label$.textContent = 'Suggest';
     agentChips = got.filter(s => s.value); agentBy = by ? `Suggested by ${by}` : 'Suggested';
@@ -1911,7 +1911,7 @@ export function mountFieldEditor(container, { fields, schema, value = {}, agent,
       const current = () => /** @type {string[]} */ (Array.isArray(values[f.name]) ? values[f.name] : []);
       const paint = () => { smart.input.placeholder = current().length ? '' : f.placeholder ?? 'Add a tag'; box.querySelectorAll(':scope > .ds-chip').forEach(n => n.remove()); box.prepend(...current().map(t => chip(t, { onRemove: () => { set(f.name, current().filter(x => x !== t)); paint(); smart.refresh(); } }))); };
       const add = (/** @type {unknown} */ raw) => { const tags = String(raw).split(',').map(norm).filter(Boolean); if (!tags.length) return; set(f.name, [...new Set([...current(), ...tags])]); paint(); smart.setValue(''); };
-      const exclude = (/** @type {SuggestProvider} */ p) => (/** @type {SuggestQuery} */ q) => { const r = typeof p === 'function' ? p(q) : p.suggest(q); return Promise.resolve(r).then(list => (list ?? []).filter(s => !current().includes(asSuggestion(s).value))); };
+      const exclude = (/** @type {SuggestProvider} */ p) => (/** @type {SuggestQuery} */ q) => { const r = typeof p === 'function' ? p(q) : p.suggest(q); return Promise.resolve(r).then(list => /** @type {readonly SuggestionLike[]} */ (list ?? []).filter(s => !current().includes(asSuggestion(s).value))); };
       const smart = mountSmartInput(null, { id, placeholder: f.placeholder ?? 'Add a tag', providers: [...(f.options ? [exclude(localSuggestions(f.options))] : []), ...providers.map(p => (p.manual ? p : exclude(p)))],
         field: f.name, context: () => ctx(f.name), chips: 'always', compact: true, onPick: s => add(s.value), onSubmit: v => add(v) });
       smart.input.removeAttribute('aria-label'); // labelled by the field's <label for>

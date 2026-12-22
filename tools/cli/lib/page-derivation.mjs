@@ -59,7 +59,7 @@ export {
 /** The full params a derivation records. @typedef {PageParams & { protocol: string, mode?: string }} PageBuildParams */
 /** @typedef {Pick<typeof import('esbuild-wasm'), 'build' | 'transform'>} Esbuild */
 /** Where the collection reads from (see `collectPageBuild`).
- * @typedef {{ workspaceRoot: string, pageDir: string, rootDir?: string, entry?: string, workerEntry?: string | null, sharedDir?: string | null }} CollectInputs */
+ * @typedef {{ workspaceRoot: string, pageDir: string, rootDir?: string, entry?: string, workerEntry?: string | null, sharedDir?: string | null, confined?: boolean }} CollectInputs */
 /** @typedef {{ files: BuildFiles, deps: BuildFiles, lock: PageLock | null, params: PageBuildParams }} PreparedPageBuild */
 /** @typedef {import('@chronolog/peer-session/log-service').ContentAddressedStore} Cas */
 /** @typedef {import('esbuild-wasm').Metafile} Metafile */
@@ -853,7 +853,7 @@ export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pag
 
 /**
  * @param {{ workspaceRoot: string, pageDir: string, rootDir?: string, mode?: string, params: PageParams, pageFiles?: BuildFiles, sharedDir?: string | null, engine?: string,
- *   entry?: string, workerEntry?: string | null }} options
+ *   entry?: string, workerEntry?: string | null, confined?: boolean }} options
  */
 export async function buildPageFiles({ workspaceRoot, pageDir, rootDir = pageDir, mode = 'bundle', params, pageFiles, sharedDir, confined, engine = 'fast' }) {
   if (!pageFiles) {

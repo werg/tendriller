@@ -34,7 +34,7 @@ export async function nativeGrid(appName, out, size, send, transact) {
     visible=true;
   }
   let closing = '';
-  const exit=nanoExitController(term,send,{
+  const exit=nanoExitController(/** @type {import('../../../dist/kit/templates/desktop/nano-exit.mjs').NanoTerminal} the controller never focuses it */ (/** @type {unknown} */ (term)),send,{
     transact(/** @type {string} */ action, /** @type {string=} */ name) {
       if (!transact?.(action,name)) return false;
       closing = action === 'save' ? 'Saving and closing…' : 'Closing…';
@@ -42,7 +42,7 @@ export async function nativeGrid(appName, out, size, send, transact) {
     },
     afterFrame:(/** @type {() => void} */ callback)=>callback(),
     hide(){ hide(); message=''; },
-    show(/** @type {string} */ text, /** @type {[key: string, label: string][]} */ ...choices) {
+    show(/** @type {string} */ text, /** @type {string[][]} */ ...choices) {
       message=[text,...choices.filter(([key])=>key!=='edit').map(([,label])=>label)].join('  ');
       show();
     },

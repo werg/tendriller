@@ -24,7 +24,7 @@ export type OsQueryResult = { readonly ok: true; readonly value: unknown } | { r
 /** What a run would do: a branch says `accepted`, a simulation only its outcomes. */
 export interface OsPreview {
   readonly accepted?: boolean;
-  readonly outcomes?: readonly { readonly outcome: string; readonly reason?: string | null }[];
+  readonly outcomes?: readonly { readonly outcome: string; readonly reason?: string | null; readonly result?: unknown }[];
   readonly states?: Readonly<Record<string, unknown>>;
 }
 export interface OsBranch {

@@ -129,7 +129,7 @@ export async function startServer(directory, options = {}) {
       const type = guessType(name);
       send(200, type, request.method === 'HEAD' ? '' : type === 'text/html' ? injectRuntime(content.toString('utf8'), selected.manifest, name, bootstrap) : content,
         { 'X-Tendril-Publication': selected.manifest.id, 'cache-control': immutable ? 'public,max-age=31536000,immutable' : 'no-store' });
-    } catch (error) { json(400, { error: error.message }); }
+    } catch (error) { json(400, { error: error instanceof Error ? error.message : String(error) }); }
   });
   server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
   server.on('upgrade', (_request, socket) => socket.destroy());

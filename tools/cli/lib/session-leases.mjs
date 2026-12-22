@@ -342,7 +342,7 @@ export function resolveTendrilSpawn(workspace, { cli, execArgv = process.execArg
   return { command: 'tendril', prefixArgs: [] };
 }
 
-const shellWord = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
+const shellWord = (/** @type {string} */ value) => `'${String(value).replaceAll("'", `'\\''`)}'`;
 
 /**
  * A directory for the front of a harness's PATH, holding `tendril` and `git-remote-tendril`
@@ -350,8 +350,8 @@ const shellWord = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
  * `node_modules/.bin` cannot stand in for it: those scripts run on whichever `node` the shell
  * finds, which may be too old for the CLI, and they hide a standalone binary that needs none.
  * Null when this process does not know its own CLI, so the shell's PATH stays as it is.
- * @param {any} workspace
- * @param {{ cli?: any, execArgv?: any }} [options]
+ * @param {{ root: string }} workspace
+ * @param {{ cli?: string, execArgv?: string[] }} [options]
  */
 export async function writeCliLaunchers(workspace, options = {}) {
   const { command, prefixArgs } = resolveTendrilSpawn(workspace, options);
@@ -361,7 +361,7 @@ export async function writeCliLaunchers(workspace, options = {}) {
   /** @type {{ name: string, words: string[], environment: string }[]} */
   const launchers = [{ name: 'tendril', words: [command, ...prefixArgs], environment: '' }];
   if (!script) launchers.push({ name: 'git-remote-tendril', words: [command], environment: 'TENDRIL_SEA_ENTRY=git-remote-tendril ' });
-  else if (existsSync(helper)) launchers.push({ name: 'git-remote-tendril', words: [command, ...prefixArgs.slice(0, -1), helper], environment: '' });
+  else if (helper && existsSync(helper)) launchers.push({ name: 'git-remote-tendril', words: [command, ...prefixArgs.slice(0, -1), helper], environment: '' });
   const directory = join(workspace.root, '.tendriller', 'bin');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   for (const { name, words, environment } of launchers) {

@@ -24,7 +24,7 @@ import { roomProcessPermissions, submitProcessWindow } from './proc-operation.mj
 /** @typedef {import('@chronolog/wasm-os/shapes').ProcRecord} ProcRecord */
 /**
  * A part of a sandbox write; `command` is the fact's, else the input's.
- * @typedef {{ topic: string, command?: string, input: { command?: string, arguments?: Record<string, unknown> } }} SandboxUpdate
+ * @typedef {{ topic: string, command?: string, input: { command?: string | { cmd: string, cwd?: string, env?: Record<string, string> }, arguments?: Record<string, unknown> } }} SandboxUpdate
  */
 /**
  * What `submit` and `simulate` of a private workspace take.
@@ -366,7 +366,7 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
       const res = mode === 'ephemeral'
         ? await branch.simulate({ updates })
         : await branch.submit({ updates });
-      const r = res?.outcomes?.[0]?.result?.result ?? {}; // the run answers with its result
+      const r = /** @type {{ result?: { exitCode?: number, stdout?: unknown, stderr?: unknown, cwd?: string } } | undefined} */ (res?.outcomes?.[0]?.result)?.result ?? {}; // the run answers with its result
       const refused = res?.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? null;
       return {
         ok: refused === null && r.exitCode === 0,

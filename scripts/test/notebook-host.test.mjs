@@ -830,7 +830,7 @@ test('warm-up surfaces a failed boot and never presents it as a ready checkpoint
   const simulate = desk.deps.simulate;
   const host = kernels({ ...desk.deps, async simulate(mode, request) {
     const preview = await simulate(mode, request);
-    const pid = request.updates[0].input.arguments.pid;
+    const pid = /** @type {string} */ (request.updates[0].input.arguments.pid);
     Object.assign(preview.states.procs.procs[pid], { status: 'exited', stdout: '', stderr: 'boot failed' });
     return preview;
   } });

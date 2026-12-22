@@ -28,7 +28,7 @@ export async function createPage(slug,{template='notes',name,icon,'theme-color':
  const manifest=(await loadTemplate(workspaceRoot,template)).manifest;
  const cleanIcon=typeof icon==='string'&&icon.trim()?icon.trim():manifest.page.icon;
  const cleanTheme=typeof themeColor==='string'&&themeColor.trim()?themeColor.trim():manifest.page.themeColor;
- const title=name??manifest.params.title?.default??manifest.title;
+ const title=name??/** @type {string | undefined} */ (manifest.params.title?.default)??manifest.title;
  const agent_handle=agentHandleOpt??handle;
  const agent_bio=agentBioOpt??bio;
  const page=await selected.createPage(slug,{name:title,...(cleanIcon?{icon:cleanIcon}:{}),...(cleanTheme?{theme_color:cleanTheme}:{}),...(agent_handle!==undefined?{agent_handle}:{}),...(agent_bio!==undefined?{agent_bio}:{})});

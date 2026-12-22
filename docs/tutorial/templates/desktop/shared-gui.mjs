@@ -422,7 +422,7 @@ export function sharedGui({
           // A newer snapshot holds later input than this save's one command: only its format merges.
           const commutes=!newer && !ordered && path && parent===branch.head && path.every(p=>p.path===route) &&
             latest.build===win.build && latest.epoch===term && action.kind==='input' && action.command &&
-            rebasePlan(/** @type {Parameters<typeof rebasePlan>[0]} the catalog entry's commutation profile */ (app?.profile),/** @type {string} only an app's frame saves a command */ (app?.build),path.map(p=>p.action?.command),action.command).decision==='skip';
+            rebasePlan(/** @type {Parameters<typeof rebasePlan>[0]} the catalog entry's commutation profile */ (/** @type {unknown} builtin() puts the loaded profile here, not the catalog's asset name */ (app?.profile)),/** @type {string} only an app's frame saves a command */ (app?.build),path.map(p=>p.action?.command),action.command).decision==='skip';
           const replay=!newer && (ordered || commutes) && action.kind==='input' && action.command;
           if (!done && !inverse && refused.rejected && refused.code==='wm:gui_stale' && canWrite() && !closed &&
               (mine.format || replay) && base && head?.path===route && head.id!==base.id) {

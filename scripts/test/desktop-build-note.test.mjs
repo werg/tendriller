@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { fake } from './helpers/fake.mjs';
 import {
   buildEnv, buildNoteText, claimCompile, compileNote, compilesOf, drivePath, pipNote, readBranchBytes, wheelsBuilt,
 } from '../../docs/tutorial/templates/desktop/build-note.mjs';
@@ -151,7 +152,7 @@ test('nearest refusals: no read set or only its count, a line that does more tha
   const quiet = await compiled(standIn);
   assert.equal(quiet.text, plainNote);
   assert.deepEqual(quiet.heard, []);
-  assert.deepEqual(await claimCompile({ builds: standIn, spec: { format: 'chronolog-build/cc/v1', source: 'x' }, sha256: 'a'.repeat(64) }),
+  assert.deepEqual(await claimCompile({ builds: standIn, spec: fake({ format: 'chronolog-build/cc/v1', source: 'x' }), sha256: 'a'.repeat(64) }),
     { key: null, sha256: 'a'.repeat(64), claimed: null, matches: null });
 });
 

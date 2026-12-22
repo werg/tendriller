@@ -22,12 +22,16 @@ const build = (data) => buildProcUpdates(pid, [{ opKind: 'stdin', data }]);
 /** @typedef {import('../../docs/tutorial/shared/helpers/provisional-proc.mjs').ProvisionalControllerOptions} ControllerOptions */
 /**
  * The controller, with the per-op replay (`sandbox.resolveConflict`) that only a refused shared
- * draft reaches: a test that gets there passes its own.
- * @param {Omit<ControllerOptions, 'resolveConflict'> & Partial<Pick<ControllerOptions, 'resolveConflict'>>} options
+ * draft reaches: a test that gets there passes its own. A test's process record holds only what it reads.
+ * @param {import('./helpers/fake.mjs').Fake<ControllerOptions>} options
  */
-const createController = options => createProvisionalProcController({
+const createController = options => createProvisionalProcController(/** @type {ControllerOptions} */ (fake({
   resolveConflict: async () => assert.fail('no per-op replay expected'), ...options,
-});
+})));
+/** What the controller asks a test to prepare. @typedef {Parameters<NonNullable<ControllerOptions['prepareOperation']>>[0]} Attempt */
+/** @typedef {Parameters<typeof planProcOperation>[0]} PlanOptions */
+/** A planned attempt as it is committed, with the basis the controller planned it on. @typedef {import('@chronolog/wasm-os/proc-interactions').ProcessSubmission & { expected?: unknown }} Submitted */
+/** @typedef {NonNullable<Awaited<ReturnType<NonNullable<Parameters<typeof createProcOutbox>[0]['lookup']>>>>} Receipt */
 /** A journal with only the members the controller reads in that test. @typedef {import('../../docs/tutorial/shared/helpers/provisional-proc.mjs').ProcOutbox} ProcOutbox */
 /** A preview that accepts every batch it is asked about. @type {ControllerOptions['previewProvisional']} */
 const acceptAll = async ({ batches }) => ({ batchResults: batches.map(({ batchId }) => ({ batchId, accepted: true })) });
@@ -432,19 +436,19 @@ test('high trust retries printable typing once at a retained cursor and holds pr
 
 test('a quiet process settles once on its local outcome, never waiting for finality or resending the signed input', async () => {
   const scope = 'room';
-  for (const outcome of ['accepted', 'rejected']) {
+  for (const outcome of /** @type {const} */ (['accepted', 'rejected'])) {
     const task = await planProcOperation({scope,pid,id:`proc.idle.${outcome}`,updates:build('42'),
       ordered:false,authorTimeMs:frozenNow,read:async()=>({proc:{step:0}})});
     let calls = 0, waits = 0;
     const settled = [];
-    const ref = {
+    const ref = /** @type {Receipt} */ (fake({
       id:`signed-idle-${outcome}`,
       // Folded here, not final: the log's signer has not anchored it yet
       inspect:async()=>({applicationId:scope,operationId:task.id,opId:`signed-idle-${outcome}`,
         finalized:false,materialized:{outcome,...(outcome==='rejected'?{rejectionCode:'proc:refused'}:{})}}),
       async materialized() { return {outcome}; },
       async finalized() { waits++; return new Promise(() => {}); },
-    };
+    }));
     const journal = createProcOutbox({scope,pid,storage:webStorage(),key,
       submit:async()=>{calls++;return {outcome};},lookup:async()=>ref,
       onSettled:r=>settled.push([r.status,r.reason])});
@@ -509,7 +513,7 @@ test('a gesture over a peer preview waits for its signed base and cancels cleanl
       }
       if(outcome==='closed')ctrl.destroy();
       current=next;
-      ctrl.onCommittedProc(next);
+      ctrl.onCommittedProc(fake(next));
       await new Promise(resolve=>setImmediate(resolve));
       assert.deepEqual(sent,outcome==='closed'?[]:[2]);
     } finally {stopped.resolve(); ctrl.destroy();}
@@ -727,7 +731,7 @@ test('a prompt typed while a resize commits survives it and is submitted on the 
       previewProvisional: async () => ({ proc: current }),
       prepareOperation: async input => ({ intent: { submission: input,
         projection: { ...procBasis(current), step: current.step + 1, checkpointRoot: 'projected' } } }),
-      commitUpdates: async ({ updates, expected }) => {
+      commitUpdates: async (/** @type {Submitted} */ { updates, expected }) => {
         if (sent.length === 0) await gate;
         sent.push({ expected, args: updates.map(update => update.input.arguments) });
         current = { incarnation: 1, step: current.step + 1, checkpointRoot: `drawn-${current.step + 1}` };
@@ -770,7 +774,7 @@ test('a private Pi window runs a command typed while the previous one commits, o
     previewProvisional: async () => ({ proc: procs[pid] }),
     prepareOperation: async (/** @type {Attempt} */ { operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: 'private', pid,
       read: async () => ({ proc: procs[pid] }), simulate: ({ updates, authorTimeMs }) => branch.simulate({ updates, authorTimeMs }) }),
-    commitUpdates: async ({ updates, authorTimeMs, expected }) => {
+    commitUpdates: async (/** @type {Submitted} */ { updates, authorTimeMs, expected }) => {
       if (sent.length === 0) await gate;
       const res = await branch.submit({ updates, authorTimeMs });
       assert.equal(res.accepted, true);
@@ -854,7 +858,7 @@ const vfsChange = (command, args) => ({ topic: 'vfs', command, input: { command,
 
 async function nanoDraft(t, { root = false } = {}) {
   const { app } = await makeLog(t, { nano: (root ? 'root' : 'shared') });
-  const read = () => readDesktopProcessBasis(app, pid, {}, 'procs');
+  const read = async () => /** @type {Awaited<ReturnType<PlanOptions['read']>> & { proc: import('../../docs/tutorial/shared/helpers/local-sandbox.mjs').ProcRecord }} the drive's reads carry versions */ (await readDesktopProcessBasis(app, pid, {}, 'procs'));
   const original = await read();
   const options = { id: 'proc.nano', scope: app.applicationId, pid, expected: procBasis(original.proc),
     conditional: true, expectedReads: original.reads, ordered: true, read, simulate: input => app.simulate(input),
@@ -985,7 +989,7 @@ test('conditional guards name the original process once and the first input afte
 test('staged process drafts stay local past debounce, then publish once against the original reads',async t=>{
   const events=[], previews=[], packets=[];
   const proc={step:2,checkpointRoot:'head'};
-  const reads={procs:'p2',vfs:'v1'};
+  const reads=/** @type {import('@chronolog/wasm-os/proc-interactions').DriveReads} only compared */ (/** @type {unknown} */ ({procs:'p2',vfs:'v1'}));
   const ctrl=createController({
     pid,authorId:'me',getCommittedProc:()=>proc,getDraftReads:()=>reads,
     signals:{available:true,send:async (_,p)=>packets.push(p),async *subscribe(){}},
@@ -1028,12 +1032,12 @@ test('staged input snaps back on head change and never automatically replays a r
     if(race==='queued') proc={...proc,lastInput:'another input'};
     if(race==='file') {
       reads={...reads,'/unrelated':{version:1}};
-      ctrl.onCommittedProc(proc);
+      ctrl.onCommittedProc(fake(proc));
       assert.equal(ctrl.getState().staleDraft,false);
       reads={...reads,'/saved.txt':{version:2}};
     }
     if(race==='submit') await ctrl.flush();
-    else ctrl.onCommittedProc(proc);
+    else ctrl.onCommittedProc(fake(proc));
     assert.equal(ctrl.getState().staleDraft,true,race);
     assert.equal(frames.at(-1).checkpointRoot,proc.checkpointRoot);
     assert.equal(frames.at(-1).stdout,undefined);
@@ -1134,7 +1138,7 @@ test('an immediate action displays the planned frame before submission without a
     t.after(() => { release.resolve(); ctrl.destroy(); });
     ctrl.enqueue({ opKind: 'message', data: { action: 'next' }, barrier: true });
     const signed = await submit.promise;
-    ctrl.onCommittedProc(start);
+    ctrl.onCommittedProc(fake(start));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(calls.length, 1, 'one simulation even when an unchanged refresh arrives while signing');
     assert.deepEqual(displays, [['updated', true]]);
@@ -1188,7 +1192,7 @@ test('a late plan cannot paint over a newer combined preview or a replacement at
     if (race === 'typing') ctrl.enqueue({ opKind: 'message', data: 'second' });
     else {
       current = { ...current, checkpointRoot: 'replacement' };
-      ctrl.onCommittedProc(current);
+      ctrl.onCommittedProc(fake(current));
     }
     await new Promise(resolve => setImmediate(resolve));
     ready.resolve({ outcomes: [{ outcome: 'accepted' }], states: { procs: { procs: { [pid]: projected } } } });
@@ -1218,11 +1222,11 @@ test('locally echoed cooked lines stay unsigned and skip Wasm until the line is 
       onDisplayProc: p => displays.push(p),
     });
     t.after(() => ctrl.destroy());
-    ctrl.onCommittedProc(proc);
+    ctrl.onCommittedProc(fake(proc));
     ctrl.enqueue(cookedChar('px'));
     ctrl.enqueue(cookedChar('\x7f'));
     ctrl.enqueue(cookedChar('rint(42)'));
-    ctrl.onCommittedProc({ ...proc });
+    ctrl.onCommittedProc(fake({ ...proc }));
     await ctrl.flush({ background: true });
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepEqual(calls, [], mode + ' ran a guest for an unfinished line');
@@ -1247,13 +1251,13 @@ test('discard clears local echo, a changed prompt pauses it, and unpredicted con
     onDisplayProc: p => paints.push(p.checkpointRoot),
   });
   t.after(() => ctrl.destroy());
-  ctrl.onCommittedProc(proc);
+  ctrl.onCommittedProc(fake(proc));
   ctrl.enqueue(cookedChar('drop'));
   assert.equal(ctrl.discardDraft(), true);
   assert.deepEqual(paints, ['before', 'before']);
   ctrl.enqueue(cookedChar('keep'));
   proc = { step: 1, checkpointRoot: 'different' };
-  ctrl.onCommittedProc(proc);
+  ctrl.onCommittedProc(fake(proc));
   assert.equal(ctrl.getState().staleDraft, true);
   assert.equal(ctrl.getState().localDraft.ops[0].data, 'keep');
   assert.equal(paints.at(-1), 'different');
@@ -1288,11 +1292,11 @@ test('background flush preserves explicit Done and held prompts but drains ordin
 
 test('one launch builder applies Python templates and editor file protection in private and shared terminals',()=>{
   const topic='os/desktop', pid='job', cwd='/mnt/shared', tty={cols:80,rows:24};
-  for (const [argv,extra] of [
+  for (const [argv,extra] of /** @type {[string[], { useTemplate?: boolean, protectFile?: string }][]} */ ([
     [['python'],{useTemplate:true}], [['python3'],{useTemplate:true}],
     [['python','report.py'],{}], [['nano','./saved.txt'],{protectFile:'/shared/saved.txt'}],
     [['nano','-v','saved.txt'],{}], [['nano','../../tmp/out'],{}],
-  ]) {
+  ])) {
     const job={topic,pid,argv,cwd,tty};
     const local=/** @type {JobUpdates} */ (terminalJobUpdates((job)));
     const shared=/** @type {JobUpdates} */ (terminalJobUpdates(({...job,permissions:{deliver:'anyone'},win:{id:'win',title:'Terminal'}})));

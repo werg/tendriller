@@ -343,7 +343,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     return pair;
   }
   // --- The account's pages, managed from Home as each page's Home keyring (an owner of the page) ---
-  /** @typedef {{ page: LogApplicationSession, adm: ReturnType<typeof admissionExtensions>['methods'], route: CentralAccessRoute, close: () => Promise<void> }} PageAsHome */
+  /** @typedef {{ page: LogApplicationSession, adm: ReturnType<typeof admissionExtensions>['methods'], groups: ReturnType<typeof groupExtensions>['methods'], route: CentralAccessRoute, close: () => Promise<void> }} PageAsHome */
   /** @type {Map<string, Promise<PageAsHome>>} */
   const sessions = new Map();
   app.signal?.addEventListener('abort', () => { for (const open of sessions.values()) void open.then(p => p.close()).catch(() => {}); sessions.clear(); }, { once: true });

@@ -17,6 +17,17 @@
 // updates the pinned copies.
 import { PAGE_MANIFEST_FILE, isIgnoredSourcePath, normalizeSourcePath } from './source.mjs';
 
+/** @typedef {import('./source-layers-types.mjs').SourceFile} SourceFile */
+/** @typedef {import('./source-layers-types.mjs').SourceFiles} SourceFiles */
+/** @typedef {import('./source-layers-types.mjs').UpstreamManifest} UpstreamManifest */
+/** @typedef {import('./source-layers-types.mjs').UpstreamEntry} UpstreamEntry */
+/** @typedef {import('./source-layers-types.mjs').ComposedLayer} ComposedLayer */
+/** @typedef {import('./source-layers-types.mjs').Composed} Composed */
+/** @typedef {import('./source-layers-types.mjs').MergeConflict} MergeConflict */
+/** @typedef {import('./source-layers-types.mjs').LoadLayer} LoadLayer */
+/** A library's folder to its name and the folder of the layer that named it. @typedef {Map<string, { name: string, scope: string }>} Mounts */
+/** A changed line range: `[aStart, aEnd, bStart, bEnd]`. @typedef {[number, number, number, number]} Hunk */
+
 /** The folder a library upstream is mounted in. A page overrides a library's file at the same path there. */
 export const UPSTREAM_DIR = 'upstreams';
 export const UPSTREAM_LIMITS = Object.freeze({
@@ -45,16 +56,18 @@ const ENTRY_KEYS = new Set(['from', 'log', 'pin', 'tree', 'as', 'update', 'inher
 const SCRIPT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/u;
 
 const encoder = new TextEncoder();
-const failure = (code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+const failure = (/** @type {string} */ code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const byPath = files => new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+const byPath = (/** @type {SourceFiles} */ files) => new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+/** @param {Uint8Array | null | undefined} a @param {Uint8Array | null | undefined} b */
 export const sameBytes = (a, b) => {
   if (a === b) return true;
   if (!a || !b || a.byteLength !== b.byteLength) return false;
   for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
   return true;
 };
-/** The text of `bytes`, or null when they are not UTF-8 text. */
+/** The text of `bytes`, or null when they are not UTF-8 text. @param {Uint8Array} bytes */
 function textOf(bytes) {
   if (bytes.includes(0)) return null;
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
@@ -62,7 +75,11 @@ function textOf(bytes) {
 
 // ---- the manifest ------------------------------------------------------------------------------
 
-/** Parse a manifest's JSON, refusing keys that reach an object's prototype. */
+/**
+ * Parse a manifest's JSON, refusing keys that reach an object's prototype.
+ * @param {Uint8Array} bytes
+ * @returns {UpstreamManifest}
+ */
 export function parseManifest(bytes, what = /** @type {string} */ (PAGE_MANIFEST_FILE)) {
   const text = textOf(bytes);
   let value;
@@ -71,12 +88,12 @@ export function parseManifest(bytes, what = /** @type {string} */ (PAGE_MANIFEST
       if (key === '__proto__') throw new Error('it has a "__proto__" key');
       return item;
     });
-  } catch (error) { throw failure('upstream_manifest_invalid', `${what} is not valid JSON: ${error.message}`); }
+  } catch (error) { throw failure('upstream_manifest_invalid', `${what} is not valid JSON: ${/** @type {Error} */ (error).message}`); }
   if (!isObject(value)) throw failure('upstream_manifest_invalid', `${what} must be a JSON object.`);
   return value;
 }
 
-/** An upstream page's address as the list keeps it: https (http on this machine), no credentials, query or fragment. */
+/** An upstream page's address as the list keeps it: https (http on this machine), no credentials, query or fragment. @param {unknown} raw */
 export function normalizeUpstreamAddress(raw) {
   let url;
   try { url = new URL(String(raw ?? '').trim()); } catch { throw failure('upstream_address_invalid', 'An upstream needs the address of a page (https://…).'); }
@@ -88,8 +105,9 @@ export function normalizeUpstreamAddress(raw) {
   return url.href;
 }
 
+/** @param {unknown} value @param {number} at @returns {UpstreamEntry} */
 function validateEntry(value, at) {
-  const bad = message => failure('upstream_entry_invalid', `tendril.json "upstream"[${at}] ${message}`);
+  const bad = (/** @type {string} */ message) => failure('upstream_entry_invalid', `tendril.json "upstream"[${at}] ${message}`);
   if (!isObject(value)) throw bad('must be an object.');
   const unknown = Object.keys(value).find(key => !ENTRY_KEYS.has(key));
   if (unknown) throw bad(`has an unknown field ${JSON.stringify(unknown)}.`);
@@ -102,23 +120,27 @@ function validateEntry(value, at) {
   if (value.update !== undefined && value.update !== 'auto' && value.update !== 'ask') throw bad('"update" must be "auto" or "ask".');
   if (value.inherit !== undefined) {
     if (value.as !== undefined) throw bad('"inherit" is for a base layer; a library gives files only.');
-    if (!Array.isArray(value.inherit) || value.inherit.some(field => !INHERITABLE_FIELDS.includes(field))) throw bad(`"inherit" may list: ${INHERITABLE_FIELDS.join(', ')}.`);
+    if (!Array.isArray(value.inherit) || value.inherit.some((/** @type {unknown} */ field) => typeof field !== 'string' || !INHERITABLE_FIELDS.includes(field))) throw bad(`"inherit" may list: ${INHERITABLE_FIELDS.join(', ')}.`);
   }
-  if (value.omit !== undefined && (!Array.isArray(value.omit) || value.omit.length > UPSTREAM_LIMITS.omit || value.omit.some(path => typeof path !== 'string'))) {
+  if (value.omit !== undefined && (!Array.isArray(value.omit) || value.omit.length > UPSTREAM_LIMITS.omit || value.omit.some((/** @type {unknown} */ path) => typeof path !== 'string'))) {
     throw bad(`"omit" must list at most ${UPSTREAM_LIMITS.omit} paths.`);
   }
+  // Both lists were checked above
+  const inherit = /** @type {readonly string[]} */ (value.inherit ?? []), omit = /** @type {readonly string[]} */ (value.omit ?? []);
+  const as = /** @type {string | undefined} */ (value.as);
   return Object.freeze({
     from: normalizeUpstreamAddress(value.from), log: value.log, pin: value.pin, tree: value.tree,
-    ...(value.as !== undefined ? { as: value.as } : {}),
-    update: value.update ?? 'ask',
-    inherit: Object.freeze([...new Set(value.inherit ?? [])]),
-    omit: Object.freeze((value.omit ?? []).map(path => normalizeSourcePath(path.replace(/\/+$/u, '')))),
+    ...(as !== undefined ? { as } : {}),
+    update: value.update === 'auto' ? 'auto' : 'ask',
+    inherit: Object.freeze([...new Set(inherit)]),
+    omit: Object.freeze(omit.map(path => normalizeSourcePath(path.replace(/\/+$/u, '')))),
   });
 }
 
 /**
  * The upstream layers a manifest lists, validated: `[]` when it has none. A `upstream` object (not a
  * list) is the older template upstream (session/upstream.mjs), which this module leaves alone.
+ * @param {{ readonly upstream?: unknown } | null | undefined} manifest
  */
 export function upstreamLayers(manifest) {
   const list = manifest?.upstream;
@@ -136,18 +158,21 @@ export function upstreamLayers(manifest) {
 
 // ---- composition -------------------------------------------------------------------------------
 
-/** Whether a path of an upstream's tree stays out of every composition (docs/SELF_HOSTED_SOURCE.md). */
+/** Whether a path of an upstream's tree stays out of every composition (docs/SELF_HOSTED_SOURCE.md). @param {string} path */
 export function withheldUpstreamPath(path) {
   return WITHHELD_FILES.has(path) || path.split('/').some(segment => segment.startsWith('.')) || isIgnoredSourcePath(path) || /^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path);
 }
 
-const ancestors = path => {
+const ancestors = (/** @type {string} */ path) => {
   const out = [];
   for (let at = path.indexOf('/'); at >= 0; at = path.indexOf('/', at + 1)) out.push(path.slice(0, at));
   return out;
 };
 
-/** `upper` over `lower`: at a shared path, and where one has a file and the other a folder, `upper` wins. */
+/**
+ * `upper` over `lower`: at a shared path, and where one has a file and the other a folder, `upper` wins.
+ * @param {SourceFiles} lower @param {SourceFiles} upper @returns {SourceFiles}
+ */
 function overlay(lower, upper) {
   const folders = new Set([...upper.keys()].flatMap(ancestors));
   const out = new Map([...lower].filter(([path]) => !upper.has(path) && !folders.has(path) && !ancestors(path).some(dir => upper.has(dir))));
@@ -155,25 +180,26 @@ function overlay(lower, upper) {
   return out;
 }
 
-const mergeObjects = (lower, upper) => Object.fromEntries(new Map([...Object.entries(lower), ...Object.entries(upper)]));
+const mergeObjects = (/** @type {object} */ lower, /** @type {object} */ upper) => Object.fromEntries(new Map([...Object.entries(lower), ...Object.entries(upper)]));
 
-/** One layer's manifest fields over those beneath: lists join, objects join by key, the rest replace. */
+/** One layer's manifest fields over those beneath: lists join, objects join by key, the rest replace. @param {UpstreamManifest} lower @param {UpstreamManifest} upper */
 function mergeFields(lower, upper) {
   const out = { ...lower };
   for (const [field, value] of Object.entries(upper)) {
-    if ((field === 'modules' || field === 'copy') && Array.isArray(value) && Array.isArray(out[field])) out[field] = [...new Set([...out[field], ...value])];
-    else if (INHERITABLE_FIELDS.includes(field) && isObject(value) && isObject(out[field])) out[field] = mergeObjects(out[field], value);
+    const under = out[field];
+    if ((field === 'modules' || field === 'copy') && Array.isArray(value) && Array.isArray(under)) out[field] = [...new Set([...under, ...value])];
+    else if (INHERITABLE_FIELDS.includes(field) && isObject(value) && isObject(under)) out[field] = mergeObjects(under, value);
     else out[field] = value;
   }
   return out;
 }
 
-const isAuthority = (field, value) => INHERITABLE_FIELDS.includes(field) && !(field === 'worker' && typeof value === 'string');
+const isAuthority = (/** @type {string} */ field, /** @type {unknown} */ value) => INHERITABLE_FIELDS.includes(field) && !(field === 'worker' && typeof value === 'string');
 
 /** The authority fields a base layer's manifest offers. */
-const offeredFields = manifest => INHERITABLE_FIELDS.filter(field => manifest[field] !== undefined && manifest[field] !== null && isAuthority(field, manifest[field]));
+const offeredFields = (/** @type {UpstreamManifest} */ manifest) => INHERITABLE_FIELDS.filter(field => manifest[field] !== undefined && manifest[field] !== null && isAuthority(field, manifest[field]));
 
-/** A build field as a base layer may set it: its paths stay inside the page's folder. */
+/** A build field as a base layer may set it: its paths stay inside the page's folder. @param {string} field @param {unknown} value */
 function buildField(field, value) {
   if (field === 'sharedRuntime' || field === 'compactPage') return value === true;
   if (field === 'kit') return String(value);
@@ -181,19 +207,23 @@ function buildField(field, value) {
   if (!Array.isArray(value)) throw failure('upstream_manifest_invalid', `The upstream's "${field}" is not a list.`);
   return value.map(inside);
 }
-const inside = path => {
+const inside = (/** @type {unknown} */ path) => {
   try { return normalizeSourcePath(String(path).replace(/^\.\//u, '')); }
   catch { throw failure('upstream_path_invalid', `The upstream's tendril.json names an unsafe path: ${JSON.stringify(String(path).slice(0, 200))}`); }
 };
 
-/** What a page takes of a base layer's manifest: build fields, and the authority it named. */
+/**
+ * What a page takes of a base layer's manifest: build fields, and the authority it named.
+ * @param {UpstreamManifest} manifest @param {readonly string[]} inherit
+ */
 function inheritedFields(manifest, inherit) {
+  /** @type {UpstreamManifest} */
   const out = {};
   for (const field of BUILD_FIELDS) if (manifest[field] !== undefined && !isAuthority(field, manifest[field])) out[field] = buildField(field, manifest[field]);
   for (const field of offeredFields(manifest)) {
     if (!inherit.includes(field)) continue;
     out[field] = field === 'configuration'
-      ? Object.fromEntries(Object.entries(manifest.configuration).filter(([key]) => !HOST_CONFIGURATION.has(key)))
+      ? Object.fromEntries(Object.entries(/** @type {object} */ (manifest.configuration)).filter(([key]) => !HOST_CONFIGURATION.has(key)))
       : manifest[field];
   }
   return out;
@@ -203,14 +233,21 @@ function inheritedFields(manifest, inherit) {
  * What lies under a page's own files: `{ files, fields, mounts, layers }`. `load(entry)` resolves an
  * entry's pinned files (`Map<path, { mode, bytes }>`, already checked against the pin). `mounts` maps
  * a library's folder to its `{ name, scope }`: `scope` is the folder of the layer that named it.
+ * @param {readonly UpstreamEntry[]} entries @param {LoadLayer} load @param {{ count: number }} budget @param {number} depth
+ * @returns {Promise<{ files: SourceFiles, fields: UpstreamManifest, mounts: Mounts, layers: ComposedLayer[] }>}
  */
 async function underLayers(entries, load, budget, depth) {
-  let files = new Map(), fields = {};
+  /** @type {SourceFiles} */
+  let files = new Map();
+  /** @type {UpstreamManifest} */
+  let fields = {};
+  /** @type {Mounts} */
   const mounts = new Map();
+  /** @type {ComposedLayer[]} */
   const layers = [];
   if (entries.length && depth > UPSTREAM_LIMITS.depth) throw failure('upstream_limit', `Upstreams nest more than ${UPSTREAM_LIMITS.depth} deep.`);
   // A library replaces, whole, one of the same name that came with a layer beneath
-  const unmount = at => {
+  const unmount = (/** @type {string} */ at) => {
     files = new Map([...files].filter(([path]) => !path.startsWith(at)));
     for (const prefix of [...mounts.keys()]) if (prefix.startsWith(at)) mounts.delete(prefix);
   };
@@ -219,12 +256,12 @@ async function underLayers(entries, load, budget, depth) {
     if (++budget.count > UPSTREAM_LIMITS.total) throw failure('upstream_limit', `A page builds on at most ${UPSTREAM_LIMITS.total} upstreams, theirs included.`);
     const tree = await load(entry);
     const child = await expandUpstream(tree, load, budget, depth);
-    const omitted = path => entry.omit.some(skip => path === skip || path.startsWith(`${skip}/`));
+    const omitted = (/** @type {string} */ path) => entry.omit.some(skip => path === skip || path.startsWith(`${skip}/`));
     child.files = new Map([...child.files].filter(([path]) => !omitted(path)));
     if (entry.as) {
       const at = `${UPSTREAM_DIR}/${entry.as}/`;
       unmount(at);
-      files = overlay(files, new Map([...child.files].map(([path, file]) => [at + path, file])));
+      files = overlay(files, new Map([...child.files].map(([path, file]) => /** @type {const} */ ([at + path, file]))));
       mounts.set(at, { name: entry.as, scope: '' });
       for (const [prefix, library] of child.mounts) mounts.set(at + prefix, { name: library.name, scope: at + library.scope });
     } else {
@@ -238,7 +275,11 @@ async function underLayers(entries, load, budget, depth) {
   return { files, fields, mounts, layers };
 }
 
-/** An upstream's own composition: its files (less the withheld ones) over what it builds on itself. */
+/**
+ * An upstream's own composition: its files (less the withheld ones) over what it builds on itself.
+ * @param {SourceFiles} tree @param {LoadLayer} load @param {{ count: number }} budget @param {number} depth
+ * @returns {Promise<{ files: SourceFiles, mounts: Mounts, manifest: UpstreamManifest, withheld: string[] }>}
+ */
 async function expandUpstream(tree, load, budget, depth) {
   const raw = tree.get(PAGE_MANIFEST_FILE);
   const manifest = raw ? parseManifest(raw.bytes, 'The upstream\'s tendril.json') : {};
@@ -251,7 +292,9 @@ async function expandUpstream(tree, load, budget, depth) {
   };
 }
 
-/** What a page's own files lie on, before they cover it (`planLayerUpdate` compares two of these). */
+/** What a page's own files lie on, before they cover it (`planLayerUpdate` compares two of these).
+ * @param {{ readonly upstream?: unknown } | null | undefined} manifest @param {LoadLayer} load
+ */
 export async function layersUnder(manifest, load) {
   return underLayers(upstreamLayers(manifest), load, { count: 0 }, 1);
 }
@@ -261,6 +304,8 @@ export async function layersUnder(manifest, load) {
  * comes back as it is (`layers: []`). The composed `tendril.json` is the effective manifest without
  * the `upstream` list, so every builder reads it as an ordinary page's. A file left with an upstream
  * update's conflict markers is refused (`allowConflicts` compares such a tree without building it).
+ * @param {SourceFiles} own @param {LoadLayer} load @param {{ readonly allowConflicts?: boolean }} [options]
+ * @returns {Promise<Composed>}
  */
 export async function composeLayers(own, load, { allowConflicts = false } = {}) {
   const raw = own.get(PAGE_MANIFEST_FILE);
@@ -273,11 +318,11 @@ export async function composeLayers(own, load, { allowConflicts = false } = {}) 
   const { upstream: _upstream, ...fields } = manifest;
   const effective = mergeFields(under.fields, fields);
   const files = overlay(under.files, own);
-  files.set(PAGE_MANIFEST_FILE, { mode: raw.mode, bytes: encoder.encode(`${JSON.stringify(effective, null, 2)}\n`) });
+  files.set(PAGE_MANIFEST_FILE, { mode: /** @type {SourceFile} */ (raw).mode, bytes: encoder.encode(`${JSON.stringify(effective, null, 2)}\n`) });
   return { files: byPath(resolveLibraryImports(files, under.mounts)), manifest: effective, layers: under.layers };
 }
 
-/** An ordinary page's unreadable manifest is its builder's to report. */
+/** An ordinary page's unreadable manifest is its builder's to report. @param {Uint8Array} bytes */
 function safeManifest(bytes) {
   try { return parseManifest(bytes); }
   catch (error) { if ((textOf(bytes) ?? '').includes('"upstream"')) throw error; return null; }
@@ -285,7 +330,10 @@ function safeManifest(bytes) {
 
 // ---- importing a library by its name -----------------------------------------------------------
 
-/** Choose a target of a package.json `exports` value for a browser module build. */
+/**
+ * Choose a target of a package.json `exports` value for a browser module build.
+ * @param {unknown} value @returns {string | null}
+ */
 function exportTarget(value) {
   if (typeof value === 'string') return value;
   if (!isObject(value)) return null;
@@ -300,12 +348,13 @@ function exportTarget(value) {
  * The file a library import names. Entry points are declared as in any npm package, in the library's
  * `package.json`: `exports` (then only what it lists), else `module` or `main`; without them the name
  * is `index.mjs`, `index.js`, `index.ts` or `index.tsx`, and a subpath is the file at that path.
+ * @param {SourceFiles} files @param {string} mount @param {string} name @param {string} subpath
  */
 export function resolveLibraryExport(files, mount, name, subpath) {
   const raw = files.get(`${mount}package.json`);
   const pkg = raw ? parseManifest(raw.bytes, `${mount}package.json`) : {};
   const missing = () => failure('upstream_export_missing', `The upstream "${name}" does not export ${JSON.stringify(subpath ? `./${subpath}` : '.')}.`, { name, subpath });
-  const file = target => {
+  const file = (/** @type {unknown} */ target) => {
     let path;
     try { path = mount + normalizeSourcePath(String(target).replace(/^\.\//u, '')); } catch { throw missing(); }
     if (!files.has(path)) throw missing();
@@ -330,6 +379,7 @@ export function resolveLibraryExport(files, mount, name, subpath) {
   return file(entry);
 }
 
+/** @param {string} from @param {string} to */
 function relativeImport(from, to) {
   const a = from.split('/').slice(0, -1), b = to.split('/');
   let shared = 0;
@@ -343,10 +393,12 @@ function relativeImport(from, to) {
  * The builders (esbuild, the in-log compiler, a tab) resolve relative paths alike and bare names each
  * in their own way, so the composition resolves them, not the builder. A library's own libraries are
  * its own: the page that imports it does not see them. A base layer's come with it.
+ * @param {SourceFiles} files @param {Mounts} mounts
  */
 function resolveLibraryImports(files, mounts) {
   if (!mounts.size) return files;
-  const scopes = new Map(); // folder of a layer -> Map<library name, its folder>
+  /** @type {Map<string, Map<string, string>>} folder of a layer -> library name -> its folder */
+  const scopes = new Map();
   for (const [at, { name, scope }] of mounts) scopes.set(scope, (scopes.get(scope) ?? new Map()).set(name, at));
   const prefixes = [...mounts.keys(), ''].sort((a, b) => b.length - a.length);
   const out = new Map(files);
@@ -356,8 +408,9 @@ function resolveLibraryImports(files, mounts) {
     const text = textOf(file.bytes);
     if (text === null) continue;
     const importRe = new RegExp(`(\\bfrom\\s*|\\bimport\\s*\\(\\s*|\\bimport\\s*)(["'])(${[...names.keys()].join('|')})(?:/([^"'\\n]*))?\\2`, 'gu');
-    const next = text.replace(importRe, (_match, lead, quote, name, subpath) =>
-      `${lead}${quote}${relativeImport(path, resolveLibraryExport(files, names.get(name), name, subpath ?? ''))}${quote}`);
+    // `importRe` matches only names that `names` holds
+    const next = text.replace(importRe, (/** @type {string} */ _match, /** @type {string} */ lead, /** @type {string} */ quote, /** @type {string} */ name, /** @type {string | undefined} */ subpath) =>
+      `${lead}${quote}${relativeImport(path, resolveLibraryExport(files, /** @type {string} */ (names.get(name)), name, subpath ?? ''))}${quote}`);
     if (next !== text) out.set(path, { ...file, bytes: encoder.encode(next) });
   }
   return out;
@@ -365,21 +418,26 @@ function resolveLibraryImports(files, mounts) {
 
 // ---- three-way merge ---------------------------------------------------------------------------
 
-const splitLines = text => text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
+const splitLines = (/** @type {string} */ text) => text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
 /** Past this many differing lines a region counts as rewritten whole, which bounds the diff's memory. */
 const MAX_EDITS = 2_000;
 
-/** The changes from `a` to `b` as `[aStart, aEnd, bStart, bEnd]` line ranges (Myers' O(ND) diff). */
+/** The changes from `a` to `b` as `[aStart, aEnd, bStart, bEnd]` line ranges (Myers' O(ND) diff).
+ * @param {readonly string[]} a @param {readonly string[]} b @returns {Hunk[]}
+ */
 function diffLines(a, b) {
   let head = 0, tail = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
   const n = a.length - head - tail, m = b.length - head - tail;
   if (n === 0 && m === 0) return [];
+  /** @type {Hunk[]} */
   const whole = [[head, head + n, head, head + m]];
   if (n === 0 || m === 0) return whole;
   const max = Math.min(n + m, MAX_EDITS), offset = max + 1;
-  const v = new Int32Array(2 * max + 3), trace = [];
+  const v = new Int32Array(2 * max + 3);
+  /** @type {Int32Array[]} */
+  const trace = [];
   let edits = -1;
   outer: for (let d = 0; d <= max; d++) {
     trace.push(v.slice(offset - d - 1, offset + d + 2));
@@ -392,14 +450,16 @@ function diffLines(a, b) {
     }
   }
   if (edits < 0) return whole;
+  /** @type {Hunk[]} */
   const steps = [];
   for (let d = edits, x = n, y = m; d > 0; d--) {
-    const row = trace[d], at = k => row[k + d + 1];
+    const row = trace[d], at = (/** @type {number} */ k) => row[k + d + 1];
     const k = x - y, down = k === -d || (k !== d && at(k - 1) < at(k + 1));
     const prevK = down ? k + 1 : k - 1, prevX = at(prevK), prevY = prevX - prevK;
     steps.push(down ? [prevX, prevX, prevY, prevY + 1] : [prevX, prevX + 1, prevY, prevY]);
     x = prevX; y = prevY;
   }
+  /** @type {Hunk[]} */
   const hunks = [];
   for (const [aStart, aEnd, bStart, bEnd] of steps.reverse()) {
     const last = hunks.at(-1);
@@ -412,18 +472,24 @@ function diffLines(a, b) {
 /**
  * Merge two texts changed from one base, line by line: `{ text, conflicts }`. Changes that touch or
  * overlap and differ are left between Git's conflict markers (diff3 style, with the base).
+ * @param {string} base @param {string} ours @param {string} theirs
+ * @param {{ readonly oursLabel?: string, readonly baseLabel?: string, readonly theirsLabel?: string }} [labels]
  */
 export function mergeText(base, ours, theirs, { oursLabel = 'yours', baseLabel = 'base', theirsLabel = 'upstream' } = {}) {
   const o = splitLines(base), a = splitLines(ours), b = splitLines(theirs);
   const left = diffLines(o, a), right = diffLines(o, b);
+  /** @type {string[]} */
   const out = [];
   let at = 0, i = 0, j = 0, conflicts = 0;
-  const side = (hunks, lines, lo, hi) => hunks.length === 0 ? o.slice(lo, hi)
-    : lines.slice(hunks[0][2] - (hunks[0][0] - lo), hunks.at(-1)[3] + (hi - hunks.at(-1)[1]));
-  const closed = lines => lines.length && !lines.at(-1).endsWith('\n') ? [...lines.slice(0, -1), `${lines.at(-1)}\n`] : lines;
+  const side = (/** @type {Hunk[]} */ hunks, /** @type {string[]} */ lines, /** @type {number} */ lo, /** @type {number} */ hi) => {
+    const last = hunks.at(-1);
+    return last ? lines.slice(hunks[0][2] - (hunks[0][0] - lo), last[3] + (hi - last[1])) : o.slice(lo, hi);
+  };
+  const closed = (/** @type {string[]} */ lines) => lines.length && !lines[lines.length - 1].endsWith('\n') ? [...lines.slice(0, -1), `${lines.at(-1)}\n`] : lines;
   while (i < left.length || j < right.length) {
     const lo = Math.min(left[i]?.[0] ?? Infinity, right[j]?.[0] ?? Infinity);
     let hi = lo;
+    /** @type {Hunk[]} */
     const l = [], r = [];
     for (let grew = true; grew;) {
       grew = false;
@@ -444,7 +510,7 @@ export function mergeText(base, ours, theirs, { oursLabel = 'yours', baseLabel =
   return { text: out.join(''), conflicts };
 }
 
-/** Whether a text file still holds Git conflict markers. */
+/** Whether a text file still holds Git conflict markers. @param {Uint8Array} bytes */
 export function hasConflictMarkers(bytes) {
   const text = textOf(bytes);
   if (!text?.includes('<<<<<<< ')) return false;
@@ -462,9 +528,16 @@ export function hasConflictMarkers(bytes) {
  * conflicts }`. `before` and `after` are the files beneath the page's own (`layersUnder().files`).
  * A path the page does not hold needs nothing: the new copy shows through. An own file that comes out
  * equal to the upstream's is dropped from the page, so it follows the upstream again.
+ * @param {{ readonly own: SourceFiles, readonly before: SourceFiles, readonly after: SourceFiles,
+ *   readonly labels?: { readonly oursLabel?: string, readonly baseLabel?: string, readonly theirsLabel?: string } }} trees
  */
 export function planLayerUpdate({ own, before, after, labels = {} }) {
-  const patch = {}, merged = [], dropped = [], shadowed = [], conflicts = [];
+  /** @type {Record<string, Uint8Array | null>} */
+  const patch = {};
+  /** @type {string[]} */
+  const merged = [], dropped = [], shadowed = [];
+  /** @type {MergeConflict[]} */
+  const conflicts = [];
   for (const [path, { bytes: mine }] of own) {
     if (path === PAGE_MANIFEST_FILE) continue;
     const old = before.get(path)?.bytes, next = after.get(path)?.bytes;
@@ -475,7 +548,8 @@ export function planLayerUpdate({ own, before, after, labels = {} }) {
     if (!next) { conflicts.push({ path, kind: 'deleted-upstream' }); continue; }
     const texts = [old, mine, next].map(textOf);
     if (texts.includes(null)) { conflicts.push({ path, kind: 'binary' }); continue; }
-    const result = mergeText(texts[0], texts[1], texts[2], labels);
+    const [base, ours, theirs] = /** @type {string[]} */ (texts);
+    const result = mergeText(base, ours, theirs, labels);
     const bytes = encoder.encode(result.text);
     if (result.conflicts) conflicts.push({ path, kind: 'content', hunks: result.conflicts });
     else if (sameBytes(bytes, next)) { patch[path] = null; dropped.push(path); continue; }
@@ -487,20 +561,20 @@ export function planLayerUpdate({ own, before, after, labels = {} }) {
 
 // ---- what an update may not change silently ----------------------------------------------------
 
-/** The program files of a composition: its reducers and Worker entry points with every file they import. */
+/** The program files of a composition: its reducers and Worker entry points with every file they import. @param {Pick<Composed, 'files' | 'manifest'>} composition */
 function programFiles({ files, manifest }) {
   const roots = ['domain.mjs', 'worker.mjs', 'worker-extensions.mjs'];
-  const note = value => { if (typeof value === 'string') roots.push(value.replace(/^\.\//u, '')); };
+  const note = (/** @type {unknown} */ value) => { if (typeof value === 'string') roots.push(value.replace(/^\.\//u, '')); };
   for (const spec of Object.values(isObject(manifest?.reducers) ? manifest.reducers : {})) {
     if (isObject(spec)) Object.values(spec).forEach(note); else note(spec);
   }
   if (isObject(manifest?.worker)) note(manifest.worker.extensions); else note(manifest?.worker);
   const seen = new Set(), queue = roots.filter(path => files.has(path));
   while (queue.length) {
-    const path = queue.pop();
+    const path = /** @type {string} */ (queue.pop());
     if (seen.has(path)) continue;
     seen.add(path);
-    const text = SCRIPT_RE.test(path) ? textOf(files.get(path).bytes) : null;
+    const text = SCRIPT_RE.test(path) ? textOf(/** @type {SourceFile} */ (files.get(path)).bytes) : null;
     for (const match of text?.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\bnew\s+URL\s*\(\s*)["'](\.{1,2}\/[^"'\n]+)["']/gu) ?? []) {
       const parts = path.split('/').slice(0, -1);
       for (const part of match[1].split(/[?#]/u)[0].split('/')) { if (part === '..') parts.pop(); else if (part !== '.') parts.push(part); }
@@ -514,9 +588,10 @@ function programFiles({ files, manifest }) {
 /**
  * The rules that differ between two compositions of a page: authority fields of the manifest, and
  * program files (reducers, Worker). An update that changes any of them waits for an explicit yes.
+ * @param {Pick<Composed, 'files' | 'manifest'>} before @param {Pick<Composed, 'files' | 'manifest'>} after
  */
 export function changedRules(before, after) {
-  const canonical = value => JSON.stringify(value, (_key, item) => isObject(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item);
+  const canonical = (/** @type {unknown} */ value) => JSON.stringify(value, (_key, item) => isObject(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item);
   const fields = INHERITABLE_FIELDS.filter(field => canonical(before.manifest?.[field] ?? null) !== canonical(after.manifest?.[field] ?? null));
   const files = [...new Set([...programFiles(before), ...programFiles(after)])]
     .filter(path => !sameBytes(before.files.get(path)?.bytes, after.files.get(path)?.bytes)).sort();

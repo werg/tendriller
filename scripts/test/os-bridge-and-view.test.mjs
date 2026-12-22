@@ -12,6 +12,7 @@ import { createOsBridge, previewSandbox, withPreviewBaseHref } from '../../sessi
 /** @typedef {import('../../session/os-bridge-types.mjs').OsSession} OsSession */
 /** The wm topic's view, with the fields a compiled app's install reads. @typedef {Omit<import('../../docs/tutorial/templates/desktop/desktop-store.mjs').WmState, 'packages' | 'builds'> & { packages: Record<string, { build?: string, derivation: { intent: string } }>, builds: Record<string, import('../../docs/tutorial/shared/helpers/wasm-builder.mjs').RetainedBuild & { intent: string }> }} WmView */
 import { fake } from './helpers/fake.mjs';
+/** @typedef {import('../../docs/tutorial/shared/helpers/local-sandbox.mjs').ProcRecord} ProcRecord a test's holds only what it reads */
 
 /** The per-op replay only a refused shared draft reaches: these controllers never get there. */
 const noReplay = async () => assert.fail('no per-op replay expected');
@@ -596,7 +597,8 @@ test('provisional-proc exchanges replaceable ephemeral ops between peers and pro
     },
   });
 
-  let committed = { pid: 'kilo-1', step: 1, checkpointRoot: 'cas:sha256-base', stdout: '' };
+  /** @type {ProcRecord} */
+  let committed = fake({ pid: 'kilo-1', step: 1, checkpointRoot: 'cas:sha256-base', stdout: '' });
   const commits = [];
   const aliceDisplays = [];
   const bobDisplays = [];
@@ -688,7 +690,8 @@ test('provisional-proc handles pipelined input during commit, partial conflict f
   const { createProvisionalProcController } = await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
 
   // 1. Pipelined typing during in-flight commit (zero dropped keystrokes)
-  let committed = { pid: 'p-pipe', step: 1, checkpointRoot: 'cas:sha256-1', stdout: '', httpRequest: null };
+  /** @type {ProcRecord} */
+  let committed = fake({ pid: 'p-pipe', step: 1, checkpointRoot: 'cas:sha256-1', stdout: '', httpRequest: null });
   let releaseFirstCommit;
   const firstCommitGate = new Promise(r => { releaseFirstCommit = r; });
   const committedPayloads = [];
@@ -730,7 +733,8 @@ test('provisional-proc handles pipelined input during commit, partial conflict f
   pipeCtrl.destroy();
 
   // 2. Partial conflict fallback ("falling back to what CAN go through") + retryable http_pending deferral
-  let proc = { pid: 'p-conf', step: 5, checkpointRoot: 'cas:sha256-5', frame: { shapes: [] }, httpRequest: null };
+  /** @type {ProcRecord} */
+  let proc = fake({ pid: 'p-conf', step: 5, checkpointRoot: 'cas:sha256-5', frame: { shapes: [] }, httpRequest: null });
   const appliedOps = [];
   const statuses = [];
   const confCtrl = createProvisionalProcController({
@@ -758,7 +762,7 @@ test('provisional-proc handles pipelined input during commit, partial conflict f
       return { acceptedIndices, rejected, proc };
     },
     commitUpdates: async ({ updates }) => {
-      for (const u of updates) appliedOps.push(JSON.parse(u.input.arguments.data));
+      for (const u of updates) appliedOps.push(JSON.parse(/** @type {string} */ (u.input.arguments.data)));
       proc = { ...proc, step: proc.step + 1, checkpointRoot: `cas:sha256-${proc.step + 1}` };
     },
     refreshCommitted: async () => proc,
@@ -794,7 +798,8 @@ test('provisional-proc handles pipelined input during commit, partial conflict f
 test('provisional-proc coalesces Wasm previews for predicted TUI keystrokes and skips stale previews (Mosh epoch guard)', async () => {
   const { createProvisionalProcController } = await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
 
-  let committed = { pid: 'kilo-fast', step: 1, checkpointRoot: 'cas:sha256-1', stdout: '' };
+  /** @type {ProcRecord} */
+  let committed = fake({ pid: 'kilo-fast', step: 1, checkpointRoot: 'cas:sha256-1', stdout: '' });
   let previewCalls = 0;
   let releaseFirstPreview;
   const firstPreviewGate = new Promise(r => { releaseFirstPreview = r; });
@@ -855,7 +860,7 @@ test('a provisional deadline during a slow commit still drains the next draft', 
   const calls = [];
   const ctrl = createProvisionalProcController({resolveConflict:noReplay,
     pid:'slow', authorId:'alice', debounceMs:5, maxWaitMs:10,
-    getCommittedProc:()=>({step:0}),
+    getCommittedProc:()=>fake({step:0}),
     previewProvisional: async()=>({batchResults:[]}),
     commitUpdates: async ({updates}) => {
       calls.push(updates[0].input.arguments.data);
@@ -881,7 +886,7 @@ test('late provisional signals cannot resurrect a committed or dropped batch', a
     }
   }};
   const ctrl=createProvisionalProcController({resolveConflict:noReplay,signals,pid:'a',authorId:'self',
-    getCommittedProc:()=>({step:2}),previewProvisional:async()=>({batchResults:[]})});
+    getCommittedProc:()=>fake({step:2}),previewProvisional:async()=>({batchResults:[]})});
   t.after(()=>ctrl.destroy());
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(ctrl.getState().remoteCount,0);
@@ -905,7 +910,7 @@ test('a lost process receipt cannot replay Enter under a fresh cascade identity'
   const ids=[],errors=[];
   const ctrl=createProvisionalProcController({resolveConflict:noReplay,
     pid:'shell',authorId:'alice',makeId:()=> 'stable',
-    getCommittedProc:()=>({step:1}),
+    getCommittedProc:()=>fake({step:1}),
     previewProvisional: acceptAll,
     commitUpdates:async({operationId})=>{
       ids.push(operationId);
@@ -925,7 +930,7 @@ test('a definite process rejection permits a rebase',async t=>{
   const ids=[];
   const ctrl=createProvisionalProcController({resolveConflict:noReplay,
     pid:'shell',authorId:'alice',makeId:()=> 'stable',
-    getCommittedProc:()=>({step:1}),
+    getCommittedProc:()=>fake({step:1}),
     previewProvisional: acceptAll,
     commitUpdates:async({operationId})=>{
       ids.push(operationId);
@@ -941,7 +946,8 @@ test('a definite process rejection permits a rebase',async t=>{
 test('a GUI preview for a superseded checkpoint at the same step never paints',async t=>{
   const {createProvisionalProcController}=await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
   const gate=Promise.withResolvers();
-  let proc={step:3,checkpointRoot:'old'};
+  /** @type {ProcRecord} */
+  let proc = fake({step:3,checkpointRoot:'old'});
   const paints=[];
   const ctrl=createProvisionalProcController({resolveConflict:noReplay,
     pid:'gui',authorId:'alice',getCommittedProc:()=>proc,
@@ -954,7 +960,7 @@ test('a GUI preview for a superseded checkpoint at the same step never paints',a
   });
   t.after(()=>ctrl.destroy());
   ctrl.enqueue({opKind:'message',data:{type:'rect'}});
-  proc={step:3,checkpointRoot:'new'};
+  proc=fake({step:3,checkpointRoot:'new'});
   ctrl.onCommittedProc(proc);
   gate.resolve();
   await new Promise(resolve=>setImmediate(resolve));
@@ -966,7 +972,7 @@ test('partial fallback cannot execute the tail of a rejected terminal interactio
   let step=0;
   const sent=[];
   const ctrl=createProvisionalProcController({
-    pid:'tty',authorId:'alice',getCommittedProc:()=>({step}),
+    pid:'tty',authorId:'alice',getCommittedProc:()=>fake({step}),
     previewProvisional:async({batches})=>({batchResults:batches.map(({batchId})=>({batchId,accepted:false,reason:'invalid'}))}),
     resolveConflict:async()=>({acceptedIndices:[1,2],rejected:[{index:0,reason:'invalid'}]}),
     commitUpdates:async({updates})=>sent.push(...updates),
@@ -1221,7 +1227,7 @@ test('the Desktop kit uses the installed OS\'s operation implementation', async 
 
 test('opening a process and its window never falls back to two facts nor waits for settlement', async () => {
   const { submitProcessWindow } = await import('../../docs/tutorial/shared/helpers/proc-operation.mjs');
-  const proc = { topic: 'procs', command: 'fork' };
+  const proc = /** @type {import('@chronolog/wasm-os/shapes').CommandUpdate} */ (fake({ topic: 'procs', command: 'fork' }));
   const window = { id: 'win-child', pid: 'child' };
   const attempts = [];
   let result;
@@ -1231,7 +1237,7 @@ test('opening a process and its window never falls back to two facts nor waits f
     // A forked or new window opens on the session's own fold of the write
     return { materialized: async () => result, finalized: () => assert.fail('a new window never waits for settlement') };
   } };
-  const send = () => submitProcessWindow(session, proc, window, 'proc.fork.child');
+  const send = () => submitProcessWindow(fake(session), proc, window, 'proc.fork.child');
   await assert.rejects(send, /CROSS_DOMAIN_WRITE/);
   assert.equal(attempts.length, 1);
   result = { outcome: 'accepted', conflictRecorded: true };

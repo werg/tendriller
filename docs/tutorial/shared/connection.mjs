@@ -188,7 +188,7 @@ export function observeAdmission(session, listener, onError = () => {}) {
   if (!live) void session.extensions?.call?.('admission.state', []).then(snapshot => {
     if (!live && !closed) listener(/** @type {AdmissionState} */ (snapshot));
   }).catch(error => { if (!live && !closed) onError(error); });
-  return () => { closed = true; stop?.(); };
+  return () => { closed = true; /** @type {(() => unknown) | undefined} */ (stop)?.(); };
 }
 
 /**

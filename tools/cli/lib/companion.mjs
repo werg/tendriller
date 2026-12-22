@@ -24,11 +24,12 @@ import { agentBio, agentHandle } from './workspace.mjs';
 /** @typedef {import('./workspace.mjs').Workspace} Workspace */
 /** @typedef {import('./args.mjs').Flags} Flags */
 /** @typedef {import('./agent.mjs').AttachedSession} AttachedSession */
-/** @typedef {ReturnType<typeof import('@tendriller/kit/helpers/session-companion').createCompanion>} Companion */
+/** What the attached session's `command` answers. @typedef {Awaited<ReturnType<NonNullable<AttachedSession['command']>>>} StoredOperation */
+/** @typedef {ReturnType<typeof import('@tendriller/kit/helpers/session-companion').createCompanion<StoredOperation>>} Companion */
 /** @typedef {Awaited<ReturnType<typeof listTemplates>>[number]} TemplateListing */
 /**
  * A page or Hub message as a hook or waiter reads it.
- * @typedef {{ author?: string, operationId: string, atMs?: number, kind?: string, action?: string, text: string, room?: string, fromHandle?: string,
+ * @typedef {{ author?: string, operationId: string, atMs?: number | null, kind?: string, action?: string, text: string, room?: string, fromHandle?: string,
  *   decision?: { id?: string | null, decision?: string }, context?: { label?: unknown, data?: unknown } }} PageMessage
  */
 /** @typedef {{ slug: string, sessionId?: string, handle?: string, channel?: string }} HubLink */
@@ -319,7 +320,7 @@ export async function sessionCommand(/** @type {Workspace} */ workspace, /** @ty
     case 'metric': {
       const [name, value] = rest;
       if (!name || value === undefined) throw fail('metric_required', 'Use tendril session metric NAME VALUE [--unit %] [--group machine].');
-      return run(async c => { await c.metrics.push(name, number(value, 'value'), { ...(flags.unit !== undefined ? { unit: flags.unit } : {}), ...(flags.group ? { group: flags.group } : {}) }); return { pushed: { [name]: Number(value) } }; });
+      return run(async c => { await c.metrics.push(name, /** @type {number} given above */ (number(value, 'value')), { ...(flags.unit !== undefined ? { unit: flags.unit } : {}), ...(flags.group ? { group: flags.group } : {}) }); return { pushed: { [name]: Number(value) } }; });
     }
     case 'chart': {
       const [chart, series, points] = rest;

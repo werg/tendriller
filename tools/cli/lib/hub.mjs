@@ -790,6 +790,7 @@ async function joinHub(workspace, flags, signal) {
 }
 
 /** Fetch pending hub chat messages addressed to `handle` (used by universal harness hooks). */
+/** @returns {Promise<import('./companion.mjs').PageMessage[]>} */
 export async function pendingHubMessages(/** @type {Workspace} */ workspace, /** @type {{ slug?: string, handle?: string, channel?: string, signal?: AbortSignal }} */ { slug, handle, channel, signal } = {}) {
   const rooms = ['main', 'agents', ...(channel && channel !== 'main' && channel !== 'agents' ? [channel] : [])];
   return withHub(workspace, /** @type {string} */ (slug), hub => hub.chat.inbox({ ...(handle ? { selfHandle: handle } : {}), rooms }), { signal, timeoutMs: 4000 });

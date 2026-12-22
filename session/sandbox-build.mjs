@@ -890,9 +890,10 @@ async function readSourceFilesForBuild(session, ref) {
   }
 }
 
+/** The bytes of an upstream's file at `path`, or undefined. @param {PageBuildSession} session @param {string} path */
 async function upstreamFile(session, path) {
   const [{ createSourceRepo }, { readUpstreamFiles }] = await Promise.all([import('../contract/source.mjs'), import('../contract/source-upstreams.mjs')]);
-  return readUpstreamFiles(createSourceRepo(session), { path }).then(file => file.bytes, () => undefined);
+  return readUpstreamFiles(createSourceRepo(/** @type {import('../contract/source-types.mjs').SourceSession} */ (/** @type {unknown} */ (session))), { path }).then(file => file.bytes, () => undefined);
 }
 
 /**

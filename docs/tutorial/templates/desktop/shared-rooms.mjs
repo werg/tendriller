@@ -400,7 +400,7 @@ export function mountSharedRooms({
   function renderRooms(/** @type {DirectoryRoom[]} */ forks) {
     if (!listEl) return;
     clearTimeout(expiryTimer);
-    const expired = f => typeof f.expiresAt === 'number' && f.expiresAt <= Date.now();
+    const expired = (/** @type {DirectoryRoom} */ f) => typeof f.expiresAt === 'number' && f.expiresAt <= Date.now();
     const publicRooms = (Array.isArray(forks) ? forks : [])
       .filter(f => f && f.publicRead !== false && f.visibility !== 'closed' && !expired(f))
       .sort((a, b) => (b.participants ?? 0) - (a.participants ?? 0) || (b.updatedAt ?? b.announcedAt ?? 0) - (a.updatedAt ?? a.announcedAt ?? 0));

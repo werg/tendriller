@@ -3568,11 +3568,12 @@ const boot = async () => {
         return accessRefreshInFlight;
       }
       accessRefreshInFlight = (async () => {
-        const [pageName, admission] = await Promise.all([
+        const [pageName, ensured] = await Promise.all([
           session.extensions.call('name.state', []).catch(warnOn('Refreshing display name')),
           /** @type {NonNullable<typeof admissionCache>} */ (admissionCache).ensure().catch(warnOn('Refreshing room permissions')),
         ]);
         if (accessRefreshPending) return;
+        const admission = /** @type {Exclude<typeof ensured, void> | undefined} a failed read was only warned about */ (ensured);
         names = pageName ?? null;
         nameHome?.update(names);
         egress?.setOwner(names?.account || session.publicKeyHex);

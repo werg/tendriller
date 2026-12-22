@@ -52,7 +52,7 @@ export const REVIEW_FIXTURE_FILES = [
   ['support/passkey.mjs', 'docs/tutorial/shared/helpers/passkey.mjs'],
   ['support/hosted-mcp.mjs', 'docs/tutorial/shared/helpers/hosted-mcp.mjs'],
 ];
-export function installReviewFixtureSources(root, project) {
+export function installReviewFixtureSources(/** @type {string} */ root, /** @type {string} */ project) {
   for (const [file, source] of REVIEW_FIXTURE_FILES) {
     const target = resolve(project, file); mkdirSync(dirname(target), { recursive: true });
     copyFileSync(resolve(root, source), target);
@@ -60,7 +60,7 @@ export function installReviewFixtureSources(root, project) {
   return REVIEW_FIXTURE_FILES.map(([file]) => file);
 }
 
-export function restoreFixtureCreationMode(db) {
+export function restoreFixtureCreationMode(/** @type {(sql: string) => { results: { mode?: string }[] }} */ db) {
   db("UPDATE service_state SET mode='creation_paused' WHERE id=1 AND mode='open'");
   if (db('SELECT mode FROM service_state WHERE id=1').results[0]?.mode !== 'creation_paused') {
     throw Error('Staging mode restoration needs operator review');
@@ -71,10 +71,11 @@ export function restoreFixtureCreationMode(db) {
  * The workspace's retained agent credential and its one page, as the cleanup handle. `id` is null when the agent
  * was registered but its page was never created or registered. Throws when no credential was retained.
  */
-export function readFixtureHandle(project, slug = 'review') {
+export function readFixtureHandle(/** @type {string} */ project, slug = 'review') {
   const config = JSON.parse(readFileSync(resolve(project, 'tendriller.json'), 'utf8'));
   const credential = JSON.parse(readFileSync(resolve(project, '.tendriller/agent/credential.json'), 'utf8'));
   const id = config.pages?.[slug]?.id ?? null;
+  /** @type {{ page_url?: string, name?: string, application?: { id: string } }} */
   let page = {};
   if (id !== null) try { page = JSON.parse(readFileSync(resolve(project, '.tendriller/pages', id, 'page.json'), 'utf8')); } catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error; }
   let intent = null;
@@ -84,7 +85,9 @@ export function readFixtureHandle(project, slug = 'review') {
     ...(page.page_url ? { page_url: page.page_url, name: page.name, application: page.application } : {}) };
 }
 
-/** Recover the retained workspace handle even when a setup child failed after persisting it. */
+/** @typedef {{ id: string | null, api: string | null, token: string, service?: string, intendedApplicationId?: string | null }} FixtureHandle */
+/** Recover the retained workspace handle even when a setup child failed after persisting it.
+ * @param {{ project: string, origin: string, creationAttempted?: boolean, handle?: FixtureHandle, fetch?: typeof globalThis.fetch }} options */
 export async function cleanupFixturePage({ project, origin, creationAttempted, handle, fetch: fetcher = globalThis.fetch }) {
   if (!handle && !creationAttempted) return [];
   if (!handle) {
@@ -92,17 +95,18 @@ export async function cleanupFixturePage({ project, origin, creationAttempted, h
     catch { return ['Creation outcome is unknown; retain the private fixture for operator reconciliation']; }
   }
   try {
-    const api = handle.id === null ? null : new URL(handle.api);
+    const api = handle.id === null ? null : new URL(/** @type {string} set with the id */ (handle.api));
     if (api && (api.origin !== origin || api.username || api.password || api.search || api.hash ||
         !/^[a-z2-7]{12}$/.test(handle.id ?? '') || api.pathname !== '/api/agent/pages/' + handle.id) ||
         typeof handle.token !== 'string' || !/^ta_[a-z2-7]{32}$/.test(handle.token) || (handle.service ?? origin) !== origin) {
       return ['Saved fixture handle does not match the selected deployment; no cleanup request was sent'];
     }
-    const remove = url => fetcher(url, { method: 'DELETE', redirect: 'error',
-      headers: { Authorization: 'Bearer ' + handle.token }, signal: AbortSignal.timeout(15000) });
+    const bearer = 'Bearer ' + handle.token;
+    const remove = (/** @type {string} */ url) => fetcher(url, { method: 'DELETE', redirect: 'error',
+      headers: { Authorization: bearer }, signal: AbortSignal.timeout(15000) });
     // A timed-out DELETE can still finish on the host. Repeat only that
     // exact deletion. An initial missing grant is still a failure.
-    const removePage = async url => {
+    const removePage = async (/** @type {string} */ url) => {
       try { return (await remove(url)).ok; }
       catch (error) {
         if (/** @type {Error} */ (error)?.name !== 'TimeoutError') throw error;
@@ -120,7 +124,7 @@ export async function cleanupFixturePage({ project, origin, creationAttempted, h
           headers: { Authorization: 'Bearer ' + handle.token }, signal: AbortSignal.timeout(15000) });
         if (!listed.ok) return ['Could not inspect granted pages for the possibly created synthetic page'];
         const body = await listed.json();
-        found.push(...body.pages.filter(page => page.application?.id === handle.intendedApplicationId && /^[a-z2-7]{12}$/.test(page.id ?? '')));
+        found.push(...body.pages.filter((/** @type {{ id?: string, application?: { id?: string } }} */ page) => page.application?.id === handle.intendedApplicationId && /^[a-z2-7]{12}$/.test(page.id ?? '')));
         if (!body.next_cursor) break; cursor = body.next_cursor;
       }
       if (found.length > 1) return ['More than one page has the retained synthetic application ID; nothing was deleted'];

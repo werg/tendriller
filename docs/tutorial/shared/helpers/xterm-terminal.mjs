@@ -150,7 +150,7 @@ function stripAnsi(text) {
  * @param {boolean} [options.predictStyled]
  * @param {string} [options.frameLayout] `grid`, `stream` or `transcript`.
  * @param {(() => { cols?: number, rows?: number } | null | undefined) | null} [options.getSharedGrid] The program's tty size, which a viewer must not change.
- * @param {(() => unknown) | null} [options.getLineTty] The guest's line discipline, for local echo.
+ * @param {(() => import('./predictive-echo.mjs').EchoTty | null | undefined) | null} [options.getLineTty] The guest's line discipline, for local echo.
  * @returns {TerminalWidget}
  */
 export function createXtermTerminal(container, {

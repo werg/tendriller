@@ -703,7 +703,7 @@ export function createOsBridge(page, {
       };
 
       const isModifying = (/** @type {OsRunState | undefined} */ state, /** @type {OsRunOutcome | undefined} */ run, /** @type {{ readonly count?: number } | null} */ before) => {
-        if (isOsRunModifying(/** @type {Parameters<typeof isOsRunModifying>[0]} */ (state), run, before)) return true;
+        if (isOsRunModifying(/** @type {Parameters<typeof isOsRunModifying>[0]} */ (/** @type {unknown} the same topic, as Chronolog OS types it */ (state)), /** @type {Parameters<typeof isOsRunModifying>[1]} */ (run), before)) return true;
         if (typeof before?.count === 'number' && state?.accounts && typeof state.accounts === 'object') {
           return Object.keys(state.accounts).length > before.count;
         }

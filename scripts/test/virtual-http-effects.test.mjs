@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { virtualHttpEffect, matchesVirtualHttpEffect, virtualReceipt } from '../../docs/tutorial/shared/helpers/virtual-http-effects.mjs';
+import { fake } from './helpers/fake.mjs';
 
-const proc = request => ({ pid: 7, incarnation: 'inc-1', status: 'running',
-  frame: { format: 'chronolog-virtual-http/v1', request } });
+const proc = request => /** @type {Parameters<typeof virtualHttpEffect>[0]} */ (fake({ pid: '7', incarnation: 1, status: 'running',
+  frame: { format: 'chronolog-virtual-http/v1', request } }));
 const request = body => ({ id: 'req-1', method: 'POST', url: 'http://llm.local/v1/chat/completions', body });
 
 // `canonicalJson`'s second argument is the byte cap, not a limits object. The helper passed its
@@ -11,7 +12,7 @@ const request = body => ({ id: 'req-1', method: 'POST', url: 'http://llm.local/v
 // 32 KiB cap on a request and on a receipt's response was never applied.
 test('a virtual HTTP request within 32 KiB is an effect, and a larger one is not', async () => {
   const effect = await virtualHttpEffect(proc(request('x'.repeat(30 * 1024))));
-  assert.equal(effect.pid, 7);
+  assert.equal(effect.pid, '7');
   assert.equal(effect.request.id, 'req-1');
   assert.equal(matchesVirtualHttpEffect(proc(request('x'.repeat(30 * 1024))), effect), true);
 

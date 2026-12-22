@@ -179,7 +179,7 @@ export const processWatchOnly = (/** @type {Pick<Proc, 'permissions'> | null | u
  * page's rules for typing and signals (`defaults`: roomProcessPermissions for the page's guests).
  * @param {{ pid?: string, procTopic?: string }} process
  * @param {boolean} watchOnly
- * @param {Record<string, string>} [defaults]
+ * @param {Partial<ReturnType<typeof import('../../shared/helpers/provisional-proc.mjs').roomProcessPermissions>>} [defaults]
  */
 export function processAccessUpdate({pid, procTopic}, watchOnly, defaults = {}) {
   const permissions = Object.fromEntries(INPUT_RULES.map(k => [k, watchOnly ? 'members' : defaults[k] ?? 'writers']));
@@ -304,7 +304,7 @@ function act(/** @type {string} */ label, /** @type {() => Promise<string | void
     try {
       const said = await run();
       // A toast also tells screen readers
-      toast(said ?? `${label}: done`, { tone: 'ok' });
+      toast(/** @type {string | undefined} */ (said) ?? `${label}: done`, { tone: 'ok' });
     } catch (error) {
       const refused = /** @type {Partial<Error & { code?: string }> | null | undefined} */ (error);
       const words = moderationRefusal(refused?.code ?? refused?.message) ?? String(refused?.message ?? error).slice(0, 200);

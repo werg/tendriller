@@ -4,6 +4,8 @@ import { createVoiceController } from './voice.mjs';
 import { createPeerInferenceClient } from './inference-client.mjs';
 
 /** A captured photo under review. @typedef {import('./inference-client.mjs').InferenceCandidate & { type: string, size: number }} ReviewedCandidate */
+/** What the inference client answers, as far as the panel reads it. @typedef {{ suggestion?: { text?: unknown }, source?: { candidateId: string, sha256: string, reference?: unknown } }} Analysis */
+/** What the page's commit answers. @typedef {{ stored?: boolean, materialized?: { outcome?: string } }} CommitResult */
 
 // Authored UI composition. The injected commit function uses the parent's one
 // durable pending-reference/operation path; these controls never own a queue.
@@ -82,6 +84,7 @@ export function mountReviewedMedia({ container, session, runtime, inferenceParti
   function render() {
     if (closed || !review) return;
     const state = review.snapshot, dispatched = Boolean(state.operationId);
+    const analysis = /** @type {Analysis | null} */ (state.analysis), result = /** @type {CommitResult | null} */ (state.result);
     const busy = capturing || preparing || ['capturing', 'analyzing', 'committing'].includes(state.phase);
     $('#media-file').disabled = blocked || busy || dispatched;
     $('#media-camera').disabled = blocked || busy || dispatched || !allowed('camera');
@@ -101,23 +104,23 @@ export function mountReviewedMedia({ container, session, runtime, inferenceParti
     $('#media-analyze').disabled = !inferenceParticipantKey || blocked || busy || dispatched || !state.candidate;
     $('#media-commit').disabled = blocked || busy || dispatched || !state.candidate;
     $('#media-cancel').disabled = (blocked && !preparing) || dispatched;
-    $('#media-use-suggestion').disabled = blocked || busy || dispatched || !state.analysis?.suggestion?.text;
+    $('#media-use-suggestion').disabled = blocked || busy || dispatched || !analysis?.suggestion?.text;
     // Preparation freezes the same human values that the parent persists.
     // Editing during analysis remains allowed and supersedes its late result.
     /** @type {HTMLTextAreaElement} */ ($('#media-review')).readOnly = blocked || preparing || dispatched;
     $('#media-share').disabled = blocked || busy || dispatched;
-    $('#media-new').disabled = blocked || !(resolved || state.result?.stored === true);
+    $('#media-new').disabled = blocked || !(resolved || result?.stored === true);
     $('#media-status').textContent = state.candidate
       ? `Photo ready (${formatBytes(state.candidate.size)}).${state.phase === 'analyzing' ? ' Looking at it… nothing is saved until you choose.' : ''}`
       : allowed('camera')
         ? 'Pick a photo, or take one with your camera.'
         : `Pick a photo from this device. ${capabilityHint('camera')}`;
     const suggestionBox = $('#media-suggestion-box');
-    if (suggestionBox) suggestionBox.hidden = !state.analysis;
-    $('#media-suggestion').textContent = state.analysis
-      ? String(state.analysis.suggestion?.text ?? 'No caption came back. Write your own below.')
+    if (suggestionBox) suggestionBox.hidden = !analysis;
+    $('#media-suggestion').textContent = analysis
+      ? String(analysis.suggestion?.text ?? 'No caption came back. Write your own below.')
       : '';
-    if (state.result?.stored === true) $('#media-result').textContent = state.result.materialized?.outcome === 'rejected'
+    if (result?.stored === true) $('#media-result').textContent = result.materialized?.outcome === 'rejected'
       ? 'Saved on this device, but another edit landed first. See Needs attention.'
       : 'Saved. It’s on this device and reaches everyone else as they sync.';
     else if (state.phase === 'uncertain') $('#media-result').textContent = 'We couldn’t confirm the save. It’s kept safe: use Try again under Needs attention.';
@@ -185,7 +188,7 @@ export function mountReviewedMedia({ container, session, runtime, inferenceParti
     review.cancel(); freshReview();
   });
   bind('#media-use-suggestion', 'click', () => {
-    editable(); $('#media-review').value = review.snapshot.analysis.suggestion.text;
+    editable(); $('#media-review').value = /** @type {{ suggestion: { text: string } }} the button is enabled only with one */ (review.snapshot.analysis).suggestion.text;
     review.edit({ text: $('#media-review').value });
   });
   bind('#media-review', 'input', () => {
@@ -193,10 +196,11 @@ export function mountReviewedMedia({ container, session, runtime, inferenceParti
   });
   bind('#media-commit', 'click', async () => {
     editable();
-    const text = /** @type {HTMLTextAreaElement} */ ($('#media-review')).value.trim(), { candidate, analysis } = review.snapshot;
+    const text = /** @type {HTMLTextAreaElement} */ ($('#media-review')).value.trim(), { candidate } = review.snapshot;
+    const analysis = /** @type {Analysis | null} */ (review.snapshot.analysis);
     if (!text) throw Error('Add a caption first: what should people know about this photo?');
     if (text.length > 2000) throw Error('Keep the caption to 2,000 characters. Nothing was saved.');
-    const source = analysis?.source?.candidateId === candidate?.id && analysis.source.sha256 === candidate.sha256 ? analysis.source : undefined;
+    const source = analysis?.source?.candidateId === candidate?.id && analysis?.source?.sha256 === candidate?.sha256 ? analysis?.source : undefined;
     const target = review, version = generation, operationId = crypto.randomUUID();
     const reviewed = target.edit({ text, ...(source ? { source } : {}) });
     preparationOwner = new AbortController(); preparing = true; render();
@@ -204,7 +208,7 @@ export function mountReviewedMedia({ container, session, runtime, inferenceParti
     try {
       // Staging and local pending-reference persistence can fail before there
       // is a command to inspect. Complete those first, while review is editable.
-      await prepareCommit({ candidate, reviewed, operationId, signal });
+      await prepareCommit({ candidate: /** @type {ReviewedCandidate} commit is enabled only with a photo */ (candidate), reviewed, operationId, signal });
       signal.throwIfAborted();
       if (version !== generation) return;
       await target.commit({ operationId, signal });
@@ -212,7 +216,7 @@ export function mountReviewedMedia({ container, session, runtime, inferenceParti
     finally { if (version === generation) { preparing = false; preparationOwner = undefined; render(); } }
   });
   bind('#media-new', 'click', () => {
-    if (blocked || !(resolved || review.snapshot.result?.stored === true)) throw Error('Finish saving this photo before starting another.');
+    if (blocked || !(resolved || /** @type {CommitResult | null} */ (review.snapshot.result)?.stored === true)) throw Error('Finish saving this photo before starting another.');
     freshReview();
   });
   bind('#voice-consent', 'change', () => { if (!$('#voice-consent').checked) voice.revokeConsent(); });

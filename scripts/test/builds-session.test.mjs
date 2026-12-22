@@ -4,13 +4,15 @@ import { createHash } from 'node:crypto';
 import { demandExtensions } from '../../docs/tutorial/shared/helpers/demand-worker.mjs';
 import { sessionBuilds } from '../../docs/tutorial/shared/helpers/builds-session.mjs';
 import { claimCompile } from '../../docs/tutorial/templates/desktop/build-note.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // Builds through the page Worker, with fakes for Chronolog's `buildKey` and `programBuilds`
 // (integration c59e9039): the real ones arrive with the pin.
 const sha = text => createHash('sha256').update(text).digest('hex');
 const buildKey = spec => sha(JSON.stringify([spec.format, spec.source, spec.profile, spec.limits]));
 const AT = { domain: 'os', topic: 'os/desktop' };
-const spec = (source = sha('hello.c')) => ({ format: 'chronolog-build/cc/v1', source, profile: { driver: 'chronolog-cc' }, limits: { maxMemoryBytes: 1 << 26 } });
+/** A compile's spec, with only what the build key reads. @returns {Parameters<typeof claimCompile>[0]['spec']} */
+const spec = (source = sha('hello.c')) => fake({ format: 'chronolog-build/cc/v1', source, profile: { driver: 'chronolog-cc' }, limits: { maxMemoryBytes: 1 << 26 } });
 const RANK = { read: 0, write: 1, admin: 2 };
 
 /** A Worker app whose session keeps its own builds and knows others' agreeing claims. */

@@ -388,7 +388,7 @@ test('desktop snapshots fetch package metadata without command history and read 
   assert.equal(initial.processReads, null);
   view.topicLastOpId = topic => ({ procs: 'proc-1', vfs: null })[topic];
   assert.equal((await read(false)).processReads, null);
-  assert.deepEqual(initial.os.packages, packages);
+  assert.deepEqual(/** @type {{ packages: unknown }} */ (initial.os).packages, packages);
   assert.deepEqual(initial.jobs, ['python']);
   assert.deepEqual(initial.journals, [{ id: 'terminal' }]);
   assert.equal((await read(true)).dbRoot, 'root-1');

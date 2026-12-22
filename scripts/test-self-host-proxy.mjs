@@ -69,9 +69,9 @@ try {
   // Addresses as people use them, on port 443; only the connection goes to the test's port
   const connect = buildConnector({ ca, lookup }), dispatcher = new Agent({ connect: (options, done) => connect({ ...options, port: String(httpsPort) }, done) });
   await step('an agent\'s live connection, and the host closing it', async () => {
-    class Socket extends WebSocket { constructor(url, options) { super(url, { ...(Array.isArray(options) || typeof options === 'string' ? { protocols: options } : options), dispatcher }); } }
+    class Socket extends WebSocket { constructor(/** @type {string | URL} */ url, /** @type {import('undici').WebSocketInit | string | string[]} */ options) { super(url, { ...(Array.isArray(options) || typeof options === 'string' ? { protocols: options } : options), dispatcher }); } }
     const connected = () => {
-      const seen = [], hub = createAgentHub({ service: 'https://app.example.org', token: made.token, WebSocket: Socket, keepAlive: true });
+      const seen = [], hub = createAgentHub({ service: 'https://app.example.org', token: made.token, WebSocket: /** @type {import('../contract/client-types.mjs').HubTransportConstructor} undici's socket, as the hub uses it */ (/** @type {unknown} */ (Socket)), keepAlive: true });
       hub.onStatus(({ state }) => { seen.push(state); });
       hub.connect();
       return { hub, reaches: (state, ms = 15_000) => until(`the hub to be ${state}`, () => seen.includes(state), ms) };

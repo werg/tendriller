@@ -63,7 +63,7 @@ const loadUpstreamUpgrade = () => import('@tendriller/kit/helpers/upstream-upgra
  * @property {number} [created_at]
  */
 /** @typedef {{ slug: string, name: string, role?: string, my_role?: string, description?: string | null, home_log_id?: string | null, home_tendril_id?: string | null, home_open_url?: string | null, directory_url: string, member_count?: number }} Team */
-/** @typedef {{ account_id: string, email?: string | null, role: string, joined_at: number }} Member */
+/** @typedef {{ account_id: string, email?: string | null, name?: string | null, role: string, joined_at: number }} Member */
 /** @typedef {{ id: string, expected_email?: string | null, label?: string | null, role: string, expires_at: number }} Invite */
 /** @typedef {{ path: string, tendril_id: string, name?: string | null, kind: string, open_url: string, directory_url: string }} Route A `/@team/path` shortcut. */
 /** @typedef {{ id: string, name?: string | null, bare_url?: string, open_url?: string, is_home?: boolean, last_active_at?: number }} TeamPage */
@@ -76,6 +76,7 @@ const loadUpstreamUpgrade = () => import('@tendriller/kit/helpers/upstream-upgra
  * @property {string} id
  * @property {string | null} [accessMode]
  * @property {string | null} [email]
+ * @property {string | null} [name]
  * @property {string} planName
  * @property {string} [planId]
  * @property {boolean} [unlimitedHost]
@@ -87,7 +88,7 @@ const loadUpstreamUpgrade = () => import('@tendriller/kit/helpers/upstream-upgra
  * @property {number} [subdomainUsed]
  * @property {number | null} [subdomainLimit]
  * @property {string[]} [linkedProviders]
- * @property {{ github?: boolean, google?: boolean }} [providersConfigured]
+ * @property {{ github?: boolean, google?: boolean, namlu?: boolean }} [providersConfigured]
  * @property {Limits} [limits]
  * @property {Usage} [usage]
  */
@@ -3066,7 +3067,7 @@ function connectedPages() {
 }
 
 /** An agent's handle as the account knows it (the agent does not choose what Home calls it). */
-const agentHandle = accountId => (accountOverview?.agents ?? []).find(ag => `agent:${ag.id}` === accountId)?.handle ?? null;
+const agentHandle = (/** @type {string} */ accountId) => (accountOverview?.agents ?? []).find(ag => `agent:${ag.id}` === accountId)?.handle ?? null;
 
 /** Each page that needs a decision, and its view of what agents ask there. */
 const agentAskViews = new Map();
@@ -3082,8 +3083,8 @@ function renderAgentAsks() {
     let view = agentAskViews.get(page.id);
     if (!view) {
       view = mountAgentAsks({ root: agentAsksSlot, title: page.title, agentName: agentHandle, showDeclined: false,
-        list: () => session.extensions.call('homePages.asks', [page.id]),
-        answer: (ask, allow) => session.extensions.call('homePages.answerAsk', [page.id, ask.group, ask.member, allow]) });
+        list: () => /** @type {OpenHome['session']} */ (session).extensions.call('homePages.asks', [page.id]),
+        answer: (ask, allow) => /** @type {OpenHome['session']} */ (session).extensions.call('homePages.answerAsk', [page.id, ask.group, ask.member, allow]) });
       agentAskViews.set(page.id, view);
     }
     void view.refresh();

@@ -7,10 +7,12 @@ import { validateSchema } from './index.mjs';
 /** @import { GitIdentity } from '@chronolog/peer-session' */
 /** @import { QuickJsSandbox } from '@chronolog/peer-session/log-service' */
 /** @import { SourceCommit, SourceRepo } from './source.mjs' */
+/** @import { AddUpstreamOptions, RemoveUpstreamOptions, UpdateUpstreamsOptions, UpstreamContext } from './source-upstreams-types.mjs' */
 /** A `createSourceRepo(session)` repository. @typedef {SourceRepo} SourceRepoLike */
 /**
  * `dryRunReducer` loads a changed reducer module in a sandbox and throws when it does not load.
- * @typedef {{ readonly author?: GitIdentity, readonly dryRunReducer?: (path: string, source: string) => Promise<void> }} SourceToolContext
+ * `upstreams`: how to reach the pages this one builds on.
+ * @typedef {{ readonly author?: GitIdentity, readonly dryRunReducer?: (path: string, source: string) => Promise<void>, readonly upstreams?: UpstreamContext }} SourceToolContext
  */
 /** @typedef {{ readonly type: 'object', readonly properties: Readonly<Record<string, object>>, readonly required?: readonly string[], readonly additionalProperties: false }} SourceToolSchema */
 /**
@@ -41,7 +43,7 @@ const commit = { type: 'string', pattern: '^[0-9a-f]{40}$', description: 'A comm
 const upstreamName = { type: 'string', minLength: 1, maxLength: 2048, description: 'An upstream: its library name, `base` for the only base layer, its address, or the start of its log id.' };
 const upstreams = () => import('./source-upstreams.mjs');
 /** Text as UTF-8, other bytes as base64. */
-const contentOf = bytes => { try { return { encoding: 'utf-8', content: decoder.decode(bytes) }; } catch { return { encoding: 'base64', content: base64(bytes) }; } };
+const contentOf = (/** @type {Uint8Array} */ bytes) => { try { return { encoding: 'utf-8', content: decoder.decode(bytes) }; } catch { return { encoding: 'base64', content: base64(bytes) }; } };
 
 /** @param {SourceCommit} c */
 const commitView = c => ({ sha: c.sha, parents: c.parents, treeSha: c.treeSha, treeHash: c.treeHash, files: c.files, bytes: c.bytes,
@@ -205,16 +207,20 @@ export const SOURCE_TOOLS = Object.freeze(/** @satisfies {readonly SourceTool[]}
     scope: 'read',
     description: 'The public pages this page builds on (`upstream` in tendril.json): address, log, pinned commit, whether it keeps a copy, and what they offer that it does not take. `check` asks each for a newer version (`status`: current, available, older, unrelated, unreachable). Changes nothing.',
     inputSchema: object({ check: { type: 'boolean' }, name: upstreamName, ref }),
-    async run(repo, args, /** @type {any} */ context) { return (await upstreams()).listUpstreams(repo, args, context?.upstreams); },
+    /** @param {SourceRepo} repo @param {{ readonly check?: boolean, readonly name?: string, readonly ref?: string }} args @param {SourceToolContext} [context] */
+    async run(repo, args, context) { return (await upstreams()).listUpstreams(repo, args, context?.upstreams); },
   },
   {
     name: 'source_upstream_files',
     scope: 'read',
     description: 'The files this page’s upstreams bring, as they lie beneath its own; with `path`, that file’s content. To change one, commit your version at the same path: the page’s own file covers the upstream’s, and later updates merge into it.',
     inputSchema: object({ path: { type: 'string', minLength: 1, maxLength: 4096 }, ref }),
+    /** @param {SourceRepo} repo @param {{ readonly ref?: string, readonly path?: string }} args */
     async run(repo, args) {
-      const { bytes, ...found } = /** @type {any} */ (await (await upstreams()).readUpstreamFiles(repo, args));
-      return bytes ? { ...found, size: bytes.byteLength, ...contentOf(bytes) } : found;
+      const { readUpstreamFiles } = await upstreams();
+      if (args.path === undefined) return readUpstreamFiles(repo, { ref: args.ref });
+      const { bytes, ...found } = await readUpstreamFiles(repo, { ref: args.ref, path: args.path });
+      return { ...found, size: bytes.byteLength, ...contentOf(bytes) };
     },
   },
   {
@@ -230,7 +236,8 @@ export const SOURCE_TOOLS = Object.freeze(/** @satisfies {readonly SourceTool[]}
       update: { type: 'string', enum: ['auto', 'ask'] },
       ref, operationId,
     }, ['from', 'operationId']),
-    async run(repo, args, /** @type {{ author?: any, upstreams?: any }} */ { author, upstreams: context } = {}) { return (await upstreams()).addUpstream(repo, { ...args, author }, context); },
+    /** @param {SourceRepo} repo @param {Pick<AddUpstreamOptions, keyof AddUpstreamOptions>} args @param {SourceToolContext} [context] */
+    async run(repo, args, { author, upstreams: context } = {}) { return (await upstreams()).addUpstream(repo, { ...args, author }, context); },
   },
   {
     name: 'source_upstream_update',
@@ -241,14 +248,16 @@ export const SOURCE_TOOLS = Object.freeze(/** @satisfies {readonly SourceTool[]}
       from: { type: 'string', minLength: 1, maxLength: 2048, description: 'A new address of the same page.' },
       allowRewind: { type: 'boolean' }, acceptRules: { type: 'boolean' }, ref, operationId,
     }, ['operationId']),
-    async run(repo, args, /** @type {{ author?: any, upstreams?: any }} */ { author, upstreams: context } = {}) { return (await upstreams()).updateUpstreams(repo, { ...args, author }, context); },
+    /** @param {SourceRepo} repo @param {Pick<UpdateUpstreamsOptions, keyof UpdateUpstreamsOptions>} args @param {SourceToolContext} [context] */
+    async run(repo, args, { author, upstreams: context } = {}) { return (await upstreams()).updateUpstreams(repo, { ...args, author }, context); },
   },
   {
     name: 'source_upstream_remove',
     scope: 'write',
     description: 'Stop building this page on an upstream. The page’s own files stay.',
     inputSchema: object({ name: upstreamName, ref, operationId }, ['name', 'operationId']),
-    async run(repo, args, /** @type {{ author?: any }} */ { author } = {}) { return (await upstreams()).removeUpstream(repo, { ...args, author }); },
+    /** @param {SourceRepo} repo @param {Pick<RemoveUpstreamOptions, keyof RemoveUpstreamOptions>} args @param {SourceToolContext} [context] */
+    async run(repo, args, { author } = {}) { return (await upstreams()).removeUpstream(repo, { ...args, author }); },
   },
 ]));
 

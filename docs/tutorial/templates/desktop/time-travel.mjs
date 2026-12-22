@@ -119,7 +119,7 @@ const el = (doc, tag, props = {}, ...children) => {
     else if (key in node) Object.assign(node, { [key]: value });
     else node.setAttribute(key, String(value));
   }
-  node.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
+  node.append(...children.flat().filter(/** @returns {child is Node | string} */ child => child !== null && child !== undefined && child !== false));
   return node;
 };
 // Why the files at a moment cannot show, in plain words (Chronolog's TIME_TRAVEL_* refusals)

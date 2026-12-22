@@ -22,7 +22,7 @@ const weights = {
   sha256: 'b6e02f048568ac5d01a2042556c658061e699acbc0aa2a1439f52f3d461dffeb',
   source: `https://huggingface.co/Cactus-Compute/whistle/resolve/${model}/whistle.cact`,
 };
-const address = file => `_tendril/assets/${file.sha256}/${file.name}`;
+const address = (/** @type {{ sha256: string, name: string }} */ file) => `_tendril/assets/${file.sha256}/${file.name}`;
 export const RUNTIME_RESOURCES = Object.freeze([script, wasm, weights].map(file => Object.freeze({ ...file, url: address(file) })));
 export const RUNTIME_FEATURES = Object.freeze({ speech: {
   model: 'cactus-whistle-v4', url: address(weights), sha256: weights.sha256, size: weights.size,

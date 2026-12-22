@@ -30,7 +30,7 @@ const listWords = (/** @type {string[]} */ words) => (words.length < 2 ? words.j
 /**
  * Who asks for what, in plain sentences.
  * @param {AgentAsk} ask
- * @param {{ title: string, agentName?: (accountId: string) => string | null }} options
+ * @param {{ title: string, agentName?: (accountId: string) => string | null | undefined }} options
  */
 export function agentAskWords(ask, { title, agentName }) {
   const all = ask.accountId === null;
@@ -62,7 +62,7 @@ function failureWords(/** @type {unknown} */ error) {
  *   root: Element, title: string,
  *   list: () => Promise<AgentAsk[]>,
  *   answer: (ask: AgentAsk, allow: boolean) => Promise<AgentAskAnswer>,
- *   agentName?: (accountId: string) => string | null,
+ *   agentName?: (accountId: string) => string | null | undefined,
  *   showDeclined?: boolean, onAnswered?: () => void,
  * }} options
  */

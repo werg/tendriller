@@ -114,7 +114,7 @@ export interface PageManifest {
   readonly starter?: object;
   readonly upstreamUrl?: string;
   /** A list: the public pages this one builds on (source-upstreams.mjs). An object: a template it follows. */
-  readonly upstream?: readonly import('./source-layers.mjs').UpstreamEntry[] | TemplateUpstream;
+  readonly upstream?: readonly import('./source-layers-types.mjs').UpstreamEntry[] | TemplateUpstream;
 }
 /** As written: only its being an object is checked here; `SourceRepo.upstream` checks each field it reads. */
 export interface TemplateUpstream {
@@ -216,7 +216,7 @@ export interface SourceRepo {
   has(shas: readonly string[]): Promise<readonly string[]>;
   log(options?: { readonly ref?: string; readonly limit?: number; readonly cursor?: string }): Promise<{ readonly head: string | null; readonly commits: readonly SourceCommit[]; readonly cursor: string | null }>;
   tree(ref?: string, options?: { readonly cursor?: string; readonly limit?: number }): Promise<{ readonly commitSha: string | null; readonly treeSha: string | null; readonly treeHash: string | null; readonly files: readonly { readonly path: string; readonly mode: string; readonly sha: string; readonly bytes: number }[]; readonly cursor: string | null }>;
-  read(ref: string | undefined, path: string): Promise<{ readonly path: string; readonly commitSha: string; readonly mode: string; readonly sha: string; readonly bytes: Uint8Array }>;
+  read(ref: string | null | undefined, path: string): Promise<{ readonly path: string; readonly commitSha: string; readonly mode: string; readonly sha: string; readonly bytes: Uint8Array }>;
   diff(base?: string, head?: string, options?: { readonly cursor?: string; readonly limit?: number }): Promise<{ readonly baseSha: string | null; readonly headSha: string; readonly changes: readonly { readonly path: string; readonly status: 'added' | 'modified' | 'deleted'; readonly oldSha?: string; readonly newSha?: string; readonly oldMode?: string; readonly newMode?: string; readonly bytes?: number }[]; readonly cursor: string | null }>;
   commit(options: {
     readonly patch?: Readonly<Record<string, string | Uint8Array | null>>;

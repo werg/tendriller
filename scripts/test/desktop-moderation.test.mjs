@@ -368,8 +368,8 @@ test('the panel says who each visitor is and what they may do, from the page rul
   assert.deepEqual(m.processAccessUpdate({pid:'p1',procTopic:'proc-tree/root'}, false, roomProcessPermissions(anyone)).input.arguments.permissions, { deliver: 'anyone', signal: 'owner' },
     'opening it again gives back the page\'s rules for guests');
   assert.deepEqual(m.processAccessUpdate({pid:'p1',procTopic:'proc-tree/root'}, false, roomProcessPermissions(null)).input.arguments.permissions, { deliver: 'writers', signal: 'writers' });
-  assert.equal(m.processWatchOnly({ permissions: { deliver: 'members', signal: 'members', compute: 'anyone' } }), true);
-  assert.equal(m.processWatchOnly({ permissions: { deliver: 'members', signal: 'anyone' } }), false, 'a guest who can still stop it is not only watching');
+  assert.equal(m.processWatchOnly(fake({ permissions: { deliver: 'members', signal: 'members', compute: 'anyone' } })), true);
+  assert.equal(m.processWatchOnly(fake({ permissions: { deliver: 'members', signal: 'anyone' } })), false, 'a guest who can still stop it is not only watching');
   assert.equal(m.moderationRefusal('rejected: proc:deliver_denied'), 'An administrator made this window watch-only for guests.');
 });
 

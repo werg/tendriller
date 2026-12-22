@@ -14,6 +14,7 @@ import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT, templateFor
 import { selectWriteTopicsForCommand, createOsBridge } from '../../session/os-bridge.mjs';
 import { unlistedRunning, windowlessRunning } from '../../docs/tutorial/templates/desktop/window-close.mjs';
 import { fake } from './helpers/fake.mjs';
+/** @typedef {import('../../docs/tutorial/shared/helpers/local-sandbox.mjs').ProcRecord} ProcRecord a test's holds only what it reads */
 /** @typedef {import('@chronolog/peer-session').LogReadViewQuery} Query */
 /** @typedef {import('@chronolog/peer-session').LogReadViewQueryResult} QueryResult */
 /** A partial read view: the members the snapshot reader uses, typed as it calls them.
@@ -318,10 +319,11 @@ test('cooked line-mode REPL omits committing ops on broadcast and skips passive-
       };
     },
   };
-  const committed = {
+  /** @type {ProcRecord} */
+  const committed = fake({
     pid: 'py-1', incarnation: 1, step: 1, status: 'waiting', waitReason: 'stdin',
     checkpointRoot: 'cp1', stateRoot: 'sr1', lastInput: null, stdout: '>>> ', tty: { cols: 80, rows: 24, echo: true, raw: false },
-  };
+  });
   const viewer = createProvisionalProcController({
     topic: 'proc-tree/tpl-python-repl-1',
     pid: 'py-1',
@@ -669,8 +671,9 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
   const pid = 'tpl-python-repl-' + hash.slice(0, 12);
   const topic = 'proc-tree/' + pid;
   const checkpointRoot = 'cas:sha256-' + 'b'.repeat(64);
-  const proc = { pid, sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
-    step: 7, checkpointRoot, tty: { cols: 80, rows: 24 }, permissions: { fork: 'writers' } };
+  /** @type {ProcRecord} */
+  const proc = fake({ pid, sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
+    step: 7, checkpointRoot, tty: { cols: 80, rows: 24 }, permissions: { fork: 'writers' } });
   const ops = [];
   let result = { outcome: /** @type {'accepted' | 'rejected'} */ ('accepted') };
   const launch = () => launchSharedTerminalJob({
@@ -678,9 +681,9 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
     snapshot: fake({ jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: { [topic]: { [pid]: proc } } }),
     pid: 'child', win: fake({ id: 'win' }), osTopic: 'os/desktop', processTreeTopic: id => 'proc-tree/' + id,
     argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 120, rows: 42 }, member: true,
-    getGuests: async () => null, roomProcessPermissions: () => ({}), jobFailure: reason => Error(reason),
+    getGuests: async () => null, roomProcessPermissions: () => fake({}), jobFailure: reason => Error(reason),
     templateForkUpdates,
-    terminalJobUpdates: () => [{ command: 'exec' }],
+    terminalJobUpdates: () => [fake({ command: 'exec' })],
   });
   assert.equal((await launch()).forkedFromTemplate, true);
   assert.deepEqual(ops[0].updates.map(u => u.command), ['fork', 'setPermissions', 'resize', 'openWindow']);
@@ -750,9 +753,9 @@ test('warm Python launch queries tpl-python-repl on demand when not preloaded in
     snapshot: fake({ jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: {} }),
     pid: 'child-1', win: fake({ id: 'win-1' }), osTopic: 'os/desktop', processTreeTopic: id => 'proc-tree/' + id,
     argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 80, rows: 24 }, member: false,
-    getGuests: async () => null, roomProcessPermissions: () => ({}), jobFailure: reason => Error(reason),
+    getGuests: async () => null, roomProcessPermissions: () => fake({}), jobFailure: reason => Error(reason),
     templateForkUpdates,
-    terminalJobUpdates: () => [{ command: 'exec' }],
+    terminalJobUpdates: () => [fake({ command: 'exec' })],
   });
   assert.equal(res.forkedFromTemplate, true);
   assert.equal(queried.length, 1);

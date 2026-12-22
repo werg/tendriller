@@ -65,8 +65,9 @@ export async function provisionBrowserOsFromHost(app, {
   if (!chosenRoot) return { provisioned: false, reason: 'no_complete_image' };
 
   const std = await seedStandardModules(app.cas);
-  const alsoBind = (/** @type {{ derive?: { descriptors?: unknown[] } } | undefined} */ config) => {
-    /** @type {Record<string, unknown>[]} */
+  /** @type {import('@chronolog/wasm-os/browser').AlsoBind} */
+  const alsoBind = config => {
+    /** @type {import('@chronolog/peer-session').BindTopicParams[]} */
     const extra = [];
     if (!bindings?.has('source')) {
       extra.push({

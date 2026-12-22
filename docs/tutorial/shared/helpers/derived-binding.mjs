@@ -54,7 +54,7 @@ export async function grantWasiProgram(
     imports: {},
     config: { derive: { descriptors }, grants: next },
   });
-  if (!result.ok) throw Error(result.code);
+  if (result.ok === false) throw Error(result.code);
   await app.sync();
   return descriptor;
 }

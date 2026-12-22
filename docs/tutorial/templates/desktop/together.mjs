@@ -263,7 +263,7 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
       return;
     }
     pill.hidden = false;
-    const status = session.status ?? {};
+    const status = session.status ?? /** @type {NonNullable<typeof session.status>} */ ({});
     const browserOnline = globalThis.navigator?.onLine !== false;
     const hostOnline = status.online !== false;
     // The session's own word: online, offline (host sync off) or paused (off the network)

@@ -1,8 +1,8 @@
 import { Agent, WebSocket } from 'undici';
 
-export function localSocket(dispatcher) {
+export function localSocket(/** @type {import('undici').Dispatcher} */ dispatcher) {
   return class extends WebSocket {
-    constructor(url, protocols = []) { super(url, { protocols, dispatcher }); }
+    constructor(/** @type {string | URL} */ url, /** @type {string | string[]} */ protocols = []) { super(url, { protocols, dispatcher }); }
   };
 }
 
@@ -12,8 +12,9 @@ export function localSocket(dispatcher) {
 // so it must stay self-contained (no closure over module state).
 export function createLocalDispatcher() {
   class LocalAgent extends Agent {
+    /** @param {import('undici').Dispatcher.DispatchOptions} options @param {import('undici').Dispatcher.DispatchHandler} handler */
     dispatch(options, handler) {
-      const hostname = new URL(options.origin).hostname;
+      const hostname = new URL(/** @type {string | URL} an Agent is always given one */ (options.origin)).hostname;
       if (!hostname.endsWith('.localhost') && hostname !== 'localhost' && hostname !== '127.0.0.1')
         throw Error('The first-app fixture refuses non-loopback network access.');
       return super.dispatch(options, handler);

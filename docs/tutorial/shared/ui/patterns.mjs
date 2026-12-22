@@ -146,7 +146,7 @@ export function mountListDetail(container, {
   const disposeDetail = () => {
     const previous = detail; detail = undefined;
     if (typeof previous === 'function') previous();
-    else previous?.close?.();
+    else /** @type {DetailHandle<R> | undefined} */ (previous)?.close?.();
   };
   const keys = { item:routeKey, search:routeKey + '-search', filter:routeKey + '-status' };
   const locationState = () => {
@@ -201,7 +201,7 @@ export function mountListDetail(container, {
     });
     const selected = current.find(record => record.id === route.id);
     const sameRecord = selected && renderedRecord && selected.id === renderedRecord.id;
-    const canUpdate = sameRecord && typeof detail?.update === 'function';
+    const canUpdate = sameRecord && typeof /** @type {DetailHandle<R> | undefined} */ (detail)?.update === 'function';
     const replacingDetail = !sameRecord || (selected !== renderedRecord && !canUpdate);
     if (replacingDetail) {
       disposeDetail(); inspector.content.replaceChildren();
@@ -281,7 +281,7 @@ export function mountInlineReview(container, { label, value, onSave, onUndo }) {
     busy = true; message.textContent = 'Waiting for confirmation…'; update();
     try {
       // Undo is hidden without `onUndo`.
-      const result = await /** @type {ConfirmChange} */ (revert ? onUndo : onSave)({ before, after });
+      const result = /** @type {{ confirmed?: boolean, value?: string } | undefined} */ (await /** @type {ConfirmChange} */ (revert ? onUndo : onSave)({ before, after }));
       if (result?.confirmed !== true || typeof result.value !== 'string') throw Error('The change has not been confirmed.');
       if (disposed) return;
       previous = revert ? undefined : before; baseline = result.value; field.value = baseline;

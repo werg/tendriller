@@ -87,7 +87,7 @@ function ensurePrivateDirectory(dir) {
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   } catch (error) {
-    if (error && (error.code === 'EPERM' || error.code === 'EACCES' || error.code === 'EROFS')) return false;
+    if (['EPERM', 'EACCES', 'EROFS'].includes(/** @type {NodeJS.ErrnoException} */ (error)?.code ?? '')) return false;
     throw error;
   }
   return privateDirectory(dir);

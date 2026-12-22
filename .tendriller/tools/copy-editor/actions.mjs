@@ -36,21 +36,21 @@ function acquireCopyLock(lock) {
   try {
     try { linkSync(marker, lock); }
     catch (error) {
-      if (error.code !== 'EEXIST') throw error;
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST') throw error;
       const owner = readFileSync(lock, 'utf8');
       const match = /^(\d+):([a-f0-9-]{36})$/u.exec(owner);
       if (!match) throw busy();
       try { process.kill(Number(match[1]), 0); throw busy(); }
-      catch (check) { if (check.code !== 'ESRCH') throw busy(); }
+      catch (check) { if (/** @type {NodeJS.ErrnoException} */ (check).code !== 'ESRCH') throw busy(); }
       // Only one contender may retire this generation of the abandoned lock.
       const recovery = `${lock}.recover-${match[2]}`;
       try { linkSync(marker, recovery); }
-      catch (check) { if (check.code === 'EEXIST') throw busy(); throw check; }
+      catch (check) { if (/** @type {NodeJS.ErrnoException} */ (check).code === 'EEXIST') throw busy(); throw check; }
       try {
         if (readFileSync(lock, 'utf8') !== owner) throw busy();
         rmSync(lock);
         try { linkSync(marker, lock); }
-        catch (check) { if (check.code === 'EEXIST') throw busy(); throw check; }
+        catch (check) { if (/** @type {NodeJS.ErrnoException} */ (check).code === 'EEXIST') throw busy(); throw check; }
       } finally { rmSync(recovery, { force: true }); }
     }
   } finally { rmSync(marker, { force: true }); }
@@ -193,7 +193,7 @@ export const actions = {
     let previewError = null;
     if (!payload.skipPreview) {
       try { preview = await actions.rebuild_preview(ctx); }
-      catch (error) { previewError = String(error.message).slice(0, 500); }
+      catch (error) { previewError = String(/** @type {Error} */ (error).message).slice(0, 500); }
     }
     return { batchId: target.batchId, appliedKeys, preview, ...(previewError ? { previewError } : {}) };
   },

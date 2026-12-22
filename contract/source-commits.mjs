@@ -10,14 +10,17 @@ import { upstreamCopyOf } from './source-upstreams.mjs';
 
 const PAGE = 100;
 const SHA = /^[0-9a-f]{40}$/u;
-const isRepository = topic => topic === 'source' || (typeof topic === 'string' && topic.startsWith('repo.'));
+/** A stored fact of a page log, as far as it is read here. @typedef {{ readonly factId: string, readonly publicFact?: unknown }} StoredFact */
+/** A signed `source` push inside a public fact: what a writer put there, so every field is checked. @typedef {{ topic?: unknown, input?: { action?: unknown, commits?: unknown } | null } | null} PushPart */
+const isRepository = (/** @type {unknown} */ topic) => topic === 'source' || (typeof topic === 'string' && topic.startsWith('repo.'));
 
-/** The commit objects a stored public fact carries, by the SHA each really has; a kept upstream copy counts under its pin. */
+/** The commit objects a stored public fact carries, by the SHA each really has; a kept upstream copy counts under its pin. @param {StoredFact | undefined} entry */
 function* commitsIn(entry) {
-  for (const part of entry?.publicFact?.parts ?? []) {
-    if (!isRepository(part?.topic) || part.input?.action !== 'push' || !Array.isArray(part.input.commits)) continue;
-    for (const { sha, raw: encoded } of part.input.commits) {
-      if (!SHA.test(sha ?? '') || typeof encoded !== 'string') continue;
+  const fact = /** @type {{ parts?: readonly PushPart[] } | null | undefined} */ (entry?.publicFact);
+  for (const part of fact?.parts ?? []) {
+    if (!part || !isRepository(part.topic) || part.input?.action !== 'push' || !Array.isArray(part.input.commits)) continue;
+    for (const { sha, raw: encoded } of /** @type {{ sha?: unknown, raw?: unknown }[]} */ (part.input.commits)) {
+      if (typeof sha !== 'string' || !SHA.test(sha) || typeof encoded !== 'string') continue;
       let raw, copy = null;
       // Anyone a page lets write may have put anything here
       try { raw = base64ToBytes(encoded); } catch { continue; }
@@ -34,15 +37,25 @@ function* commitsIn(entry) {
  * to read; ask again), or `{ status: 'missing' }`. `domains` are the log's public domains,
  * `pull(domain, cursor, limit)` and `entry(domain, factId)` read its facts, and `state` keeps the
  * index: `get(key)`, `set(key, value)`.
+ * @param {{
+ *   readonly sha: string | null,
+ *   readonly domains: readonly string[],
+ *   readonly pull: (domain: string, cursor: string, limit: number) => Promise<{ readonly entries: readonly StoredFact[], readonly next: string, readonly more: boolean }>,
+ *   readonly entry: (domain: string, factId: string) => Promise<StoredFact | undefined>,
+ *   readonly state: { get(key: string): unknown, set(key: string, value: unknown): unknown },
+ *   readonly pages?: number,
+ * }} options
+ * @returns {Promise<{ readonly status: 'found', readonly raw: string } | { readonly status: 'reading' | 'missing' }>}
  */
 export async function findSourceCommit({ sha, domains, pull, entry, state, pages = 4 }) {
   if (!SHA.test(sha ?? '')) return { status: 'missing' };
   const known = async () => {
-    const at = state.get(`source_commit:${sha}`);
+    // Where the index below saw it: `[domain, factId]`
+    const at = /** @type {[string, string] | null | undefined} */ (state.get(`source_commit:${sha}`));
     if (!at) return null;
-    for (const commit of commitsIn(await entry(at[0], at[1]))) if (commit.sha === sha) return { status: 'found', raw: bytesToBase64(commit.raw) };
+    for (const commit of commitsIn(await entry(at[0], at[1]))) if (commit.sha === sha) return { status: /** @type {const} */ ('found'), raw: bytesToBase64(commit.raw) };
     // Pruned behind a checkpoint since
-    return { status: 'missing' };
+    return { status: /** @type {const} */ ('missing') };
   };
   const held = await known();
   if (held) return held;
@@ -51,7 +64,7 @@ export async function findSourceCommit({ sha, domains, pull, entry, state, pages
     const key = `source_commits_read:${domain}`;
     for (;;) {
       if (left-- <= 0) return { status: 'reading' };
-      const cursor = state.get(key) ?? '';
+      const cursor = /** @type {string | null | undefined} */ (state.get(key)) ?? '';
       const page = await pull(domain, cursor, PAGE);
       for (const fact of page.entries) for (const commit of commitsIn(fact)) {
         if (!state.get(`source_commit:${commit.sha}`)) state.set(`source_commit:${commit.sha}`, [domain, fact.factId]);

@@ -7,9 +7,15 @@ import { join } from 'node:path';
 import { createLogIdentity } from '@chronolog/peer-session/log-service';
 import { formatResults, identityFromSeed, namluCommand } from '../lib/namlu.mjs';
 import { workspacePaths } from '../lib/workspace.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { SERVICE, TRIPS, fakeNamlu, readStatement } from '../../../scripts/test/helpers/fake-namlu.mjs';
 
+/**
+ * The members of `tendril namlu`'s answers these tests read.
+ * @typedef {{ status: string, name: string, approveUrl: string, spaces: { name: string }[], results: { rows: unknown[] }[],
+ *   url: string, passfile: string, statement: string, kid: string, components: { name: string }[], cursor: string }} Answer
+ */
 /** A workspace holding only what `tendril namlu` reads: its signing key and agent handle. */
 function workspaceAt() {
   const root = ownedTempDir('namlu-agent-');
@@ -20,8 +26,9 @@ function workspaceAt() {
 }
 function setup() {
   const server = fakeNamlu(), { workspace, seed } = workspaceAt(), written = [];
-  const sourceVersion = async (address, { commit = 'a'.repeat(40) } = {}) => ({ from: address, log: '1'.repeat(64), commit, tree: `cas:sha256-${'b'.repeat(64)}` });
-  const run = (args, flags = {}, env = {}) => namluCommand(workspace, args, flags, { fetch: (url, init) => server.fetch(url, init), write: text => written.push(text), env, sourceVersion });
+  const sourceVersion = async (/** @type {string} */ address, /** @type {{ commit?: string }} */ { commit = 'a'.repeat(40) } = {}) => ({ from: address, log: '1'.repeat(64), commit, tree: `cas:sha256-${'b'.repeat(64)}` });
+  const run = (/** @type {string[]} */ args, /** @type {import('../lib/args.mjs').Flags} */ flags = {}, env = {}) => /** @type {Promise<Answer>} */ (
+    namluCommand(fake(workspace), args, flags, { fetch: (url, init) => server.fetch(url, init), write: text => written.push(text), env, sourceVersion: fake(sourceVersion) }));
   return { server, workspace, seed, written, run };
 }
 
