@@ -6,6 +6,9 @@ import { createHash } from 'node:crypto';
 import { defineApplication } from '@chronolog/peer-session';
 import { askItems, parseAddressing, shouldAgentRespond, verifiedAgentHandle } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { createProjectHub, hubAgentAliases, projectHubCommands, projectHubImports, projectHubQueries, projectHubTopics, resolveHubIdentity, shapeHubView } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
+import { conversationTopic, readFeedEvents } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
+import { sessionCommands, sessionImports, sessionQueries, sessionTopics } from '../../docs/tutorial/shared/helpers/session-companion.mjs';
+import { bindLogTopics, logBindings } from '../../session/log-bindings.mjs';
 import { branchRouteUrl, formatRouteHash, parseRouteHash } from '../../docs/tutorial/shared/helpers/router.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
@@ -162,6 +165,30 @@ test('signed hub snapshots intern complete identities and preserve paginated age
     assert.equal(JSON.stringify(raw).split(publicKey).length - 1, 1, 'reducer bridge is already compact');
     assert.ok(raw.events.every(row => row[9] === 0));
   } finally { read.release(); }
+});
+
+// A listener (`antigravity-bridge`, `request-worker`, …) finds the conversation's topic from the
+// log's bindings and reads its retained feed. A hub and a session page keep it in their own topic.
+for (const [name, app] of Object.entries({
+  hub: { imports: projectHubImports, topics: projectHubTopics, commands: projectHubCommands, queries: projectHubQueries },
+  session: { imports: sessionImports, topics: sessionTopics, commands: sessionCommands, queries: sessionQueries },
+})) test(`a listener reads the messages of a ${name} page, and the owner can bind its program again`, { timeout: 60_000 }, async t => {
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const definition = defineApplication({ id: `listen-${name}`, version: '1', commands: app.commands, queries: app.queries });
+  const page = await host.open({ imports: app.imports, topics: app.topics, definition });
+  const session = pageClient(page, definition);
+  await (await session.command('agentMessage', { channel: 'chat', to: [], text: 'Is anyone there?' })).materialized({ signal: AbortSignal.timeout(10_000) });
+
+  // As `tendril page sync-template` does through the running agent
+  await bindLogTopics(page.app, { sources: app.imports, topics: app.topics });
+  const topic = await conversationTopic({ extensions: { call: async () => logBindings(page.app) } });
+  assert.equal(topic, Object.keys(app.topics)[0]);
+  const view = await session.readView();
+  try {
+    const { events } = await readFeedEvents(view, topic);
+    assert.deepEqual(events.filter(e => e.topic === 'agent/message').map(e => e.payload.text), ['Is anyone there?']);
+  } finally { await view.release(); }
 });
 
 test('snapshot references distinguish full-key tails and reject missing or malformed identity references', () => {
