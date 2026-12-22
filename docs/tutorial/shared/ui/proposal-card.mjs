@@ -31,6 +31,9 @@ const describeRow = row => !row || typeof row !== 'object' ? humanValue(row)
 /**
  * Render a reviewable proposal card showing plain-English change counts, an expandable
  * readable list of what would change, and one-tap Approve / Dismiss.
+ * @param {any} session
+ * @param {any} item
+ * @param {{ workflowTopic?: string, onResolved?: any }} [options]
  */
 export function renderProposalCard(session, item, { workflowTopic = 'proposals', onResolved } = {}) {
   adoptDesign(document, { page: false });

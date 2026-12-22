@@ -56,7 +56,12 @@ function resolveChannelEntry(entry, { service, platform, channel }) {
   };
 }
 
-/** Resolve a platform release from a pinned release log. */
+/**
+ * Resolve a platform release from a pinned release log.
+ * @param {any} service
+ * @param {any} platform
+ * @param {{ channel?: any, releaseSource?: any, workspace?: any, store?: any, fetcher?: any, signal?: AbortSignal }} [options]
+ */
 export async function binaryReleaseFor(service, platform, { channel, releaseSource = null, workspace, store, fetcher = globalThis.fetch, signal } = {}) {
   if (!Object.hasOwn(CLI_PLATFORMS, platform)) throw failure('upgrade_binary_platform', `There is no tendril binary for ${platform}.`);
   const normalizedChannel = normalizeReleaseChannel(channel ?? releaseSource?.viewName);
@@ -102,6 +107,7 @@ export async function downloadReleaseAsset(fetcher, url, signal, what, kind = 'b
  * Replace `executable` (this binary) with the release-channel binary for `platform`. `check`
  * reports without changing anything. Returns `{ upgraded, current, version, channel, path, service, sha256 }`.
  * Any archive whose SHA-256 differs from the channel entry, or that holds no executable, changes nothing and throws.
+ * @param {{ service?: any, executable?: any, platform?: string, channel?: any, releaseSource?: any, workspace?: any, store?: any, check?: boolean, fetcher?: any, signal?: AbortSignal }} [options]
  */
 export async function upgradeBinary({ service, executable = process.execPath, platform = `${process.platform}-${process.arch}`,
   channel, releaseSource = null, workspace, store, check = false, fetcher = globalThis.fetch, signal } = {}) {

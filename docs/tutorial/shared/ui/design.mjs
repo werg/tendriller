@@ -279,6 +279,8 @@ export const DESIGN_STYLE = /* @__PURE__ */ componentCss();
  * background, font, accent from theme-color). Shared panels mounted into pages with their own
  * look pass `{ page: false }`: only the tokens and component classes load; the page is untouched.
  * Returns `{ setAccent(hex), setTheme(theme), theme, destroy() }`.
+ * @param {Document} [doc]
+ * @param {{ accent?: any, theme?: any, page?: boolean }} [options]
  */
 export function adoptDesign(doc = document, { accent, theme, page = true } = {}) {
   useStyle('ds-style', DESIGN_STYLE, doc);
@@ -344,7 +346,11 @@ const ICONS = {
   layers: 'M12 2 22 7 12 12 2 7zM2 17l10 5 10-5M2 12l10 5 10-5',
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
 };
-/** A 24px stroke icon by name (see ICON_NAMES). Decorative (aria-hidden) unless `label` is given. */
+/**
+ * A 24px stroke icon by name (see ICON_NAMES). Decorative (aria-hidden) unless `label` is given.
+ * @param {any} name
+ * @param {{ label?: any }} [options]
+ */
 export function icon(name, { label } = {}) {
   const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'ds-icon');
@@ -373,13 +379,17 @@ export function formatRelative(value, now = Date.now()) {
   const date = toDate(value), diff = (date.getTime() - now) / 1000, abs = Math.abs(diff);
   if (!Number.isFinite(diff)) return '';
   if (abs < 45) return 'just now';
-  for (const [unit, size, limit] of [['minute', 60, 3600], ['hour', 3600, 86400], ['day', 86400, 604800], ['week', 604800, 2629800], ['month', 2629800, 31557600], ['year', 31557600, Infinity]]) {
+  for (const [unit, size, limit] of /** @type {Array<[Intl.RelativeTimeFormatUnit, number, number]>} */ ([['minute', 60, 3600], ['hour', 3600, 86400], ['day', 86400, 604800], ['week', 604800, 2629800], ['month', 2629800, 31557600], ['year', 31557600, Infinity]])) {
     if (abs < limit) return rtf().format(Math.round(diff / size), unit);
   }
   return '';
 }
 export const formatAbsolute = value => (ABS ??= new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })).format(toDate(value));
-/** Format a number for people: grouping, optional unit, percent, currency or bytes. */
+/**
+ * Format a number for people: grouping, optional unit, percent, currency or bytes.
+ * @param {any} value
+ * @param {{ unit?: any, format?: any, currency?: any, maximumFractionDigits?: number }} [options]
+ */
 export function formatNumber(value, { unit, format, currency, maximumFractionDigits = 2 } = {}) {
   if (format === 'percent') return new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 }).format(value);
   if (format === 'currency') return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency ?? 'USD' }).format(value);
@@ -410,7 +420,11 @@ export function tickRelativeTimes() {
   }
   if (!relNodes.size) { clearInterval(relTimer); relTimer = undefined; }
 }
-/** `<time>` showing relative time, absolute in its tooltip, kept fresh by a shared ticker. */
+/**
+ * `<time>` showing relative time, absolute in its tooltip, kept fresh by a shared ticker.
+ * @param {any} value
+ * @param {{ prefix?: any }} [options]
+ */
 export function timeAgo(value, { prefix } = {}) {
   const date = toDate(value);
   if (!Number.isFinite(date.getTime())) return el('span.ds-empty-value', '—');
@@ -425,7 +439,11 @@ export function timeAgo(value, { prefix } = {}) {
 export function badge(text, tone = 'neutral', { dot = true } = {}) {
   return el(`span.ds-badge.${tone}${dot ? '' : '.plain'}`, text);
 }
-/** A chip. Pass `onClick` for a button chip, `pressed` for a toggle, `onRemove` for a removable tag. */
+/**
+ * A chip. Pass `onClick` for a button chip, `pressed` for a toggle, `onRemove` for a removable tag.
+ * @param {any} label
+ * @param {{ onClick?: any, pressed?: any, onRemove?: any, tone?: any, icon?: any, title?: any, count?: any }} [options]
+ */
 export function chip(label, { onClick, pressed, onRemove, tone, icon: ic, title, count } = {}) {
   const node = el(onClick ? 'button.ds-chip' : 'span.ds-chip', { type: onClick ? 'button' : null, title, onclick: onClick },
     ic ? glyph(ic) : null, el('span', label), count != null ? el('span.ds-count', String(count)) : null);
@@ -453,13 +471,21 @@ const initials = name => {
   if (alias) return alias[1].toUpperCase();
   return String(name).replace(/^@/, '').split(/[\s._-]+/).filter(w => /^[\p{L}\p{N}]/u.test(w)).slice(0, 2).map(w => w[0]).join('') || '?';
 };
-/** Coloured avatar. `key` picks the colour; `name` the initials. */
+/**
+ * Coloured avatar. `key` picks the colour; `name` the initials.
+ * @param {any} key
+ * @param {{ name?: any, kind?: any, size?: any }} [options]
+ */
 export function avatar(key, { name, kind, size } = {}) {
   const node = el(`span.ds-avatar${size === 'lg' ? '.lg' : ''}${kind === 'agent' ? '.agent' : ''}`, { 'aria-hidden': 'true' }, kind === 'agent' && !name ? '✦' : initials(name ?? '?'));
   node.style.setProperty('--h', identityHue(key ?? name));
   return node;
 }
-/** Friendly identity for a public key: name when known (roster/resolver), coloured avatar always. */
+/**
+ * Friendly identity for a public key: name when known (roster/resolver), coloured avatar always.
+ * @param {any} key
+ * @param {{ name?: any, kind?: any, you?: any, roster?: any }} [options]
+ */
 export function identityChip(key, { name, kind, you, roster } = {}) {
   const found = lookupIdentity(key, roster) ?? {};
   // Someone with no name on this page is anonymous: a short alias of its key (helpers/member-names.mjs)
@@ -496,7 +522,10 @@ export function hashChip(value) {
   node.style.setProperty('--h', identityHue(full));
   return node;
 }
-/** Skeleton placeholder: `skeleton({ lines: 3 })`, `skeleton({ width: '40%', height: '1rem' })`. */
+/**
+ * Skeleton placeholder: `skeleton({ lines: 3 })`, `skeleton({ width: '40%', height: '1rem' })`.
+ * @param {{ lines?: number, width?: any, height?: string, card?: boolean }} [options]
+ */
 export function skeleton({ lines = 1, width, height = '.85rem', card = false } = {}) {
   if (card) {
     return el('div.ds-skel-card', { 'aria-hidden': 'true' }, el('span.ds-skel', { style: 'width:2.5rem;height:2.5rem;border-radius:12px;grid-row:span 3' }),
@@ -506,7 +535,11 @@ export function skeleton({ lines = 1, width, height = '.85rem', card = false } =
   for (let i = 0; i < lines; i++) wrap.append(el('span.ds-skel', { style: `height:${height};width:${width ?? (i === lines - 1 && lines > 1 ? '60%' : '100%')}` }));
   return wrap;
 }
-/** Linear progress. `value` 0–1, or null for indeterminate. Returns `{ element, update(value, label?) }`. */
+/**
+ * Linear progress. `value` 0–1, or null for indeterminate. Returns `{ element, update(value, label?) }`.
+ * @param {any} container
+ * @param {{ value?: any, label?: any, detail?: any }} [options]
+ */
 export function mountProgressBar(container, { value = null, label, detail } = {}) {
   const fill = el('i'), bar = el('div.ds-bar', fill), name = el('b', label ?? ''), right = el('span');
   const node = el('div.ds-progress', { role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100 }, el('div.ds-progress-top', name, right), bar);
@@ -523,11 +556,11 @@ export function mountProgressBar(container, { value = null, label, detail } = {}
 /** Circular progress. Returns `{ element, update(value) }`. */
 export function mountProgressRing(container, { value = 0, size = 44, label = 'Progress' } = {}) {
   const ns = 'http://www.w3.org/2000/svg', r = (size - 6) / 2, c = 2 * Math.PI * r;
-  const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('width', size); svg.setAttribute('height', size);
-  const circle = cls => { const n = document.createElementNS(ns, 'circle'); n.setAttribute('class', cls); n.setAttribute('cx', size / 2); n.setAttribute('cy', size / 2); n.setAttribute('r', r); return n; };
-  const fill = circle('fill'); fill.setAttribute('stroke-dasharray', c); svg.append(circle('track'), fill);
+  const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('width', String(size)); svg.setAttribute('height', String(size));
+  const circle = cls => { const n = document.createElementNS(ns, 'circle'); n.setAttribute('class', cls); n.setAttribute('cx', String(size / 2)); n.setAttribute('cy', String(size / 2)); n.setAttribute('r', String(r)); return n; };
+  const fill = circle('fill'); fill.setAttribute('stroke-dasharray', String(c)); svg.append(circle('track'), fill);
   const text = el('b'), node = el('span.ds-ring', { role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100 }, svg, text);
-  const update = v => { const pct = Math.round(Math.max(0, Math.min(1, v)) * 100); fill.setAttribute('stroke-dashoffset', c * (1 - pct / 100)); text.textContent = pct + '%'; node.setAttribute('aria-valuenow', pct); };
+  const update = v => { const pct = Math.round(Math.max(0, Math.min(1, v)) * 100); fill.setAttribute('stroke-dashoffset', String(c * (1 - pct / 100))); text.textContent = pct + '%'; node.setAttribute('aria-valuenow', String(pct)); };
   update(value); container?.append(node);
   return { element: node, update, destroy: () => node.remove() };
 }
@@ -550,7 +583,11 @@ const showPop = (pop, anchor, options) => {
 const hidePop = pop => { if (supportsPopover()) { try { pop.hidePopover(); } catch { /* closed */ } } else pop.hidden = true; };
 const isOpen = pop => (supportsPopover() ? pop.matches(':popover-open') : !pop.hidden);
 
-/** "What's this?" — a small ⓘ that explains a concept in one friendly sentence. */
+/**
+ * "What's this?" — a small ⓘ that explains a concept in one friendly sentence.
+ * @param {any} text
+ * @param {{ title?: any, label?: string }} [options]
+ */
 export function whatsThis(text, { title, label = "What's this?" } = {}) {
   const pop = el('div.ds-pop', { popover: 'auto', role: 'tooltip', id: nextId('ds-help') }, title ? el('strong', title) : null, el('p', text));
   const btn = el('button.ds-help', { type: 'button', 'aria-label': title ? `${label} ${title}` : label, 'aria-describedby': pop.id, 'aria-expanded': 'false' }, icon('info'));
@@ -572,6 +609,8 @@ const toastRegion = () => {
 /**
  * Show a short message. `undo` adds an Undo button; `action: { label, run }` any other action.
  * Returns `{ dismiss() }`. Toasts float above open sheets.
+ * @param {any} message
+ * @param {{ undo?: any, action?: any, tone?: any, icon?: any, duration?: any }} [options]
  */
 export function toast(message, { undo, action, tone, icon: ic = tone === 'danger' ? 'alert' : 'check', duration = undo || action ? 7000 : 4000 } = {}) {
   const host = toastRegion();
@@ -702,6 +741,10 @@ export function mountAppShell(container = document.body, { icon: ic = 'leaf', ti
     popTitle.textContent = state.label; popBody.textContent = state.detail;
     last = state; return state;
   };
+  /**
+   * @param {any} session
+   * @param {{ stale?: (...args: any[]) => any }} [options]
+   */
   const bindSession = (session, { stale = () => false } = {}) => {
     const render = () => setSync(session.status, { stale: typeof stale === 'function' ? stale() : stale });
     const off = session.onStatus?.(render) ?? (() => {});
@@ -738,6 +781,7 @@ function sameDocumentHref(href) {
  * A synchronous render failure is shown in the sheet and reported only to diagnostics.
  * Set the heading with `sheet.setTitle()`; put actions in `sheet.footer`.
  * Returns `{ element, body, footer, href(id), open(id), close(), current, setTitle, setSubtitle, refresh(), destroy() }`.
+ * @param {{ path?: string, title?: string | ((id: string) => string), render?: any, onClose?: any, label?: any }} [options]
  */
 export function mountSheet({ path = '/item', title = '', render, onClose, label } = {}) {
   const base = '/' + String(path).replace(/^\/+|\/+$/g, '');
@@ -870,7 +914,10 @@ export function mountSheet({ path = '/item', title = '', render, onClose, label 
 }
 
 // ───────────────────────────────────────────────────────────── empty state
-/** Friendly empty state: art, one sentence, one clear next step and suggestion chips. */
+/**
+ * Friendly empty state: art, one sentence, one clear next step and suggestion chips.
+ * @param {{ icon?: string, title?: any, body?: any, action?: any, suggestions?: any[], tone?: any }} [options]
+ */
 export function emptyState({ icon: ic = 'inbox', title, body, action, suggestions = [], tone } = {}) {
   return el(`div.ds-empty${tone === 'error' ? '.error' : ''}`, { role: tone === 'error' ? 'alert' : null },
     el('div.ds-empty-art', { 'aria-hidden': 'true' }, glyph(ic)), el('h3', title), body ? el('p', body) : null,
@@ -888,6 +935,8 @@ export function emptyState({ icon: ic = 'inbox', title, body, action, suggestion
  * `filters: [{ id, label, test(item) }]`, `sorts: [{ id, label, compare(a,b) }]`, `layout: 'cards'|'list'`,
  * `empty: { icon, title, body, action, suggestions }`, `noun: ['item','items']`, `pageSize`.
  * Returns `{ element, setItems(items), setLoading(bool), setError(error|null), setLayout, focusItem(id), state, destroy() }`.
+ * @param {any} container
+ * @param {{ items?: any[], href?: (...args: any[]) => any, toCard?: (...args: any[]) => any, search?: Record<string, any>, filters?: any[], sorts?: any[], layout?: string, empty?: Record<string, any>, noun?: any[], pageSize?: number, loading?: any, label?: any, selected?: any, onOpen?: any }} [options]
  */
 export function mountCollection(container, {
   items = [], href = item => `#${encodeURIComponent(item.id)}`, toCard = item => item, search = {}, filters = [], sorts = [],
@@ -950,7 +999,7 @@ export function mountCollection(container, {
       onClick: () => { state.filter = f.id; state.limit = pageSize; render(); } })));
   };
   function render() {
-    const focusedId = ul.contains(document.activeElement) ? document.activeElement.dataset.dsItem : null;
+    const focusedId = ul.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset.dsItem : null;
     renderChips(); slot.replaceChildren(); clear.hidden = !state.query; kbd.hidden = Boolean(state.query);
     root.setAttribute('aria-busy', String(isLoading));
     if (error) {
@@ -979,7 +1028,8 @@ export function mountCollection(container, {
     }
     if (focusedId) ul.querySelector(`[data-ds-item="${CSS.escape(focusedId)}"]`)?.focus();
   }
-  let remoteTimer = 0;
+  /** @type {ReturnType<typeof setTimeout>} */
+  let remoteTimer;
   function setQuery(value, { focus = true } = {}) {
     input.value = value; state.query = value.trim(); state.limit = pageSize;
     if (search.remote) { clearTimeout(remoteTimer); search.remote(state.query); }
@@ -1036,6 +1086,8 @@ const asSuggestion = s => (typeof s === 'object' && s !== null ? { ...s, value: 
  * (strings or objects) or a function returning one; `pick(record)` extracts the string.
  * Prefix matches rank first, then word starts, then substrings; frequent values rank higher.
  * Returns `(query) => [{ value, label, detail? }]`.
+ * @param {any} source
+ * @param {{ pick?: (...args: any[]) => any, limit?: number, recent?: any, detail?: any }} [options]
  */
 export function localSuggestions(source, { pick = r => (typeof r === 'string' ? r : r?.value ?? r?.label ?? r?.title), limit = 8, recent, detail } = {}) {
   return ({ value = '' } = {}) => {
@@ -1058,7 +1110,11 @@ export function localSuggestions(source, { pick = r => (typeof r === 'string' ? 
       .map(({ value: v, label: l, detail: d }) => ({ value: v, label: l, ...(d ? { detail: d } : {}) }));
   };
 }
-/** Most-recent-first values. `onChange(list)` lets you persist them (e.g. in your view store). */
+/**
+ * Most-recent-first values. `onChange(list)` lets you persist them (e.g. in your view store).
+ * @param {any[]} [initial]
+ * @param {{ max?: number, onChange?: any }} [options]
+ */
 export function createRecents(initial = [], { max = 12, onChange } = {}) {
   let list = [...initial];
   return {
@@ -1088,6 +1144,8 @@ const highlight = (label, q) => {
  * `draft: { load(): string?, save(value) }`, `onInput(value)`, `onPick(suggestion)` (default sets the value),
  * `onSubmit(value)` (Enter on single line / ⌘/Ctrl+Enter on multiline), `required`, `maxlength`, `id`.
  * Returns `{ element, input, value, setValue(v), setError(msg), focus(), refresh(), destroy() }`.
+ * @param {any} container
+ * @param {{ label?: any, hint?: any, help?: any, value?: string, placeholder?: string, multiline?: boolean, options?: any, strict?: boolean, providers?: any[], context?: any, field?: any, chips?: string, draft?: any, onInput?: any, onPick?: any, onSubmit?: any, required?: boolean, maxlength?: any, id?: any, compact?: boolean, type?: string, inputmode?: any, autocomplete?: string }} [options]
  */
 export function mountSmartInput(container, {
   label, hint, help, value = '', placeholder = '', multiline = false, options, strict = false, providers = [], context, field,
@@ -1241,6 +1299,7 @@ export const SUGGEST_PROTOCOL = 'tendriller.suggest/v1';
 /**
  * Build the `agentMessage` input for a suggestion request. The `data` JSON is machine-readable;
  * `text` is the same request in one readable sentence for LLM agents.
+ * @param {{ field?: any, label?: any, kind?: string, context?: Record<string, any>, partial?: string, want?: number, options?: any, to?: any[], toHandles?: any, fromHandle?: any, room?: string }} [options]
  */
 export function suggestionRequest({ field, label, kind = 'text', context = {}, partial = '', want = 3, options, to = [], toHandles, fromHandle, room = 'suggest' } = {}) {
   const suggest = { protocol: SUGGEST_PROTOCOL, field: String(field ?? label ?? 'value').slice(0, 64), ...(label ? { label: String(label).slice(0, 80) } : {}), kind,
@@ -1255,8 +1314,10 @@ export function suggestionRequest({ field, label, kind = 'text', context = {}, p
   return { channel: 'chat', room, to, ...(toHandles?.length ? { toHandles } : {}), ...(fromHandle ? { fromHandle } : {}), text: text.slice(0, 8000), data, expectReply: true };
 }
 /**
- * Parse an agent's suggestion reply from `data` (JSON) or `text` (a ```json block, bare JSON,
+ * Parse an agent's suggestion reply from `data` (JSON) or `text` (a fenced json block, bare JSON,
  * or a bulleted list as a last resort). Returns `[{ value, label?, why? }]`, never throws.
+ * @param {{ data?: any, text?: any }} [options]
+ * @param {{ want?: number }} [options2]
  */
 export function parseSuggestionReply({ data, text } = {}, { want = 8 } = {}) {
   const pickList = obj => {
@@ -1284,6 +1345,8 @@ export function parseSuggestionReply({ data, text } = {}, { want = 8 } = {}) {
  * Options: `timeoutMs` (20 s), `prefer` (handle), `fromHandle`, `room` ('suggest'), `presence`
  * (`false` to feed `setPresence(watchAgentsPresence snapshot)` yourself).
  * Returns `{ available, agent, request(intent, {signal}) → Promise<suggestion[]>, provider(defaults) , subscribe(fn) → off, setPresence(map), destroy() }`.
+ * @param {any} session
+ * @param {{ timeoutMs?: number, prefer?: any, fromHandle?: any, room?: any, presence?: boolean }} [options]
  */
 export function createAgentSuggestions(session, { timeoutMs = 20_000, prefer, fromHandle, room, presence = true } = {}) {
   const life = new AbortController();
@@ -1355,7 +1418,11 @@ export function createAgentSuggestions(session, { timeoutMs = 20_000, prefer, fr
   const api = {
     get available() { return Boolean(chosen); },
     get agent() { return chosen; },
-    /** Ask for suggestions. Resolves [] when no agent is online, on timeout or on any error. */
+    /**
+     * Ask for suggestions. Resolves [] when no agent is online, on timeout or on any error.
+     * @param {Record<string, any>} [intent]
+     * @param {{ signal?: AbortSignal }} [options]
+     */
     async request(intent = {}, { signal } = {}) {
       evaluate();
       if (!chosen || typeof session?.command !== 'function') return [];
@@ -1374,6 +1441,10 @@ export function createAgentSuggestions(session, { timeoutMs = 20_000, prefer, fr
         get available() { return api.available; },
         get label() { return chosen?.handle ? '@' + chosen.handle : 'your agent'; },
         subscribe: fn => api.subscribe(fn),
+        /**
+         * @param {any} q
+         * @param {{ signal?: AbortSignal }} [options]
+         */
         suggest: (q, { signal } = {}) => api.request({ field: q.field, label: q.label, kind: q.kind, partial: q.value, options: q.options, ...defaults,
           ...{ context: { ...(q.context ?? {}), ...(defaults.context ?? {}) } } }, { signal }),
       };
@@ -1406,6 +1477,8 @@ export const PROTOCOL_KEYS = /^(?:[$_].*|operationid|opid|op_id|eventid|revision
  * Raw JSON appears only inside a collapsed "Developer details" disclosure.
  * Options: `schema` (JSON Schema; `title`, `format`, `unit`, `enum` + `enumLabels`), `labels` (key → label),
  * `key`, `roster`, `hide` (RegExp of keys to move to Developer details; null shows all), `developer` (true).
+ * @param {any} value
+ * @param {{ schema?: any, labels?: any, key?: any, roster?: any, hide?: any, developer?: boolean, depth?: number }} [options]
  */
 export function renderValue(value, { schema, labels, key, roster, hide = PROTOCOL_KEYS, developer = true, depth = 0 } = {}) {
   const node = render(value, { schema, labels, key, roster, hide, depth });
@@ -1416,7 +1489,11 @@ export function renderValue(value, { schema, labels, key, roster, hide = PROTOCO
   details.addEventListener('toggle', () => { if (details.open && !pre.textContent) pre.textContent = safeJson(value); });
   return el('div.ds-value', node, details);
 }
-const safeJson = value => { try { return JSON.stringify(value, (k, v) => (typeof v === 'bigint' ? String(v) : v), 2); } catch { return String(value); } };
+const safeJson = value => { try { return JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? String(v) : v), 2); } catch { return String(value); } };
+/**
+ * @param {any} value
+ * @param {{ schema?: any, labels?: any, key?: any, roster?: any, hide?: any, depth?: number }} options
+ */
 function render(value, { schema, labels, key, roster, hide, depth }) {
   const fmt = schema?.format, k = String(key ?? '');
   if (value === null || value === undefined || value === '') return el('span.ds-empty-value', { 'aria-label': 'None' }, '—');
@@ -1508,6 +1585,8 @@ const todayIso = (offsetDays = 0) => { const d = new Date(Date.now() + offsetDay
  * Options: `fields` (or `schema`), `value`, `agent` (createAgentSuggestions), `context(values)`, `onChange(values, { valid })`,
  * `onSubmit(values)` (may be async; throw to show an error), `submitLabel`, `cancel: { label, run }`, `draft: { load, save }`.
  * Returns `{ element, values, setValues(v), validate() → boolean, focus(name), destroy() }`.
+ * @param {any} container
+ * @param {{ fields?: any, schema?: any, value?: Record<string, any>, agent?: any, context?: any, onChange?: any, onSubmit?: any, submitLabel?: string, cancel?: any, draft?: any, layout?: string }} [options]
  */
 export function mountFieldEditor(container, { fields, schema, value = {}, agent, context, onChange, onSubmit, submitLabel = 'Save', cancel, draft, layout = 'stack' } = {}) {
   const defs = fields ?? fieldsFromSchema(schema);
@@ -1530,6 +1609,7 @@ export function mountFieldEditor(container, { fields, schema, value = {}, agent,
     const providers = [...(f.suggest ?? []), ...(agent && f.agent !== false && ['text', 'multiline', 'tags', 'choice'].includes(f.type ?? 'text') ? [agent.provider({ field: f.name, label: f.label, kind: f.type === 'tags' ? 'tags' : f.type === 'choice' ? 'choice' : 'text', ...(f.agentWant ? { want: f.agentWant } : {}) })] : [])];
     const labelRow = () => el('div.ds-field-label', el('label', { for: id }, f.label, f.required ? null : el('span.ds-optional', ' optional')), f.help ? whatsThis(f.help, { title: f.label }) : null);
     const hint = f.hint ? el('p.ds-hint', f.hint) : null;
+    /** @type {{ input?: any, setError?: any, focus?: any, set?: any, element?: any, clear?: any, check?: any, setErr?: any }} */
     let handle = {};
     const type = f.type ?? 'text';
     if (type === 'text' || type === 'multiline' || (type === 'choice' && (f.options?.length ?? 0) > 4)) {
@@ -1551,7 +1631,7 @@ export function mountFieldEditor(container, { fields, schema, value = {}, agent,
       const input = el('input.ds-input', { id, type: type === 'date' ? 'date' : 'datetime-local', 'aria-describedby': errId });
       input.value = values[f.name] ?? '';
       input.addEventListener('input', () => { setErr(null); set(f.name, input.value || null); });
-      const quick = type === 'date' ? el('div.ds-chips', [['Today', 0], ['Tomorrow', 1], ['In a week', 7]].map(([l, d]) => chip(l, { onClick: () => { input.value = todayIso(d); input.dispatchEvent(new Event('input', { bubbles: true })); } }))) : null;
+      const quick = type === 'date' ? el('div.ds-chips', /** @type {Array<[string, number]>} */ ([['Today', 0], ['Tomorrow', 1], ['In a week', 7]]).map(([l, d]) => chip(l, { onClick: () => { input.value = todayIso(d); input.dispatchEvent(new Event('input', { bubbles: true })); } }))) : null;
       grid.append(el('div.ds-field', labelRow(), input, quick, hint, err));
       handle = { input, focus: () => input.focus(), set: v => { input.value = v ?? ''; } };
     } else if (type === 'choice') {

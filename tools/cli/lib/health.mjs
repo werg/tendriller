@@ -122,6 +122,9 @@ function writeHealthFile(filePath, snapshot) {
   } catch { /* best-effort health snapshot; never crash agent run */ }
 }
 
+/**
+ * @param {{ title?: any, body?: any, env?: any, execute?: any }} [options]
+ */
 export function notifyAntigravityHealth({ title, body, env = process.env, execute = execFile } = {}) {
   if (env?.TENDRILLER_NO_HEALTH_ALERTS === '1') return false;
   if (execute === execFile && (env?.NODE_TEST_CONTEXT || env?.VITEST || env?.PLAYWRIGHT_TEST)) return false;
@@ -137,6 +140,9 @@ export function notifyAntigravityHealth({ title, body, env = process.env, execut
   return true;
 }
 
+/**
+ * @param {{ label?: string, workspaceRoot?: string, healthFilePath?: string, threshold?: number, windowMs?: number, cooldownMs?: number, minAlertIntervalMs?: number, healthyToRecover?: number, now?: (...args: any[]) => any, env?: any, execute?: any, onAlert?: any, onRecovered?: any }} [options]
+ */
 export function createAgentHealthTracker({
   label = 'tendril agent run',
   workspaceRoot = '',

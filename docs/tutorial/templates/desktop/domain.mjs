@@ -752,8 +752,10 @@ const applicationProgram = {
 };
 `;
 
-const anyObj = { type: 'object', properties: {}, additionalProperties: true };
-const desktopStyleSchema = {
+// An open object. The runtime's schema check accepts `additionalProperties: true`; the published
+// `ApplicationInputSchema` type lists only `false | schema`, so the literal is typed as what it validates as.
+const anyObj = /** @type {{ readonly type: 'object', readonly properties: {} }} */ (/** @type {unknown} */ ({ type: 'object', properties: {}, additionalProperties: true }));
+const desktopStyleSchema = /** @type {const} */ ({
   type: 'object',
   description: 'Visual theme & appearance overrides for the Desktop VM.',
   properties: {
@@ -763,7 +765,7 @@ const desktopStyleSchema = {
     chrome: { type: 'string', enum: ['glass', 'crisp', 'retro'], description: 'Window chrome style.' },
   },
   additionalProperties: false,
-};
+});
 
 // The room's conversation (Room Chat, @cloud/@local relays, asks, reactions) is the agent pipe in `os`
 const conversation = agentPipe();

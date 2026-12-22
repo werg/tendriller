@@ -287,6 +287,8 @@ const make = (doc, tag, className, text) => {
 /**
  * A button. `variant`: 'secondary' (default) | 'primary' | 'shared' | 'ghost' | 'danger'.
  * An icon-only button needs `label` (its accessible name); `text` is what shows.
+ * @param {any} text
+ * @param {{ variant?: string, size?: any, icon?: any, label?: any, title?: any, onClick?: any, type?: string, disabled?: boolean, doc?: Document }} [options]
  */
 export function button(text, { variant = 'secondary', size, icon, label, title, onClick, type = 'button', disabled = false, doc = document } = {}) {
   const node = make(doc, 'button', ['os-btn', variant !== 'secondary' && variant, size, icon && !text && 'icon'].filter(Boolean).join(' '));
@@ -300,7 +302,12 @@ export function button(text, { variant = 'secondary', size, icon, label, title, 
   return node;
 }
 
-/** A status badge. `tone`: one of TONES or 'neutral'. `title` explains it on hover and to screen readers. */
+/**
+ * A status badge. `tone`: one of TONES or 'neutral'. `title` explains it on hover and to screen readers.
+ * @param {any} text
+ * @param {string} [tone]
+ * @param {{ title?: any, dot?: boolean, doc?: Document }} [options]
+ */
 export function badge(text, tone = 'neutral', { title, dot = true, doc = document } = {}) {
   const node = make(doc, 'span', 'os-badge' + (dot ? '' : ' plain'), text);
   if (tone !== 'neutral') node.dataset.tone = tone;
@@ -312,6 +319,7 @@ let panelSeq = 0;
 /**
  * A titled region: `{ title, body, actions, foot }` → `<section class="os-panel">` labelled by its
  * heading. `actions` sit in the header (e.g. a close button); `foot` holds buttons at the bottom.
+ * @param {{ title?: any, body?: any[], actions?: any[], foot?: any[], label?: any, doc?: Document }} [options]
  */
 export function panel({ title, body = [], actions = [], foot = [], label, doc = document } = {}) {
   const node = make(doc, 'section', 'os-panel');
@@ -339,6 +347,7 @@ export function panel({ title, body = [], actions = [], foot = [], label, doc = 
  * `actions`: `[{ text, variant, value, onClick }]`; clicking one closes with its `value`
  * unless `onClick` returns false. Focus returns to whatever had it before. Returns
  * `{ dialog, closed: Promise<value>, close(value) }`.
+ * @param {{ title?: any, body?: any[], actions?: any[], label?: any, doc?: Document }} [options]
  */
 export function openDialog({ title, body = [], actions = [{ text: 'Close', value: 'close' }], label, doc = document } = {}) {
   const dialog = make(doc, 'dialog', 'os-dialog');
@@ -361,7 +370,7 @@ export function openDialog({ title, body = [], actions = [{ text: 'Close', value
     const active = doc.activeElement;
     const nowhere = !active || active === doc.body || dialog.contains(active);
     dialog.remove();
-    if (nowhere && opener?.isConnected) opener.focus?.({ preventScroll: true });
+    if (nowhere && opener?.isConnected) /** @type {HTMLElement} */ (opener).focus?.({ preventScroll: true });
     resolve(dialog.returnValue);
   }, { once: true }));
   (doc.fullscreenElement ?? doc.body).append(dialog);
@@ -435,6 +444,8 @@ export function joinNotice(labels, doc = document) {
  * A short message at the bottom of the screen. `tone`: 'neutral' | 'ok' | 'danger'.
  * `action: { text, onClick }` adds a button; `actions: [{ text, onClick, id? }]` adds several. Announced politely (danger: assertively).
  * Plays the notification or error sound when sounds are on. Returns `{ element, dismiss() }`.
+ * @param {any} message
+ * @param {{ tone?: string, action?: any, actions?: any, duration?: any, doc?: Document }} [options]
  */
 export function toast(message, { tone = 'neutral', action, actions = action ? [action] : [], duration = actions.length ? 8000 : 4500, doc = document } = {}) {
   const stack = region(doc, 'os-toasts', { className: 'os-toasts' });

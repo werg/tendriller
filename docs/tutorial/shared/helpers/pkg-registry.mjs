@@ -215,6 +215,9 @@ function isUsefulNpmFile(rel) {
  * Install an npm package (and its bounded transitive JS/ESM dependencies) from `registry.npmjs.org`
  * straight into Chronolog CAS VFS under `${targetDir}/node_modules/<name>` and update
  * `package.json`, `package-lock.json`, and `.chronolog/js-modules.json`.
+ * @param {any} os
+ * @param {any} spec
+ * @param {{ targetDir?: string, maxDepth?: number, maxPackages?: number, onProgress?: (...args: any[]) => any, fetchImpl?: any, pkgStore?: any }} [options]
  */
 export async function installNpmPackage(os, spec, {
   targetDir = '/shared',
@@ -398,7 +401,11 @@ export async function installNpmPackage(os, spec, {
   };
 }
 
-/** Install all dependencies declared in `${targetDir}/package.json`. */
+/**
+ * Install all dependencies declared in `${targetDir}/package.json`.
+ * @param {any} os
+ * @param {{ targetDir?: string, onProgress?: (...args: any[]) => any, fetchImpl?: any }} [options]
+ */
 export async function installNpmFromManifest(os, { targetDir = '/shared', onProgress = () => {}, fetchImpl = globalThis.fetch } = {}) {
   const pkgPath = `${targetDir.replace(/\/+$/u, '')}/package.json`;
   const text = await os.file(pkgPath).readText();
@@ -554,6 +561,9 @@ const VENDORED_CARGO_CONFIG = [
  * Fetch and vendor a Rust crate (plus bounded normal transitive dependencies) from crates.io
  * into `${targetDir}/vendor/<name>-<version>/`, verifying exact SHA-256 checksums (Nix FOD),
  * and updating `Cargo.toml`, `Cargo.lock`, and `.cargo/config.toml` inside shared CAS VFS.
+ * @param {any} os
+ * @param {any} spec
+ * @param {{ targetDir?: string, maxDepth?: number, maxPackages?: number, onProgress?: (...args: any[]) => any, fetchImpl?: any, pkgStore?: any }} [options]
  */
 export async function installCargoCrate(os, spec, {
   targetDir = '/shared',
@@ -684,6 +694,9 @@ export async function installCargoCrate(os, spec, {
       sha256: actualSha,
       vendorDir: `/mnt${crateDir}`,
       direct: next.direct,
+      // What was compared with the index's checksum: a download (a mismatch threw above), a store
+      // entry keyed by it, or nothing when the index names none
+      verification: !resolved.cksum ? 'none' : linkedFromStore ? 'store' : 'index',
     });
 
     if (next.depth < maxDepth) {
@@ -710,10 +723,49 @@ export async function installCargoCrate(os, spec, {
     fileCount: writes.length,
     totalBytes,
     transitive: installed.slice(1).map(p => `${p.name}@${p.version}`),
+    verification: primary.verification,
+    transitiveVerification: installed.slice(1).map(p => p.verification),
   };
 }
 
-/** Vendor all crates declared under `[dependencies]` in `${targetDir}/Cargo.toml`. */
+/**
+ * What a `cargo add` line says was checked of the crate it vendored: exactly the check that ran.
+ * `verification` is `installCargoCrate`'s: `index` (its SHA-256, computed from the download, equals the
+ * index's checksum), `store` (linked from the local package store, whose entry for that checksum was
+ * keyed by the SHA-256 computed when it was first fetched) or `none` (the index names no checksum, so
+ * nothing was compared: "not verified"). Dependencies are counted by how each was known.
+ * @param {{ sha256?: string, verification?: string, transitiveVerification?: string[] }} info
+ * @returns {string}
+ */
+export function cargoCheckText({ sha256 = '', verification = 'none', transitiveVerification = [] } = {}) {
+  const sha = String(sha256).slice(0, 12);
+  const own = verification === 'index' ? `SHA-256 ${sha} verified against the index`
+    : verification === 'store' ? `SHA-256 ${sha}, from the local store (checked when first fetched)`
+      : 'index has no checksum: not verified';
+  const count = how => transitiveVerification.filter(v => (how === 'none' ? v !== 'index' && v !== 'store' : v === how)).length;
+  const deps = /** @type {Array<[number, string]>} */ ([[count('index'), 'verified against the index'], [count('store'), 'from the local store (checked when first fetched)'],
+    [count('none'), 'not verified: the index has no checksum']]).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
+  return deps.length ? `${own}; deps: ${deps.join(', ')}` : own;
+}
+
+/**
+ * The lines `cargo add` prints for one crate it vendored (`installCargoCrate`'s result).
+ * @param {{ name: string, version: string, vendorDir: string, sha256?: string, transitive?: string[], verification?: string, transitiveVerification?: string[] }} info
+ * @returns {string[]}
+ */
+export function cargoAddLines(info) {
+  const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
+  return [
+    `\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (${cargoCheckText(info)} -> ${info.vendorDir})`,
+    '  Updated /mnt/shared/Cargo.toml, Cargo.lock & .cargo/config.toml (offline Nix/Cargo ready)',
+  ];
+}
+
+/**
+ * Vendor all crates declared under `[dependencies]` in `${targetDir}/Cargo.toml`.
+ * @param {any} os
+ * @param {{ targetDir?: string, onProgress?: (...args: any[]) => any, fetchImpl?: any }} [options]
+ */
 export async function installCargoFromManifest(os, {
   targetDir = '/shared',
   onProgress = () => {},

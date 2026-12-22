@@ -7,7 +7,7 @@ import { simulationProfile } from '@tendriller/kit/helpers/simulation-runtime';
 import { simulationData } from './app-assets.mjs';
 import { announce, badge, button, openDialog, toast } from './desktop-design.mjs';
 import { simulations } from './simulation-catalog.mjs';
-import { adoptRecording, recordMatch, sealedFinals, simTape } from './sim-tape.mjs';
+import { adoptRecording, recordMatch, recordedMatch, sealedFinals, simTape } from './sim-tape.mjs';
 import { releaseUrl } from './release-url.mjs';
 import {
   MAX_RECORDING_BYTES, RECORDINGS_DIR, digestCheckText, readRecording, recordingClock, recordingTitle, workerPlayback,
@@ -47,7 +47,11 @@ function paint(canvas, frame) {
   canvas.getContext('2d', { alpha: false }).putImageData(new ImageData(frame.rgba, frame.width, frame.height), 0, 0);
 }
 
-/** "14 Dec, 09:30" for a recording's file name, from the time in it. */
+/**
+ * "14 Dec, 09:30" for a recording's file name, from the time in it.
+ * @param {any} name
+ * @param {{ locale?: any, timeZone?: any }} [options]
+ */
 export function recordingFileLabel(name, { locale, timeZone } = {}) {
   const m = /-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-[0-9a-f]{6}\.json$/u.exec(name);
   if (!m) return name;
@@ -213,9 +217,11 @@ export function openRecordingPlayer({ os, session = null, app, recording, takeOv
  * The "Save recording" and "Recordings" buttons for a simulation window. `current()` is the
  * window now; `fork(tick)` takes over the window's match at a sealed tick; `adopt(origin)` opens a
  * new match from a recording (the window manager's `recording` input); `canWrite()`, `people()`
- * the players' names, `savedBy()` this visitor's name.
+ * the players' names, `savedBy()` this visitor's name, `windowOf(id)` another window's record in the
+ * log's window list (a recording of it is held to its sealed digests while it is there).
+ * @param {{ os?: any, session?: any, app?: any, current?: any, fork?: any, adopt?: any, canWrite?: any, people?: (...args: any[]) => any, savedBy?: (...args: any[]) => any, windowOf?: (id: string) => any }} options
  */
-export function recordingButtons({ os, session = null, app, current, fork, adopt = null, canWrite, people = () => [], savedBy = () => 'Someone' }) {
+export function recordingButtons({ os, session = null, app, current, fork, adopt = null, canWrite, people = () => [], savedBy = () => 'Someone', windowOf = () => null }) {
   const save = button('Save recording', { size: 'sm', title: 'Save this match so far, so anyone can play it back and take it over' });
   const list = button('Recordings', { size: 'sm', title: 'Play saved matches back' });
   save.addEventListener('click', async () => {
@@ -229,9 +235,9 @@ export function recordingButtons({ os, session = null, app, current, fork, adopt
     } catch (error) { toast(error.message, { tone: 'warn' }); }
     finally { save.disabled = !canWrite(); }
   });
-  // A recording of this window is checked against its match's ledger; another window's is held
-  // only to the digests saved in it
-  const matchOf = recording => (recording.windowId === current()?.id ? current() : null);
+  // A recording is checked against its match's ledger while its window is in the log, this one or
+  // another still open (`windowOf`); one whose match is not there is held only to the digests saved in it
+  const matchOf = recording => recordedMatch(recording, { current, windowOf, appId: app.id });
   // Taking over a recording of this window forks its match; any other recording's match continues
   // in a new window from the recording's own inputs, staged on the drive
   const takeOverFor = recording => {

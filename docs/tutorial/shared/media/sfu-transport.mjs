@@ -22,9 +22,13 @@
 export const SFU_HEARTBEAT_MS = 15_000;
 const TRACK_NAME_MAX = 120;
 
-/** `api(path, { method, body })` for the page host's SFU control plane, over `fetch`. */
-export function pageSfuApi(base = globalThis.window?.tendril?.base ?? './', doFetch = globalThis.fetch.bind(globalThis)) {
-  return async (path, { method = 'POST', body } = {}) => {
+/**
+ * `api(path, { method, body })` for the page host's SFU control plane, over `fetch`.
+ * @param {string} [base]
+ * @param {typeof fetch} [doFetch]
+ */
+export function pageSfuApi(base = globalThis.window?.tendril?.identity?.base ?? './', doFetch = globalThis.fetch.bind(globalThis)) {
+  return async (/** @type {string} */ path, /** @type {{ method?: string, body?: unknown }} */ { method = 'POST', body } = {}) => {
     const res = await doFetch(new URL(`_tendril/peers/sfu/${path}`, new URL(base, globalThis.location?.href ?? 'http://localhost/')).href, {
       method, credentials: 'same-origin',
       ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
@@ -43,6 +47,7 @@ export function pageSfuApi(base = globalThis.window?.tendril?.base ?? './', doFe
  * policy (`attachment.rtc.iceConfiguration`); `selfKey` this device's key. `onUsageLimit(answer)`
  * is called when the host says the owner's media allowance is used up (the room then goes back to
  * the mesh); `onSessionLost(error)` when the host closed this session (its heartbeats went quiet). `createPeerConnection` defaults to the browser's.
+ * @param {{ api?: any, iceConfiguration?: any, callId?: string, selfKey?: any, onUsageLimit?: any, onSessionLost?: any, onAnnounce?: any, createPeerConnection?: (...args: any[]) => any, heartbeatEveryMs?: any }} [options]
  */
 export function createSfuTransport({
   api, iceConfiguration, callId = 'main', selfKey,

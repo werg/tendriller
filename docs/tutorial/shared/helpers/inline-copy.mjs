@@ -330,6 +330,8 @@ function ensureStyles(doc) {
  *   and updated live whenever `refresh()` loads persisted overrides from `storage`.
  * - When `canEdit()` is true, renders an "Edit copy" toggle (inside `buttonHost` if supplied, else
  *   a floating bottom-right pill) plus a Changes diff drawer and per-field Restore / Remove toolbar.
+ * @param {any} root
+ * @param {{ canEdit?: (...args: any[]) => any, storage?: any, vars?: Record<string, any>, buttonHost?: any, onStatus?: (...args: any[]) => any, onExport?: any, label?: string }} [options]
  */
 export function mountInlineCopy(root, {
   canEdit = () => false,

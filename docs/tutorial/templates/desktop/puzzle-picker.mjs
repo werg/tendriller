@@ -11,6 +11,10 @@ export function matchPuzzles(query, games = puzzleGames) {
   });
 }
 
+/**
+ * @param {any} body
+ * @param {{ choose?: any, warm?: (...args: any[]) => any }} options
+ */
 export function mountPuzzlePicker(body, { choose, warm = () => {} }) {
   const root = document.createElement('div');
   root.className = 'puzzle-picker';

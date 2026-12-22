@@ -37,6 +37,11 @@ export function describeConnectionError(error, { appName = 'this app' } = {}) {
  * A connected device that dropped a members checkpoint not matching the page's history
  * (`status.authorityCheckpointWarnings`) keeps its title and adds a `notice` (`checkpointReplaced`).
  */
+/**
+ * @param {any} status
+ * @param {any} [admission]
+ * @returns {ReturnType<typeof describeConnected> & { checkpointReplaced?: boolean, notice?: string }}
+ */
 export function describeAdmissionStatus(status, admission = null) {
   const described = describeConnected(status, admission);
   // Non-blocking: a checkpoint of the page's members this device started from did not match the
@@ -104,7 +109,12 @@ function describeAccess(status, admission) {
   return { phase: 'connected', ...(phase ? { admissionPhase: phase } : {}), title: 'Local session ready', detail: 'Save can store signed work with zero peers. Network delivery is separate.' };
 }
 
-/** Subscribe before reading the initial snapshot so a delayed reply cannot undo a live change. */
+/**
+ * Subscribe before reading the initial snapshot so a delayed reply cannot undo a live change.
+ * @param {any} session
+ * @param {any} listener
+ * @param {(...args: any[]) => any} [onError]
+ */
 export function observeAdmission(session, listener, onError = () => {}) {
   let live = false, closed = false;
   const stop = session.extensions?.subscribe?.(message => {
@@ -119,6 +129,9 @@ export function observeAdmission(session, listener, onError = () => {}) {
   return () => { closed = true; stop?.(); };
 }
 
+/**
+ * @param {{ configuration?: any, connect?: any, onState?: (...args: any[]) => any, appName?: string }} options
+ */
 export function createOwnerConnection({ configuration, connect, onState = () => {}, appName = 'this app' }) {
   if (typeof connect !== 'function') throw TypeError('Supply the real retained owner attachment function');
   const lifetime = new AbortController(); let opening, closed = false, stopStatus = () => {}, stopAdmission = () => {};

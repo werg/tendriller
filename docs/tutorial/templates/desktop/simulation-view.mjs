@@ -11,9 +11,8 @@ import {
   LIFE_SPEEDS, LIFE_STAMPS, WATCHER_COLOUR, clockHeld, lifeActivity, lobbyView, matchStarted, netStats, seatChanges,
   seatColour, stampCells, stampInput, touchVector, sampledKeys, needsStep, seatClaimRetryMs, lifePauseEnd, seatsItself,
 } from './sim-lobby.mjs';
-import { decodePoint, encode, fingerprint } from './app-saves.mjs';
-import { readChunks, writeChunked } from './shared-points.mjs';
-import { previewAttachment } from '@tendriller/kit/helpers/previews';
+import { encode, fingerprint } from './app-saves.mjs';
+import { writeChunked } from './shared-points.mjs';
 import { createSoundPlayer } from './doom-sound.mjs';
 import { announce, badge, button } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
@@ -79,6 +78,12 @@ function paint(canvas, frame) {
 // touch controls (`app.touch`) add to the same vector, clamped to each field's bounds. The keys are
 // registered with the Desktop's shortcuts (desktop-keys.mjs) for the focused view, so its help
 // lists them; a key's repeats and its release still reach the view itself.
+/**
+ * @param {any} canvas
+ * @param {any} app
+ * @param {any} register
+ * @param {(...args: any[]) => any} [resetTouch]
+ */
 export function keyControls(canvas, app, register, resetTouch = () => {}) {
   const pressed = sampledKeys();
   let touch = { stick: [0, 0], held: [] };
@@ -128,6 +133,15 @@ export function keyControls(canvas, app, register, resetTouch = () => {}) {
 
 // Life: strokes become one line op per tick; stamps and board actions queue one op per tick. A
 // stamp lands centred on the pointer, turned as its preview shows (R or Turn changes it).
+/**
+ * @param {any} canvas
+ * @param {any} app
+ * @param {any} tools
+ * @param {any} onTool
+ * @param {(...args: any[]) => any} [onHover]
+ * @param {(...args: any[]) => any} [register]
+ * @param {(...args: any[]) => any} [aliveAt]
+ */
 function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register = () => {}, aliveAt = () => undefined) {
   const [width, height] = [app.fields[1][2] + 1, app.fields[2][2] + 1];
   const queue = [];
@@ -179,7 +193,7 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
     if (LIFE_STAMPS[tool]) queue.push(stampInput(tool, x, y, facing, width, height));
     else queue.push([tool === 'erase' || aliveAt(x, y) ? LIFE_OPS.erase : LIFE_OPS.draw, x, y, x, y]);
   };
-  for (const [key, dx, dy, where] of [['ArrowLeft', -1, 0, 'left'], ['ArrowRight', 1, 0, 'right'], ['ArrowUp', 0, -1, 'up'], ['ArrowDown', 0, 1, 'down']]) {
+  for (const [key, dx, dy, where] of /** @type {Array<[string, number, number, string]>} */ ([['ArrowLeft', -1, 0, 'left'], ['ArrowRight', 1, 0, 'right'], ['ArrowUp', 0, -1, 'up'], ['ArrowDown', 0, 1, 'down']])) {
     register({ id: 'cursor-' + where, keys: [key], label: `Move the drawing cursor ${where}`, run: () => moveCursor(dx, dy) });
     register({ id: 'cursor-far-' + where, keys: ['Shift+' + key], label: `Move the drawing cursor 8 cells ${where}`, run: () => moveCursor(dx * 8, dy * 8) });
   }
@@ -238,7 +252,7 @@ function controlsHintHtml(app) {
   return '<kbd>W A S D</kbd> Move · <kbd>← →</kbd> Turn · <kbd>Space</kbd> Use · <kbd>F</kbd> Fire';
 }
 
-export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, adopt = null, visible = true, visibility = null }) {
+export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, adopt = null, windowOf = _id => null, visible = true, contentVisibility = null }) {
   const profile = simulationProfile(app);
   const S = profile.segment;
   const root = document.createElement('section');
@@ -329,7 +343,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   let live = null; // the running match
   let asset = null;
   const finals = new Map();
-  root.simFinals = finals;
+  /** @type {HTMLElement & { simFinals?: Map<any, any> }} */ (root).simFinals = finals;
   const mine = s => s && s.author === session.identity.publicKey && s.client === tabId;
   const report = e => {
     status.textContent = e?.message || String(e);
@@ -934,7 +948,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         if (packed.digest === lastSnapDigest) { hadInputSinceSnap = false; return; }
         const file = 'sim-' + crypto.randomUUID();
         // Omit redundant PNG preview blob on automatic background snapshots to halve CAS uploads.
-        const op = await writeChunked({ os, session, operationId: 'sim.snap.' + file, file, blob: packed.blob, closed: () => !valid(), preview: null, visibility,
+        const op = await writeChunked({ session, operationId: 'sim.snap.' + file, blob: packed.blob, closed: () => !valid(), preview: null, visibility: contentVisibility,
           wm: { command: 'simSnapshot', arguments: { id: current.id, tick, state: state.digest,
             point: { file, size: packed.blob.size, length: state.bytes.length, digest: packed.digest, gzip: packed.gzip } } } });
         await op.materialized();
@@ -967,7 +981,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       try {
         const bytes = new TextEncoder().encode(text);
         const file = prefix + crypto.randomUUID();
-        const op = await writeChunked({ os, session, operationId: 'sim.tape.' + file, file, blob: new Blob([bytes]), closed: () => !valid(), visibility, link,
+        const op = await writeChunked({ session, operationId: 'sim.tape.' + file, blob: new Blob([bytes]), closed: () => !valid(), visibility: contentVisibility, link,
           wm: { command, arguments: { id: current.id, ...args, point: { file, size: bytes.length, digest: await fingerprint(bytes) } } } });
         await op.materialized();
       } catch (err) {
@@ -1214,7 +1228,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   };
   // Recordings: save this match so far, play saved ones back like a video (recording-ui.mjs)
   const recordings = recordingButtons({ os, session, app, current: () => current, canWrite,
-    fork: tick => fork(Math.max(tick, current.sim.start * S)), adopt,
+    fork: tick => fork(Math.max(tick, current.sim.start * S)), adopt, windowOf,
     people: () => (refreshLabels(), current.seats.filter(Boolean).map(s => (s.author === me.author ? myLabel() : labels.get(s.author)) ?? 'A player')),
     savedBy: () => myLabel() ?? 'Someone' });
   extra.append(recordings.list);

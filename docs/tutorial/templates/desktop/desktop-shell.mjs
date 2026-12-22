@@ -9,7 +9,8 @@ import { keyLabel } from './desktop-keys.mjs';
 import { popoverRight } from './desktop-a11y.mjs';
 import { WELCOME_ANCHORS as ANCHORS, arrivalPlan, desktopLink } from './desktop-links.mjs';
 
-const $ = id => document.getElementById(id);
+/** @param {string} id @returns {PageElement} */
+const $ = id => /** @type {PageElement} */ (document.getElementById(id));
 // The old origin-wide flag was also set by peer windows during initial sync.
 // Only an intentional dismissal counts, separately for each Desktop.
 const seenKey = () => 'chronolog.desktop.welcome-dismissed:' + location.pathname;
@@ -92,7 +93,7 @@ function mountClock() {
   const tick = () => {
     const now = new Date();
     $('sb-clock').textContent = `${day.format(now)}  ${time.format(now)}`;
-    $('sb-clock').dateTime = now.toISOString();
+    /** @type {HTMLTimeElement} */ ($('sb-clock')).dateTime = now.toISOString();
     $('widget-time').textContent = time.format(now);
     $('widget-date').textContent = long.format(now);
     setTimeout(tick, 60_000 - (Date.now() % 60_000) + 50);
@@ -103,7 +104,7 @@ function mountClock() {
 // Shortcuts (taskbar, desktop, drawer) forward to the real launcher so the
 // workspace's startup queue and enablement rules apply unchanged.
 function mountShortcuts() {
-  const proxies = [...document.querySelectorAll('[data-launch]')];
+  const proxies = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-launch]')]);
   const mirror = () => {
     for (const proxy of proxies) {
       const target = $(proxy.dataset.launch);
@@ -118,17 +119,17 @@ function mountShortcuts() {
   for (const target of targets) watch.observe(target, { attributes: true, attributeFilter: ['disabled', 'hidden'] });
   mirror();
   document.addEventListener('click', event => {
-    const proxy = event.target.closest?.('[data-launch]');
+    const proxy = /** @type {HTMLElement} */ (event.target).closest?.('[data-launch]');
     if (proxy) {
       closeDrawer();
       $(proxy.dataset.launch)?.click();
       return;
     }
-    if (event.target.closest?.('[data-toggle-welcome]')) {
+    if (/** @type {HTMLElement} */ (event.target).closest?.('[data-toggle-welcome]')) {
       if ($('welcome').hidden) openWelcome(); else minimizeWelcome();
-    } else if (event.target.closest?.('[data-open-welcome]')) openWelcome();
-    else if (event.target.closest?.('[data-close-welcome]')) minimizeWelcome();
-    else if (event.target.closest?.('[data-open-apps]')) {
+    } else if (/** @type {HTMLElement} */ (event.target).closest?.('[data-open-welcome]')) openWelcome();
+    else if (/** @type {HTMLElement} */ (event.target).closest?.('[data-close-welcome]')) minimizeWelcome();
+    else if (/** @type {HTMLElement} */ (event.target).closest?.('[data-open-apps]')) {
       if (!$('sidebar').classList.contains('dock-open')) $('dock-toggle').click();
     }
   });
@@ -141,7 +142,7 @@ function mountWelcome() {
   // before the startup queue, which may stop the event at the document.
   window.addEventListener('click', event => {
     if (welcome.hidden) return;
-    const button = event.target.closest?.('button');
+    const button = /** @type {HTMLElement} */ (event.target).closest?.('button');
     if (!button || button.disabled || button.matches('[data-open-welcome], [data-stay-welcome]')) return;
     if (button.closest('#welcome') && button.id !== 'welcome-close'
       && (!button.closest('.crdt-card') || button.matches('[data-scene]'))) minimizeWelcome();
@@ -176,6 +177,7 @@ function mountWelcome() {
   // navigation may reveal them or persist a dismissal.
   // A Welcome link opens its section; any other desktop link (desktop-links.mjs) keeps the window
   // closed, so the visitor lands in what the link opens. A plain first visit opens it at the top.
+  /** @returns {Record<string, any> | null} */
   const link = () => {
     const route = parseRouteHash(location.hash, { defaultPath: '/' });
     return desktopLink({ route, search: location.search }) ?? parseDeepLink(route);
@@ -221,7 +223,7 @@ function mountDrawer() {
   search.addEventListener('input', filter);
   search.addEventListener('keydown', event => {
     if (event.key === 'Enter') {
-      const first = [...drawer.querySelectorAll('.dock-grid > button, #room-packages button')]
+      const first = /** @type {HTMLButtonElement[]} */ ([...drawer.querySelectorAll('.dock-grid > button, #room-packages button')])
         .find(b => b.style.display !== 'none' && !b.hidden && !b.disabled && b.offsetParent);
       if (first) { event.preventDefault(); first.click(); }
     }
@@ -237,12 +239,12 @@ function mountDrawer() {
   }).observe(drawer, { attributes: true, attributeFilter: ['class'] });
   document.addEventListener('pointerdown', event => {
     if (!drawer.classList.contains('dock-open')) return;
-    if (drawer.contains(event.target) || toggle.contains(event.target)) return;
+    if (drawer.contains(/** @type {Node} */ (event.target)) || toggle.contains(/** @type {Node} */ (event.target))) return;
     closeDrawer();
   });
   // Tabbing out of the drawer closes it, as a click outside does (a click on its own background moves focus nowhere)
   drawer.addEventListener('focusout', event => {
-    const next = event.relatedTarget;
+    const next = /** @type {Node | null} */ (event.relatedTarget);
     if (!next || drawer.contains(next) || toggle.contains(next)) return;
     closeDrawer();
   });

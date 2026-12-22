@@ -30,6 +30,7 @@ function pageMeta(runtime) {
 /**
  * Browser side: streams boot/runtime errors, optional console.error calls, and
  * transport/connectivity transitions over ephemeral live signals.
+ * @param {{ session?: any, runtime?: any, topic?: any, captureConsoleError?: boolean, maxPerMinute?: any }} [options]
  */
 export function mountDevTelemetry({
   session,
@@ -141,6 +142,8 @@ export function mountDevTelemetry({
 /**
  * Native side: subscribes to browser dev telemetry signals and keeps a bounded
  * in-memory ring buffer + per-device health map (zero durable writes).
+ * @param {any} session
+ * @param {{ topic?: any, maxEntries?: number, onEvent?: any, signal?: AbortSignal }} [options]
  */
 export function collectDevTelemetry(session, {
   topic = DEFAULT_TOPIC,

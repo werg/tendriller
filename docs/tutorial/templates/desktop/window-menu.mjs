@@ -83,6 +83,8 @@ function installStyle(doc) {
  * A popup menu of `items` ({ id?, text, run, shortcut? }) at `anchor` (a DOMRect: below it, right
  * edges aligned; or { x, y }: at that point). Arrow keys move, Enter runs, Escape or a click outside
  * closes, and focus returns to `returnFocus`. Returns `close({ refocus })`.
+ * @param {any} items
+ * @param {{ anchor?: any, label?: string, returnFocus?: any, onClose?: (...args: any[]) => any, doc?: Document }} [options]
  */
 export function openMenu(items, { anchor, label = 'Menu', returnFocus = null, onClose = () => {}, doc = globalThis.document } = {}) {
   installStyle(doc);
@@ -119,7 +121,7 @@ export function openMenu(items, { anchor, label = 'Menu', returnFocus = null, on
   }
   menu.addEventListener('keydown', event => {
     const entries = [...menu.querySelectorAll('[role=menuitem]')];
-    const at = entries.indexOf(doc.activeElement);
+    const at = entries.indexOf(/** @type {PageElement} */ (doc.activeElement));
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
     else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();

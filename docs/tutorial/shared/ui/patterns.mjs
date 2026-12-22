@@ -54,6 +54,10 @@ export function mountViewState(container) {
   };
 }
 
+/**
+ * @param {any} container
+ * @param {{ onClose?: (...args: any[]) => any }} [options]
+ */
 export function mountInspector(container, { onClose = () => {} } = {}) {
   styles(); const panel = element('section', undefined, 'tp-inspector'), header = element('header');
   const heading = element('h2'), content = element('div', undefined, 'tp-body');

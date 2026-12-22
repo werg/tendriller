@@ -147,7 +147,7 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
     };
     menu.onkeydown = event => {
       const buttons = [...menu.querySelectorAll('button')];
-      const to = rovingTarget(event.key, buttons.indexOf(document.activeElement), buttons.length, { orientation: 'vertical' });
+      const to = rovingTarget(event.key, buttons.indexOf(/** @type {HTMLButtonElement} */ (document.activeElement)), buttons.length, { orientation: 'vertical' });
       if (to === null) return;
       event.preventDefault();
       event.stopPropagation();

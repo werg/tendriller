@@ -148,7 +148,11 @@ export async function savedFileRevision(session, file, done) {
   return {expectedVersion:stat.version, expectedOpId:stat.opId, expectedPageRoot:stat.pageRoot};
 }
 
-/** Interactive VFS File Explorer with collapsible tree, drag-and-drop upload, CAS media preview, and CodeMirror 6 editing. */
+/**
+ * Interactive VFS File Explorer with collapsible tree, drag-and-drop upload, CAS media preview, and CodeMirror 6 editing.
+ * @param {any} container
+ * @param {{ os?: any, session?: any, canWrite?: (...args: any[]) => any, whereFrom?: any, copyLink?: any, onPreview?: any, activity?: any }} [options]
+ */
 export function createFileExplorer(container, {
   os,
   session,
@@ -594,7 +598,9 @@ export function createFileExplorer(container, {
     treeFoot.textContent = `${fileCount} files · ${dirCount} folders · drop files to upload`;
   };
 
-  let fileRevision, opening = 0, savingFile = null;
+  /** @type {{ editor: any, queued?: string } | null} */
+  let savingFile = null;
+  let fileRevision, opening = 0;
   const saveCurrent = async () => {
     if (!selectedPath || !editor || !dirty || !canWrite()) return;
     if (activeMount === 'src') {
@@ -603,7 +609,7 @@ export function createFileExplorer(container, {
       if (savingFile?.editor === active) return;
       const text = active.getValue();
       const relPath = selectedPath.replace(/^\/+/u, '');
-      const pending = savingFile = { editor: active };
+      const pending = savingFile = /** @type {{ editor: any, queued?: string }} */ ({ editor: active });
       const saveHandle = activity?.start('File Explorer', { detail: `Committing /src/${relPath}…` }) ?? null;
       syncWriteButtons();
       try {
@@ -640,7 +646,7 @@ export function createFileExplorer(container, {
       fileSubEl.textContent = 'Save queued…';
       return;
     }
-    const pending = savingFile = {editor:active};
+    const pending = savingFile = /** @type {{ editor: any, queued?: string }} */ ({ editor: active });
     const file = os.file(selectedPath);
     const saveHandle = activity?.start('File Explorer', { detail: `Saving ${selectedPath.split('/').pop() || selectedPath}…` }) ?? null;
     syncWriteButtons();

@@ -233,6 +233,8 @@ export function mountDashboardShell(container, {
  * Glanceable KPI card: value, delta, sparkline, freshness, and an "Ask" button that opens the page
  * chat about this card (`{ label: title, data: { value, unit, delta, detail, history, updatedAt } }`).
  * `ask: false` drops the button; `ask: context => …` hands the context to your own handler.
+ * @param {any} container
+ * @param {{ title?: any, unit?: string, format?: (...args: any[]) => any, historyLimit?: number, staleAfterMs?: number, ask?: boolean }} [options]
  */
 export function mountMetricCard(container, {
   title,
@@ -366,7 +368,11 @@ export function mountFeedListCard(container, {
   });
 }
 
-/** 1-tap user-to-agent feedback & decision card (choice chips + optional note). */
+/**
+ * 1-tap user-to-agent feedback & decision card (choice chips + optional note).
+ * @param {any} container
+ * @param {{ title?: string, prompt?: string, choices?: any[], allowNote?: boolean, submitLabel?: string, onSubmit?: any }} [options]
+ */
 export function mountFeedbackCard(container, {
   title = 'Quick feedback',
   prompt = 'Guide the agent',

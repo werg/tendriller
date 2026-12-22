@@ -11,7 +11,7 @@ const { tapeText, indexNode } = simulationLedger({}, null);
 const int = Number.isSafeInteger;
 
 /** Readers over `os` (and optional `session` for CAS-backed points) for matches with segment length `S`. */
-export function simTape(os, S, session = null) {
+export function simTape(_os, S, session = null) {
   const files = new Map();
   /** A tape file's parsed contents, checked against its record's digest and range. */
   function readFile(record) {
@@ -82,6 +82,23 @@ export function sealedFinals(sim) {
     at.set(tick, at.has(tick) && at.get(tick) !== digest ? null : digest);
   }
   return [...at].filter(([, d]) => d !== null).sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * The window whose sealed digests hold `recording` to its match (`sealedFinals(window.sim)`), or null
+ * when the match is not in the log here and the copy can only agree with itself. `current()` is the
+ * window being shown; `windowOf(id)` the shared window with that id in the log's window list (a record
+ * already read: nothing is hydrated for the look-up), null when it is closed or never was here.
+ * The window must be a match of `appId`: a recording is never held to another app's ledger.
+ * @param {{ windowId?: string }} recording
+ * @param {{ current?: () => any, windowOf?: (id: string) => any, appId?: string }} [where]
+ * @returns {any}
+ */
+export function recordedMatch(recording, { current = () => null, windowOf = () => null, appId = undefined } = {}) {
+  const here = current();
+  if (here && recording.windowId === here.id) return here;
+  const other = windowOf(recording.windowId);
+  return other?.sim && other.id === recording.windowId && other.appName === appId ? other : null;
 }
 
 /**

@@ -83,6 +83,8 @@ function wrapTopicGroup(session, options) {
 
 /**
  * Window `id`'s signal group on a page `session` (presence, cursors, live drafts).
+ * @param {any} session
+ * @param {{ id?: any }} [options]
  */
 export function joinWindowGroup(session, { id } = {}) {
   return wrapTopicGroup(session, { topic: windowGroupTopic(id), interest: false, requireSignals: true });
@@ -104,6 +106,6 @@ export function joinSimulationGroup(session, { id, order }) {
 }
 
 /** Ordered, reliable lane over a group's disposable signals (delegated to Chronolog). */
-export function createOrderedLane(signals, lane, options = {}) {
+export function createOrderedLane(signals, lane, options) {
   return createOrderedSignalLane(signals, lane, options);
 }

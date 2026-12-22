@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { test } from 'node:test';
 import { encodeRuns, ledgerProfile, namedInputs, simulationLedger, simulationProfile } from '../../docs/tutorial/shared/helpers/simulation-runtime.mjs';
-import { adoptRecording, recordMatch, sealedFinals, stretchCheck } from '../../docs/tutorial/templates/desktop/sim-tape.mjs';
+import { adoptRecording, recordMatch, recordedMatch, sealedFinals, stretchCheck } from '../../docs/tutorial/templates/desktop/sim-tape.mjs';
 import { createEngine } from '../../docs/tutorial/templates/desktop/life-engine.mjs';
 import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
 import {
@@ -209,6 +209,61 @@ test("a copy rewritten with its own digests agrees only with itself: it is held 
   const ok = honestHeld.check();
   assert.deepEqual([ok.mismatch, ok.checked, ok.total, ok.against], [null, 5, 5, 'match'], 'the honest copy matches the ledger within its range');
   assert.equal(digestCheckText(ok, clock), "Matches the match's sealed state at 5 of 5 checkpoints so far.");
+});
+
+test("a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not", async () => {
+  const match = await originalMatch(5);
+  const honest = captureRecording({ app, profile, windowId: 'w1', base: fresh,
+    segments: match.sealed, until: 5 * S, finals: match.finals, savedBy: 'Ada', savedAtMs: 1 });
+  // Seat 0's inputs in segment 2 rewritten, and the digests saved with the copy rewritten to fit
+  const altered = JSON.parse(JSON.stringify(honest));
+  altered.segments[2][1][0] = encodeRuns(Array.from({ length: S }, () => [9, 50, 30, 0, 0]));
+  const replay = createPlayback({ profile, engine: await engineOf(), recording: readRecording(altered, { profiles }) });
+  altered.finals = [];
+  for (let t = S; t <= 5 * S; t += S) { replay.seek(t); altered.finals.push([t, replay.digest()]); }
+  const forged = readRecording(altered, { profiles });
+  // The log's window list: w1 is the recorded match, still open; the one shown is another window of the app
+  const recorded = { id: 'w1', appName: 'life', sim: { snaps: [], marks: match.finals.map(([tick, digest]) => [tick, digest, 0]) } };
+  const shown = { id: 'w2', appName: 'life', sim: { snaps: [], marks: [] } };
+  const list = new Map([[recorded.id, recorded], [shown.id, shown]]);
+  const where = (current, extra = {}) => ({ current: () => current, windowOf: id => list.get(id) ?? null, appId: 'life', ...extra });
+  const clock = t => String(t);
+
+  assert.equal(recordedMatch(forged, where(shown)), recorded, "another open window's recording is held to that window's record");
+  assert.equal(recordedMatch(forged, where(recorded)), recorded, "this window's recording is held to this window");
+  const held = createPlayback({ profile, engine: await engineOf(), recording: forged, sealed: sealedFinals(recordedMatch(forged, where(shown)).sim) });
+  held.seek(5 * S);
+  const caught = held.check();
+  assert.deepEqual([caught.against, caught.mismatch?.tick], ['match', 3 * S], "the rewritten copy of another window's match is caught by that match's ledger");
+  assert.match(digestCheckText(caught, clock), /differs from the match/u);
+
+  // Not in the log here: closed, another app's, or no match at all: nothing holds the copy to what was played
+  list.delete('w1');
+  assert.equal(recordedMatch(forged, where(shown)), null, 'a closed window has no ledger in the log');
+  list.set('w1', { ...recorded, appName: 'chess' });
+  assert.equal(recordedMatch(forged, where(shown)), null, "a window of another app is not this recording's match");
+  list.set('w1', { id: 'w1', appName: 'life' });
+  assert.equal(recordedMatch(forged, where(shown)), null, 'a window with no match has no ledger');
+  list.set('w1', { ...recorded, id: 'w9' });
+  assert.equal(recordedMatch(forged, where(shown)), null, 'a record under another id is not the recorded window');
+  const alone = createPlayback({ profile, engine: await engineOf(), recording: forged, sealed: null });
+  alone.seek(5 * S);
+  const self = alone.check();
+  assert.deepEqual([self.against, self.mismatch], ['recording', null]);
+  assert.match(digestCheckText(self, clock), /Its match is not in the log here/u);
+
+  // The honest copy of an open window's match matches its ledger
+  list.set('w1', recorded);
+  const ok = createPlayback({ profile, engine: await engineOf(), recording: stored(honest), sealed: sealedFinals(recordedMatch(honest, where(shown)).sim) });
+  ok.seek(5 * S);
+  assert.deepEqual([ok.check().against, ok.check().mismatch, ok.check().checked], ['match', null, 5]);
+
+  // The page hands each window's record down to the player: page -> shared GUI -> simulation window -> recording buttons
+  const read = name => readFileSync(new URL('../../docs/tutorial/templates/desktop/' + name, import.meta.url), 'utf8');
+  assert.match(read('page.mjs'), /sharedGui\(\{[^\n]*windowOf:id=>snapshot\.wm\?\.list\?\.find\(w=>w\.id===id\)/u, 'the page names the log window list as the look-up');
+  assert.match(read('shared-gui.mjs'), /adopt: recording => launch\(app, null, null, \{ recording \}\),\s+windowOf,/u, 'the shared GUI passes it to the simulation window');
+  assert.match(read('simulation-view.mjs'), /adopt, windowOf,/u, 'the simulation window passes it to the recording buttons');
+  assert.match(read('recording-ui.mjs'), /recordedMatch\(recording, \{ current, windowOf, appId: app\.id \}\)/u, 'the recording buttons look the match up');
 });
 
 test("a simulation's Verify is verified only when a sealed digest was compared and all agreed", () => {

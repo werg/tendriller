@@ -50,7 +50,7 @@ export const indexedDbHttpJournal = Object.freeze({
   },
   async set(key, value) {
     const db = await journalDb();
-    return new Promise((resolve, reject) => {
+    return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
       const tx = db.transaction('requests', 'readwrite', { durability: 'strict' });
       tx.objectStore('requests').put(value, key);
       tx.oncomplete = () => resolve();
@@ -90,6 +90,8 @@ export function startHttpEgress({
  * One prompt at a time in `dialog` (a manual popover with `[data-http-program]`,
  * `[data-http-origin]` and buttons `[data-http-answer=once|origin|denied]`).
  * Requests for an origin already answered "always" while queued are not asked again.
+ * @param {any} dialog
+ * @param {{ origins?: any }} [options]
  */
 export function httpPrompter(dialog, { origins } = {}) {
   const queue = [];

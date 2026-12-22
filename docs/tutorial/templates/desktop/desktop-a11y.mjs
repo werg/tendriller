@@ -5,7 +5,8 @@
 import { announce, reducedMotion } from './desktop-design.mjs';
 import { desktopShortcuts, registerDesktopKeys, showShortcutHelp } from './desktop-keys.mjs';
 
-const $ = id => document.getElementById(id);
+/** @param {string} id @returns {PageElement} */
+const $ = id => /** @type {PageElement} */ (document.getElementById(id));
 const SPLIT_MIN = 25, SPLIT_MAX = 75, SPLIT_STEP = 5;
 
 // Windows closed from the keyboard (`refocusWhenGone`): id -> until when focus follows their close
@@ -133,6 +134,7 @@ export const sessionChipLabel = shared => (shared ? 'Shared VM' : 'Private VM');
  * so the name carries "Private VM · Share"; the detail the dot and avatars carry follows: how many
  * are here, and a degraded connection. The avatars' initials are drawn by CSS (they are not words
  * of the label, and a checker that counts hidden decoration would find them missing here).
+ * @param {{ shared?: any, online?: number, cap?: any, degraded?: string }} [options]
  */
 export function sessionChipName({ shared, online = 1, cap = null, degraded = '' } = {}) {
   const here = `${online}${cap ? ` of ${cap}` : ''} ${online === 1 && !cap ? 'person' : 'people'} here`;
@@ -252,7 +254,7 @@ function taskbarButtons(doc = document) {
 function mountTaskbarArrows() {
   $('window-tabs')?.addEventListener('keydown', event => {
     const buttons = taskbarButtons();
-    const at = buttons.indexOf(document.activeElement);
+    const at = buttons.indexOf(/** @type {HTMLButtonElement} */ (document.activeElement));
     if (at < 0) return;
     const to = rovingTarget(event.key, at, buttons.length);
     if (to === null) return;
@@ -263,6 +265,7 @@ function mountTaskbarArrows() {
 
 function mountSkipLinks() {
   if ($('os-skip-windows')) return;
+  /** @type {Array<[string, string, () => void]>} */
   const links = [['os-skip-windows', 'Skip to windows', () => focusDesktop()], ['os-skip-taskbar', 'Skip to taskbar', () => focusTaskbar()]];
   for (const [id, text, go] of links.reverse()) {
     const a = document.createElement('a');
@@ -304,11 +307,11 @@ function mountPaletteModal() {
   $('palette-list')?.setAttribute('aria-label', 'Results');
   palette.addEventListener('keydown', event => {
     if (event.key !== 'Tab') return;
-    const items = [...palette.querySelectorAll('input, button')].filter(n => !n.hidden && !n.disabled && n.tabIndex >= 0);
+    const items = /** @type {Array<HTMLInputElement | HTMLButtonElement>} */ ([...palette.querySelectorAll('input, button')]).filter(n => !n.hidden && !n.disabled && n.tabIndex >= 0);
     if (!items.length) return;
     // Tab cycles inside, also from a result a click focused
     event.preventDefault();
-    const at = items.indexOf(document.activeElement);
+    const at = items.indexOf(/** @type {HTMLInputElement | HTMLButtonElement} */ (document.activeElement));
     items[at < 0 ? 0 : (at + (event.shiftKey ? -1 : 1) + items.length) % items.length].focus();
   });
 }

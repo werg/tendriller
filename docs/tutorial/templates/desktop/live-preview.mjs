@@ -17,7 +17,6 @@ import {
   dispatchPreviewRequest,
   dispatchVirtualPortRequest,
   listVirtualPorts,
-  normalizeVfsPath,
   postHmrPatch,
   readBuiltVfsFiles,
   registerVirtualPort,
@@ -27,6 +26,8 @@ export { buildPreviewDocument, dispatchPreviewRequest, dispatchVirtualPortReques
 
 /**
  * Mount the interactive Full-Stack Live Preview Desktop window.
+ * @param {any} container
+ * @param {{ os?: any, session?: any, canWrite?: (...args: any[]) => any, canPublish?: (...args: any[]) => any, initialDir?: string, onOpenFile?: any, onTelemetry?: any, onStagePreview?: any, onPublishLive?: any }} [options]
  */
 export function createLivePreview(container, {
   os,

@@ -78,7 +78,6 @@ export function mountObservations({
 
   const source = createObservationSource({ session, runtime, nativeDeviceId, ...options, onState: render });
   const requireGesture = event => { if (event?.isTrusted !== true) throw Error('Use a deliberate local action.'); };
-  const waitSignal = () => AbortSignal.any([panelOwner.signal, AbortSignal.timeout(15_000)]);
 
   const settle = inspection => {
     if (!inspection || inspection.operationId !== pending?.operationId) return;

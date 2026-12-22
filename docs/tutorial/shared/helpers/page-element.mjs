@@ -12,12 +12,18 @@
 // so a page removed meanwhile starts nothing more. See docs/LOCAL_FIRST.md.
 import { localDataClosed } from './page-storage.mjs';
 
+/**
+ * @param {string} selector
+ * @param {{ root?: ParentNode, runtime?: any }} [options]
+ * @returns {PageElement}
+ */
 export function pageElement(selector, { root = document, runtime = globalThis.tendril } = {}) {
-  const found = root.querySelector(selector);
+  const found = /** @type {PageElement} */ (root.querySelector(selector));
   // A detached <input>: it takes value, checked, disabled, src, textContent, dataset and children.
-  return found || !localDataClosed(runtime) ? found : document.createElement('input');
+  return found || !localDataClosed(runtime) ? found : /** @type {PageElement} */ (/** @type {unknown} */ (document.createElement('input')));
 }
 
+/** @param {{ runtime?: any }} [options] */
 export function untilLocalOpen({ runtime = globalThis.tendril } = {}) {
   return localDataClosed(runtime) ? new Promise(() => {}) : Promise.resolve();
 }

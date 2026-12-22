@@ -22,6 +22,9 @@ const reasons = {
   provider_failed: 'Workers AI could not finish this request.',
 };
 
+/**
+ * @param {{ configuration?: any, fetcher?: any, onChange?: (...args: any[]) => any }} [options]
+ */
 export function roomAgents({
   configuration,
   fetcher = globalThis.fetch,

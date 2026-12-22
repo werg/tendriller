@@ -1,10 +1,24 @@
-import type { RemoteLogApplication } from '@chronolog/peer-session/log-service';
+import type { LogApplicationStatus, RemoteLogApplication, RemoteLogOperation } from '@chronolog/peer-session/log-service';
+import type { PagePresence } from './presence.d.mts';
+
+/** Chronolog's session status with the page fields (`pageStatus` in session/page-session.mjs): history, key state, direct peers. */
+export type BrowserPageStatus = LogApplicationStatus & {
+  readonly keyState: 'ready' | 'missing-keys';
+  readonly canAuthorData: boolean;
+  /** Devices linked directly. Reaching the host is `online`; a page is reachable when either holds. */
+  readonly connectedPeers: number;
+  readonly extensions: { readonly history: 'awaiting-admission' | 'current' | 'catching-up' | 'unknown' };
+};
 
 /** The page's log application session as page code sees it (`session/page-session.mjs`), with its definition bound. */
-export type BrowserPageSession = RemoteLogApplication & {
+export type BrowserPageSession = Omit<RemoteLogApplication, 'presence' | 'status' | 'onStatus'> & {
+  readonly status: BrowserPageStatus;
+  onStatus(listener: (status: BrowserPageStatus) => void): () => void;
+  /** The page's one presence (this device's state in sections, `session/presence.mjs`): not Chronolog's own `presence`. */
+  readonly presence: PagePresence;
   readonly applicationId: string;
   readonly identity: { readonly publicKey: string };
-  command(name: string, input?: unknown, options?: { readonly operationId?: string }): Promise<unknown>;
+  command(name: string, input?: unknown, options?: { readonly operationId?: string }): Promise<RemoteLogOperation>;
   describe(): Promise<unknown>;
 };
 import type { RtcPeerConnection, PagePeerHandle } from '@chronolog/peer-session/webrtc';

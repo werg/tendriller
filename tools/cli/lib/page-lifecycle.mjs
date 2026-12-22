@@ -18,6 +18,11 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
 /** How long `page restore` waits for the running agent program to re-seed a deleted host copy. */
 export const RESEED_WAIT_MS = 150_000;
 
+/**
+ * @param {any} workspace
+ * @param {Record<string, any>} [flags]
+ * @param {{ signal?: AbortSignal }} [options]
+ */
 export async function listPages(workspace, flags = {}, { signal } = {}) {
   const state = flags.archived ? 'archived' : (flags.state ?? 'all');
   if (!STATES.includes(state)) throw fail('invalid_state', `--state must be one of ${STATES.join(', ')}`);
@@ -58,6 +63,10 @@ export async function listPages(workspace, flags = {}, { signal } = {}) {
  * then re-sends the publication, which takes tens of seconds for a page of a few MB on a busy
  * machine (the CLI gives `page restore` a build's invocation limit). `restore --start-over` (`startOver`) gives up on a lost page
  * log no device holds: the page starts over with a new log.
+ * @param {any} workspace
+ * @param {any} action
+ * @param {any} ref
+ * @param {{ signal?: AbortSignal, waitMs?: any, startOver?: boolean, now?: any, pause?: any }} [options]
  */
 export async function changePageLifecycle(workspace, action, ref, { signal, waitMs = RESEED_WAIT_MS, startOver = false, now = Date.now, pause = sleep } = {}) {
   const page = await workspace.page(ref);
@@ -136,6 +145,8 @@ async function outputAssets(output, files) {
  * Re-send the files of the page log's main release (`app.releases()`) from the agent program's
  * open page: from this workspace's build output (`output`, verified against the release's
  * hashes), or the blobs the session retained at publish time (the page log's content).
+ * @param {{ session?: any, app?: any, control?: any }} options
+ * @param {{ output?: any, signal?: AbortSignal, attempts?: number, report?: (...args: any[]) => any }} [options2]
  */
 export async function reseedPublication({ session, app, control }, { output, signal, attempts = 5, report = () => {} } = {}) {
   if (!control) return { republished: false, reason: 'no_publisher_port' };

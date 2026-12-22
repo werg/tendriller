@@ -65,6 +65,7 @@ export function progressPrinter(write, { everyMs = 10_000, now = Date.now } = {}
 /**
  * Bound an invocation by its silence: every progress report beats the watchdog and goes to
  * `onEvent`. Returns a function that stops both.
+ * @param {{ silenceMs?: any, capMs?: any, onExpire?: any, onEvent?: (...args: any[]) => any }} options
  */
 export function limitBySilence({ silenceMs, capMs, onExpire, onEvent = () => {} }) {
   const watchdog = createInvocationWatchdog({ silenceMs, capMs, onExpire });

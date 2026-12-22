@@ -15,6 +15,8 @@ const traceSpan = (name, run) => {
  * log (through `session`, the page's log session: needs `bind`), which the host serves once it
  * settles. Before the page has a log, the host serves it as the page's bootstrap release (a
  * browser-first page's first deploy) until the log names one.
+ * @param {any} context
+ * @param {{ root?: any, session?: any, derivation?: any, branch?: any }} [options]
  */
 export async function publishPage(context, { root, session, derivation, branch } = {}) {
   if (derivation) {
@@ -73,6 +75,8 @@ async function publishPrepared(context, { session, branch, files, assets, treeRo
  * 2. Then publishes the generic public shell and preloaded shared dependencies (`publicRoot`) as
  *    the page's public release (when given). In this order an open page learns of the private
  *    release before the shell update, and holds the switch until the release is on its device.
+ * @param {any} context
+ * @param {{ session?: any, publicRoot?: any, encryptedFiles?: any[], externalBlobs?: any[], entry?: string, css?: any[], params?: any, group?: string, branch?: string, derivation?: any }} [options]
  */
 export async function publishEncryptedPage(context, {
   session,

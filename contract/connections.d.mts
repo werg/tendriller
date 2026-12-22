@@ -6,8 +6,11 @@ export interface SealedAgentTokenEnvelope {
   readonly ct: string;
 }
 
+/** What a sealed handoff holds: the OAuth tokens of an agent-held connection, or the `connection_key` (K_conn) of a host-brokered one. */
 export interface UnsealedOutboundTokens {
   readonly access_token: string;
+  readonly connection_key?: string;
+  readonly mcp_grant?: string;
   readonly refresh_token?: string | null;
   readonly token_type?: string;
   readonly scope?: string;

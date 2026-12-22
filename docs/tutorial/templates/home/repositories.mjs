@@ -136,7 +136,7 @@ export async function renderRepositories(root, session) {
       const commit = await repo.getCommit(proposal.head);
       const files = proposal.base ? await repo.diff(proposal.base, proposal.head, { limit: 100 })
         : await repo.tree(proposal.head, { limit: 100 });
-      const paths = (files.changes ?? files.files).map(f => (f.status ?? 'added') + '  ' + f.path);
+      const paths = ('changes' in files ? files.changes : files.files).map(f => (('status' in f && f.status) || 'added') + '  ' + f.path);
       if (files.cursor) paths.push('More files omitted. Review the full diff with Git.');
       if (from.value !== proposal.from) throw Error('Branch changed. Review again.');
       review = proposal;

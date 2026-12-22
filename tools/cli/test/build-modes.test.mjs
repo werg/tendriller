@@ -135,7 +135,9 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
   const noLogContext = { ...(await workspace.pageContext('std-encrypted')), host: { request: async () => ({ logId: null }) } };
   await assert.rejects(
     buildAndPublishWorkspacePage(workspace, 'std-encrypted', { context: noLogContext }),
-    err => err?.code === 'browser_first_awaiting_owner' && /--bootstrap/u.test(err.message),
+    // The flag the agent supervisor reads, and the exit status the CLI maps it to (an object in `exit` was the flag misplaced)
+    err => err?.code === 'browser_first_awaiting_owner' && /--bootstrap/u.test(err.message)
+      && err.awaitingOwnerInit === true && err.exit === 1,
   );
   const hasLogContext = { ...(await workspace.pageContext('std-encrypted')), host: { request: async () => ({ logId: 'log_123' }) } };
   await assert.rejects(

@@ -100,6 +100,7 @@ export function parseAgentDiagnosticLine(rawLine) {
  * Tracks rolling daemon faults and fires `onAlert` once sustained degradation crosses
  * `threshold` within `windowMs` (or immediately on unexpected process exit), with
  * per-signature cooldown suppression and a single `onRecovered` notification when healthy.
+ * @param {{ label?: string, threshold?: number, windowMs?: number, cooldownMs?: number, minAlertIntervalMs?: number, healthyToRecover?: number, now?: (...args: any[]) => any, onAlert?: (...args: any[]) => any, onRecovered?: (...args: any[]) => any }} [options]
  */
 export function createHealthAlertMonitor({
   label = 'Tendriller daemon',
@@ -247,6 +248,7 @@ export function createHealthAlertMonitor({
 /**
  * Best-effort wake alert pushed to the active Google Antigravity conversation via
  * the documented `agentapi send-message` CLI. No-ops cleanly outside Antigravity.
+ * @param {{ title?: any, body?: any, env?: any, execute?: any }} [options]
  */
 export function sendAntigravityAlert({
   title,
@@ -271,6 +273,8 @@ export function sendAntigravityAlert({
 /**
  * Tees a spawned `tendril agent run` child process's stdout/stderr to the parent
  * stdio while scanning every line for sustained faults and unexpected exits.
+ * @param {any} child
+ * @param {{ label?: string, threshold?: number, windowMs?: number, cooldownMs?: number, onAlert?: any, onRecovered?: any, env?: any }} [options]
  */
 export function monitorAgentProcess(child, {
   label = 'tendril agent run',

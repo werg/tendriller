@@ -55,9 +55,21 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
 }
 
 /**
+ * How many of the page's agents are hosted MCP connections, from the runtime's agent roster
+ * (`runtime.agents.snapshot()`).
+ * @param {{ agents?: readonly { kind?: string }[] } | null | undefined} roster
+ */
+export function hostedAgentCount(roster) {
+  return (roster?.agents ?? []).filter(agent => agent?.kind === 'hosted-mcp').length;
+}
+
+/**
  * Mount a calm, accessible security-posture banner that stays hidden on standard
  * private pages and tells people when the page is not end-to-end encrypted or the owner's
  * opt-in Hosted MCP is active. It re-reads on every change the session reports.
+ */
+/**
+ * @param {{ root?: HTMLElement | null, session?: any, runtime?: any, getHostedMcpCount?: () => number, showDefault?: boolean }} options
  */
 export function mountGovernanceBanner({ root, session, runtime = globalThis.window?.tendril, getHostedMcpCount, showDefault = false }) {
   if (!root || !session) return { update() {}, destroy() {} };
@@ -77,12 +89,7 @@ export function mountGovernanceBanner({ root, session, runtime = globalThis.wind
   el.append(left, badge);
   root.prepend(el);
 
-  const countHosted = () => {
-    if (typeof getHostedMcpCount === 'function') return Number(getHostedMcpCount()) || 0;
-    const list = runtime?.agents?.list?.() ?? runtime?.agents?.roster?.agents ?? [];
-    if (!Array.isArray(list)) return 0;
-    return list.filter(a => a && (a.kind === 'hosted-mcp' || a.kind === 'hosted_mcp' || a.hosted === true || a.transport === 'hosted-mcp' || a.transport === 'hosted_mcp')).length;
-  };
+  const countHosted = () => (typeof getHostedMcpCount === 'function' ? Number(getHostedMcpCount()) || 0 : hostedAgentCount(runtime?.agents?.snapshot?.()));
 
   const update = async () => {
     const info = await describeGovernance(session, { hostedMcpCount: countHosted() });

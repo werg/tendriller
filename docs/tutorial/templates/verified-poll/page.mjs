@@ -129,7 +129,7 @@ $('#follow-form').addEventListener('submit', async event => {
   try {
     const connection = await session.observations.connect({ name, source, page, domain: null, projection: TALLY_PROJECTION });
     follow(connection);
-    event.target.reset();
+    /** @type {HTMLFormElement} */ (event.target).reset();
   } catch (error) { failed(error); }
 });
 

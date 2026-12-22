@@ -968,6 +968,32 @@ function followSource({ sourceId, kind, check, mode, pollIntervalMs, checkOnStar
 }
 
 /**
+ * Check an upstream against a release manifest digest the person pinned, by the page's own
+ * verification (a paranoid watcher: no host hints). Resolves to the inspection that permits a
+ * fast-forward; throws why it does not (`checkNow` itself resolves to nothing: the outcome is the
+ * watcher's state).
+ */
+export async function verifyPinnedUpstream(session, { upstream, pin, configuration, serviceOrigin, pageBaseUrl, fetcher }) {
+  const watcher = createUpstreamWatcher(session, {
+    upstream: { ...upstream, manifestHash: pin },
+    configuration,
+    serviceOrigin,
+    pageBaseUrl,
+    paranoid: true,
+    fetcher,
+  });
+  try {
+    await watcher.checkNow();
+    const state = watcher.snapshot();
+    const verified = state?.verified?.payload;
+    if (!verified?.fastForwardEligible) throw new Error(verified?.blockedReason || state?.error || 'Manifest did not verify for fast-forward.');
+    return verified;
+  } finally {
+    watcher.stop();
+  }
+}
+
+/**
  * Generalized cross-log upstream watcher (Phases 2 & 6), over `followSource`:
  * - Non-Paranoid pages use `hint-driven` mode (untrusted host hints pulled on attach wake up
  *   Layer-1 verification; automatically registers the host watch once on attach).

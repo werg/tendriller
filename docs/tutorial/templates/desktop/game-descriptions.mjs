@@ -17,6 +17,7 @@ export function whoText(players = []) {
 /**
  * Game of Life: `values` is the seat's heads-up display (generation, alive, paused, speed);
  * `cursor` the board cell under the pointer or keyboard cursor, `{ x, y, alive }`.
+ * @param {{ values?: Record<string, any>, cursor?: { x: number, y: number, alive?: boolean } | null, players?: any[] }} [options]
  */
 export function describeLife({ values = {}, cursor = null, players = [] } = {}) {
   const parts = [`Game of Life, generation ${count(values.generation)}, ${plural(values.alive ?? 0, 'live cell', 'live cells')}`];
@@ -27,7 +28,10 @@ export function describeLife({ values = {}, cursor = null, players = [] } = {}) 
   return text + ' ' + whoText(players);
 }
 
-/** Doom Clone: your health, armor and ammo, or those of the first player, whom a watcher follows. */
+/**
+ * Doom Clone: your health, armor and ammo, or those of the first player, whom a watcher follows.
+ * @param {{ values?: Record<string, any>, seat?: number, players?: any[], title?: string }} [options]
+ */
 export function describeDoom({ values = {}, seat = -1, players = [], title = 'Doom Clone' } = {}) {
   const who = seat >= 0 ? 'You' : `Watching the ${seatColour(0).name} player`;
   const health = values.health ?? 0;
@@ -57,6 +61,8 @@ export function gameEvents(kind, before, after) {
  * `every` ms while it is on screen. The canvas keeps its short name; the description is a
  * hidden paragraph it points to with aria-describedby. Events are announced politely.
  * Returns `{ refresh(), destroy() }`.
+ * @param {any} canvas
+ * @param {{ kind?: any, read?: any, every?: number, describe?: any, say?: (...args: any[]) => any, doc?: Document }} [options]
  */
 export function mountCanvasDescription(canvas, { kind, read, every = 2000, describe = kind === 'life' ? describeLife : describeDoom,
   say = text => announce(text), doc = canvas.ownerDocument } = {}) {

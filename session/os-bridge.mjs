@@ -21,6 +21,8 @@ import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
 import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.mjs';
 
+/** @typedef {Error & { operationId?: string, phase?: string }} OperationError An error that names the operation it ended and the phase it ended in. */
+
 let kernelCasPromise = null;
 async function ensureKernelCasAdapter(session) {
   if (!session?.cas) return;
@@ -124,6 +126,8 @@ export function selectWriteTopicsForCommand(cmd, writeTopics, cwd = null) {
 
 /**
  * Create a bidirectional `chronolog-os` bridge bound to a Tendriller page `session`.
+ * @param {any} session
+ * @param {{ topic?: string, procTopic?: string, procTopicFor?: (...args: any[]) => any, vfsTopic?: string, writeTopics?: any[], domain?: string }} [options]
  */
 export function createOsBridge(session, {
   topic = 'os/desktop',
@@ -156,6 +160,11 @@ export function createOsBridge(session, {
   const singleQuery = (name, input) => canQueryTopic(name) ? session.query(name, input) : queryWithView(name, input);
 
   // Preserve the caller's id, even when a native owner scopes it for storage.
+  /**
+   * @param {string} operationId
+   * @param {(operationId: string) => Promise<any>} send
+   * @param {(result: any, operationId: string) => any} [accept]
+   */
   const track = async (operationId, send, accept = result => result) => {
     let phase = 'submit';
     try {
@@ -164,7 +173,7 @@ export function createOsBridge(session, {
       return accept(await op.materialized(), operationId);
     } catch (error) {
       const fields = { operationId, phase: error?.phase ?? phase };
-      if (error instanceof Error && Object.isExtensible(error) && (!error.operationId || error.operationId === operationId)) {
+      if (error instanceof Error && Object.isExtensible(error) && (!(/** @type {OperationError} */ (error)).operationId || (/** @type {OperationError} */ (error)).operationId === operationId)) {
         throw Object.assign(error, fields);
       }
       throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), fields, {
@@ -181,6 +190,9 @@ export function createOsBridge(session, {
     }
     return done;
   };
+  /**
+   * @param {{ expectedVersion?: any, expectedPageRoot?: any, expectedOpId?: any }} options
+   */
   const guard = ({expectedVersion, expectedPageRoot, expectedOpId}) => {
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) throw Error('vfs:invalid_version');
     return {expectedVersion, ...(expectedOpId === undefined ? {} : {expectedOpId}), onConflict:'reject', ...(expectedPageRoot === undefined ? {} : {expectedPageRoot})};
@@ -273,6 +285,10 @@ export function createOsBridge(session, {
    * operations using raw byte slices (UTF-8 safe) so every op stays strictly under 64 KiB wire limits. */
   // `push`: hand the batches to the page's host before resolving (others see them on arrival).
   // Nothing here waits for finality.
+  /**
+   * @param {any} entries
+   * @param {{ push?: boolean, signal?: AbortSignal, operationId?: any }} [options]
+   */
   const writeFiles = async (entries, {push=false,signal,operationId}={}) => {
     signal?.throwIfAborted();
     if(push && !session.submit) throw Error('Pushed VFS writes require a signed session.');
@@ -545,6 +561,9 @@ export function createOsBridge(session, {
           view.release?.();
         }
       },
+      /**
+       * @param {{ operationId?: any }} [options]
+       */
       async mkdir({ operationId } = {}) {
         await ensureParentDirs(`${dir}/_`, operationId);
         return dir;
@@ -573,6 +592,10 @@ export function createOsBridge(session, {
     if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
 
     const envOpt = env && typeof env === 'object' && Object.keys(env).length > 0 ? { env } : {};
+    /**
+     * @param {string[]} topics
+     * @returns {Array<{ topic: string, command: string, input: Record<string, any> }>}
+     */
     const buildUpdates = topics => [
       { topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(topics.length ? { writes: topics } : {}) } },
       ...[vfsTopic, ...topics].map(target => ({ topic: target, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
@@ -712,7 +735,7 @@ export function createOsBridge(session, {
 
     const runWithFallback = async () => {
       const first = await execute({ forceAllWriteTopics: false });
-      if (first?._retryWithAllWriteTopics) return execute({ forceAllWriteTopics: true });
+      if (first && '_retryWithAllWriteTopics' in first) return execute({ forceAllWriteTopics: true });
       return first;
     };
 
@@ -790,6 +813,10 @@ export function createOsBridge(session, {
       }], { attest });
       return pid;
     },
+    /**
+     * @param {any} pid
+     * @param {{ kind?: string, data?: any, step?: boolean, attest?: boolean, operationId?: any, authorTimeMs?: any }} [options]
+     */
     deliver: (pid, { kind = 'message', data, step = true, attest = true, operationId = null, authorTimeMs = undefined } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'deliver',
@@ -836,6 +863,11 @@ export function createOsBridge(session, {
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: sig, step } },
     }], { attest }),
+    /**
+     * @param {any} pid
+     * @param {any} childPid
+     * @param {{ fromStep?: any, fromCheckpointRoot?: any, attest?: boolean }} [options]
+     */
     fork: (pid, childPid, { fromStep, fromCheckpointRoot, attest = true } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'fork',
@@ -894,7 +926,10 @@ export function createOsBridge(session, {
     blobCache.clear();
   };
 
-  /** Compile a Tendriller page directory inside `os/<name>` using `/pkg/tendril-build` (Oxc Wasm). */
+  /**
+   * Compile a Tendriller page directory inside `os/<name>` using `/pkg/tendril-build` (Oxc Wasm).
+   * @param {{ pageDir?: any, outDir?: any, minify?: boolean, lint?: boolean }} [options]
+   */
   const buildPreview = async ({ pageDir, outDir = null, minify = true, lint = true } = {}) => {
     const { buildPageOnSandbox } = await import('./sandbox-build.mjs');
     const clean = String(pageDir || '/mnt/shared/app');
@@ -908,7 +943,7 @@ export function createOsBridge(session, {
       lint,
     });
     if (!built.ok) return built;
-    const byPath = new Map((built.entries ?? []).map(e => [e.path, TEXT_DECODER.decode(e.bytes)]));
+    const byPath = new Map(/** @type {Array<{ path: string, bytes: Uint8Array }>} */ (built.entries ?? []).map(e => [e.path, TEXT_DECODER.decode(e.bytes)]));
     const html = byPath.get('index.html') ?? '';
     const js = byPath.get('page.mjs') ?? '';
     const srcdoc = buildSelfContainedPreviewHtml(built);
@@ -920,6 +955,9 @@ export function createOsBridge(session, {
    * staged (an agent's proposal included), so it must never run in this page's origin, where it could
    * reach the viewer's session, keys and storage: `allow-same-origin` (and top navigation or popups
    * that leave the sandbox) is removed from any `sandbox` the caller set, before `srcdoc` navigates.
+   * @param {any} iframe
+   * @param {any} built
+   * @param {{ origin?: any }} [options]
    */
   const mountPreviewIframe = (iframe, built, { origin } = {}) => {
     if (!iframe || !built?.srcdoc) return false;
@@ -984,8 +1022,9 @@ export function createOsBridge(session, {
       } catch (err) {
         if (err?.operationId || !/admin|not_found|unknown_method|forbidden|denied/iu.test(String(err?.message ?? err))) {
           if (err instanceof Error && Object.isExtensible(err)) {
-            err.operationId ??= operationId;
-            err.phase ??= 'submit';
+            const failure = /** @type {OperationError} */ (err);
+            failure.operationId ??= operationId;
+            failure.phase ??= 'submit';
           }
           throw err;
         }

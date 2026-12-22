@@ -44,6 +44,8 @@ const sparkle = () => {
  * A small "Ask" button that opens the chat about `context` (a `{ label, data }` or a function
  * returning one at click time). `onAsk(context)` replaces the page chat (a custom agent hand-off).
  * Without either a chat or `onAsk` the button stays hidden.
+ * @param {any} context
+ * @param {{ text?: string, title?: any, onAsk?: any }} [options]
  */
 export function askButton(context, { text = 'Ask', title, onAsk = null } = {}) {
   useStyle('ds-ask-style', STYLE);

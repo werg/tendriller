@@ -16,9 +16,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
-import { checkReducerModule, liveReducerState, logBindings, logTopics, publishReducers } from './reducer-publish.mjs';
-import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
 
 export const TEMPLATE_FILE = 'template.json';
 export const INSTANCE_FILE = 'instance.json';
@@ -154,6 +151,10 @@ export function builtinTemplatesDir(workspaceRoot) {
   return null;
 }
 
+/**
+ * @param {any} workspaceRoot
+ * @param {{ repoRoot?: any, builtinOnly?: boolean }} [options]
+ */
 function templateSearchRoots(workspaceRoot, { repoRoot, builtinOnly = false } = {}) {
   const roots = [];
   const resolvedWs = resolve(workspaceRoot);
@@ -192,6 +193,11 @@ export async function installedTemplateNames(root) {
   return [...new Set([...(await names(root)), ...(await names(join(root, '.install')))])].sort();
 }
 
+/**
+ * @param {any} workspaceRoot
+ * @param {any} name
+ * @param {{ repoRoot?: any, builtinOnly?: any }} [options]
+ */
 function findTemplateLocation(workspaceRoot, name, { repoRoot, builtinOnly } = {}) {
   for (const source of templateSearchRoots(workspaceRoot, { repoRoot, builtinOnly })) {
     const dir = installedTemplateDir(source.dir, name);
@@ -202,7 +208,11 @@ function findTemplateLocation(workspaceRoot, name, { repoRoot, builtinOnly } = {
   return null;
 }
 
-/** The manifests across repo (`.tendriller/templates/`), workspace (`templates/`), and built-in (`@tendriller/kit/templates/`), resolved through `extends`. */
+/**
+ * The manifests across repo (`.tendriller/templates/`), workspace (`templates/`), and built-in (`@tendriller/kit/templates/`), resolved through `extends`.
+ * @param {any} workspaceRoot
+ * @param {{ repoRoot?: any, builtinOnly?: any }} [options]
+ */
 export async function listTemplates(workspaceRoot, { repoRoot, builtinOnly } = {}) {
   const seen = new Set();
   const out = [];
@@ -285,6 +295,9 @@ async function resolveVirtualPreset(workspaceRoot, name, { repoRoot, builtinOnly
  * One template resolved through its `extends` chain across repo `.tendriller/templates/`
  * (higher precedence) and workspace `templates/`. Supports inline `presets` (`--preset <name>`
  * as well as `<base>-<preset>` aliases such as `session-review`).
+ * @param {any} workspaceRoot
+ * @param {any} name
+ * @param {{ repoRoot?: any, preset?: any, builtinOnly?: any, resolving?: any }} [options]
  */
 export async function loadTemplate(workspaceRoot, name, { repoRoot, preset, builtinOnly, resolving = new Set() } = {}) {
   if (typeof name !== 'string' || !NAME.test(name)) throw failure('template_unknown', 'Name a template with lowercase letters, digits and dashes; see tendril template list.');
@@ -342,7 +355,12 @@ export async function loadTemplate(workspaceRoot, name, { repoRoot, preset, buil
     digest: await templateDigest(workspaceRoot, chain, { chainDirs }) });
 }
 
-/** SHA-256 over the relative path and bytes of every file in every template of `chain`. */
+/**
+ * SHA-256 over the relative path and bytes of every file in every template of `chain`.
+ * @param {any} root
+ * @param {any} chain
+ * @param {{ chainDirs?: any }} [options]
+ */
 export async function templateDigest(root, chain, { chainDirs } = {}) {
   const hash = createHash('sha256');
   for (let i = 0; i < chain.length; i++) {
@@ -396,7 +414,7 @@ export function rawParams(flags) {
 }
 
 /** Replace `{{param}}` in a page-name pattern (plain text). */
-export const fillPattern = (pattern, params) => String(pattern).replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/gu, (match, key) => {
+export const fillPattern = (pattern, params) => String(pattern).replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/gu, (_match, key) => {
   const value = params[key];
   return value === undefined ? '' : Array.isArray(value) ? value.join(', ') : String(value);
 }).trim();
@@ -497,7 +515,12 @@ export async function instanceSource(template, instance, output) {
     manifest: manifest?.format === PAGE_MANIFEST_FORMAT ? manifest : null };
 }
 
-/** Scaffold a template: a manifest-only variant (`extendsName`) or a copy of another template's source (`from`), in workspace `templates/` or repo `.tendriller/templates/`. */
+/**
+ * Scaffold a template: a manifest-only variant (`extendsName`) or a copy of another template's source (`from`), in workspace `templates/` or repo `.tendriller/templates/`.
+ * @param {any} root
+ * @param {any} name
+ * @param {{ from?: any, extendsName?: any, title?: any, description?: any, repoRoot?: any }} [options]
+ */
 export async function scaffoldTemplate(root, name, { from, extendsName, title, description, repoRoot } = {}) {
   if (!NAME.test(name ?? '')) throw failure('template_name_invalid', 'Name the template with lowercase letters, digits and dashes (max 48).');
   const resolvedRepo = repoRoot ? resolve(repoRoot) : null;
@@ -532,6 +555,10 @@ export async function scaffoldTemplate(root, name, { from, extendsName, title, d
  * Copy a template's source into pages/<slug>/ as a source page (the npm kit's `setup.mjs new`, or an
  * ejected instance) and record where it came from in pages/<slug>/origin.json; its build
  * keeps those params. The folder must be empty apart from an instance.json being ejected.
+ * @param {any} root
+ * @param {any} slug
+ * @param {any} name
+ * @param {{ params?: Record<string, any>, resolved?: any, session?: any, repoRoot?: any }} [options]
  */
 export async function copyTemplateToPage(root, slug, name, { params: raw = {}, resolved, session, repoRoot } = {}) {
   const template = await loadTemplate(root, name, { repoRoot });
@@ -554,7 +581,12 @@ export async function ejectInstance(root, slug) {
     next: `pages/${slug}/ now holds its own source and no longer follows ${origin.template}; its build keeps the params in origin.json.` };
 }
 
-/** Template, version and instances for one template. */
+/**
+ * Template, version and instances for one template.
+ * @param {any} root
+ * @param {any} name
+ * @param {{ repoRoot?: any }} [options]
+ */
 export async function describeTemplate(root, name, { repoRoot } = {}) {
   const template = await loadTemplate(root, name, { repoRoot });
   const instances = (await listInstances(root)).filter(item => item.template === name)

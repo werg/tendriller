@@ -43,6 +43,7 @@ function ticks(min, max, count = 4) {
 /**
  * Render `series` ([{ name, points: [[x, y], ...] }]) as one chart. `kind` is line, area,
  * step (a burn-down) or bar. Returns a <figure> element.
+ * @param {{ title?: any, series?: any, kind?: string, unit?: string, width?: number, height?: number, yMin?: any, summary?: any, colors?: any, table?: boolean, dashed?: any[] }} options
  */
 export function renderChart({ title, series, kind = 'line', unit = '', width: requestedWidth = 640, height = 180, yMin, summary, colors = SERIES_COLORS, table = true, dashed = [] }) {
   ensureStyle();
@@ -168,7 +169,11 @@ export function renderChart({ title, series, kind = 'line', unit = '', width: re
   return figure;
 }
 
-/** Remaining work as a step line against total scope (dashed). */
+/**
+ * Remaining work as a step line against total scope (dashed).
+ * @param {any} points
+ * @param {{ width?: any, height?: number }} [options]
+ */
 export function renderBurndown(points, { width, height = 170 } = {}) {
   ensureStyle();
   if (!points.length) return renderChart({ title: 'Burn-down', series: [] });

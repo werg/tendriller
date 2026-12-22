@@ -43,6 +43,10 @@ export function nameLineText(state) {
   return state?.name ? { lead, name: state.name, anonymous: false } : { lead, name: `Anonymous${state?.alias ? ` · ${state.alias}` : ''}`, anonymous: true };
 }
 
+/**
+ * @param {any} container
+ * @param {{ call?: any, onChange?: (...args: any[]) => any, keep?: boolean, invite?: boolean, account?: boolean }} [options]
+ */
 export function mountNameLine(container, { call, onChange = () => {}, keep = false, invite = false, account = false } = {}) {
   useStyle('nl-style', STYLE);
   const root = el('div', { className: 'nl ds-toolbar' });

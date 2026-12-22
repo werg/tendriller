@@ -35,7 +35,7 @@ registerTourStep({
   body: 'Results others signed show at once, marked "not checked". Open "Who ran what" under the shared terminal, pick a result, and press Verify: your browser runs it again and compares.',
   available: ctx => Boolean(ctx.state().shellLast),
   run: ctx => ctx.openScene('terminal'),
-  done: (ctx, signal) => new Promise((resolve, reject) => {
+  done: (_ctx, signal) => new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
     const doc = globalThis.document;
     const onVerified = event => { if (['matched', 'overturned', 'nothing'].includes(event.detail?.outcome)) { stop(); resolve(); } };
     const stop = () => { doc.removeEventListener(TRUST_VERIFIED_EVENT, onVerified); signal?.removeEventListener?.('abort', aborted); };
@@ -104,6 +104,7 @@ export function whenText(ms, now = Date.now()) {
  * Verify, with progress and a plain answer, in `host`: a button that re-runs the target's signed
  * steps in this browser (`verify()`), shows the counters as they move, and says what it found.
  * `onDone(run)` lets the caller refresh its badge.
+ * @param {{ verify?: any, costs?: any, evidence?: any, signer?: any, name?: any, onDone?: (...args: any[]) => any, doc?: Document }} options
  */
 export function verifyControl({ verify, costs, evidence, signer, name, onDone = () => {}, doc = document }) {
   const progress = el(doc, 'p', { className: 'trust-progress', hidden: true });
@@ -127,6 +128,7 @@ export function verifyControl({ verify, costs, evidence, signer, name, onDone = 
 /**
  * "Check the proof again", hidden until the result's badge says it is proved: checks the proofs
  * behind it once more in this browser (`checkProof()`) and says whether they hold.
+ * @param {{ checkProof?: any, onDone?: (...args: any[]) => any, doc?: Document }} options
  */
 export function checkProofControl({ checkProof, onDone = () => {}, doc = document }) {
   const progress = el(doc, 'p', { className: 'trust-progress', hidden: true });
@@ -272,6 +274,8 @@ export function historyList(rows, { doc = document } = {}) {
  * kept result as a button that opens its provenance. `rows()` gives the terminal's journal rows,
  * `badgeOf(row, checking)` a row's badge, `open(row)` its provenance. Call `update()` when rows
  * change; it reads the badge only while the strip is shown.
+ * @param {any} host
+ * @param {{ rows?: any, badgeOf?: any, open?: any, visible?: (...args: any[]) => any, doc?: Document }} options
  */
 export function mountTrustStrip(host, { rows, badgeOf, open, visible = () => true, doc = document }) {
   installStyle(doc);
@@ -321,6 +325,7 @@ export function mountTrustStrip(host, { rows, badgeOf, open, visible = () => tru
  * "What my browser did": this session's counters in plain words, and each open window's steps by
  * how they are known. Read every `intervalMs` while the dialog is open, never otherwise.
  * `windows()` gives `[{ id, title, target }]`; `attestation(target)` the window's evidence.
+ * @param {{ costs?: any, attestation?: any, windows?: (...args: any[]) => any, name?: any, intervalMs?: number, onFigures?: (...args: any[]) => any, doc?: Document }} options
  */
 export function openBrowserWork({ costs, attestation, windows = () => [], name, intervalMs = 1500, onFigures = () => {}, doc = document }) {
   installStyle(doc);

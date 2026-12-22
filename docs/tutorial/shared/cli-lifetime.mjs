@@ -9,7 +9,7 @@ export function createCliLifetime({ runtime = process, flushTimeoutMs = 1000 } =
   };
   runtime.stdout.on('error', outputError); runtime.stderr.on('error', outputError);
   runtime.once('SIGINT', stop); runtime.once('SIGTERM', stop);
-  const flush = stream => new Promise((resolve, reject) => {
+  const flush = stream => new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
     let settled = false;
     const finish = cause => {
       if (settled) return;

@@ -10,7 +10,7 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
   adoptDesign(document);
   const initialMethod = parseMethod(requestedMethod);
   const continueLabel = flow === 'home' ? 'Skip for now' : `Skip and open ${destination}`;
-  const finish = new URL('/dashboard/access/finish', document.querySelector('meta[name="tendriller-service-origin"]').content);
+  const finish = new URL('/dashboard/access/finish', document.querySelector('meta[name="tendriller-service-origin"]').getAttribute('content'));
   finish.searchParams.set('flow', flow);
   if (flow !== 'home' && resume?.startsWith('enc:v1:') && resume.length <= 6000) finish.searchParams.set('resume', resume);
   const homeUrl = new URL(location.href);
@@ -26,7 +26,7 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
   const progress = el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot'));
   const controls = el('div.home-bounce-actions');
   const card = el('main.ds-card.home-first-run', progress, heading, status, controls, leaveLink);
-  const iconHref = document.querySelector('link[rel="icon"]')?.href;
+  const iconHref = document.querySelector('link[rel="icon"]')?.getAttribute('href');
   const brandMark = iconHref
     ? el('img', {
       src: iconHref,
@@ -91,7 +91,7 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
     // device opens, without running it before the choice is saved.
     const dashboard = document.querySelector('meta[name="home-dashboard-module"]');
     if (flow === 'home' && dashboard) {
-      document.head.append(el('link', {rel:'modulepreload', href:dashboard.content, fetchpriority:'low'}));
+      document.head.append(el('link', {rel:'modulepreload', href:dashboard.getAttribute('content'), fetchpriority:'low'}));
     }
     // Start the local owner while a new account finishes its recovery choice.
     // Key operations and passkey ceremonies still await the admitted Home device.

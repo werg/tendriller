@@ -20,6 +20,9 @@ const STYLE = `.tse-root{font-size:.9rem;line-height:1.45;display:grid;gap:12px}
 .tse-list code{font-size:.76rem;color:var(--ds-muted);overflow-wrap:anywhere}
 .tse-empty{margin:0;color:var(--ds-muted)}`;
 
+/**
+ * @param {{ root?: any, session?: any, sqlTopics?: any }} [options]
+ */
 export function mountSchemaExplorer({ root, session, sqlTopics } = {}) {
   if (!root || !session) return { refresh: async () => {}, destroy() {} };
   {

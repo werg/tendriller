@@ -9,6 +9,9 @@ const executeFile = promisify(execFile);
 const failure = (code, message) => Object.assign(Error(message), { code });
 const MAX_FRAME = 1024 * 1024;
 
+/**
+ * @param {{ remote: string, cwd: string, remoteAuthTokenEnv?: string, timeoutMs?: number, signal?: AbortSignal, execute?: (...args: any[]) => Promise<any>, WebSocketImpl?: any }} options
+ */
 export async function openCodexRpc({ remote, cwd, remoteAuthTokenEnv, timeoutMs = 30_000,
   signal, execute = executeFile, WebSocketImpl }) {
   signal?.throwIfAborted();
@@ -104,7 +107,7 @@ export async function openCodexRpc({ remote, cwd, remoteAuthTokenEnv, timeoutMs 
     });
   };
   try {
-    await new Promise((resolve, reject) => {
+    await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
       let timer;
       const onAbort = () => { clean(); reject(signal.reason); };
       const onError = () => { clean(); reject(failure('CODEX_RPC_TRANSPORT', 'Could not open the selected Codex endpoint.')); };

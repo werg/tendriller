@@ -85,6 +85,10 @@ function appendMetaChips(container, meta) {
   container.append(row);
 }
 
+/**
+ * @param {any} container
+ * @param {{ id?: any, title?: any, hint?: any }} options
+ */
 function section(container, { id, title, hint }) {
   const node = el('section', undefined, `sc-card sc-card-${id}`);
   node.id = id; node.setAttribute('aria-labelledby', `${id}-title`);
@@ -209,7 +213,11 @@ export function mountData(container, { title = 'Summary & checks' } = {}) {
   return { update: view => render(JSON.stringify(view.data ?? {}), view) };
 }
 
-/** Remote-control quick actions. `onControl(action)` signs a `sessionControl` message. */
+/**
+ * Remote-control quick actions. `onControl(action)` signs a `sessionControl` message.
+ * @param {any} container
+ * @param {{ onControl?: any, onConfirm?: any }} options
+ */
 export function mountControls(container, { onControl, onConfirm }) {
   ensureStyle();
   const card = section(container, { id: 'controls', title: 'Steer the agent', hint: 'Reaches the agent at its next step.' });
@@ -245,6 +253,8 @@ export function mountControls(container, { onControl, onConfirm }) {
 /**
  * Approvals and questions asked in the conversation (`askItems(feed)` as `view.decisions`). People
  * decide with `agentDecide` (`onDecide({ ref, decision, note })`); agents cannot (the reducer refuses).
+ * @param {any} container
+ * @param {{ onDecide?: any, hideWhenEmpty?: boolean }} [options]
  */
 export function mountDecisions(container, { onDecide, hideWhenEmpty = true } = {}) {
   ensureStyle();

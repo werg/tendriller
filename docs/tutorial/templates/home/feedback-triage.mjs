@@ -114,6 +114,7 @@ function escapeHtml(text) {
 
 /**
  * Mount the interactive Agent Feedback Triage panel into a Home admin tab or standalone page.
+ * @param {{ fetchJson?: any, patchJson?: any, toast?: (...args: any[]) => any, basePath?: string }} [options]
  */
 export function createFeedbackTriagePanel({
   fetchJson,

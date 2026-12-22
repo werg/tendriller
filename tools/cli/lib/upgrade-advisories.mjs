@@ -35,7 +35,11 @@ async function detectInstalledChronologVersion(workspace, versions) {
   return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
 }
 
-/** Read release advisories and their cut separately from the service-signed host feed. */
+/**
+ * Read release advisories and their cut separately from the service-signed host feed.
+ * @param {any} workspace
+ * @param {{ channelAdvisories?: any, refreshChannel?: boolean, versions?: any, fetcher?: any, signal?: AbortSignal, audiences?: any[], now?: any }} [options]
+ */
 export async function workspaceReleaseAdvisories(workspace, {
   channelAdvisories, refreshChannel = false, versions, fetcher, signal, audiences = ['agents', 'mcp'], now = Date.now(),
 } = {}) {
@@ -216,6 +220,8 @@ function formatUpstreamEntry(item) {
 
 /**
  * Collect structured sovereign upgrade advisories for a Tendriller workspace without throwing.
+ * @param {any} workspace
+ * @param {{ versions?: any, catchup?: any, channelAdvisories?: any, refreshChannel?: boolean, signal?: AbortSignal, checkTemplates?: boolean, checkUpstream?: boolean, upstreamInspections?: any, fetcher?: any }} [options]
  */
 export async function collectUpgradeAdvisories(workspace, {
   versions = null,

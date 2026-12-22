@@ -28,11 +28,12 @@ function formatRemaining(expiresAt) {
  *   "Try with my agent (24h)" (real hosted ephemeral fork), "Fork to my Tendriller" (starter: state / clean),
  *   and "Inspect source" (in-browser viewer over the page's verified Git source repository).
  * - On a public open-write page: offers a clean "Fork my own copy" + "Inspect source" action.
+ * @param {{ container?: any, session?: any, configuration?: PageConfiguration, openRead?: boolean, openWrite?: boolean, onStartLocalSandbox?: any, hasLocalSandboxEdits?: (...args: any[]) => any, onFork?: any, serviceOrigin?: any, pageId?: any }} [options]
  */
 export function mountPublicStarterBar({
   container = document.body,
   session,
-  configuration = {},
+  configuration = /** @type {PageConfiguration} */ ({}),
   openRead = false,
   openWrite = false,
   onStartLocalSandbox = null,
@@ -44,7 +45,7 @@ export function mountPublicStarterBar({
   let expiresAt = Number.isFinite(configuration.expiresAt) ? configuration.expiresAt : null;
   const isEphemeral = expiresAt !== null && expiresAt > 0;
   const pageEndpoint = configuration.page_url ? new URL('_tendril/', pageApiBase(configuration)) : null;
-  const forkPage = pageEndpoint && session?.extensions?.call ? createBrowserPageForkProvider({ session, configuration }) : null;
+  const forkPage = pageEndpoint && session?.extensions?.call ? createBrowserPageForkProvider({ session, configuration: /** @type {import('@tendriller/core/browser-forks').BrowserForkConfiguration} */ (configuration) }) : null;
   if (!openRead && !isEphemeral) return { unmount() {} };
   // The page log's content reads source blobs from the device or the log service, which the
   // repository verifies against their Git SHAs
@@ -225,7 +226,7 @@ export function mountPublicStarterBar({
       `;
       host.querySelector('[data-inspect]')?.addEventListener('click', openSourceInspector);
       host.querySelector('[data-keep]')?.addEventListener('click', async e => {
-        const btn = e.currentTarget;
+        const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
         btn.disabled = true;
         btn.textContent = 'Keeping...';
         try {

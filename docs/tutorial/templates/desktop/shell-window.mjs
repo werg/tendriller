@@ -444,7 +444,7 @@ export function createShellWindowMounter(ctx) {
               term.appendBlock({ command: cmd, text: 'Usage: cargo add <crate[@version]> [crate2 ...]', error: true, meta: 'cargo', promptLabel: beforePrompt });
               return;
             }
-            const [{ installCargoCrate }, { createSharedPkgStore }] = await Promise.all([
+            const [{ installCargoCrate, cargoAddLines }, { createSharedPkgStore }] = await Promise.all([
               loadPkgRegistry(),
               import('@tendriller/core/pkg-store'),
             ]);
@@ -454,9 +454,8 @@ export function createShellWindowMounter(ctx) {
             for (const spec of specs) {
               try {
                 const info = await installCargoCrate(os, spec, { pkgStore, onProgress: msg => report(msg) });
-                const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
-                lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (SHA-256 ${info.sha256.slice(0, 12)} verified -> ${info.vendorDir})`);
-                lines.push('  Updated /mnt/shared/Cargo.toml, Cargo.lock & .cargo/config.toml (offline Nix/Cargo ready)');
+                // The line says which check ran (the index's checksum, the store's entry, or none)
+                lines.push(...cargoAddLines(info));
               } catch (err) {
                 failed = true;
                 lines.push(`\x1b[31mcargo ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
@@ -472,7 +471,7 @@ export function createShellWindowMounter(ctx) {
           if (/^ll(?:\s|$)/u.test(execCmd)) execCmd = `ls -la${execCmd.slice(2)}`;
           else if (/^la(?:\s|$)/u.test(execCmd)) execCmd = `ls -a${execCmd.slice(2)}`;
           else if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
-          const extraEnv = { ...buildEnv(cmd) };
+          const extraEnv = /** @type {Record<string, string>} */ ({ ...buildEnv(cmd) });
           if (/\b(?:js|node)\b/u.test(cmd)) {
             const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
             if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
@@ -750,6 +749,12 @@ export function createShellWindowMounter(ctx) {
 
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
     // in the same operation; a shared window also records the job so peers attach to it.
+    /**
+     * @param {any} argv
+     * @param {any} raw
+     * @param {any} promptLabel
+     * @param {{ signal?: AbortSignal }} [options]
+     */
     async function startJob(argv, raw, promptLabel, { signal } = {}) {
       if (jobPidHere && jobRunning(jobPidHere)) {
         detached.delete(jobPidHere);
@@ -866,7 +871,7 @@ export function createShellWindowMounter(ctx) {
           jobPidHere = next.pid ?? null;
           procTopic = next.procTopic;
           if (hadLive && jobPidHere) {
-            toast(`Terminal attached to ${jobPidHere}.`, 'info');
+            toast(`Terminal attached to ${jobPidHere}.`);
           }
         }
         receive();

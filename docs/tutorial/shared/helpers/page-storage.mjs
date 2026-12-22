@@ -67,6 +67,7 @@ function namespaced(base, prefix) {
  * Open this page's storage for browser profile `profileId` (see the module comment). With a
  * page runtime (`globalThis.tendril` by default), the removal wipe also deletes these keys
  * and this tab's view id.
+ * @param {{ profileId?: any, runtime?: any }} [options]
  */
 export function openPageStorage({ profileId, runtime = globalThis.tendril } = {}) {
   if (typeof profileId !== 'string' || !profileId) throw TypeError('openPageStorage needs the browser profileId');

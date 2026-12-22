@@ -111,6 +111,10 @@ test('CLI deadline remains explicit when cancellation closes an in-flight sessio
   });
 });
 
+/**
+ * @param {any} t
+ * @param {(...args: any[]) => any} [respond]
+ */
 async function fixture(t, respond = () => undefined) {
   const root = ownedTempDir('tendril-guide-');
   const calls = [];

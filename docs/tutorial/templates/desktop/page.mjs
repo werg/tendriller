@@ -59,7 +59,7 @@ import { hasAccount, mayAuthor, showSignIn } from './visitor-access.mjs';
 import { desktopBuildClaims } from './build-note.mjs';
 import { focusesInput, mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar } from './key-bar.mjs';
-import { formatBytes, friendlyError, pendingSync, procFailureReason, showFailure, wheelhouseReader } from './friendly-failures.mjs';
+import { friendlyError, pendingSync, procFailureReason, showFailure, wheelhouseReader } from './friendly-failures.mjs';
 import { createActivityTracker, mountActivityHud } from '@tendriller/kit/helpers/activity-progress';
 import { loadSavedPrivateWindows, savePrivateWindows } from './private-windows.mjs';
 import { lazyModule } from './lazy-loader.mjs';
@@ -125,7 +125,8 @@ function mountLazyController(body, loader, label = 'Loading…', activity = null
   };
 }
 
-const $ = id => document.getElementById(id);
+/** @param {string} id @returns {PageElement} */
+const $ = id => /** @type {PageElement} */ (document.getElementById(id));
 const OS_TOPIC = 'os/desktop';
 const PROCS_TOPIC = 'proc-tree';
 const bytesToBase64 = bytes => {
@@ -156,12 +157,12 @@ const boot = async () => {
   mountActivityHud(activity);
   const bootActivity = activity.start('Chronolog OS', { detail: 'Connecting to workspace…' });
   let session, os, configuration, signInUrl, processStorage;
-  let terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
+  let terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   // Launches asked for before the workspace opens: their controls pulse and a toast offers Cancel (launch-queue.mjs)
   const startup = createLaunchQueue({
-    notify(id, button, cancel) {
+    notify(_id, button, cancel) {
       const name = button.querySelector('.app-name')?.textContent?.trim() || button.getAttribute('aria-label') || button.textContent.trim() || 'The app';
       return toast(`${name} opens as soon as the workspace is ready.`, { tone: 'info', duration: 10_000,
         actions: [{ text: 'Cancel', id: 'cancel-launch', onClick: () => { cancel(); showOpening(); } }] });
@@ -268,8 +269,6 @@ const boot = async () => {
   let localFocusedId = null;
   let forceTour = false;
   let autoDemoStarted = welcomeOnArrival;
-  let resolveInitialSnapshot = null;
-  const initialSnapshotReady = new Promise(resolve => { resolveInitialSnapshot = resolve; });
   const mounted = new Map();
 
   function ensureLocalSandboxBranch() {
@@ -278,6 +277,10 @@ const boot = async () => {
   // Anything the person opens or starts: the fork scene's warm (below) yields to it
   let yieldSceneWarm = () => {};
 
+  /**
+   * @param {any} updates
+   * @param {{ authorTimeMs?: number, signal?: AbortSignal }} [options]
+   */
   async function submitLocalProcBatch(updates, { authorTimeMs, signal } = {}) {
     yieldSceneWarm();
     const branch = await ensureLocalSandboxBranch();
@@ -332,12 +335,12 @@ const boot = async () => {
     }
   }
   const localClock = processScheduler({
-    dispatch:(args,signal,topic)=>dispatchWake(args,true,topic),
+    dispatch:(args,_signal,topic)=>dispatchWake(args,true,topic),
     onError:e=>console.warn('Private continuation',e.message)
   });
   const sharedClock = processScheduler({
     delay:450,
-    dispatch:(args,signal,topic)=>dispatchWake(args,false,topic),
+    dispatch:(args,_signal,topic)=>dispatchWake(args,false,topic),
     onError:e=>{if(!/continuation_fenced|deadline_not_due|terminated/.test(e.message))console.warn('Shared continuation',e.message);}
   });
   // The shared processes whose windows this tab shows (syncWindows keeps it).
@@ -668,7 +671,6 @@ const boot = async () => {
 
   let remotePeerCount = 0;
   let remoteAgentCount = 0;
-  let revision;
 
   // Who is here: the page's one presence (`session.presence`, read with the kit's
   // helpers/presence.mjs). This device publishes who it is and what it is doing; Chronolog
@@ -1339,7 +1341,7 @@ const boot = async () => {
         titlebar.draggable = true;
         titlebar.title = 'Drag onto the other pane to swap · double-click to maximize';
         titlebar.ondragstart = ev => {
-          if (ev.target.closest('button')) { ev.preventDefault(); return; }
+          if (/** @type {Element} */ (ev.target).closest('button')) { ev.preventDefault(); return; }
           dragWinId = win.id;
           ev.dataTransfer?.setData('text/chronolog-win', win.id);
           if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
@@ -1355,7 +1357,7 @@ const boot = async () => {
           el.classList.add('drag-over');
         });
         el.addEventListener('dragleave', ev => {
-          if (!el.contains(ev.relatedTarget)) clearDrop(el);
+          if (!el.contains(/** @type {Node} */ (ev.relatedTarget))) clearDrop(el);
         });
         el.addEventListener('drop', ev => {
           const side = dropSide(el, ev.clientX);
@@ -1490,7 +1492,7 @@ const boot = async () => {
         };
         maxBtn.onclick = toggleMaximize;
         titlebar.ondblclick = ev => {
-          if (ev.target.closest('button')) return;
+          if (/** @type {Element} */ (ev.target).closest('button')) return;
           toggleMaximize();
         };
         const closeBtn = document.createElement('button');
@@ -2150,6 +2152,12 @@ const boot = async () => {
     queuedControls.add(card.id);
   }
 
+  /**
+   * @param {string} id
+   * @param {string} title
+   * @param {string} kind
+   * @param {{ replaces?: string, appName?: string, app?: { id?: string }, branch?: { app?: string }, [key: string]: any }} [options]
+   */
   function openLocalWorkspaceApp(id, title, kind, { replaces, ...extra } = {}) {
     yieldSceneWarm();
     // A window that replaces another, like a game chosen in Puzzles, takes its place.
@@ -2217,12 +2225,12 @@ const boot = async () => {
     // A game with seats opens shared whenever this visitor may write: it has no private mode
     shared: ({ force = false } = {}) => (force ? canWrite() : sharedScope()) ? gui : null,
     page: pageId,
-    open(...args) {
+    open(id, title, kind, options) {
       forceTour = false;
-      if (args[3].branch?.recovery) localLayout = 'focus';
-      else if (args[3].source) localLayout = 'grid';
-      openLocalWorkspaceApp(...args);
-      const appName = args[3]?.appName ?? args[3]?.app?.id ?? args[3]?.branch?.app ?? null;
+      if (options.branch?.recovery) localLayout = 'focus';
+      else if (options.source) localLayout = 'grid';
+      openLocalWorkspaceApp(id, title, kind, options);
+      const appName = options?.appName ?? options?.app?.id ?? options?.branch?.app ?? null;
       if (appName) prefetchAppWarmTemplate(appName, { mode: 'private' });
     },
     close(id) {
@@ -2520,8 +2528,8 @@ const boot = async () => {
     syncWindows();
   };
 
-  const dock = mountDesktopDock({ getOs: () => os, canWrite, launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
-    wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError,
+  const dock = mountDesktopDock({ getOs: () => os, launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
+    openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, reportError,
     openConnectAgent,
     // The palette lists "· private" rows for launchers that can also open privately here
     openPrivately: button => (sharedScope() && privateLaunch(button) ? () => launchPrivately(button) : null),
@@ -2533,7 +2541,7 @@ const boot = async () => {
       toast(`Switched to ${next} theme`, { tone: 'ok' });
     },
     showDesktop,
-    getTour: () => forceTour, setTour: value => { forceTour = value; }, setFocused: id => { localFocusedId = id; },
+    setTour: value => { forceTour = value; },
     getWindows: allWindows,
     onFullscreenToggle: fitVisibleWindows,
     toggleLayout: () => { localLayout = localLayout === 'focus' ? 'grid' : 'focus'; syncWindows(); fitVisibleWindows(); },
@@ -2586,7 +2594,7 @@ const boot = async () => {
   const closeCtxMenu = () => { if (ctxMenu && !ctxMenu.hidden) ctxMenu.hidden = true; };
   if (ctxMenu) {
     desktop.addEventListener('contextmenu', ev => {
-      if (ev.target.closest('.wm-window, input, textarea, [contenteditable]')) return;
+      if (/** @type {Element} */ (ev.target).closest('.wm-window, input, textarea, [contenteditable]')) return;
       ev.preventDefault();
       ctxMenu.hidden = false;
       const rect = ctxMenu.getBoundingClientRect();
@@ -2597,7 +2605,7 @@ const boot = async () => {
       ctxMenu.querySelector('button')?.focus?.({ preventScroll: true });
     });
     ctxMenu.addEventListener('click', ev => {
-      const btn = ev.target.closest('button[data-ctx]');
+      const btn = /** @type {Element} */ (ev.target).closest('button[data-ctx]');
       if (!btn) return;
       const act = btn.dataset.ctx;
       closeCtxMenu();
@@ -2610,7 +2618,7 @@ const boot = async () => {
       else if (act === 'welcome') openWelcome();
     });
     document.addEventListener('pointerdown', ev => {
-      if (!ctxMenu.hidden && !ctxMenu.contains(ev.target)) closeCtxMenu();
+      if (!ctxMenu.hidden && !ctxMenu.contains(/** @type {Node} */ (ev.target))) closeCtxMenu();
     }, true);
     document.addEventListener('keydown', ev => {
       if (ev.key === 'Escape' && !ctxMenu.hidden) { ev.preventDefault(); closeCtxMenu(); }
@@ -2666,7 +2674,7 @@ const boot = async () => {
     const button = $(id);
     if (button && !button.hidden) button.disabled = false;
   }
-  for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = false;
+  for (const launch of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('[data-quick-exp="pi"]'))) launch.disabled = false;
   $('welcome').addEventListener('welcomechange', syncWindows);
   syncWindows();
   performance.mark('desktop.interactive');
@@ -2699,7 +2707,7 @@ const boot = async () => {
     activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
     window.tendril?.transport?.install?.(attachment.session);
-    ({terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
+    ({terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
     // Internet access for this account's own programs: asked here, fetched by this browser.
     const httpOrigins = runtime.rememberedOrigins(processStorage.storage);
@@ -2752,7 +2760,7 @@ const boot = async () => {
       writeTopics: ['db', 'source', 'wm', 'mail', 'sudo'], domain: resolveDesktopDomain(session),
     });
     admissionCache = createAdmissionCache(session);
-    shellWarmer = createShellWarmer({ session, os, savesData, onError: backgroundError });
+    shellWarmer = createShellWarmer({ session, savesData, onError: backgroundError });
     prefetchProcess = createProcessPrefetcher(session, { savesData, onError: backgroundError });
     // Owner/admin inline Welcome copy editor backed by admin-only /system/welcome-copy.json (vfs:admin_only).
     if ($('welcome')) {
@@ -2798,7 +2806,7 @@ const boot = async () => {
       list: async mode => Object.fromEntries((mode === 'private' ? localProcesses() : sharedProcesses()).map(p => [p.pid, p])),
       deviceKey: () => session?.publicKeyHex ?? null,
       // Bytes of the Python image and packages a cold kernel start downloads (shown under the cell).
-      onContentProgress: (mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
+      onContentProgress: (_mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
       signals: session.signals ?? null,
       autoCoprocess: () => canWrite(),
       // A cell's badge, as the terminal's: who signed it, whether this tab ran it, what was checked
@@ -2809,6 +2817,9 @@ const boot = async () => {
         const b = await desktopTrust.runBadge({ signerKey, factId, mine: mine || mode === 'private', output });
         return { state: b.state, label: b.text, tone: b.tone, detail: b.detail, signer: b.signers };
       },
+      // The notebook asks for its badges again when this browser checks something (a Verify, a proof)
+      // or the log folds a step it ran, checked or proved: the answers read that evidence (notebook-host.mjs)
+      checks: { costs: () => demand.costs(), onChecked: fn => demand.onChecked(fn) },
       async read(mode, pid) {
         const readOne = async (topic, queryFn) => {
           try { return slimProcessRecord(await queryFn(topic)); }
@@ -2861,7 +2872,7 @@ const boot = async () => {
         onError: error => {
           console.warn('Network access:', error);
           const plain = friendlyError(error);
-          toast(plain ? `${plain.title} ${plain.next}` : `Network access failed: ${error?.message ?? error}`, { tone: 'warn', ms: 6000 });
+          toast(plain ? `${plain.title} ${plain.next}` : `Network access failed: ${error?.message ?? error}`, { tone: 'warn', duration: 6000 });
         } });
       const initialOwner = names?.account || session.publicKeyHex;
       if (initialOwner) egress.setOwner(initialOwner);
@@ -2869,7 +2880,7 @@ const boot = async () => {
       window.addEventListener('pagehide', () => egress?.stop?.());
     }).catch(err => console.warn('Network access setup failed:', err));
     egressList.hidden = false;
-    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity,windowOf:id=>snapshot.wm?.list?.find(w=>w.id===id)??null,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       pictures: configuration.privateLog === false,
       contentVisibility: configuration.privateLog === true ? 'private' : 'public',
@@ -3030,7 +3041,7 @@ const boot = async () => {
       readView: () => session.readView(),
     }, derive, {
       pauseWhenHidden: true,
-      onError(err) {
+      onError(/** @type {Error} */ err) {
         if (!workspaceReady && /UNKNOWN_TOPIC:/u.test(String(err?.message ?? err))) return;
         console.error('Desktop snapshot failed', err);
         if (!workspaceReady) showOpening('workspace sync interrupted');
@@ -3060,7 +3071,6 @@ const boot = async () => {
         snapshot = snap.value;
         if (changedAuthority) void refreshAccess().catch(warnOn('Refreshing workspace access'));
         egress?.setTrees(snapshot.trees);
-        revision = snap.revision;
         index.record(snapshot.wm?.list);
         together?.changed();
         notebookKernel?.notifyProcessChange?.();
@@ -3123,10 +3133,6 @@ const boot = async () => {
               }
             } catch {}
           });
-        }
-        if (resolveInitialSnapshot && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
-          resolveInitialSnapshot();
-          resolveInitialSnapshot = null;
         }
         // Resolve scope (`private` vs `shared`) first so initial room meta, windows, and chat
         // hydrate with the live Shared Room state on reload and cold latecomer joins.
@@ -3276,7 +3282,6 @@ const boot = async () => {
     syncWindows();
     renderStatus();
     await initialDesktopSnapshot(live, session);
-    if (resolveInitialSnapshot) { resolveInitialSnapshot(); resolveInitialSnapshot = null; }
   } catch (error) {
     bootActivity.done();
     if (workspaceReady) { reportError(error); return; }
