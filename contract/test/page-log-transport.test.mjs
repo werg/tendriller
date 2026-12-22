@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAgentClient } from '../client.mjs';
+import { TOKEN, PAGE } from './support/fake-hub.mjs';
+
+const service = 'https://service.test', pageUrl = `https://${PAGE}.pages.test/s/${'a'.repeat(26)}/`;
+const path = `/api/agent/pages/${PAGE}/log`, bare = `https://pages.test${path}`, own = `${service}${path}`;
+const refused = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+
+/** A network: `hosts[hostname]` answers, or throws as an unreachable host does. */
+function network(hosts, agentLogUrls = [bare, own]) {
+  const calls = [];
+  const fetch = async (input, init = {}) => {
+    const url = new URL(input), headers = new Headers(init.headers);
+    calls.push({ host: url.hostname, path: url.pathname, token: headers.get('Authorization'), redirect: init.redirect, method: init.method ?? 'GET' });
+    if (url.href === `${own}/page`) return Response.json({ logId: null, ...(agentLogUrls ? { agentLogUrls } : {}) });
+    const answer = hosts[url.hostname];
+    if (!answer) throw refused();
+    return answer(url, init);
+  };
+  const routes = [];
+  const page = createAgentClient({ service, token: TOKEN }, { fetch }).page(PAGE);
+  return { calls, routes, transport: page.logTransport({ pageUrl, onRoute: value => routes.push(value) }) };
+}
+const ok = url => Response.json({ from: url.hostname });
+const pull = transport => transport.fetch(`${pageUrl}_tendril/log/pullAfter?a=1`, { method: 'GET' });
+
+test('the page host is used while it answers, and never sees the token', async () => {
+  const { transport, calls, routes } = network({ [`${PAGE}.pages.test`]: ok, 'pages.test': ok, 'service.test': ok });
+  assert.deepEqual(await (await pull(transport)).json(), { from: `${PAGE}.pages.test` });
+  assert.deepEqual(await transport.check(), { reachable: true, route: null });
+  assert.deepEqual(calls.map(call => [call.host, call.token]), [[`${PAGE}.pages.test`, null], [`${PAGE}.pages.test`, null]]);
+  assert.deepEqual(routes, []);
+});
+
+test('an error answer from the page host is the answer, not a reason to move', async () => {
+  const { transport, routes } = network({ [`${PAGE}.pages.test`]: () => new Response('{}', { status: 503 }), 'pages.test': ok });
+  assert.equal((await pull(transport)).status, 503);
+  assert.deepEqual(await transport.check(), { reachable: false, route: null, status: 503 });
+  assert.deepEqual(routes, []);
+});
+
+test('a filter that answers with its own web page counts as an unreachable host', async () => {
+  const page = () => new Response('<h1>Blocked by policy</h1>', { status: 403, headers: { 'Content-Type': 'text/html' } });
+  const { transport, routes } = network({ [`${PAGE}.pages.test`]: page, 'pages.test': page, 'service.test': ok });
+  assert.deepEqual(await (await pull(transport)).json(), { from: 'service.test' });
+  assert.deepEqual(routes, [{ route: own, reason: 'HTTP 403' }]);
+  const nowhere = network({ [`${PAGE}.pages.test`]: page, 'pages.test': page });
+  assert.deepEqual(await nowhere.transport.check(), { reachable: false, route: null, status: 403 });
+});
+
+test('a refused page host moves the log to the bare pages domain, with the token, and stays there', async () => {
+  const { transport, calls, routes } = network({ 'pages.test': ok, 'service.test': ok });
+  const answers = await Promise.all([pull(transport), pull(transport), pull(transport)]);
+  assert.deepEqual(await Promise.all(answers.map(answer => answer.json())), Array(3).fill({ from: 'pages.test' }));
+  assert.equal(calls.filter(call => call.path === `${path}/page`).length, 1, 'concurrent calls find the route once');
+  assert.deepEqual(routes, [{ route: bare, reason: 'ECONNREFUSED' }]);
+  assert.equal(transport.route, bare);
+  const before = calls.length;
+  await pull(transport);
+  assert.deepEqual(calls.slice(before), [{ host: 'pages.test', path: `${path}/pullAfter`, token: `Bearer ${TOKEN}`, redirect: 'manual', method: 'GET' }]);
+  assert.deepEqual(await transport.check(), { reachable: true, route: bare });
+});
+
+test('a bare domain that only redirects, serves a web page, or is refused, leaves the service origin', async () => {
+  for (const apex of [undefined, () => new Response('<h1>Parked</h1>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url => new Response(null, { status: 308, headers: { Location: `${service}${url.pathname}` } })]) {
+    const { transport, routes } = network({ ...(apex ? { 'pages.test': apex } : {}), 'service.test': ok });
+    assert.deepEqual(await (await pull(transport)).json(), { from: 'service.test' });
+    assert.deepEqual(routes.map(value => value.route), [own]);
+  }
+});
+
+test('with no address left the caller hears the page host’s own failure', async () => {
+  for (const { transport } of [network({}), network({ 'service.test': ok }, null)]) {
+    await assert.rejects(pull(transport), (/** @type {any} */ error) => error.cause?.code === 'ECONNREFUSED');
+    assert.deepEqual(await transport.check(), { reachable: false, route: null, reason: 'ECONNREFUSED' });
+  }
+});
+
+test('the token goes only to this page’s log path on the service or on the domain the page lives under', async () => {
+  const other = 'b'.repeat(12), any = { 'evil.test': ok, 'pages.test': ok, 'service.test': ok, 'test': ok };
+  for (const url of [`https://evil.test${path}`, `http://pages.test${path}`, `https://pages.test:8443${path}`, `https://pages.test/api/agent/pages/${other}/log`,
+    `https://pages.test/api/agent/pages/${PAGE}`, `${bare}?x=1`, `https://user:pw@pages.test${path}`, 'not a url', 7]) {
+    const { transport, calls } = network(any, /** @type {any} */ ([url]));
+    await assert.rejects(pull(transport), { message: 'fetch failed' }, String(url));
+    assert.deepEqual(calls.filter(call => call.token && call.path !== `${path}/page`), [], String(url));
+  }
+});
+
+test('an address that stops answering gives way to the page host again', async () => {
+  const hosts = { 'pages.test': ok };
+  const { transport } = network(hosts);
+  await pull(transport);
+  assert.equal(transport.route, bare);
+  delete hosts['pages.test'];
+  hosts[`${PAGE}.pages.test`] = ok;
+  assert.deepEqual(await (await pull(transport)).json(), { from: `${PAGE}.pages.test` });
+  assert.equal(transport.route, null);
+});
+
+test('an address that starts answering with a filter page is left, and a redirect never counts as the log', async () => {
+  const blocked = () => new Response('<h1>Blocked</h1>', { status: 403, headers: { 'Content-Type': 'text/html' } });
+  const hosts = { 'pages.test': ok, 'service.test': ok }, { transport } = network(hosts);
+  await pull(transport);
+  assert.equal(transport.route, bare);
+  hosts['pages.test'] = () => Response.json({ error: 'FORBIDDEN' }, { status: 403 });
+  assert.equal((await pull(transport)).status, 403, 'an error of the log itself is an answer');
+  hosts['pages.test'] = blocked;
+  assert.deepEqual(await (await pull(transport)).json(), { from: 'service.test' });
+  assert.equal(transport.route, own);
+  // A captive portal sends the page host's callers to its own sign-in page
+  const portal = () => new Response(null, { status: 302, headers: { Location: 'https://portal.test/login' } });
+  const captive = network({ [`${PAGE}.pages.test`]: portal });
+  assert.deepEqual(await captive.transport.check(), { reachable: false, route: null, status: 302 });
+  assert.equal(captive.calls[0].redirect, 'manual');
+  assert.equal((await network({ [`${PAGE}.pages.test`]: portal, 'pages.test': ok }).transport.check()).route, bare);
+});
+
+test('one caller giving up does not end the search the others wait on', async () => {
+  let open = () => {};
+  const gate = new Promise(resolve => { open = () => resolve(undefined); });
+  const slow = async (url, init) => { await Promise.race([gate, new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true }))]); return ok(url); };
+  const { transport } = network({ 'pages.test': slow, 'service.test': ok }), leaving = new AbortController();
+  const first = transport.fetch(`${pageUrl}_tendril/log/pullAfter?a=1`, { method: 'GET', signal: leaving.signal });
+  const second = pull(transport);
+  setTimeout(() => leaving.abort(Error('left')), 20);
+  await assert.rejects(first, { message: 'left' });
+  open();
+  assert.deepEqual(await (await second).json(), { from: 'pages.test' });
+  assert.equal(transport.route, bare);
+});
+
+test('an aborted call is not retried', async () => {
+  const { transport, calls } = network({ 'pages.test': ok });
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(transport.fetch(`${pageUrl}_tendril/log/info`, { method: 'POST', body: '[]', signal: controller.signal }));
+  assert.equal(calls.length, 1);
+});
