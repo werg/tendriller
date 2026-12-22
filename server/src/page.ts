@@ -42,7 +42,7 @@ import { etagMatches } from "./immutable-cache";
 import { requestTiming } from "./server-timing";
 import { clearPageSessionCookieHeader } from "./accounts/local-auth";
 import { archivedError, autoRestore, hostDataDeleted, isArchived, noteActivity } from "./page-archive";
-import { ephemeralExpiry, keepLocal } from "./lifetime";
+import { ephemeralExpiry } from "./lifetime";
 import { handleCloudAgent } from './cloud-agent';
 
 /**
@@ -257,12 +257,6 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     return json(await purgeTransitoryChildren(t.env, principal.accountId, t.tid), 200, { 'Cache-Control': 'no-store' });
   }
   if (sub === 'room-meta') return handleRoomMeta(t, req, principal);
-  // The page-origin form of the owner's lifecycle actions (page-lifecycle.ts): its lifetime, and `keep`.
-  if ((sub === 'lifecycle' && m === 'GET') || (sub === 'lifecycle/keep' && m === 'POST')) {
-    if (!allows(principal, 'page.owner') || !principal.accountId) throw new HttpError(403, 'owner_required', 'Only the page owner can change its lifetime.');
-    if (m === 'GET') return json({ lifetime: t.db.get<string>('lifetime', 'ad_hoc'), expiresAt: ephemeralExpiry(t) }, 200, { 'Cache-Control': 'no-store' });
-    return json(await keepLocal(t, `owner:${principal.accountId}`), 200, { 'Cache-Control': 'no-store' });
-  }
   if (sub === 'manage') {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleManagement(t, req, base, principal);
