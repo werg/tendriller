@@ -58,6 +58,10 @@ export function bootRetryDelay(attempt, random = Math.random) {
 /** Whether a boot download failure may succeed by itself later. */
 export const transientBootError = error => error?.transient === true;
 
+/**
+ * @param {any} message
+ * @param {{ code?: any, status?: any, transient?: any, cause?: any, limit?: any, retryAfterMs?: any }} options
+ */
 const failure = (message, { code, status, transient, cause, limit, retryAfterMs }) =>
   Object.assign(Error(message), {
     code, transient,
@@ -110,7 +114,13 @@ export async function fetchBootResponse(url, init = {}, { fetch: fetchImpl = glo
   throw failure(`${url} answered ${response.status}`, { code: transient ? 'host_unavailable' : 'boot_resource_refused', status: response.status, transient });
 }
 
-/** One attempt at a JSON boot resource; a body that does not parse (truncated) is transient. */
+/**
+ * One attempt at a JSON boot resource; a body that does not parse (truncated) is transient.
+ * @param {any} url
+ * @param {RequestInit} [init]
+ * @param {{ fetch?: any }} [options]
+ * @returns {Promise<any>}
+ */
 export async function fetchBootJsonOnce(url, init = {}, options = {}) {
   const response = await fetchBootResponse(url, init, options);
   let text;
@@ -145,7 +155,7 @@ export function createBootNotice(doc = globalThis.document) {
 }
 
 function wait(ms, signal) {
-  return new Promise((resolve, reject) => {
+  return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
     const done = () => { clearTimeout(timer); globalThis.removeEventListener?.('online', done); signal?.removeEventListener('abort', aborted); resolve(); };
     const aborted = () => { clearTimeout(timer); globalThis.removeEventListener?.('online', done); reject(signal.reason); };
     const timer = setTimeout(done, ms);
@@ -158,6 +168,8 @@ function wait(ms, signal) {
  * Fetch a JSON boot resource, retrying transient failures until it arrives or `signal` aborts.
  * `onRetry({ attempt, delayMs, error })` reports each wait; `notice` (default: the page's boot
  * notice, `null` for none) shows the countdown. Permanent failures (404, other 4xx) reject.
+ * @param {any} url
+ * @param {{ signal?: AbortSignal, onRetry?: any, notice?: any, fetch?: any, random?: any }} [options]
  */
 export async function fetchBootJson(url, { signal, onRetry, notice = createBootNotice(), fetch: fetchImpl, random } = {}) {
   for (let attempt = 1; ; attempt++) {
@@ -179,7 +191,11 @@ export async function fetchBootJson(url, { signal, onRetry, notice = createBootN
   }
 }
 
-/** The page's public `configuration.json` (next to the page module unless `url` says otherwise), retried as above. */
+/**
+ * The page's public `configuration.json` (next to the page module unless `url` says otherwise), retried as above.
+ * @param {{ url?: string | URL, signal?: AbortSignal, onRetry?: any, notice?: any, fetch?: any, random?: any }} [options]
+ * @returns {Promise<PageConfiguration>}
+ */
 export function loadPublicConfiguration({ url = new URL('./configuration.json', globalThis.document?.baseURI ?? globalThis.location?.href), ...options } = {}) {
   const privConfig = globalThis.__TENDRIL_PRIVATE__?.configuration;
   const href = typeof url === 'string' ? url : url?.href ?? '';

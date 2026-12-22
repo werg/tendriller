@@ -36,16 +36,19 @@ async function pageSalt(logId) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`tendriller/keyring/v1${logId}`)));
 }
 
-/** A page-scope ceremony button: the passkey's RP ID is this page's own host. */
+/**
+ * A page-scope ceremony button: the passkey's RP ID is this page's own host.
+ * @param {PasskeyButtonOptions} options
+ */
 function pagePasskeyButton({ mode, logId, label, onSecret, onError, onNeedCreate }) {
   const node = document.createElement('button');
   node.type = 'button';
   node.className = 'passkey-button';
   node.textContent = label ?? TEXT[mode];
   let step = 'get', busy = false;
-  const first = credential => credential?.getClientExtensionResults?.().prf?.results?.first ?? null;
-  const get = async () => first(await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)),
-    rpId: location.hostname, userVerification: 'required', extensions: { prf: { eval: { first: await pageSalt(logId) } } } } }));
+  const first = (/** @type {PublicKeyCredential | null} */ credential) => credential?.getClientExtensionResults?.().prf?.results?.first ?? null;
+  const get = async () => first(/** @type {PublicKeyCredential | null} */ (await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)),
+    rpId: location.hostname, userVerification: 'required', extensions: { prf: { eval: { first: await pageSalt(logId) } } } } })));
   const create = async () => {
     const credential = await navigator.credentials.create({ publicKey: {
       rp: { id: location.hostname, name: document.title || location.hostname },
@@ -54,7 +57,7 @@ function pagePasskeyButton({ mode, logId, label, onSecret, onError, onNeedCreate
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -8 }, { type: 'public-key', alg: -257 }],
       authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
       extensions: { prf: { eval: { first: await pageSalt(logId) } } } } });
-    const prf = credential?.getClientExtensionResults?.().prf;
+    const prf = /** @type {PublicKeyCredential | null} */ (credential)?.getClientExtensionResults?.().prf;
     if (prf?.results?.first) return prf.results.first;
     return prf?.enabled === false ? null : get();
   };
@@ -80,7 +83,17 @@ function pagePasskeyButton({ mode, logId, label, onSecret, onError, onNeedCreate
   return { element: node, close() {} };
 }
 
-/** An account-scope ceremony: the service's broker iframe renders the button and runs the ceremony. */
+/**
+ * The options a passkey button takes: `mode` `setup` or `unlock`, the page's `logId`, the
+ * `onSecret(secretHex, scope)` and `onError(code, error?)` callbacks, `onNeedCreate` (setup, no
+ * passkey yet), and the broker's `onUnsupported` (account scope).
+ * @typedef {{ mode: 'setup' | 'unlock', logId: string, label?: string, onSecret: (secretHex: string, scope: 'account' | 'page') => unknown, onError?: (code: string, error?: unknown) => void, onNeedCreate?: () => void, onUnsupported?: () => void, scope?: 'account' | 'page', serviceOrigin?: string }} PasskeyButtonOptions
+ */
+
+/**
+ * An account-scope ceremony: the service's broker iframe renders the button and runs the ceremony.
+ * @param {PasskeyButtonOptions & { serviceOrigin: string }} options
+ */
 function brokerPasskeyButton({ mode, serviceOrigin, logId, label, onSecret, onError, onUnsupported, onNeedCreate }) {
   const origin = new URL(serviceOrigin).origin;
   const frame = document.createElement('iframe');
@@ -116,6 +129,7 @@ function brokerPasskeyButton({ mode, serviceOrigin, logId, label, onSecret, onEr
  * A passkey button for `mode` `setup` (an administrator device registers the keyring) or `unlock`
  * (a waiting device lets itself in). `onSecret(secretHex, scope)` receives the page's keyring
  * secret; pass it straight to `admission.keyring.enroll` / `admission.keyring.unlock` and keep no copy.
+ * @param {PasskeyButtonOptions} options
  */
 export function passkeyButton({ scope = 'account', serviceOrigin, ...options }) {
   return scope === 'account' && serviceOrigin ? brokerPasskeyButton({ serviceOrigin, ...options }) : pagePasskeyButton(options);

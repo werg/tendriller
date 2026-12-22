@@ -53,7 +53,7 @@ export async function connectHostedMcpGrant({
 }) {
   if (!runtime?.identity?.base || !runtime?.identity?.page) throw Error('Tendriller runtime identity is required');
   if (!grantId || !wrapPublicKey) throw Error('OAuth grantId and wrapPublicKey are required');
-  const applicationId = session?.applicationId ?? runtime.application?.id;
+  const applicationId = session?.applicationId ?? runtime.application?.selection?.id;
   if (!applicationId) throw Error('Application ID unavailable');
   const exported = await createHostedIdentity({ pageId: runtime.identity.page, applicationId, grantId, wrapPublicKey });
   const res = await fetchImpl(`${runtime.identity.base}_tendril/mcp/connect`, {

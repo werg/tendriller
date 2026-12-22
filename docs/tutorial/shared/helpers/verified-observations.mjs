@@ -34,6 +34,10 @@ export function observationStatusLabel(state) {
 /**
  * Call `listener(state)` with a connection's state now and whenever this device's evidence
  * changes (a follower took a delivery, a packet was received). Returns `stop()`.
+ * @param {any} session
+ * @param {any} name
+ * @param {any} listener
+ * @param {{ onError?: (...args: any[]) => any }} [options]
  */
 export function watchObservation(session, name, listener, { onError = () => {} } = {}) {
   let stopped = false, running = null, again = false;
@@ -52,6 +56,10 @@ export function watchObservation(session, name, listener, { onError = () => {} }
  * Render a connection into `element`: a status badge, the result (`render(value)` gives text or a
  * node; JSON by default), how many signed facts it covers, and a "Check again" button that polls
  * the source page now. Returns `stop()`.
+ * @param {HTMLElement} element
+ * @param {any} session
+ * @param {string} name
+ * @param {{ render?: (value: any) => any, title?: string | null }} [options]
  */
 export function mountObservation(element, session, name, { render = value => JSON.stringify(value), title = null } = {}) {
   const doc = element.ownerDocument ?? globalThis.document;
@@ -65,7 +73,7 @@ export function mountObservation(element, session, name, { render = value => JSO
     if (state.result?.present) {
       const rendered = render(state.result.value);
       const body = make('div', 'tendril-observation-result');
-      if (rendered && typeof rendered === 'object' && 'nodeType' in rendered) body.append(rendered); else body.textContent = String(rendered);
+      if (rendered !== null && typeof rendered === 'object' && 'nodeType' in rendered) body.append(/** @type {Node} */ (rendered)); else body.textContent = String(rendered);
       element.append(body);
     } else if (state.result && !state.result.present) element.append(make('div', 'tendril-observation-result', 'Nothing there yet'));
     if (state.coverage) {
@@ -90,6 +98,9 @@ export async function shareObservation(session, name, options = {}) {
  * Download export `name`'s packet as `<name>.observation.json` for anyone to verify. `evidence`
  * (`'replay'`, `'proof'` or `'attested'`) names the kind; by default the export's own (a proof for a
  * proved export).
+ * @param {any} session
+ * @param {any} name
+ * @param {{ filename?: string, evidence?: any }} [options]
  */
 export async function downloadObservation(session, name, { filename = `${name}.observation.json`, evidence } = {}) {
   const shared = await session.observations.share(name, evidence === undefined ? {} : { evidence });

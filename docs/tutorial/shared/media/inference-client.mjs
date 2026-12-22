@@ -50,6 +50,9 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
   let active = null, closed = false, phase = 'idle';
   return {
     get phase() { return phase; },
+    /**
+     * @param {{ candidate?: any, signal?: AbortSignal }} [options]
+     */
     async analyze({ candidate, signal } = {}) {
       if (closed) throw inferenceError('closed');
       if (active) throw inferenceError('busy');

@@ -13,7 +13,7 @@ const KEYRING_WORDS = { home: 'Your Home', central: 'Central access (host)', inv
 function dom(doc) {
   return (tag, props = {}, ...children) => {
     // `h(tag, child, …)`: no props
-    if (props === null || typeof props !== 'object' || Array.isArray(props) || typeof props.nodeType === 'number') { children.unshift(props); props = {}; }
+    if (props === null || typeof props !== 'object' || Array.isArray(props) || typeof /** @type {Node} */ (props).nodeType === 'number') { children.unshift(props); props = {}; }
     const [name, ...classes] = tag.split('.');
     const node = doc.createElement(name);
     if (classes.length) node.className = classes.join(' ');
@@ -54,7 +54,11 @@ export const CENTRAL_ACCESS_COPY = Object.freeze({
   confirmOn: 'Turn central access on? Tendriller will keep a key so new devices you sign in on open it automatically. The host could then read it.',
 });
 
-/** Home's own central access: status and the on/off switch (`homeCentral.status|set`). */
+/**
+ * Home's own central access: status and the on/off switch (`homeCentral.status|set`).
+ * @param {any} session
+ * @param {{ root?: any, document?: Document }} [options]
+ */
 export function mountCentralAccess(session, { root, document: doc = globalThis.document } = {}) {
   const h = dom(doc);
   const section = h('section.ds-card', { 'aria-label': 'Central access', dataset: { panel: 'central-access' } });
@@ -102,6 +106,8 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
  * `{ id, title, url }`; a page Home manages (linked, not paranoid) can be changed here: approve or
  * decline join requests, remove devices, invite, turn central access on or off. Changes on a page
  * under a quorum become proposals.
+ * @param {any} session
+ * @param {{ root?: any, pages?: any, document?: Document, onApprove?: any }} [options]
  */
 export function mountConnectedPageAccess(session, { root, pages, document: doc = globalThis.document, onApprove } = {}) {
   const h = dom(doc);
@@ -250,6 +256,8 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
 /**
  * Governance of Home (and of any page log whose owner extensions it calls): roles by default, or
  * "require N of M approvers", and the proposals waiting for endorsement.
+ * @param {any} session
+ * @param {{ root?: any, organization?: boolean, document?: Document }} [options]
  */
 export function mountGovernance(session, { root, organization = false, document: doc = globalThis.document } = {}) {
   const h = dom(doc);

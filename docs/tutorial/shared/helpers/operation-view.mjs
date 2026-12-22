@@ -16,6 +16,10 @@ function boundedRead(session, read) {
 }
 
 // Observation only: the owned session remains the sole signed journal and replication owner.
+/**
+ * @param {any} session
+ * @param {{ operationId?: any, onChange?: (...args: any[]) => any, onError?: (...args: any[]) => any, signal?: AbortSignal, observeSessionChanges?: boolean }} [options]
+ */
 export function createOperationView(session, { operationId, onChange = () => {}, onError = () => {}, signal, observeSessionChanges = false } = {}) {
   if (typeof operationId !== 'string' || !operationId) throw TypeError('A stable original operation ID is required');
   const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, ...[session.signal, signal].filter(Boolean)]);

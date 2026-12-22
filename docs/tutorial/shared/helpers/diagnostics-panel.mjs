@@ -34,14 +34,19 @@ const CHECKS = [
 const PHASES = { ready: 'Ready', opening: 'Opening', unknown: 'Starting', closed: 'Closed' };
 
 export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } = {}) {
-  let script = document.getElementById('tendriller-diagnostics');
+  let script = /** @type {HTMLScriptElement | null} */ (document.getElementById('tendriller-diagnostics'));
   if (!script) {
-    script = document.createElement('script');
+    script = /** @type {HTMLScriptElement} */ (document.createElement('script'));
     script.id = 'tendriller-diagnostics';
     script.type = 'application/json';
     document.head.appendChild(script);
   }
   useStyle('dg-style', STYLE);
+  /**
+   * @param {any} tag
+   * @param {{ dataset?: any, ariaLabel?: any, [key: string]: any }} [options]
+   * @param {...any} children
+   */
   const h = (tag, { dataset, ariaLabel, ...props } = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); Object.assign(n.dataset, dataset ?? {}); if (ariaLabel) n.setAttribute('aria-label', ariaLabel); n.append(...children.filter(c => c != null)); return n; };
 
   // A plain-language health check first; the exact JSON (also in #tendriller-diagnostics) one click away.
@@ -74,7 +79,7 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
       opfs: typeof navigator !== 'undefined' && typeof navigator.storage?.getDirectory === 'function',
       indexedDb: typeof indexedDB !== 'undefined',
       storageBackend: 'unknown',
-      storagePersisted: 'unknown',
+      storagePersisted: /** @type {boolean | 'unknown'} */ ('unknown'),
     },
     localOwnerStatus: 'unknown',
     transportReachability: { https: 'unknown', relayWebSocket: 'unknown', directWebRtc: 'unknown' },
@@ -146,6 +151,8 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
  * does not flush storage or create a checkpoint. Browsers need not await promises
  * during eviction. Durable intent must already be saved before sending commands.
  * Once this page's local data is removed (`tendril.local.closed`), it never flushes again.
+ * @param {any} onFlush
+ * @param {{ onError?: (...args: any[]) => any, runtime?: any }} [options]
  */
 export function registerLifecycleFlush(onFlush, { onError = () => {}, runtime = globalThis.tendril } = {}) {
   if (typeof onFlush !== 'function') throw TypeError('Provide a lifecycle flush callback.');

@@ -1,4 +1,7 @@
-/** UI eligibility follows local signing/storage prerequisites, never peers, views or finality. */
+/**
+ * UI eligibility follows local signing/storage prerequisites, never peers, views or finality.
+ * @param {(...args: any[]) => any} [onChange]
+ */
 export function createSubmissionState(onChange = () => {}) {
   let state = { attached: false, keyReady: false, storageReady: false, working: false, pending: null, selected: '', observed: null, admissionPhase: null, readOnly: false };
   const snapshot = () => {

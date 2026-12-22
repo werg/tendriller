@@ -350,8 +350,9 @@ const applicationProgram = {
 };
 `.trimStart();
 
+/** A bounded string schema, as the application schema language states it (`type` stays the literal). @param {number} minLength @param {number} maxLength @returns {{ type: 'string', minLength: number, maxLength: number }} */
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
-const idSchema = { type: 'string', minLength: 1, maxLength: 128 };
+const idSchema = /** @type {const} */ ({ type: 'string', minLength: 1, maxLength: 128 });
 const metaSchema = str(0, 4096);
 const todoItem = {
   type: 'object',
@@ -467,6 +468,8 @@ const operation = name => `${name}-${globalThis.crypto.randomUUID()}`;
  * (`tendril` attach, `attachPage`) or a native page session (`openNativePage`). Every call signs one
  * operation with a fresh operation ID and resolves once it is stored locally.
  * `metrics.push` batches points and writes at most one operation per `flushMs`.
+ * @param {any} session
+ * @param {{ flushMs?: number, now?: (...args: any[]) => any }} [options]
  */
 export function createCompanion(session, { flushMs = 5_000, now = () => Date.now() } = {}) {
   const submit = (name, input, options = {}) => session.command(name, input, { operationId: options.operationId ?? operation(name) });
@@ -497,10 +500,18 @@ export function createCompanion(session, { flushMs = 5_000, now = () => Date.now
   };
   const encodeMeta = meta => meta === undefined ? undefined : (meta === null ? '' : typeof meta === 'string' ? meta : JSON.stringify(meta));
   return Object.freeze({
+    /**
+     * @param {any} text
+     * @param {{ phase?: any, detail?: any, progress?: any }} [options]
+     */
     status: (text, { phase, detail, progress } = {}) => submit('setStatus', { text, ...(phase ? { phase } : {}), ...(detail ? { detail } : {}), ...(progress === undefined ? {} : { progress }) }),
     session: input => submit('setSession', input),
     todos: Object.freeze({
       set: items => submit('setTodos', { items: items.map((item, index) => typeof item === 'string' ? { id: `t${index + 1}`, title: item } : { ...item, ...(item.meta !== undefined ? { meta: encodeMeta(item.meta) } : {}) }) }),
+      /**
+       * @param {any} title
+       * @param {{ id?: any, estimate?: any, note?: any, state?: any, meta?: any }} [options]
+       */
       add: (title, { id = slugId('t'), estimate, note, state, meta } = {}) => submit('upsertTodo', { id, title, ...(estimate === undefined ? {} : { estimate }), ...(note ? { note } : {}), ...(state ? { state } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }).then(op => ({ id, op })),
       update: (id, patch) => submit('upsertTodo', { id, ...patch, ...(patch?.meta !== undefined ? { meta: encodeMeta(patch.meta) } : {}) }),
       start: id => submit('upsertTodo', { id, state: 'active' }),
@@ -508,10 +519,18 @@ export function createCompanion(session, { flushMs = 5_000, now = () => Date.now
       remove: id => submit('removeTodo', { id }),
     }),
     notes: Object.freeze({
+      /**
+       * @param {any} text
+       * @param {{ kind?: string, id?: any, meta?: any }} [options]
+       */
       keyPoint: (text, { kind = 'note', id = slugId('p'), meta } = {}) => submit('addPoint', { id, text, kind, ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
       remove: id => submit('removePoint', { id }),
     }),
     log: Object.freeze({
+      /**
+       * @param {any} text
+       * @param {{ kind?: string, detail?: any, url?: any, meta?: any }} [options]
+       */
       event: (text, { kind = 'info', detail, url, meta } = {}) => submit('logEvent', { text, kind, ...(detail ? { detail } : {}), ...(url ? { url } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
     }),
     data: Object.freeze({
@@ -520,13 +539,28 @@ export function createCompanion(session, { flushMs = 5_000, now = () => Date.now
     }),
     metrics: Object.freeze({
       // One chart per metric (`machine.<name>`), so each keeps its own unit.
+      /**
+       * @param {any} name
+       * @param {any} value
+       * @param {{ at?: any, unit?: any, group?: string }} [options]
+       */
       push: (name, value, { at = now(), unit, group = 'machine' } = {}) => enqueue(`${group}.${name}`, { title: name, kind: 'line', ...(unit === undefined ? {} : { unit }) }, name, [[at, value]]),
       flush,
     }),
     chart: Object.freeze({
+      /**
+       * @param {any} chart
+       * @param {any} name
+       * @param {any} points
+       * @param {{ title?: any, kind?: any, unit?: any }} [options]
+       */
       series: (chart, name, points, { title, kind, unit } = {}) => submit('pushSeries', { chart, ...(title ? { title } : {}), ...(kind ? { kind } : {}), ...(unit === undefined ? {} : { unit }), series: [{ name, points }] }),
       remove: chart => submit('removeChart', { chart }),
     }),
+    /**
+     * @param {any} title
+     * @param {{ url?: any, kind?: string, note?: any, id?: any, meta?: any }} [options]
+     */
     artifact: (title, { url, kind = 'link', note, id = slugId('a'), meta } = {}) => submit('addArtifact', { id, title, kind, ...(url ? { url } : {}), ...(note ? { note } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
     ask: (title, options = {}) => askPeople(submit, 'question', title, { id: slugId('q'), ...options }),
     approval: (title, options = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),

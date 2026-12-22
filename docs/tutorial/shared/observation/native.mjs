@@ -5,6 +5,9 @@ import { createCliLifetime } from '../cli-lifetime.mjs';
 
 // Attach to the page owner inside the running `tendril agent run`. This module never
 // creates another signer. `attach({ signal })` returns { session, detach }.
+/**
+ * @param {{ attach?: any, allowedDevices?: any, requestSource?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onOpened?: (...args: any[]) => any, onClosed?: (...args: any[]) => any }} options
+ */
 export async function runObservationReceiver({
   attach, allowedDevices, requestSource, signal,
   onState = value => console.log(JSON.stringify(value)),

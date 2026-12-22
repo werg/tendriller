@@ -20,6 +20,7 @@ const urlsOf = ({ pageUrl, serviceOrigin }) => {
 /**
  * The single harness-agnostic prompt to paste into any coding agent (or chat-only with `scope: 'chat'`).
  * The agent handles any MCP config or CLI setup specific to its own harness.
+ * @param {{ pageUrl?: any, pageId?: any, serviceOrigin?: string, invite?: any, scope?: string, openMcp?: boolean }} [options]
  */
 export function directAgentPrompt({
   pageUrl,
@@ -79,6 +80,9 @@ const CAPABILITIES = [
   'Install packages (owner invites only)',
 ];
 
+/**
+ * @param {{ document?: Document, origin?: any, roomAgent?: any, directControl?: any, onOpenChat?: any, onRewind?: any }} [options]
+ */
 export function createAgentConnectGuide({
   document = globalThis.document,
   origin = document?.location?.origin ?? '',

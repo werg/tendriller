@@ -12,6 +12,8 @@ const traceSpan = (name, run) => {
  * State the page's application definition (its commands and queries) to the host for hosted MCP
  * (`/log/definition`, needs the agent's `host:manage` scope). The page log itself (its genesis,
  * key groups and topic bindings) is created when the agent first opens it (`initializePageData`).
+ * @param {any} context
+ * @param {{ definition?: any }} [options]
  */
 export async function prepareHost(context, { definition } = {}) {
   const configuration = {

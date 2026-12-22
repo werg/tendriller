@@ -26,6 +26,7 @@ export const MESH_VIDEO_SENDERS = 6;
  */
 export function createDirectTransport(rtc) {
   if (typeof rtc?.connect !== 'function') throw Error('DIRECT_MEDIA_TRANSPORT_REQUIRES_ATTACHMENT_RTC');
+  /** @type {(peerId: string) => string | null} */
   let sessionOf = () => null;
   const sessionFor = peerId => { try { return sessionOf(peerId) ?? null; } catch { return null; } };
   // Only the link to the participant's session in the call is the call's (not another tab of its device)
@@ -77,6 +78,9 @@ export function adaptiveVideoConstraints(peerCount) {
   return { width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 15 } };
 }
 
+/**
+ * @param {{ runtime?: any, session?: any, attachment?: any, callId?: string, direct?: any, createSfu?: any, iceStatus?: any, onIceStatus?: any, meshVideoSenders?: any, transcription?: string, language?: any, persistTranscript?: boolean, agentAudio?: string, allowSyntheticGesture?: boolean, resendAfterMs?: any, loadVoice?: (...args: any[]) => any, onChange?: any, onUtterance?: any, onAgentAudioRequest?: any }} [options]
+ */
 export function createMediaRoom({
   runtime = globalThis.window?.tendril,
   session,
@@ -84,7 +88,7 @@ export function createMediaRoom({
   callId = 'main',
   direct = attachment?.rtc ? createDirectTransport(attachment.rtc) : null,
   // The SFU, made when the call moves to it (`sfuAvailable` first)
-  createSfu = attachment?.rtc ? options => createSfuTransport({ api: pageSfuApi(runtime?.base), iceConfiguration: () => attachment.rtc.iceConfiguration(), ...options }) : null,
+  createSfu = attachment?.rtc ? options => createSfuTransport({ api: pageSfuApi(runtime?.identity?.base), iceConfiguration: () => attachment.rtc.iceConfiguration(), ...options }) : null,
   // The page host's ICE policy status (`{ sfuAvailable, turn, error }`) and its changes
   iceStatus = attachment?.rtc?.ice ? () => attachment.rtc.ice() : null,
   onIceStatus = attachment?.rtc?.onIce ? listener => attachment.rtc.onIce(listener) : null,
@@ -155,6 +159,10 @@ export function createMediaRoom({
   let namesKey = '';
   let membersReadAt = 0;
   let membersReading = null;
+  /**
+   * @param {any} key
+   * @param {{ handle?: any }} [options]
+   */
   const labelFor = (key, { handle } = {}) => {
     const member = membersByKey.get(String(key ?? '').toLowerCase());
     const at = handle ? `@${handle}` : null;
@@ -682,6 +690,10 @@ export function createMediaRoom({
   const onPageHide = () => { void leave(); };
   globalThis.window?.addEventListener?.('pagehide', onPageHide);
 
+  /**
+   * @param {any} event
+   * @param {{ audio?: boolean, video?: boolean, deviceIds?: any }} [options]
+   */
   const join = async (event, { audio = true, video = true, deviceIds } = {}) => {
     if (!allowSyntheticGesture && event && event.isTrusted !== true) {
       throw Error('Joining a call with camera/microphone requires a trusted user gesture.');

@@ -164,9 +164,9 @@ function standIn(session) {
       return lease;
     },
     /** Nothing in the session re-runs, and it says so: the app's own Verify does the work. */
-    verify: async () => ({ verified: 0, overturned: 0, unavailable: true }),
-    checkProof: async () => ({ checked: 0, failed: 0, unavailable: true }),
-    attestation: async () => null,
+    verify: async (/** @type {unknown} */ _target) => ({ verified: 0, overturned: 0, unavailable: true }),
+    checkProof: async (/** @type {unknown} */ _target) => ({ checked: 0, failed: 0, unavailable: true }),
+    attestation: async (/** @type {unknown} */ _target) => null,
     costs: async () => costsOf(await Promise.resolve().then(() => session?.extensions?.call?.('lazy.counters', [])).catch(() => null)),
     evidence: async () => [],
     /** The leases held now (the stand-in only, for diagnostics and tests). */

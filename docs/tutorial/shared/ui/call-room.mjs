@@ -135,6 +135,9 @@ const KINDS = [{ id: 'note', label: 'Note', mark: '📝' }, { id: 'decision', la
 const clockTime = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 // An agent's label: its page member name, else `@handle` (see `room.labelFor`).
 const agentName = a => a.displayName || (a.handle ? `@${a.handle}` : 'Agent');
+/**
+ * @param {{ name?: any, iconName?: any, className?: string, pressed?: any, onClick?: any }} options
+ */
 const ctl = ({ name, iconName, className = '', pressed, onClick }) => {
   const label = el('span.lbl', name);
   const button = el(`button.tr-ctl${className ? `.${className}` : ''}`, { type: 'button', title: name }, el('span.ring', icon(iconName)), label);
@@ -151,6 +154,7 @@ const ctl = ({ name, iconName, className = '', pressed, onClick }) => {
  * Mount a complete video/audio conferencing experience onto `container`:
  * lobby with preview, adaptive video grid, screen share, per-person on-device captions,
  * shared notes/decisions/actions (when the domain has them), opt-in transcript saving, and honest agent disclosure.
+ * @param {{ runtime?: any, session?: any, attachment?: any, container?: any, callId?: string, title?: string, transcription?: string, persistTranscript?: boolean, agentAudio?: string, allowSyntheticGesture?: boolean, stage?: boolean, notes?: boolean | 'auto', loadVoice?: any }} [options]
  */
 export async function mountCallRoom({
   runtime = globalThis.window?.tendril,
@@ -372,6 +376,10 @@ export async function mountCallRoom({
       }
       return t;
     };
+    /**
+     * @param {any} t
+     * @param {{ stream?: any, label?: any, name?: any, key?: any, speaking?: any, muted?: any, showVideo?: any, mirror?: any }} options
+     */
     const paintTile = (t, { stream, label, name, key, speaking, muted, showVideo, mirror }) => {
       if (t.video.srcObject !== stream) t.video.srcObject = stream;
       if (t.label.textContent !== label) t.label.textContent = label;
@@ -450,7 +458,7 @@ export async function mountCallRoom({
             el('div.tr-utt-text', u.text),
             notesEnabled ? el('button.ds-btn.ghost.sm.tr-pin', { type: 'button', title: 'Turn this into an action item', onclick: () => void addNote(u.text, 'action', u.utteranceId) }, '🎯') : null))));
       } else {
-        const groups = KINDS.map(k => [k, sharedNotes.filter(n => n.kind === k.id)]).filter(([, items]) => items.length);
+        const groups = KINDS.map(k => /** @type {[typeof k, any[]]} */ ([k, sharedNotes.filter(n => n.kind === k.id)])).filter(([, items]) => items.length);
         feed.replaceChildren(...(sharedNotes.length === 0
           ? [el('div.tr-empty', el('span.tr-big', '📝'), el('b', 'Nothing noted yet'), el('span', 'Add a note, a decision or an action below. Everyone on this page sees it, during and after the call.'))]
           : groups.map(([k, items]) => el('div.tr-notes', el('div.tr-utt-meta', el('b', `${k.label}s`), el('span', String(items.length))),

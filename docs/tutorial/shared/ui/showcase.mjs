@@ -36,6 +36,8 @@ const card = item => ({
 });
 
 // ─────────────────────────────────────────────── in-memory session + simulated agent
+/** The agent requests the gallery's session has taken, kept for the browser tests (`window.gallery.requests`). */
+const requests = [];
 function createGallerySession() {
   const subs = new Set(), statusListeners = new Set(), changeListeners = new Set(), presenceListeners = new Set();
   let agentEntry = null, seq = 0;
@@ -51,10 +53,15 @@ function createGallerySession() {
     onChange(fn) { changeListeners.add(fn); return () => changeListeners.delete(fn); },
     setStatus(patch) { Object.assign(status, patch); for (const fn of statusListeners) fn(status); },
     async query(name) { return { value: name === 'agentFeed' ? feed : null }; },
+    /**
+     * @param {any} name
+     * @param {any} input
+     * @param {{ operationId?: any }} [options]
+     */
     async command(name, input, { operationId } = {}) {
       if (name !== 'agentMessage') throw Error('UNKNOWN_COMMAND');
       feed.activity.push({ author: ME, operationId, ...input });
-      window.gallery.requests.push(input);
+      requests.push(input);
       if (agentOnline && input.to?.includes(AGENT)) answer(input, operationId);
       return { operationId, materialized: async () => ({ outcome: 'applied' }) };
     },
@@ -67,6 +74,9 @@ function createGallerySession() {
     },
     signals: {
       async send(topic, payload) { emit(topic, payload, ME); },
+      /**
+       * @param {{ topics?: any[], signal?: AbortSignal }} [options]
+       */
       subscribe({ topics = [], signal } = {}) {
         const queue = [], waiters = [];
         const sub = { topics, push: frame => (waiters.length ? waiters.shift()({ value: frame, done: false }) : queue.push(frame)) };
@@ -108,7 +118,7 @@ function createGallerySession() {
 }
 const fake = createGallerySession();
 const session = fake.session;
-window.gallery = { requests: [], session, setAgent: fake.setAgent, parseSuggestionReply };
+Object.assign(window, { gallery: { requests, session, setAgent: fake.setAgent, parseSuggestionReply } });
 const agent = createAgentSuggestions(session);
 
 // ─────────────────────────────────────────────── shell + system tools

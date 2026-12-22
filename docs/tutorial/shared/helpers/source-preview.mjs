@@ -62,7 +62,7 @@ export function buildPreviewDocument(rawHtml, {
   if (originBase) {
     html = html.replace(
       /<script\b([^>]*\btype=["']importmap["'][^>]*)>([\s\S]*?)<\/script>/giu,
-      (full, attrs, jsonBody) => {
+      (_full, attrs, jsonBody) => {
         const rewritten = jsonBody.replace(/(")(\/_tendril\/sdk\/[^"]+)(")/gu, (_, q1, p, q2) => `${q1}${originBase}${p}${q2}`);
         return `<script${attrs}>${rewritten}</script>`;
       },
@@ -377,6 +377,8 @@ export async function currentSourceHeadSha(os, session = null, srcDir = '/src') 
  * Register a virtual in-VM loopback port (`localhost:<port>`) in `/var/run/ports/<port>.json`
  * so any sandboxed Live Preview iframe on the page can route `fetch('http://localhost:<port>/...')`
  * and `new WebSocket('ws://localhost:<port>/...')` directly to an in-VM handler or static dir.
+ * @param {any} os
+ * @param {{ port?: any, appDir?: string, handlerPath?: string, runtime?: string, apiPrefix?: string, mode?: string, pid?: string, procsTopic?: string, label?: string }} [options]
  */
 export async function registerVirtualPort(os, {
   port,
@@ -533,7 +535,11 @@ export function postHmrPatch(iframeWindow, { bridgeId = 'preview', css = [], mod
   return true;
 }
 
-/** Rebuild a self-hosted `/src` page inside the guest WASI runtime with incremental caching. */
+/**
+ * Rebuild a self-hosted `/src` page inside the guest WASI runtime with incremental caching.
+ * @param {any} os
+ * @param {{ session?: any, srcDir?: string, outDir?: string, canWrite?: boolean, origin?: any, fetcher?: any }} [options]
+ */
 export async function buildSelfHostedSource(os, {
   session = null,
   srcDir = '/src',

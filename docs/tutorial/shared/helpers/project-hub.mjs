@@ -11,7 +11,7 @@ export { shapeHubView, resolveHubIdentity, hubAgentAliases };
 // task visualizations/widgets, reports machine telemetry, and executes human-authorized host
 // actions (like spawning a new session or kicking off a cross-harness review).
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { agentRequestCommands, askPeople, normalizePublicKeyHex, parseAddressing, readAgentFeed as readPipeAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
+import { agentRequestCommands, askPeople, parseAddressing, readAgentFeed as readPipeAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
 import { agentPipe } from './agent-pipe.mjs';
 
 export const HUB_TOPIC = 'hub';
@@ -745,6 +745,7 @@ const applicationProgram = {
 };
 `;
 
+/** A bounded string schema, as the application schema language states it (`type` stays the literal). @param {number} minLength @param {number} maxLength @returns {{ type: 'string', minLength: number, maxLength: number }} */
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
 const idSchema = str(1, 128);
 const handleSchema = str(2, 32);
@@ -877,6 +878,11 @@ export function createProjectHub(session) {
       end: (id, summary = 'Session ended') => submit('upsertSession', { id, state: 'ended', phase: 'ended', summary }),
     }),
     worktrees: Object.freeze({
+      /**
+       * @param {any} repoId
+       * @param {any} list
+       * @param {{ machineId?: any, prune?: boolean }} [options]
+       */
       sync: (repoId, list, { machineId, prune = false } = {}) => submit('syncWorktrees', {
         repoId,
         ...(machineId ? { machineId } : {}),
@@ -891,6 +897,10 @@ export function createProjectHub(session) {
       milestone: (id, goalId, fields = {}) => submit('upsertMilestone', { id, goalId, ...fields }),
     }),
     plans: Object.freeze({
+      /**
+       * @param {any} slug
+       * @param {{ id?: any, title?: any, contentMd?: any, repoId?: any, filePath?: any, status?: string, authorHandle?: any, sessionId?: any }} [options]
+       */
       publish: (slug, { id = slug, title, contentMd, repoId, filePath, status = 'active', authorHandle, sessionId } = {}) =>
         submit('upsertPlan', { id, slug, title, contentMd, status, ...(repoId ? { repoId } : {}), ...(filePath ? { filePath } : {}), ...(authorHandle ? { authorHandle } : {}), ...(sessionId ? { sessionId } : {}) }),
       get: async slug => (await session.query('hubPlan', { slug })).value?.plan ?? null,
@@ -900,11 +910,19 @@ export function createProjectHub(session) {
       upsert: (id, fields = {}) => submit('upsertChannel', { id, ...fields }),
     }),
     widgets: Object.freeze({
+      /**
+       * @param {any} id
+       * @param {{ title?: any, kind?: string, spec?: Record<string, any>, sessionId?: any, channel?: any }} [options]
+       */
       publish: (id, { title, kind = 'markdown', spec = {}, sessionId, channel } = {}) =>
         submit('upsertWidget', { id, title, kind, specJson: JSON.stringify(spec), ...(sessionId ? { sessionId } : {}), ...(channel ? { channel } : {}) }),
       remove: id => submit('removeWidget', { id }),
     }),
     tools: Object.freeze({
+      /**
+       * @param {any} id
+       * @param {{ viewRef?: any, previewRef?: any, previewMeta?: any, [key: string]: any }} [options]
+       */
       upsert: (id, { viewRef, previewRef, previewMeta, ...rest } = {}) => submit('upsertTool', {
         id,
         ...rest,
@@ -926,18 +944,37 @@ export function createProjectHub(session) {
       approval: (title, options = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),
     }),
     actions: Object.freeze({
+      /**
+       * @param {any} kind
+       * @param {Record<string, any>} [payload]
+       * @param {{ targetMachine?: any, id?: any }} [options]
+       */
       request: (kind, payload = {}, { targetMachine, id = slugId('act') } = {}) =>
         submit('requestHostAction', { id, kind, ...(targetMachine ? { targetMachine } : {}), payloadJson: JSON.stringify(payload) }).then(op => ({ id, op })),
       proposeReview: (title, payload, { targetMachine, detail, id = slugId('act') }) =>
         submit('proposeReview', { id, title, ...(detail ? { detail } : {}), targetMachine, payloadJson: JSON.stringify(payload) }).then(op => ({ id, op })),
       claim: (id, machineId, claim) => submit('claimHostAction', { id, machineId, claim }),
+      /**
+       * @param {any} id
+       * @param {any} status
+       * @param {any} result
+       * @param {{ claim?: any }} [options]
+       */
       update: (id, status, result, { claim } = {}) =>
         submit('updateHostAction', { id, status, ...(claim ? { claim } : {}), ...(result !== undefined ? { resultJson: JSON.stringify(result) } : {}) }),
     }),
+    /**
+     * @param {any} text
+     * @param {{ kind?: string, detail?: any, repoId?: any, sessionId?: any, handle?: any, url?: any }} [options]
+     */
     event: (text, { kind = 'info', detail, repoId, sessionId, handle, url } = {}) =>
       submit('logEvent', { text, kind, ...(detail ? { detail } : {}), ...(repoId ? { repoId } : {}), ...(sessionId ? { sessionId } : {}), ...(handle ? { handle } : {}), ...(url ? { url } : {}) }),
     chat: Object.freeze({
-      /** Post rich Markdown with optional @handle targeting (wakes ONLY listed handles) and structured JSON `data`. */
+      /**
+       * Post rich Markdown with optional @handle targeting (wakes ONLY listed handles) and structured JSON `data`.
+       * @param {any} text
+       * @param {{ room?: string, channel?: any, fromHandle?: any, to?: any[], toHandles?: any[], data?: any, inReplyTo?: any, hopCount?: any, expectReply?: any }} [options]
+       */
       post: (text, { room = 'main', channel, fromHandle, to = [], toHandles = [], data, inReplyTo, hopCount, expectReply } = {}) => {
         const effectiveChannel = channel ?? (room === 'agents' ? 'agents' : 'chat');
         const parsed = parseAddressing(text, [], { allowUnknownHandles: true });
@@ -955,6 +992,9 @@ export function createProjectHub(session) {
           ...(expectReply !== undefined ? { expectReply } : {}),
         });
       },
+      /**
+       * @param {{ selfHandle?: any, roster?: any, rooms?: any }} [options]
+       */
       inbox: async ({ selfHandle, roster, rooms = null } = {}) => {
         const [feed, hubView] = await Promise.all([session.query('agentFeed', null).then(result => result.value), view()]);
         const selfKey = session.identity.publicKey;
@@ -974,6 +1014,11 @@ export function createProjectHub(session) {
           && shouldAgentRespond(m, { selfPublicKey: selfKey, selfHandle, roster: verifiedRoster, rooms }),
         );
       },
+      /**
+       * @param {any} message
+       * @param {any} text
+       * @param {{ fromHandle?: any, data?: any }} [options]
+       */
       reply: (message, text, { fromHandle, data } = {}) => submit('agentMessage', {
         channel: message.channel === 'agents' ? 'agents' : 'chat',
         ...(message.room && message.room !== 'main' ? { room: message.room } : {}),

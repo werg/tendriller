@@ -21,6 +21,7 @@ function stopTracks(stream) { for (const track of stream?.getTracks() ?? []) tra
  * Bind start(event) to a trusted DOM action. capture() returns an unsubmitted
  * Blob; the caller supplies its previously captured task context to review.
  * useFile(file) supplies the same candidate path without opening a camera.
+ * @param {{ runtime?: any, video?: any, onStatus?: (...args: any[]) => any, maxBytes?: number }} options
  */
 export function createCameraController({ runtime, video, onStatus = () => {}, maxBytes = 8 * 1024 * 1024 }) {
   if (!runtime?.sensors || typeof runtime.on !== 'function') throw Error('Install the Tendriller runtime before camera controls.');

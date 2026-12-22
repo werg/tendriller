@@ -8,6 +8,8 @@ import { prepareTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
  * Bind `source`, `vfs`, `procs`, and `os/dev` on a newly browser-created page log using the host's
  * shared OS image root (`/_tendril/shared/roots`). Best-effort and lazy: never blocks page boot
  * when offline or when a host serves no complete shared OS image.
+ * @param {any} app
+ * @param {{ base?: any, fetch?: any, name?: string, drive?: string, domain?: string, exceptions?: string, sdkBaseUrl?: string }} [options]
  */
 export async function provisionBrowserOsFromHost(app, {
   base,

@@ -2,7 +2,10 @@ import {
   TOPICS, MAX_AGE_MS, deviceId, validSample, validStop, fresh, connected, observeConnection, streamIdentity,
 } from './protocol.mjs';
 
-/** Native-side live observer. No durable write or sensor acquisition occurs here. */
+/**
+ * Native-side live observer. No durable write or sensor acquisition occurs here.
+ * @param {{ session?: any, allowedDevices?: any, maxAgeMs?: any, onState?: (...args: any[]) => any, signal?: AbortSignal, now?: any }} options
+ */
 export function serveObservations({
   session, allowedDevices, maxAgeMs = MAX_AGE_MS, onState = () => {}, signal, now = Date.now,
 }) {

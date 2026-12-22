@@ -85,6 +85,7 @@ export function readPresencePayload(payload) {
  * frames are ignored). A viewer's newest frame wins by its sequence `n`; an older frame that
  * arrives late is dropped. A viewer silent for `ttlMs` leaves at the next `prune()`. At most `max`
  * viewers are kept (the most recently heard).
+ * @param {{ selfTab?: any, ttlMs?: number, max?: number, now?: (...args: any[]) => any }} [options]
  */
 export function createPresenceRoom({ selfTab = null, ttlMs = 15_000, max = 32, now = () => Date.now() } = {}) {
   const viewers = new Map(); // `${author}/${tab}` -> entry
@@ -143,6 +144,8 @@ export function createPresenceRoom({ selfTab = null, ttlMs = 15_000, max = 32, n
  * - The state is sent again every `heartbeatMs` while it is set, so a viewer who keeps still stays
  *   listed; a viewer silent for `ttlMs` fades out.
  * - `clear()` sends that this tab left; `close()` also stops listening.
+ * @param {any} signals
+ * @param {{ tab?: any, label?: (...args: any[]) => any, lane?: any, viewers?: (...args: any[]) => any, onChange?: (...args: any[]) => any, signal?: AbortSignal, throttleMs?: number, heartbeatMs?: number, ttlMs?: number, now?: (...args: any[]) => any, setTimer?: (...args: any[]) => any, clearTimer?: (...args: any[]) => any }} [options]
  */
 export function attachLivePresence(signals, {
   tab, label = () => 'Visitor', lane = PRESENCE_LANE, viewers = () => 1, onChange = () => {}, signal,
@@ -155,7 +158,9 @@ export function attachLivePresence(signals, {
   const lifetime = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
   const room = createPresenceRoom({ selfTab: tab, ttlMs, now });
   const labelOf = () => clean(String((typeof label === 'function' ? label() : label) ?? 'Visitor')).slice(0, MAX_LABEL);
-  let n = 0, state = {}, dirty = false, forceNext = false, lastSent = -Infinity, sendTimer = null, beatTimer = null, pruneTimer = null;
+  /** @type {{ at?: any, on?: any, caret?: any, typing?: any, cell?: any }} */
+  let state = {};
+  let n = 0, dirty = false, forceNext = false, lastSent = -Infinity, sendTimer = null, beatTimer = null, pruneTimer = null;
   const notify = () => { try { onChange(room.list()); } catch { /* A listener's failure is its own */ } };
   const hasState = () => Object.values(state).some(value => value !== null && value !== undefined);
   const hasViewers = () => Boolean(viewers() || room.size > 0);

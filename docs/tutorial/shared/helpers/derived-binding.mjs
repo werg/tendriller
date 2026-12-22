@@ -65,6 +65,12 @@ export async function auditWasiCommand(app, topic, key, receipt, stdinBase64) {
   return { digest: receipt.digest, usage: receipt.usage };
 }
 
+/**
+ * What a WASI process run produces (`executeWasiProcV3`'s output): its exit, the commands it
+ * emitted, its drive writes, the metered usage and the stdout, base64.
+ * @typedef {{ exitCode: number, commands: unknown[], writes: Record<string, unknown>, usage: Record<string, number>, stdout: string }} WasiOutput
+ */
+
 // Only pinned programs with no ambient inputs, drive writes or emitted
 // commands are eligible for experiments. Each invocation gets a fresh VM.
 export async function isolatedWasiCommand(app, topic, key, expected) {
@@ -73,11 +79,11 @@ export async function isolatedWasiCommand(app, topic, key, expected) {
   const { readWasiProcV3Descriptor, executeWasiProcV3 } = await import('@chronolog/peer-session/kernel');
   await app.session.fetchContent([expected.slice(11)]);
   const descriptor = await readWasiProcV3Descriptor(app.cas, expected);
-  return async stdinBase64 => {
-    const { output, reads } = await executeWasiProcV3({
+  return async (/** @type {string} */ stdinBase64) => {
+    const { output, reads } = /** @type {{ output: WasiOutput, reads: { pure: boolean } }} */ (/** @type {unknown} */ (await executeWasiProcV3({
       cas: app.cas, descriptor, partition: 'public', inputs: { stdinBase64 },
       context: null, auditMode: true,
-    });
+    })));
     if (output.exitCode !== 0 || !reads.pure || output.commands.length || Object.keys(output.writes).length)
       throw Error('Replay mismatch. Expected an isolated computation.');
     return output;

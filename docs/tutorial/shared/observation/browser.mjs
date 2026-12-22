@@ -2,7 +2,10 @@ import {
   TOPICS, MAX_AGE_MS, deviceId, validFix, validReply, validRequest, fresh, connected, observeConnection,
 } from './protocol.mjs';
 
-/** Standard APIs plus cooperative lifecycle; remote requests only display a prompt. */
+/**
+ * Standard APIs plus cooperative lifecycle; remote requests only display a prompt.
+ * @param {{ session?: any, runtime?: any, nativeDeviceId?: any, onState?: (...args: any[]) => any, coalesceMs?: number, now?: any, navigator?: any, document?: Document, window?: any }} options
+ */
 export function createObservationSource({
   session, runtime, nativeDeviceId, onState = () => {},
   coalesceMs = 500, now = Date.now,

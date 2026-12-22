@@ -53,6 +53,8 @@ export function diffSqlSchemas(baseSchema, headSchema) {
 /**
  * Inspect differences between two branches (`base` vs `head`) across BOTH `/src` (Git source repo)
  * and `/db` (SQLite-CAS schema snapshots).
+ * @param {any} session
+ * @param {{ base?: string, head?: any, dbTopic?: any, baseSqlSchema?: any, headSqlSchema?: any, createSourceRepo?: any }} [options]
  */
 export async function diffPageBranches(session, {
   base = 'main',
@@ -122,6 +124,8 @@ function previewHrefForBranch(branch, { runtime, isPrivate }) {
 
 /**
  * Mount an interactive Split UI + `/src` Diff + `/db` SQL Schema Diff component into `container`.
+ * @param {any} container
+ * @param {{ session?: any, runtime?: any, base?: string, head?: any, group?: string, baseSqlSchema?: any, headSqlSchema?: any, onMerge?: any, onClose?: any }} [options]
  */
 export function mountBranchDiff(container, {
   session = null,
@@ -150,6 +154,7 @@ export function mountBranchDiff(container, {
 
   const tabs = document.createElement('div');
   tabs.style.cssText = 'display:inline-flex;gap:4px';
+  /** @param {string} label @param {boolean} [active] */
   const makeBtn = (label, active = false) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -207,7 +212,7 @@ export function mountBranchDiff(container, {
     splitPane.hidden = tab !== 'split';
     srcPane.hidden = tab !== 'src';
     sqlPane.hidden = tab !== 'sql';
-    for (const [btn, key] of [[splitTabBtn, 'split'], [srcTabBtn, 'src'], [sqlTabBtn, 'sql']]) {
+    for (const [btn, key] of /** @type {Array<[HTMLButtonElement, string]>} */ ([[splitTabBtn, 'split'], [srcTabBtn, 'src'], [sqlTabBtn, 'sql']])) {
       const on = key === tab;
       btn.style.background = on ? 'var(--ds-accent,#165c43)' : 'transparent';
       btn.style.color = on ? '#fff' : 'inherit';

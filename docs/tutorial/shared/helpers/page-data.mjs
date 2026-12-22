@@ -22,6 +22,10 @@ const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owne
 // `sandbox`: optional declarative Chronolog OS sandbox spec (`{ name, domain, drive, topics, ... }`).
 // When given, reserves its domain slot at genesis and provisions it lazily inside the same owner session.
 // `withInitializedOwner(owner)` runs after that work and the initialization record are complete.
+/**
+ * @param {any} context
+ * @param {{ imports?: any, topics?: any, browserFirst?: boolean, privateLog?: any, paranoid?: boolean, ownerGrant?: any, groups?: any, access?: any, open?: Record<string, any>, sandbox?: any, withOwner?: any, withInitializedOwner?: any }} [options]
+ */
 export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null, open = {}, sandbox = null, withOwner = null, withInitializedOwner = null } = {}) {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
