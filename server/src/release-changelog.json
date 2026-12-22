@@ -25,6 +25,19 @@
       "broadcast": null
     },
     {
+      "slug": "2026-12-22-mcp-events",
+      "date": "2026-12-22",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Messages on a page can wake ChatGPT",
+      "summary": "A connected assistant that supports MCP Events webhooks can subscribe to page messages and is woken when a person writes to it.",
+      "body": "Hosted MCP offers `events/list`, `events/subscribe` and `events/unsubscribe` for one event, `page.message`, on services where the operator sets `MCP_EVENT_CALLBACK_ORIGINS`. The event carries no page content: read the page with `agent_feed` and answer with `agent_message`. While an assistant subscribes, the server opens new messages with its central access key to see whether they are for it; with central access off, any write by a person wakes it. New OAuth connections last until they are disconnected, unless the operator sets `grantTtlSeconds`; before, they ended after 7 days.",
+      "docs_path": "/docs/CHATGPT_INTEGRATION.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-16-team-release-setup",
       "date": "2026-12-16",
       "category": "feature",

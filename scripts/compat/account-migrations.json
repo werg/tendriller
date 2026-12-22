@@ -46,7 +46,8 @@
     "0042_agent_delegation.sql": "4dc22cf021f4cb130456de6171f4176c39f574bd65c5bef44d330f692c59e206",
     "0043_drop_relay_leftovers.sql": "cbfc6bd8a09815a767149f6a9c5fd57b701b49c4441511ccf15e821662bdd764",
     "0044_drop_relay_usage_columns.sql": "29bff0eb402efdfd59d39e697c45db1b15bb35b0c9f49fd15b11e386bd5e0882",
-    "0045_agent_feedback_author.sql": "296f1022e6c46b41c3a23cf8421b5727bffca66af664452c72a12cca33bf4024"
+    "0045_agent_feedback_author.sql": "296f1022e6c46b41c3a23cf8421b5727bffca66af664452c72a12cca33bf4024",
+    "0046_mcp_event_watch.sql": "ad8ceb7ffee6ca239838e99cdbe027c56cf7eb48c7a8937856391f9b2fcedeb1"
   },
   "dropped": {
     "accounts.relay_ms_cap": "The host relay is gone: release 61596d5c (production, 2026-12) neither reads nor writes it.",

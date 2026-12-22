@@ -49,6 +49,7 @@ const importSpecifier = /(?:\bfrom|\bimport\s*\(|\bimport|\brequire\s*\()\s*["']
 const hostedMcpImports = new Set([
   'server/src/release-log.ts', 'server/src/mcp-participant.ts',
   'server/src/mcp-public.ts',
+  'server/src/mcp-events.ts',
   'server/src/mcp-log-session.ts',
   'server/src/log-definition.ts',
   'server/src/steward.ts',

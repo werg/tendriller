@@ -41,6 +41,7 @@ import {
   isSandboxMcpTool,
   sandboxMcpToolAccess,
 } from '../../contract/sandbox-mcp.mjs';
+import { changeEventSubscription, endEventSubscriptions } from './mcp-events';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
 import { pageLogId, pageLogParanoid } from './log-service';
 import { pageDefinition } from './log-definition';
@@ -356,6 +357,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
     t.transaction(() => {
       t.db.run('DELETE FROM mcp_connections WHERE grant_id=?', grantId);
       deleteHostedDevice(t, grantId);
+      endEventSubscriptions(t, grantId);
       reconcilePrimaryAgent(t);
       addActivity(t, { kind: 'mcp_disconnect', summary: `Disconnected hosted MCP agent @${row.handle}`, by: `owner:${accountId}` });
       t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
@@ -434,6 +436,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     await checkGrant('applications:read');
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');
     return json({ value: method === WAIT_CHECK_METHOD ? await checkOwnerWait(t, params) : await cancelOwnerWait(t, params) });
+  }
+
+  if (method === 'events/subscribe' || method === 'events/unsubscribe') {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    if (method === 'events/subscribe') await requireWritesOpen(t.env);
+    return json({ value: await changeEventSubscription(t, principal, method, params) });
   }
 
   // Preserve the trusted admission decision across OAuth checks and serialized work.

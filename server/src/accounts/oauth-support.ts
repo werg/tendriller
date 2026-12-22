@@ -77,9 +77,13 @@ export interface OAuthClient {
   tokenEndpointAuthMethod: 'none' | 'client_secret_basic'; clientSecretSha256?: string; allowRefresh: boolean; metadataDocument?: boolean;
 }
 type SigningJwk = JsonWebKey & { kid: string; alg: 'RS256' };
+/** `expires_at` of a grant that lasts until it is revoked (the end of the year 9999). */
+export const GRANT_NEVER_EXPIRES = 253_402_300_799_000;
 export interface OAuthConfig {
   issuer: string; resource: string; clients: OAuthClient[];
-  accessTokenTtlSeconds: number; grantTtlSeconds: number;
+  accessTokenTtlSeconds: number;
+  /** How long an approval lasts. Null: until someone revokes it. */
+  grantTtlSeconds: number | null;
   privateKey: CryptoKey; publicKeys: SigningJwk[]; kid: string; algorithm: 'RS256';
 }
 function publicKey(raw: unknown, privatePart = false): SigningJwk {
@@ -134,9 +138,9 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
       });
       if (!clients.length) throw Error('At least one explicit OAuth client is required');
       unique(clients.map(client => client.id));
-      const accessTokenTtlSeconds = input.accessTokenTtlSeconds ?? 300, grantTtlSeconds = input.grantTtlSeconds ?? 604800;
+      const accessTokenTtlSeconds = input.accessTokenTtlSeconds ?? 300, grantTtlSeconds = input.grantTtlSeconds ?? null;
       if (!Number.isSafeInteger(accessTokenTtlSeconds) || Number(accessTokenTtlSeconds) < 60 || Number(accessTokenTtlSeconds) > 600 ||
-          !Number.isSafeInteger(grantTtlSeconds) || Number(grantTtlSeconds) < 600 || Number(grantTtlSeconds) > 2592000) throw Error('Invalid token lifetime');
+          grantTtlSeconds !== null && (!Number.isSafeInteger(grantTtlSeconds) || Number(grantTtlSeconds) < 600 || Number(grantTtlSeconds) > 2592000)) throw Error('Invalid token lifetime');
       const privateJwk = object(JSON.parse(signing)), active = publicKey(privateJwk, true);
       if (typeof privateJwk.d !== 'string') throw Error('Private signing key is required');
       const privateKey = await crypto.subtle.importKey('jwk', privateJwk as unknown as JsonWebKey,
@@ -153,7 +157,7 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
       const probe = new TextEncoder().encode('tendriller-oauth-configuration-v1');
       const proof = await crypto.subtle.sign(signingAlgorithm, privateKey, probe);
       if (!await crypto.subtle.verify(signingAlgorithm, imported[0], proof, probe)) throw Error('Signing key does not match the published JWKS');
-      return { issuer, resource, clients, accessTokenTtlSeconds: Number(accessTokenTtlSeconds), grantTtlSeconds: Number(grantTtlSeconds),
+      return { issuer, resource, clients, accessTokenTtlSeconds: Number(accessTokenTtlSeconds), grantTtlSeconds: grantTtlSeconds === null ? null : Number(grantTtlSeconds),
         privateKey, publicKeys, kid: active.kid, algorithm: active.alg };
     })();
     cached = { configuration, signing, previous, task }; caches.set(env, cached);

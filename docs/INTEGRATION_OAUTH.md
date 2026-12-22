@@ -37,8 +37,7 @@ OAuth is optional. Without `OAUTH_CONFIG_JSON`, its routes return 404. When misc
     "tokenEndpointAuthMethod": "none",
     "allowRefresh": true
   }],
-  "accessTokenTtlSeconds": 300,
-  "grantTtlSeconds": 604800
+  "accessTokenTtlSeconds": 300
 }
 ```
 
@@ -54,7 +53,7 @@ OAuth is optional. Without `OAUTH_CONFIG_JSON`, its routes return 404. When misc
 
 Scopes are ceilings only; current account status, per-page owner consent, and Chronolog device grants are checked independently. Every authorization request presents an explicit Allow/Cancel consent screen.
 
-Defaults: `accessTokenTtlSeconds` = 300 (range 60–600), `grantTtlSeconds` = 604800 (range 600–2,592,000). Refresh requires `allowRefresh: true` on the client. Configuration allows at most 32 clients and 8 redirects per client; unknown fields, duplicate IDs/redirects, or unsupported scopes fail closed.
+Defaults: `accessTokenTtlSeconds` = 300 (range 60–600), no `grantTtlSeconds`: a client that can refresh stays connected until the person disconnects it. Set `grantTtlSeconds` (600–2,592,000) to make people approve again after that time. Refresh requires `allowRefresh: true` on the client. Configuration allows at most 32 clients and 8 redirects per client; unknown fields, duplicate IDs/redirects, or unsupported scopes fail closed.
 
 ### Signing keys and rotation
 
@@ -62,6 +61,8 @@ Defaults: `accessTokenTtlSeconds` = 300 (range 60–600), `grantTtlSeconds` = 60
 - `OAUTH_PUBLIC_JWKS` (optional): `{"keys":[...]}` with up to four retired public keys retained during rotation. Private parameters are rejected. `/oauth/jwks` serves only public keys.
 
 Rotate by installing the new `OAUTH_SIGNING_JWK` and keeping the previous public key in `OAUTH_PUBLIC_JWKS` for at least the max access-token lifetime plus clock skew. Token validation always verifies the live grant and account state in D1; a valid signature alone never overrides revocation.
+
+The signing key also seals each hosted connection's key inside its tokens, so after a rotation people must connect their assistants again.
 
 ## Endpoints
 

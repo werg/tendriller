@@ -196,8 +196,10 @@ with `topic: "conversation"` and qualify the actual host route with
 requests and app-defined meaningful updates within the authorized page scope.
 If this host supports only an on-demand inbox, verify a fresh event in it and
 report that it does not wake the conversation.
-Inspect this session's existing-thread execution capability; the hosted MCP
-connection has no subscription or push route, and reauthentication and refused
+Inspect this session's existing-thread execution capability. A host that supports
+MCP Events webhooks (ChatGPT) can subscribe to `page.message` where the service
+offers it ([Wake ChatGPT](CHATGPT_INTEGRATION.md#wake-chatgpt-when-someone-writes));
+other hosted MCP connections have no push route. Reauthentication and refused
 host admission are separate failures. The `open_tendriller_inbox` card supports an
 explicit user action where available. A card, native owner or event waiter does
 not establish future wake.

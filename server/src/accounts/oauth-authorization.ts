@@ -4,7 +4,7 @@ import { sha256Hex } from '../ids';
 import { generateWrapKeyPair, sealTokenWrapKey } from '../mcp-crypto';
 import { authorizationRedirect, browserIdentity, consumeIntent, intent, redirect, sameOrigin } from './oauth-data';
 import { authorizationPage, decisionForm, escapeHtml } from './oauth-management';
-import { checkedChallenge, checkedParameters, form, oauthJson, OAuthFailure, randomToken, reject, text, type OAuthClient, type OAuthConfig } from './oauth-support';
+import { GRANT_NEVER_EXPIRES, checkedChallenge, checkedParameters, form, oauthJson, OAuthFailure, randomToken, reject, text, type OAuthClient, type OAuthConfig } from './oauth-support';
 
 const descriptions: Record<string, string> = {
   'tendrils:list': 'List pages your account can access',
@@ -55,7 +55,7 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
     return authorizationPage('Connect an integration', `<section class="card"><span class="eyebrow">Integration access</span><h1>Connect ${escapeHtml(client!.name)}</h1>
       <p class="lead">Continue as <strong>${escapeHtml(browser.email ?? browser.id)}</strong> for <code>${escapeHtml(config.resource)}</code>.</p>
       <ul class="list" style="margin:1rem 0">${scope! ? scope!.split(' ').map(name => `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${escapeHtml(descriptions[name])}</div><p class="list-item-sub"><code>${escapeHtml(name)}</code></p></div></li>`).join('') : '<li class="list-item"><div class="list-item-main">Identify your linked account</div></li>'}</ul>
-      <p class="muted" style="font-size:.88rem">${client!.allowRefresh ? `Access tokens expire after ${config.accessTokenTtlSeconds} seconds and can renew for up to ${lifetime(config.grantTtlSeconds)} until revoked.` : `This authorization expires after ${config.accessTokenTtlSeconds} seconds and cannot renew.`} Individual apps keep their own permissions.</p>
+      <p class="muted" style="font-size:.88rem">${client!.allowRefresh ? `Access tokens expire after ${config.accessTokenTtlSeconds} seconds and renew ${config.grantTtlSeconds === null ? 'until you disconnect it' : `for up to ${lifetime(config.grantTtlSeconds)} until revoked`}.` : `This authorization expires after ${config.accessTokenTtlSeconds} seconds and cannot renew.`} Individual apps keep their own permissions.</p>
       ${decisionForm(token, 'Allow access')}</section><p style="margin-top:1rem"><a href="/oauth/connections">Review existing authorizations</a></p>`, new URL(uri!).origin);
   }
   sameOrigin(req, config);
@@ -69,9 +69,14 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
     reject('access_denied', 'Client configuration changed; review a new authorization request', 403);
   if (params.get('decision') === 'deny') return authorizationRedirect(config, value.uri as string, value.state as string, { error: 'access_denied' });
   const now = Date.now(), grantId = 'og_' + randomToken(), code = randomToken(), codeHash = await sha256Hex(code);
-  const expiresAt = now + 1000 * (client!.allowRefresh ? config.grantTtlSeconds : config.accessTokenTtlSeconds);
+  const ttl = client!.allowRefresh ? config.grantTtlSeconds : config.accessTokenTtlSeconds;
+  const expiresAt = ttl === null ? GRANT_NEVER_EXPIRES : now + 1000 * ttl;
   const wrap = await generateWrapKeyPair();
   const sealedWrapKey = await sealTokenWrapKey(env.OAUTH_SIGNING_JWK ?? '', codeHash, wrap.privateKeyBytes);
+  // An approval whose client never came for its tokens has no other end when grants do not expire
+  await env.ACCOUNTS.prepare(`DELETE FROM integration_oauth_grants WHERE account_id=? AND expires_at=? AND created_at<?
+    AND NOT EXISTS(SELECT 1 FROM integration_oauth_refresh r WHERE r.grant_id=integration_oauth_grants.id)`)
+    .bind(browser!.id, GRANT_NEVER_EXPIRES, now - 600_000).run();
   const results = await env.ACCOUNTS.batch([
     env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at)
       SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id

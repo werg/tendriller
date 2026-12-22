@@ -111,6 +111,9 @@ export async function tokenEndpoint(req: Request, env: Env, config: OAuthConfig)
     if (!refresh || !grant || grant.client_id !== client.id) reject('invalid_grant', 'Invalid refresh token');
     if (refresh!.used_at !== null) { await revokeGrant(env, grant!.id); reject('invalid_grant', 'Refresh token reuse revoked this authorization'); }
     if (refresh!.expires_at <= Date.now()) reject('invalid_grant', 'Refresh token expired');
+    // Used refresh tokens stay a week, to notice a stolen one used again; then they go, so a
+    // connection in constant use never reaches the limit on them
+    await env.ACCOUNTS.prepare('DELETE FROM integration_oauth_refresh WHERE grant_id=? AND used_at<?').bind(grant!.id, Date.now() - 7 * 86_400_000).run();
     const scope = requestedScopes(params.get('scope'), grant!.scope ? grant!.scope.split(' ') : []).join(' ');
     const dot = rawRefresh.indexOf('.');
     const wk = dot > 0 ? rawRefresh.slice(dot + 1) : undefined;

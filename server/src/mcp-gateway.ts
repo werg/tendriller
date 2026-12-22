@@ -49,6 +49,7 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.mjs';
 import { ANNOUNCE_PRESENCE_PROPERTIES } from '../../contract/page-mcp.mjs';
+import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
 
 const PROTOCOL = '2025-11-25';
 const supported = [PROTOCOL, '2025-06-18', '2025-03-26', '2026-07-28'];
@@ -697,7 +698,13 @@ async function submitCommandBatch(env: Env, pageId: string, req: Request, applic
 // ── wait_for_messages as an MCP task / live long-poll (mcp-wait.ts) ──
 
 /** The tasks extension in the server's capabilities, when this host can sign wait tasks. */
-const tasksCapability = (env: Env) => (waitTasksAvailable(env) ? { extensions: { [TASKS_EXTENSION]: {} } } : {});
+/** The capabilities both `initialize` and `server/discover` state: tools, resources, and the optional extensions. */
+function serverCapabilities(env: Env, extensible: boolean) {
+  const events = eventsAvailable(env);
+  const extensions = { ...(waitTasksAvailable(env) ? { [TASKS_EXTENSION]: {} } : {}), ...(events ? { [EVENTS_EXTENSION]: {} } : {}) };
+  // `events` at the top is the draft's form, which ChatGPT looks for on every revision
+  return { tools: {}, resources: {}, ...(events ? { events: {} } : {}), ...(extensible && Object.keys(extensions).length ? { extensions } : {}) };
+}
 const iso = (ms: number) => new Date(ms).toISOString();
 /** A page-side refusal that ends a wait task; any other error is retried at the next poll. */
 const WAIT_TERMINAL = new Set(['application_not_connected', 'page_archived', 'paranoid_hosted_mcp', 'authorization_revoked', 'read_not_permitted',
@@ -1021,7 +1028,9 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     const { _meta, ...params } = message.params ?? {};
     if (modern && (req.headers.get('Mcp-Method') !== method ||
         method === 'tools/call' && req.headers.get('Mcp-Name') !== params.name ||
-        method === 'resources/read' && req.headers.get('Mcp-Name') !== params.uri)) {
+        method === 'resources/read' && req.headers.get('Mcp-Name') !== params.uri ||
+        method.startsWith('events/') && (req.headers.has('Mcp-Name') || clientSpeaksFinalEvents(_meta) && method !== 'events/list') &&
+          req.headers.get('Mcp-Name') !== params.name)) {
       throw new HttpError(400, 'invalid_mcp_headers', 'The MCP request headers must match its method and name.', { rpcCode: -32602 });
     }
 
@@ -1043,7 +1052,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       const advisoryNote = parts.length ? ' ' + parts.join(' ') : '';
       return result(id, {
         protocolVersion: supported.includes(String(params.protocolVersion)) ? params.protocolVersion : PROTOCOL,
-        capabilities: { tools: {}, resources: {}, ...(params.protocolVersion === '2026-07-28' ? tasksCapability(env) : {}) },
+        capabilities: serverCapabilities(env, params.protocolVersion === '2026-07-28'),
         serverInfo: { name: 'tendriller', version: serviceIdentity(env).build.coreRelease },
         _meta: {
           'tendriller/service': serviceIdentity(env),
@@ -1054,7 +1063,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     }
     if (method === 'server/discover') return result(id, {
       resultType: 'complete', supportedVersions: ['2026-07-28'],
-      capabilities: { tools: {}, resources: {}, ...tasksCapability(env) }, _meta: { 'tendriller/service': serviceIdentity(env) },
+      capabilities: serverCapabilities(env, true), _meta: { 'tendriller/service': serviceIdentity(env) },
     });
     if (method === 'ping') return result(id, {});
     if (method === 'tools/list') {
@@ -1113,6 +1122,23 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         broadcasts: feed.broadcasts, ...(releaseChannel ? { releaseChannel } : {}) }));
     }
     if (!principal) return challenge();
+
+    if (method === 'events/list' && eventsAvailable(env)) {
+      fields(params, ['cursor'], []);
+      requireScope(principal, 'applications:read');
+      return complete({ events: EVENT_TYPES });
+    }
+    if ((method === 'events/subscribe' || method === 'events/unsubscribe') && eventsAvailable(env)) {
+      const final = clientSpeaksFinalEvents(_meta);
+      requireScope(principal, 'applications:read');
+      const { applicationId, request } = parseEventRequest(method, params, final);
+      const connected = await resolveConnection(env, principal.account, principal.grant, applicationId).catch(error => {
+        if (error instanceof HttpError && error.status === 404) throw eventError(final, 'forbidden', error.code, error.message);
+        throw error;
+      });
+      const { value } = await pageMcpRequest(env, connected.pageId, req, { ...principal, wrapPrivateKey: null }, applicationId, method, request);
+      return complete(value as object);
+    }
 
     if (method === 'tasks/get' || method === 'tasks/cancel') {
       fields(params, ['taskId'], ['taskId']);
