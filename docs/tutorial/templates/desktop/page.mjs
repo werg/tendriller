@@ -277,11 +277,11 @@ const boot = async () => {
   // Anything the person opens or starts: the fork scene's warm (below) yields to it
   let yieldSceneWarm = () => {};
 
-  async function submitLocalProcBatch(updates, { authorTimeMs, signal } = {}) {
   /**
    * @param {any} updates
    * @param {{ authorTimeMs?: number, signal?: AbortSignal }} [options]
    */
+  async function submitLocalProcBatch(updates, { authorTimeMs, signal } = {}) {
     yieldSceneWarm();
     const branch = await ensureLocalSandboxBranch();
     const runBatch = async batch => {
@@ -2152,6 +2152,12 @@ const boot = async () => {
     queuedControls.add(card.id);
   }
 
+  /**
+   * @param {string} id
+   * @param {string} title
+   * @param {string} kind
+   * @param {{ replaces?: string, appName?: string, app?: { id?: string }, branch?: { app?: string }, [key: string]: any }} [options]
+   */
   function openLocalWorkspaceApp(id, title, kind, { replaces, ...extra } = {}) {
     yieldSceneWarm();
     // A window that replaces another, like a game chosen in Puzzles, takes its place.
@@ -2161,12 +2167,6 @@ const boot = async () => {
       knownWinIds.add(id);
     }
     const resolvedAppName = extra.appName ?? extra.app?.id ?? extra.branch?.app ?? null;
-  /**
-   * @param {string} id
-   * @param {string} title
-   * @param {string} kind
-   * @param {{ replaces?: string, appName?: string, app?: { id?: string }, branch?: { app?: string }, [key: string]: any }} [options]
-   */
     localWindows.set(id, { id, title, kind, ...(resolvedAppName ? { appName: resolvedAppName } : {}), ...extra });
     localFocusedId = id;
     syncWindows();
