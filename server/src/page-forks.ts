@@ -13,7 +13,7 @@ import { isAllowedPageHost } from './hostnames';
 import { pageLogId } from './log-service';
 import { HttpError, json, readJson } from './http';
 import { HOUR } from './limits';
-import { allocateFork, allocateTransitoryFork, findAllocatedPage, type AllocatedOwnerPage, type ForkLifetime, type RoomStyle, type RoomVisibility } from './owner-pages';
+import { allocateFork, allocateTransitoryFork, findAllocatedPage, type AllocatedOwnerPage, type RoomStyle, type RoomVisibility } from './owner-pages';
 import { requireWritesOpen } from './service-state';
 import { pageOriginForLabel, pageUrl } from './urls';
 import { validateSchema, schemas } from '../../contract/index.mjs';
@@ -44,7 +44,7 @@ interface ForkRequest {
   readonly announce: boolean;
   readonly publicRead?: boolean;
   readonly keepParentWriters: boolean;
-  readonly lifetime: ForkLifetime;
+  readonly lifetime: 'ephemeral' | 'ad_hoc';
   readonly starter: Starter;
   readonly transitory?: boolean;
   readonly visibility?: RoomVisibility;
@@ -59,7 +59,7 @@ interface ForkIntent {
   readonly handoff: {
     requestId: string; sourceOrigin: string; parentLogId: string; mode: 'closed' | 'open'; label: string;
     description?: string; publicRead?: boolean;
-    keepParentWriters: boolean; lifetime: ForkLifetime; starter: Starter;
+    keepParentWriters: boolean; lifetime: 'ephemeral' | 'ad_hoc'; starter: Starter;
     /** Public parent address for following (`open`) or pulling public CAS state (`state`). */
     parentUrl?: string;
   };
@@ -79,10 +79,11 @@ function parseRequest(input: Record<string, unknown>): ForkRequest {
   if (validateSchema(schemas.pageForkRequest, input).length || typeof input.name !== 'string' || !input.name.trim()) throw new HttpError(400, 'fork_request_invalid');
   const transitory = input.transitory === true;
   const mode = input.mode as 'closed' | 'open';
-  const lifetime = (transitory ? 'ephemeral' : (input.lifetime ?? 'ad_hoc')) as ForkLifetime;
+  // Only a shared room, which no account owns, is ephemeral.
+  const lifetime = transitory ? 'ephemeral' as const : 'ad_hoc' as const;
   const starter = (transitory ? (input.starter === 'clean' ? 'clean' : 'state') : (input.starter ?? (mode === 'open' ? 'follow' : 'state'))) as Starter;
-  // One policy: following the parent is `open`; a tryout or clean start is a closed copy.
-  if ((starter === 'follow') !== (mode === 'open') || (lifetime === 'ephemeral' && mode !== 'closed') ||
+  // One policy: following the parent is `open`; a shared room or a clean start is a closed copy.
+  if ((starter === 'follow') !== (mode === 'open') || (transitory ? mode !== 'closed' : input.lifetime === 'ephemeral') ||
       (input.keepParentWriters === true && mode !== 'open')) throw new HttpError(400, 'fork_request_invalid');
   const description = typeof input.description === 'string' && input.description.trim()
     ? input.description.trim().slice(0, 240)
@@ -435,7 +436,7 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
   if (step.wasDispatched && !allocated) throw new HttpError(409, 'fork_allocation_uncertain', 'Allocation may have been sent. Retry this same request after the host recovers; a second page was not created.');
   const created = !allocated;
   try {
-    allocated ??= await allocateFork(t.env, t.tid, { accountId, lifetime: request.lifetime, name: request.name,
+    allocated ??= await allocateFork(t.env, t.tid, { accountId, name: request.name,
       applicationId: intent.applicationId, handoff: intent.handoff, ...(request.publicRead ? { publicRead: true } : {}) });
   } catch (error) {
     // A failed allocation removed its index row (createOwnerPage), so a retry may dispatch again.

@@ -93,10 +93,11 @@ it('bounds fork intents per account, expires them, and only names a routed page 
         null, 'test', { entry: 'index.html', beforeCommit: async () => {}, commit() {} });
     });
     const base = { name: 'Bounded fork', mode: 'closed', announce: false, keepParentWriters: false };
-    // Policy is one rule: following is `open`, a tryout is a closed copy.
+    // Policy is one rule: following is `open`, and only a shared room is ephemeral.
     expect((await send({ ...base, requestId: 'policy-follow-closed', starter: 'follow' })).status).toBe(400);
     expect((await send({ ...base, requestId: 'policy-old-starter', starterMode: 'sample-data' })).status).toBe(400);
     expect((await send({ ...base, requestId: 'policy-open-tryout', mode: 'open', starter: 'follow', lifetime: 'ephemeral' })).status).toBe(400);
+    expect((await send({ ...base, requestId: 'policy-owned-ephemeral', lifetime: 'ephemeral' })).status).toBe(400);
 
     // Sixteen retained intents of this account fill its share of the page.
     const now = await inDO(handle.id, t => t.now());

@@ -45,17 +45,8 @@ export interface AllocatedOwnerPage {
   version: number;
   application: { id: string };
   lifetime: 'ephemeral' | 'ad_hoc';
-  /** An ephemeral page's deletion time; null otherwise. */
+  /** A shared room's deletion time; null for an account's page. */
   expires_at: number | null;
-}
-
-export type ForkLifetime = 'ephemeral' | 'ad_hoc';
-
-/** A fork form's `lifetime` field: `ephemeral` (a 24h tryout) or `ad_hoc` (default). */
-export function forkLifetime(value: unknown): ForkLifetime {
-  if (value === undefined || value === null || value === '' || value === 'ad_hoc') return 'ad_hoc';
-  if (value === 'ephemeral') return 'ephemeral';
-  throw new HttpError(400, 'invalid_lifetime', 'lifetime must be ephemeral or ad_hoc');
 }
 
 function pageStub(env: Env, id: string): DurableObjectStub {
@@ -84,9 +75,6 @@ export async function forkSourceName(env: Env, accountId: string, sourceId: stri
  * copying another page's current publication by content hash (`copyFrom`). Keeps the host
  * application-neutral: only immutable public publication files and host configuration are
  * copied; never private envelopes, control ops, links, agent grants or device keys.
- *
- * An `ephemeral` page (a tryout) takes an active slot only when one is free: it never
- * archives the account's other pages to make room.
  */
 export async function createOwnerPage(
   env: Env,
@@ -101,20 +89,17 @@ export async function createOwnerPage(
     copyFrom?: CopySource;
     authorityHint?: { mode: 'attested' | 'open'; openRead?: boolean; openWrite?: boolean } | null;
     activitySummary?: string;
-    lifetime?: ForkLifetime;
     publicRead?: boolean;
   } = {},
 ): Promise<AllocatedOwnerPage> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
   if (options.applicationId !== undefined && !/^[0-9a-f]{64}$/.test(options.applicationId)) throw new HttpError(400, 'application_id_invalid');
-  const ephemeral = options.lifetime === 'ephemeral';
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const id = newTendrilId();
     const collidesSub = await env.ACCOUNTS.prepare('SELECT 1 FROM page_subdomains WHERE subdomain = ?').bind(id).first().catch(() => null);
     if (collidesSub) continue;
     const now = Date.now();
-    const expiresAt = ephemeral ? now + EPHEMERAL_TTL : null;
 
     const allowed = await reserveAnonymousCreation(env, id);
     if (!allowed.ok) {
@@ -138,13 +123,11 @@ export async function createOwnerPage(
 
     try {
       if (attempt === 0) await quotaCheckOnCreate(env, accountId);
-      // At the active-page limit the least recently active idle page is archived first,
-      // except for a tryout: it never displaces the account's real pages.
+      // At the active-page limit the least recently active idle page is archived first.
       await reserveActiveSlot(env, accountId, () => env.ACCOUNTS.prepare(
-        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, expires_at, open_readers, summary_json)
-          VALUES (?, ?, NULL, NULL, ?, ?, 'ad_hoc', ?, ?, ?, ?, ?, ?)`,
-      ).bind(id, accountId, now, now, (options.name ?? 'New Page').slice(0, 100), now, options.applicationId ?? null, expiresAt, options.publicRead === true ? 1 : 0, options.copyFrom ? JSON.stringify({ parent_id: options.copyFrom.id }) : null).run(),
-      { makeRoom: !ephemeral });
+        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, open_readers, summary_json)
+          VALUES (?, ?, NULL, NULL, ?, ?, 'ad_hoc', ?, ?, ?, ?, ?)`,
+      ).bind(id, accountId, now, now, (options.name ?? 'New Page').slice(0, 100), now, options.applicationId ?? null, options.publicRead === true ? 1 : 0, options.copyFrom ? JSON.stringify({ parent_id: options.copyFrom.id }) : null).run());
       indexed = true;
 
       const acctPref = await env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?')
@@ -166,7 +149,6 @@ export async function createOwnerPage(
           defaultParanoid: Boolean(acctPref?.default_paranoid),
           authorityHint: options.authorityHint ?? null,
           ...(options.publicRead === true ? { publicRead: true } : {}),
-          ...(ephemeral ? { lifetime: 'ephemeral', expiresAt } : {}),
           activitySummary: options.activitySummary ?? null,
         }),
       }));
@@ -196,8 +178,6 @@ export async function createOwnerPage(
 
 export interface ForkAllocation {
   accountId: string;
-  /** `ephemeral`: a 24h tryout that never displaces the account's pages; `ad_hoc`: an ordinary page. */
-  lifetime: ForkLifetime;
   name?: string;
   /** Retained before dispatch so a retried allocation finds its page (`findAllocatedPage`). */
   applicationId?: string;
@@ -221,7 +201,6 @@ export async function allocateFork(env: Env, sourceId: string, request: ForkAllo
     ...(request.applicationId ? { applicationId: request.applicationId } : {}),
     ...(request.handoff ? { forkHandoff: request.handoff } : {}),
     ...(request.publicRead === true ? { publicRead: true } : {}),
-    lifetime: request.lifetime,
     icon: source.icon ?? null,
     theme_color: source.theme_color ?? null,
     copyFrom: source,
@@ -356,11 +335,11 @@ export async function findAllocatedPage(env: Env, accountId: string, application
   if (!id) return null;
   const response = await pageStub(env, id).fetch(new Request('https://tendril.internal/account/summary', { headers: { 'x-account-id': accountId } }));
   if (!response.ok) { await response.body?.cancel(); return null; }
-  const summary = await response.json() as Omit<AllocatedOwnerPage, 'id'> & { lifetime: string };
+  const summary = await response.json() as Omit<AllocatedOwnerPage, 'id' | 'lifetime' | 'expires_at'>;
   if (summary.application?.id !== applicationId) return null;
   return { id, name: summary.name, page_url: summary.page_url, ...(summary.open_url ? { open_url: summary.open_url } : {}),
     version: summary.version, application: summary.application,
-    lifetime: summary.lifetime === 'ephemeral' ? 'ephemeral' : 'ad_hoc', expires_at: summary.expires_at ?? null };
+    lifetime: 'ad_hoc', expires_at: null };
 }
 
 /**
