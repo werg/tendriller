@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-22-build-on-pages",
+      "date": "2026-12-22",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Build a page on other public pages",
+      "summary": "A page's source can hold only its own changes and build on public pages it lists in tendril.json. \"Use this app\" starts a private page that way.",
+      "body": "Run `tendril source upstreams` to add, check, update and remove them, or use the `source_upstream*` tools. Files you did not change follow a new version, and files you changed merge three ways. Pinned versions are verified and kept in your page, so it builds after the upstream is gone.",
+      "docs_path": "/docs/SELF_HOSTED_SOURCE.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-16-team-release-setup",
       "date": "2026-12-16",
       "category": "feature",

@@ -212,6 +212,73 @@ In code: `createSourceRepo(session).derivation({ ref, fn, params, inputs })` and
   outside the workspace fails with `page_private`. A public Tendril page also works as an `upstream`:
   its release is read from its page log and each file is checked against the release's hash.
 
+### Building on other pages
+
+A page's source can hold only its own changes and build on public pages it lists in `tendril.json`:
+
+```json
+{
+  "format": "tendriller-page/v1",
+  "name": "my-board",
+  "upstream": [
+    { "from": "https://board.example/", "log": "<log id>", "pin": "<commit>", "tree": "cas:sha256-<hex>", "inherit": ["reducers"] },
+    { "from": "https://widgets.example/", "log": "<log id>", "pin": "<commit>", "tree": "cas:sha256-<hex>", "as": "widgets", "update": "auto" }
+  ]
+}
+```
+
+- **Without `as`**, the upstream's files lie under the page's own. Later entries cover earlier ones,
+  and the page's own files cover them all. To change an upstream file, commit your version at its path.
+  `omit` drops upstream paths you do not want.
+- **With `as`**, the upstream is a library: its files are at `upstreams/<as>/`, and JavaScript and
+  TypeScript import it by name (`import { button } from 'widgets'`, `'widgets/menu.mjs'`). Its entry
+  points are `exports`, `module` or `main` in its `package.json`, else its `index.mjs`, `index.js`,
+  `index.ts` or `index.tsx`. Only literal import specifiers work.
+- **Taken silently**: files, and the build fields `entry`, `html`, `modules`, `copy`, `sharedRuntime`,
+  `compactPage`, `kit` and a `worker` path. **Taken only if `inherit` names it**: `reducers`, `groups`,
+  `worker` options, `sandbox` and `configuration`. **Never taken**: the page's name, title, icon,
+  publication and membership, and the upstream's `build.mjs`, `publish.mjs`, `setup.mjs`, `agent.mjs`,
+  lockfile, dot-files and paths outside the page.
+- An upstream's own upstreams come with it, at the versions it pins.
+- `log` is the upstream's identity and `from` says where to find it. The same log may move to a new
+  address; another log at the old address is refused.
+- `pin` and `tree` are the Git commit and the SHA-256 tree it must have. The page keeps a copy of
+  each pinned version in its own content (encrypted on a private page), so it builds offline and
+  after the upstream is deleted or made private. Only public pages can be added.
+
+```sh
+tendril source upstreams <slug> [--check]                      # the list; --check asks for newer versions
+tendril source upstreams <slug> add https://widgets.example/ --as widgets
+tendril source upstreams <slug> update [name] [--check]        # [--accept-rules] [--allow-rewind] [--commit SHA] [--from ADDRESS]
+tendril source upstreams <slug> files [path]                   # what lies under the page's own files
+tendril source upstreams <slug> remove widgets
+```
+
+An update moves the pin. Files the page did not change follow; files it changed merge three ways, with
+the old upstream version as base. For each upstream it reports:
+
+| `status` | Meaning |
+| --- | --- |
+| `updated`, `current` | Done; nothing to do |
+| `conflict` | The page's branch is unchanged. The merge, with Git markers, is on the branch it names: resolve it there and push it on. A build refuses files with markers. |
+| `rules` | The new version changes reducers, Worker code or another inherited field. Review it, then pass `--accept-rules`. |
+| `older`, `unrelated` | The commit does not follow the pin. Only `--allow-rewind` takes it. |
+| `held` | With `--auto`: this upstream is not `"update": "auto"`, or does not merge cleanly |
+| `refused` | It could not be read or verified (`error`) |
+
+`update --auto` moves only `"update": "auto"` upstreams, and only when they merge cleanly. Nothing runs
+it on its own: call it from a schedule or an agent. An update changes source; publish it as usual.
+
+Limits: 16 upstreams in one page and 32 with theirs, 4 deep; 8,192 files and 64 MiB for each version.
+
+Hosted MCP and `tendril mcp-stdio` have the same operations as the `source_upstream*` tools. In a page,
+call `session.extensions.call('upstreams.list', [{ check: true }])`, `upstreams.files`, `upstreams.add`,
+`upstreams.update` and `upstreams.remove` with the same arguments. A public page's commit objects are
+at `GET <page>/_tendril/log/source-commit?sha=<commit>`; a private page answers 404.
+
+A single object in `upstream` (`{ "url": … }`) is the older template tracking, which follows releases
+(`tendril source merge-upstream`). A page uses one form or the other.
+
 ### Two-way GitHub mirroring
 
 ```sh
@@ -334,6 +401,9 @@ surface:
 | `source_delete_ref` | Delete a branch, tag, or resolved conflict ref |
 | `source_default_branch` | Read or change the repository's default branch |
 | `source_branch_policy` | Set a published branch's read policy, including `read.groups` |
+| `source_upstreams` | The public pages this one builds on; `check` asks each for a newer version ([Building on other pages](#building-on-other-pages)) |
+| `source_upstream_files` | The files those pages bring, or one of them |
+| `source_upstream_add`, `source_upstream_update`, `source_upstream_remove` | Build on a page, move to its newer version, or stop |
 | `source_route` | Route `account:` / `pk:` / `invite:` / `link:` targets to a branch at the page address, or clear the route |
 
 On private pages the trees and files are private content under the page key. Hosted MCP serves
