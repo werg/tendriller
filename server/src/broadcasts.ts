@@ -552,7 +552,7 @@ export async function broadcastSummary(env: Env): Promise<{ latestSeq: number; a
   return value;
 }
 
-/** Record an agent's self-reported package/runtime versions in D1. */
+/** Record an agent's self-reported package/runtime versions in D1: when they change, and once a day while they do not. */
 export async function recordAgentVersions(env: Env, agentId: string, rawVersions: unknown): Promise<ClientVersions> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable');
   let versions: ClientVersions;
@@ -569,7 +569,9 @@ export async function recordAgentVersions(env: Env, agentId: string, rawVersions
       node_version = excluded.node_version,
       kit_id = excluded.kit_id,
       packages_json = excluded.packages_json,
-      updated_at = excluded.updated_at`)
+      updated_at = excluded.updated_at
+    WHERE updated_at < excluded.updated_at - 86400000 OR (core_version, tools_version, chronolog_version, node_version, kit_id, packages_json)
+      IS NOT (excluded.core_version, excluded.tools_version, excluded.chronolog_version, excluded.node_version, excluded.kit_id, excluded.packages_json)`)
     .bind(
       agentId,
       versions.core ?? null,

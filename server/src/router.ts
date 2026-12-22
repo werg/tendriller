@@ -59,6 +59,7 @@ import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
 import { handleStatelessLogRoute, invalidateNotaryPage, relayAuthorityMark } from "./notary-log";
 import { ServerTiming, withServerTiming } from "./server-timing";
+import { holdGuestWait } from "./mcp-wait-hold";
 import { TtlCache } from "./isolate-cache";
 
 function stub(env: Env, id: string): DurableObjectStub {
@@ -487,6 +488,8 @@ async function routeInner(
     if (rest === "_tendril/log" || rest.startsWith("_tendril/log/")) {
       const subPath = rest === "_tendril/log" ? "" : rest.slice("_tendril/log".length);
       if (!LOG_SUB_PATH.test(subPath)) return errorResponse(404, "not_found", "Not found");
+      // A device behind a proxy that drops upgrades keeps asking: answered here, without the page's object
+      if (RELAY_SUB_PATHS.has(subPath) && req.method === "GET" && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorResponse(426, "upgrade_required", "The signal stream is a WebSocket");
       const res = await handleStatelessLogRoute(req,env,page,subPath,context) ?? await timing.time("do", async () => forward(env, page.id, `log${subPath}`, req, url, {
         // The relay's calls name the authority the Worker last committed (the object reloads on a change)
         ...(RELAY_SUB_PATHS.has(subPath) ? { "x-tendril-authority": await relayAuthorityMark(env, page.id) } : {}),
@@ -611,14 +614,17 @@ async function routeInner(
       return new Response(null, { status: 302, headers: { Location: `${publicBase(env)}/auth/page?${query}&silent=1`,
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
-    const response = await timing.time("do", () => forward(env, page.id, "page", req, url, {
+    const toPage = (request: Request, extra: Record<string, string> = {}) => forward(env, page.id, "page", request, url, {
       "x-tendril-key": page.key,
       ...(page.bare ? { "x-tendril-bare": "1" } : {}),
       "x-tendril-origin": url.origin,
       "x-tendril-base": page.base,
       "x-tendril-rest": encodeURIComponent(rest),
       "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
-    }));
+      ...extra,
+    });
+    let response = await timing.time("do", () => toPage(req));
+    if (rest === "_tendril/mcp") response = await holdGuestWait(env, req, response, toPage);
     const denied = response.headers.get(PAGE_ACCESS_HEADER);
     if (denied === "signin" || denied === "unavailable") {
       await response.body?.cancel();

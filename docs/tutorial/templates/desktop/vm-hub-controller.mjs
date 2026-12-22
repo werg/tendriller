@@ -276,7 +276,8 @@ export function createVmHubController(ctx) {
   };
 
   setTimeout(() => { void refreshSharedVmStats(); }, 900);
-  setInterval(() => { void refreshSharedVmStats(); }, 60_000);
+  // A returning tab asks again itself (below); this keeps a window left open from going stale
+  setInterval(() => { void refreshSharedVmStats(); }, 5 * 60_000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void refreshSharedVmStats();
   });

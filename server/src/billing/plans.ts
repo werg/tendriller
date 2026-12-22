@@ -28,7 +28,7 @@ export interface PlanQuotas {
   versionRetention: number | null;
   /** Opted-in hosted MCP pages per account (null = unlimited). */
   mcpPages: number | null;
-  /** Monthly hosted MCP calls included (null = unlimited). */
+  /** Monthly hosted MCP calls included (null = unlimited). Waiting for messages is not a call. */
   mcpCallsPerMonth: number | null;
   /** Included manually addressed coding requests per UTC day on opted-in public pages. */
   cloudAgentDailyRequests: number;
@@ -77,7 +77,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 0,
     yearlyPriceCents: 0,
     quotas: {
-      doDailyRequests: 15_000,
+      doDailyRequests: 50_000,
       doDailyRowsRead: 1_000_000,
       doDailyRowsWritten: 20_000,
       activePages: 20,
@@ -87,8 +87,8 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       agents: 5,
       guestsPerPage: 10,
       versionRetention: DEFAULT_VERSION_RETENTION,
-      mcpPages: 3,
-      mcpCallsPerMonth: 2_500,
+      mcpPages: 10,
+      mcpCallsPerMonth: 10_000,
       cloudAgentDailyRequests: 0,
       mcpStoreBytes: 50 * MB,
       mcpSandboxTimeoutMs: 50,
@@ -112,7 +112,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 1200,
     yearlyPriceCents: 10000,
     quotas: {
-      doDailyRequests: 200_000,
+      doDailyRequests: 1_000_000,
       doDailyRowsRead: 10_000_000,
       doDailyRowsWritten: 250_000,
       activePages: 100,
@@ -122,8 +122,8 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       agents: 25,
       guestsPerPage: 50,
       versionRetention: DEFAULT_VERSION_RETENTION,
-      mcpPages: 25,
-      mcpCallsPerMonth: 50_000,
+      mcpPages: 100,
+      mcpCallsPerMonth: 250_000,
       cloudAgentDailyRequests: 8,
       mcpStoreBytes: 500 * MB,
       mcpSandboxTimeoutMs: 150,
@@ -147,7 +147,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 3900,
     yearlyPriceCents: 32000,
     quotas: {
-      doDailyRequests: 1_000_000,
+      doDailyRequests: 5_000_000,
       doDailyRowsRead: 50_000_000,
       doDailyRowsWritten: 1_000_000,
       activePages: 1000,
@@ -157,8 +157,8 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       agents: 100,
       guestsPerPage: 250,
       versionRetention: DEFAULT_VERSION_RETENTION,
-      mcpPages: 100,
-      mcpCallsPerMonth: 250_000,
+      mcpPages: 1000,
+      mcpCallsPerMonth: 1_000_000,
       cloudAgentDailyRequests: 8,
       mcpStoreBytes: 2 * GB,
       mcpSandboxTimeoutMs: 250,

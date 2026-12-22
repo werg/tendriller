@@ -12,6 +12,7 @@ import { syncReleaseBroadcasts } from "./broadcasts";
 import { maintainServiceAnalytics } from "./admin/analytics";
 import { runScheduledQuotaChecks } from "./page-lifecycle";
 import { retryTeamRosters } from "./team-roster";
+import { pruneExpiredSignIns } from "./accounts/auth";
 import { pruneDailyDoUsage } from './do-quotas';
 import { pruneCloudAgentRequests } from './cloud-agent';
 import { sweepSharedRoots } from './shared-content';
@@ -21,16 +22,25 @@ import { sweepSharedFiles } from './shared-files';
 export { Tendril as TendrilS23 } from "./tendril";
 export { AgentHub as AgentHubS23 } from "./agent-hub";
 
+function daily(env: Env, ctx: ExecutionContext): void {
+  const run = (what: string, work: Promise<unknown>) => ctx.waitUntil(work.catch(error => console.error(`${what} failed; tomorrow's run resumes it`, error)));
+  run("Pruning daily usage", pruneDailyDoUsage(env));
+  run("Pruning expired sign-ins", pruneExpiredSignIns(env));
+  run("The shared image retention sweep", sweepSharedRoots(env));
+  run("The shared publication file sweep", sweepSharedFiles(env));
+  run("Service analytics", maintainServiceAnalytics(env));
+  if (env.AI) run("Pruning assistant requests", pruneCloudAgentRequests(env));
+}
+
 export default {
   fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return route(req, env, ctx);
   },
-  scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): void {
+  scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): void {
+    // What reads whole tables or lists the store runs in one tick a day
+    const at = new Date(event.scheduledTime);
+    if (at.getUTCHours() === 3 && at.getUTCMinutes() < 15) daily(env, ctx);
     ctx.waitUntil(refreshChannelNotices(env).catch(error => console.error("Release advisory refresh failed", error)));
-    ctx.waitUntil(pruneDailyDoUsage(env));
-    ctx.waitUntil(sweepSharedRoots(env).catch(error => console.error("Shared image retention sweep failed; the next one resumes it", error)));
-    ctx.waitUntil(sweepSharedFiles(env).catch(error => console.error("Shared publication file sweep failed; the next one resumes it", error)));
-    if (env.AI) ctx.waitUntil(pruneCloudAgentRequests(env));
-    ctx.waitUntil(Promise.all([reconcileSubdomainMirrors(env), reconcileSuspensions(env), reconcileBillingAndUsage(env), reconcileTurnUsage(env).catch(error => console.error("TURN usage reconciliation failed; the window is retried", error)), syncReleaseBroadcasts(env, { force: true }), maintainServiceAnalytics(env), runScheduledQuotaChecks(env), retryTeamRosters(env).catch(error => console.error("Team roster retries failed", error))]));
+    ctx.waitUntil(Promise.all([reconcileSubdomainMirrors(env), reconcileSuspensions(env), reconcileBillingAndUsage(env), reconcileTurnUsage(env).catch(error => console.error("TURN usage reconciliation failed; the window is retried", error)), syncReleaseBroadcasts(env, { force: true }), runScheduledQuotaChecks(env), retryTeamRosters(env).catch(error => console.error("Team roster retries failed", error))]));
   },
 } satisfies ExportedHandler<Env>;

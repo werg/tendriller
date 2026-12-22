@@ -149,6 +149,15 @@ describe('PWA shortcuts, maskable icons, share target, and Web Push', () => {
       endpoint: 'https://127.0.0.1/push',
       keys: { p256dh: validPub, auth: validAuth },
     })).toThrow();
+    expect(() => validatePushSubscriptionInput({
+      endpoint: 'https://[fd00::1]/push',
+      keys: { p256dh: validPub, auth: validAuth },
+    })).toThrow();
+    // Chrome's push service starts like a private IPv6 address
+    expect(validatePushSubscriptionInput({
+      endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+      keys: { p256dh: validPub, auth: validAuth },
+    }).endpoint).toBe('https://fcm.googleapis.com/fcm/send/abc');
     expect(() => validatePushPayload({ title: 'Alert', path: 'https://evil.test/phish' })).toThrow();
     expect(validatePushPayload({ title: 'Ready', body: 'Done', path: '#chat', badge: 2 })).toEqual({
       title: 'Ready', body: 'Done', path: '#chat', badge: 2,

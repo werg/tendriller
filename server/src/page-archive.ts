@@ -16,6 +16,7 @@ import { setNotaryPageState, invalidateNotaryPage } from './notary-log';
  *
  * All state lives in `meta` keys, so no Durable Object schema change is needed.
  */
+import { openWaits } from './mcp-wait-hold';
 import type { Tendril } from './tendril';
 import { HttpError, json, readJson } from './http';
 import { HOUR } from './limits';
@@ -63,13 +64,13 @@ export function noteActivity(t: Tendril): void {
     .bind(now, t.tid).run().then(() => undefined, () => undefined));
 }
 
-function lastActiveAt(t: Tendril): number {
+export function lastActiveAt(t: Tendril): number {
   return Math.max(t.db.get<number>(REPORTED, 0), t.db.get<number>('last_access', 0));
 }
 
-/** Live browser sessions, publication watches, relays and peer sockets on this page. */
+/** Live browser sessions, publication watches, relays and peer sockets on this page (an assistant's wait takes no part). */
 export function connectedParticipants(t: Tendril): number {
-  return t.ctx.getWebSockets().length;
+  return t.ctx.getWebSockets().length - openWaits(t);
 }
 
 /** Bytes this page holds on the host: published files (R2) plus its Durable Object SQLite. */

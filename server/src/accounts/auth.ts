@@ -308,3 +308,11 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
   }
   return errorResponse(404, "not_found", "Unknown auth route");
 }
+
+/** Delete sessions and one-time codes past their end (each is refused by its time anyway), and address counters of past days. */
+export async function pruneExpiredSignIns(env: Env, now = Date.now()): Promise<void> {
+  await env.ACCOUNTS.batch([
+    ...["sessions", "oauth_states", "page_codes"].map(table => env.ACCOUNTS.prepare(`DELETE FROM ${table} WHERE expires_at < ?`).bind(now)),
+    env.ACCOUNTS.prepare("DELETE FROM creation_ip WHERE day < ?").bind(new Date(now - 2 * 86_400_000).toISOString().slice(0, 10)),
+  ]);
+}

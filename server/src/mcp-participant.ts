@@ -54,11 +54,8 @@ import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsa
 import {
   cancelOwnerWait,
   checkOwnerWait,
-  currentWaitCursor,
-  notifyPageLogWrite,
   pageLabel,
   startOwnerWait,
-  waitForMessagesLongPoll,
   WAIT_CANCEL_METHOD,
   WAIT_CHECK_METHOD,
   WAIT_TOOL,
@@ -66,12 +63,12 @@ import {
 import { isOwnedWait, OWNED_WAIT_SCOPE, ownedWaitRequest } from './mcp-owned-wait';
 import {
   extractNewFeedMessages,
-  formatReplyWithListen,
   formatReplyWithoutListen,
   shouldListenAfter,
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.mjs';
-import { finalizeListenResult, parsePresenceArgs } from '../../contract/page-mcp.mjs';
+import { notifyPageLogWrite } from './mcp-wait-hold';
+import { parsePresenceArgs } from '../../contract/page-mcp.mjs';
 
 interface McpConnectionRow {
   grant_id: string;
@@ -427,16 +424,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   };
 
   if (!conn) {
-    const mayWait = async () => { await checkGrant(OWNED_WAIT_SCOPE); await checkGrant('applications:read'); };
-    await mayWait();
-    const value = await ownedWaitRequest(t, principal.account, method, params, req.signal);
-    // A long-poll may outlast the access it started with
-    if (params.longPoll === true) {
-      if (t.db.get('disabled', false) || t.db.get<string | null>('owner_account', null) !== principal.account) throw new HttpError(404, 'application_not_connected');
-      await refuseParanoidPage(t);
-      await mayWait();
-    }
-    return json({ value });
+    await checkGrant(OWNED_WAIT_SCOPE);
+    await checkGrant('applications:read');
+    return json({ value: await ownedWaitRequest(t, method, params) });
   }
   const caps = readStoredCapabilities(conn);
   /** A tool that names its own topic, command or SQL: refused past an owner's approved queries or commands. */
@@ -447,7 +437,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   };
 
   // A wait task's poll (`tasks/get`) or cancel (`tasks/cancel`, mcp-wait.ts): envelope reads / memo
-  // updates only, not metered (a client polls every few seconds for up to a week; wait_for_messages was)
+  // updates only, not metered: listening is free
   if (method === WAIT_CHECK_METHOD || method === WAIT_CANCEL_METHOD) {
     await checkGrant('applications:read');
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');
@@ -466,8 +456,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   // already-admitted complimentary call into billable usage.
   const ent = await getAccountEntitlements(t.env, principal.account, authorizedAt);
   const mcpComplimentary = Boolean(ent.premiumGrant);
-  const mcpCheck = canConsumeMcpCall(ent);
-  if (!mcpCheck.allowed) {
+  if (method !== WAIT_TOOL && !canConsumeMcpCall(ent).allowed) {
     const cap = ent.quotas.mcpCallsPerMonth ?? 0;
     const isPaygCapped = ent.paygEnabled && !ent.overage.withinSpendCap;
     throw quotaError({
@@ -631,30 +620,20 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   if (method === WAIT_TOOL) {
     await checkGrant('applications:read');
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-    meterCall();
-    if (params.longPoll !== true) {
-      return json({ value: await startOwnerWait(t, params) });
+    const start = await startOwnerWait(t, params);
+    if (params.messages !== true) return json({ value: start });
+    // The messages a person's write brought: those after the newest one here when the wait began
+    if (!start.ownerWrote) {
+      if (params.after !== undefined) return json({ value: start });
+      const feed = await readHostedChatFeed();
+      return json({ value: { ...start, baselineKey: feed ? extractNewFeedMessages(feed, { selfKeys: [] }).latestKey : null } });
     }
-    let baselineKey: string | null = null;
-    if (params.after === undefined) {
-      const preFeed = await readHostedChatFeed();
-      if (preFeed) {
-        baselineKey = extractNewFeedMessages(preFeed, { selfKeys: [] }).latestKey;
-      }
-    }
-    const res = await waitForMessagesLongPoll(t, params, req.signal);
-    let messages: IncomingFeedMessage[] = [];
-    if (res.ownerWrote) {
-      const postFeed = await readHostedChatFeed();
-      if (postFeed) {
-        const extracted = extractNewFeedMessages(postFeed, {
-          selfKeys: [conn.public_key],
-          afterKey: baselineKey,
-        });
-        messages = extracted.messages;
-      }
-    }
-    return json({ value: { ...res, messages } });
+    const feed = await readHostedChatFeed();
+    const messages: IncomingFeedMessage[] = feed ? extractNewFeedMessages(feed, {
+      selfKeys: [conn.public_key],
+      afterKey: typeof params.baselineKey === 'string' ? params.baselineKey : null,
+    }).messages : [];
+    return json({ value: { ...start, messages } });
   }
 
   if (!principal.wrapPrivateKey) {
@@ -681,7 +660,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     meterCall();
     const channel = params.channel === 'agents' ? 'agents' : 'chat';
     const expectReply = params.expectReply !== false;
-    const listen = shouldListenAfter({
+    const listen = caps.read && principal.scopes.includes('applications:read') && shouldListenAfter({
       listenAfter: typeof params.listenAfter === 'boolean' ? params.listenAfter : undefined,
       channel,
       expectReply,
@@ -689,7 +668,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const operationId = typeof params.operationId === 'string' && params.operationId.trim()
       ? string(params.operationId, 512)
       : crypto.randomUUID();
-    const preCursor = listen && caps.read ? await currentWaitCursor(t) : null;
+    const preCursor = listen ? await startOwnerWait(t, {}) : null;
     const posted = await t.serializeMcp(() => hosted(async ({ app, bound, store }) => {
       if (!bound || !Object.hasOwn(definition?.commands ?? {}, 'agentMessage')) {
         throw new HttpError(404, 'command_not_found', 'Unknown command "agentMessage".');
@@ -741,7 +720,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
       const inspected = await op.inspect();
       let postFeedKey: string | null = null;
-      if (listen && caps.read && Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) {
+      if (listen && Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) {
         try {
           const feedRes = await bound.query('agentFeed', null as never) as { value?: unknown };
           postFeedKey = extractNewFeedMessages(feedRes?.value, { selfKeys: [] }).latestKey;
@@ -772,7 +751,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     notifyPageLogWrite(t);
     const label = pageLabel(String(t.db.get<string>('name', '') ?? ''), t.tid);
     const sentSummary = `Posted to ${channel} on ${label} (operationId: ${operationId}).`;
-    if (!listen || !caps.read) {
+    if (preCursor === null) {
       return json({
         value: {
           ...posted.value,
@@ -781,42 +760,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         },
       });
     }
-    const postCursor = preCursor ?? await currentWaitCursor(t);
-    if (params._tasksSupported === true && params.timeoutSeconds === undefined) {
-      return json({
-        value: {
-          ...posted.value,
-          listened: true,
-          _startWaitTask: postCursor,
-        },
-      });
-    }
-    const waited = await waitForMessagesLongPoll(
-      t,
-      { after: postCursor.after, ...(params.timeoutSeconds !== undefined ? { timeoutSeconds: params.timeoutSeconds } : {}) },
-      req.signal,
-    );
-    const finalized = await finalizeListenResult({
-      waited,
-      readFeed: readHostedChatFeed,
-      baselineKey: posted.postFeedKey,
-      selfKeys: [conn.public_key],
-      pageLabel: pageLabel(waited.name, waited.pageId),
-      targetArg: `applicationId: "${applicationId}"`,
-      waitTool: WAIT_TOOL,
-      replyTool: 'agent_message',
-    });
-    return json({
-      value: {
-        ...posted.value,
-        listened: true,
-        listen: {
-          ...finalized.listen,
-          applicationId,
-        },
-        _text: formatReplyWithListen({ sentSummary, listenText: finalized.listenText, waitTool: WAIT_TOOL }),
-      },
-    });
+    // The Worker listens (mcp-wait-hold.ts) and words the answer: this object is done
+    return json({ value: { ...posted.value, _listen: { ...preCursor, baselineKey: posted.postFeedKey, sentSummary } } });
   }
 
   const unported = UNPORTED_TOOLS[method];

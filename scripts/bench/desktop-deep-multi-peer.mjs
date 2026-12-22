@@ -514,13 +514,13 @@ try {
       if (check.hasStaleRoomCopy) throw new Error('Found stale "Shared Room" verbiage on Private landing page');
       // Note: talkPillHidden requires the updated hosted runtime (/runtime/tendril.js) deployed to the Worker.
       const chatNote = check.talkPillHidden === false ? 'chatPill=awaiting-worker-deploy' : `chatHidden=${check.talkPillHidden}`;
-      // Dismiss Welcome via the primary Enter Private Desktop CTA and verify Welcome stays minimized in taskbar
+      // Dismiss Welcome via the primary Open the demo desktop CTA and verify Welcome stays minimized in taskbar
       if (await p1.page.locator('#hero-enter-desktop').isVisible().catch(() => false)) {
         await p1.page.locator('#hero-enter-desktop').click();
       }
       await p1.page.waitForTimeout(150);
       const welcomeInTaskbar = await p1.page.evaluate(() => Boolean(document.querySelector('#window-tabs .wtab[data-tab-win-id="welcome"]')));
-      if (!welcomeInTaskbar) throw new Error('Expected Welcome tab to stay minimized in #window-tabs after clicking Enter Private Desktop');
+      if (!welcomeInTaskbar) throw new Error('Expected Welcome tab to stay minimized in #window-tabs after clicking Open the demo desktop');
       // Check Apps drawer: Remix Workspace icon intact & empty Workspace apps hidden for non-admin
       await p1.page.locator('#dock-toggle').click();
       await p1.page.waitForTimeout(250);

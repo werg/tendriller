@@ -246,13 +246,13 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: Install native build and browser audio tools
+      - name: Install the browser audio and DNS tools
         run: |
           apt-get update
           if [ "${{ matrix.shard }}" = "1" ]; then
-            apt-get install --yes --no-install-recommends build-essential python3 pulseaudio pulseaudio-utils
+            apt-get install --yes --no-install-recommends pulseaudio pulseaudio-utils
           else
-            apt-get install --yes --no-install-recommends build-essential python3 dnsmasq-base
+            apt-get install --yes --no-install-recommends dnsmasq-base
           fi
       - uses: ./.github/actions/node-modules
         with:
@@ -352,10 +352,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: Install native build tools
-        run: |
-          apt-get update
-          apt-get install --yes --no-install-recommends build-essential python3
       - uses: ./.github/actions/node-modules
         with:
           node-version: 24
@@ -494,10 +490,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: Install native build tools
-        run: |
-          apt-get update
-          apt-get install --yes --no-install-recommends build-essential python3
       - uses: ./.github/actions/node-modules
         with:
           node-version: 24

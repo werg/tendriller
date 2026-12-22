@@ -166,16 +166,6 @@ export async function encryptWebPushPayload(
   return concat(header, ciphertext);
 }
 
-function isDisallowedPushHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
-  if (h === "::1" || h === "0.0.0.0") return true;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
-  if (/^(fc|fd|fe80)/i.test(h)) return true;
-  return false;
-}
-
 export function validatePushSubscriptionInput(raw: unknown): { endpoint: string; p256dh: string; auth: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new HttpError(400, "bad_request", "Subscription object required");
@@ -184,13 +174,7 @@ export function validatePushSubscriptionInput(raw: unknown): { endpoint: string;
   if (typeof rec.endpoint !== "string" || rec.endpoint.length > 2048) {
     throw new HttpError(400, "bad_request", "Valid HTTPS push endpoint required");
   }
-  let parsed: URL;
-  try { parsed = new URL(rec.endpoint); }
-  catch { throw new HttpError(400, "bad_request", "Invalid push endpoint URL"); }
-  if (parsed.protocol !== "https:" || !parsed.hostname || isDisallowedPushHost(parsed.hostname)) {
-    throw new HttpError(400, "bad_request", "Push endpoint must be a public HTTPS URL");
-  }
-  assertSafeExternalUrl(parsed.href);
+  const parsed = assertSafeExternalUrl(rec.endpoint, "Push endpoint");
   const p256dh = typeof rec.keys?.p256dh === "string" ? rec.keys.p256dh.trim() : "";
   const auth = typeof rec.keys?.auth === "string" ? rec.keys.auth.trim() : "";
   try {

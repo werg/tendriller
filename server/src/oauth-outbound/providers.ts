@@ -388,13 +388,8 @@ export function assertSafeExternalHost(hostname: string, label = 'host'): string
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     host === 'metadata.google.internal' ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^0\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^\d+\.\d+\.\d+\.\d+$/.test(host)
+    // A name that ends in a number is an IPv4 address, in any of its spellings
+    /\.(?:\d+|0x[0-9a-f]*)$/.test(host)
   ) {
     throw new HttpError(400, 'forbidden_host', `${label} cannot target private, local, or IP-literal hosts`);
   }

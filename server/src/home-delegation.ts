@@ -35,7 +35,6 @@ import { isCanonicalPersonalHome, personalHomeId } from './home-tendrils';
 import { TENDRIL_ID_RE } from './ids';
 import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, readViewChanges, type DelegationChanges, type DelegationSource } from './log-service';
 import { centralKeyringSecret } from './central-access';
-import { USAGE_TO_CALLER, flushDoUsageNow, recordHandedUsage } from './do-quotas';
 import { acknowledgeRevocations, applyPushedRevocations, pendingRevocations, type PushedRevocation } from './page-session-revocation';
 import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
 
@@ -117,13 +116,11 @@ export function noteHomeDelegation(t: Tendril, regs: DelegationRegisters): Set<s
 
 const homeStub = (t: Tendril, id: string) => t.env.TENDRIL.get(t.env.TENDRIL.idFromName(id));
 
-/** `chargeUsage`: this object charges the request's DO usage, with its round's (`flushDoUsageNow`), not the target. */
-async function internal<T>(t: Tendril, id: string, path: string, body: unknown, chargeUsage = false): Promise<T> {
+async function internal<T>(t: Tendril, id: string, path: string, body: unknown): Promise<T> {
   const res = await homeStub(t, id).fetch(new Request(`https://tendril.internal/home-delegation/${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...(chargeUsage ? { [USAGE_TO_CALLER]: '1' } : {}) },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
   }));
-  if (chargeUsage) recordHandedUsage(t, res);
   const data = await res.json().catch(() => ({})) as T & { error?: { message?: string } };
   if (!res.ok) throw new HttpError(res.status === 404 ? 404 : 502, 'home_unreachable', data?.error?.message ?? "The owner's Home could not answer");
   return data;
@@ -374,7 +371,7 @@ async function moveFollowers(t: Tendril, keys: readonly string[], changes?: stri
       // A page that is gone (404) follows no more
       const res: { following?: boolean; cutTimeMs?: number; revoked?: unknown } | null = await internal<{ following?: boolean; cutTimeMs?: number; revoked?: unknown }>(t, pageId, 'advance', {
         sourceLogId, from: t.tid, ...(changes ? { changes } : {}), ...(revocations.length ? { revocations } : {}),
-      }, true).catch(error => (error instanceof HttpError && error.status === 404 ? { following: false } : null));
+      }).catch(error => (error instanceof HttpError && error.status === 404 ? { following: false } : null));
       if (res === null) failed.add(key);
       else {
         if (res.following === false) gone.add(pageId);
@@ -389,9 +386,8 @@ async function moveFollowers(t: Tendril, keys: readonly string[], changes?: stri
       }
     }
   }));
-  // One acknowledgment and one usage row write for the whole round
+  // One acknowledgment for the whole round
   if (acknowledged.length) await acknowledgeRevocations(t.env, acknowledged).catch(() => undefined);
-  await flushDoUsageNow(t).catch(() => undefined);
   // Pushes that landed meanwhile may have changed the record: settle against the stored one
   const now = t.now();
   const latest = t.db.get<Behind>(BEHIND_KEY, {});

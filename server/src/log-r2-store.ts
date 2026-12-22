@@ -50,8 +50,10 @@ function r2StoreOptions(onStats?: (stats: R2TransactStats) => void): ObjectLogSt
   };
 }
 
-export async function lastNotaryKey(env: Env, tid: string, prefix: string) {
-  return (await openObjectLogSnapshot(bucketOf(env), prefixOf(tid), r2StoreOptions())).lastKey(prefix);
+/** The last key under each prefix, read from one snapshot. */
+export async function lastNotaryKeys(env: Env, tid: string, prefixes: readonly string[]): Promise<(string | null)[]> {
+  const snapshot = await openObjectLogSnapshot(bucketOf(env), prefixOf(tid), r2StoreOptions());
+  return Promise.all(prefixes.map(prefix => snapshot.lastKey(prefix)));
 }
 
 export async function transact<T>(
