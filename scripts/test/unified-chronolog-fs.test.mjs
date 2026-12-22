@@ -16,6 +16,8 @@ import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage,
 import { openPrivateRelease, readPrivateReleases } from '../../session/private-publication.mjs';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
+import { localVfsAdapter } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
+import { currentSourceHeadSha } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
 import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
 import { pageLogDomains } from '../../session/log-page.mjs';
 import { resolveDesktopDomain, topics as desktopTopics, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
@@ -143,6 +145,24 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.equal(srcSummary.commitCount, 3, '3 /src writes produced 3 chained Git commits on chronolog/source');
   assert.match(srcSummary.head, /^[0-9a-f]{40}$/u);
 
+  // The Desktop's live preview rebuilds when this changes, so it must follow every commit
+  const noDrive = { tree: () => ({ list: async () => [] }) };
+  assert.equal(await currentSourceHeadSha(noDrive, app, '/src'), srcSummary.head);
+
+  // A private sandbox prints what its commands print, saved or not
+  const branch = await app.branch({ domain: 'os' });
+  try {
+    const sandbox = localVfsAdapter(branch, 'vfs', { osTopic: 'os/desktop' });
+    for (const mode of ['commit', 'ephemeral']) {
+      const ran = await sandbox.run('echo private; ls /nowhere', { mode, cwd: '/mnt' });
+      assert.equal(ran.stdout, 'private\n', `${mode}: ${ran.stderr}`);
+      assert.equal(ran.ok, false, mode);
+      assert.notEqual(ran.exitCode, 0, mode);
+      assert.notEqual(ran.stderr, '', mode);
+    }
+    assert.equal((await sandbox.run('echo fine', { cwd: '/mnt' })).ok, true);
+  } finally { await branch.close(); }
+
   // Edit `/src/page.mjs` via `page_fs edit`
   await pageFsOp(app, {
     op: 'edit',
@@ -154,6 +174,9 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   });
   const /** @type {any} */ readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/desktop', domain: 'os' });
   assert.match(readBack.content, /unified \/src v2/u);
+  const editedHead = await currentSourceHeadSha(noDrive, app, '/src');
+  assert.match(editedHead, /^[0-9a-f]{40}$/u);
+  assert.notEqual(editedHead, srcSummary.head);
   assert.equal((await app.query('source', { kind: 'summary' })).commitCount, 4);
 
   // Build directly from `/src` via `page_build` (`pageDir: 'auto'`) with zero copying into `/mnt`!
@@ -324,8 +347,8 @@ test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDo
     simulate: async ({ updates }) => {
       simCalls.push(updates);
       return {
-        outcomes: [{ outcome: 'accepted' }],
-        states: { 'os/desktop': { results: [{ result: { exitCode: 0, stdout: 'const x = PRICE;\n', stderr: '' } }] } },
+        outcomes: [{ outcome: 'accepted', result: { result: { exitCode: 0, stdout: 'const x = PRICE;\n', stderr: '' } } }],
+        states: { 'os/desktop': {} },
       };
     },
   };

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { releaseOsImageDigest } from './lib/os-images.mjs';
 import { resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
+import { exportFile } from './lib/package-exports.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const SDK = join(ROOT, 'dist/sdk');
@@ -21,7 +22,7 @@ registerHooks({
     if (!existsSync(join(SDK, 'package.json'))) return next(specifier, context);
     sdkExports ??= JSON.parse(readFileSync(join(SDK, 'package.json'), 'utf8')).exports;
     const target = sdkExports['.' + (sub[1] ?? '')];
-    const file = typeof target === 'string' ? target : target?.import;
+    const file = exportFile(target);
     return file ? { url: pathToFileURL(join(SDK, file)).href, shortCircuit: true } : next(specifier, context);
   },
 });
