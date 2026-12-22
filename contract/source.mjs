@@ -11,6 +11,7 @@
 // and `branches.*` (session/log-source.mjs). It works in Node, browsers, Workers and hosted MCP
 // (zero `node:*`).
 import { computeBlobDagHash, encodeGitCommitPayload, parseCasRef, readBlobDag, sha1Bytes } from '@chronolog/peer-session/kernel';
+import { upstreamLayers } from './source-layers.mjs';
 
 /** @typedef {import('./source-types.mjs').SourceSession} SourceSession */
 /** @typedef {import('./source-types.mjs').PageManifest} PageManifest */
@@ -230,7 +231,9 @@ export function validatePageManifest(manifest) {
     ...(value.kit ? { kit: String(value.kit) } : {}),
     ...(value.starter && typeof value.starter === 'object' ? { starter: value.starter } : {}),
     ...(value.upstreamUrl ? { upstreamUrl: String(value.upstreamUrl) } : {}),
-    ...(value.upstream && typeof value.upstream === 'object' && !Array.isArray(value.upstream) ? { upstream: Object.freeze(/** @type {NonNullable<PageManifest['upstream']>} */ ({ ...value.upstream })) } : {}),
+    // A list: the pages this one builds on (contract/source-layers.mjs). An object: the older template upstream
+    ...(Array.isArray(value.upstream) ? { upstream: upstreamLayers(value) }
+      : value.upstream && typeof value.upstream === 'object' ? { upstream: Object.freeze(/** @type {import('./source-types.mjs').TemplateUpstream} */ ({ ...value.upstream })) } : {}),
   });
 }
 
@@ -1321,7 +1324,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
           }
         } catch { /* optional manifest */ }
       }
-      const raw = manifest?.upstream && typeof manifest.upstream === 'object' ? manifest.upstream : null;
+      const raw = manifest?.upstream && typeof manifest.upstream === 'object' && !Array.isArray(manifest.upstream) ? manifest.upstream : null;
       const url = /** @type {string | undefined} */ (raw?.url) || manifest?.upstreamUrl || null;
       if (!url) return null;
       const branch = typeof raw?.branch === 'string' && raw.branch.trim() ? raw.branch.trim() : 'main';

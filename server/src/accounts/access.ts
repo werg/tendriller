@@ -1,3 +1,4 @@
+import { brand, branded } from "../brand";
 import { recentAccountPages, starterAgentPrompt } from './home-start';
 import { authFormAction, usesPlainHttpLoopback } from './local-auth';
 import { isAllowedPageHost } from '../hostnames';
@@ -30,9 +31,9 @@ async function destinationLabel(env: Env, account: string, next: string): Promis
     const name = await env.ACCOUNTS.prepare(`SELECT t.name FROM tendrils t JOIN accounts a ON a.id = ?
       WHERE t.id = ? AND (t.owner_account = a.id OR (t.owner_account IS NULL AND lower(t.intended_owner) = lower(a.email)))`)
       .bind(account, requested.searchParams.get('tendril')).first<string>('name');
-    return name || 'your Tendril';
+    return name || branded('your Tendril');
   }
-  if (requested.pathname === '/fork') return 'your Tendril';
+  if (requested.pathname === '/fork') return branded('your Tendril');
   return null;
 }
 
@@ -244,9 +245,9 @@ async function choices(env: Env, account: string, next: string, pending: boolean
         <div class="access-notes">
           <h2>How this works</h2>
           <p><strong>What gets set up:</strong> Choosing one of the options above creates your Personal Home — a private keyring and page list that keeps your pages unlocked across your phone and computer without entering codes for each page. You can change your choice anytime in settings.</p>
-          <p><strong>Automatic:</strong> Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though it means the service itself could theoretically open that backup.</p>
-          <p><strong>Only I hold the key:</strong> Only your devices hold the key, protected by a synced passkey (such as Face ID, Touch ID, or a password manager) or a written recovery code. Tendriller cannot read your private pages — and cannot recover them if you lose both your devices and your code.</p>
-          <p><strong>Trusted contacts:</strong> Pick two or three people you trust who use Tendriller. Together they can approve a new device after a 24-hour waiting period during which any of your devices can cancel. They never see your data.</p>
+          <p><strong>Automatic:</strong> ${brand().name} stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though it means the service itself could theoretically open that backup.</p>
+          <p><strong>Only I hold the key:</strong> Only your devices hold the key, protected by a synced passkey (such as Face ID, Touch ID, or a password manager) or a written recovery code. ${brand().name} cannot read your private pages — and cannot recover them if you lose both your devices and your code.</p>
+          <p><strong>Trusted contacts:</strong> Pick two or three people you trust who use ${brand().name}. Together they can approve a new device after a 24-hour waiting period during which any of your devices can cancel. They never see your data.</p>
           <p><strong>Manage each page separately:</strong> Skips Personal Home altogether. Each page manages its own devices and recovery independently; you can turn on Personal Home later in settings.</p>
         </div>
       </div>
@@ -259,7 +260,7 @@ async function choices(env: Env, account: string, next: string, pending: boolean
 async function separateDashboard(env: Env, account: string, cursor: string | null) {
   const [owned, shared] = await Promise.all([listAccountPages(env, account, {state:'active',cursor}), listSharedPages(env, account)]);
   const pages = [...owned.pages, ...shared];
-  return servicePage('Your Tendrils', `<section class="card stack"><h1>Your Tendrils</h1>
+  return servicePage(branded('Your Tendrils'), `<section class="card stack"><h1>${branded('Your Tendrils')}</h1>
     ${pages.length ? `<ul class="list">${pages.map(p => `<li class="list-item"><a href="/auth/page?tendril=${encodeURIComponent(p.id)}&amp;bare=1">${escapeHtml(p.name || p.slug || p.id)}</a></li>`).join('')}</ul>` : '<p>Pages you own or join will appear here. Open a Tendril link to get started.</p>'}
     ${owned.next_cursor ? `<a href="/dashboard/pages?cursor=${encodeURIComponent(owned.next_cursor)}">More pages</a>` : ''}
     <div class="actions"><a class="button secondary" href="${chooser}">Set up Personal Home</a><a href="/dashboard/billing">Account &amp; billing</a></div></section>`);

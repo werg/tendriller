@@ -26,6 +26,66 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-22-self-host-on-your-machine"></a>
+
+### 2026-12-22 · [Feature] Run Tendriller on your own machine
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-self-host-on-your-machine` · Changelog only
+
+tendril host runs the whole service on one computer, without a Cloudflare account. Upgrades keep every page and account.
+
+`tendril host init`, `run` and `upgrade` install a verified release on a pinned workerd and write a Caddyfile for TLS. Upgrades copy the data first and go back if the new release does not start. It replaces the Node log service (server/node-service.mjs and its container and systemd templates), which is removed: that hosted page logs only, not pages or accounts.
+
+Reference: [/docs/SELF_HOSTING.md](https://tendriller.dev/docs/SELF_HOSTING.md)
+
+<a id="2026-12-22-pages-never-expire"></a>
+
+### 2026-12-22 · [Breaking] A page that belongs to an account never expires
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-pages-never-expire` · Changelog only
+
+Only a page without an owner expires: one an agent prepared that nobody has claimed, or a shared room opened without an account, after 24 hours.
+
+An account's page used to be deleted after a day without a visit unless it was resident. It is now kept until its owner deletes it. A page left unused for 30 days is archived with its data, and the host copy of archived pages is deleted only while the account is over its storage quota, unless the owner turns that off. The 24-hour tryout copies are gone, and with them the `keep` action (`page.keep`, `POST /api/agent/pages/<id>/keep`) and `lifetime=ephemeral` on `GET /fork`: a copy is an ordinary page.
+
+Reference: [/docs/PRICING.md](https://tendriller.dev/docs/PRICING.md)
+
+<a id="2026-12-22-namlu-spaces"></a>
+
+### 2026-12-22 · [Feature] Namlu Spaces for pages and agents
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-namlu-spaces` · Changelog only
+
+Pages and agents can use shared Postgres databases on Namlu, and a service can offer Sign in with Namlu.
+
+Pages use the namlu kit helper; agents use tendril namlu with their workspace key. Space data is online only.
+
+Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
+
+<a id="2026-12-22-mcp-events"></a>
+
+### 2026-12-22 · [Feature] Messages on a page can wake ChatGPT
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-mcp-events` · Changelog only
+
+A connected assistant that supports MCP Events webhooks can subscribe to page messages and is woken when a person writes to it.
+
+Hosted MCP offers `events/list`, `events/subscribe` and `events/unsubscribe` for one event, `page.message`, on services where the operator sets `MCP_EVENT_CALLBACK_ORIGINS`. The event carries no page content: read the page with `agent_feed` and answer with `agent_message`. While an assistant subscribes, the server opens new messages with its central access key to see whether they are for it; with central access off, any write by a person wakes it. New OAuth connections last until they are disconnected, unless the operator sets `grantTtlSeconds`; before, they ended after 7 days.
+
+Reference: [/docs/CHATGPT_INTEGRATION.md](https://tendriller.dev/docs/CHATGPT_INTEGRATION.md)
+
+<a id="2026-12-22-build-on-pages"></a>
+
+### 2026-12-22 · [Feature] Build a page on other public pages
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-build-on-pages` · Changelog only
+
+A page's source can hold only its own changes and build on public pages it lists in tendril.json. "Use this app" starts a private page that way.
+
+Run `tendril source upstreams` to add, check, update and remove them, or use the `source_upstream*` tools. Files you did not change follow a new version, and files you changed merge three ways. Pinned versions are verified and kept in your page, so it builds after the upstream is gone.
+
+Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
+
 <a id="2026-12-16-team-release-setup"></a>
 
 ### 2026-12-16 · [Feature] Manage releases in Team Home

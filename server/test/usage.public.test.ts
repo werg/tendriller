@@ -3,7 +3,7 @@ import { evictDurableObject } from 'cloudflare:test';
 import { advance, agentPrincipal, apiJson, create, inDO, stub } from './helpers';
 import { ACCESS_WRITE_INTERVAL, DAY, HOUR } from '../src/limits';
 
-it('avoids per-request expiry writes for resident and unclaimed pages while retaining ad-hoc expiry', async () => {
+it('writes no per-request timestamps for resident and unclaimed pages, one a minute for ad hoc ones, and never moves an expiry', async () => {
   for (const mode of ['resident', 'unclaimed', 'ad_hoc'] as const) {
     const page = await create({ claim: mode !== 'unclaimed', listener: false });
     if (mode === 'resident') await apiJson(page, 'PATCH', '', { lifetime: 'resident' });
@@ -23,38 +23,28 @@ it('avoids per-request expiry writes for resident and unclaimed pages while reta
           }));
           expect(response.status).toBe(200);
         }
-        return { accessWrites, initialExpiry, expiry: t.expiresAt(), now: t.now() };
+        return { accessWrites, initialExpiry, expiry: t.expiresAt() };
       } finally { t.db.run = original; }
     });
     expect(result.accessWrites).toBeLessThanOrEqual(mode === 'ad_hoc' ? 1 : 0);
-    if (mode === 'resident') expect(result.expiry).toBeNull();
-    else if (mode === 'unclaimed') expect(result.expiry).toBe(result.initialExpiry);
-    else {
-      expect(result.expiry).toBeGreaterThanOrEqual(result.initialExpiry!);
-      expect(result.expiry!).toBeGreaterThan(result.now + DAY - 2_000);
-      expect(result.expiry!).toBeLessThanOrEqual(result.now + DAY + ACCESS_WRITE_INTERVAL);
-    }
+    if (mode === 'unclaimed') expect(result.initialExpiry).toEqual(expect.any(Number));
+    else expect(result.initialExpiry).toBeNull();
+    expect(result.expiry).toBe(result.initialExpiry);
   }
 });
 
-it('keeps the full inactivity window after bucketed activity and actual eviction', async () => {
+it('keeps the last use of a page across an actual eviction', async () => {
   const page = await create({ listener: false });
   await advance(page.id, ACCESS_WRITE_INTERVAL + 1000);
   await apiJson(page, 'GET', '');
-  const saved = await inDO(page.id, t => ({ now: t.now(), expires: t.expiresAt()!, skew: t.skew }));
-  expect(saved.expires).toBeGreaterThanOrEqual(saved.now + DAY - 1000);
-  expect(saved.expires).toBeLessThanOrEqual(saved.now + DAY + ACCESS_WRITE_INTERVAL);
+  const saved = await inDO(page.id, t => ({ now: t.now(), last: t.db.get('last_access', 0) }));
+  expect(saved.last).toBeGreaterThanOrEqual(saved.now - 1000);
+  expect(saved.last).toBeLessThanOrEqual(saved.now + ACCESS_WRITE_INTERVAL);
   await evictDurableObject(stub(page.id));
-  await inDO(page.id, t => {
-    t.skew = saved.skew;
-    expect(t.expiresAt()).toBe(saved.expires);
-  });
-  await advance(page.id, ACCESS_WRITE_INTERVAL + 1000);
-  await apiJson(page, 'GET', '');
-  expect(await inDO(page.id, t => t.expiresAt())).toBeGreaterThan(saved.expires);
+  expect(await inDO(page.id, t => t.db.get('last_access', 0))).toBe(saved.last);
 });
 
-it('does not spend activity writes or extend retention for unknown or ungranted agents', async () => {
+it('does not spend activity writes for unknown or ungranted agents', async () => {
   const page = await create({ listener: false });
   await advance(page.id, 2 * ACCESS_WRITE_INTERVAL);
   await inDO(page.id, async t => {

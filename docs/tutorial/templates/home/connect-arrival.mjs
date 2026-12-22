@@ -1,3 +1,4 @@
+import { branded } from '@tendriller/kit/helpers/brand';
 import {answerHomeLink} from '@tendriller/core/home-link';
 import {adoptDesign, el} from '@tendriller/kit/ui/design';
 import {observeAdmission} from '@tendriller/kit/connection';
@@ -76,9 +77,9 @@ export async function connectArrival(request) {
     if (connect) {
       // The host confirms the page is this account's, at this origin, with this log
       const item = await accountGet('./_tendril/account/access/target?' + new URLSearchParams({id:request.pageId, origin:request.origin}));
-      if (item.logId !== request.logId || new URL(item.url).origin !== request.origin) throw Error('This Tendril could not be confirmed. Start again from the page.');
+      if (item.logId !== request.logId || new URL(item.url).origin !== request.origin) throw Error(branded('This Tendril could not be confirmed. Start again from the page.'));
       title.textContent = 'Connect ' + item.title;
-      status.textContent = 'Confirm the connection in your Tendril.';
+      status.textContent = branded('Confirm the connection in your Tendril.');
       await answerHomeLink(window, request, () => /** @type {Promise<{ secret: string }>} */ (call('homeLink.prepare', {logId:item.logId, origin:request.origin, pageId:request.pageId})));
       await saveHomeConnection(session, request, item, status);
     } else {
@@ -99,6 +100,6 @@ export async function connectArrival(request) {
     }
     window.opener?.focus?.();
   } catch (error) {
-    status.textContent = /** @type {{ message?: string }} */ (error).message || 'This Tendril could not be connected.';
+    status.textContent = /** @type {{ message?: string }} */ (error).message || branded('This Tendril could not be connected.');
   }
 }

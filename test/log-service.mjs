@@ -1,16 +1,8 @@
 import { forSignalSocket } from '../contract/signal-delivery.mjs';
-// Standalone Node 24+ Chronolog Log Service: the same `@chronolog/peer-session/log-service` the
-// page Durable Objects host (server/src/log-service.ts), for a self-hosted or fallback notary.
-// One service over a store in `node:sqlite`, each call committed in one transaction; a restart
-// goes on at once, loading only the head records of each log it is asked about;
-// `/log/<method>` speaks the same wire as a page's `/_tendril/log/<method>`, and `/log/signals`
-// is the same receive-only signal socket: a listener's first frame is its signed `signal_poll`,
-// then the service pushes it the log's signals addressed to it (and `$log` notices of new facts).
-//
-//   TENDRILLER_NODE_SERVICE_HOST (default 127.0.0.1), TENDRILLER_NODE_SERVICE_PORT (8788),
-//   TENDRILLER_NODE_SERVICE_DATA_DIR (state directory; in memory when unset)
-//
-// Anyone who can reach it may open logs: expose it only where that is intended.
+// A page's log service in this process, for tests and benches: the same `@chronolog/peer-session/log-service`
+// the Worker hosts (server/src/log-service.ts), over an in-memory `node:sqlite`. `/log/<method>` speaks the
+// wire of a page's `/_tendril/log/<method>`, and `/log/signals` is the same signal socket. It is not a
+// host: run a service on your own machine with `tendril host` (docs/SELF_HOSTING.md).
 
 import {
   createLogIdentity,
@@ -58,46 +50,16 @@ function nodeSqlRunner(db) {
 }
 
 /** What this tier runs: every Log Service rule, on one Node process. */
-export function nodeServiceCapabilities() {
-  return { v: 2, tier: 'node-service', methods: [...LOG_SERVICE_METHODS], hosting: 'persistent' };
+function capabilities() {
+  return { v: 2, tier: 'test', methods: [...LOG_SERVICE_METHODS], hosting: 'persistent' };
 }
 
-const NODE_ADMIN_METHODS = new Set([
-  'openLog',
-]);
-
-/**
- * A Fetch-API handler for the Node Log Service over `dbPath` (`:memory:` by default). The
- * service key (join attestations, and anchors for logs whose settlement names it) is made on first
- * start and kept in the database beside the store.
- * When `options.adminToken` (or `TENDRILLER_NODE_SERVICE_TOKEN`) is set, log creation requires `Authorization: Bearer <token>`.
- */
-export async function createNodeLogServiceHandler(options = {}) {
+/** A Fetch-API handler for the log service, with a new store and service key. */
+export async function createTestLogServiceHandler(options = {}) {
   const { DatabaseSync } = builtin('node:sqlite');
-  const adminToken = typeof options.adminToken === 'string' && options.adminToken.trim()
-    ? options.adminToken.trim()
-    : (typeof proc?.env?.TENDRILLER_NODE_SERVICE_TOKEN === 'string' && proc.env.TENDRILLER_NODE_SERVICE_TOKEN.trim()
-      ? proc.env.TENDRILLER_NODE_SERVICE_TOKEN.trim()
-      : null);
-  const dbPath = options.dbPath ?? ':memory:';
-  if (dbPath !== ':memory:') {
-    const fs = builtin('node:fs');
-    const path = builtin('node:path');
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  }
-  const db = new DatabaseSync(dbPath);
-  if (dbPath !== ':memory:') {
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
-  }
-  db.exec(`${LOG_STORAGE_SCHEMA_SQL}\nCREATE TABLE IF NOT EXISTS log_service_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`);
-  const stored = db.prepare("SELECT v FROM log_service_meta WHERE k = 'identity'").get();
-  let identity;
-  if (stored) {
-    identity = decodeLogWire(stored.v);
-  } else {
-    identity = createLogIdentity();
-    db.prepare("INSERT INTO log_service_meta (k, v) VALUES ('identity', ?)").run(encodeLogWire(identity));
-  }
+  const db = new DatabaseSync(':memory:');
+  db.exec(LOG_STORAGE_SCHEMA_SQL);
+  const identity = createLogIdentity();
   const host = openLogServiceHost({
     identity,
     ...(options.now ? { now: options.now } : {}),
@@ -125,25 +87,13 @@ export async function createNodeLogServiceHandler(options = {}) {
       }));
     }
     if (url.pathname === '/log/capabilities' && req.method === 'GET') {
-      return withCors(req, new Response(JSON.stringify(nodeServiceCapabilities()), {
+      return withCors(req, new Response(JSON.stringify(capabilities()), {
         headers: {
           'content-type': 'application/json',
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         },
       }));
-    }
-    if (adminToken && url.pathname.startsWith('/log/')) {
-      const method = url.pathname.slice('/log/'.length);
-      if (NODE_ADMIN_METHODS.has(method)) {
-        const auth = req.headers.get('authorization') ?? '';
-        if (auth !== `Bearer ${adminToken}`) {
-          return withCors(req, new Response(encodeLogWire({ error: 'UNAUTHORIZED: valid Bearer token required' }), {
-            status: 401,
-            headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-          }));
-        }
-      }
     }
     return withCors(req, (await serve(req)) ?? new Response('Not found', { status: 404 }));
   };
@@ -293,10 +243,10 @@ function serveSignalSockets(server, host) {
   return { closeAll: () => { for (const entry of [...sockets]) close(entry, 1001, 'Service closing'); } };
 }
 
-/** Serve the Node Log Service over HTTP at `host:port`. */
-export async function createNodeLogServiceServer(options = {}) {
+/** Serve the log service over HTTP at `host:port`. */
+export async function createTestLogServiceServer(options = {}) {
   const http = builtin('node:http');
-  const service = await createNodeLogServiceHandler(options);
+  const service = await createTestLogServiceHandler(options);
   const server = http.createServer(async (req, res) => {
     try {
       let parsedUrl;
@@ -386,32 +336,4 @@ export async function createNodeLogServiceServer(options = {}) {
       server.closeIdleConnections?.();
     }),
   };
-}
-
-// CLI entrypoint: `node server/node-service.mjs`
-if (proc?.argv?.[1] && typeof proc.getBuiltinModule === 'function') {
-  const { pathToFileURL } = builtin('node:url');
-  const { realpathSync } = builtin('node:fs');
-  let entryPath = proc.argv[1];
-  try { entryPath = realpathSync(entryPath); } catch { /* use raw argv[1] */ }
-  if (import.meta.url === pathToFileURL(entryPath).href) {
-    const env = proc.env;
-    const dataDir = env.TENDRILLER_NODE_SERVICE_DATA_DIR;
-    const dbPath = dataDir ? builtin('node:path').join(dataDir, 'log-service.sqlite') : ':memory:';
-    const instance = await createNodeLogServiceServer({
-      port: Number(env.TENDRILLER_NODE_SERVICE_PORT ?? '8788'),
-      host: env.TENDRILLER_NODE_SERVICE_HOST ?? '127.0.0.1',
-      dbPath,
-    });
-    console.log(`Tendriller Node Log Service listening on ${instance.url} (store ${dbPath})`);
-    let closing = false;
-    for (const sig of ['SIGINT', 'SIGTERM']) {
-      proc.on(sig, async () => {
-        if (closing) return;
-        closing = true;
-        await instance.close();
-        proc.exit(0);
-      });
-    }
-  }
 }

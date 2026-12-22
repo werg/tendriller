@@ -8,7 +8,7 @@ import { applyPageSessionRevocation, synchronizePageOwner, pageOwnershipFence } 
 
 /**
  * Whether this page is an unowned ephemeral transitory shared room: created unowned and ephemeral
- * (`createTransitory`), never an owned tryout page its owner released (release stamps `unclaimed_since`).
+ * (`createTransitory`), never a page its owner released (release stamps `unclaimed_since`).
  */
 export function isTransitoryRoom(t: Tendril): boolean {
   return t.db.get<string | null>('owner_account', null) === null

@@ -1,3 +1,4 @@
+import { brand, configureBrand } from "./brand";
 import { teamReleaseRequest, renewReleases } from './team-releases';
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
 import { DO_USAGE_HEADER, EPHEMERAL_WS_BILLING_RATIO, USAGE_TO_CALLER, recordDoUsage, type ChargedUsage } from './do-quotas';
@@ -19,6 +20,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
 import { mcpRequest } from './mcp-participant';
+import { endEventSubscriptions, nextEventDeadline, runPageEvents } from './mcp-events';
 import { bootstrapStewardPage } from './steward';
 import { handleUpstreamNotify, handleUpstreamSubscribe, readPublicUpstreamHead, registerDefaultUpstreamWatch } from './upstream-hints';
 import { requireWritesOpen } from './service-state';
@@ -37,7 +39,7 @@ import { parseShareExpiry } from './sharing';
 import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, notifyRosterChanged, reconcilePrimaryAgent, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
 import { AGENT_ID_RE, newLinkId, newPageKey, sha256Hex, safeEqual } from './ids';
 import type { Features } from './inject';
-import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
+import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
@@ -153,7 +155,7 @@ async function readForkConfiguration(t: Tendril, sourceId: string, file: ForkFil
   if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
     throw new HttpError(409, "fork_configuration_invalid", "Expected a configuration object.");
   }
-  const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, ...rest } = decoded;
+  const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, upstreamStart: _s, ...rest } = decoded;
   return rest;
 }
 
@@ -179,6 +181,7 @@ export class Tendril extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     const constructedAt = Date.now();
     super(ctx, env);
+    configureBrand(env);
     this.db = new Db(ctx.storage, (key, changed) => {
       if (changed && SUMMARY_METADATA.has(key)) this.summaryGeneration++;
       if (key !== 'current') return;
@@ -210,12 +213,11 @@ export class Tendril extends DurableObject<Env> {
     return this.tid !== "";
   }
 
-  /** Reserve a full idle window with at most one timestamp write per minute. */
+  /** When an ad hoc page was last used, with at most one timestamp write per minute. */
   recordAccess(): void {
     if (!this.db.get<string | null>("owner_account", null)
       || this.db.get<string>("lifetime", "ad_hoc") !== "ad_hoc") return;
-    // Round upward so eviction can never shorten the full inactivity window.
-    // last_access is its durable upper bound, with at most one minute of grace.
+    // Rounded up: a page never reads as idle for longer than it was.
     const through = (Math.floor(this.now() / ACCESS_WRITE_INTERVAL) + 1) * ACCESS_WRITE_INTERVAL;
     if (this.db.get<number>("last_access", 0) < through) this.db.set("last_access", through);
   }
@@ -655,6 +657,7 @@ export class Tendril extends DurableObject<Env> {
           const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
           this.transaction(() => {
             this.db.run("DELETE FROM mcp_connections WHERE grant_id = ?", grantId);
+            endEventSubscriptions(this, grantId);
             reconcilePrimaryAgent(this);
             addActivity(this, { kind: "mcp_disconnected", summary: `Disconnected hosted MCP @${existing.handle}`, by });
             this.afterCommit(() => notifyRosterChanged(this));
@@ -901,10 +904,9 @@ export class Tendril extends DurableObject<Env> {
           typeof f.hash !== "string" || !/^[0-9a-f]{64}$/.test(f.hash) || typeof f.size !== "number" || typeof f.risk !== "number")))
       throw new HttpError(400, "invalid_copy_source");
     const entry = typeof copyFrom?.entry === "string" && copyFrom.entry ? copyFrom.entry : "index.html";
+    // "Use this app": the page's source will build on the app's page (its owner's device starts it)
+    const useApp = body.useApp && typeof body.useApp === "object" ? body.useApp as { from: string; log: string; config?: string } : null;
     const now = this.now();
-    if (body.lifetime !== undefined && body.lifetime !== "ad_hoc" && body.lifetime !== "ephemeral") throw new HttpError(400, "bad_request", "lifetime must be ad_hoc or ephemeral");
-    const expiresAt = body.lifetime === "ephemeral" ? body.expiresAt : null;
-    if (expiresAt !== null && (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= now)) throw new HttpError(400, "bad_request", "An ephemeral page needs a future expiresAt");
 
     const label = await this.env.ACCOUNTS.prepare("SELECT login FROM identities WHERE account_id = ? ORDER BY created_at LIMIT 1")
       .bind(account).first<{ login: string }>();
@@ -930,8 +932,7 @@ export class Tendril extends DurableObject<Env> {
       }
       if (body.publicRead === true) this.db.set("open_readers", true);
       if (label) this.db.set("owner_label", label.login.slice(0, 80));
-      this.db.set("lifetime", expiresAt !== null ? "ephemeral" : "ad_hoc");
-      if (expiresAt !== null) this.db.set(LIFETIME_EXPIRES, expiresAt);
+      this.db.set("lifetime", "ad_hoc");
       this.db.set("application", applicationSelection({ id: appId }));
       this.db.set("created_at", now);
       this.db.set("next_cleanup", now + DAY);
@@ -958,13 +959,19 @@ export class Tendril extends DurableObject<Env> {
         const forkUpstream = copyFrom.upstream && typeof copyFrom.upstream === "object" && !Array.isArray(copyFrom.upstream)
           ? copyFrom.upstream as Record<string, unknown>
           : null;
+        if (useApp) {
+          // The app's own page may have been opened with a setting, or follow a template: neither is this page's
+          delete appConfig.config;
+          delete existingParams.upstream;
+          Object.assign(appConfig, { privateLog: true, params: existingParams, ...(useApp.config !== undefined ? { config: useApp.config } : {}),
+            upstreamStart: { from: useApp.from, log: useApp.log, title: name } });
+        }
         const bytes = new TextEncoder().encode(JSON.stringify({
           ...appConfig,
           applicationId: appId,
           page_url: pageUrlValue,
           ...(body.publicRead === true ? { privateLog: false } : {}),
           ...(forkUpstream ? { params: { ...existingParams, upstream: forkUpstream } } : {}),
-          ...(expiresAt !== null ? { expiresAt } : {}),
           ...(authorityHint ? { authority: authorityHint } : {}),
           ...(body.forkHandoff ? { forkHandoff: body.forkHandoff } : {}),
         }, null, 2) + "\n");
@@ -995,7 +1002,7 @@ export class Tendril extends DurableObject<Env> {
     this.recordAccess();
     this.scheduleAlarm();
     return json({ id, name, page_url: pageUrlValue, open_url: this.mainOpenUrl(), version, application: { id: appId },
-      lifetime: expiresAt !== null ? "ephemeral" : "ad_hoc", expires_at: expiresAt }, 201);
+      lifetime: "ad_hoc", expires_at: null }, 201);
   }
 
   /**
@@ -1539,10 +1546,10 @@ export class Tendril extends DurableObject<Env> {
       if (pageLogId(this) !== null) await requireParanoidFor(this, accountId, await pageLogParanoid(this));
       let row: unknown;
       try {
-        const lifetime = pageLogId(this) !== null ? 'resident' : this.db.get('lifetime', 'ad_hoc');
+        const lifetime = pageLogId(this) !== null || this.db.get<string>('lifetime', 'ad_hoc') === 'resident' ? 'resident' : 'ad_hoc';
         // At the active-page limit the owner's least recently active idle page is archived first.
         row = await reserveActiveSlot(this.env, accountId, () => this.env.ACCOUNTS.prepare(`UPDATE tendrils SET owner_account = ?,
-            claimed_at = COALESCE(claimed_at, ?), lifetime = ?, name = COALESCE(name, ?), last_active_at = ?
+            claimed_at = COALESCE(claimed_at, ?), lifetime = ?, expires_at = NULL, name = COALESCE(name, ?), last_active_at = ?
           WHERE id = ? AND (owner_account IS NULL OR owner_account = ?) RETURNING id`)
           .bind(accountId, this.now(), lifetime, this.db.get<string>('name', 'Tendril'), this.now(), this.tid, accountId).first());
       } catch (err) {
@@ -1573,9 +1580,9 @@ export class Tendril extends DurableObject<Env> {
         this.db.set("claimed_at", this.now());
         // The claim wrote last_active_at; the next activity report is due in an hour.
         this.db.set("active_reported_at", this.now());
-        if (pageLogId(this) !== null) this.db.set('lifetime', 'resident');
+        this.db.set('lifetime', pageLogId(this) !== null || this.db.get<string>('lifetime', 'ad_hoc') === 'resident' ? 'resident' : 'ad_hoc');
+        this.db.del(LIFETIME_EXPIRES);
       });
-      // Starting the claim also starts the inactivity window.
       this.recordAccess();
       const label = (identities as { login?: unknown }[]).find((i) => typeof i?.login === "string")?.login;
       if (typeof label === "string") this.db.set("owner_label", label.slice(0, 80));
@@ -1610,24 +1617,21 @@ export class Tendril extends DurableObject<Env> {
   }
 
   expiresAt(): number | null {
+    // An account's page is its owner's to delete, held or not and however long nobody opens it: an
+    // idle one is at most archived, which keeps its data (page-lifecycle.ts).
+    if (this.db.get<string | null>("owner_account", null)) return null;
     if (this.db.get<boolean>("disabled", false)) {
       return (this.db.get<number | null>("disabled_at", null) ?? this.db.get<number>("created_at", this.now())) + 90 * DAY;
     }
-    // An ephemeral page is deleted at its expiry, archived or not (lifetime.ts).
     const ephemeral = ephemeralExpiry(this);
     if (ephemeral !== null) return ephemeral;
     // Other archived pages keep their tombstone until the owner deletes them.
     if (isArchived(this)) return null;
-    if (!this.db.get<string | null>("owner_account", null)) {
-      return this.db.get<number>("unclaimed_since", this.db.get<number>("created_at", 0)) + DAY;
-    }
-    if (this.db.get<string>("lifetime", "ad_hoc") === "resident") return null;
-    const last = Math.max(this.db.get<number>("created_at", 0), this.db.get<number>("last_access", 0));
-    return last + AD_HOC_IDLE;
+    return this.db.get<number>("unclaimed_since", this.db.get<number>("created_at", 0)) + DAY;
   }
 
   features(): Features {
-    return { shared_by: this.db.get<string>('owner_label', 'Tendriller user'), ...runtimeRelease.features };
+    return { shared_by: this.db.get<string>('owner_label', `${brand().name} user`), ...runtimeRelease.features };
   }
 
 
@@ -1737,7 +1741,7 @@ export class Tendril extends DurableObject<Env> {
           limit: ent.quotas.guestsPerPage,
           resetsAt: null,
           message: `This page has reached its guest limit (${ent.quotas.guestsPerPage} guests on ${ent.plan}).`,
-          localAlternative: "The page owner can remove an unused guest, upgrade for more guests per page, or self-host on Cloudflare.",
+          localAlternative: "The page owner can remove an unused guest, upgrade for more guests per page, or self-host.",
         });
       }
     }
@@ -1885,6 +1889,8 @@ export class Tendril extends DurableObject<Env> {
     const anchorDue = anchorDutyDue(this); if (anchorDue !== null) times.push(anchorDue);
     const followersDue = nextFollowerDeadline(this);
     if (followersDue !== null) times.push(followersDue);
+    // Writes to look at and events to deliver to connected assistants (mcp-events.ts)
+    const eventsDue = nextEventDeadline(this); if (eventsDue !== null) times.push(eventsDue);
     // Call SFU leases and quiet sessions (realtime.ts): media is never left running unmetered
     const sfuDue = nextSfuDeadline(this);
     if (sfuDue !== null) times.push(sfuDue);
@@ -1916,6 +1922,8 @@ export class Tendril extends DurableObject<Env> {
       catch (error) { console.error('Anchoring the page log remains pending', error); }
       try { await retryBehindFollowers(this); }
       catch (error) { console.error('Moving following pages remains pending', error); }
+      try { await runPageEvents(this); }
+      catch (error) { console.error('Waking connected assistants remains pending', error); }
       try { await sweepSfuSessions(this); }
       catch (error) { console.error('Closing and charging SFU sessions remains pending', error); }
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();
@@ -1965,7 +1973,11 @@ export class Tendril extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- deletion
 
+  /** Whether `destroy` has begun: the page reports nothing about itself any more. */
+  deleting = false;
+
   async destroy(): Promise<void> {
+    this.deleting = true;
     const id = this.tid;
     const parentId = this.db.get<string | null>("parent_id", null);
     if (id) await cleanupPageCustomDomain(this.env, id);

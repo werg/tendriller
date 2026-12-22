@@ -1,0 +1,28 @@
+[Unit]
+Description=Tendriller service on this machine (tendril host)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tendriller
+Group=tendriller
+StateDirectory=tendriller-host
+StateDirectoryMode=0700
+# Set up once, as the same user: tendril host init --dir /var/lib/tendriller-host …
+ExecStart=/usr/local/bin/tendril host run --dir /var/lib/tendriller-host
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+# It stops workerd first, which may take 15 seconds
+KillMode=mixed
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tendriller-host
+
+[Install]
+WantedBy=multi-user.target

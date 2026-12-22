@@ -136,7 +136,8 @@
   "vars": {
     "PUBLIC_BASE": "https://tendriller.dev",
     "PAGE_BASE_DOMAIN": "tendriller.site",
-    "CLOUDFLARE_ACCOUNT_ID": "f37a68d62a91924c32e2d3a5ff62d0ab"
+    "CLOUDFLARE_ACCOUNT_ID": "f37a68d62a91924c32e2d3a5ff62d0ab",
+    "MCP_EVENT_CALLBACK_ORIGINS": "https://connectors.api.openai.com"
   },
   "routes": [
     {

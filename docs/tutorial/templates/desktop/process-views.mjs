@@ -21,6 +21,9 @@ import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
 /** A window that shows one process; `job` marks a terminal's foreground job. @typedef {import('./desktop-store.mjs').DesktopWindow & { pid: string, procTopic: string, job?: unknown }} ProcWindow */
 /** @typedef {Parameters<typeof createProvisionalProcController>[0] & object} ControllerOptions */
 /** @typedef {ReturnType<typeof createProvisionalProcController>} Provisional */
+/** Whether a coprocessor stopped with work left: its step budget ran out on a yielded process. */
+export const coprocessorPaused = (/** @type {{ event?: string } | null | undefined} */ status) => status?.event === 'budget';
+
 /**
  * What the controller reports to `onStatus`: its state and the words for it.
  * @typedef {object} ControllerStatus
@@ -42,8 +45,6 @@ import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
 /** @typedef {import('./page.mjs').DesktopSession & { applicationId: string, publicKeyHex: string }} ProcessSession */
 /** @typedef {ReturnType<typeof import('./scrubber.mjs').mountProcessScrubber>} Scrubber */
 
-/** Whether a coprocessor stopped with work left: its step budget ran out on a yielded process. */
-export const coprocessorPaused = (/** @type {{ event?: string } | null | undefined} */ status) => status?.event === 'budget';
 
 /**
  * @param {object} options

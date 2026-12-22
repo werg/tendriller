@@ -40,8 +40,22 @@ reuses the allocated page. The panel's lineage line reads "Copy of …" on a cop
 (`forks.describe`, from its `forkHandoff`).
 
 The public starter bar (`@tendriller/kit/starter-bar`) uses the same provider for "Fork to my
-Tendriller", including 24 h tryouts (`lifetime: 'ephemeral'`). `GET /fork?from=<id>` and the
+Tendriller". `GET /fork?from=<id>` and the
 dashboard's fork action make clean copies with no data.
+
+## Use an app without copying it
+
+**Use this app** in the starter bar, or a link to `<public page>/_tendril/use`, makes a private page
+that builds on the app instead of copying its source. The page opens on the app's current release.
+On first open its owner's device writes its source: one `tendril.json` that lists the app as its
+upstream and names the reducers it takes. The owner's agent then adds only what it changes, and takes
+new versions with `tendril source upstreams <slug> update`
+([Building on other pages](SELF_HOSTED_SOURCE.md#building-on-other-pages)).
+
+The app must be public and have a source repository. The same page is made by
+`/fork?from=<id>&mode=use` on the service. Add `config=<text>` (at most 2,048 characters) to either
+link to pass the app a setting. The app reads it as `configuration.config`; Tendriller does not
+interpret it. The configuration file and the link are not secret, so do not put credentials in it.
 
 ## Copy from an agent workspace
 

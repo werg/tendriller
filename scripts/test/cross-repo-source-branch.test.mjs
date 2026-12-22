@@ -15,6 +15,7 @@ import { readPublicSourceTree, SOURCE_TOPIC, SOURCE_TREE_FORMAT, SOURCE_TREE_MED
 import { branchExtensions, releaseFileRecord } from '../../session/publication.mjs';
 import { pageLogHost } from './page-log-fixture.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+import { resolvePackageExport } from '../lib/package-exports.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const contribDir = resolve(root, '../tendriller-contrib');
@@ -63,29 +64,13 @@ async function stageGitCommit(app, files, { parents = [], timestampSec = 1_700_0
 async function createBuiltPackagePlugin() {
   const sdkPkg = JSON.parse(await readFile(join(sdkDir, 'package.json'), 'utf8'));
   const kitPkg = JSON.parse(await readFile(join(kitDir, 'package.json'), 'utf8'));
-  const resolveExport = (dir, pkg, subpath) => {
-    const key = subpath ? `./${subpath}` : '.';
-    const direct = pkg.exports?.[key];
-    const target = typeof direct === 'string' ? direct : (direct?.browser ?? direct?.import ?? direct?.default);
-    if (target) return join(dir, target);
-    for (const [pattern, val] of Object.entries(pkg.exports ?? {})) {
-      if (!pattern.includes('*')) continue;
-      const [prefix, suffix] = pattern.split('*');
-      if (key.startsWith(prefix) && key.endsWith(suffix)) {
-        const match = key.slice(prefix.length, suffix ? -suffix.length : undefined);
-        const mapped = (typeof val === 'string' ? val : (val?.browser ?? val?.import ?? val?.default))?.replace('*', match);
-        if (mapped) return join(dir, mapped);
-      }
-    }
-    return null;
-  };
   return {
     name: 'resolve-built-tendriller-packages',
     setup(buildApi) {
       buildApi.onResolve({ filter: /^@tendriller\/(core|kit)(?:\/(.*))?$/ }, args => {
         const match = /^@tendriller\/(core|kit)(?:\/(.*))?$/.exec(args.path);
         const isCore = match[1] === 'core';
-        const resolved = resolveExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, match[2] ?? '');
+        const resolved = resolvePackageExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, match[2] ?? '');
         if (!resolved) return { errors: [{ text: `Missing export ${args.path}` }] };
         return { path: resolved };
       });

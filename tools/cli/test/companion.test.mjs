@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -94,10 +95,32 @@ test('Claude Code hooks: no session page means no output after start; start expl
     assert.doesNotMatch(context, /- notes: /, 'only session templates are offered');
     const env = await readFile(envFile, 'utf8');
     assert.match(env, /^export TENDRIL_WORKSPACE=/m);
-    assert.match(env, /^export PATH=".*node_modules\/\.bin":"\$PATH"$/m);
+    assert.doesNotMatch(env, /export PATH/, 'a process that does not know its own CLI leaves PATH alone');
     const record = JSON.parse(await readFile(join(ws.root, '.tendriller', 'sessions', (await import('node:crypto')).createHash('sha256').update('s-1').digest('hex').slice(0, 32) + '.json'), 'utf8'));
     assert.equal(record.host, 'claude-code'); assert.equal(record.cwd, '/repo');
   } finally { delete process.env.CLAUDE_ENV_FILE; }
+});
+
+test('the session-start hook hands later shell commands the CLI and runtime that ran it, not whichever node is on PATH', async t => {
+  // Regression: the hook put the workspace's node_modules/.bin first on PATH. In a shell whose `node`
+  // was 22, every later `tendril` then exited with node_unsupported, though a working CLI was installed.
+  const ws = await workspace(t);
+  const bin = join(ws.root, 'node_modules', '@tendriller', 'tools', 'bin'), oldNode = join(ws.root, 'old-node');
+  await mkdir(bin, { recursive: true });
+  await mkdir(oldNode, { recursive: true });
+  for (const name of ['tendril', 'git-remote-tendril'])
+    await writeFile(join(bin, `${name}.mjs`), `console.log(JSON.stringify([${JSON.stringify(name)}, process.execPath, ...process.argv.slice(2)]));\n`);
+  await writeFile(join(oldNode, 'node'), '#!/bin/sh\necho "an old node ran" >&2\nexit 1\n', { mode: 0o755 });
+  const envFile = join(ws.root, 'claude-env');
+  process.env.CLAUDE_ENV_FILE = envFile;
+  try { await harnessHook(ws, 'session-start', { harness: 'claude' }, { input: { session_id: 's-path', source: 'startup', cwd: '/repo' } }); }
+  finally { delete process.env.CLAUDE_ENV_FILE; }
+  assert.doesNotMatch(await readFile(envFile, 'utf8'), /node_modules/);
+  for (const name of ['tendril', 'git-remote-tendril']) {
+    const output = execFileSync('/bin/sh', ['-c', `. "$ENV_FILE"; ${name} "it's one argument"`],
+      { encoding: 'utf8', env: { ENV_FILE: envFile, PATH: `${oldNode}:/usr/bin:/bin` } });
+    assert.deepEqual(JSON.parse(output), [name, process.execPath, "it's one argument"]);
+  }
 });
 
 test('Codex and Antigravity hooks format startup context natively and release leases on session end / idle stop', async t => {
@@ -140,7 +163,7 @@ test('hooks-config generates local and portable configs for Claude, Codex, Antig
   const config = carrying(harnessHooksConfig(ws, { harness: 'claude', cli: '/opt/tendril.mjs', eager: true }), 'hooks', 'env');
   assert.deepEqual(Object.keys(config.hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'SessionEnd']);
   assert.equal(config.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
-  assert.match(config.hooks.SessionStart[0].hooks[0].command, /^node "\/opt\/tendril\.mjs" --workspace ".+" session hook session-start --eager$/);
+  assert.match(config.hooks.SessionStart[0].hooks[0].command, /^"[^"]*node[^"]*" "\/opt\/tendril\.mjs" --workspace ".+" session hook session-start --eager$/);
   assert.match(config.hooks.Stop[0].hooks[0].command, /session hook stop$/);
   for (const [, [entry]] of Object.entries(config.hooks)) assert.ok(entry.hooks[0].timeout <= 30);
   assert.equal(config.env.TENDRIL_WORKSPACE, ws.root);

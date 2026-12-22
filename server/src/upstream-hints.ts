@@ -72,7 +72,7 @@ export interface UpstreamHintRecord {
   readonly observedAtMs: number;
 }
 
-function isPrivateOrForbiddenHost(hostname: string, allowLoopback: boolean): boolean {
+export function isPrivateOrForbiddenHost(hostname: string, allowLoopback: boolean): boolean {
   const h = hostname.toLowerCase();
   if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return !allowLoopback;
   if (/^(10\.|127\.|169\.254\.|192\.168\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true;

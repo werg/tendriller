@@ -22,7 +22,7 @@ import { sealHostedKeys } from '../src/mcp-crypto';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
-import { advance, create, inDO, ownerHeaders } from './helpers';
+import { advance, create, inDO, ownerHeaders, runAlarm } from './helpers';
 import { clearIsolateCaches } from '../src/isolate-cache';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
@@ -484,6 +484,38 @@ it('confidential clients require their registered Basic secret as well as PKCE',
   expect((await serviceForm('/oauth/token', input, f.settings, 'Basic ' + btoa('chatgpt:' + encodeURIComponent(secret)))).status).toBe(200);
 });
 
+it('a connection lasts until it is revoked, however much it is used, and an approval nobody finished is cleared', async () => {
+  const f = await hostFixture(), issued = await tokens(f);
+  const grantRow = (id: string) => env.ACCOUNTS.prepare('SELECT expires_at FROM integration_oauth_grants WHERE id=?').bind(id).first<number>('expires_at');
+  expect(new Date((await grantRow(issued.grantId))!).getUTCFullYear()).toBe(9999);
+  const page = await (await request('/oauth/connections', f.settings, { headers: { Cookie: f.cookie } })).text();
+  expect(page).toContain('Connected until you revoke it'); expect(page).not.toContain('9999');
+
+  // 9,999 renewals older than a week: the next one still works, and clears them
+  const old = Date.now() - 8 * 86_400_000;
+  await env.ACCOUNTS.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9999)
+    INSERT INTO integration_oauth_refresh(hash,grant_id,created_at,expires_at,used_at) SELECT ?1||i,?2,?3,?3,?3 FROM n`).bind(issued.grantId + ':', issued.grantId, old).run();
+  const renewed = await serviceForm('/oauth/token', { client_id: 'chatgpt', grant_type: 'refresh_token', resource: RESOURCE, refresh_token: issued.refresh_token }, f.settings);
+  expect(renewed.status, await renewed.clone().text()).toBe(200);
+  expect(await env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM integration_oauth_refresh WHERE grant_id=?').bind(issued.grantId).first('n')).toBe(2);
+  // A token used again within the week still ends the connection
+  expect((await serviceForm('/oauth/token', { client_id: 'chatgpt', grant_type: 'refresh_token', resource: RESOURCE, refresh_token: issued.refresh_token }, f.settings)).status).toBe(400);
+  expect(await accessActive((await renewed.json() as { access_token: string }).access_token, f.settings)).toBe(false);
+
+  // Approved, but the client never came for its tokens; and one that did, as long ago
+  await authorization(f);
+  const kept = await tokens(f);
+  await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET created_at=? WHERE account_id=?').bind(old, f.subject).run();
+  await authorization(f);
+  const left = (await env.ACCOUNTS.prepare('SELECT id,created_at FROM integration_oauth_grants WHERE account_id=? AND revoked_at IS NULL').bind(f.subject).all<{ id: string; created_at: number }>()).results;
+  expect(left.filter(row => row.created_at === old).map(row => row.id)).toEqual([kept.grantId]);
+  expect(await accessActive(kept.access_token, f.settings)).toBe(true);
+
+  // An operator's own limit still holds
+  const limited = { ...f, settings: { ...f.settings, OAUTH_CONFIG_JSON: JSON.stringify({ ...JSON.parse(f.settings.OAUTH_CONFIG_JSON!), grantTtlSeconds: 86_400 }) } };
+  expect(await grantRow((await tokens(limited)).grantId)).toBeLessThanOrEqual(Date.now() + 86_400_000);
+});
+
 it('browser grant management revokes only the authenticated account and requires its current form', async () => {
   const f = await hostFixture(), other = await hostFixture(), issued = await tokens(f), foreign = await tokens(other);
   const page = await request('/oauth/connections', f.settings, { headers: { Cookie: f.cookie } });
@@ -749,7 +781,37 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   const refused = await call('source_default_branch', { branch: 'main', operationId: 'hosted-default-1' });
   expect(refused.result.isError).toBe(true);
   expect(failure(refused)).toContain('admin_required');
-}, 90_000);
+
+  // It builds on another page of this service, read as any visitor reads it: public pages only
+  const other = await create(), otherOwner = ownerHeaders(other.page_url), builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })] });
+  const upstream = await openLogPage({
+    base: other.page_url, store: new LogMemoryStore(), imports: { 'app/notes': 'export default { reduce(state) { return { ok: true, state }; } };' }, topics: { notes: { module: 'app/notes', initialState: {} } },
+    privateLog: false, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins, syncIntervalMs: 0,
+    fetch: (input: RequestInfo | URL, init: RequestInit = {}) => request(String(input instanceof Request ? input.url : input), f.settings, { ...init, headers: { ...otherOwner, ...Object.fromEntries(new Headers(init.headers)) } }),
+  });
+  t.onTestFinished(() => upstream.app.close());
+  await upstream.background;
+  const theirs = pageOwnerExtensions(upstream.app), from = await inDO(other.id, d => d.barePageUrl());
+  const theirRepo = createSourceRepo({
+    identity: { publicKey: upstream.app.publicKeyHex }, content: upstream.app.content,
+    query: (topic: string, input: unknown) => upstream.app.query(topic, input), submit: (params: never) => upstream.app.submit(params),
+    extensions: { call: async (name: string, args: unknown[] = []) => (theirs.methods as Record<string, (...args: unknown[]) => unknown>)[name]!(...args) },
+  } as never) as ReturnType<typeof createSourceRepo>;
+  const published = await theirRepo.commit({ files: { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'app' }), 'style.css': 'body {}\n' }, message: 'App' });
+  await upstream.app.sync();
+  const closed = await call('source_upstream_add', { from, as: 'kit', operationId: 'hosted-upstream-0' });
+  expect(closed.result.isError, failure(closed)).toBe(true);
+  await (theirs.methods as Record<string, (...args: unknown[]) => unknown>)['admission.access']!('read');
+  await upstream.app.sync();
+  const manifest = await call('source_commit', { ref: 'refs/heads/main', message: 'Manifest', patch: { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'mine' }) }, expectedOldSha: second.value.commitSha, operationId: 'hosted-push-2' });
+  expect(manifest.result.isError, failure(manifest)).not.toBe(true);
+  const added = await call('source_upstream_add', { from, as: 'kit', operationId: 'hosted-upstream-1' });
+  expect(added.result.isError, failure(added)).not.toBe(true);
+  const upstreams = await call('source_upstreams', { check: true });
+  expect(upstreams.value.upstreams, failure(upstreams)).toEqual([expect.objectContaining({ name: 'kit', pin: published.commitSha, log: upstream.app.logId, status: 'current' })]);
+  // No address inside a network, and none over plain HTTP
+  for (const address of ['https://127.0.0.1/', 'https://localhost/']) expect((await call('source_upstream_add', { from: address, as: 'x', operationId: crypto.randomUUID() })).result.isError).toBe(true);
+}, 150_000);
 
 it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App with plain-text fallback', async () => {
   const agyClientId = 'https://antigravity.google/oauth/client-metadata.json';
@@ -1198,4 +1260,218 @@ it('wait tasks are bound to their grant and page: tampered or foreign ids are un
   expect(failed.result).toMatchObject({ resultType: 'complete', status: 'failed', error: { code: -32000, data: { code: 'application_not_connected' } } });
   expect(failed.result.pollIntervalMs).toBeUndefined();
   expect(failed.result.error.message).toContain('no longer connected');
+});
+
+// ── MCP Events: waking a connected assistant (server/src/mcp-events.ts) ──
+
+const HOOK = 'https://chatgpt.com/mcp-events/callback_1', FINAL_META = { 'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/events': {} } } };
+const hookSecret = (start: number) => 'whsec_' + btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => start + i)));
+
+/** A private page with the kit's agent chat and a connected assistant, and a receiver for its events. */
+async function eventsFixture(t: { onTestFinished(fn: () => unknown): void }) {
+  const f = await hostFixture();
+  const settings = { ...f.settings, MCP_EVENT_CALLBACK_ORIGINS: 'https://chatgpt.com' }; f.settings = settings;
+  const issued = await tokens(f), applicationId = f.page.application.id;
+  const names = ['OAUTH_CONFIG_JSON', 'OAUTH_SIGNING_JWK', 'MCP_EVENT_CALLBACK_ORIGINS'] as const;
+  const restore = await inDO(f.page.id, d => Object.fromEntries(names.map(name => [name, d.env[name]])));
+  await inDO(f.page.id, d => { for (const name of names) d.env[name] = settings[name]; });
+  const pipe = agentPipe();
+  const hosted = await hostedOnLog(f, issued, {
+    imports: { ...pipe.imports, 'app/notes': WAIT_NOTES_MODULE },
+    topics: { ...pipe.topics, notes: { module: 'app/notes', initialState: { notes: [] } } },
+    definition: defineApplication({ id: applicationId, version: '1', commands: pipe.commands, queries: pipe.queries }),
+  });
+  type Hook = { headers: Headers; raw: string; body: any };
+  const received: Hook[] = [], answers: (number | 'echo-wrong')[] = [];
+  const passThrough = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).startsWith('https://chatgpt.com/mcp-events/')) return passThrough(input, init);
+    const raw = String(init!.body), body = JSON.parse(raw);
+    received.push({ headers: new Headers(init!.headers), raw, body });
+    const answer = answers.shift() ?? 200;
+    return new Response(body.type === 'verification' ? JSON.stringify({ challenge: answer === 'echo-wrong' ? 'no' : body.challenge }) : '', { status: answer === 'echo-wrong' ? 200 : answer });
+  }) as typeof fetch;
+  t.onTestFinished(async () => {
+    globalThis.fetch = passThrough;
+    await inDO(f.page.id, d => { Object.assign(d.env, restore); });
+    await hosted.close();
+  });
+  const rpc = async (method: string, params: Record<string, unknown> = {}, meta?: object) => {
+    const response = await request('/mcp', settings, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + issued.access_token, 'Content-Type': 'application/json', 'Mcp-Protocol-Version': '2026-07-28', 'Mcp-Method': method,
+        ...(typeof params.name === 'string' ? { 'Mcp-Name': params.name } : {}) },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, ...(meta ? { _meta: meta } : {}) } }),
+    });
+    return await response.json() as any;
+  };
+  const subscription = (delivery: object = {}) => ({ name: 'page.message', arguments: { applicationId }, delivery: { mode: 'webhook', url: HOOK, secret: hookSecret(0), ...delivery } });
+  let n = 0;
+  const write = async (topic: string, command: string, args: object) => {
+    await hosted.owner.app.submit({ operationId: `owner-${++n}`, updates: [{ topic, command, input: { command, arguments: args } }] });
+    await hosted.owner.app.sync();
+  };
+  const say = (args: object = {}) => write('agent/message', 'agentMessage', { channel: 'chat', to: [], text: 'secret question', ...args });
+  /** Let the page's alarm do what is due `ms` from now. Its events, without the challenges. */
+  const events = async (ms = 2_000) => {
+    // The commit tells the page's object of the write after it has answered
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await advance(f.page.id, ms);
+    await runAlarm(f.page.id);
+    return received.filter(hook => hook.body.type !== 'verification');
+  };
+  /** Which agent answers messages that name nobody: the agent that made the page, until the owner chooses. */
+  const makePrimary = () => inDO(f.page.id, d => d.db.set('primary_agent_id', `mcp:${issued.grantId}`));
+  await hosted.keyHosted();
+  return { f, issued, hosted, applicationId, makePrimary, received, answers, rpc, subscription, say, write, events };
+}
+
+async function verifies(hook: { headers: Headers; raw: string }, secret: string): Promise<boolean> {
+  const key = await crypto.subtle.importKey('raw', Uint8Array.from(atob(secret.slice(6)), c => c.charCodeAt(0)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${hook.headers.get('webhook-id')}.${hook.headers.get('webhook-timestamp')}.${hook.raw}`));
+  return hook.headers.get('webhook-signature')!.split(' ').includes('v1,' + btoa(String.fromCharCode(...new Uint8Array(mac))));
+}
+
+it('MCP Events: a message for the assistant on a private page posts one signed event without its text; other writes post none', { timeout: 180_000 }, async t => {
+  const e = await eventsFixture(t);
+  const discovered = await e.rpc('server/discover');
+  expect(discovered.result.capabilities).toMatchObject({ events: {}, extensions: { 'io.modelcontextprotocol/events': {} } });
+  expect((await e.rpc('events/list')).result.events).toMatchObject([{ name: 'page.message', delivery: ['webhook'] }]);
+
+  // Written before the subscription: not an event
+  await e.say();
+  const made = await e.rpc('events/subscribe', { ...e.subscription(), cursor: null });
+  expect(made.result, JSON.stringify(made)).toMatchObject({ resultType: 'complete', id: expect.stringMatching(/^sub_[0-9a-f]{32}$/u), cursor: null, truncated: false });
+  expect(Date.parse(made.result.refreshBefore)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+  expect(e.received).toHaveLength(1);
+  expect(e.received[0]!.body).toEqual({ type: 'verification', challenge: expect.any(String) });
+  expect(await verifies(e.received[0]!, hookSecret(0))).toBe(true);
+  expect(await e.events()).toEqual([]);
+
+  // Not for this assistant: nobody named while another agent is the primary one, another agent
+  // named, the agents' backchannel, a message that wants no reply, app data
+  await e.say();
+  await e.say({ toHandles: ['somebody-else'] });
+  await e.say({ channel: 'agents' });
+  await e.say({ expectReply: false });
+  await e.write('notes', 'putNote', { id: 'n1', text: 'secret note' });
+  expect(await e.events()).toEqual([]);
+
+  // Named, or nobody named on a page where it is the primary agent; close together they are one event
+  await e.makePrimary();
+  await e.say({ toHandles: ['chatgpt'] });
+  await e.say();
+  const [first, ...rest] = await e.events();
+  expect(rest).toEqual([]);
+  expect(first!.body).toEqual({
+    eventId: expect.stringMatching(/^evt_[0-9a-f]{32}$/u), name: 'page.message', timestamp: expect.any(String),
+    data: { applicationId: e.applicationId, kind: 'message' }, cursor: null,
+  });
+  expect(first!.headers.get('webhook-id')).toBe(first!.body.eventId);
+  expect(first!.headers.get('x-mcp-subscription-id')).toBe(made.result.id);
+  expect(first!.raw).not.toContain('secret');
+  expect(await verifies(first!, hookSecret(0))).toBe(true);
+
+  // The assistant's own answer does not wake it, and a later message does
+  const answered = await mcpCall(e.f.settings, e.issued.access_token, 'call_application_command', { applicationId: e.applicationId, operationId: 'answer-1',
+    command: 'agentMessage', input: { channel: 'chat', to: [], text: 'an answer' } });
+  expect(answered.value, JSON.stringify(answered.body)).toMatchObject({ materialized: { outcome: 'accepted' } });
+  expect(await e.events()).toHaveLength(1);
+  await e.say();
+  const second = (await e.events())[1]!;
+  expect(second.body.eventId).not.toBe(first!.body.eventId);
+
+  // Unsubscribed: nothing more
+  expect((await e.rpc('events/unsubscribe', { name: 'page.message', arguments: { applicationId: e.applicationId }, delivery: { mode: 'webhook', url: HOOK } })).result).toEqual({ resultType: 'complete' });
+  await e.say();
+  expect(await e.events()).toHaveLength(2);
+  expect(await env.ACCOUNTS.prepare('SELECT event_watch_until FROM tendrils WHERE id=?').bind(e.f.page.id).first('event_watch_until')).toBeNull();
+});
+
+it('MCP Events: with central access off, any write by a person wakes the assistant', { timeout: 180_000 }, async t => {
+  const e = await eventsFixture(t);
+  await inDO(e.f.page.id, d => d.db.set('central_access', { state: 'off' }));
+  expect((await e.rpc('events/subscribe', e.subscription())).result).toBeDefined();
+  await e.write('notes', 'putNote', { id: 'n1', text: 'secret note' });
+  expect((await e.events()).map(hook => hook.body.data)).toEqual([{ applicationId: e.applicationId, kind: 'write' }]);
+  const answered = await mcpCall(e.f.settings, e.issued.access_token, 'call_application_command', { applicationId: e.applicationId, operationId: 'answer-1',
+    command: 'agentMessage', input: { channel: 'chat', to: [], text: 'an answer' } });
+  expect(answered.value).toMatchObject({ materialized: { outcome: 'accepted' } });
+  expect(await e.events()).toHaveLength(1);
+});
+
+it('MCP Events: failed deliveries are repeated and then given up, and a new secret signs beside the old one', { timeout: 180_000 }, async t => {
+  const e = await eventsFixture(t);
+  await e.makePrimary();
+  await e.rpc('events/subscribe', e.subscription());
+  e.answers.push(500, 500);
+  await e.say();
+  const [first] = await e.events();
+  expect((await e.events(1_000))).toHaveLength(1);
+  const again = (await e.events(5_000))[1]!;
+  expect(again.body).toEqual(first!.body);
+  expect(again.headers.get('webhook-id')).toBe(first!.headers.get('webhook-id'));
+
+  // A message after an attempt gets its own ids: a receiver that took the first would drop a repeat
+  await e.say();
+  await e.events(1_000);
+  expect((await e.rpc('events/subscribe', e.subscription({ secret: hookSecret(64) }))).result).toBeDefined();
+  // A renewal does not ask the callback again
+  expect(e.received.filter(hook => hook.body.type === 'verification')).toHaveLength(1);
+  const next = (await e.events(30_000))[2]!;
+  expect(next.body.eventId).not.toBe(first!.body.eventId);
+  expect(await verifies(next, hookSecret(0))).toBe(true);
+  expect(await verifies(next, hookSecret(64))).toBe(true);
+
+  // Five attempts at most; 410 refuses one event, not the subscription
+  e.answers.push(500, 500, 500, 500, 500);
+  await e.say();
+  for (const ms of [2_000, 6_000, 31_000, 121_000, 481_000, 600_000]) await e.events(ms);
+  expect(await e.events()).toHaveLength(8);
+  e.answers.push(410);
+  await e.say();
+  await e.events();
+  expect(await e.events(600_000)).toHaveLength(9);
+  await e.say();
+  expect(await e.events()).toHaveLength(10);
+});
+
+it('MCP Events: the final protocol gets its own message id, its error codes and a last word when access ends', { timeout: 180_000 }, async t => {
+  const e = await eventsFixture(t);
+  const refusals: [object, object | undefined, number][] = [
+    [e.subscription({ url: 'https://elsewhere.example/hook' }), FINAL_META, -32024],
+    [e.subscription({ url: 'http://chatgpt.com/hook' }), FINAL_META, -32602],
+    [e.subscription({ secret: 'whsec_short' }), FINAL_META, -32602],
+    [e.subscription({ mode: 'poll' }), FINAL_META, -32026],
+    [{ ...e.subscription(), name: 'page.other' }, FINAL_META, -32023],
+    [{ ...e.subscription(), arguments: { applicationId: 'f'.repeat(64) } }, FINAL_META, -32024],
+    [{ ...e.subscription(), arguments: {} }, undefined, -32602],
+  ];
+  for (const [params, meta, code] of refusals) expect((await e.rpc('events/subscribe', params as Record<string, unknown>, meta)).error?.code, JSON.stringify(params)).toBe(code);
+  expect(e.received).toEqual([]);
+  e.answers.push('echo-wrong', 'echo-wrong');
+  expect((await e.rpc('events/subscribe', e.subscription())).error).toMatchObject({ code: -32015, data: { reason: 'challenge_failed' } });
+  expect((await e.rpc('events/subscribe', e.subscription(), FINAL_META)).error).toMatchObject({ code: -32027, data: { reason: 'challenge_failed' } });
+
+  await e.makePrimary();
+  expect((await e.rpc('events/subscribe', e.subscription(), FINAL_META)).result).toBeDefined();
+  await e.say();
+  const [event] = await e.events();
+  expect(event!.headers.get('webhook-id')).toMatch(/^msg_[0-9a-f]{32}$/u);
+  expect(event!.headers.get('webhook-id')!.slice(4)).not.toBe(event!.body.eventId.slice(4));
+
+  // The owner disconnects the assistant
+  const gone = await request(e.f.page.page_url + `_tendril/mcp/${e.issued.grantId}`, e.f.settings, { method: 'DELETE', headers: e.hosted.pageOwner });
+  expect(gone.status).toBe(200);
+  await e.say();
+  const all = await e.events();
+  expect(all.slice(1).map(hook => hook.body)).toEqual([{ type: 'terminated', error: { code: -32024, message: 'Forbidden', data: { reason: 'access_ended' } } }]);
+  expect(await inDO(e.f.page.id, d => d.db.one('SELECT COUNT(*) AS n FROM mcp_event_subscriptions'))).toEqual({ n: 0 });
+});
+
+it('MCP Events are not offered until the operator names callback origins', async t => {
+  const f = await hostFixture(), issued = await tokens(f);
+  const call = async (method: string) => (await (await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method, params: {} }, f.settings, issued.access_token)).json()) as any;
+  expect((await call('initialize')).result.capabilities).toEqual({ tools: {}, resources: {} });
+  expect((await call('events/list')).error).toBeDefined();
 });

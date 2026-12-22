@@ -18,8 +18,8 @@ const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: true });
 
 /** What the page build leaves in the `os/build` topic's state.
- * @typedef {{ results?: { result?: { exitCode: number, stdout: string, stderr?: string } }[],
- *   driveOutput: { commands: { command: string, arguments: { path: string, base64?: unknown, casRef?: unknown, tree?: unknown } }[] } }} CompilerState */
+ * @typedef {{ exitCode: number, stdout: string, stderr?: string }} CompilerResult
+ * @typedef {{ driveOutput: { commands: { command: string, arguments: { path: string, base64?: unknown, casRef?: unknown, tree?: unknown } }[] } }} CompilerState */
 
 async function startBuilder(/** @type {string | undefined} */ root, /** @type {string | undefined} */ workspaceRoot) {
   const os = (/** @type {string} */ file) => importWasmOsModule(file, { root, workspaceRoot });
@@ -173,7 +173,7 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
       '--config', '/mnt/config.json', '--importmap', '/mnt/importmap.json'];
     const run = await branch.submit({ updates: [{ topic: 'os/build', command: 'run', input: { command: { argv } } }] });
     const state = /** @type {CompilerState | undefined} */ (run.states?.['os/build']);
-    const result = state?.results?.at(-1)?.result;
+    const result = /** @type {{ result?: CompilerResult } | undefined} */ (run.outcomes?.[0]?.result)?.result;
     if (!run.accepted || result?.exitCode !== 0) throw error(result?.stderr || run.outcomes[0]?.reason || 'Compiler refused the page.');
     const report = JSON.parse(result.stdout);
     if (report.ok !== true || report.protocol !== WASM_PAGE_PROTOCOL) throw error('Unexpected compiler report.');

@@ -11,7 +11,7 @@ Every browser tab, `tendril` agent, and opt-in Hosted MCP Worker (host-trusted: 
 | Fine-grained row/project encryption inside a shared private log | Not on the page log yet (private groups: `chronolog/groups` `privateGroups`, `session.groups.seal`/`unsealRows`, `chronolog/rls` `groupBoxPolicy`, `sealRecipientsPolicy`). Declare a key group per audience instead (the row above) |
 | Local-first encrypted AI memory & hybrid search (FTS5 BM25 + `sqlite-vec` k-NN + RRF) | Built-in `chronolog/sql` + `shared/helpers/hybrid-memory.mjs` |
 | Collaborative prose/code co-editing, Kanban ordering, maps, sets, counters | Built-in `chronolog/text` (`collaborativeText`) and `chronolog/crdt` (`lwwMap`, `orSet`, `pnCounter`, `orderedList`) |
-| Double-entry accounting, expiring holds & offline agent spending quotas (Escrow CRDTs) | Built-in `chronolog/ledger` (`doubleEntryLedger`) |
+| Double-entry accounting, expiring holds & offline agent spending quotas (Escrow CRDTs) | Built-in `chronolog/accounts` (`doubleEntryAccounts`) |
 | State machines, separation of duties, M-of-N approvals & AI Data PR queues | Built-in `chronolog/workflow` (`stateMachine`) + `shared/helpers/proposals.mjs` |
 | Content-addressed virtual filesystem with non-destructive conflict forks | Built-in `chronolog/vfs` (per-path `conflict-fork`, `strict-cas`, `append-only` or `lww` concurrency) over demand-paged CAS blobs; `createVfsBridge` (`@tendriller/kit`) to admit workspace writers |
 | Independent copies of a page, with its current data or clean | `@tendriller/core/log-forks`, `@tendriller/kit/helpers/forks-view`, and [Copy a page](PAGE_FORKS.md) |

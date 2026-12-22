@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as log from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, createAuthorityFact, signLogSignalFrame } from '@chronolog/peer-session';
-import { createNodeLogServiceServer } from '../../server/node-service.mjs';
+import { createTestLogServiceServer } from '../../test/log-service.mjs';
 
 const poll = async (read, expected, timeoutMs = 10_000) => {
   const until = Date.now() + timeoutMs;
@@ -12,7 +12,7 @@ const poll = async (read, expected, timeoutMs = 10_000) => {
 };
 
 test('the Node service pushes notices of new facts on its signal socket: a reader syncs without its timer', async () => {
-  const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+  const server = await createTestLogServiceServer({ port: 0, host: '127.0.0.1' });
   let pulls = 0;
   const counted = (input, init) => { if (String(input).endsWith('/pullAfter')) pulls++; return fetch(input, init); };
   const host = log.connectLogService(`${server.url}/log`, { fetch: counted });
@@ -66,7 +66,7 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
 });
 
 test('signals travel over the Node signal socket only: a dropped socket reconnects within seconds and presence arrives with no signal request', { timeout: 60_000 }, async () => {
-  const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+  const server = await createTestLogServiceServer({ port: 0, host: '127.0.0.1' });
   // Every signal request a session might make by HTTP, and every socket it opens
   const signalPosts = [];
   const counted = (input, init) => { if (/\/log\/relaySignalFrame$/u.test(String(input))) signalPosts.push(String(input)); return fetch(input, init); };
@@ -109,7 +109,7 @@ test('signals travel over the Node signal socket only: a dropped socket reconnec
 });
 
 test('the Node signal socket refuses a missing protocol and an unsigned watch', async () => {
-  const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+  const server = await createTestLogServiceServer({ port: 0, host: '127.0.0.1' });
   try {
     const url = `${server.url.replace(/^http/, 'ws')}/log/signals`;
     const failed = await new Promise(resolve => {
@@ -133,7 +133,7 @@ test('the Node signal socket refuses a missing protocol and an unsigned watch', 
 });
 
 test('a bystander signal socket skips device-addressed setup in catch-up and live traffic', {timeout:20000}, async t=>{
-  const server=await createNodeLogServiceServer({port:0,host:'127.0.0.1'});
+  const server=await createTestLogServiceServer({port:0,host:'127.0.0.1'});
   t.after(()=>server.close());
   const host=log.connectLogService(server.url+'/log');
   const [owner,bob,observer]=Array.from({length:3},()=>log.createLogIdentity());
@@ -166,7 +166,7 @@ test('a bystander signal socket skips device-addressed setup in catch-up and liv
 });
 
 test('the Node signal socket answers relayed frames on it and closes a removed listener with 4003 before pushing it more', { timeout: 30_000 }, async t => {
-  const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+  const server = await createTestLogServiceServer({ port: 0, host: '127.0.0.1' });
   t.after(() => server.close());
   const host = log.connectLogService(`${server.url}/log`, { signals: false });
   const owner = log.createLogIdentity(), member = log.createLogIdentity();

@@ -1,3 +1,4 @@
+import { brandAssets } from "./brand";
 /** Browser-facing install metadata; authored manifests can provide richer icons. */
 export interface PageBranding {
   name: string;
@@ -94,8 +95,8 @@ export function resolveShortcuts(shortcuts: PageShortcut[], base: string): PageS
 export function pageIcons(base: string, icon: string | null, extra: { rasterTag?: string | null; customSize?: { type: string; width: number; height: number } | null } = {}) {
   const maskable = { src: `${base}_tendril/icon-maskable.svg`, sizes: "any", type: "image/svg+xml", purpose: "maskable" };
   const brandIcons = [
-    { src: "/_tendril/brand/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-    { src: "/_tendril/brand/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+    { src: `${brandAssets()}icon-192.png`, sizes: "192x192", type: "image/png", purpose: "any" },
+    { src: `${brandAssets()}icon-512.png`, sizes: "512x512", type: "image/png", purpose: "any" },
   ];
   if (icon && isEmojiIcon(icon)) {
     if (extra.rasterTag) {

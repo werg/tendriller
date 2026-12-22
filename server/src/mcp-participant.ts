@@ -25,6 +25,8 @@ import { storeContents } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
+import type { UpstreamContext } from '../../contract/source-upstreams.mjs';
+import { withHostedUpstreams } from './source-upstreams';
 import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHostedLogSession } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
@@ -41,6 +43,7 @@ import {
   isSandboxMcpTool,
   sandboxMcpToolAccess,
 } from '../../contract/sandbox-mcp.mjs';
+import { changeEventSubscription, endEventSubscriptions } from './mcp-events';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
 import { pageLogId, pageLogParanoid } from './log-service';
 import { pageDefinition } from './log-definition';
@@ -356,6 +359,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
     t.transaction(() => {
       t.db.run('DELETE FROM mcp_connections WHERE grant_id=?', grantId);
       deleteHostedDevice(t, grantId);
+      endEventSubscriptions(t, grantId);
       reconcilePrimaryAgent(t);
       addActivity(t, { kind: 'mcp_disconnect', summary: `Disconnected hosted MCP agent @${row.handle}`, by: `owner:${accountId}` });
       t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
@@ -436,6 +440,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     return json({ value: method === WAIT_CHECK_METHOD ? await checkOwnerWait(t, params) : await cancelOwnerWait(t, params) });
   }
 
+  if (method === 'events/subscribe' || method === 'events/unsubscribe') {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    if (method === 'events/subscribe') await requireWritesOpen(t.env);
+    return json({ value: await changeEventSubscription(t, principal, method, params) });
+  }
+
   // Preserve the trusted admission decision across OAuth checks and serialized work.
   // A grant that expires or is revoked while this call waits must not turn an
   // already-admitted complimentary call into billable usage.
@@ -456,7 +467,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       message: isPaygCapped
         ? `Monthly pay-as-you-go spend cap reached on ${ent.plan}. Raise or disable your spend cap in billing settings, or use a local agent.`
         : `Monthly hosted MCP call allowance reached (${ent.usage.mcpCalls}/${cap} on ${ent.plan}).`,
-      localAlternative: 'Run `tendril agent run` locally for unlimited zero-host-quota access, or self-host on your own Cloudflare account.',
+      localAlternative: 'Run `tendril agent run` locally for unlimited zero-host-quota access, or self-host on your own machine or Cloudflare account.',
     });
   }
 
@@ -809,7 +820,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const handle = conn.handle || 'mcp';
     return t.serializeMcp(() => hosted(async ({ app }) => {
       try {
-        return json({ value: await runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
+        const runTool = (upstreams?: UpstreamContext) => runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
+          ...(upstreams ? { upstreams } : {}),
           author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
           // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
           dryRunReducer: async (path: string, code: string) => {
@@ -819,7 +831,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
               if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
             } finally { sandbox.dispose(); }
           },
-        }) });
+        });
+        return json({ value: method.startsWith('source_upstream') ? await withHostedUpstreams(t.env, t.ctx, runTool) : await runTool() });
       } catch (error) {
         if (error instanceof HttpError) throw error;
         const code = (error as { code?: unknown }).code;

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Unified Log Service (`@chronolog/peer-session/log-service` + `server/node-service.mjs`)
+// Unified Log Service (`@chronolog/peer-session/log-service` + `test/log-service.mjs`)
 // and Memory Ceiling Benchmark.
 //
 // Measures hot paths that the notes-starter browser bench (`scripts/bench/run.mjs`) does not cover:
-//   1. Standalone Node 24+ persistent Log Service (`server/node-service.mjs`) over real HTTP:
+//   1. Standalone Node 24+ persistent Log Service (`test/log-service.mjs`) over real HTTP:
 //      - `createLog` + 50-member `admitPrincipal` + `LogSession.bootFromHost()` (1-RTT boot + lockbox unwrap)
 //      - `LogSession.syncWithHost()` (20 ML-DSA-65 signed commands) + `pullAfter` + `reconcileUnsequenced`
 //      - `publishExportedView` + `proveExportedViewLookup` + `rotateGroupEpoch`
@@ -30,7 +30,7 @@ import {
   publishExportedView,
   rotateGroupEpoch,
 } from '@chronolog/peer-session/log-service';
-import { createNodeLogServiceServer } from '../../server/node-service.mjs';
+import { createTestLogServiceServer } from '../../test/log-service.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -58,10 +58,10 @@ const notesProg = {
 };
 
 async function benchNodeLogService() {
-  const srv = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+  const srv = await createTestLogServiceServer({ port: 0, host: '127.0.0.1' });
   try {
     const cap = await (await fetch(`${srv.url}/log/capabilities`)).json();
-    if (cap.tier !== 'node-service' || cap.hosting !== 'persistent') {
+    if (cap.tier !== 'test' || cap.hosting !== 'persistent') {
       throw new Error(`Unexpected node-service capabilities: ${JSON.stringify(cap)}`);
     }
 

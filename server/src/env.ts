@@ -42,6 +42,18 @@ export interface Env {
   PUBLIC_UNCLAIMED_CAP?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  /** Branding (brand.ts); unset keeps Tendriller's. */
+  BRAND_NAME?: string;
+  /** What people call a page, one word (`dub`); unset: Tendril. */
+  BRAND_PAGE_WORD?: string;
+  BRAND_ASSET_BASE?: string;
+  BRAND_SUPPORT_URL?: string;
+  BRAND_TERMS_URL?: string;
+  BRAND_PRIVACY_URL?: string;
+  /** Sign in with Namlu: the Namlu service (`https://namlu.example`); unset hides the provider. */
+  NAMLU_ISSUER_URL?: string;
+  /** The client id at Namlu; this service's origin, which is what Namlu expects, when unset. */
+  NAMLU_CLIENT_ID?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   /** Loopback-only passwordless local dev sign-in ("1"). Ignored on non-loopback origins. */
@@ -60,6 +72,8 @@ export interface Env {
   OAUTH_SIGNING_JWK?: string;
   /** Optional previous public signing keys retained while issued tokens expire. */
   OAUTH_PUBLIC_JWKS?: string;
+  /** HTTPS origins that MCP Events may be delivered to, space or comma separated. Unset: events are not offered (mcp-events.ts). */
+  MCP_EVENT_CALLBACK_ORIGINS?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
   ADMIN_IDENTITIES?: string;

@@ -1,4 +1,4 @@
-import { brandBase as defaultBrandBase, brandHead, brandLink, brandStyle } from "../brand";
+import { brand, brandAssets, brandHead, brandImgSrc, brandLink, brandStyle, supportLink } from "../brand";
 
 const DARK_ROOT_VARS = `
   --paper:#0e1612;
@@ -647,7 +647,7 @@ export interface ShellOptions {
 }
 
 const DEFAULT_NAV = `<nav aria-label="Main navigation"><a class="hide-sm" href="/">About</a><a class="hide-sm" href="/pricing">Pricing</a><a class="hide-sm" href="/agents">Platforms</a><a class="hide-xs" href="/docs/BUILD_AN_APP.md">Agent instructions</a><a class="nav-pill" href="/home">My Home</a></nav>`;
-const DEFAULT_FOOTER = `<span>Tendriller</span><span class="foot-links"><a href="/">About</a><a href="/pricing">Pricing</a><a href="/self-host">Self-host</a><a href="/agents">Platforms</a><a href="/home">My Home</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/status">Status</a></span>`;
+const defaultFooter = () => `<span>${brand().name}</span><span class="foot-links"><a href="/">About</a><a href="/pricing">Pricing</a><a href="/self-host">Self-host</a><a href="/agents">Platforms</a><a href="/home">My Home</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/status">Status</a>${supportLink()}</span>`;
 const THEME_BOOT_SCRIPT = `<script>(()=>{try{const t=localStorage.getItem('tendriller-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}document.documentElement.dataset.themeReady='1';})()</script>`;
 const THEME_TOGGLE_BTN = `<button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme" title="Switch light / dark theme"><svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS.sun}</svg><svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS.moon}</svg></button>`;
 const THEME_TOGGLE_SCRIPT = `<script>(()=>{const btn=document.querySelector('[data-theme-toggle]');if(!btn)return;const mq=window.matchMedia('(prefers-color-scheme:dark)');const eff=()=>{const t=document.documentElement.dataset.theme;return t==='dark'||t==='light'?t:(mq.matches?'dark':'light');};const sync=()=>{const d=eff()==='dark';btn.setAttribute('aria-label',d?'Switch to light mode':'Switch to dark mode');btn.setAttribute('title',d?'Switch to light mode':'Switch to dark mode');btn.setAttribute('aria-pressed',String(d));};sync();btn.addEventListener('click',()=>{const next=eff()==='dark'?'light':'dark';document.documentElement.dataset.theme=next;try{localStorage.setItem('tendriller-theme',next);}catch{}sync();});mq.addEventListener?.('change',()=>{if(!document.documentElement.dataset.theme)sync();});})()</script>`;
@@ -656,15 +656,15 @@ const THEME_TOGGLE_SCRIPT = `<script>(()=>{const btn=document.querySelector('[da
 export function renderShell(options: ShellOptions): string {
   const widthClass = options.width === "wide" ? " wide" : options.width === "medium" ? " medium" : "";
   const mainClass = options.width === "wide" ? ' class="wide"' : options.width === "medium" ? ' class="medium"' : "";
-  const titleText = options.rawTitle ? options.title : `${options.title} · Tendriller`;
+  const titleText = options.rawTitle ? options.title : `${options.title} · ${brand().name}`;
   const referrer = options.referrer === "" ? "" : `<meta name="referrer" content="${options.referrer ?? "same-origin"}">`;
   const css = (options.includeServiceComponents === false ? baseThemeCss : baseThemeCss + serviceComponentsCss) + (options.extraCss ?? "");
-  const headerBrand = options.brand ?? brandLink;
+  const headerBrand = options.brand ?? brandLink();
   const nav = options.nav ?? DEFAULT_NAV;
-  const footerHtml = options.footer === "" ? "" : `<footer>${options.footer ?? DEFAULT_FOOTER}</footer>`;
+  const footerHtml = options.footer === "" ? "" : `<footer>${options.footer ?? defaultFooter()}</footer>`;
   const withToggle = options.themeToggle !== false;
 
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${referrer}<title>${titleText}</title>${options.head ?? ""}${brandHead(options.brandBase ?? defaultBrandBase)}${withToggle ? THEME_BOOT_SCRIPT : ""}<style>${css}</style>${brandStyle}</head><body><header class="topbar"><div class="topbar-inner${widthClass}">${headerBrand}<div class="topbar-right">${nav}${withToggle ? THEME_TOGGLE_BTN : ""}</div></div></header><main${mainClass}>${options.body}${footerHtml}</main>${withToggle ? THEME_TOGGLE_SCRIPT : ""}${options.script ?? ""}</body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${referrer}<title>${titleText}</title>${options.head ?? ""}${brandHead(options.brandBase ?? brandAssets())}${withToggle ? THEME_BOOT_SCRIPT : ""}<style>${css}</style>${brandStyle}</head><body><header class="topbar"><div class="topbar-inner${widthClass}">${headerBrand}<div class="topbar-right">${nav}${withToggle ? THEME_TOGGLE_BTN : ""}</div></div></header><main${mainClass}>${options.body}${footerHtml}</main>${withToggle ? THEME_TOGGLE_SCRIPT : ""}${options.script ?? ""}</body></html>`;
 }
 
 export function servicePage(title: string, body: string, script = "", status = 200, options?: { wide?: boolean; medium?: boolean; brand?: string; nav?: string; footer?: string; remoteImages?: boolean; formAction?: string; extraCss?: string }): Response {
@@ -681,7 +681,7 @@ export function servicePage(title: string, body: string, script = "", status = 2
     footer: options?.footer,
   });
   const formAction = options?.formAction ?? "'self'";
-  return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin", "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'${options?.remoteImages ? " https:" : ""}; connect-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'` } });
+  return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin", "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'${brandImgSrc()}${options?.remoteImages ? " https:" : ""}; connect-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'` } });
 }
 
 export type AccountSection = "pages" | "billing" | "domains" | "connections";
@@ -711,6 +711,6 @@ export function renderErrorPage(status: number, detail?: { code?: string; messag
     : ERROR_COPY[400]!);
   const esc = (t: string) => t.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
   const message = detail?.message && !/^(internal server error|not found)$/i.test(detail.message) ? detail.message : "";
-  const body = `<section class="error-page"><img src="${defaultBrandBase}icon-180.png" alt="" width="84" height="84"><div class="error-code" aria-hidden="true">${status}</div><h1>${esc(copy.title)}</h1><p class="lead">${message ? esc(message.endsWith(".") ? message : `${message}.`) : esc(copy.lead)}</p><div class="actions"><a class="button" href="/home">${icon("home")} My Home</a><a class="button secondary" href="/">${icon("sparkles")} About Tendriller</a></div>${detail?.code ? `<p class="error-detail">Error code: <code>${esc(detail.code)}</code></p>` : ""}</section>`;
+  const body = `<section class="error-page"><img src="${brandAssets()}icon-180.png" alt="" width="84" height="84"><div class="error-code" aria-hidden="true">${status}</div><h1>${esc(copy.title)}</h1><p class="lead">${message ? esc(message.endsWith(".") ? message : `${message}.`) : esc(copy.lead)}</p><div class="actions"><a class="button" href="/home">${icon("home")} My Home</a><a class="button secondary" href="/">${icon("sparkles")} About ${brand().name}</a></div>${detail?.code ? `<p class="error-detail">Error code: <code>${esc(detail.code)}</code></p>` : ""}</section>`;
   return renderShell({ title: copy.title, body });
 }

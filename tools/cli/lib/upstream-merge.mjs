@@ -48,7 +48,7 @@ export async function analyzeTemplatePropagation(/** @type {import('./workspace.
     /** @type {{ title?: string, upstream?: unknown, upstreamUrl?: string }} */
     let manifest;
     try { manifest = JSON.parse(readFileSync(manifestPath, 'utf8')); } catch { continue; }
-    const rawUp = manifest.upstream || (manifest.upstreamUrl ? { url: manifest.upstreamUrl } : null);
+    const rawUp = (Array.isArray(manifest.upstream) ? null : manifest.upstream) || (manifest.upstreamUrl ? { url: manifest.upstreamUrl } : null);
     const upstream = rawUp ? normalizeUpstreamSpec(rawUp) : null;
     const pageId=workspace.config.pages?.[slug]?.id;
     const pageMetaPath = pageId?join(workspace.root,'.tendriller/pages',pageId,'page.json'):null;
@@ -235,6 +235,7 @@ export async function updateLocalManifestUpstream(/** @type {string} */ pageDir,
   const { normalizeUpstreamSpec } = await import('@tendriller/core/upstream');
   const manifestPath = join(pageDir, 'tendril.json');
   const existing = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : { format: 'tendriller-page/v1', name: dirname(pageDir) };
+  if (Array.isArray(existing.upstream)) throw Object.assign(new Error('This page builds on a list of upstreams; use `tendril source upstreams <slug> add|update|remove`.'), { code: 'upstream_list_tracked' });
   const merged = {
     ...(existing.upstream && typeof existing.upstream === 'object' ? existing.upstream : {}),
     ...upstreamPatch,

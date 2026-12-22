@@ -3,6 +3,7 @@
 // routes, with a signed-in account per request.
 import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { openLogPage as openPage } from '../../../session/log-page.mjs';
+import { findSourceCommit } from '../../../contract/source-commits.mjs';
 import { homeSealSlot } from './home-seal.mjs';
 
 // Windows short enough for finality within a test, long enough that a write pushed after its
@@ -67,6 +68,7 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
   // The owner's Home inbox key (set by a test) and the page's Home seal the host keeps
   let homeInbox = null;
   const homeSeal = homeSealSlot();
+  const commitIndex = new Map();
   const fetchAs = (account, /** @type {{ role?: string }} */ { role } = {}) => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
@@ -76,6 +78,14 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
       if (logId) try { genesisWire = encodeLogWire(await service.genesisOf(logId)); } catch { /* lost: the device asks */ }
       return Response.json({ logId, ...(genesisWire ? { genesisWire } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: /** @type {const} */ ('host'), accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
         ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
+    }
+    if (url.pathname === '/_tendril/log/source-commit') {
+      // As server/src/log-service.ts: one commit object of a public page's log
+      const genesis = logId ? await service.genesisOf(logId) : null;
+      const found = genesis ? await findSourceCommit({ sha: url.searchParams.get('sha'), state: commitIndex, domains: genesis.domains.filter(d => d.privacy?.content === 'public').map(d => d.domain),
+        pull: (domain, cursor, limit) => service.pullAfter(logId, domain, cursor, { limit }), entry: async (domain, factId) => (await service.getEntriesByFactIds(logId, domain, [factId]))[0] }) : { status: /** @type {const} */ ('missing') };
+      if (found.status === 'found') return Response.json({ logId, sha: url.searchParams.get('sha'), raw: found.raw });
+      return Response.json({ error: found.status }, { status: found.status === 'reading' ? 202 : 404 });
     }
     if (url.pathname === '/_tendril/log/home-seal') {
       if (request.method !== 'GET' && account !== owner) return Response.json({ error: 'forbidden' }, { status: 403 });

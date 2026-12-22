@@ -6,7 +6,7 @@
 import type { Env } from "./env";
 import { errorResponse, HttpError, json, readBody, toErrorResponse } from "./http";
 import { PAGE_KEY_RE, TENDRIL_ID_RE } from "./ids";
-import { brandBase, brandMark } from "./brand";
+import { brandMark } from "./brand";
 import { serviceSession } from "./accounts/auth";
 import { accountNav, icon, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
@@ -410,7 +410,7 @@ export function renderCustomDomainsHtml(view: CustomDomainsView): string {
     title: "Domains",
     body: renderCustomDomainsBody(view),
     width: "wide",
-    brand: brandMark(brandBase, "/?home=1"),
+    brand: brandMark(undefined, "/?home=1"),
   });
 }
 
@@ -444,7 +444,7 @@ async function renderDomainsPage(env: Env, url: URL, accountId: string): Promise
 
   return servicePage("Domains", body, "", 200, {
     wide: true,
-    brand: brandMark(brandBase, "/?home=1"),
+    brand: brandMark(undefined, "/?home=1"),
   });
 }
 

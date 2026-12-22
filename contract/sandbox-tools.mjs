@@ -22,6 +22,7 @@
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxCommandResult} SandboxCommandResult */
 /** @typedef {import('./sandbox-tools-types.mjs').DriveCommand} DriveCommand */
 /** @typedef {import('./sandbox-tools-types.mjs').OsTopicState} OsTopicState */
+/** @typedef {import('./sandbox-tools-types.mjs').OsRunOutcome} OsRunOutcome */
 /** @typedef {import('./sandbox-tools-types.mjs').EnvPackage} EnvPackage */
 /** @typedef {import('./sandbox-tools-types.mjs').OsEnvironment} OsEnvironment */
 /** @typedef {import('./sandbox-tools-types.mjs').EnvLock} EnvLock */
@@ -55,6 +56,10 @@
 /** @typedef {import('./sandbox-tools-types.mjs').ExcalidrawElement} ExcalidrawElement */
 
 /** @import { SourceContentRef, SourceQueryAnswers } from './source-types.mjs' */
+
+/** What the first command of a submission answered: its exit code and output. */
+const runResult = (/** @type {Pick<import('./sandbox-tools-types.mjs').SandboxBranchResult, 'outcomes'>} */ { outcomes }) =>
+  /** @type {OsRunOutcome | undefined} */ (outcomes?.[0]?.result)?.result ?? null;
 
 export const CHRONOLOG_TOOL_FORMAT = 'chronolog-tool/v1';
 export const SANDBOX_BUILD_PROTOCOL = 'tendriller-page-build/v3-wasm';
@@ -395,9 +400,7 @@ export async function invokeLogTool(session, {
     try {
       const res = await branch.submit({ operationId: opId, updates });
       const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await branch.query(topic, null).catch(() => null));
-      const latestResult = Array.isArray(topicState?.results)
-        ? topicState.results[topicState.results.length - 1]?.result ?? null
-        : null;
+      const latestResult = runResult(res);
       return {
         preview: true,
         ephemeral: true,
@@ -426,9 +429,7 @@ export async function invokeLogTool(session, {
       (topicState?.staged?.topics && Object.keys(topicState.staged.topics).length > 0)
     );
     if (ephemeral === 'always' || !modified) {
-      const latestResult = Array.isArray(topicState?.results)
-        ? topicState.results[topicState.results.length - 1]?.result ?? null
-        : null;
+      const latestResult = sim.outcomes?.[0]?.result?.result ?? null;
       return {
         preview: false,
         ephemeral: true,
@@ -519,7 +520,7 @@ export async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBra
   if (isBranch) {
     const res = await /** @type {SandboxBranch} */ (target).submit({ operationId: opId, updates });
     const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await target.query(topic, null).catch(() => null));
-    const result = Array.isArray(topicState?.results) ? topicState.results[topicState.results.length - 1]?.result ?? null : null;
+    const result = runResult(res);
     const rejectionCode = res.accepted ? null : (refusalReason(res.outcomes) ?? 'refused');
     return {
       accepted: res.accepted,
@@ -715,6 +716,13 @@ export async function runSandboxPageBuild(session, {
   const started = Date.now();
   const osTopic = await resolveOsTopic(session, topic);
   const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
+  // A page that builds on others (tendril.json "upstream") is staged composed: `/src` holds its own files only
+  const fromSource = !sourceFiles && /^(?:auto|\/src\/?)$/u.test(pageDir);
+  if (sourceFiles || fromSource) {
+    const { composeSessionFiles } = await import('./source-upstreams.mjs');
+    sourceFiles = await composeSessionFiles(session, sourceFiles, { head: fromSource });
+    if (fromSource && sourceFiles) pageDir = '/mnt/src';
+  }
   // A branch cannot branch again: a preview given one builds on it, and leaves it open
   const ownsBranch = preview && 'branch' in session;
   const branch = ownsBranch ? await session.branch({ domain: resolvedDomain }) : preview ? /** @type {SandboxBranch} */ (session) : null;

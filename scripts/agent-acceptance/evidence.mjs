@@ -66,7 +66,7 @@ export class Evidence {
         /^[a-f0-9]{64}$/.test(e.releaseHash ?? '') && e.releaseHash === e.retryReleaseHash && e.responseLost === true && e.receiptCount === 1 &&
         e.receiptId && e.receiptId === e.retryReceiptId)) throw Error('Publication retry must publish the saved release again and keep its served version');
     if (['browser-reload', 'native-reopen'].includes(value.check) && value.status === 'passed' &&
-      !(e.beforeDeviceId && e.beforeDeviceId === e.afterDeviceId && e.localDurable === true)) throw Error('Reopen must retain the same device and locally stored data; local durability is not peer retention');
+      !(e.beforeDeviceId && e.beforeDeviceId === e.afterDeviceId && e.localDurable === true)) throw Error('Reopen must retain the same device and locally stored data');
     if (['browser-to-agent', 'agent-to-browser', 'lost-command-response'].includes(value.check) && value.status === 'passed' &&
       !(e.operationId && /^[a-f0-9]{64}$/.test(e.opId ?? '') && e.facts?.stored === true && e.facts.excluded === false &&
         e.facts.materialized?.outcome === 'accepted' && e.facts.materialized.opId === e.opId &&

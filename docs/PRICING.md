@@ -11,7 +11,7 @@ Start free and build freely: **offline work and direct peer-to-peer sync stay fr
 - **Local-first storage & offline authoring:** Chronolog reads and durable writes on admitted devices never require a paid plan or host reachability.
 - **Direct peer-to-peer WebRTC sync:** Direct browser-to-browser and browser-to-agent sync uses zero host relay or media quota.
 - **Local agent execution (`tendril agent run`):** Running your own agent process on your laptop or server has no monthly call cap.
-- **Zero lock-in & full export:** Export account data from `/dashboard/export` or migrate workspaces cleanly to your own Cloudflare account at any time.
+- **Zero lock-in & full export:** Export account data from `/dashboard/export` or migrate workspaces cleanly to your own machine or Cloudflare account at any time.
 
 ## Plans & limits
 
@@ -28,7 +28,7 @@ Start free and build freely: **offline work and direct peer-to-peer sync stay fr
 | Outbound OAuth & org tie-ins | Tier A (`agent-held`, zero-trust) | + Tier B **host-brokered personal OAuth** | + **Team OAuth tie-ins** (GitHub Org/Team & Google Workspace admission, auto-offboarding & shared page-custody OAuth) | All enabled |
 | Named page subdomains (`/dashboard/domains#subdomains`) | — (generated ID) | **25** pages (`my-app.tendriller.dev`) | **100** pages (`my-app.tendriller.dev`) | Unlimited |
 | Custom page domains (`/dashboard/domains`) | — | — | Included (`app.yourteam.com`) | Included |
-| Opt-in Pay-As-You-Go overage | Off (hard stop + P2P fallback) | $0.10/GB media · $2/10k MCP calls | $0.08/GB media · $1.50/10k MCP calls | Paid directly to Cloudflare |
+| Opt-in Pay-As-You-Go overage | Off (hard stop + P2P fallback) | $0.10/GB media · $2/10k MCP calls | $0.08/GB media · $1.50/10k MCP calls | None (Cloudflare bills you directly for what you use there) |
 
 ## How media is metered
 

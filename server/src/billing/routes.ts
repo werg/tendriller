@@ -1,3 +1,4 @@
+import { brand } from "../brand";
 /**
  * Public `/pricing`, `/self-host`, authenticated `/dashboard/billing*`, and `/api/webhooks/polar` routes.
  * Renders cleanly on desktop and 320px phone widths using Tendriller's shared `servicePage` shell.
@@ -554,6 +555,13 @@ export function renderSelfHostBody(origin: string, editable = false): string {
     <div class="actions" style="margin-top:1rem"><a class="button" href="/docs/SELF_HOSTING.md">${icon("book")} <span${c("selfHost.hero.ctaDoc", s.hero.ctaDoc)}>${txt(s.hero.ctaDoc)}</span></a><a class="button secondary" href="/pricing"><span${c("selfHost.hero.ctaCompare", s.hero.ctaCompare)}>${txt(s.hero.ctaCompare)}</span></a></div></section>
 
   <section class="card stack-sm">
+    <h2${c("selfHost.machine.title", s.machine.title)}>${txt(s.machine.title)}</h2>
+    <p${c("selfHost.machine.body", s.machine.body)}>${txt(s.machine.body)}</p>
+    <pre style="${preStyle}">tendril host init --origin https://app.yourdomain.com --pages pages.yourdomain.com --email you@yourdomain.com &lt; password.txt
+tendril host run\ncaddy run --config ~/.local/share/tendriller/host/Caddyfile</pre>
+  </section>
+
+  <section class="card stack-sm">
     <h2${c("selfHost.costs.title", s.costs.title)}>${txt(s.costs.title)}</h2>
     <ul class="list">
       ${s.costs.items.map((item, i) => `<li class="list-item"><div class="list-item-main"><div class="list-item-title"${c(`selfHost.costs.items.${i}.title`, item.title)}>${txt(item.title)}</div><p class="list-item-sub"${c(`selfHost.costs.items.${i}.body`, item.body)}>${txt(item.body)}</p></div></li>`).join("\n      ")}
@@ -578,7 +586,7 @@ export function renderSelfHostBody(origin: string, editable = false): string {
 
 export function renderSelfHostPageHtml(origin: string, options?: { editable?: boolean }): string {
   return renderShell({
-    title: "Self-host Tendriller",
+    title: `Self-host ${brand().name}`,
     body: renderSelfHostBody(origin, Boolean(options?.editable)),
     width: "medium",
   });
@@ -588,7 +596,7 @@ export function renderSelfHostPageHtml(origin: string, options?: { editable?: bo
 export async function selfHostPage(req: Request, env: Env): Promise<Response> {
   if (req.method !== "GET" && req.method !== "HEAD") return errorResponse(405, "method_not_allowed");
   const origin = publicBase(env);
-  const response = servicePage("Self-host Tendriller", renderSelfHostBody(origin), "", 200, { medium: true });
+  const response = servicePage(`Self-host ${brand().name}`, renderSelfHostBody(origin), "", 200, { medium: true });
   return req.method === "HEAD" ? new Response(null, response) : response;
 }
 

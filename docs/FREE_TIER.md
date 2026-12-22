@@ -40,7 +40,7 @@ The implementation targets repeated host work, while preserving the existing pro
 | Path | Reduction | Remaining work |
 | --- | --- | --- |
 | Alarm scheduling | Keep a suitable existing alarm instead of writing the same or a later deadline repeatedly; failed work retains platform retry backoff | Earlier deadlines, successful fired alarms and cold-start reconciliation still require attention |
-| Page activity | Skip unused resident/unclaimed timestamps; coalesce authenticated ad-hoc activity into minute buckets | First claim and lifetime transitions start a full idle window; rounding upward grants at most one extra minute, never early expiry; invalid credentials do not refresh it |
+| Page activity | Skip unused resident/unclaimed timestamps; coalesce authenticated ad-hoc activity into minute buckets | The timestamp orders pages by use; an account's page never expires from inactivity; invalid credentials do not refresh it |
 | Page lifecycle activity | Report `last_active_at` to D1 at most once an hour per page (one D1 and one meta write); the claim counts as the first report | Quota checks: on creation (at most hourly per account), a scheduled pass of 25 accounts per 15-minute cron tick (each account about daily, 25 pages per pass), and on a storage reservation that would exceed the quota |
 | Archived pages | An archived page serves no passive streams and accepts no hosted MCP calls; a host-data-deleted page frees its DO tables and R2 prefix and keeps only meta-key tombstone fields | Restore and re-seed are ordinary sync and publication traffic from a peer |
 | Page routing | One DO admission for authored content; bundled public runtime/brand files bypass Worker execution | One joined policy read validates the owner and any guest before rate admission. The guest is rechecked after the limiter yields; local credentials are checked again before dispatch. |
@@ -69,7 +69,7 @@ The Workerd tests exercise real local Durable Objects and SQLite. Routing counts
 | Bundled root runtime and brand assets | Real local static routing reaches the asset service without invoking a sentinel Worker; historical IDs still reach the Worker |
 | Optional model/resource and scoped service-worker paths | One admission DO delegation remains; private access gates and service-worker scope are preserved |
 | Resident and unclaimed page activity | 20 authenticated agent HTTP requests cause **0 `last_access` writes**, reduced from the previous per-request write |
-| Claimed ad-hoc page activity | 20 requests across 20 seconds after claim cause **at most one additional `last_access` write**, with at least the full idle window and at most 60 seconds of extra retention |
+| Claimed ad-hoc page activity | 20 requests across 20 seconds after claim cause **at most one additional `last_access` write** |
 | Repeated immutable asset requests | Archived runtime, optional-resource and authored source bytes are reused after one R2 GET in each fixture; cold HEAD performs only R2 HEAD |
 | Repeated metadata assignment | 20 identical assignments cause **zero SQL rows written**; mutating and resaving a cached object still persists the changed bytes |
 | Warm control, definition and publication reads | 60 operations cause **zero local SQL calls, rows or signature verifications**; all 80 fresh account-policy queries in the owner/agent fixture remain |
@@ -103,7 +103,7 @@ Record the revision, schema, environment, account, UTC interval, client count an
 | --- | --- |
 | Cold page load, then reload with browser cache | Worker/DO requests, D1/DO rows, static-asset and R2 reads |
 | Direct session: idle, then a fixed set of edits | Control traffic separately from peer traffic; no host call per ordinary edit |
-| Resident, unclaimed and claimed ad-hoc request sequences | `last_access` writes; full idle window and at most one minute of ad-hoc grace after eviction |
+| Resident, unclaimed and claimed ad-hoc request sequences | `last_access` writes; an account's page is kept however long it is idle |
 | Reconciliation, publication and cleanup | Scan sizes, row writes, retained file references and R2 operations |
 
 Use the public fixture's `hostTraffic` for HTTP request counts. Local counters for SQL cursors and alarm calls can isolate a regression, but they omit platform bookkeeping and do not prove production duration. Run the existing contract/server checks and relevant public-consumer scenarios; use live staging only when separately authorized.

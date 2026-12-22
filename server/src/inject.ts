@@ -1,6 +1,7 @@
+import { pageBrand } from "./brand";
 import runtimeRelease from "./runtime-release.json";
 import type { RuntimeArtifactFeatures } from "../../contract/index.mjs";
-import { brandHead, brandStyle } from "./brand";
+import { brand, brandAssets, brandHead, brandStyle } from "./brand";
 import { baseThemeCss } from "./accounts/ui";
 export { landingPage } from "./landing";
 import { DEFAULT_THEME_COLOR, iconMediaType, isEmojiIcon, type PageBranding } from "./pwa";
@@ -82,6 +83,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
     ...(cfg.boot ? { boot: cfg.boot } : {}),
     ...(cfg.paranoia ? { paranoia: cfg.paranoia } : {}),
+    ...(pageBrand() ? { brand: pageBrand()! } : {}),
     features: { ...cfg.features, ...publication?.runtime.features }, ...(publication ? { publication } : {}) };
   return (
     `<base href="${attr(documentBase)}">` +
@@ -173,7 +175,7 @@ export function holdingPage(name: string): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${n} is getting ready · Tendriller</title>
+<title>${n} is getting ready · ${brand().name}</title>
 ${brandHead()}${brandStyle}
 <style>
 ${baseThemeCss}
@@ -190,7 +192,7 @@ a{font-weight:660}
 </head>
 <body>
 <main>
-  <img class="holding-brand" src="/_tendril/brand/icon-180.png" alt="Tendriller" width="72" height="72">
+  <img class="holding-brand" src="${brandAssets()}icon-180.png" alt="${brand().name}" width="72" height="72">
   <span class="eyebrow">Waiting for publication</span><h1>${n} is getting ready.</h1>
   <p><span class="pulse" aria-hidden="true"></span><span id="publication-status" role="status">Your agent is preparing the first version. It will open here automatically.</span></p>
   <p><a href="">Check now</a></p>

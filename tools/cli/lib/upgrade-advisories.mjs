@@ -188,7 +188,7 @@ async function detectUpstreamPages(workspace, { checkUpstream = false, upstreamI
   const results = [];
   for (const slug of slugs) {
     const manifest = await readJsonSafe(join(pagesRoot, slug, 'tendril.json'));
-    const rawUpstream = manifest?.upstream || (manifest?.upstreamUrl ? { url: manifest.upstreamUrl } : null);
+    const rawUpstream = (Array.isArray(manifest?.upstream) ? null : manifest?.upstream) || (manifest?.upstreamUrl ? { url: manifest.upstreamUrl } : null);
     if (!rawUpstream && !inspectionMap?.has(slug)) continue;
 
     let inspection = inspectionMap?.get(slug) ?? null;

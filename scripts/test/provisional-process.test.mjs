@@ -32,6 +32,8 @@ const createController = options => createProvisionalProcController({
 /** A preview that accepts every batch it is asked about. @type {ControllerOptions['previewProvisional']} */
 const acceptAll = async ({ batches }) => ({ batchResults: batches.map(({ batchId }) => ({ batchId, accepted: true })) });
 
+/** A job's updates as the test reads them. @typedef {{ command: string, input: { arguments: Record<string, unknown>, permissions?: { deliver?: string } } }[]} JobUpdates */
+
 function webStorage() {
   const values = new Map();
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
@@ -466,7 +468,7 @@ test('room controls follow process input admission: guests type and fork, and en
     assert.deepEqual(roomProcessPermissions(guests),writers);
   for (const guests of [{who:'signed-in',topics:['procs']},{who:'anyone',topics:null}]) {
     assert.deepEqual(roomProcessPermissions(guests),{compute:'anyone',deliver:'anyone',signal:'owner',fork:'anyone'});
-    const restricted={compute:'admins',deliver:{principals:['one']},signal:'admins',fork:'owner'};
+    const restricted=/** @type {import('@chronolog/wasm-os/shapes').ProcPermissions} */ ({compute:'admins',deliver:{principals:['one']},signal:'admins',fork:'owner'});
     assert.deepEqual(roomProcessPermissions(guests,restricted),restricted);
   }
 });
@@ -546,7 +548,7 @@ async function sharedTerminal(t, { interleave = null, now = undefined } = {}) {
     refreshCommitted: async () => (committed = (await read(app)).proc),
     previewProvisional: async ({ batches }) => ({ proc: committed,
       batchResults: batches.map(batch => ({ batchId: batch.batchId, accepted: true })) }),
-    async prepareOperation({ operationId: id, ...attempt }) {
+    async prepareOperation(/** @type {Attempt} */ { operationId: id, ...attempt }) {
       const task = await planProcOperation({ ...attempt, id, scope: app.applicationId, pid,
         read: () => read(app), simulate: submission => app.simulate(submission) });
       if (plans++ === 0) await interleave?.();
@@ -766,7 +768,7 @@ test('a private Pi window runs a command typed while the previous one commits, o
     pid, mode: 'private', authorId: 'tab', orderedInput: true, holdForBarrier: true, debounceMs: 1, maxWaitMs: 5,
     getCommittedProc: () => procs[pid], refreshCommitted: async () => procs[pid],
     previewProvisional: async () => ({ proc: procs[pid] }),
-    prepareOperation: async ({ operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: 'private', pid,
+    prepareOperation: async (/** @type {Attempt} */ { operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: 'private', pid,
       read: async () => ({ proc: procs[pid] }), simulate: ({ updates, authorTimeMs }) => branch.simulate({ updates, authorTimeMs }) }),
     commitUpdates: async ({ updates, authorTimeMs, expected }) => {
       if (sent.length === 0) await gate;
@@ -809,7 +811,7 @@ test('the pill hides only once typed input is durable here: a reopen from the st
     getCommittedProc: () => committed,
     refreshCommitted: async () => (committed = (await read(app)).proc),
     previewProvisional: async ({ batches }) => ({ proc: committed, batchResults: batches.map(batch => ({ batchId: batch.batchId, accepted: true })) }),
-    prepareOperation: async ({ operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: app.applicationId, pid,
+    prepareOperation: async (/** @type {Attempt} */ { operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: app.applicationId, pid,
       read: () => read(app), simulate: submission => app.simulate(submission) }),
     onStatus: status => statuses.push(status),
   });
@@ -893,7 +895,7 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   const storage = webStorage();
   const offline = outbox(app, storage, async () => { throw Error('offline'); });
   const broad = structuredClone(task);
-  broad.intent.submission.assumes.push({topic:'vfs',lastOpId:null});
+  /** @type {unknown[]} */ (broad.intent.submission.assumes).push({topic:'vfs',lastOpId:null});
   await assert.rejects(offline.send(broad), /scope mismatch/);
   const mkdir = structuredClone(task);
   const guardUpdate = mkdir.intent.submission.updates[1];
@@ -952,7 +954,7 @@ test('root saves guard the destination and accept unrelated concurrent writes', 
 test('conditional guards name the original process once and the first input after a resize', async () => {
   const proc = { stateRoot: 'state', incarnation: 3, lastInput: 'previous' };
   const path = '/file';
-  const reads = { [path]: { kind: 'file', version: 3, opId: 'w', pageRoot: 'pages' } };
+  const reads = { [path]: { kind: /** @type {const} */ ('file'), version: 3, opId: 'w', pageRoot: 'pages' } };
   const updates = buildProcUpdates(pid, [
     { opKind: 'resize', cols: 80, rows: 24 },
     { opKind: 'stdin', data: 'text' },
@@ -1122,9 +1124,9 @@ test('an immediate action displays the planned frame before submission without a
       pid, mode, authorId: 'tab', getCommittedProc: () => current,
       signals: { available: true, async send(_, packet) { packets.push(packet.status); }, async *subscribe() {} },
       previewProvisional: params => methods['sandbox.previewProvisional'](params),
-      prepareOperation: ({ operationId: id, ...attempt }) => planProcOperation({
+      prepareOperation: (/** @type {Attempt} */ { operationId: id, ...attempt }) => planProcOperation({
         ...attempt, id, scope: 'log', pid, read: async () => ({ proc: current }),
-        simulate: input => methods['sandbox.simulate']({ mode, ...input }),
+        simulate: input => methods['sandbox.simulate']({ mode, ...input, updates: [...input.updates] }),
       }),
       commitUpdates: async input => { submit.resolve(input); await release.promise; current = next; },
       onDisplayProc: (p, meta) => displays.push([p.stdout, meta.provisional]),
@@ -1175,7 +1177,7 @@ test('a late plan cannot paint over a newer combined preview or a replacement at
       now: () => frozenNow, makeId: () => ids.shift(),
       onDisplayProc: proc => seen.push(proc.checkpointRoot),
       previewProvisional: async ({ batches }) => ({ proc: { checkpointRoot: 'combined:' + batches.length } }),
-      prepareOperation: async ({ operationId: id, ...attempt }) => planProcOperation({
+      prepareOperation: async (/** @type {Attempt} */ { operationId: id, ...attempt }) => planProcOperation({
         ...attempt, id, scope: 'log', pid, read: async () => ({ proc: current }),
         simulate: () => ready.promise,
       }),
@@ -1292,8 +1294,8 @@ test('one launch builder applies Python templates and editor file protection in 
     [['nano','-v','saved.txt'],{}], [['nano','../../tmp/out'],{}],
   ]) {
     const job={topic,pid,argv,cwd,tty};
-    const local=terminalJobUpdates((job));
-    const shared=terminalJobUpdates(({...job,permissions:{deliver:'anyone'},win:{id:'win',title:'Terminal'}}));
+    const local=/** @type {JobUpdates} */ (terminalJobUpdates((job)));
+    const shared=/** @type {JobUpdates} */ (terminalJobUpdates(({...job,permissions:{deliver:'anyone'},win:{id:'win',title:'Terminal'}})));
     assert.deepEqual(local.map(u=>u.command),['exec','applyFrom']);
     assert.deepEqual(shared.map(u=>u.command),['exec','applyFrom','openWindow']);
     assert.deepEqual(local[1].input.arguments,{topic,...extra});
@@ -1329,23 +1331,23 @@ test('the terminal distinguishes an unsent local line from a live preview and a 
 });
 
 test('a guarded interaction prepares one fact without speculative RPCs or retyping across process changes', async () => {
-  const proc={pid,incarnation:2,stateRoot:'a'.repeat(64),lastInput:'last',step:4,status:'waiting',waitReason:'stdin',
+  const proc={pid,incarnation:2,stateRoot:'a'.repeat(64),lastInput:'last',step:4,status:/** @type {const} */ ('waiting'),waitReason:/** @type {const} */ ('stdin'),
     fileGuard:{path:'/shared/notes.txt',digest:'f'.repeat(64)}};
   const ops=[{opKind:'stdin',data:'hello'},{opKind:'interaction',steps:[
     {data:'?',expect:{status:'stdin',lines:['Confirm']}},
     {data:'y',expect:{status:'exited',write:'/shared/notes.txt'}},
   ]}];
   const updates=buildProcUpdates(pid,ops);
-  const plan=overrides=>planProcOperation({id:'job.once',scope:'here',pid,expected:procBasis(proc),updates,
+  const plan=(/** @type {Omit<Partial<PlanOptions>, 'includePreview'>} */ overrides={})=>planProcOperation({id:'job.once',scope:'here',pid,expected:procBasis(proc),updates,
     authorTimeMs:frozenNow,ordered:true,read:async()=>({proc}),simulate:()=>assert.fail('preflight repeated'),...overrides});
   const task=await plan();
-  const result=task.intent.submission.updates;
+  const result=/** @type {{ command: string, input: { arguments: { steps: { data: string }[], inputAfter: string, expectedProcess: { stateRoot: string } } } }[]} */ (/** @type {unknown} */ (task.intent.submission.updates));
   assert.deepEqual(result.map(u=>u.command),['interact','applyFrom']);
   assert.deepEqual(result[0].input.arguments.steps.map(step=>step.data),['hello','?','y']);
   assert.equal(result[0].input.arguments.inputAfter,'last');
   assert.equal(result[0].input.arguments.expectedProcess.stateRoot,proc.stateRoot);
   await assert.rejects(plan({read:async()=>({proc:{...proc,step:5}})}),/prompt_changed/);
-  await assert.rejects(plan({read:async()=>({proc:{...proc,fileGuard:{path:'/other'}}})}),/file_changed/);
+  await assert.rejects(plan({read:async()=>({proc:{...proc,fileGuard:/** @type {typeof proc.fileGuard} partial */ ({path:'/other'})}})}),/file_changed/);
   assert.throws(()=>buildProcUpdates(pid,[...ops,{opKind:'stdin',data:'after'}]),/prompt_changed/);
 });
 
@@ -1377,7 +1379,7 @@ test('a process journal, guarded input and staged save all stay on the selected 
 test('cooked line-mode REPL rebases cleanly across peer resize or peer line instead of dropping into staleDraft', async t => {
   const base = {
     pid, incarnation: 1, step: 2, checkpointRoot: 'cp2', stateRoot: 'sr2',
-    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    status: /** @type {const} */ ('waiting'), waitReason: /** @type {const} */ ('stdin'), tty: { cols: 80, rows: 24, echo: true, raw: false },
     lastInput: 'op1',
   };
   let current = base;
@@ -1411,7 +1413,7 @@ test('cooked line-mode REPL rebases cleanly across peer resize or peer line inst
 test('transient FOLD_INTERRUPTED during prepareOperation or pre-custody submit retries cleanly without locking the terminal', async t => {
   const base = {
     pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
-    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    status: /** @type {const} */ ('waiting'), waitReason: /** @type {const} */ ('stdin'), tty: { cols: 80, rows: 24, echo: true, raw: false },
     lastInput: 'op0',
   };
   let prepareCalls = 0;
@@ -1472,7 +1474,7 @@ test('transient FOLD_INTERRUPTED during prepareOperation or pre-custody submit r
 test('prepareOperation reports granular download/execution progress and flips canCancelCommit off before signing', async t => {
   const base = {
     pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
-    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    status: /** @type {const} */ ('waiting'), waitReason: /** @type {const} */ ('stdin'), tty: { cols: 80, rows: 24, echo: true, raw: false },
     lastInput: 'op0',
   };
   const statuses = [];
@@ -1527,7 +1529,7 @@ test('prepareOperation reports granular download/execution progress and flips ca
 test('prepareTimeoutMs aborts a stalled prepareOperation, moves draft to suspendedBatch, and retries cleanly', async t => {
   const base = {
     pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
-    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    status: /** @type {const} */ ('waiting'), waitReason: /** @type {const} */ ('stdin'), tty: { cols: 80, rows: 24, echo: true, raw: false },
     lastInput: 'op0',
   };
   const statuses = [];
@@ -1583,7 +1585,7 @@ test('prepareTimeoutMs aborts a stalled prepareOperation, moves draft to suspend
 test('active download byte progress extends prepareTimeoutMs until prepareMaxTimeoutMs', async t => {
   const base = {
     pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
-    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    status: /** @type {const} */ ('waiting'), waitReason: /** @type {const} */ ('stdin'), tty: { cols: 80, rows: 24, echo: true, raw: false },
     lastInput: 'op0',
   };
   const sends = [];
@@ -1614,7 +1616,7 @@ test('active download byte progress extends prepareTimeoutMs until prepareMaxTim
 test('cancelCommit aborts pre-sign prepareOperation cleanly without onError and leaves draft retryable or discardable', async t => {
   const base = {
     pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
-    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    status: /** @type {const} */ ('waiting'), waitReason: /** @type {const} */ ('stdin'), tty: { cols: 80, rows: 24, echo: true, raw: false },
     lastInput: 'op0',
   };
   const statuses = [];
@@ -1660,7 +1662,7 @@ test('cancelCommit aborts pre-sign prepareOperation cleanly without onError and 
 test('sendTimeoutMs during post-sign operationJournal.send transitions to Receipt unknown and recovers with same operationId', async t => {
   const base = {
     pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
-    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    status: /** @type {const} */ ('waiting'), waitReason: /** @type {const} */ ('stdin'), tty: { cols: 80, rows: 24, echo: true, raw: false },
     lastInput: 'op0',
   };
   const storage = webStorage();

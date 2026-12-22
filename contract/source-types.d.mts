@@ -113,22 +113,24 @@ export interface PageManifest {
   readonly kit?: string;
   readonly starter?: object;
   readonly upstreamUrl?: string;
-  /** As written: only its being an object is checked here; `SourceRepo.upstream` checks each field it reads. */
-  readonly upstream?: {
-    readonly name?: string;
-    readonly url: string;
-    readonly logId?: string;
-    readonly manifestHash?: string;
-    readonly kind?: 'home-bundle' | 'tendril';
-    readonly releaseKey?: string;
-    readonly releaseChannel?: Record<string, unknown>;
-    readonly branch?: string;
-    readonly baseCommitSha?: string | null;
-    readonly baseReleaseRev?: number | null;
-    readonly baseTreeRoot?: string | null;
-    readonly policy?: 'auto' | 'prompt' | 'auto-ff' | 'manual';
-    readonly trustedSigners?: readonly string[];
-  };
+  /** A list: the public pages this one builds on (source-upstreams.mjs). An object: a template it follows. */
+  readonly upstream?: readonly import('./source-layers.mjs').UpstreamEntry[] | TemplateUpstream;
+}
+/** As written: only its being an object is checked here; `SourceRepo.upstream` checks each field it reads. */
+export interface TemplateUpstream {
+  readonly name?: string;
+  readonly url: string;
+  readonly logId?: string;
+  readonly manifestHash?: string;
+  readonly kind?: 'home-bundle' | 'tendril';
+  readonly releaseKey?: string;
+  readonly releaseChannel?: Record<string, unknown>;
+  readonly branch?: string;
+  readonly baseCommitSha?: string | null;
+  readonly baseReleaseRev?: number | null;
+  readonly baseTreeRoot?: string | null;
+  readonly policy?: 'auto' | 'prompt' | 'auto-ff' | 'manual';
+  readonly trustedSigners?: readonly string[];
 }
 export type GitObjectType = 'blob' | 'tree' | 'commit' | 'tag';
 /** One entry of a stored directory: `ref` is null for a submodule. */

@@ -1,3 +1,4 @@
+import { brand, brandImgSrc } from "../brand";
 import type { Env } from "../env";
 import { errorResponse, HttpError, readBody } from "../http";
 import { parsePageHostLabel, parsePageRoute, publicBase } from "../urls";
@@ -65,7 +66,7 @@ export async function reportPage(req: Request, env: Env, url: URL): Promise<Resp
     }
   }
   if (reported.protocol !== "https:" || !pageId) {
-    return errorResponse(400, "bad_request", "Use a Tendriller page URL");
+    return errorResponse(400, "bad_request", `Use a ${brand().name} page URL`);
   }
   const verified = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST",
     body: new URLSearchParams({ secret: env.TURNSTILE_SECRET_KEY, response: token,
@@ -86,5 +87,5 @@ export async function reportPage(req: Request, env: Env, url: URL): Promise<Resp
     body: `<section class="card"><span class="eyebrow">Report</span><h1>Report received. Thank you.</h1><p class="lead">Your report has been recorded for review.</p><div class="actions"><a class="button" href="/dashboard">Go to dashboard</a><a class="button secondary" href="/?home=1">Home</a></div></section>`,
   });
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'" } });
+    "Referrer-Policy": "no-referrer", "Content-Security-Policy": `default-src 'none'; img-src 'self'${brandImgSrc()}; style-src 'unsafe-inline'; base-uri 'none'` } });
 }

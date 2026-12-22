@@ -8,8 +8,7 @@ export const MAX_FILES_PER_VERSION = RESOURCE_LIMITS.files_per_publication;
 export const HOUR = 60 * 60 * 1000;
 export const DAY = 24 * HOUR;
 export const ACTIVITY_RETENTION = 30 * DAY;
-export const AD_HOC_IDLE = DAY;
-// Persist activity in minute buckets, granting at most this much extra retention.
+// Persist activity in minute buckets.
 export const ACCESS_WRITE_INTERVAL = 60_000;
 /** One-time dashboard join codes for adding an agent to an account. */
 export const AGENT_JOIN_CODE_TTL = 10 * 60 * 1000;

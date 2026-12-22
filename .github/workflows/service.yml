@@ -40,7 +40,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
-      storage_schema: ${{ steps.storage.outputs.revision }}
       node: ${{ steps.deps.outputs.node }}
       node_version: ${{ steps.deps.outputs.version }}
       test_cache_key: ${{ steps.test-cache.outputs.cache-matched-key }}
@@ -66,9 +65,6 @@ jobs:
           restore-keys: build-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-
       - run: rm -f .cache/build/.updated
       - run: npm run check:build
-      - name: Identify required storage schema
-        id: storage
-        run: echo "revision=$(node scripts/storage-schema.mjs)" >> "$GITHUB_OUTPUT"
       - id: build-cache
         run: if [ -f .cache/build/.updated ]; then echo "updated=true" >> "$GITHUB_OUTPUT"; fi
       - name: Save the build cache
@@ -159,8 +155,6 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    outputs:
-      storage_schema: ${{ needs.build.outputs.storage_schema }}
     steps:
       - name: Require the build
         if: needs.build.result != 'success'
@@ -275,6 +269,16 @@ jobs:
       - name: Qualify the local host with the exact release artifacts
         if: matrix.shard == 1
         run: node scripts/test-dev-host.mjs --artifacts "$GITHUB_WORKSPACE/dist"
+      - name: Qualify self-hosting on the pinned workerd (upgrades, rollback, sudden stops)
+        if: matrix.shard == 1
+        run: node scripts/test-self-host.mjs
+      - name: Qualify the self-hosted service behind Caddy (certificates, sockets, a browser)
+        if: matrix.shard == 1
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/caddy.tgz" https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz
+          echo "0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75  $RUNNER_TEMP/caddy.tgz" | sha512sum -c -
+          tar -xzf "$RUNNER_TEMP/caddy.tgz" -C "$RUNNER_TEMP" caddy
+          node scripts/test-self-host-proxy.mjs --caddy "$RUNNER_TEMP/caddy"
       # Actions mounts a temporary home whose owner can differ from the image's
       # active user. Firefox requires its existing home to belong to that user.
       - name: Match temporary home ownership to the container user
@@ -549,7 +553,7 @@ jobs:
       manifest_sha256: ${{ needs.artifacts.outputs.manifest_sha256 }}
 
   staging:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.STAGING_READY == 'true' && needs.check.outputs.storage_schema != '' && vars.STAGING_STORAGE_SCHEMA == needs.check.outputs.storage_schema
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.STAGING_READY == 'true'
     needs: [check, browser, native-owner, artifacts, publish]
     runs-on: ubuntu-latest
     # The image fill below is bounded on its own; the rest of the job takes minutes
@@ -667,7 +671,7 @@ jobs:
     secrets: inherit
 
   production:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.PRODUCTION_READY == 'true' && needs.check.outputs.storage_schema != '' && vars.PRODUCTION_STORAGE_SCHEMA == needs.check.outputs.storage_schema
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.PRODUCTION_READY == 'true'
     needs: [check, staging, staging_acceptance, staging_mcp_qualification, native-owner, artifacts, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 150

@@ -751,11 +751,12 @@ test('ensureWarmNotebookKernel pre-boots tpl-python-kernel once and reuses it on
       return { materialized: async () => ({ outcome: 'accepted' }) };
     },
   };
-  const first = await ensureWarmNotebookKernel(fakeApp);
+  const os = /** @type {import('@chronolog/wasm-os/shapes').OsApp} partial fake */ (/** @type {unknown} */ (fakeApp));
+  const first = await ensureWarmNotebookKernel(os);
   assert.equal(first.reused, false);
   assert.equal(first.ready, true);
   assert.equal(spawns, 1);
-  const second = await ensureWarmNotebookKernel(fakeApp);
+  const second = await ensureWarmNotebookKernel(os);
   assert.equal(second.reused, true);
   assert.equal(second.pid, first.pid);
   assert.equal(spawns, 1, 'repeat pre-warm must not spawn a second template');

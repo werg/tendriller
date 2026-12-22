@@ -123,7 +123,7 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
     GIT_COMMITTER_EMAIL: 'agent@example.test',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: join(directory, 'gitconfig'),
-    PATH: `${join(w.app, 'node_modules/.bin')}:${process.env.PATH}`,
+    PATH: `${join(w.app, 'node_modules/.bin')}:${dirname(process.execPath)}:${process.env.PATH}`,
   };
   await w.run('git', ['checkout', '-q', '-b', 'secret-ops'], { cwd: workDir, env: gitEnv });
   const origHtml = await readFile(join(workDir, 'index.html'), 'utf8');

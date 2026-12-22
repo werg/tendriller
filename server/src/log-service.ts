@@ -4,6 +4,7 @@ import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, noteAnchorDue, pa
 import { createPureR2LogStore, notaryLogBytes } from './log-r2-store';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
+import { findSourceCommit } from '../../contract/source-commits.mjs';
 // Page-owner, attestation and ephemeral relay operations beside the Worker/R2 log service.
 
 import {
@@ -42,6 +43,7 @@ import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
 import { keyringIdentity } from '../../contract/keyring.mjs';
 import { notifyPageLogWrite } from './mcp-wait';
+import { noteEventWrite } from './mcp-events';
 import type { Tendril } from './tendril';
 import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
@@ -70,7 +72,6 @@ export function logServiceCapabilities() {
     tier: 'worker' as const,
     methods: [...LOG_SERVICE_METHODS],
     hosting: 'persistent' as const,
-    fallback: 'node-service' as const,
   };
 }
 
@@ -371,7 +372,7 @@ const PUSH_RECHECKS = 3;
 
 /** Push a relayed frame or a `$log` notice to the page's signal sockets it is for (a `$log` notice joins the ring, which a reconnecting socket catches up from). */
 export async function pushSignal(tendril: Tendril, logId: string, signal: RelayedSignal): Promise<void> {
-  if (signal.topic === '$log') notifyPageLogWrite(tendril);
+  if (signal.topic === '$log') { notifyPageLogWrite(tendril); noteEventWrite(tendril); }
   const room = signalRoom(tendril);
   const item = signal.topic === '$log' ? room.append(signal) : signal;
   let listeners: { ws: WebSocket; key: string }[] = [];
@@ -443,7 +444,8 @@ export async function syncForkStatusToParent(
   }> = {},
 ): Promise<void> {
   const parentId = tendril.db.get<string | null>('parent_id', null);
-  if (!parentId || !tendril.tid) return;
+  // A socket that closes while the room is deleted must not list it again
+  if (!parentId || !tendril.tid || tendril.deleting) return;
   // As the room's own metadata reports it (page.ts `handleRoomMeta`): a page nobody may read
   // anonymously is closed, whether or not it ever set a room visibility (an ordinary private copy)
   const visibility: RoomVisibility = overrides.visibility
@@ -747,6 +749,21 @@ async function keyringSession(tendril: Tendril, logId: string, secretHex: string
   const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
   keyringSessions.set(tendril, { key, host, session, identity: keyring });
   return session;
+}
+
+/**
+ * The group keys a keyring whose secret the host keeps (central access) holds, for mcp-events.ts:
+ * one group epoch's key, or null when the keyring was not sealed it.
+ */
+export async function keyringGroupKeys(tendril: Tendril, logId: string, secretHex: string): Promise<(group: string, epoch: number) => Promise<Uint8Array | null>> {
+  const session = await keyringSession(tendril, logId, secretHex);
+  await session.bootFromHost();
+  let adopted = false;
+  return async (group, epoch) => {
+    const held = () => { const key = session.getGroupKey(group, epoch); return key?.epoch === epoch ? key.key : null; };
+    if (!held() && !adopted) { adopted = true; await session.adoptGroupKeys(session.identity); }
+    return held();
+  };
 }
 
 /** A group epoch's key sealed to one member (Chronolog's `GroupLockbox`). */
@@ -1404,6 +1421,31 @@ async function checkLogStorageBudget(tendril: Tendril): Promise<void> {
   }
 }
 
+/**
+ * `GET _tendril/log/source-commit?sha=`: one Git commit object of a public page's source, for a page
+ * that pins it (contract/source-upstreams.mjs), so it need not open this page's log. Its trees and
+ * files are public content (`getContent`). A page that is not open to every reader answers as if it
+ * had none; 202 while the host still reads the log for commits.
+ */
+async function handleSourceCommit(tendril: Tendril, sha: string): Promise<Response> {
+  if (!/^[0-9a-f]{40}$/u.test(sha)) throw new HttpError(400, 'bad_request', 'Expected ?sha=<40 hex>.');
+  const logId = pageLogId(tendril);
+  if (logId === null || !tendril.db.get<boolean>('open_readers', false)) throw new HttpError(404, 'not_found');
+  const { service } = logServiceHost(tendril);
+  const genesis = await service.genesisOf(logId);
+  const found = await findSourceCommit({
+    sha,
+    domains: genesis.domains.filter(domain => domain.privacy?.content === 'public').map(domain => domain.domain),
+    pull: (domain, cursor, limit) => service.pullAfter(logId, domain, cursor, { limit }),
+    entry: async (domain, factId) => (await service.getEntriesByFactIds(logId, domain, [factId]))[0],
+    state: { get: key => tendril.db.get(key, null), set: (key, value) => tendril.db.set(key, value) },
+  });
+  // Named by its hash, so it may be cached (`json` never is)
+  if (found.status === 'found') return Response.json({ logId, sha, raw: found.raw }, { headers: { 'Cache-Control': 'public, max-age=3600' } });
+  if (found.status === 'reading') return json({ status: 'reading' }, 202);
+  throw new HttpError(404, 'not_found');
+}
+
 const cachedGenesisWire = new WeakMap<Tendril, { readonly logId: string; readonly wire: string }>();
 
 export async function handleLogService(tendril: Tendril, req: Request, url: URL): Promise<Response> {
@@ -1494,6 +1536,12 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(principal?.role === 'owner' ? { centralAccess } : {}),
       ...(principal?.role === 'owner' ? openerHints(tendril) : {}),
     });
+  }
+
+  if (subPath === '/source-commit') {
+    if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use GET' });
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    return handleSourceCommit(tendril, url.searchParams.get('sha') ?? '');
   }
 
   // Who anchors the page log (log-anchors.ts): the page owner chooses before the log exists
