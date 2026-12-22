@@ -66,7 +66,7 @@ const handlers = {
 for (const name of layout) {
   if (name === 'chat') continue;
   const mounted = handlers[name]($('#main-column'));
-  const element = $('#main-column').lastElementChild;
+  const element = /** @type {HTMLElement} */ ($('#main-column').lastElementChild);
   element.dataset.tab = TAB_OF[name];
   components.push(Object.assign(mounted, { element, stale: false }));
 }
@@ -209,7 +209,7 @@ async function connect() {
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });
-    live = createLiveView(reads, createSessionReader(), { persistKey: viewKey, storage: liveViewStorage(profileId), pauseWhenHidden: true, onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
+    live = createLiveView(reads, createSessionReader(), { persistKey: viewKey, storage: liveViewStorage(profileId), pauseWhenHidden: true, onError: (/** @type {Error} */ error) => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
     live.subscribe(render);
     watchPresence();
     await mountChat();

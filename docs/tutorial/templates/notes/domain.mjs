@@ -3,7 +3,7 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
 import { RETAINED_FEED_IMPORTS } from '@tendriller/kit/helpers/retained-feed';
 
-const reference = {
+const reference = /** @type {const} */ ({
   type: 'object',
   properties: {
     profile: { type: 'string', enum: ['authored-content-v1'] },
@@ -15,14 +15,14 @@ const reference = {
   },
   required: ['profile', 'applicationId', 'id', 'epoch', 'bytes', 'mediaType'],
   additionalProperties: false,
-};
-const evidenceSource = {
+});
+const evidenceSource = /** @type {const} */ ({
   type: 'object',
   properties: { candidateId: { type: 'string', minLength: 1, maxLength: 128 }, sha256: { type: 'string', minLength: 64, maxLength: 64 }, reference },
   required: ['candidateId', 'sha256', 'reference'],
   additionalProperties: false,
-};
-const noteId = { type: 'string', minLength: 1, maxLength: 128 };
+});
+const noteId = /** @type {const} */ ({ type: 'string', minLength: 1, maxLength: 128 });
 
 /**
  * Pure deterministic Chronolog ES Module reducer for shared notes over `chronolog:sqlite`.

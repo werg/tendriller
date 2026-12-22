@@ -13,14 +13,15 @@ import { presencePeople } from '@tendriller/kit/helpers/presence';
 
 // The page wears the kit's tokens; its amber accent comes from <meta name="theme-color">.
 adoptTokens(document);
-const $ = id => document.getElementById(id);
+/** @param {string} id @returns {PageElement} */
+const $ = id => /** @type {PageElement} */ (document.getElementById(id));
 const node = (tag, props = {}, ...children) => {
   const el = Object.assign(document.createElement(tag), props);
   el.append(...children.filter(c => c !== null && c !== undefined));
   return el;
 };
 const FILE_NAME = /^[A-Za-z0-9._-]{1,120}$/;
-const HOME_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+/** @typedef {{ driveOutput?: { commands?: unknown[] }, staged?: { topics?: object }, results?: Array<{ result?: { exitCode?: number, stdout?: string, stderr?: string, cwd?: string } }> }} OsSimState What a simulated OS command leaves: its drive output, its staged writes and its results. */
 const COMMONS = 'commons';
 const SOURCE_TOPIC = 'source/commons';
 const OUTPUT_LINES = 14;
@@ -269,6 +270,10 @@ async function boot() {
     $('shared-form').hidden = !signedIn() || !canWrite();
   }
 
+  /**
+   * @param {any} files
+   * @param {{ onOpen?: any, onDelete?: any }} [options]
+   */
   const fileList = (files, { onOpen, onDelete } = {}) => files.length
     ? files.map(f => node('li', {},
       node('a', { href: '#', textContent: f.kind === 'dir' ? `${f.name}/` : f.name, onclick: event => { event.preventDefault(); onOpen?.(f); } }),
@@ -287,7 +292,7 @@ async function boot() {
     // Presence may change between pointerdown and click. Keep each person's
     // button and its children attached when updating the list in place.
     const list = $('people');
-    const previous = new Map(Array.from(list.children, button => [button.dataset.name, button]));
+    const previous = new Map(Array.from(list.children, (/** @type {HTMLElement} */ button) => [button.dataset.name, button]));
     for (const [index, { name, displayName, at }] of people.entries()) {
       let button = previous.get(name);
       if (!button) {
@@ -476,7 +481,7 @@ async function boot() {
       //    refused writes fail fast locally without spamming the sequencer.
       if (typeof session.simulate === 'function') {
         const sim = await session.simulate({ updates });
-        const simState = sim.states?.[topic];
+        const simState = /** @type {OsSimState} */ (sim.states?.[topic]);
         const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
         const modified = allAccepted && (
           (Array.isArray(simState?.driveOutput?.commands) && simState.driveOutput.commands.length > 0) ||
@@ -522,7 +527,7 @@ async function boot() {
   // at once on the next visit.
   const live = createLiveView(session, derive, {
     pauseWhenHidden: true,
-    onError: error => { $('status').textContent = `Not current: ${error.message}`; },
+    onError: (/** @type {Error} */ error) => { $('status').textContent = `Not current: ${error.message}`; },
     persistKey: liveViewKey('commons'), storage: liveViewStorage(browserProfileId(configuration.applicationId)),
   });
   // Account id -> principal key, matching domain.mjs's identity() and os/commons's signerPrincipal
@@ -544,7 +549,7 @@ async function boot() {
   };
   live.subscribe(snapshot => { if (snapshot?.value) { data = snapshot.value; recognize(); render(); } });
   session.onStatus(status => { member = Boolean(status.canAuthor); render(); });
-  session.extensions?.call?.('name.state', [])?.then(async state => {
+  session.extensions?.call?.('name.state', [])?.then(async (/** @type {any} */ state) => {
     names = state;
     myPrincipal = await principalOf(state?.account);
     recognize();
@@ -737,7 +742,7 @@ async function boot() {
         // resolve directly against served `/_tendril/sdk/*`). Admitted owners can also publish to ~branch.
         const srcdoc = buildSelfContainedPreviewHtml(built);
         if (srcdoc) {
-          const frame = $('build-preview-frame');
+          const frame = /** @type {HTMLIFrameElement} */ (/** @type {unknown} */ ($('build-preview-frame')));
           frame.srcdoc = srcdoc;
           frame.hidden = false;
         }
@@ -776,6 +781,10 @@ async function boot() {
     try {
       const base = new URL('./', location.href);
       base.pathname = base.pathname.replace(/\/~[^/]+\/$/u, '/');
+      /**
+       * @param {any} path
+       * @param {{ method?: string, body?: any }} [options]
+       */
       const request = async (path, { method = 'POST', body } = {}) => {
         const rel = `_tendril${path.startsWith('/') ? path : `/${path}`}`;
         const res = await fetch(new URL(rel, base).href, {

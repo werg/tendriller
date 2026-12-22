@@ -63,7 +63,7 @@ const applicationProgram = {
 };
 `;
 
-const choice = { type: 'string', minLength: 1, maxLength: 80 };
+const choice = /** @type {const} */ ({ type: 'string', minLength: 1, maxLength: 80 });
 
 export const definition = defineApplication({
   id: 'verified-poll',

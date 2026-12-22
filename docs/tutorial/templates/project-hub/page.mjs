@@ -26,6 +26,7 @@ import { createMediaUrlCache, whenNearScreen } from '@tendriller/kit/helpers/laz
 const design = adoptTokens(document);
 
 const $ = sel => pageElement(sel);
+const actionDialog = () => /** @type {HTMLDialogElement} */ (/** @type {unknown} */ ($('#action-dialog')));
 
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 await untilLocalOpen();
@@ -490,7 +491,7 @@ function renderWidgetBody(widget, bodyEl) {
 }
 
 function renderOverview(root) {
-  const focused = document.activeElement;
+  const focused = /** @type {HTMLInputElement | null} */ (document.activeElement);
   const decisionId = root.contains(focused) ? focused.dataset.decisionDraft : null;
   const caret = decisionId ? [focused.selectionStart, focused.selectionEnd] : null;
   $('#view-title').textContent = 'Overview';
@@ -1220,7 +1221,7 @@ function refreshMachineViews() {
   }
   const setup = $('#setup-runner');
   if (setup) setup.hidden = count > 0;
-  if ($('#action-dialog').open) refreshLaunchChoices?.();
+  if (actionDialog().open) refreshLaunchChoices?.();
 }
 
 function renderMachines(root) {
@@ -1452,7 +1453,6 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     host.replaceChildren();
     mountedTool.instance = mountTunnelPreview(host, session, {
       tunnels: liveTunnels,
-      rtc: attachment?.rtc ?? null,
       targetHandle: pinnedSession?.handle ?? null,
       initialPath: queryObj?.path || '/',
       mode: window.__tendrilTunnelMode || 'bridge',
@@ -1729,7 +1729,7 @@ function openActionDialog(mode, context = {}) {
   dialogMode = mode;
   refreshLaunchChoices = null;
   dialogActionId = `${mode}-${crypto.randomUUID()}`;
-  const dlg = $('#action-dialog');
+  const dlg = actionDialog();
   const body = $('#dlg-body');
   const title = $('#dlg-title');
   const submit = $('#dlg-submit');
@@ -1906,13 +1906,13 @@ function openActionDialog(mode, context = {}) {
 $('#open-spawn-btn').addEventListener('click', () => openActionDialog('spawn'));
 $('#top-spawn-btn').addEventListener('click', () => openActionDialog('spawn'));
 $('#top-review-btn').addEventListener('click', () => openActionDialog('review'));
-$('#dlg-close').addEventListener('click', () => $('#action-dialog').close());
-$('#dlg-cancel').addEventListener('click', () => $('#action-dialog').close());
-$('#action-dialog').addEventListener('cancel', ev => { if (dialogSubmitting) ev.preventDefault(); });
+$('#dlg-close').addEventListener('click', () => actionDialog().close());
+$('#dlg-cancel').addEventListener('click', () => actionDialog().close());
+actionDialog().addEventListener('cancel', ev => { if (dialogSubmitting) ev.preventDefault(); });
 $('#action-form').addEventListener('submit', async ev => {
   ev.preventDefault();
   if (dialogSubmitting) return;
-  const fd = new FormData(ev.currentTarget);
+  const fd = new FormData(/** @type {HTMLFormElement} */ (ev.currentTarget));
   if (dialogMode === 'goal') {
     const title = String(fd.get('title') ?? '').trim();
     if (!title) return;
@@ -1923,7 +1923,7 @@ $('#action-form').addEventListener('submit', async ev => {
       targetDate: String(fd.get('targetDate') ?? '').trim(),
       status: 'active',
     });
-    $('#action-dialog').close();
+    actionDialog().close();
   } else {
     const payload = {
       harness: String(fd.get('harness') ?? 'codex'),
@@ -1947,7 +1947,7 @@ $('#action-form').addEventListener('submit', async ev => {
         targetMachine,
         payloadJson: JSON.stringify(payload),
       });
-      $('#action-dialog').close();
+      actionDialog().close();
       router.navigate('/overview');
       showActionStatus('Launch request queued. Follow its progress in Launch requests.');
     } catch (error) {
@@ -1976,7 +1976,7 @@ function renderSnapshot(snapshot) {
   if (hub.project?.description && !params.description) $('#project-desc').textContent = hub.project.description;
   updateNavBadges();
   renderCurrentRoute();
-  if ($('#action-dialog').open) refreshLaunchChoices?.();
+  if (actionDialog().open) refreshLaunchChoices?.();
 }
 
 async function connect() {
@@ -2023,7 +2023,7 @@ async function connect() {
     live = createLiveView(session, deriveHubView, {
       persistKey: viewKey,
       storage: liveViewStorage(profileId),
-      onError: err => setOpenStatus(`View not current: ${err.message}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
+      onError: (/** @type {Error} */ err) => setOpenStatus(`View not current: ${err.message}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
     });
     live.subscribe(renderSnapshot);
     if (session.signals?.subscribe) {

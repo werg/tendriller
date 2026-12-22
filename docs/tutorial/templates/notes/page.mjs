@@ -46,7 +46,7 @@ const save = (key, value) => { try { local.writeDraft(value, key); } catch { per
 let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
 // Saves sent from the composer whose exact draft clears once the save is stored (and only then, and only once).
 let clearOnStore = new Set(read('clear-on-store', []));
-let attachment, session, live, devices, pageForks, stopAdmission, agent, media, mediaUrls, me = null;
+let attachment, session, live, devices, pageForks, stopAdmission, agent, media, mediaUrls, appRequests, me = null;
 let notes = [], more = false, stale = false, hasSnapshot = false, lastSnapshot = null, admissionState = null, lastStatus = null, openError = null, retryNotice = '';
 // `session.status.extensions.history`: only `current` may show the empty state (joining, syncing, unknown say why it is empty).
 // Keep showing syncing until a settled snapshot was read after `history` reached `current`.
@@ -105,6 +105,7 @@ const note = mountSmartInput(form, {
 const noteInput = note.input;
 noteInput.setAttribute('aria-describedby', 'draft-help submission-status');
 const heading = note.element.querySelector('.ds-field-label label'); heading.id = 'editor-heading';
+/** @type {Array<[string, string, () => string]>} */
 const STARTERS = [
   ['🛒', 'Shopping list', () => 'Shopping list\n• '],
   ['✅', 'To-do', () => 'To do\n☐ '],
@@ -151,6 +152,7 @@ const emptyBox = el('div', { id: 'empty', hidden: true });
 const older = el('button.ds-btn.secondary', { id: 'older', type: 'button', hidden: true, onclick: () => { shown += NOTES_PAGE; void live?.refresh().catch(showViewError); } }, 'Show older notes');
 main.append(notesBox, emptyBox, older);
 // A card's icon follows what the note is: its own leading emoji, a photo, a list, a meeting…
+/** @type {Array<[RegExp, string]>} */
 const NOTE_KINDS = [[/^(shopping|groceries|grocery|buy)\b/i, '🛒'], [/^(to ?do|todo|tasks?)\b|☐/i, '✅'], [/^(meeting|call|1:1|standup)\b/i, '📅'], [/^idea\b/i, '💡'], [/\b(trip|travel|flight)\b/i, '🧳'], [/\b(recipe|cook|bake)\b/i, '🍳'], [/\b(password|wifi|wi-fi|code)\b/i, '🔑']];
 function noteIcon(n, title) {
   const lead = title.match(/^\p{Extended_Pictographic}/u)?.[0];
@@ -291,10 +293,10 @@ const attach = mountSheet({
   },
 });
 // Drop a photo anywhere on the photo sheet's drop zone.
-document.addEventListener('dragover', event => { const zone = event.target.closest?.('.dropzone'); if (zone) { event.preventDefault(); zone.classList.add('drag'); } });
-document.addEventListener('dragleave', event => event.target.closest?.('.dropzone')?.classList.remove('drag'));
+document.addEventListener('dragover', event => { const zone = /** @type {Element} */ (event.target).closest?.('.dropzone'); if (zone) { event.preventDefault(); zone.classList.add('drag'); } });
+document.addEventListener('dragleave', event => /** @type {Element} */ (event.target).closest?.('.dropzone')?.classList.remove('drag'));
 document.addEventListener('drop', event => {
-  const zone = event.target.closest?.('.dropzone'); if (!zone) return;
+  const zone = /** @type {Element} */ (event.target).closest?.('.dropzone'); if (!zone) return;
   event.preventDefault(); zone.classList.remove('drag');
   const file = [...(event.dataTransfer?.files ?? [])].find(f => f.type.startsWith('image/')); if (!file) return;
   const input = $('#media-file'), list = new DataTransfer(); list.items.add(file); input.files = list.files; input.dispatchEvent(new Event('change'));
@@ -609,7 +611,7 @@ async function connect() {
       getContext: () => live.snapshot ? { revision: live.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },
       blocked: !submission.snapshot.canSubmit, prepareCommit: prepareEvidence, commit: commitEvidence,
       onVoiceDraft: text => { note.setValue([noteInput.value, text].filter(Boolean).join('\n')); retainEditor(); renderComposer(); attach.close(); toast('Added to your note'); } });
-    window.appRequests = createSignalRequests(session, { peer: configuration.optionalAnalysisPeer });
+    appRequests = createSignalRequests(session, { peer: configuration.optionalAnalysisPeer });
     for (const id of Object.keys(intents)) watchIntent(id);
     renderOutbox(); detail.refresh();
     try { await live.ready({ timeoutMs: 30_000 }); } catch (error) { showViewError(error); }
@@ -622,7 +624,7 @@ let shutDown = false;
 function shutdown() {
   if (shutDown) return; shutDown = true;
   for (const watch of watchers.values()) watch.view.close();
-  telemetry?.close(); unregisterFlush?.(); media?.close(); mediaUrls?.destroy(); agent?.destroy(); window.appRequests?.close(); live?.close(); stopAdmission?.();
+  telemetry?.close(); unregisterFlush?.(); media?.close(); mediaUrls?.destroy(); agent?.destroy(); appRequests?.close(); live?.close(); stopAdmission?.();
   devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {});
 }
 window.addEventListener('pagehide', event => { retainEditor(); if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
