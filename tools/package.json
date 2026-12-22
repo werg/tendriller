@@ -1,6 +1,7 @@
 {
   "name": "@tendriller/tools-source",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Authored-page preview and native tools for the common application session",
   "scripts": {
