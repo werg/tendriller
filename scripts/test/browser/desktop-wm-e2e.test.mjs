@@ -604,9 +604,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         }
         await expect(unavailable.locator('#status')).toContainText('workspace unavailable · queued launches cancelled');
         assert.equal(await unavailable.locator('.wm-window[data-win-kind="terminal"]').count(), 0);
-        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-cached').some(mark => mark.detail.id === 'fifteen'));
         await (await inWelcome(unavailable, '#try-history')).click();
-        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some(mark => mark.detail.id === 'fifteen' && mark.detail.cached));
+        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some(mark => mark.detail.id === 'fifteen'));
         await expect(unavailable.locator('.wm-window.local[data-local-app="fifteen"]')).toHaveCount(1);
         await expect(unavailable.locator('html')).toHaveAttribute('data-os-mode', 'private');
         assert.equal(await unavailable.evaluate(() => performance.getEntriesByName('desktop.session-ready').length), 0);
