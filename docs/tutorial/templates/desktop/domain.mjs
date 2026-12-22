@@ -276,7 +276,7 @@ const implementation = {
       const keys=Object.keys(cur.builds);
       if(!cur.builds[drvHash] && keys.length>=24)
         delete cur.builds[keys.sort((a,b)=>cur.builds[a].createdAtMs-cur.builds[b].createdAtMs || (a<b?-1:1))[0]];
-      cur.builds[drvHash]={drvHash,drv,rawDigest,usage,operationId:row.operationId,
+      cur.builds[drvHash]={drvHash,drv,rawDigest,usage,operationId:tx.operationId,
         intent:tx.opId,author:tx.author,createdAtMs:at};
       return {ok:true,state:cur};
     }

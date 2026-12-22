@@ -394,11 +394,11 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         } catch { /* The action error is displayed by call(). */ }
       }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;
       // An account's role lasts while any of its devices is a member: removing all of them ends it.
-      const account = member.attested?.accountId;
+      const account = member.accountId;
       const removeAll = value.administrator && !member.self && member.subject === 'device' && account &&
-        !value.members.some(other => other.self && other.attested?.accountId === account)
+        !value.members.some(other => other.self && other.accountId === account)
         ? button('Remove all their devices', async () => {
-          const count = value.members.filter(other => other.attested?.accountId === account && other.subject === 'device').length;
+          const count = value.members.filter(other => other.accountId === account && other.subject === 'device').length;
           const who = member.email || member.label || 'this person';
           if (await ask(removeAll, { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${who}? New ones will need a fresh invite or approval.`, yes: 'Remove all', action: 'remove-account' }))
             void call('admission.removeAccount', account).catch(() => {});
@@ -476,7 +476,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         if (await ask(revoke, { message: 'Revoke this invite? The link stops working.', yes: 'Revoke', action: 'revoke' })) void call('admission.revokeInvite', item.inviteId).catch(() => {});
       }, { className: 'ds-btn ghost sm', dataset: { action: 'revoke' } }) : null;
       return element('li', { dataset: { state: stateWord } }, icon(item.binding.kind === 'email' ? 'user' : 'link'),
-        element('span', {}, who, element('small', { textContent: `${item.role === 'admin' ? 'Administrator' : item.role === 'writer' ? 'Can edit' : 'Can read'} · used ${item.redemptions}${item.maxUses ? ` of ${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `until ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}${item.carriesKeys && stateWord === 'active' ? (item.maxUses > 1 ? ' · anyone with the link can read' : ' · opens with nobody online') : ''}` })),
+        element('span', {}, who, element('small', { textContent: `${item.role === 'administrator' ? 'Administrator' : item.role === 'writer' ? 'Can edit' : 'Can read'} · used ${item.redemptions}${item.maxUses ? ` of ${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `until ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}${item.carriesKeys && stateWord === 'active' ? (item.maxUses > 1 ? ' · anyone with the link can read' : ' · opens with nobody online') : ''}` })),
         revoke);
     });
   }
