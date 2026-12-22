@@ -10,7 +10,7 @@
 import { domainLabel } from './log-primitives.mjs';
 import { bindLogTopics } from './log-bindings.mjs';
 import { PAGE_SOURCE_TOPIC, contentImports } from './log-page.mjs';
-import { putContentBatch } from '../contract/content-batch.mjs';
+import { putContentBatch, sourceContentOptions } from '../contract/content-batch.mjs';
 
 const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
 const refused = (code, message) => Object.assign(Error(message), { code });
@@ -61,9 +61,7 @@ export async function initSource(app, topic = PAGE_SOURCE_TOPIC) {
 export async function putSourceObjects(app, topic, items) {
   const state = sourceState(app, topic);
   if (!state.available) throw refused('source_unavailable', 'This page log was created without a source topic.');
-  return putContentBatch(app, items, state.privateLog
-    ? { visibility: 'private', ...(state.group ? { group: state.group } : {}), deduplicate: true }
-    : { visibility: 'public' });
+  return putContentBatch(app, items, sourceContentOptions(state.privateLog, state.group));
 }
 
 /** The `source.*` owner extensions. */

@@ -10,6 +10,17 @@ const PUBLISH_ROOTS = 1024;
 const rootOf = ref => ref.id ?? ref.hash;
 
 /**
+ * How a page's source is stored, by the page's owner and by hosted MCP alike: public only on a log with
+ * nothing private (`privateLog`), otherwise private and convergent, under the source domain's key group when
+ * it has one. The domain's own label does not decide: `source` sits in the public `app` domain of a public
+ * page with key groups.
+ */
+export function sourceContentOptions(privateLog, label) {
+  if (!privateLog) return { visibility: 'public' };
+  return { visibility: 'private', ...(label && label !== 'public' ? { group: label } : {}), deduplicate: true };
+}
+
+/**
  * Store `items` (`[{ bytes, mediaType }]`) as `app.content.put(bytes, { ...options, mediaType })`
  * stores each (public, or private under `options.group`) and put them on the host together. What
  * the host does not take now (offline, refused) is handed to `content.put` in the background, which
