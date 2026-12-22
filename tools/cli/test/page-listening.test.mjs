@@ -241,3 +241,24 @@ test('more unsettled writes than one cursor holds are returned, not read over an
   assert.equal(result.heard.length, 2_048);
   assert.ok(reads < 200, `${reads} reads`);
 });
+
+test('a refused write that is not settled yet is remembered past any number of settled ones', async t => {
+  const ws = workspace(t), refusal = [{ kind: 'command', topic: 'stock', outcome: 'rejected' }];
+  const settled = [], tail = [command('b', 'waits for an earlier one', { parts: refusal })];
+  let changed = () => {};
+  const session = { identity: { publicKey: hex('a') }, history: async ({ final, limit, cursor }) => {
+    const from = Number(cursor ?? 0), all = final ? settled : [...settled, ...tail], commands = all.slice(from, from + limit);
+    return { commands, next: String(from + commands.length), more: from + commands.length < all.length };
+  }, async *changes({ signal }) { await new Promise((resolve, reject) => { changed = () => resolve(undefined); signal.addEventListener('abort', () => reject(signal.reason), { once: true }); }); yield {}; } };
+  const listen = () => listenToPage(ws, page, { timeout: '30' }, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async () => ({ session, detach: async () => {} }) });
+  const texts = result => result.heard.map(event => event.id);
+  await beginListening(ws, page, { env, ensure: running([]) });
+  const first = listen();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  settled.push(...Array.from({ length: 2_100 }, (_, i) => command('b', `r${i}`, { parts: refusal })), command('b', 'milk')); changed();
+  assert.deepEqual(texts(await first), ['f-milk']);
+  tail[0] = command('b', 'waits for an earlier one');
+  assert.deepEqual(texts(await listen()), ['f-waits for an earlier one']);
+  const saved = JSON.parse(await readFile(join(ws.paths.agent, 'listening', `${page.id}.json`), 'utf8'));
+  assert.deepEqual([saved.rejected, saved.ackedRejected], [[], ['f-waits for an earlier one']], 'settled refusals are not kept');
+});

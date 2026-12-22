@@ -229,13 +229,12 @@ export function heardEvent(command, ignored, rejected = new Set()) {
     }) };
 }
 
-const EARLIER = 20, REJECTED_MAX = 2048;
-const remembered = rejected => [...rejected].slice(-REJECTED_MAX);
+const EARLIER = 20;
 
 /** Read everything after `cursor` once: what people did, and where the next read starts. */
 async function readHeard(session, cursor, ignored, rejected, signal) {
   // Creating a page loads this module too, and reads nothing
-  const { readHistoryEvents } = await import('@tendriller/core/history-events');
+  const { decodeHistoryEventsCursor, readHistoryEvents } = await import('@tendriller/core/history-events');
   const events = [];
   let next = cursor ?? undefined;
   for (;;) {
@@ -245,7 +244,12 @@ async function readHeard(session, cursor, ignored, rejected, signal) {
     const stalled = batch.next === next;
     next = batch.next;
     for (const command of batch.commands) { const event = heardEvent(command, ignored, rejected); if (event) events.push(event); }
-    if (!batch.more || stalled) return { events, next };
+    if (!batch.more || stalled) {
+      // A settled write is never revised, so only those the cursor still follows can be accepted later
+      const { pending } = decodeHistoryEventsCursor(next);
+      for (const id of rejected) if (!pending.has(id)) rejected.delete(id);
+      return { events, next };
+    }
   }
 }
 
@@ -286,9 +290,9 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
       const history = await readHeard(session, null, ignored, rejected, lifetime);
       from = history.next;
       if (history.events.length) before = { earlier: history.events.slice(-EARLIER) };
-      await writeState(workspace, page.id, { from: 'listen', acked: from, next: from, ackedRejected: remembered(rejected), rejected: remembered(rejected) });
+      await writeState(workspace, page.id, { from: 'listen', acked: from, next: from, ackedRejected: [...rejected], rejected: [...rejected] });
     }
-    const fromRejected = remembered(rejected);
+    const fromRejected = [...rejected];
     // One check is not listening, so it does not show as such on the page
     card = once ? null : await announce?.(session, { signal: lifetime });
     let cursor = from;
@@ -297,7 +301,7 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
       const { events, next } = await readHeard(session, cursor, ignored, rejected, lifetime);
       cursor = next;
       if (events.length) {
-        await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: remembered(rejected) });
+        await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: [...rejected] });
         return { slug: page.slug, id: page.id, heard: events, timedOut: false, ...before,
           next: `Act on this, answer on the page, then listen again: \`tendril listen ${quoted(page.slug)}\`. If this output is lost, \`tendril listen ${quoted(page.slug)} --replay-pending\` returns it again.` };
       }
