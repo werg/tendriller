@@ -35,6 +35,7 @@ import { isTunnelPreviewHost, routeTunnelPreview } from "./tunnel-preview";
 import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
 import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
 import { passkeyBroker } from "./passkey-broker";
+import { NAMLU_CALLBACK_PATH, namluCallback } from "./namlu-callback";
 import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
 import { etagMatches } from "./immutable-cache";
@@ -236,6 +237,8 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   if (isTunnelPreviewHost(reqUrl, env)) {
     return routeTunnelPreview(req, reqUrl);
   }
+  // Ahead of host resolution: every page host answers it without a lookup.
+  if (reqUrl.pathname === NAMLU_CALLBACK_PATH) return namluCallback(req);
   const host = reqUrl.hostname.toLowerCase();
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();

@@ -826,6 +826,8 @@ sw.addEventListener("fetch", event => {
   const request = event.request;
   const url = new URL(request.url);
   if (url.origin !== new URL(SCOPE).origin) return;
+  // The host's Namlu sign-in callback, never a page of the publication (server/src/namlu-callback.ts).
+  if (url.pathname === "/_tendril/namlu/callback") return;
   if (request.method === "POST" && url.href === `${SCOPE}_tendril/share-target`) {
     event.respondWith(handleShareTarget(request));
     return;
