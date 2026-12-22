@@ -190,18 +190,18 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         await page.getByRole('button', { name:'Back to list' }).click();
         assert.equal(new URL(page.url()).searchParams.has('item'), false);
         await page.goBack();
-        assert.equal(await page.getByRole('heading', { name:'The missing delivery', exact:true }).isVisible(), true);
+        await page.getByRole('heading', { name:'The missing delivery', exact:true }).waitFor();
         assert.equal(await summary.textContent(), revised);
         assert.equal(await editor.inputValue(), revised);
         await page.reload();
-        assert.equal(await page.getByRole('heading', { name:'The missing delivery', exact:true }).isVisible(), true);
+        await page.getByRole('heading', { name:'The missing delivery', exact:true }).waitFor();
         // Unknown deep links offer recovery rather than an empty inspector.
         await page.goto(base + '?item=missing');
-        assert.equal(await page.getByRole('heading', { name:'Record unavailable' }).isVisible(), true);
+        await page.getByRole('heading', { name:'Record unavailable' }).waitFor();
         await page.getByRole('button', { name:'Back to list' }).click();
         assert.equal(await search.isVisible(), true);
         await page.goto(base + '?states=1');
-        assert.equal(await page.getByText('Setting up this browser…', { exact:true }).isVisible(), true);
+        await page.getByText('Setting up this browser…', { exact:true }).waitFor();
         assert.equal(await page.locator('#connection-card').getByRole('button').count(), 0);
         assert.equal(await page.getByRole('alert').getByText('Episodes could not be loaded').isVisible(), true);
         assert.equal(await page.locator('[aria-busy=true]').count(), 1);
