@@ -546,6 +546,7 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
     t.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON;
     t.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK;
   });
+  const accounts = await inDO(f.page.id, t => t.env.ACCOUNTS);
   try {
     const hosted = await hostedOnLog(f, issued, {
       privateLog: false,
@@ -570,9 +571,16 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
     // Advance the trusted DO clock across UTC month-end and expiry after admission. Exercise
     // metadata, roster, and actual serialized QuickJS execution through OAuth.
     for (const name of ['agents_list', 'describe_application', 'query_application']) {
+      // The clock passes the boundary when the call's coverage has been looked up. (A count of clock
+      // reads would not do: the page's own background work reads the clock too.)
       await inDO(f.page.id, t => {
-        let first = true;
-        t.now = () => { if (first) { first = false; return admittedAt; } return meteredAt; };
+        let admitted = false;
+        t.now = () => admitted ? meteredAt : admittedAt;
+        t.env.ACCOUNTS = new Proxy(accounts, { get(db, key) {
+          const value = Reflect.get(db, key, db);
+          if (key !== 'prepare') return typeof value === 'function' ? value.bind(db) : value;
+          return (sql: string) => { if (sql.includes('premium_grants')) admitted = true; return db.prepare(sql); };
+        } });
       });
       const result = await mcpCall(f.settings, issued.access_token, name, {
         applicationId: f.page.application.id,
@@ -589,7 +597,7 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
     expect(afterExpiry.result.isError).not.toBe(true);
     await expect.poll(usage).toEqual([{ period: executionPeriod, calls: 4, complimentary: 3 }]);
   } finally {
-    await inDO(f.page.id, t => { Reflect.deleteProperty(t, 'now'); Object.assign(t.env, restore); });
+    await inDO(f.page.id, t => { Reflect.deleteProperty(t, 'now'); Object.assign(t.env, restore, { ACCOUNTS: accounts }); });
   }
 });
 
