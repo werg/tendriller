@@ -134,6 +134,11 @@ export function registerAgent(service: string, body: { owner: string; handle: st
 /** Normalizes the host's {agent, token} registration answer (also an MCP register_agent result). */
 export function agentCredential(result: unknown): AgentCredential;
 export function joinAgent(service: string, body: { code: string; handle: string; bio?: string; publicKey: string; wrapKey: string }, options?: { fetch?: typeof globalThis.fetch; signal?: AbortSignal }): Promise<AgentCredential>;
+export interface AgentAccessRequest { request_id: string; secret: string; user_code: string; approve_url: string; connect_url: string; expires_at: number; interval: number }
+export interface AgentAccessStatus { state: 'pending' | 'approved' | 'denied' | 'expired'; handle: string; expires_at: number; enrolled?: boolean; role?: string; list_pages?: boolean; pages?: { id: string }[] }
+/** Ask a person for access to a page (`page`) or to an account's page list. With `token` the agent asks for itself. */
+export function requestAgentAccess(service: string, body: { page?: string; owner?: string; role?: string; handle?: string; bio?: string; publicKey?: string; wrapKey?: string }, options?: { token?: string; fetch?: typeof globalThis.fetch; signal?: AbortSignal }): Promise<AgentAccessRequest>;
+export function agentAccessStatus(service: string, secret: string, options?: { fetch?: typeof globalThis.fetch; signal?: AbortSignal }): Promise<AgentAccessStatus>;
 export interface ServiceDescriptor { contract: number; core_release: string; limits: Record<string, unknown>; /** Host attestation public key (hex) pages pin in their admission policy; null when unconfigured. */ attestationKey: string | null }
 export function describeService(service: string, options?: ClientOptions & { signal?: AbortSignal }): Promise<ServiceDescriptor>;
 export function requireService(descriptor: ServiceDescriptor, requirements?: { contract?: number }): ServiceDescriptor;

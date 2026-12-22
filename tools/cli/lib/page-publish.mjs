@@ -29,6 +29,7 @@ import {
   pageSource,
   readInstance,
   readJson,
+  resolveKit,
   resolveParams,
   sessionIdentity,
   writeJson,
@@ -129,7 +130,7 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
     } else if (existsSync(join(pageDir, 'index.html'))) {
       return { mode: 'copy', label: slug, params: { root: 'page' }, source, pageDir };
     } else {
-      throw failure('page_build_missing', `pages/${slug} needs tendril.json, build.mjs, or an index.html.`);
+      throw failure('page_build_missing', `pages/${slug} needs tendril.json, build.mjs, or an index.html. If the page was made on another machine, its source is still there: get it with tendril source checkout ${slug}, or copy pages/${slug} over.`);
     }
   }
   const rawParams = (source.instance ? source.instance.params : source.params) ?? {};
@@ -168,11 +169,7 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
   // The kit `@tendriller/kit/*` imports resolve to: the workspace's shared/ folder, else an installed
   // @tendriller/kit, else none (a page without kit imports).
   let sharedDir = existsSync(shared) ? shared : null;
-  if (!sharedDir) { try { sharedDir = dirname(createRequire(join(workspace.root, 'package.json')).resolve('@tendriller/kit/package.json')); } catch { /* no kit installed */ } }
-  if (!sharedDir && process.env.TENDRIL_SEA_RUNTIME_DIR) {
-    const seaKit = join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules', '@tendriller', 'kit');
-    if (existsSync(seaKit)) sharedDir = seaKit;
-  }
+  if (!sharedDir) { try { sharedDir = dirname(resolveKit(workspace.root, 'package.json')); } catch { /* no kit installed */ } }
   const entry = source.manifest?.entry ?? 'page.mjs';
   const manifestWorkerPath = typeof source.manifest?.worker === 'string' && source.manifest.worker ? source.manifest.worker : null;
   const workerEntry = manifestWorkerPath && existsSync(join(source.directory, manifestWorkerPath))
@@ -405,6 +402,33 @@ export async function attachOrOpenPageSession(workspace, slug, page, options = {
       }
     }
   }
+}
+
+/**
+ * A page this machine joined: wait until the page's log lets this agent publish. The host grants the
+ * access, but only a device that administers the page gives an agent its role on the log, seconds
+ * after one is online. A page this machine made needs no wait. Returns whether the agent may publish.
+ * @param {any} workspace @param {string} slug
+ * @param {{ waitMs?: number, pollMs?: number, required?: boolean, signal?: AbortSignal, open?: any, onWait?: (note: string) => void }} [options]
+ */
+export async function ensurePublishRole(workspace, slug, { waitMs = 60_000, pollMs = 1_000, required = true, signal, open = attachOrOpenPageSession, onWait = note => { process.stderr.write(note); } } = {}) {
+  const page = await workspace.pageContext(slug, { signal });
+  if ((await page.readPrivate('initialized.json', true))?.joined !== true) return true;
+  if (typeof (await page.host.request('/log/page', { signal }))?.logId !== 'string') return true;
+  const address = `${page.service}/auth/page?tendril=${page.page.id}&bare=1`, deadline = Date.now() + waitMs;
+  const owned = await open(workspace, slug, page, { signal });
+  try {
+    for (let noted = false; ; noted = true) {
+      const state = await owned.session.extensions.call('admission.refresh', []);
+      if (state?.canAdmit) return true;
+      if (Date.now() >= deadline) break;
+      if (!noted) onWait(`Waiting for a device that administers "${slug}" to give this agent its publishing role. The owner can open the page to do it now.\n`);
+      await new Promise(resolve => setTimeout(resolve, pollMs));
+      signal?.throwIfAborted();
+    }
+  } finally { await owned.detach(); }
+  if (!required) return false;
+  throw failure('publish_role_pending', `This agent may not publish "${slug}" yet: no device that administers the page has given it the role. Ask the owner to open ${address} and leave it open, then run this again. If the owner allowed only chat and edits, ask again with \`tendril connect ${page.page.id} --role operator\`.`, 75);
 }
 
 /** Best-effort auto-checkpoint of domains past `minDelta` settled entries since their last checkpoint. */

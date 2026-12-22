@@ -74,9 +74,12 @@ function pageLinkKey(pageUrl) {
  * @param {{ configuration?: Record<string, any>, template?: any, params?: Record<string, any> }} [options]
  */
 export async function pageConfiguration(context, { configuration = {}, template, params = {} } = {}) {
-  const prepared = await context.readPrivate('prepared.json');
-  if (prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
-    throw failure('page_not_prepared', 'Resume preparation for this exact workspace page first.');
+  // The machine that made the page prepared it; one that joined it later has the join's record instead
+  const joined = await context.readPrivate('initialized.json', true);
+  const prepared = await context.readPrivate('prepared.json', true)
+    ?? (joined?.joined === true ? { applicationId: joined.applicationId, publisherKey: joined.publicKey } : null);
+  if (!prepared || prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
+    throw failure('page_not_prepared', `This machine has neither made nor joined this page. Join it with \`tendril connect ${context.page.id}\`, or finish creating it with \`tendril page init\`.`);
   }
   const passkey = (await context.readPrivate('passkey.json', true).catch(() => null))?.scope;
   return assertNoOwnerLinks({

@@ -454,7 +454,7 @@ export async function joinExistingPage(workspace, { pageRef, code, slug, handle,
         if (item.id === targetRef || item.slug === targetRef) { granted = item; break; }
       }
       if (!granted) {
-        throw failure('page_not_granted', `Page ${targetRef} is not granted to this agent. Ask the owner or member to grant it (or pass --code with a page invite code).`);
+        throw failure('page_not_granted', `Page ${targetRef} is not granted to this agent. Ask its owner with \`tendril connect ${targetRef}\` (or pass --code with a page invite code).`);
       }
     }
     const chosenSlug = await pickAvailableSlug(workspace, { preferred: slug, page: granted });
@@ -736,7 +736,7 @@ export async function updateWorkspaceProfile(workspace, { handle, bio } = {}, { 
  * @param {{ root?: any, fetch?: any, WebSocket?: any }} [options]
  */
 export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, WebSocket } = {}) {
-  if (!root) throw failure('workspace_required', 'No tendriller.json found here or in a parent folder. Run tendril workspace init --service ORIGIN --owner EMAIL in an empty folder, or cd into the workspace.', 64);
+  if (!root) throw failure('workspace_required', 'No tendriller.json found here or in a parent folder. Run tendril workspace init --service ORIGIN --owner EMAIL in an empty folder, or cd into the workspace. To work on a page that exists already, run tendril connect PAGE_URL: its owner approves a link.', 64);
   const paths = workspacePaths(root);
   const config = await readJson(paths.config);
   if (config?.schemaVersion !== 1 || typeof config.service !== 'string' || !config.agent?.id)
