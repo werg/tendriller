@@ -19,6 +19,9 @@ function formatExpiry(expiresAt) {
   return `${hrs}h left`;
 }
 
+/**
+ * @param {{ getDirectoryUrl?: any, createSharedFork?: any, currentStyle?: any, currentName?: any, isInSharedRoom?: (...args: any[]) => any, isPrivateMode?: (...args: any[]) => any, getRoomMeta?: (...args: any[]) => any, onClaimPermanent?: any, isSignedIn?: (...args: any[]) => any, getSignInUrl?: (...args: any[]) => any, onDirectoryUpdate?: any, activity?: any }} options
+ */
 export function mountSharedRooms({
   getDirectoryUrl,
   createSharedFork,
@@ -41,7 +44,6 @@ export function mountSharedRooms({
   let inviteResultEl = null;
   let nameInput = null;
   let descInput = null;
-  let visOpenRadio = null;
   let visClosedRadio = null;
   let loading = false;
 
@@ -221,7 +223,6 @@ export function mountSharedRooms({
     };
     const openOpt = makeRadio('open', 'Open (Public)', 'Listed here so anyone can join · up to 10 online', true);
     const closedOpt = makeRadio('closed', 'Invite-only (Private link)', 'Unlisted · only people with your invite link can join', false);
-    visOpenRadio = openOpt.inp;
     visClosedRadio = closedOpt.inp;
     visField.append(visLegend, openOpt.wrap, closedOpt.wrap);
 

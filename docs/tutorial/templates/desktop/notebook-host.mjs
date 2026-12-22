@@ -156,6 +156,9 @@ export function createTrustWatch({ costs, onChange, delayMs = 1500, setTimer = s
  *   onContentProgress(mode, fn)    the session's cold-read progress ({ ref, received, total?, done }) => unsubscribe
  */
 const NO_FETCHES = Object.freeze({ requests: 0, wheels: [], bytes: 0, waiting: null, failed: [] });
+/**
+ * @param {{ programs?: any, read?: any, simulate?: any, submit?: any, permissions?: (...args: any[]) => any, topic?: string, topicFor?: (...args: any[]) => any, onTree?: (...args: any[]) => any, writeFiles?: any, readFile?: any, who?: (...args: any[]) => any, trust?: any, checks?: any, now?: (...args: any[]) => any, list?: any, deviceKey?: any, onError?: (...args: any[]) => any, onContentProgress?: any, signals?: any, rootPidFor?: (...args: any[]) => any, autoCoprocess?: boolean | (() => boolean), leaseMs?: number }} options
+ */
 export function notebookKernels({ programs, read, simulate, submit, permissions = async () => undefined, topic = 'procs', topicFor = () => topic, onTree = () => {},
   writeFiles = null, readFile = null, who = () => null, trust = null, checks = null, now = () => Date.now(), list = null, deviceKey = null,
   onError = (error, operation) => console.warn(operation, error),
@@ -524,7 +527,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     const wantStep = Number(expected.step ?? 0);
     const deadline = now() + 5000;
     while (!signal?.aborted && (!proc || (proc.step ?? 0) < wantStep) && now() < deadline) {
-      await new Promise(resolve => {
+      await new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
         const timer = setTimeout(resolve, 150);
         signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
       });
@@ -608,8 +611,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         } catch (error) {
           if (signal?.aborted && (error === signal.reason || error?.name === 'AbortError')) throw interrupted();
           if (error instanceof Error && Object.isExtensible(error)) {
-            error.operationId ??= options.operationId;
-            error.phase ??= 'submit';
+            const tagged = /** @type {Error & { operationId?: any, phase?: string }} */ (error);
+            tagged.operationId ??= options.operationId;
+            tagged.phase ??= 'submit';
           }
           // A lost acknowledgement can also leave a newer head. Only a
           // definitive ordering refusal establishes that this input lost.
@@ -930,7 +934,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         const results = await Promise.allSettled(cells.map(cell => endComparison(mode, win, cell)));
         const failed = results.find(result => result.status === 'rejected');
         if (failed) throw failed.reason;
-        return { ended: results.filter(result => result.value).length };
+        return { ended: results.filter(result => result.status === 'fulfilled' && result.value).length };
       }
       if (request.op === 'output') {
         if (typeof readFile !== 'function') throw refusal('kernel:no_output', 'This Desktop cannot read stored outputs.');
@@ -1012,7 +1016,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         const pendingWarm = warming.get(warmKey);
         if (signal) {
           if (signal.aborted) throw interrupted();
-          await new Promise((resolve, reject) => {
+          await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
             const onAbort = () => reject(interrupted());
             signal.addEventListener('abort', onAbort, { once: true });
             pendingWarm.then(

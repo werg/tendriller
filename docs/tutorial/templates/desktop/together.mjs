@@ -77,6 +77,7 @@ const toneOf = state => ({ offline: 'warn', paused: 'warn', 'host-off': 'warn', 
  *   tour                 { openScene, openApp, has, runShared, state } for tour.mjs (see there)
  * Returns { changed(), attachWindow(win, parts), renderAvatars(host, viewers, id), startTour(), destroy() }.
  * Call `changed()` whenever presence or the workspace changes.
+ * @param {{ session?: any, tabId?: any, shortWho?: any, people?: any, tray?: any, before?: any, netHost?: any, onNetwork?: (...args: any[]) => any, pageUrl?: any, inviteNote?: any, hostCanRead?: (...args: any[]) => any, isPrivateMode?: (...args: any[]) => any, tour?: any, networkExtras?: any[] }} options
  */
 export function mountTogether({ session, tabId, shortWho, people, tray = null, before = null, netHost = null, onNetwork = () => {}, pageUrl, inviteNote, hostCanRead = () => null, isPrivateMode = () => false, tour, networkExtras = [] }) {
   installStyle();

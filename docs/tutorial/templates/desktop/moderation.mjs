@@ -39,6 +39,7 @@ const mayWriteTopic = (guests, topic) => Boolean(guests) && (guests.topics === n
 /**
  * What this visitor is here and why: `{ role, label, tone, why }`. `admission` is
  * `admission.state`, `names` is `name.state`.
+ * @param {{ admission?: any, names?: any }} [options]
  */
 export function roleOf({ admission, names } = {}) {
   const key = admission?.publicKey ?? null;
@@ -67,6 +68,7 @@ export function roleOf({ admission, names } = {}) {
 /**
  * The lines of "what you can do here": `[{ what, yes, why }]`. `watchOnly` lists the app windows
  * administrators made watch-only for guests.
+ * @param {{ admission?: any, names?: any, watchOnly?: any[] }} [options]
  */
 export function rightsOf({ admission, names, watchOnly = [] } = {}) {
   const { role } = roleOf({ admission, names });
@@ -104,6 +106,7 @@ export function rightsOf({ admission, names, watchOnly = [] } = {}) {
  * The guests an administrator can act on: people present who are not members, and banned keys,
  * with the windows and processes each holds. `people` is presencePeople(...); `wm` the window
  * manager's state; `procs` the process tree's.
+ * @param {{ people?: any[], admission?: any, wm?: any, procs?: any }} [options]
  */
 export function guestList({ people = [], admission, wm, procs } = {}) {
   const members = new Set((admission?.members ?? []).map(m => m.publicKey));

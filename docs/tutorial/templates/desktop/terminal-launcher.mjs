@@ -12,6 +12,7 @@ const warn = (error, operation) => console.warn(operation, error);
  * Schedule a low-priority idle warm of `chronolog-shell.wasm` (CAS prefetch) and,
  * once a terminal mounts, pre-spawn the nested `chronolog-reducer:run` Worker without
  * running a command or taking the `os` domain lock.
+ * @param {{ session?: any, savesData?: any, isHidden?: (...args: any[]) => any, onError?: any }} options
  */
 export function createShellWarmer({ session, savesData, isHidden = () => document.hidden, onError = warn }) {
   let prefetchStarted = false;
@@ -53,6 +54,8 @@ export function createShellWarmer({ session, savesData, isHidden = () => documen
 /**
  * Deduplicated high-priority prefetch of a live/template process's Wasm descriptor
  * and checkpoint pages so interactive execution starts immediately on first Enter.
+ * @param {any} session
+ * @param {{ savesData?: any, onError?: any }} [options]
  */
 export function createProcessPrefetcher(session, { savesData, onError = warn } = {}) {
   const seen = new Map();

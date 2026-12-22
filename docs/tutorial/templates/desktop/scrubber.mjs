@@ -6,6 +6,8 @@ import { stepHasContent } from '@chronolog/wasm-os/proc-interactions';
  * Like an app window's history (app-timeline.mjs), the bar stays out of the way until the person
  * opens it (the window's ⋯ menu "History": setOpen) and shows by itself while an earlier step is on
  * screen. Hiding it while an earlier step shows returns to Live first.
+ * @param {any} container
+ * @param {{ render?: any, onSelect?: (...args: any[]) => any, loadFullHistory?: (() => Promise<{ stepHistory?: any } | undefined>) | null, open?: boolean }} options
  */
 export function mountProcessScrubber(container, { render, onSelect = () => {}, loadFullHistory = null, open = false }) {
   const bar = document.createElement('div');

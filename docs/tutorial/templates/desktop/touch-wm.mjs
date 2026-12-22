@@ -37,6 +37,8 @@ export function swipeDirection(dx, dy) {
  * How many px of the layout viewport the soft keyboard covers: the layout height minus the
  * visual viewport's bottom edge. Zero when the browser resizes the layout instead (Android with
  * `interactive-widget=resizes-content`) or nothing covers it; small differences are zoom noise.
+ * @param {{ height?: any, offsetTop?: number, scale?: number }} viewport
+ * @param {any} layoutHeight
  */
 export function keyboardInset({ height, offsetTop = 0, scale = 1 } = {}, layoutHeight) {
   if (!Number.isFinite(height) || !Number.isFinite(layoutHeight) || scale > 1.01) return 0;

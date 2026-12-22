@@ -37,8 +37,15 @@ export const puzzleGames = puzzles.map(({ id, title, description, file }) => {
     : { id, title, description, runtime: 'puzzle', ...cost };
 });
 
+/**
+ * One bundled app. A simulation also carries its engine, seats, lobby and input model
+ * (simulation-catalog.mjs); a document app only an id, a title and what its bundle costs.
+ * @typedef {{ id: string, title: string, intro?: string, runtime?: string, engine?: string, source?: string, parts?: number, licenses?: string, inputModel?: string, seats?: number, kernel?: boolean, bundleCost?: string, assetBytes?: number | null, profile?: string, [key: string]: any }} CatalogApp
+ */
+
 // Bundled document apps. A drawer launcher with `data-app="<id>"` appears
 // once its id has an entry here.
+/** @type {CatalogApp[]} */
 export const catalog = [
   ...simulations.map(sim => (sim.bundleCost === 'inline' ? sim : { ...sim, ...bundleCostFor(sim.id, { fallback: sim.bundleCost ?? 'heavy-external' }) })),
   { id: 'excalidraw', title: 'Excalidraw', ...bundleCostFor('excalidraw') },

@@ -62,7 +62,10 @@ export function soundMix(listener, source) {
   return { gain: Math.round(gain * 1000) / 1000, pan: Math.round(pan * 1000) / 1000 || 0 };
 }
 
-/** The page's player for one match. Nothing is decoded or started until a sound plays. */
+/**
+ * The page's player for one match. Nothing is decoded or started until a sound plays.
+ * @param {{ wad?: any, volume?: number, AudioContextClass?: any }} [options]
+ */
 export function createSoundPlayer({ wad, volume = 0.5, AudioContextClass = globalThis.AudioContext ?? globalThis.webkitAudioContext } = {}) {
   let context = null, lumps = null;
   const buffers = new Map(), voices = [];

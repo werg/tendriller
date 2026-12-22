@@ -23,9 +23,10 @@ export const MOMENT_LIMIT = 2000;
 /**
  * A timeline over `listMoments({ cursor })` (pages of `{ moments, next, more }`, oldest first) and
  * `openPast(moment)` (a read-only machine with `release()`). `onChange(state)` hears every change.
+ * @param {{ listMoments?: any, openPast?: any, onChange?: (...args: any[]) => any, limit?: any }} options
  */
 export function createMachineTimeline({ listMoments, openPast, onChange = () => {}, limit = MOMENT_LIMIT }) {
-  let state = Object.freeze({ mode: 'present', moments: Object.freeze([]), loaded: false, loading: false, error: null,
+  let state = Object.freeze({ mode: /** @type {'present' | 'past'} */ ('present'), moments: Object.freeze([]), loaded: false, loading: false, error: null,
     selected: null, past: null, opening: false, pastError: null });
   let epoch = 0;
   let loadingPromise = null;
@@ -183,6 +184,9 @@ export function momentAt(moments, atMs) {
  * `status` is `point`, `step`, `later` (opened after that moment), `not-kept` (its history no
  * longer reaches back so far) or `none` (it keeps no history of its own). `proc(win)` gives a
  * process window's process.
+ * @param {any} windows
+ * @param {any} atMs
+ * @param {{ proc?: (...args: any[]) => any }} [options]
  */
 export function retainedAt(windows, atMs, { proc = () => null } = {}) {
   const out = [];
@@ -214,7 +218,11 @@ export function retainedAt(windows, atMs, { proc = () => null } = {}) {
   return out;
 }
 
-/** A moment in plain words for the bar: `14:03:12 · Ada · Ran rm -rf project`. */
+/**
+ * A moment in plain words for the bar: `14:03:12 · Ada · Ran rm -rf project`.
+ * @param {any} moment
+ * @param {{ who?: (...args: any[]) => any, time?: (...args: any[]) => any }} [options]
+ */
 export function momentText(moment, { who = () => null, time = ms => new Date(ms).toLocaleTimeString() } = {}) {
   if (!moment) return 'Now';
   const name = who(moment);

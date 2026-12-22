@@ -84,10 +84,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { path: REPORT_PATH, text: REPORT_SCRIPT, mediaType: 'text/x-python' },
     // The notebook the Notebook app opens with; its cells read /mnt/shared/sales.csv
     { path: EXPLORE_NOTEBOOK_PATH, text: EXPLORE_NOTEBOOK_TEXT, mediaType: 'application/x-ipynb+json' },
-    ...STARTER_BUILD_APPS.flatMap(app => [
-      { path: app.sourcePath, text: app.source, mediaType: 'text/plain' },
-      ...(app.manifestPath && app.manifest ? [{ path: app.manifestPath, text: app.manifest, mediaType: 'text/plain' }] : []),
-    ]),
+    ...STARTER_BUILD_APPS.map(app => ({ path: app.sourcePath, text: app.source, mediaType: 'text/plain' })),
   ],
   tools: STANDARD_SANDBOX_TOOLS,
   apps: [
@@ -101,6 +98,11 @@ export const DESKTOP_SANDBOX = Object.freeze({
 export const DESKTOP_SUDO = Object.freeze({ voters: 'members', minQuorum: 2 });
 
 // `--access` (or the template's `demo` preset, which sets write-anonymous) decides who may use it
+/**
+ * @param {any} context
+ * @param {{ groups?: any, browserFirst?: boolean, ownerGrant?: any, access?: any, paranoid?: any }} options
+ * @param {any} publication
+ */
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}, publication) {
   const prepared = await traceSpan('init:prepare-host', () => prepareHost(context, { definition }));
   publication?.prepare();

@@ -25,6 +25,7 @@ export function windowInUse({ now, playing = false, focusedAt = -Infinity, input
  * link to it. `caughtUp`: it was in the room before this person got in (admission). `stage`:
  * the windows on stage before it came, `places` how many fit (2, or 1 on a phone). `focused`: the
  * window in use now. `inUse(id)`: `windowInUse` for a window on stage.
+ * @param {{ id?: any, own?: boolean, followed?: boolean, caughtUp?: boolean, stage?: any[], places?: number, focused?: any, inUse?: (...args: any[]) => any }} options
  */
 export function arrivalPlace({ id, own = false, followed = false, caughtUp = false, stage = [], places = 2, focused = null, inUse = () => false }) {
   const shown = [...new Set(stage)].filter(x => x && x !== id).slice(0, places);

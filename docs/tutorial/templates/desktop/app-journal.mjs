@@ -7,6 +7,13 @@ const names = {matched:'Replay matched', exact:'Edit matched', pending:'Checking
   fallback:'Checkpoint only', attested:'Signed · not replayed'};
 const signer = point => typeof point?.author === 'string' && point.author ? point.author.replace(/^acct:/u, '').slice(0, 24) : null;
 
+/**
+ * @param {any} panel
+ * @param {any} app
+ * @param {any} seek
+ * @param {any} play
+ * @param {(...args: any[]) => any} [verify]
+ */
 export function mountJournal(panel, app, seek, play, verify = () => {}) {
   const panelBody = panel.querySelector('.local-main');
   const sidebar = document.createElement('aside');
@@ -42,7 +49,7 @@ export function mountJournal(panel, app, seek, play, verify = () => {}) {
     toggle.setAttribute('aria-expanded', String(visible));
     panelBody.classList.toggle('show-journal', visible);
   }
-  toggle.onclick = () => { preference = true; open = sidebar.hidden; show(); };
+  toggle.onclick = () => { preference = true; open = Boolean(sidebar.hidden); show(); };
   el('.journal-head button').onclick = () => { preference = true; open = false; show(); };
   el('.journal-play').onclick = play;
   let shownIndex = -1;

@@ -145,6 +145,7 @@ export function nanoExitController(terminal,send,{show,hide,afterFrame,transact}
 // choose the bytes, and the reducer checks the destination again at commit.
 export function editorExit(proc, action, name) {
   if (!proc?.fileGuard || !name || proc.argv?.[1] !== name || !['save','discard'].includes(action)) return null;
+  /** @type {Array<{ data: string, expect: { status: string, lines?: string[], tail?: string, write?: string } }>} */
   const steps=[{data:'\x18',expect:{status:'stdin',lines:['Save modified buffer?', 'Y Yes', 'N No']}}];
   if (action==='discard') steps.push({data:'n',expect:{status:'exited'}});
   else steps.push({data:'y',expect:{status:'stdin',tail:'Write to File: '+name}},

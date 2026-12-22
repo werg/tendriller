@@ -471,7 +471,7 @@ export function createShellWindowMounter(ctx) {
           if (/^ll(?:\s|$)/u.test(execCmd)) execCmd = `ls -la${execCmd.slice(2)}`;
           else if (/^la(?:\s|$)/u.test(execCmd)) execCmd = `ls -a${execCmd.slice(2)}`;
           else if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
-          const extraEnv = { ...buildEnv(cmd) };
+          const extraEnv = /** @type {Record<string, string>} */ ({ ...buildEnv(cmd) });
           if (/\b(?:js|node)\b/u.test(cmd)) {
             const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
             if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
@@ -749,6 +749,12 @@ export function createShellWindowMounter(ctx) {
 
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
     // in the same operation; a shared window also records the job so peers attach to it.
+    /**
+     * @param {any} argv
+     * @param {any} raw
+     * @param {any} promptLabel
+     * @param {{ signal?: AbortSignal }} [options]
+     */
     async function startJob(argv, raw, promptLabel, { signal } = {}) {
       if (jobPidHere && jobRunning(jobPidHere)) {
         detached.delete(jobPidHere);
@@ -865,7 +871,7 @@ export function createShellWindowMounter(ctx) {
           jobPidHere = next.pid ?? null;
           procTopic = next.procTopic;
           if (hadLive && jobPidHere) {
-            toast(`Terminal attached to ${jobPidHere}.`, 'info');
+            toast(`Terminal attached to ${jobPidHere}.`);
           }
         }
         receive();

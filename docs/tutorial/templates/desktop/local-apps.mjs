@@ -31,8 +31,12 @@ export function warmLocalApp(id) {
   else setTimeout(warm, 50);
 }
 
+/**
+ * @param {{ page?: any, open?: any, close?: any, windows?: any, focus?: any, shared?: any, mergeRecovery?: any, progress?: any }} options
+ */
 export function connectLocalApps({page, open, close, windows, focus, shared, mergeRecovery, progress}) {
-  const get = id => document.getElementById(id);
+  /** @returns {PageElement} */
+  const get = id => /** @type {PageElement} */ (document.getElementById(id));
   const status = get('local-app-status');
   const shelf = get('app-copies');
   const saves = appSaves(page);
@@ -99,7 +103,16 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
   }
   const pending = new Map();
   // `replaces` names a window, the Puzzles picker, that the app takes over. `options.seed` opens
-  // it with recorded steps (desktop-scenes.mjs); `options.privately` keeps it in this browser.
+  // it with recorded steps (desktop-scenes.mjs); `options.privately` keeps it in this browser. `tour`
+  // is true for the guided first open, or the moves a replay link plays.
+  /**
+   * @param {string} id
+   * @param {any} [record]
+   * @param {any} [source]
+   * @param {boolean | number[]} [tour]
+   * @param {string} [replaces]
+   * @param {{ seed?: any, privately?: boolean }} [options]
+   */
   function launch(id, record, source, tour = false, replaces, options = {}) {
     if (pending.has(id)) return pending.get(id);
     const title = catalog.find(app=>app.id===id)?.title ?? id;
@@ -114,7 +127,6 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
   async function openApp(id, record, source, tour, replaces, {seed = null, privately = false}, report, onReady) {
     // Open shared when the desktop is in Shared mode; in Private mode every app (including
     // multi-seat games/simulations) runs locally in a usable private persisted instance.
-    const seats = Boolean(catalog.find(s=>s.id===id)?.seats);
     const room = !source && !record && !privately && shared?.({force: false});
     if (room) {
       const current = windows().filter(w=>!w.isLocal && w.kind==='gui' && w.appName===id)
