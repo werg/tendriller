@@ -1,10 +1,16 @@
 import test from 'node:test';
+import { present } from '../../../scripts/test/helpers/present.mjs';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { parseArgs } from '../lib/args.mjs';
 import { terminalCommand, runLine } from '../lib/terminal.mjs';
 import { displayBytes } from '../lib/terminal-job.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
+
+/** @typedef {import('../lib/terminal-job.mjs').TerminalSession} TerminalSession */
+/** @typedef {import('../lib/terminal-delivery.mjs').DeliveryOperation} DeliveryOperation */
+/** @typedef {import('../lib/terminal-delivery.mjs').ReceiptReader} ReceiptReader */
 
 function fixture() {
   const submitted=[], lookedUp=[];
@@ -15,7 +21,7 @@ function fixture() {
     async sync(){},
     async submit(spec) {
       submitted.push(spec);
-      return {materialized:async()=>({outcome:'accepted'})};
+      return {materialized:async()=>({outcome:/** @type {const} */ ('accepted')})};
     },
     async query(topic,q) {
       if(topic==='wm')return {value:{list:[submitted[0].updates[0].input.arguments].map(w=>({...w,order:7}))}};
@@ -26,14 +32,15 @@ function fixture() {
       return {operationId:q.operationId,result:{cwd,exitCode:command.argv?.[0]==='false'?1:0,stdout:cwd+'\n',stderr:''}};
     },
   };
-  return {session,submitted,lookedUp};
+  return {session:/** @type {TerminalSession} */ (fake(session)),submitted,lookedUp};
 }
 
+/** What these fakes read of a simulated or submitted operation. @typedef {{ updates?: readonly { topic: string, command?: unknown, input: { command?: unknown, pid?: unknown, permissions?: { deliver?: unknown }, arguments: { pid?: unknown, topic?: unknown } } }[] }} Spec */
 test('exec keeps literal argv, stdin, scoped receipts, and guest exit status without opening a window',async()=>{
   const {session,submitted,lookedUp}=fixture();
   const {args,flags}=parseArgs(['exec','--stdin','--json','--operation','run1','--','false','--help','$(x)','']);
   let output='';
-  const status=await terminalCommand(session,'exec',args,flags,{input:/** @type {any} */ (Readable.from(['data'])),out:/** @type {any} */ ({write:s=>output+=s})});
+  const status=await terminalCommand(session,'exec',args,flags,{input:fake(Readable.from(['data'])),out:fake({write:s=>{output+=s;return true;}})});
   assert.equal(status,1);
   assert.equal(JSON.parse(output).operationId,'run1');
   assert.deepEqual(lookedUp,['scoped.run1']);
@@ -44,7 +51,7 @@ test('exec keeps literal argv, stdin, scoped receipts, and guest exit status wit
 
 test('shell journals each command in the same window and preserves cwd until closing its exact instance',async()=>{
   const {session,submitted}=fixture();
-  await terminalCommand(session,'shell',[],{},{input:/** @type {any} */ (Readable.from(['cd ..\npwd\n'])),out:/** @type {any} */ ({write(){}})});
+  await terminalCommand(session,'shell',[],{},{input:fake(Readable.from(['cd ..\npwd\n'])),out:fake({write:()=>true})});
   const [open,first,second,close]=submitted;
   const {id}=open.updates[0].input.arguments;
   assert.equal(first.updates.at(-1).input.arguments.stream,'sh:7:'+id+':');
@@ -55,8 +62,8 @@ test('shell journals each command in the same window and preserves cwd until clo
 
 test('wrong receipt never prints another command or repeats the operation',async()=>{
   const {session,submitted}=fixture();
-  session.query=async()=>/** @type {any} */ (({operationId:'someone-else',result:{exitCode:0}}));
-  await assert.rejects(runLine(session,{cmd:'echo x',operationId:'unique'}),(/** @type {any} */ e)=>e.operation.operationId==='unique'&&/Unexpected/.test(e.message));
+  session.query=async()=>({operationId:'someone-else',result:{exitCode:0}});
+  await assert.rejects(runLine(session,{cmd:'echo x',cwd:'/mnt/shared',operationId:'unique'}),(/** @type {Error & { operation: { operationId: string } }} */ e)=>e.operation.operationId==='unique'&&/Unexpected/.test(e.message));
   assert.equal(submitted.length,1);
 });
 
@@ -78,7 +85,7 @@ test('interactive and piped exec stop parsing flags at the guest program', () =>
 
 test('closing a running terminal refuses before writing and preserves a reattach path', async () => {
   const {session, submitted} = fixture();
-  session.query = async topic => /** @type {any} */ (topic === 'wm'
+  session.query = async topic => (topic === 'wm'
     ? {list:[{kind:'terminal', id:'editor', order:8, pid:'nano'}]}
     : {status:'waiting'});
   await assert.rejects(terminalCommand(session, 'shell', [], {close:'editor'}), /shell --attach editor/);
@@ -88,7 +95,7 @@ test('closing a running terminal refuses before writing and preserves a reattach
 test('a pipeline requesting a real TTY fails before opening a window', async () => {
   const {session, submitted} = fixture();
   await assert.rejects(terminalCommand(session, 'exec', ['bc'], {tty:true},
-    {input:/** @type {any} */ (Readable.from([]))}), /exec --stdin/);
+    {input:fake(Readable.from([]))}), /exec --stdin/);
   assert.deepEqual(submitted, []);
 });
 
@@ -110,31 +117,31 @@ async function tempHome(t) {
   return dir;
 }
 
-test('sync and materialization do not imply host retention or observer visibility', async()=>{
+test('sync and materialization do not imply publication or observer visibility', async()=>{
   const tracker=deliveryTracker({wait:'synced'});
-  const op={materialized:async()=>({outcome:'accepted'}),inspect:async()=>({pending:{queued:true},retained:[]})};
+  /** @type {DeliveryOperation} */
+  const op=fake({materialized:async()=>({outcome:/** @type {const} */ ('accepted')}),inspect:async()=>({pending:{queued:true}})});
   await tracker.materialized(op);
   tracker.synced();
   const result=await tracker.finish(op);
   assert.equal(result.local,'accepted');
   assert.equal(result.observed,false);
   assert.equal(result.publication,'pending');
-  assert.equal(receiptState({retained:[{}]}).publication,'retained');
   assert.equal(receiptState({finalized:true}).publication,'finalized');
   assert.equal(receiptState({excluded:true,finalized:true}).publication,'excluded');
 });
 
 test('observer must match the scoped operation, fact identity and complete result', async()=>{
   const expected={operationId:'scoped.r',opId:'one',factId:'fact',result:{exitCode:0,stdout:'ok'}};
-  const tracker=deliveryTracker({wait:'observed',reader:{query:async (_topic,q)=>{
+  const tracker=deliveryTracker({wait:'observed',reader:fake({query:async (_topic,q)=>{
     assert.deepEqual(q,{query:'result',operationId:'scoped.r'});
     return expected;
-  }}});
-  const result=await tracker.finish({},expected);
+  }})});
+  const result=await tracker.finish(fake({}),expected);
   assert.equal(result.observed,true);
   for(const patch of [{factId:'different'},{opId:'different'},{operationId:'r'},{result:{exitCode:0,stdout:'old'}}])
-    await assert.rejects(observeReceipt({query:async()=>({...expected,...patch})},expected),/differs/);
-  await assert.rejects(observeReceipt({query:async()=>null},expected,AbortSignal.abort()),/abort/i);
+    await assert.rejects(observeReceipt(fake({query:async()=>({...expected,...patch})}),expected),/differs/);
+  await assert.rejects(observeReceipt(fake({query:async()=>null}),expected,AbortSignal.abort()),/abort/i);
 });
 
 test('explicit context, project and page selection cannot silently cross targets', async t=>{
@@ -155,18 +162,19 @@ test('explicit context, project and page selection cannot silently cross targets
 test('binary copy preserves arbitrary bytes and refuses an existing destination',async t=>{
   const dir=await tempHome(t), path=join(dir,'copy');
   const bytes=Buffer.from([0,255,1,128]);
-  const s={query:async()=>({base64:bytes.toString('base64')})};
-  await copyFile(s,[':/mnt/shared/a',path],/** @type {any} */ ({}));
+  /** @type {TerminalSession} */
+  const s=fake({query:async()=>({base64:bytes.toString('base64')})});
+  await copyFile(s,[':/mnt/shared/a',path],{});
   assert.deepEqual(await readFile(path),bytes);
   await writeFile(path,'changed');
-  await assert.rejects(copyFile(s,[':/mnt/shared/a',path],/** @type {any} */ ({})),{code:'EEXIST'});
+  await assert.rejects(copyFile(s,[':/mnt/shared/a',path],{}),{code:'EEXIST'});
   assert.equal(await readFile(path,'utf8'),'changed');
-  await assert.rejects(copyFile(s,[path,':/mnt/../a'],/** @type {any} */ ({})),/absolute/);
+  await assert.rejects(copyFile(s,[path,':/mnt/../a'],{}),/absolute/);
 });
 
 test('history follows the application, ignores leading spaces and can be disabled',async t=>{
   await tempHome(t);
-  const editor=(applicationId,history)=>shellEditor({applicationId,query:async()=>['nano']},{history},()=>'/mnt/shared');
+  const editor=(applicationId,history)=>shellEditor(fake({applicationId,query:async()=>['nano']}),{history},()=>'/mnt/shared');
   const a=await editor('a');
   await a.record('pwd');
   await a.record(' private');
@@ -211,14 +219,14 @@ import { EventEmitter } from 'node:events';
 
 test('interactive display previews pure input before materialization, suppresses effects and restores refused input',async()=>{
   for (const mode of ['pure','effect','refused']) {
-    const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){},pause(){},resume(){}});
+    const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){return this;},pause(){return this;},resume(){return this;}});
     let screen='', accepted=false, before;
-    const out=Object.assign(new EventEmitter(),{isTTY:true,write:s=>{screen+=s;}});
+    const out=Object.assign(new EventEmitter(),{isTTY:true,write:s=>{screen+=s;return true;}});
     const p={pid:'p',status:'waiting',incarnation:'a',stdout:'start'};
     const procTopic='proc-tree/root';
     const session={
       query:async topic=>{assert.equal(topic,procTopic);return accepted?{...p,stdout:'startnext',status:'exited',exitCode:0}:p;},
-      simulate:async({updates})=>({outcomes:updates.map(()=>({outcome:'accepted'})),states:{[procTopic]:{
+      simulate:async(/** @type {object} */ spec)=>({outcomes:present(/** @type {Spec} */ (spec).updates).map(()=>({outcome:/** @type {const} */ ('accepted')})),states:{[procTopic]:{
         procs:{p:{...p,stdout:'startnext',checkpointRoot:'new'}},
         driveOutput:mode==='effect'?{commands:[{}]}:null,
       }}}),
@@ -227,10 +235,10 @@ test('interactive display previews pure input before materialization, suppresses
         if(mode==='effect') assert.equal(spec.updates.at(-1).input.arguments.topic,procTopic);
         before=screen;
         assert.equal(spec.updates.length,mode==='effect'?2:1);
-        return {materialized:async()=>{accepted=mode!=='refused';return {outcome:accepted?'accepted':'rejected'};}};
+        return {materialized:async()=>{accepted=mode!=='refused';return {outcome:/** @type {'accepted' | 'rejected'} */ (accepted?'accepted':'rejected')};}};
       },
     };
-    const job=commandJob(/** @type {any} */ ({session,win:{pid:'p',procTopic},input,out,onReady:()=>input.emit('data','x')}));
+    const job=commandJob(fake({session,win:{pid:'p',procTopic},input,out,onReady:()=>input.emit('data','x')}));
     if (mode==='refused') {
       await assert.rejects(job,/refused/);
       assert.ok(screen.lastIndexOf('start')>screen.indexOf('next'));
@@ -244,7 +252,8 @@ test('interactive display previews pure input before materialization, suppresses
 
 test('following a job catches a change during its read and releases its subscription',async()=>{
   let listener, reads=0, text='';
-  const session={
+  /** @type {TerminalSession} */
+  const session=fake({
     onChange:fn=>{listener=fn;return ()=>{listener=null;};},
     query:async()=>{
       if (++reads===1) {
@@ -254,24 +263,25 @@ test('following a job catches a change during its read and releases its subscrip
       }
       return {status:'exited',stdout:'ab'};
     },
-  };
-  await terminalCommand(session,'logs',['p'],{follow:true},{out:/** @type {any} */ ({write:s=>text+=s})});
+  });
+  await terminalCommand(session,'logs',['p'],{follow:true},{out:fake({write:s=>{text+=s;return true;}})});
   assert.equal(text,'ab');
   assert.equal(listener,null);
 });
 
 test('publication follows signer status and rejects a refusal even without excluded',async()=>{
   assert.equal(receiptState({status:'provisional',pending:null}).publication,'pending');
-  assert.equal(receiptState({status:'accepted',retained:[]}).publication,'accepted');
+  assert.equal(receiptState({status:'accepted'}).publication,'accepted');
   let reads=0;
-  const op={inspect:async()=>({status:++reads===1?'provisional':'accepted',retained:[]})};
+  /** @type {DeliveryOperation} */
+  const op=fake({inspect:async()=>({status:++reads===1?'provisional':'accepted'})});
   const result=await deliveryTracker({wait:'accepted'}).finish(op);
   assert.equal(result.publication,'accepted');
   assert.equal(reads,2);
-  await assert.rejects(deliveryTracker({wait:'synced'}).finish({inspect:async()=>({status:'refused',excluded:false})}),/refused/);
-  await assert.rejects(deliveryTracker({wait:'finalized'}).finish({
-    finalized:async()=>({outcome:'rejected',rejectionCode:'late'}),
-  }),/late/);
+  await assert.rejects(deliveryTracker({wait:'synced'}).finish(fake({inspect:async()=>({status:'refused',excluded:false})})),/refused/);
+  await assert.rejects(deliveryTracker({wait:'finalized'}).finish(fake({
+    finalized:async()=>({outcome:/** @type {const} */ ('rejected'),rejectionCode:'late'}),
+  })),/late/);
 });
 
 test('benchmark requires an explicit running local project even with a selected remote context',async t=>{
@@ -282,7 +292,9 @@ test('benchmark requires an explicit running local project even with a selected 
   await assert.rejects(main(['bench']),/Invalid arguments/);
   await assert.rejects(main(['bench','visitor']),/tendril up visitor/);
   await assert.rejects(main(['bench','demo','--url','https://example.test/']),/does not accept/);
-  await assert.rejects(main(['exec','--wait','retained','pwd']),/no retention receipts/);
+  await assert.rejects(main(['exec','--wait','retained','pwd']),/Use --wait local, synced, accepted, finalized or observed/);
+  for (const args of [['command','post','{}'],['command-batch','[]'],['retry','one']])
+    await assert.rejects(main([...args,'--wait','retained']),/Use --wait materialized or finalized/);
 });
 
 test('observer reads during writer sync while preserving both checks and separate setup costs',async()=>{
@@ -290,8 +302,9 @@ test('observer reads during writer sync while preserving both checks and separat
   const barrier=Promise.withResolvers();
   session.caughtUp=()=>barrier.promise;
   const query=session.query;
-  session.query=async (...args)=>({...await query(...args),opId:'a',factId:'b'});
-  const reader={query:async(...args)=>{barrier.resolve();return session.query(...args);}};
+  session.query=async (...args)=>({...(/** @type {object} */ (await query(...args))),opId:'a',factId:'b'});
+  /** @type {ReceiptReader} */
+  const reader=fake({query:async(/** @type {string} */ topic,/** @type {unknown} */ input)=>{barrier.resolve();return session.query(topic,/** @type {Record<string, unknown>} */ (input));}});
   const result=await runLine(session,{argv:['pwd'],cwd:'/mnt/shared'},undefined,
     {reader,wait:'observed',attachMs:7,readerSetupMs:11});
   assert.equal(result.delivery.observed,true);
@@ -305,15 +318,16 @@ test('observed shell reuses a reader and prints each local result before its rec
   const original=session.query;
   session.query=async(topic,q)=>{
     const row=await original(topic,q);
-    return topic==='os/desktop'?{...row,factId:'f',opId:'o'}:row;
+    return topic==='os/desktop'?{.../** @type {object} */ (row),factId:'f',opId:'o'}:row;
   };
   let output='',progress='',seen=0;
-  const reader={query:async(...args)=>{
+  /** @type {ReceiptReader} */
+  const reader=fake({query:async(/** @type {string} */ topic,/** @type {unknown} */ input)=>{
     assert.equal(output.trim().split('\n').filter(Boolean).length,++seen);
-    return session.query(...args);
-  }};
+    return session.query(topic,/** @type {Record<string, unknown>} */ (input));
+  }});
   await terminalCommand(session,'shell',[],{wait:'observed',timings:true},{
-    input:/** @type {any} */ (Readable.from(['pwd\npwd\n'])),out:/** @type {any} */ ({write:s=>output+=s}),err:/** @type {any} */ ({write:s=>progress+=s}),reader,
+    input:fake(Readable.from(['pwd\npwd\n'])),out:fake({write:s=>{output+=s;return true;}}),err:fake({write:s=>{progress+=s;return true;}}),reader,
   });
   assert.equal(seen,2);
   assert.equal(output,'/mnt/shared\n/mnt/shared\n');
@@ -322,18 +336,18 @@ test('observed shell reuses a reader and prints each local result before its rec
 
 test('cooked REPL echoes and edits locally until Enter, with no simulation or submission while typing',async()=>{
   for (const detach of [false,true]) {
-    const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){},pause(){},resume(){}});
+    const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){return this;},pause(){return this;},resume(){return this;}});
     let screen='',sent=false;
-    const out=Object.assign(new EventEmitter(),{isTTY:true,write:s=>{screen+=s;}});
+    const out=Object.assign(new EventEmitter(),{isTTY:true,write:s=>{screen+=s;return true;}});
     const p={pid:'p',status:'waiting',waitReason:'stdin',tty:{echo:true},incarnation:1,step:1,stdout:'>>> ',lastInput:'base'};
     const calls=[];
     const session={
       query:async()=>sent?{...p,stdout:'>>> 4+2\r\n6\r\n',status:'exited',exitCode:0}:p,
-      simulate:async spec=>{calls.push(spec.updates[0].input.arguments);return {outcomes:[{outcome:'accepted'}]};},
-      submit:async()=>({materialized:async()=>{sent=true;return {outcome:'accepted'};}}),
+      simulate:async spec=>{calls.push(spec.updates[0].input.arguments);return {outcomes:[{outcome:/** @type {const} */ ('accepted')}]};},
+      submit:async()=>({materialized:async()=>{sent=true;return {outcome:/** @type {const} */ ('accepted')};}}),
     };
     const ready=Promise.withResolvers();
-    const job=commandJob(/** @type {any} */ ({session,win:{pid:'p'},input,out,onReady:ready.resolve}));
+    const job=commandJob(fake({session,win:{pid:'p'},input,out,onReady:ready.resolve}));
     await ready.promise;
     for(const key of ['4','+3\x7f','2']){
       input.emit('data',key);
@@ -354,8 +368,8 @@ test('cooked REPL echoes and edits locally until Enter, with no simulation or su
 
 test('a cooked line follows its original prompt through simulation and publication without a capability query',async()=>{
   for (const mode of ['accepted','moved']) {
-    const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){},pause(){},resume(){}});
-    const out=Object.assign(new EventEmitter(),{isTTY:true,write(){}});
+    const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){return this;},pause(){return this;},resume(){return this;}});
+    const out=Object.assign(new EventEmitter(),{isTTY:true,write(){return true;}});
     const proc={pid:'p',status:'waiting',waitReason:'stdin',tty:{echo:true},incarnation:3,step:5,
       stdout:'>>> ',lastInput:'base',stateRoot:'a'.repeat(64)};
     let done=false, probes=0, preview, publication;
@@ -364,15 +378,15 @@ test('a cooked line follows its original prompt through simulation and publicati
         if(q.query==='describe'){ probes++; throw Error('unexpected probe'); }
         return done?{...proc,status:'exited',exitCode:0}:proc;
       },
-      simulate:async spec=>{preview=spec;return {outcomes:[{outcome:'accepted'}]};},
+      simulate:async spec=>{preview=spec;return {outcomes:[{outcome:/** @type {const} */ ('accepted')}]};},
       submit:async spec=>{
         publication=spec;
         return {materialized:async()=>{done=true;return mode==='moved'
-          ?{outcome:'rejected',rejectionCode:'proc:state_moved'}:{outcome:'accepted'};}};
+          ?{outcome:/** @type {const} */ ('rejected'),rejectionCode:'proc:state_moved'}:{outcome:/** @type {const} */ ('accepted')};}};
       },
     };
     const ready=Promise.withResolvers();
-    const job=commandJob(/** @type {any} */ ({session,win:{pid:'p'},input,out,onReady:ready.resolve}));
+    const job=commandJob(fake({session,win:{pid:'p'},input,out,onReady:ready.resolve}));
     await ready.promise;
     input.emit('data','42');
     await new Promise(resolve=>setImmediate(resolve));
@@ -392,40 +406,41 @@ test('shared CLI launches Python without a describe round trip',async()=>{
   const session={
     extensions:{call:async()=>({guests:{who:'anyone',topics:null}})},
     query:async(_topic,q)=>{assert.equal(q.query,'get');return null;},
-    submit:async({updates})=>{
+    submit:async(/** @type {object} */ spec)=>{
+      const updates=present(/** @type {Spec} */ (spec).updates);
       assert.deepEqual(updates.map(u=>u.command),['exec','applyFrom','openWindow']);
       assert.deepEqual(updates[1].input.arguments,{topic:'os/desktop',useTemplate:true});
       assert.equal(updates[0].input.pid,updates[2].input.arguments.pid);
       assert.equal(updates[0].input.permissions.deliver,'anyone');
-      return {materialized:async()=>({outcome:'accepted'})};
+      return {materialized:async()=>({outcome:/** @type {const} */ ('accepted')})};
     },
   };
-  await commandJob(/** @type {any} */ ({session,win:{id:'terminal',title:'Python'},argv:['python'],cwd:'/mnt/shared',input:{},out:{}}));
+  await commandJob(fake({session,win:{id:'terminal',title:'Python'},argv:['python'],cwd:'/mnt/shared',input:{},out:{}}));
 });
 
 test('raw editor echoes during publication, batches edits and drops queued input on refusal',async()=>{
   for (const refused of [false,true]) {
-    const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){},pause(){},resume(){}});
+    const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){return this;},pause(){return this;},resume(){return this;}});
     let screen='';
-    const out=Object.assign(new EventEmitter(),{isTTY:true,columns:80,rows:24,write:s=>{screen+=s;}});
+    const out=Object.assign(new EventEmitter(),{isTTY:true,columns:80,rows:24,write:s=>{screen+=s;return true;}});
     let proc={pid:'p',argv:['nano'],status:'waiting',waitReason:'stdin',tty:{raw:true,echo:false,cols:80,rows:24},
       incarnation:1,step:1,lastInput:'base',stateRoot:'a'.repeat(64),
       stdout:'\x1b[?1049h\x1b[H GNU nano 9.3\x1b[24;1H^X Exit\x1b[2;1H'};
     const ready=Promise.withResolvers(),pending=Promise.withResolvers(),release=Promise.withResolvers(),calls=[];
     const session={
       query:async()=>proc,
-      simulate:async()=>({outcomes:[{outcome:'accepted'}]}),
+      simulate:async()=>({outcomes:[{outcome:/** @type {const} */ ('accepted')}]}),
       submit:async spec=>({materialized:async()=>{
         calls.push(spec.updates[0].input.arguments);
         pending.resolve();
         await release.promise;
-        if(refused)return {outcome:'rejected',rejectionCode:'proc:state_moved'};
+        if(refused)return {outcome:/** @type {const} */ ('rejected'),rejectionCode:'proc:state_moved'};
         proc={...proc,step:proc.step+1,stdout:proc.stdout+calls.at(-1).data,lastInput:'next',
           status:calls.length===1?'waiting':'exited',exitCode:0};
-        return {outcome:'accepted'};
+        return {outcome:/** @type {const} */ ('accepted')};
       }}),
     };
-    const job=commandJob(/** @type {any} */ ({session,win:{pid:'p'},input,out,onReady:ready.resolve}));
+    const job=commandJob(fake({session,win:{pid:'p'},input,out,onReady:ready.resolve}));
     await ready.promise;
     input.emit('data','a');
     input.emit('data','b');
@@ -446,13 +461,13 @@ test('raw editor echoes during publication, batches edits and drops queued input
 });
 
 test('Nano offers local exit and destination choices, cancellation sends no answer',async()=>{
-  const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){},pause(){},resume(){}});
+  const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){return this;},pause(){return this;},resume(){return this;}});
   let screen='';
-  const out=Object.assign(new EventEmitter(),{isTTY:true,columns:80,rows:24,write:s=>{screen+=s;}});
+  const out=Object.assign(new EventEmitter(),{isTTY:true,columns:80,rows:24,write:s=>{screen+=s;return true;}});
   const proc={pid:'p',argv:['nano'],status:'waiting',waitReason:'stdin',tty:{raw:true,echo:false},
     stdout:'\x1b[?1049h\x1b[H GNU nano 9.3   notes.txt  Modified\x1b[24;1H^X Exit\x1b[2;1H'};
   const ready=Promise.withResolvers();
-  const job=commandJob(/** @type {any} */ ({session:{query:async()=>proc},win:{pid:'p'},input,out,onReady:ready.resolve}));
+  const job=commandJob(fake({session:{query:async()=>proc},win:{pid:'p'},input,out,onReady:ready.resolve}));
   await ready.promise;
   input.emit('data','\x18');
   const question=screen;
@@ -469,12 +484,12 @@ import { recoveryStore } from '../lib/terminal-pending.mjs';
 import { PassThrough } from 'node:stream';
 import { stat } from 'node:fs/promises';
 
-function pendingShell(/** @type {any} */ {flags={},cmd='shell',job,signal}={}) {
+function pendingShell(/** @type {{ flags?: Record<string, string | boolean>, cmd?: string, job?: typeof commandJob, signal?: AbortSignal }} */ {flags={},cmd='shell',job,signal}={}) {
   const {session,submitted}=fixture();
   session.applicationId='test-application';
   const query=session.query;
-  session.query=async(topic,q)=>/** @type {any} */ (q.query==='jobs'?['nano']:query(topic,q));
-  const input=Object.assign(new PassThrough(),{isTTY:true,setRawMode(){}});
+  session.query=async(topic,q)=>(q.query==='jobs'?['nano']:query(topic,q));
+  const input=Object.assign(new PassThrough(),{isTTY:true,setRawMode(){return this;}});
   const ready=Promise.withResolvers(), pending=Promise.withResolvers(), completion=Promise.withResolvers();
   let output='',errors='';
   const out=Object.assign(new EventEmitter(),{isTTY:true,columns:80,write(bytes) {
@@ -483,9 +498,9 @@ function pendingShell(/** @type {any} */ {flags={},cmd='shell',job,signal}={}) {
     if (output.includes('[pending]')) pending.resolve();
     return true;
   }});
-  const err={write(bytes){errors+=bytes;}};
+  const err={write(bytes){errors+=bytes;return true;}};
   const submission={operationId:'term.save1',updates:[{command:'interact',input:{arguments:{steps:[{data:'draft\x18y\r'}]}}}]};
-  const run=terminalCommand(session,cmd,cmd==='shell'?[]:['nano'],flags,{input: /** @type {any} */ (input),out: /** @type {any} */ (out),err: /** @type {any} */ (err),signal,
+  const run=terminalCommand(session,cmd,cmd==='shell'?[]:['nano'],flags,{input: fake(input),out: fake(out),err: fake(err),signal,
     job:job??(async({onPending,win})=>{
       const accepted=onPending({win,pid:'p',submission,operationId:submission.operationId,done:completion.promise});
       assert.equal(accepted,true);
@@ -524,7 +539,7 @@ test('refused foreground operation closes input, keeps the window and original r
   await h.start();
   h.input.write('rm hello.txt\r');
   h.completion.reject(Error('proc:state_moved'));
-  await assert.rejects(h.run,(/** @type {any} */ e)=>e.operation.operationId==='term.save1' &&
+  await assert.rejects(h.run,(/** @type {Error & { operation: { operationId: string } }} */ e)=>e.operation.operationId==='term.save1' &&
     /proc:state_moved.*inspect --project fixture --operation term.save1.*shell --project fixture --attach cli-/.test(e.message));
   assert.equal(h.submitted.length,1);
   const [record]=await recoveryStore(h.session).list();
@@ -540,10 +555,10 @@ test('refused foreground operation closes input, keeps the window and original r
 test('direct interactive exec, disabled history and explicit wait retain foreground ownership',async t=>{
   await tempHome(t);
   for (const flags of [{tty:true},{wait:'local'},{history:'off'}]) {
-    const h=pendingShell(/** @type {any} */ ({flags,cmd:flags.tty?'exec':'shell',job:async({onPending})=>{
+    const h=pendingShell({flags,cmd:flags.tty?'exec':'shell',job:async({onPending})=>{
       assert.equal(onPending,undefined);
       return {detached:true};
-    }}));
+    }});
     if (!flags.tty) await h.send();
     assert.equal(await h.run,0);
     assert.deepEqual(await recoveryStore(h.session).list(),[]);
@@ -571,7 +586,7 @@ test('confirmed foreground exit preserves a partially typed shell command and ed
 test('shell EOF waits, while an interrupted handoff retains the record and window',async t=>{
   await tempHome(t);
   const controller=new AbortController();
-  const h=pendingShell(/** @type {any} */ ({signal:controller.signal}));
+  const h=pendingShell({signal:controller.signal});
   await h.start();
   h.input.end();
   await new Promise(resolve=>setImmediate(resolve));
@@ -597,7 +612,7 @@ test('Ctrl-C cancels a held shell command without abandoning its foreground oper
 test('actual CLI Nano save stores guarded input before submitting and waits for a verified exit',async t=>{
   await tempHome(t);
   const started=Promise.withResolvers(), release=Promise.withResolvers();
-  const h=pendingShell(/** @type {any} */ ({job:options=>commandJob({...options,onReady(){options.onReady();started.resolve();}})}));
+  const h=pendingShell({job:options=>commandJob({...options,onReady(){options.onReady();started.resolve();}})});
   const {session}=h;
   const query=session.query, submit=session.submit;
   const base={argv:['nano','hello.txt'],incarnation:1,step:1,status:'waiting',waitReason:'stdin',
@@ -605,10 +620,10 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
     stdout:'\x1b[?1049h\x1b[H GNU nano 9.3   hello.txt\x1b[24;1H^X Exit\x1b[2;1H'};
   let exited=false, saved;
   session.grants=()=>[];
-  session.query=async(topic,q)=>/** @type {any} */ (!topic.startsWith('proc-tree/term-')?query(topic,q):
+  session.query=async(topic,q)=>(!topic.startsWith('proc-tree/term-')?query(topic,q):
     exited?{...base,status:'exited',exitCode:0}:base);
   session.submit=async spec=>{
-    if (spec.updates[0].command!=='interact') return submit(spec);
+    if (/** @type {{ command: string }} */ (/** @type {object} */ (spec.updates[0])).command!=='interact') return submit(spec);
     const [record]=await recoveryStore(session).list();
     saved=JSON.parse(await readFile(record.file,'utf8'));
     assert.equal(saved.operationId,spec.operationId);
@@ -635,11 +650,11 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
 test('unavailable private storage declines the handoff so the foreground job keeps ownership',async t=>{
   const dir=await tempHome(t);
   await writeFile(join(dir,'pending'),'occupied');
-  const h=pendingShell(/** @type {any} */ ({job:async({onPending,win})=>{
+  const h=pendingShell({job:async({onPending,win})=>{
     const submission={operationId:'term.fallback',updates:[]};
     assert.equal(onPending({operationId:submission.operationId,submission,win,pid:'p',done:Promise.resolve()}),false);
     return {detached:true};
-  }}));
+  }});
   await h.send();
   assert.equal(await h.run,0);
   assert.doesNotMatch(h.output(),/\[pending\]/);
@@ -648,6 +663,7 @@ test('unavailable private storage declines the handoff so the foreground job kee
 
 test('ps qualifies duplicate PIDs and logs reads exactly the named tree', async () => {
   const calls=[];
+  // a partial session: what `ps` and `logs` read
   const session={readView:async()=>({...session,release(){},topics:['proc-tree/a','proc-tree/b']}),query:async(topic,q)=>{
     calls.push(topic);
     if(topic==='wm') return {list:['a','a','b'].map((root,i)=>({
@@ -655,15 +671,19 @@ test('ps qualifies duplicate PIDs and logs reads exactly the named tree', async 
     }))};
     if(q.query==='tree') return [{pid:'child',status:'waiting'}];
     assert.equal(q.arguments.pid,'child');
-    return {pid:'child',status:'exited',stdout:topic};
+    return {pid:'child',status:'exited',stdout:topic,fuelUsed:'12',halt:{maxFuel:500}};
   }};
   let text='';
-  const out={write:s=>{text+=s;}};
-  await terminalCommand(session,'ps',[],{json:true},{out: /** @type {any} */ (out)});
+  const out={write:s=>{text+=s;return true;}};
+  await terminalCommand(/** @type {TerminalSession} */ (/** @type {unknown} */ (session)),'ps',[],{json:true},{out: fake(out)});
   assert.deepEqual(JSON.parse(text).processes.map(p=>p.pid),['a/child','b/child']);
   assert.equal(calls.filter(t=>t==='proc-tree/a').length,1);
   text='';
-  await terminalCommand(session,'logs',['b/child'],{},{out: /** @type {any} */ (out)});
+  await terminalCommand(/** @type {TerminalSession} */ (/** @type {unknown} */ (session)),'logs',['b/child'],{},{out: fake(out)});
   assert.equal(text,'proc-tree/b');
-  await assert.rejects(terminalCommand(session,'logs',['a/b/child'],{},{out: /** @type {any} */ (out)}),/ROOT\/PID/);
+  // A process record keeps its fuel limit in its halt policy
+  text='';
+  await terminalCommand(/** @type {TerminalSession} */ (/** @type {unknown} */ (session)),'inspect',['b/child'],{},{out: fake(out)});
+  assert.deepEqual([JSON.parse(text).fuelUsed,JSON.parse(text).maxFuel],['12',500]);
+  await assert.rejects(terminalCommand(/** @type {TerminalSession} */ (/** @type {unknown} */ (session)),'logs',['a/b/child'],{},{out: fake(out)}),/ROOT\/PID/);
 });

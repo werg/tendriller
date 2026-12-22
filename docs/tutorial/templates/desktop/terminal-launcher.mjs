@@ -6,19 +6,22 @@ import { describeOsProgram } from '@chronolog/wasm-os/jobs';
 import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
 import { resolveDesktopDomain } from './domain-id.mjs';
 
-const warn = (error, operation) => console.warn(operation, error);
+/** The page session's worker calls a warm uses. @typedef {{ extensions: { call(name: string, args: readonly unknown[]): Promise<unknown> }, warmCompute?: () => unknown }} WarmSession */
+
+const warn = (/** @type {unknown} */ error, /** @type {string} */ operation) => console.warn(operation, error);
 
 /**
  * Schedule a low-priority idle warm of `chronolog-shell.wasm` (CAS prefetch) and,
  * once a terminal mounts, pre-spawn the nested `chronolog-reducer:run` Worker without
  * running a command or taking the `os` domain lock.
- * @param {{ session?: any, savesData?: any, isHidden?: (...args: any[]) => any, onError?: any }} options
+ * @param {{ session: WarmSession, savesData: () => boolean, isHidden?: () => boolean, onError?: (error: unknown, operation: string) => unknown }} options
  */
 export function createShellWarmer({ session, savesData, isHidden = () => document.hidden, onError = warn }) {
   let prefetchStarted = false;
   let workerWarmStarted = false;
+  /** @type {(() => void) | null} */
   let pendingWarm = null;
-  function warm(_branch = null, { prefetchOnly = false } = {}) {
+  function warm(/** @type {unknown} */ _branch = null, { prefetchOnly = false } = {}) {
     if (isHidden() || savesData()) return;
     if (!prefetchStarted) {
       prefetchStarted = true;
@@ -54,16 +57,19 @@ export function createShellWarmer({ session, savesData, isHidden = () => documen
 /**
  * Deduplicated high-priority prefetch of a live/template process's Wasm descriptor
  * and checkpoint pages so interactive execution starts immediately on first Enter.
- * @param {any} session
- * @param {{ savesData?: any, onError?: any }} [options]
+ * @param {Pick<WarmSession, 'extensions'>} session
+ * @param {{ savesData?: () => boolean, onError?: (error: unknown, operation: string) => unknown }} [options]
  */
 export function createProcessPrefetcher(session, { savesData, onError = warn } = {}) {
+  /** @type {Map<string, Record<string, string>>} */
   const seen = new Map();
-  return function prefetchProcess(proc, { priority = 'high' } = {}) {
+  return function prefetchProcess(/** @type {{ descriptorRef?: string | null, checkpointRoot?: string | null, ramRoot?: string | null } | null | undefined} */ proc, { priority = 'high' } = {}) {
     if (!proc || savesData?.()) return;
+    /** @type {Record<string, string>} */
     const request = {};
+    /** @type {string[]} */
     const keys = [];
-    for (const field of ['descriptorRef', 'checkpointRoot', 'ramRoot']) {
+    for (const field of /** @type {const} */ (['descriptorRef', 'checkpointRoot', 'ramRoot'])) {
       const ref = proc[field];
       if (typeof ref !== 'string' || !ref) continue;
       const key = priority + '|' + ref;
@@ -71,7 +77,7 @@ export function createProcessPrefetcher(session, { savesData, onError = warn } =
       request[field] = ref;
       keys.push(key);
       seen.set(key, request);
-      if (seen.size > 64) seen.delete(seen.keys().next().value);
+      if (seen.size > 64) seen.delete(/** @type {string} it holds more than 64 */ (seen.keys().next().value));
     }
     if (!keys.length) return;
     // Keep descriptorRef as context when only checkpointRoot/ramRoot is newly discovered so
@@ -87,10 +93,30 @@ export function createProcessPrefetcher(session, { savesData, onError = warn } =
   };
 }
 
+/** @typedef {Parameters<import('./page.mjs').DesktopContext['roomProcessPermissions']>[0]} Guests */
+
 /**
  * Launch a shared foreground terminal job, preferring O(1) CoW fork from a clean warm
  * template for ANY eligible heavy runtime (`python`, `python3`, `sqlite3`, `js`, etc.)
  * via upstream `@chronolog/wasm-os/proc-templates`, with clean fallback to `os/desktop exec`.
+ * @param {object} options
+ * @param {import('./page.mjs').DesktopSession} options.session
+ * @param {import('./page.mjs').PageSnapshot | null | undefined} options.snapshot
+ * @param {import('./desktop-store.mjs').DesktopWindow} options.win
+ * @param {string} options.osTopic
+ * @param {(pid: string) => string} options.processTreeTopic
+ * @param {string} options.pid
+ * @param {string[]} options.argv
+ * @param {string} options.cwd
+ * @param {import('@chronolog/wasm-os/shapes').Tty | null} [options.tty]
+ * @param {string | null} [options.expectedPid]
+ * @param {boolean} options.member
+ * @param {() => Guests | Promise<Guests>} options.getGuests
+ * @param {import('./page.mjs').DesktopContext['roomProcessPermissions']} options.roomProcessPermissions
+ * @param {import('./page.mjs').DesktopContext['terminalJobUpdates']} options.terminalJobUpdates
+ * @param {import('./page.mjs').DesktopContext['templateForkUpdates'] | null} [options.templateForkUpdates]
+ * @param {(code: string) => Error} options.jobFailure
+ * @param {AbortSignal} [options.signal]
  */
 export async function launchSharedTerminalJob({
   session,
@@ -122,12 +148,13 @@ export async function launchSharedTerminalJob({
   let warmTpl = null;
   let parent = null;
   if (isBareWarmable && typeof templateForkUpdates === 'function') {
-    const jobEntry = snapshot?.jobs?.find(j => j?.name === program || j === program)
-      ?? snapshot?.jobs?.find(j => j?.name === profile.warmTemplate || j === profile.warmTemplate);
+    const jobs = /** @type {(string & { name?: string, descriptor?: string })[] | undefined} a job's name, or an entry naming it */ (snapshot?.jobs);
+    const jobEntry = jobs?.find(j => j?.name === program || j === program)
+      ?? jobs?.find(j => j?.name === profile.warmTemplate || j === profile.warmTemplate);
     const descriptorRef = snapshot?.jobDescriptors?.[program]
-      ?? snapshot?.jobDescriptors?.[profile.warmTemplate]
+      ?? snapshot?.jobDescriptors?.[/** @type {string} bare warmable */ (profile.warmTemplate)]
       ?? jobEntry?.descriptor
-      ?? snapshot?.os?.packages?.[program]?.job
+      ?? /** @type {{ packages?: Record<string, { job?: string }> } | undefined} */ (snapshot?.os)?.packages?.[program]?.job
       ?? null;
     if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
       try {
@@ -151,31 +178,34 @@ export async function launchSharedTerminalJob({
     }
   }
 
-  const submitJob = async submission => {
+  const submitJob = async (/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ submission) => {
     let phase = 'submit';
     try {
       const op = await session.submit(submission);
       phase = 'materialized';
-      return await op.materialized();
+      return /** @type {import('@chronolog/peer-session').LogMaterialized & { conflictRecorded?: boolean }} */ (await op.materialized());
     } catch (error) {
       if (signal?.aborted && error === signal.reason) throw error;
-      const fields = { operationId: submission.operationId, phase: error?.phase ?? phase };
+      const failure = /** @type {{ phase?: string, message?: string, code?: string } | null | undefined} */ (error);
+      const fields = { operationId: submission.operationId, phase: failure?.phase ?? phase };
       if (error instanceof Error && Object.isExtensible(error)) throw Object.assign(error, fields);
-      throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), fields, { code: error?.code });
+      throw Object.assign(new Error(failure?.message ?? String(error), { cause: error }), fields, { code: failure?.code });
     }
   };
-  if (parent && Number.isSafeInteger(parent.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(parent.checkpointRoot)) {
-    const forkUpdates = templateForkUpdates({
-      procTopic: warmTpl.topic,
-      templatePid: warmTpl.pid,
+  if (parent && Number.isSafeInteger(parent.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(/** @type {string} */ (parent.checkpointRoot))) {
+    // A parent is found only with the helper, beside its template
+    const template = /** @type {{ topic: string, pid: string }} */ (warmTpl);
+    const forkUpdates = /** @type {NonNullable<typeof templateForkUpdates>} */ (templateForkUpdates)({
+      procTopic: template.topic,
+      templatePid: template.pid,
       fromStep: parent.step,
       fromCheckpointRoot: parent.checkpointRoot,
       tty: tty && (tty.cols !== parent.tty?.cols || tty.rows !== parent.tty?.rows) ? tty : null,
       childPid: pid,
       permissions,
-      win,
+      win: /** @type {import('./desktop-store.mjs').DesktopWindow & { title: string }} a terminal window is titled */ (win),
       appName: program,
-      expectedPid,
+      expectedPid: /** @type {string | undefined} */ (expectedPid),
     });
     const done = await submitJob({
       domain: resolveDesktopDomain(session),
@@ -185,20 +215,20 @@ export async function launchSharedTerminalJob({
       ...(signal ? { signal } : {}),
     });
     if (done.outcome === 'accepted' && !done.conflictRecorded) {
-      return { status: 'started', pid, procTopic: warmTpl.topic, forkedFromTemplate: true };
+      return { status: 'started', pid, procTopic: template.topic, forkedFromTemplate: true };
     }
     if (done.rejectionCode === 'wm:job_already_running') {
       return { status: 'already_running' };
     }
     // A second operation is safe only when the atomic fork was definitively refused.
     if (done.outcome !== 'rejected' || !['proc:fork_denied', 'proc:compute_denied', 'proc:unknown_pid',
-      'proc:unknown_checkpoint', 'proc:terminated', 'proc:resize_denied', 'proc:not_found'].includes(done.rejectionCode)) {
+      'proc:unknown_checkpoint', 'proc:terminated', 'proc:resize_denied', 'proc:not_found'].includes(done.rejectionCode ?? '')) {
       throw jobFailure(done.rejectionCode ?? 'Could not confirm the template launch.');
     }
     signal?.throwIfAborted();
   }
 
-  const updates = terminalJobUpdates({ ...job, permissions, win, expectedPid });
+  const updates = terminalJobUpdates({ ...job, permissions, win: /** @type {import('./desktop-store.mjs').DesktopWindow & { title: string }} a terminal window is titled */ (win), expectedPid: /** @type {string | undefined} */ (expectedPid) });
   const done = await submitJob({
     domain: resolveDesktopDomain(session),
     operationId: `job.${win.id}.${pid}`,

@@ -60,7 +60,7 @@ function installStyle(doc = document) {
 }
 
 const DISMISSED = 'chronolog-desktop.alone-dismissed';
-const toneOf = state => ({ offline: 'warn', paused: 'warn', 'host-off': 'warn', alone: 'neutral', relay: 'info', direct: 'ok', mixed: 'shared' })[state] ?? 'neutral';
+const toneOf = (/** @type {string} */ state) => /** @type {Record<string, string>} */ ({ offline: 'warn', paused: 'warn', 'host-off': 'warn', alone: 'neutral', relay: 'info', direct: 'ok', mixed: 'shared' })[state] ?? 'neutral';
 
 /**
  * Mount the Desktop's "together" parts. The page gives:
@@ -77,11 +77,26 @@ const toneOf = state => ({ offline: 'warn', paused: 'warn', 'host-off': 'warn', 
  *   tour                 { openScene, openApp, has, runShared, state } for tour.mjs (see there)
  * Returns { changed(), attachWindow(win, parts), renderAvatars(host, viewers, id), startTour(), destroy() }.
  * Call `changed()` whenever presence or the workspace changes.
- * @param {{ session?: any, tabId?: any, shortWho?: any, people?: any, tray?: any, before?: any, netHost?: any, onNetwork?: (...args: any[]) => any, pageUrl?: any, inviteNote?: any, hostCanRead?: (...args: any[]) => any, isPrivateMode?: (...args: any[]) => any, tour?: any, networkExtras?: any[] }} options
+ * @param {object} options
+ * @param {import('./page.mjs').DesktopSession} options.session
+ * @param {string} options.tabId
+ * @param {() => string} options.shortWho
+ * @param {() => ReturnType<typeof import('@tendriller/kit/helpers/presence').presencePeople>} options.people
+ * @param {HTMLElement | null} [options.tray]
+ * @param {Node | null} [options.before]
+ * @param {HTMLElement | null} [options.netHost]
+ * @param {(summary: ReturnType<typeof networkSummary> | null, degraded: boolean) => unknown} [options.onNetwork]
+ * @param {() => string} options.pageUrl
+ * @param {() => string} options.inviteNote
+ * @param {() => boolean | null} [options.hostCanRead]
+ * @param {() => boolean} [options.isPrivateMode]
+ * @param {Omit<import('./tour.mjs').TourContext, 'invite' | 'waitFor' | 'signal' | 'onEnd' | 'state'> & { state: () => Omit<import('./tour.mjs').TourState, 'people'> }} options.tour
+ * @param {Node[]} [options.networkExtras]
  */
 export function mountTogether({ session, tabId, shortWho, people, tray = null, before = null, netHost = null, onNetwork = () => {}, pageUrl, inviteNote, hostCanRead = () => null, isPrivateMode = () => false, tour, networkExtras = [] }) {
   installStyle();
   const stop = new AbortController();
+  /** @type {Set<() => unknown>} */
   const listeners = new Set();
   const notify = () => { for (const fn of [...listeners]) { try { fn(); } catch { /* Its own */ } } };
 
@@ -89,12 +104,14 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
   const invite = () => showInvite({ url: pageUrl(), title: 'this desktop', note: inviteNote(),
     caption: 'Scan with a phone camera to open this desktop there.' });
 
+  /** @type {ReturnType<typeof startTour> | null} */
   let tourRun = null;
+  /** @type {import('./tour.mjs').TourContext} */
   const tourContext = {
     ...tour,
     invite,
     state: () => ({ ...tour.state(), people: people() }),
-    waitFor: (test, signal) => waitForState(tourContext.state, fn => { listeners.add(fn); return () => listeners.delete(fn); }, test, signal),
+    waitFor: (test, signal) => waitForState(tourContext.state, (/** @type {() => unknown} */ fn) => { listeners.add(fn); return () => listeners.delete(fn); }, test, signal),
     get signal() { return stop.signal; },
     onEnd: () => queueMicrotask(renderAlone),
   };
@@ -103,9 +120,10 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
     tourRun = startTour(tourContext);
   }
 
+  /** @type {HTMLElement | null} */
   let aloneCard = null;
   const dismissed = () => { try { return sessionStorage.getItem(DISMISSED) === '1'; } catch { return false; } };
-  function hideAlone(remember) {
+  function hideAlone(/** @type {boolean} */ remember) {
     if (remember) { try { sessionStorage.setItem(DISMISSED, '1'); } catch { /* Private mode: this view only */ } }
     if (aloneCard) aloneCard.hidden = true;
   }
@@ -143,6 +161,7 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
   }
 
   // Someone joined (or left): said once per person, from presence alone
+  /** @type {Map<string, string | null | undefined>} */
   const known = new Map(); // device -> label
   let primed = false;
   function greet() {
@@ -173,7 +192,7 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
     pill.setAttribute('aria-expanded', 'false');
     pill.setAttribute('aria-controls', 'net-pop');
     pop.hidden = true;
-    pill.addEventListener('click', () => showDetails(pop.hidden));
+    pill.addEventListener('click', () => showDetails(/** @type {boolean} */ (pop.hidden)));
   } else {
     pill.className = 'sb-icon';
     pill.setAttribute('popovertarget', 'net-pop');
@@ -181,11 +200,11 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
     pop.className = 'sb-pop';
     pop.setAttribute('popover', '');
   }
-  function showDetails(open) {
+  function showDetails(/** @type {boolean} */ open) {
     pop.hidden = !open;
     pill.setAttribute('aria-expanded', String(open));
   }
-  const closeHost = () => (inline ? netHost.closest('[popover]') : pop)?.hidePopover?.();
+  const closeHost = () => /** @type {HTMLElement | null | undefined} */ (inline ? netHost?.closest('[popover]') : pop)?.hidePopover?.();
   const popTitle = document.createElement('h3');
   popTitle.textContent = 'Connection';
   popTitle.hidden = inline;
@@ -200,17 +219,19 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
   // Only a session that can take itself off the network offers it (session.network.pause)
   pauseBtn.hidden = pauseNote.hidden = !canPauseNetwork(session);
 
+  const direct = () => /** @type {{ tendril?: { openDirectP2p?: () => unknown } }} */ (/** @type {unknown} */ (globalThis)).tendril;
+
   // Serverless direct WebRTC pairing (signed clrtc1.* tokens, no signaling server): the page's one
   // Direct P2P card is the runtime's, in Sync & connections, which also opens on a #clrtc1= invite link
   const manualDetails = button('Pair a browser directly…', { size: 'sm', title: 'Invite or join a peer over direct WebRTC with no signaling server', onClick: () => {
     closeHost();
-    globalThis.tendril.openDirectP2p();
+    direct()?.openDirectP2p?.();
   } });
   manualDetails.dataset.net = 'manual-p2p';
-  manualDetails.hidden = typeof session.extensions?.call !== 'function' || typeof globalThis.tendril?.openDirectP2p !== 'function';
+  manualDetails.hidden = typeof session.extensions?.call !== 'function' || typeof direct()?.openDirectP2p !== 'function';
 
   pop.append(popTitle, popDetail, popWire, popLinks, pauseBtn, pauseNote, manualDetails, ...networkExtras);
-  if (inline) netHost.append(pill, pop);
+  if (netHost) netHost.append(pill, pop);
   else {
     if (tray) tray.insertBefore(pill, before && before.parentNode === tray ? before : tray.firstChild);
     (tray?.closest('#computer-chassis') ?? document.body).append(pop);
@@ -227,7 +248,7 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
       await pauseNetwork(session, !paused);
       paused = !paused;
     } catch (error) {
-      toast(error?.message ?? String(error), { tone: 'danger' });
+      toast(/** @type {Error | undefined} */ (error)?.message ?? String(error), { tone: 'danger' });
     } finally {
       pauseBtn.disabled = false;
       renderNetwork();
@@ -249,7 +270,7 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
     const network = status.network;
     const others = people();
     const links = linksNow();
-    const summary = networkSummary({ people: others, links, meshEnabled: session.peers?.enabled === true,
+    const summary = networkSummary({ people: others, links: /** @type {NonNullable<Parameters<typeof networkSummary>[0]>['links']} only read */ (links), meshEnabled: session.peers?.enabled === true,
       network, hostOnline, signalStream: status.signalStream, browserOnline, pending: status.pendingOperations ?? 0, hostCanRead: hostCanRead() });
     const shown = grace.pill(summary, renderNetwork);
     const shownBadge = badge(shown.label, toneOf(shown.state), { title: shown.reconnecting ? 'Reconnecting…' : 'How this page is connected' });
@@ -271,6 +292,7 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
     pill.dataset.state = shown.reconnecting ? 'reconnecting' : summary.state;
     pill.title = shown.reconnecting ? 'Reconnecting…' : summary.label;
     popDetail.textContent = summary.detail;
+    /** @type {string[]} */
     const wire = [];
     if (Number.isSafeInteger(status.links)) wire.push(`${status.links} direct link${status.links === 1 ? '' : 's'} open`);
     const manualCount = links.filter(l => Array.isArray(l?.reasons) && l.reasons.includes('manual')).length;
@@ -301,15 +323,20 @@ export function mountTogether({ session, tabId, shortWho, people, tray = null, b
   stop.signal.addEventListener('abort', () => { offStatus(); offPeers(); grace.destroy(); pill.remove(); pop.remove(); aloneCard?.remove(); }, { once: true });
 
   // --- Windows ------------------------------------------------------------------------------
+  /** @type {Map<string, Extract<ReturnType<typeof mountWindowPresence>, { viewersChanged: unknown }>>} */
   const windows = new Map(); // win.id -> presence ui
+  /**
+   * @param {import('./desktop-store.mjs').DesktopWindow} win
+   * @param {{ body: HTMLElement, group?: Parameters<typeof mountWindowPresence>[1]['group'] | null }} parts
+   */
   function attachWindow(win, { body, group }) {
     if (!group || isPrivateMode()) return null;
     const ui = mountWindowPresence(body, { group, tabId, label: shortWho, kind: win.kind });
-    windows.set(win.id, ui);
+    windows.set(win.id, /** @type {Extract<typeof ui, { viewersChanged: unknown }>} a window group has signals */ (ui));
     return { ...ui, destroy() { windows.delete(win.id); ui.destroy(); } };
   }
   /** Title-bar avatars of window `id`: who has it open, ringed when it is their focused window. */
-  function renderAvatars(host, viewers, id) {
+  function renderAvatars(/** @type {HTMLElement} */ host, /** @type {Parameters<typeof renderWindowAvatars>[1]} */ viewers, /** @type {string} */ id) {
     if (isPrivateMode()) { host.replaceChildren(); host.dataset.count = '0'; host.dataset.viewers = ''; return; }
     const focused = new Set(people().filter(p => p.phase === 'focused' && p.path === id).map(p => p.device));
     const prevSet = new Set((host.dataset.viewers ?? '').split(',').filter(Boolean));

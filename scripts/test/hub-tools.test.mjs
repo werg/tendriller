@@ -41,7 +41,12 @@ const definition = defineApplication({
   queries: projectHubQueries,
 });
 
-const settle = async op => {
+/** @typedef {{ materialized(options?: { signal?: AbortSignal }): Promise<{ outcome: string, rejectionCode?: string }> }} Op */
+/** The copy-editor reducer's state, as far as this test reads it.
+ * @typedef {{ batches: { batchId: string, applied?: boolean, edits: { after: string }[] }[], edits: unknown[], submitted: { key: string, batchId: string }[],
+ *   preview: { manifestRef: string, treeId: string, pages: { id: string, path: string }[] } }} ToolState */
+const settle = async (/** @type {unknown} */ submitted) => {
+  const op = /** @type {Op} */ (submitted);
   const res = await op.materialized({ signal: AbortSignal.timeout(15_000) });
   assert.equal(res.outcome, 'accepted', `expected accepted op, got ${res.outcome} (${res.rejectionCode ?? 'ok'})`);
   return res;
@@ -152,7 +157,7 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
   );
   await settle(atomicOp);
 
-  const toolStateA = await bridge.query();
+  const toolStateA = /** @type {ToolState} */ (await bridge.query());
   assert.equal(toolStateA.batches.length, 1);
   assert.equal(toolStateA.batches[0].batchId, 'batch-1');
   assert.equal(toolStateA.batches[0].edits[0].after, 'Ship collaborative local-first apps');
@@ -183,12 +188,12 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
   assert.equal(viewB.tools.length, 1);
   assert.equal(viewB.tools[0].id, 'copy-editor');
   const publisherView = await hubA.tools.upsert('copy-editor', { facetModule: 'facets/editor.mjs' });
-  assert.equal((await publisherView.materialized()).outcome, 'accepted');
+  assert.equal((await /** @type {Op} */ (publisherView).materialized()).outcome, 'accepted');
   await host.syncAll();
   assert.equal((await hubB.view()).tools[0].executableApproved, true);
 
   const writerUpdate = await hubB.tools.upsert('copy-editor', { facetModule: 'facets/alternate.mjs' });
-  const denied = await writerUpdate.materialized();
+  const denied = await /** @type {Op} */ (writerUpdate).materialized();
   assert.equal(denied.outcome, 'rejected');
   assert.equal(denied.rejectionCode, 'tool_publisher_required');
   assert.equal((await hubB.view()).tools[0].facetModule, 'facets/editor.mjs');
@@ -196,7 +201,7 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
 
   const rvB = await sessB.readView();
   let toolStateB;
-  try { toolStateB = await rvB.query('tool/copy-editor', null); }
+  try { toolStateB = /** @type {ToolState} */ (await rvB.query('tool/copy-editor', null)); }
   finally { await rvB.release?.(); }
   assert.equal(toolStateB.batches.length, 1);
   assert.equal(toolStateB.batches[0].batchId, 'batch-1');
@@ -209,23 +214,23 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
   await settle(markOp);
   await host.syncAll();
 
-  const finalStateA = await bridge.query();
+  const finalStateA = /** @type {ToolState} */ (await bridge.query());
   assert.equal(finalStateA.batches[0].applied, true);
 
   // The second device verifies and loads the publisher-approved tool via `loadToolModule` against the real page-log revision, with no write of its own unsent.
   const loadedFacet = await loadToolModule(sessB, (await hubB.view()).tools[0], {
-    runtime: /** @type {any} */ ({
+    runtime: {
       publication: {
         assetUrl(path) {
           assert.equal(path, 'facets/editor.mjs');
           return 'data:text/javascript,export function mount(){return "loaded-from-real-log";}';
         },
       },
-    }),
+    },
   });
   try {
     assert.equal(loadedFacet.source, 'publication');
-    assert.equal(loadedFacet.mod.mount(), 'loaded-from-real-log');
+    assert.equal(/** @type {any} any: deliberately invalid tool module (mount takes nothing and returns text) */ (loadedFacet.mod).mount(), 'loaded-from-real-log');
     assert.equal(loadedFacet.tool.executableApproved, true);
   } finally {
     loadedFacet.dispose();
@@ -248,7 +253,7 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
   });
   assert.match(rebuilt.treeId, /^[0-9a-f]{64}$/);
   assert.ok(rebuilt.pageCount >= 18, `expected >= 18 site pages, got ${rebuilt.pageCount}`);
-  const rebuiltState = await bridge.query();
+  const rebuiltState = /** @type {ToolState} */ (await bridge.query());
   assert.equal(rebuiltState.preview.treeId, rebuilt.treeId);
   assert.ok(rebuiltState.preview.pages.some(p => p.id === 'home' && p.path === 'pages/home.html'));
   const rebuiltMount = await mountAssetTree(sessA, rebuiltState.preview.manifestRef);
@@ -270,6 +275,7 @@ test('mountAssetTree rejects tampered CAS bytes via SHA-256 integrity check', as
   };
   const fakeSession = {
     content: {
+      put: async () => assert.fail('a mount only reads'),
       async get(ref) {
         if (ref === 'ref-manifest') return new TextEncoder().encode(JSON.stringify(manifest));
         return new TextEncoder().encode('hello');
@@ -294,6 +300,7 @@ test('mountAssetTree retries transient CONTENT_CACHE_CONTENTION without failing 
   let attempts = 0;
   const fakeSession = {
     content: {
+      put: async () => assert.fail('a mount only reads'),
       async get(ref) {
         if (ref === 'ref-manifest') return new TextEncoder().encode(JSON.stringify(manifest));
         attempts++;
@@ -325,6 +332,7 @@ test('overlapping mountAssetTree calls on the same session serialize content.get
   let maxConcurrentReads = 0;
   const fakeSession = {
     content: {
+      put: async () => assert.fail('a mount only reads'),
       async get(ref) {
         activeReads++;
         maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);

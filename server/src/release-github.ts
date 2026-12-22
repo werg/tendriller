@@ -20,7 +20,14 @@ export async function verifyWorkflow(
   const [product, environment, ...checks] = actions[input.action]!;
   const [repoId, workflow] = repositories[product]!;
   const repo = 'werg/' + product;
-  const get = async (kind: 'keys' | 'branch' | 'jobs' | 'compare', url: string) => {
+  // The members each answer is read for; every one that matters is compared below.
+  type Answers = {
+    keys: { keys: (JsonWebKey & { kid?: string })[] };
+    branch: { protected?: unknown; commit: { sha: string } };
+    jobs: { total_count?: unknown; jobs: { name?: unknown; run_attempt: number; head_sha?: unknown; conclusion?: unknown }[] };
+    compare: { status?: unknown };
+  };
+  const get = async <K extends keyof Answers>(kind: K, url: string): Promise<Answers[K]> => {
     const headers = new Headers({ 'User-Agent': 'Tendriller-Releases', Accept: 'application/json' });
     // Public REST reads use the host's OAuth app quota. The separate signing
     // key endpoint gets no client credentials, even when both share a fetcher.
@@ -36,7 +43,7 @@ export async function verifyWorkflow(
       headers,
     });
     need(res.ok, 'Cannot verify GitHub evidence: ' + kind + ' HTTP ' + res.status);
-    return (await res.json()) as any;
+    return (await res.json()) as Answers[K];
   };
   const parts = token.split('.');
   need(parts.length === 3 && token.length <= 16384, 'Missing workflow proof');
@@ -44,9 +51,9 @@ export async function verifyWorkflow(
   const h = decode(header);
   need(h.alg === 'RS256' && typeof h.kid === 'string', 'Wrong signing algorithm');
   const keys = await get('keys', issuer + '/.well-known/jwks');
-  const jwk = keys.keys.find((k: JsonWebKey & { kid: string }) => k.kid === h.kid && k.kty === 'RSA');
+  const jwk = keys.keys.find(k => k.kid === h.kid && k.kty === 'RSA');
   need(jwk, 'Unknown workflow key');
-  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, [
+  const key = await crypto.subtle.importKey('jwk', jwk!, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, [
     'verify',
   ]);
   need(
@@ -96,7 +103,7 @@ export async function verifyWorkflow(
   }
   need(jobs.total_count === jobs.jobs.length, 'Incomplete job list');
   for (const name of checks) {
-    const matches = jobs.jobs.filter((job: { name: string }) => job.name === name);
+    const matches = jobs.jobs.filter(job => job.name === name);
     need(
       matches.length === 1 &&
         matches[0].run_attempt <= Number(c.run_attempt) &&

@@ -5,7 +5,8 @@ import { runtimeMark } from "./perf";
 import type { Bus, RuntimeCore, TendrilConfig } from "./types";
 
 export function createBus(): Bus {
-  const listeners = new Map<string, Set<(payload: any) => void>>();
+  // Each type's set holds listeners of that type's payload, which `on` and `emit` keep matched
+  const listeners = new Map<string, Set<(payload: never) => void>>();
   return {
     on(type, listener) {
       let current = listeners.get(type);
@@ -15,7 +16,7 @@ export function createBus(): Bus {
     },
     emit(type, payload) {
       for (const listener of [...listeners.get(type) ?? []]) {
-        try { listener(payload); } catch (error) { setTimeout(() => { throw error; }); }
+        try { listener(payload as never); } catch (error) { setTimeout(() => { throw error; }); }
       }
     },
   };

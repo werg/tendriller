@@ -3,12 +3,32 @@
 // Chronolog release log. No circular pre-deploy gating or cross-repo waiting.
 import { digest, releaseEntries } from './release-manifest.mjs';
 
+/** @typedef {import('./release-manifest.mjs').ReleaseEntry} Entry */
+/** @typedef {{ action: string, text: string, revision: number }} Submission */
+/** @typedef {{ entries: Entry[], source: string, version: string, digest: string, run: string, revision: number }} Candidate */
+/**
+ * @typedef {{
+ *   policy: string,
+ *   enabled: boolean,
+ *   revision: number,
+ *   next: number,
+ *   staged: Record<string, Candidate>,
+ *   production: Record<string, Candidate>,
+ *   os: Record<string, Candidate>,
+ *   revoked: Record<string, boolean>,
+ *   registry?: string,
+ *   live?: string,
+ * }} State
+ */
+
 export const products = ['chronolog-os', 'chronolog', 'tendriller'];
+/** Each product's GitHub repository id, workflow and manifest format. @type {Record<string, [string, string, string]>} */
 export const repositories = {
   'chronolog-os': ['1489617468', 'publish-wasm-os.yml', 'chronolog-os-release/v1'],
   chronolog: ['1350446872', 'release.yml', 'chronolog-npm-release/v1'],
   tendriller: ['1456933324', 'service.yml', 'tendriller-core-release'],
 };
+/** Each action's product, stream and the checks it needs. @type {Record<string, [string, string, ...string[]]>} */
 export const actions = {
   'record-os': ['chronolog-os', 'release', 'build-and-verify', 'publish-archives', 'verify-registry'],
   'record-chronolog': ['chronolog', 'release', 'publish-packages', 'verify-registry'],
@@ -21,11 +41,14 @@ export const actions = {
     'staging_mcp_qualification / qualify (staging)',
   ],
 };
+/** @param {unknown} value */
 export const hash = (value) => digest(JSON.stringify(value));
+/** @param {string} base @param {Submission} event */
 export function audience(base, event) {
   return base + '/' + hash([policy, event.revision, event.action, digest(event.text)]);
 }
 export const policy = hash({ version: 2, repositories, actions });
+/** @returns {State} */
 export const initial = () => ({
   policy,
   enabled: true,
@@ -36,10 +59,12 @@ export const initial = () => ({
   os: {},
   revoked: {},
 });
+/** @type {(ok: unknown, message: string) => asserts ok} */
 const requireThat = (ok, message) => {
   if (!ok) throw Error(message);
 };
 
+/** A release manifest's entries, source commit, digest and version, checked for `product`. @param {string} text @param {string} product */
 export function candidate(text, product) {
   const manifest = JSON.parse(text);
   requireThat(Object.hasOwn(repositories, product) && manifest.format === repositories[product][2], 'Wrong product');
@@ -47,6 +72,12 @@ export function candidate(text, product) {
   return { entries, source: manifest.source_commit, digest: digest(text), version: entries[0].version };
 }
 
+/**
+ * Record one verified release. The same bytes again change nothing (no writes and no proof).
+ * @param {State} before
+ * @param {Submission & { run: string, attempt: number, sha: string, at: number }} event
+ * @returns {{ state: State, writes: { product: string, stream: string, value: Candidate }[], id: string, proof?: Record<string, unknown> }}
+ */
 export function advance(before, event) {
   const { action, text, run, sha, at } = event;
   requireThat(

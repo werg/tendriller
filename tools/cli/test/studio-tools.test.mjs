@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { isStudioTool, runStudioTool, studioTools } from '../lib/studio-tools.mjs';
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
 import { pagePresence } from '../../../session/presence.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 function makeStudioFixture({ refuse = null } = {}) {
   const files = new Map([
@@ -67,13 +68,14 @@ function makeStudioFixture({ refuse = null } = {}) {
       return null;
     },
     async simulate({ updates }) {
-      return { outcomes: updates.map(() => ({ outcome: 'accepted' })), states: {} };
+      return { outcomes: updates.map(() => ({ outcome: /** @type {const} */ ('accepted') })), states: {} };
     },
     async readView() {
       return { query: (topic, input) => session.query(topic, input), release() {} };
     },
     async submit({ updates }) {
       batches.push(updates);
+      /** @type {{ outcome: 'accepted' | 'rejected', rejectionCode?: string }} */
       let outcome = { outcome: 'accepted' };
       if (refuse) outcome = { outcome: 'rejected', rejectionCode: refuse };
       else for (const u of updates) {
@@ -108,37 +110,37 @@ test('studioTools exports and validates VFS and presence tools', async () => {
 
   const { session, files, published } = makeStudioFixture();
 
-  const tree = await runStudioTool(session, 'page_vfs_tree', { path: '/shared' });
+  const tree = await runStudioTool(fake(session), 'page_vfs_tree', { path: '/shared' });
   assert.ok(tree.entries.some(e => e.path === '/shared/app/page.tsx'));
 
-  const read = await runStudioTool(session, 'page_vfs_read', { path: '/shared/app/page.tsx' });
+  const read = await runStudioTool(fake(session), 'page_vfs_read', { path: '/shared/app/page.tsx' });
   assert.match(read.text, /const title: string = "v1"/);
 
   // Write previews by default and requires operationId for live writes
-  const previewWrite = await runStudioTool(session, 'page_vfs_write', { path: '/shared/tmp.txt', text: 'preview' });
+  const previewWrite = await runStudioTool(fake(session), 'page_vfs_write', { path: '/shared/tmp.txt', text: 'preview' });
   assert.equal(previewWrite.preview, true);
   assert.equal(files.has('/shared/tmp.txt'), false);
 
   await assert.rejects(
-    runStudioTool(session, 'page_vfs_write', { path: '/shared/tmp.txt', text: 'live', preview: false }),
+    runStudioTool(fake(session), 'page_vfs_write', { path: '/shared/tmp.txt', text: 'live', preview: false }),
     { code: 'invalid_arguments' },
   );
 
-  const liveWrite = await runStudioTool(session, 'page_vfs_write', {
+  const liveWrite = await runStudioTool(fake(session), 'page_vfs_write', {
     path: '/shared/tmp.txt', text: 'live-ok', preview: false, operationId: 'op.vfs.1',
   });
   assert.equal(liveWrite.preview, false);
   assert.equal(files.get('/shared/tmp.txt'), 'live-ok');
 
   // A live write replaces a file the way the Desktop does: against the revision it read
-  const replaced = await runStudioTool(session, 'page_vfs_write', {
+  const replaced = await runStudioTool(fake(session), 'page_vfs_write', {
     path: '/shared/app/page.tsx', text: 'const title = "v2";\n', preview: false, operationId: 'op.vfs.2',
   });
   assert.equal(replaced.preview, false);
   assert.equal(files.get('/shared/app/page.tsx'), 'const title = "v2";\n');
 
   // What the agent is doing goes into its device's presence, with zero log writes
-  const pres = await runStudioTool(session, 'page_presence_announce', {
+  const pres = await runStudioTool(fake(session), 'page_presence_announce', {
     phase: 'editing', label: 'Claude Code', summary: 'Updating widget', targetPath: '/shared/app/page.tsx',
   });
   assert.equal(pres.sent, true);
@@ -153,14 +155,15 @@ test('studioTools exports and validates VFS and presence tools', async () => {
   for (const phase of ['inspecting', 'running', 'drawing']) {
     let started = false;
     let lastState = null;
-    const directSession = {
+    /** @type {Parameters<typeof runStudioTool>[0]} */
+    const directSession = fake({
       presence: {
         start() { started = true; },
         list() { return []; },
         async set(state) { lastState = state; },
       },
-    };
-    const directRes = await runStudioTool(directSession, 'page_presence_announce', {
+    });
+    const directRes = await runStudioTool(fake(directSession), 'page_presence_announce', {
       phase, label: 'Antigravity', summary: `Phase ${phase}`,
     });
     assert.equal(directRes.sent, true);
@@ -175,7 +178,7 @@ test('a large live write is chunked under the wire limit, in guarded batches tha
   const { session, files, batches } = makeStudioFixture();
   const text = Array.from({ length: 4000 }, (_, i) => `line ${i} of a large generated file\n`).join('');
   assert.ok(text.length > 100_000);
-  const done = await runStudioTool(session, 'page_vfs_write', { path: '/shared/big.txt', text, preview: false, operationId: 'op.vfs.big' });
+  const done = await runStudioTool(fake(session), 'page_vfs_write', { path: '/shared/big.txt', text, preview: false, operationId: 'op.vfs.big' });
   assert.equal(done.preview, false);
   assert.equal(files.get('/shared/big.txt'), text);
   const updates = batches.flat();
@@ -187,14 +190,14 @@ test('a large live write is chunked under the wire limit, in guarded batches tha
 
 test('a refused live write is an error, never a success carrying the refusal', async () => {
   const { session, files } = makeStudioFixture({ refuse: 'vfs:version_conflict' });
-  await assert.rejects(runStudioTool(session, 'page_vfs_write', { path: '/shared/app/page.tsx', text: 'x', preview: false, operationId: 'op.vfs.3' }),
-    (/** @type {any} */ error) => error.code === 'vfs:version_conflict' && /vfs_write_rejected:vfs:version_conflict/.test(error.message));
+  await assert.rejects(runStudioTool(fake(session), 'page_vfs_write', { path: '/shared/app/page.tsx', text: 'x', preview: false, operationId: 'op.vfs.3' }),
+    (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'vfs:version_conflict' && /vfs_write_rejected:vfs:version_conflict/.test(error.message));
   assert.match(files.get('/shared/app/page.tsx'), /"v1"/, 'the refused write changed nothing');
   // A write made against a revision that has since moved is refused by the same guard
   const moved = makeStudioFixture();
   const stat = moved.session.query.bind(moved.session);
   moved.session.query = async (topic, request) => {
-    const result = await stat(topic, request);
+    const result = /** @type {Awaited<ReturnType<typeof stat>> & { type?: string, version: number }} */ (await stat(topic, request));
     return request?.query === 'stat' && result?.type === 'file' ? { ...result, version: result.version + 1 } : result;
   };
   await assert.rejects(runStudioTool(moved.session, 'page_vfs_write', { path: '/shared/app/page.tsx', text: 'x', preview: false, operationId: 'op.vfs.4' }),
@@ -207,13 +210,13 @@ test('MCP stdio server lists and dispatches studio tools over JSON-RPC', async (
     async list() { return [{ slug: 'desktop', id: 'pg_1' }]; },
     async open() { return { session }; },
   };
-  const listed = await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const listed = await handleStdioMcpMessage(fake(pages), { jsonrpc: '2.0', id: 1, method: 'tools/list' });
   const names = listed.result.tools.map(t => t.name);
   assert.ok(!names.some(name => name.startsWith('page_proposal_')));
   assert.ok(names.includes('page_vfs_read'));
   assert.ok(names.includes('page_presence_announce'));
 
-  const res = await handleStdioMcpMessage(pages, {
+  const res = await handleStdioMcpMessage(fake(pages), {
     jsonrpc: '2.0',
     id: 2,
     method: 'tools/call',
@@ -239,15 +242,14 @@ test('MCP stdio server lists and dispatches studio tools over JSON-RPC', async (
             submitted.push(payload);
             return {
               operationId: payload.operationId,
-              async materialized() { return { outcome: 'accepted' }; },
-              async inspect() { return { outcome: 'accepted' }; },
+              async materialized() { return { outcome: /** @type {const} */ ('accepted') }; },
             };
           },
         },
       };
     },
   };
-  const chatRes = await handleStdioMcpMessage(publicPages, {
+  const chatRes = await handleStdioMcpMessage(fake(publicPages), {
     jsonrpc: '2.0',
     id: 3,
     method: 'tools/call',

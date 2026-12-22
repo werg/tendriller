@@ -2,6 +2,11 @@ import { intervening } from './rebase.mjs';
 import { rebasePlan } from '@tendriller/kit/helpers/interaction';
 import { derivedCommandSource, submitDerivedCommand } from '@tendriller/kit/helpers/derived-command';
 import { resolveDesktopDomain } from './domain-id.mjs';
+/** A step program's display: its frame size and button names. @typedef {{ width: number, height: number, buttons: string[], stateBytes: number }} StepDisplay */
+/**
+ * @param {{ action: { display: StepDisplay } } | null | undefined} previous the last point, which a step program made
+ * @param {unknown} args `[button, x, y]`
+ */
 export function validStep(previous,args) {
   if(!Array.isArray(args)||args.length!==3||!args.every(Number.isInteger))return false;
   const [action,x,y]=args;
@@ -50,6 +55,20 @@ function prepare(tx,ctx){
     metadata:{id:w.id,build:w.build,base:input.base,client:input.client,args,display,...(probe && {rebasedFrom:probe.base})}};
 }
 `);
+/** @typedef {import('./shared-points.mjs').SharedPoint & { action: { display: StepDisplay, command?: unknown[] | null } }} StepPoint */
+/** A window running a step program. @typedef {import('./desktop-store.mjs').DesktopWindow & { build: string, points: import('./shared-points.mjs').SharedPoint[] }} StepWindow */
+/** @typedef {import('@chronolog/peer-session').LogApplicationSession & { readView(): Promise<import('@chronolog/wasm-os/shapes').TopicReader & { release(): unknown }>, domains?: unknown, extensions: { call(name: string, args: unknown[]): Promise<unknown> } }} StepSession */
+/** A rebased step's claim: the old base and the digest both orders reached. @typedef {{ base: string, digest: string }} StepProbe */
+/** @typedef {{ refusal?: string, message: string }} StepError */
+/** `compute.compare`'s answer: both orders run from `base`. @typedef {{ exact?: boolean, predicted?: boolean, head?: string, forward: { exact: string }, plan?: unknown }} CompareReport */
+
+/**
+ * @param {StepSession} session
+ * @param {StepWindow} win
+ * @param {string} client
+ * @param {unknown} args
+ * @param {StepProbe} [probe]
+ */
 function commitStep(session, win, client, args, probe) {
   const { id, build } = win;
   const base = win.points.at(-1)?.id ?? null;
@@ -62,6 +81,11 @@ function commitStep(session, win, client, args, probe) {
   });
 }
 
+/**
+ * @param {StepSession} session
+ * @param {{ id: string }} branch
+ * @param {{ id: string, digest: string }} point
+ */
 export async function readStep(session, branch, point) {
   const view = await session.readView();
   let encoded;
@@ -82,15 +106,15 @@ export async function readStep(session, branch, point) {
 // Only a definitive stale refusal permits a new proposal. A lost response
 // or second race must not cause another execution.
 /**
- * @param {any} session
- * @param {any} win
- * @param {any} client
- * @param {any} args
- * @param {{ allowOrdered?: (...args: any[]) => any, compare?: (...args: any[]) => any, live?: (...args: any[]) => any, profile?: (...args: any[]) => any }} [options]
+ * @param {StepSession} session
+ * @param {StepWindow} win
+ * @param {string} client
+ * @param {unknown} args
+ * @param {{ allowOrdered?: () => unknown, compare?: (input: { id: string, build: string, base: string, args: unknown, predict: boolean }) => Promise<CompareReport>, live?: () => unknown, profile?: () => Promise<{ profile?: unknown, profileBuild?: string | null } | null | undefined> }} [options]
  */
 export async function submitStep(session, win, client, args, {
   allowOrdered = () => false,
-  compare = input => session.extensions.call('compute.compare', [input]),
+  compare = input => /** @type {Promise<CompareReport>} */ (session.extensions.call('compute.compare', [input])),
   live = () => true,
   profile = async () => null,
 } = {}) {
@@ -99,7 +123,7 @@ export async function submitStep(session, win, client, args, {
     await commitStep(session, win, client, args);
     return null;
   } catch (error) {
-    if (error.refusal !== 'wm:gui_stale' || !base || !live()) throw error;
+    if (/** @type {StepError} */ (error).refusal !== 'wm:gui_stale' || !base || !live()) throw error;
   }
   const { id, build } = win;
   if (allowOrdered()) {
@@ -108,49 +132,49 @@ export async function submitStep(session, win, client, args, {
     let next;
     try {
       const view=await session.readView();
-      try {next=(await view.query('wm',{query:'wm',arguments:{}})).windows[id]}
+      try {next=/** @type {{ windows: Record<string, StepWindow | undefined> }} */ (await view.query('wm',{query:'wm',arguments:{}})).windows[id]}
       finally {view.release()}
-    } catch (error) {return {applied:false,unavailable:error.message}}
+    } catch (error) {return {applied:false,unavailable:/** @type {StepError} */ (error).message}}
     const path=next && intervening(next.points,base);
-    const descriptor=win.points.at(-1).execution?.descriptor;
-    if (!live() || !allowOrdered() || !path || !descriptor || next.build!==build ||
+    const descriptor=win.points.at(-1)?.execution?.descriptor;
+    if (!live() || !allowOrdered() || !next || !path || !descriptor || next.build!==build ||
         path.some(p=>p.execution?.descriptor!==descriptor) ||
-        !validStep(next.points.at(-1),args))return {applied:false,unavailable:'The application or its execution grant changed.'};
+        !validStep(/** @type {StepPoint | undefined} */ (next.points.at(-1)),args))return {applied:false,unavailable:'The application or its execution grant changed.'};
     try {
       await commitStep(session,next,client,args);
       return {applied:true,ordered:true,total:path.length};
     } catch(error) {
-      if(!error.refusal)throw error;
-      return {applied:false,unavailable:error.refusal};
+      if(!/** @type {StepError} */ (error).refusal)throw error;
+      return {applied:false,unavailable:/** @type {StepError} */ (error).refusal};
     }
   }
   // The package's commutation profile decides only what this browser runs
   // next. 'skip' runs the proposal once at the head instead of both orders at
   // every checkpoint. 'review' holds it without running anything. The reducer
   // re-executes the proposal and checks its digest either way.
-  let plan = { decision:'experiment' };
+  let plan = /** @type {ReturnType<typeof rebasePlan>} */ ({ decision:'experiment' });
   try {
     const known = await profile();
     const view = await session.readView();
     let next;
-    try { next = (await view.query('wm',{query:'wm',arguments:{}})).windows[id]; }
+    try { next = /** @type {{ windows: Record<string, StepWindow | undefined> }} */ (await view.query('wm',{query:'wm',arguments:{}})).windows[id]; }
     finally { view.release(); }
     const path = next?.build === build && intervening(next.points, base);
     if (path && path.every(p => p.action?.command))
-      plan = rebasePlan(known?.profile, known?.profileBuild, path.map(p => p.action.command), args);
+      plan = rebasePlan(/** @type {Parameters<typeof rebasePlan>[0]} */ (known?.profile), /** @type {string} */ (known?.profileBuild), path.map(p => p.action?.command), args);
   } catch { /* Without a plan, compare both orders. */ }
   if (plan.decision === 'review') return { applied:false, review:plan };
   let report;
   try { report = await compare({ id, build, base, args, predict:plan.decision === 'skip' }); }
-  catch (error) { return { applied:false, unavailable:error.message }; }
+  catch (error) { return { applied:false, unavailable:/** @type {StepError} */ (error).message }; }
   if (report.predicted) report.plan = plan;
   if (!report.exact || !live()) return { ...report, applied:false };
-  const next = { ...win, points:[{id:report.head}] };
+  const next = /** @type {StepWindow} only the head's id is read */ ({ ...win, points:[{id:report.head}] });
   try {
     await commitStep(session, next, client, args, { base, digest:report.forward.exact });
   } catch (error) {
-    if (!error.refusal) throw error;
-    return { ...report, applied:false, unavailable:error.refusal };
+    if (!/** @type {StepError} */ (error).refusal) throw error;
+    return { ...report, applied:false, unavailable:/** @type {StepError} */ (error).refusal };
   }
   return { ...report, applied:true };
 }

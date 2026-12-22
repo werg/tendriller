@@ -68,7 +68,7 @@ function svg(mode) {
   const twig = 'M900,1420 C980,1340 1060,1300 1180,1290';
   const nodes = [[420, 1435], [900, 1420], [1180, 1290], [1500, 1330], [2060, 1170], [2240, 1405], [2470, 1110]];
   const leaves = [[260, 1418, -24], [640, 1455, 18], [1080, 1350, -40], [1320, 1318, 12], [1780, 1250, -32], [1960, 1435, 22], [2330, 1130, -20]];
-  const leaf = ([x, y, a], i) => `<g transform="translate(${x} ${y}) rotate(${a + (i % 2 ? 180 : 0)})"><path d="M0,0 C18,-26 58,-30 84,-6 C58,10 22,12 0,0Z" fill="${p.leaf}" stroke="${p.vineEdge}" stroke-width="4"/><path d="M4,-1 C30,-10 52,-12 78,-6" stroke="${p.vineHi}" stroke-width="2.5" fill="none" opacity=".55"/></g>`;
+  const leaf = (/** @type {number[]} */ [x, y, a], /** @type {number} */ i) => `<g transform="translate(${x} ${y}) rotate(${a + (i % 2 ? 180 : 0)})"><path d="M0,0 C18,-26 58,-30 84,-6 C58,10 22,12 0,0Z" fill="${p.leaf}" stroke="${p.vineEdge}" stroke-width="4"/><path d="M4,-1 C30,-10 52,-12 78,-6" stroke="${p.vineHi}" stroke-width="2.5" fill="none" opacity=".55"/></g>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">

@@ -45,7 +45,7 @@ permissions. A writable cache does not fix a failed download, checksum, or conne
 | Bootstrap key missing/commitment mismatch | Restore the original local key/identity records. Never generate another data key for an existing epoch/root. |
 | `waiting-admission` | Signed in and attested; no member is online to admit this device. Keep the page open (it retries) and start `tendril agent run` or open an already admitted device. A device of another account needs an invite or an administrator's Approve. |
 | `waiting-approval` | The page is in paranoid mode. An administrator approves it in **Devices and access** or with `tendril page approve <slug> <public-key>`; without flags an owner-account device is approved with the policy grant (administrator by default). |
-| `waiting-keys` | Admitted but no current epoch key yet. A member holding the key wraps it automatically when online; never paste a key into the page. |
+| `waitingForKeys` (`status.awaitingKeys`) | Admitted but no current epoch key yet. A member holding the key wraps it automatically when online; never paste a key into the page. |
 | `removed` | An administrator removed this device and rotated the key. Its earlier local data stays; it is never readmitted automatically. An administrator may Approve its next sign-in (`previously_removed`). |
 | `ADMINISTRATOR_REQUIRED` | Approve, Remove device, mode, role changes and invites need an administrator device holding the current key, or the creator agent (`tendril page …` through `tendril agent run`). |
 | `invite_invalid`, `invite_unknown`, `invite_secret_invalid` or `INVITE_LINK_INVALID` | The invite link is malformed, incomplete or for another page. Ask for a new link. |
@@ -97,7 +97,7 @@ Offline readiness requires the actual complete signed application/engine/runtime
 
 Submission resolves after local durable storage. A timeout is not proof of rejection or absence. Inspect `operations.get(id)` and `operation.inspect()`, retaining its authenticated application/author/proposal identity. `operations.retry(id)` keeps the original signer/time/core/bytes; repeat preparation only with the exact original command/input/ID when no signed record exists. Do not clear a draft before durable acknowledgment.
 
-Materialized acceptance/rejection can change after an earlier operation, missing dependency, authority evidence, schema or finality update. Inspect the latest coherent revision. Retention evidence concerns named peer storage, not execution or finality. Operational engine failure and missing keys/bodies/proof predecessors are dependencies, not fabricated SQL rejection.
+Materialized acceptance/rejection can change after an earlier operation, missing dependency, authority evidence, schema or finality update. Inspect the latest coherent revision. Operational engine failure and missing keys/bodies/proof predecessors are dependencies, not fabricated SQL rejection.
 
 ## Signed publication
 

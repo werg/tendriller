@@ -16,6 +16,8 @@ import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
 import { createSourceRepo } from '@tendriller/core/source';
 import { openPublicSource } from '@tendriller/core/log-public-source';
+
+/** A worker port, which the log owner protocol takes. @typedef {import('node:worker_threads').MessagePort & import('@chronolog/peer-session/log-service').LogOwnerPort} OwnerPort */
 import {
   checkoutSourceToDirectory, formatTendrilRemoteUrl, mirrorSourceWithGitRemote, parseTendrilRemoteUrl,
 } from '../lib/source-git.mjs';
@@ -112,7 +114,7 @@ async function sourcePage() {
   const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['source'] }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
-  const { port1, port2 } = new MessageChannel();
+  const { port1, port2 } = /** @type {{ port1: OwnerPort, port2: OwnerPort }} */ (new MessageChannel());
   const stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app) });
   const session = await connectPageOwner(port2, { applicationId: 'source-app' });
   cleanups.push(async () => { session.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
@@ -256,7 +258,7 @@ test('a pinned public source reads its log by ID and refuses a substituted genes
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   let reader;
   try {
-    const { port1, port2 } = new MessageChannel();
+    const { port1, port2 } = /** @type {{ port1: OwnerPort, port2: OwnerPort }} */ (new MessageChannel());
     const stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app) });
     const session = await connectPageOwner(port2, { applicationId: 'source-app' });
     let c;
@@ -274,10 +276,10 @@ test('a pinned public source reads its log by ID and refuses a substituted genes
     assert.equal(await createSourceRepo(reader.session).resolve('refs/heads/main'), c.commitSha);
     await assert.rejects(() => reader.session.content.put(new Uint8Array()), { code: 'PUBLIC_SOURCE_READ_ONLY' });
     const wrongLogId = '0'.repeat(64);
-    const wrongFetch = (input, init) => new URL(input).pathname.endsWith('/genesisOf')
+    const wrongFetch = async (/** @type {Parameters<typeof fetch>[0]} */ input, /** @type {RequestInit=} */ init) => new URL(/** @type {string | URL} */ (input)).pathname.endsWith('/genesisOf')
       ? new Response(encodeLogWire({ result: genesis }), { headers: { 'Content-Type': 'application/json' } })
       : fetch(input, init);
-    await assert.rejects(() => openPublicSource(url, { logId: wrongLogId, fetch: /** @type {any} */ (wrongFetch) }), { code: 'PUBLIC_LOG_GENESIS_MISMATCH' });
+    await assert.rejects(() => openPublicSource(url, { logId: wrongLogId, fetch: wrongFetch }), { code: 'PUBLIC_LOG_GENESIS_MISMATCH' });
   } finally {
     await reader?.close();
     await app.close();
@@ -315,7 +317,7 @@ test('checkout creates clean tracking repo and mirror handles --all and divergen
 
     await assert.rejects(
       () => mirrorSourceWithGitRemote(session, bare, { direction: 'both' }),
-      (/** @type {any} */ err) => err.code === 'non_fast_forward',
+      (/** @type {Error & { code?: string, status?: number }} */ err) => err.code === 'non_fast_forward',
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

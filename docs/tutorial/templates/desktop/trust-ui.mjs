@@ -18,11 +18,21 @@ import { formatDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { guestName } from './guest-name.mjs';
 import { registerTourStep } from './tour.mjs';
 
+/** @import { TrustBadge, KeyName, VerifyRun, ProofCheck, CostSnapshot } from '@tendriller/kit/helpers/trust' */
+/** @typedef {NonNullable<Parameters<typeof runVerify>[0]>} VerifyInput the Verify backend `runVerify` takes */
+/** @typedef {Parameters<typeof runCheckProof>[0]} CheckProof */
+/** What made a result: an OS run, a journal line or a file's provenance (provenance.mjs). @typedef {{ command?: string | null, cwd?: string | null, user?: string | null, author?: string | null, atMs?: number | null, exitCode?: number | null, opId?: unknown, factId?: unknown, source?: string | null, path?: string, version?: number | null, reads?: unknown, readsOver?: number | null }} ProvenanceRecord */
+/** One write of a file, as `fileHistory` lists it. @typedef {{ command?: string | null, user?: string | null, atMs?: number | null, exitCode?: number | null }} HistoryRow */
+/** What a command read, from its OS run. @typedef {{ reads: Parameters<typeof describeReads>[0], readsOver: number | null }} RunReads */
+/** A shared terminal's journal row. @typedef {{ operationId: string, opId?: string | null, factId?: unknown, command?: { cmd?: string, cwd?: string | null } | null, user?: string | null, by?: string | null, at?: number | null, result?: { exitCode?: number | null } | null }} TerminalRow */
+/** An open shared window and what its steps are attested on. @typedef {{ id: string, title: string, target?: import('@chronolog/peer-session').DemandTarget | null }} TrustWindow */
+/** @typedef {(row: TerminalRow, checking?: boolean) => TrustBadge | Promise<TrustBadge>} RowBadge */
+
 /** Sent on the document when a Verify finishes, with the run (`runVerify`'s answer) as `detail`. */
 export const TRUST_VERIFIED_EVENT = 'trust:verified';
 
 /** A name for a device key: "you" for this device, else its guest name ("Calm Otter 3f"), as others see it. */
-export function keyName(key, { me = null } = {}) {
+export function keyName(/** @type {unknown} */ key, /** @type {{ me?: string | null }} */ { me = null } = {}) {
   if (typeof key !== 'string' || !key) return 'someone';
   if (me && key === me) return 'you';
   return /^[0-9a-f]{64,}$/iu.test(key) ? guestName(key.slice(0, 4)) ?? key.slice(0, 8) : key.slice(0, 24);
@@ -35,11 +45,11 @@ registerTourStep({
   body: 'Results others signed show at once, marked "not checked". Open "Who ran what" under the shared terminal, pick a result, and press Verify: your browser runs it again and compares.',
   available: ctx => Boolean(ctx.state().shellLast),
   run: ctx => ctx.openScene('terminal'),
-  done: (_ctx, signal) => new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+  done: (_ctx, signal) => new Promise(/** @param {(value?: void) => void} resolve */ (resolve, reject) => {
     const doc = globalThis.document;
-    const onVerified = event => { if (['matched', 'overturned', 'nothing'].includes(event.detail?.outcome)) { stop(); resolve(); } };
+    const onVerified = (/** @type {Event} */ event) => { if (['matched', 'overturned', 'nothing'].includes(/** @type {CustomEvent<VerifyRun | undefined>} */ (event).detail?.outcome ?? '')) { stop(); resolve(); } };
     const stop = () => { doc.removeEventListener(TRUST_VERIFIED_EVENT, onVerified); signal?.removeEventListener?.('abort', aborted); };
-    const aborted = () => { stop(); reject(signal.reason ?? new Error('aborted')); };
+    const aborted = () => { stop(); reject(signal?.reason ?? new Error('aborted')); };
     doc.addEventListener(TRUST_VERIFIED_EVENT, onVerified);
     signal?.addEventListener?.('abort', aborted, { once: true });
   }),
@@ -70,7 +80,7 @@ const STYLE = `
 .trust-work-figures span { font-size: var(--os-text-xs); color: var(--os-muted); }
 `;
 
-function installStyle(doc) {
+function installStyle(/** @type {Document} */ doc) {
   if (doc.getElementById('trust-ui-style')) return;
   const style = doc.createElement('style');
   style.id = 'trust-ui-style';
@@ -78,23 +88,30 @@ function installStyle(doc) {
   doc.head.append(style);
 }
 
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {Document} doc
+ * @param {K} tag
+ * @param {Partial<HTMLElementTagNameMap[K]>} [props]
+ * @param {(Node | string | null | undefined)[]} [children]
+ */
 const el = (doc, tag, props = {}, children = []) => {
   const node = doc.createElement(tag);
   Object.assign(node, props);
-  node.append(...children.filter(c => c !== null && c !== undefined));
+  node.append(.../** @type {(Node | string)[]} */ (children.filter(c => c !== null && c !== undefined)));
   return node;
 };
 
 /** A badge node for `b` (a `trustBadge` result): its tone, text and, on hover and to screen readers, its detail. */
-export function trustBadgeNode(b, { doc = document } = {}) {
+export function trustBadgeNode(/** @type {TrustBadge} */ b, { doc = document } = {}) {
   const node = badge(b.text, b.tone, { title: b.detail, doc });
   node.dataset.trust = b.state;
   return node;
 }
 
 /** "14:03:12" today, else "Dec 12, 14:03". */
-export function whenText(ms, now = Date.now()) {
-  if (!Number.isFinite(ms) || ms <= 0) return 'unknown time';
+export function whenText(/** @type {number | null | undefined} */ ms, now = Date.now()) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return 'unknown time';
   const d = new Date(ms);
   return new Date(now).toDateString() === d.toDateString() ? d.toLocaleTimeString()
     : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -104,7 +121,7 @@ export function whenText(ms, now = Date.now()) {
  * Verify, with progress and a plain answer, in `host`: a button that re-runs the target's signed
  * steps in this browser (`verify()`), shows the counters as they move, and says what it found.
  * `onDone(run)` lets the caller refresh its badge.
- * @param {{ verify?: any, costs?: any, evidence?: any, signer?: any, name?: any, onDone?: (...args: any[]) => any, doc?: Document }} options
+ * @param {{ verify: VerifyInput['verify'], costs?: VerifyInput['costs'], evidence?: VerifyInput['evidence'], signer?: string | null, name?: KeyName, onDone?: (run: VerifyRun) => unknown, doc?: Document }} options
  */
 export function verifyControl({ verify, costs, evidence, signer, name, onDone = () => {}, doc = document }) {
   const progress = el(doc, 'p', { className: 'trust-progress', hidden: true });
@@ -128,7 +145,7 @@ export function verifyControl({ verify, costs, evidence, signer, name, onDone = 
 /**
  * "Check the proof again", hidden until the result's badge says it is proved: checks the proofs
  * behind it once more in this browser (`checkProof()`) and says whether they hold.
- * @param {{ checkProof?: any, onDone?: (...args: any[]) => any, doc?: Document }} options
+ * @param {{ checkProof: CheckProof, onDone?: (run: ProofCheck) => unknown, doc?: Document }} options
  */
 export function checkProofControl({ checkProof, onDone = () => {}, doc = document }) {
   const progress = el(doc, 'p', { className: 'trust-progress', hidden: true });
@@ -161,12 +178,26 @@ export function checkProofControl({ checkProof, onDone = () => {}, doc = documen
  * - `history()`: the file's earlier writes (provenance.mjs `fileHistory`), or null for none
  * - `reads()`: what the command read (`{ reads, readsOver }` from its OS run), read when asked
  * - `window`: the window id for the moment link; `onJump(link)` opens it (else the link navigates)
+ * @param {object} options
+ * @param {string} [options.title]
+ * @param {ProvenanceRecord | null} options.record
+ * @param {(checking?: boolean) => TrustBadge | Promise<TrustBadge>} options.badgeOf
+ * @param {VerifyInput['verify'] | null} [options.verify]
+ * @param {CheckProof | null} [options.checkProof]
+ * @param {VerifyInput['costs']} [options.costs]
+ * @param {VerifyInput['evidence']} [options.evidence]
+ * @param {(() => Promise<HistoryRow[] | readonly HistoryRow[] | null>) | null} [options.history]
+ * @param {(() => unknown) | null} [options.reads] resolves to `RunReads`, or null when no longer kept
+ * @param {string | null} [options.window]
+ * @param {((link: NonNullable<ReturnType<typeof resultMoment>>) => unknown) | null} [options.onJump]
+ * @param {KeyName} [options.name]
+ * @param {Document} [options.doc]
  */
 export function openProvenance({ title = 'Where this came from', record, badgeOf, verify = null, checkProof = null, costs, evidence, history = null, reads = null,
-  window: windowId = null, onJump = null, name, doc = document }) {
+  window: windowId = null, onJump = null, name = keyName, doc = document }) {
   installStyle(doc);
   const facts = el(doc, 'dl', { className: 'trust-facts' });
-  const fact = (label, value, code = false) => {
+  const fact = (/** @type {string} */ label, /** @type {unknown} */ value, code = false) => {
     if (value === null || value === undefined || value === '') return;
     facts.append(el(doc, 'dt', { textContent: label }), el(doc, 'dd', {}, [code ? el(doc, 'code', { textContent: String(value) }) : String(value)]));
   };
@@ -177,12 +208,12 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
   } else if (record) fact('Made by', madeByText(record));
   fact('Who', record?.user ?? (record?.author ? name(record.author) : null));
   fact('When', record?.atMs ? whenText(record.atMs) : null);
-  if (Number.isInteger(record?.exitCode)) fact('Ended', record.exitCode === 0 ? 'successfully' : `with exit code ${record.exitCode}`);
+  if (Number.isInteger(record?.exitCode)) fact('Ended', record?.exitCode === 0 ? 'successfully' : `with exit code ${record?.exitCode}`);
 
   const badgeHost = el(doc, 'div');
   const detail = el(doc, 'p', { className: 'trust-detail' });
   const proof = checkProof ? checkProofControl({ checkProof, doc, onDone: () => void refresh().catch(() => {}) }) : null;
-  const show = b => {
+  const show = (/** @type {TrustBadge} */ b) => {
     badgeHost.replaceChildren(trustBadgeNode(b, { doc }));
     detail.textContent = b.detail;
     if (proof) proof.button.hidden = !b.canCheckProof;
@@ -193,6 +224,7 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
   void refresh().catch(() => {});
 
   const actions = el(doc, 'div', { className: 'trust-actions' });
+  /** @type {HTMLElement | null} */
   let progressEl = null;
   if (proof) actions.append(proof.button);
   if (verify) {
@@ -213,7 +245,7 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
     const open = button('What it read', { variant: 'ghost', size: 'sm', doc, title: 'Every drive path the command looked up, and what it found there', onClick: async () => {
       open.disabled = true;
       historyHost.replaceChildren(el(doc, 'p', { className: 'trust-progress', textContent: 'Reading what it read…' }));
-      const run = await Promise.resolve().then(reads).catch(() => null);
+      const run = /** @type {RunReads | null} */ (await Promise.resolve().then(reads).catch(() => null));
       if (!run) { historyHost.replaceChildren(el(doc, 'p', { className: 'trust-progress', textContent: 'What it read could not be found here: the OS keeps only its latest runs.' })); return; }
       const { summary, rows } = describeReads(run.reads, { readsOver: run.readsOver });
       const list = el(doc, 'ul', { className: 'trust-list' });
@@ -250,14 +282,14 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
  * (provenance.mjs `source: 'direct'`) was a direct save, or a command older than the results the OS
  * keeps: the entry cannot tell which, so neither is claimed.
  */
-export function madeByText(record) {
+export function madeByText(/** @type {Pick<ProvenanceRecord, 'source'> | null | undefined} */ record) {
   return record?.source === 'direct'
     ? 'a direct save (the Files app or an app), or a command older than the runs the OS keeps'
     : 'unknown: this browser has not been told which command';
 }
 
 /** A file's writes, newest first: command, who, when. */
-export function historyList(rows, { doc = document } = {}) {
+export function historyList(/** @type {readonly HistoryRow[]} */ rows, { doc = document } = {}) {
   const list = el(doc, 'ol', { className: 'trust-list' });
   list.setAttribute('aria-label', 'Versions of this file, newest first');
   for (const row of rows) {
@@ -274,8 +306,8 @@ export function historyList(rows, { doc = document } = {}) {
  * kept result as a button that opens its provenance. `rows()` gives the terminal's journal rows,
  * `badgeOf(row, checking)` a row's badge, `open(row)` its provenance. Call `update()` when rows
  * change; it reads the badge only while the strip is shown.
- * @param {any} host
- * @param {{ rows?: any, badgeOf?: any, open?: any, visible?: (...args: any[]) => any, doc?: Document }} options
+ * @param {HTMLElement} host
+ * @param {{ rows: () => readonly TerminalRow[], badgeOf: RowBadge, open: (row: TerminalRow) => unknown, visible?: () => unknown, doc?: Document }} options
  */
 export function mountTrustStrip(host, { rows, badgeOf, open, visible = () => true, doc = document }) {
   installStyle(doc);
@@ -301,7 +333,9 @@ export function mountTrustStrip(host, { rows, badgeOf, open, visible = () => tru
   all.dataset.action = 'trust-who';
   strip.append(latest, all);
   host.append(strip);
-  let shownFor = null, seq = 0;
+  /** @type {string | null} */
+  let shownFor = null;
+  let seq = 0;
   async function update() {
     const row = rows().at(-1);
     strip.hidden = !row;
@@ -325,7 +359,7 @@ export function mountTrustStrip(host, { rows, badgeOf, open, visible = () => tru
  * "What my browser did": this session's counters in plain words, and each open window's steps by
  * how they are known. Read every `intervalMs` while the dialog is open, never otherwise.
  * `windows()` gives `[{ id, title, target }]`; `attestation(target)` the window's evidence.
- * @param {{ costs?: any, attestation?: any, windows?: (...args: any[]) => any, name?: any, intervalMs?: number, onFigures?: (...args: any[]) => any, doc?: Document }} options
+ * @param {{ costs: () => Promise<CostSnapshot | null>, attestation: (target: NonNullable<TrustWindow['target']>) => unknown, windows?: () => readonly TrustWindow[], name?: KeyName, intervalMs?: number, onFigures?: (figures: ReturnType<typeof explainCosts>['figures'] | null) => unknown, doc?: Document }} options
  */
 export function openBrowserWork({ costs, attestation, windows = () => [], name, intervalMs = 1500, onFigures = () => {}, doc = document }) {
   installStyle(doc);
@@ -336,8 +370,10 @@ export function openBrowserWork({ costs, attestation, windows = () => [], name, 
   perWindow.setAttribute('aria-label', 'Open windows');
   const note = el(doc, 'p', { className: 'trust-detail', textContent:
     'Your browser is lazy: it downloads only what you look at, trusts signed steps from others without running them, and runs a step itself only when you act on it or press Verify.' });
-  let timer = null, stopped = false;
-  const figure = (value, label, format = v => String(v)) => el(doc, 'div', {}, [el(doc, 'b', { textContent: value === null ? '–' : format(value) }), el(doc, 'span', { textContent: label })]);
+  /** @type {ReturnType<typeof setInterval> | undefined} */
+  let timer;
+  let stopped = false;
+  const figure = (/** @type {number | null | undefined} */ value, /** @type {string} */ label, /** @type {(value: number) => string} */ format = v => String(v)) => el(doc, 'div', {}, [el(doc, 'b', { textContent: value === null || value === undefined ? '–' : format(value) }), el(doc, 'span', { textContent: label })]);
   async function read() {
     const snapshot = await costs().catch(() => null);
     if (stopped) return;
@@ -348,6 +384,7 @@ export function openBrowserWork({ costs, attestation, windows = () => [], name, 
       figure(f.downloaded, 'downloaded', formatBytes), figure(f.fetches, 'downloads'), figure(f.programs, 'programs started'),
       figure(f.ranHere, 'steps ran here'), figure(f.trusted, 'signed steps trusted'), figure(f.checked, 'steps checked'),
       figure(f.proved, 'steps proved (zk)'), figure(f.overturned, 'overturned'));
+    /** @type {HTMLElement[]} */
     const items = [];
     for (const w of windows()) {
       const a = w.target ? await Promise.resolve(attestation(w.target)).catch(() => null) : null;
@@ -384,7 +421,7 @@ export const COACH_TEXT = 'See what your browser ran, trusted and checked — op
  * run printed: changed afterwards, or another run's), `unchecked` (a plot is not on this drive
  * yet) or `pending` (the run has no reply yet); null leaves `b` as it is.
  */
-export function runOutput(b, output, who = null) {
+export function runOutput(/** @type {TrustBadge} */ b, /** @type {'matches' | 'earlier' | 'differs' | 'unchecked' | 'pending' | null | undefined} */ output, /** @type {string | null} */ who = null) {
   if (!output) return b;
   const theirs = who ? `${who}'s run` : 'the run';
   if (output === 'differs') {
@@ -405,52 +442,61 @@ export function runOutput(b, output, who = null) {
 }
 
 /**
- * @param {{ session?: any, demand?: any, windows?: (...args: any[]) => any, doc?: Document }} options
+ * @param {{ session: () => import('./page.mjs').DesktopSession | null | undefined, demand: import('@tendriller/kit/helpers/demand').Demand, windows?: () => readonly TrustWindow[], doc?: Document }} options
  */
 export function createDesktopTrust({ session, demand, windows = () => [], doc = document }) {
   const me = () => session()?.publicKeyHex ?? null;
-  let tray = null, coach = null, coachKeys = null;
+  /** @type {HTMLButtonElement | null} */
+  let tray = null;
+  /** @type {HTMLDivElement | null} */
+  let coach = null;
+  /** @type {((event: KeyboardEvent) => void) | null} */
+  let coachKeys = null;
   const coachSeen = () => { try { return globalThis.localStorage?.getItem(COACH_SEEN) === '1'; } catch { return true; } };
-  function closeCoach(remember) {
+  function closeCoach(/** @type {boolean} */ remember) {
     if (remember) { try { globalThis.localStorage?.setItem(COACH_SEEN, '1'); } catch { /* Private mode: this view only */ } }
     if (coachKeys) doc.removeEventListener('keydown', coachKeys);
     coachKeys = null;
     coach?.remove();
     coach = null;
   }
-  const name = key => keyName(key, { me: me() });
+  const name = (/** @type {string} */ key) => keyName(key, { me: me() });
+  /** @type {Set<string>} */
   const submitted = new Set();
   const osTarget = { topic: OS_TOPIC };
-  const backend = { costs: () => demand.costs(), evidence: () => demand.evidence(), name, doc };
-  const isFact = id => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id);
+  // Every backend's costs answers with a promise
+  const costs = () => /** @type {Promise<CostSnapshot>} */ (demand.costs());
+  const evidence = () => /** @type {ReturnType<NonNullable<VerifyInput['evidence']>>} */ (demand.evidence());
+  const backend = { costs, evidence, name, doc };
+  const isFact = (/** @type {unknown} */ id) => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id);
   // A result's own fact (`resultFact`: its factId) when it names one and the session answers per fact;
   // else no evidence: it reads "Signed by …, not checked". A topic's counts are every step in the
   // topic, so they would mark a result by others' steps ("ran in your browser" for a run this
   // browser took from a checkpoint). Verify still runs the topic's checks (`targetOf`).
   // Callers pass the fact id, never the write's opId.
-  const perFact = id => isFact(id) && typeof demand.factAttestation === 'function';
-  const evidenceOf = id => (perFact(id) ? Promise.resolve().then(() => demand.factAttestation(id)).catch(() => null) : Promise.resolve(null));
-  const targetOf = id => (perFact(id) ? { factId: id } : osTarget);
-  const verifyOf = id => () => demand.verify(targetOf(id));
-  const checkProofOf = id => (typeof demand.checkProof === 'function' ? () => demand.checkProof(targetOf(id)) : null);
+  const perFact = (/** @type {unknown} */ id) => isFact(id) && typeof demand.factAttestation === 'function';
+  const evidenceOf = (/** @type {unknown} */ id) => (perFact(id) ? Promise.resolve().then(() => demand.factAttestation(/** @type {string} */ (id))).catch(() => null) : Promise.resolve(null));
+  const targetOf = (/** @type {unknown} */ id) => (perFact(id) ? { factId: /** @type {string} */ (id) } : osTarget);
+  const verifyOf = (/** @type {unknown} */ id) => () => demand.verify(targetOf(id));
+  const checkProofOf = (/** @type {unknown} */ id) => (typeof demand.checkProof === 'function' ? () => /** @type {ReturnType<CheckProof>} */ (demand.checkProof(targetOf(id))) : null);
 
   /** What one run read (`{ reads, readsOver }`), from the OS's kept result for its write (`opId`); null when no longer kept. */
-  const runReadsOf = async opId => {
-    const found = await session()?.query(OS_TOPIC, { query: 'result', opId });
+  const runReadsOf = async (/** @type {unknown} */ opId) => {
+    const found = /** @type {{ result?: Partial<RunReads> | null } | null | undefined} */ (await session()?.query(OS_TOPIC, { query: 'result', opId }));
     return found?.result ? { reads: found.result.reads ?? null, readsOver: found.result.readsOver ?? null } : null;
   };
 
   /** A terminal row's badge: signed by its user, from its own fact's evidence; this tab's own runs ran here. */
-  const rowBadge = async (row, checking = false) => trustBadge({
+  const rowBadge = async (/** @type {TerminalRow} */ row, checking = false) => trustBadge({
     signer: row.user ?? null, signerKey: row.by ?? null, mine: submitted.has(row.operationId), checking,
     attestation: await evidenceOf(resultFact(row)),
   }, { name });
 
-  function openRow(row, windowId = null) {
+  function openRow(/** @type {TerminalRow} */ row, /** @type {string | null} */ windowId = null) {
     const record = { command: row.command?.cmd ?? null, cwd: row.command?.cwd ?? null, user: row.user ?? null, atMs: row.at ?? null,
       exitCode: row.result?.exitCode ?? null, opId: row.opId ?? null, factId: resultFact(row), source: 'command' };
     const mine = submitted.has(row.operationId);
-    return openProvenance({ title: 'Where this result came from', record, badgeOf: checking => rowBadge(row, checking),
+    return openProvenance({ title: 'Where this result came from', record, badgeOf: (/** @type {boolean | undefined} */ checking) => rowBadge(row, checking),
       verify: mine ? null : verifyOf(record.factId), checkProof: mine ? null : checkProofOf(record.factId), window: windowId,
       reads: isFact(row.opId) && session() ? () => runReadsOf(row.opId) : null, ...backend });
   }
@@ -463,22 +509,22 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
      * (`factId`), and how the cell's output compares with the run's reply (`output`, `runOutput`).
      * Never another run's: a topic's counts are not.
      */
-    runBadge: async ({ signer = null, signerKey = null, mine = false, factId = null, output = null } = {}) => {
+    runBadge: async (/** @type {{ signer?: string | null, signerKey?: string | null, mine?: boolean, factId?: unknown, output?: Parameters<typeof runOutput>[1] }} */ { signer = null, signerKey = null, mine = false, factId = null, output = null } = {}) => {
       const who = signer ?? (signerKey ? name(signerKey) : null);
       return runOutput(trustBadge({ signer: who, signerKey, mine, attestation: await evidenceOf(factId) }, { name }), output, who);
     },
     /** This tab submitted `operationId` (its device ran it). */
-    submitted: operationId => { submitted.add(operationId); },
+    submitted: (/** @type {string} */ operationId) => { submitted.add(operationId); },
     /** The strip under a shared terminal; `rows()` its journal rows. Returns `{ update }`. */
-    shellStrip(host, { rows, windowId, visible }) {
+    shellStrip(/** @type {HTMLElement} */ host, /** @type {{ rows: () => readonly TerminalRow[], windowId?: string | null, visible?: () => unknown }} */ { rows, windowId, visible }) {
       return mountTrustStrip(host, { rows, visible, doc, badgeOf: row => rowBadge(row), open: row => openRow(row, windowId) });
     },
     /** "Where from?" for a drive path: read on click only (the provenance module loads then too). */
-    async openFile(path) {
+    async openFile(/** @type {string} */ path) {
       const s = session();
       if (!s) return null;
       const { pathProvenance, fileHistory } = await import('@chronolog/wasm-os/provenance');
-      const query = (topic, input) => s.query(topic, input);
+      const query = (/** @type {string} */ topic, /** @type {unknown} */ input) => s.query(topic, input);
       const record = await pathProvenance(query, path, { os: OS_TOPIC }).catch(() => null);
       if (!record) {
         const { dialog } = openDialog({ title: 'Where this file came from', body: [el(doc, 'p', { textContent: 'This file is not in the shared drive, or it has not reached this browser yet.' })], doc });
@@ -486,21 +532,22 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
       }
       const mine = record.author !== null && record.author === me();
       const byCommand = record.source === 'command';
-      const badgeOf = async checking => trustBadge({ signer: record.user ?? (record.author ? name(record.author) : null), signerKey: record.author, mine, checking,
+      const badgeOf = async (/** @type {boolean | undefined} */ checking) => trustBadge({ signer: record.user ?? (record.author ? name(record.author) : null), signerKey: record.author, mine, checking,
         // A direct save is a signed write every replica folds (its fact has no step: "Signed by");
         // a command's run reads its own fact's evidence
         attestation: await evidenceOf(resultFact(record)) }, { name });
       return openProvenance({ title: 'Where this file came from', record, badgeOf, verify: byCommand && !mine ? verifyOf(resultFact(record)) : null,
         checkProof: byCommand && !mine ? checkProofOf(resultFact(record)) : null,
-        history: () => fileHistory(query, path, { os: OS_TOPIC }),
-        reads: byCommand ? async () => ({ reads: record.reads ?? null, readsOver: record.readsOver ?? null }) : null, ...backend });
+        history: () => /** @type {Promise<HistoryRow[]>} unreadable runs are filtered out */ (fileHistory(query, path, { os: OS_TOPIC })),
+        // provenance.mjs types the reads as strings; the OS keeps what it found at each path (os-topic.mjs)
+        reads: byCommand ? async () => ({ reads: /** @type {RunReads['reads']} */ (/** @type {unknown} */ (record.reads ?? null)), readsOver: record.readsOver ?? null }) : null, ...backend });
     },
     /**
      * A compile this browser made, against the build claimed for the same inputs (build-note.mjs
      * `compileNote({ claims, onBuild })`: `{ sha256, claimed, path, claimers? }`): "Your build of
      * hello matches Ada's bit for bit (SHA-256 …)", or the difference. Returns the `buildMatch`.
      */
-    onBuild(build) {
+    onBuild(/** @type {Parameters<typeof buildMatch>[0]} */ build) {
       const match = buildMatch(build, { name });
       if (!match || match.state === 'alone') return match;
       toast(match.text, { tone: match.state === 'matches' ? 'ok' : 'danger', duration: 8000, doc });
@@ -514,18 +561,20 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
      */
     trayButton() {
       if (tray) return tray;
-      const show = figures => {
+      const show = (/** @type {ReturnType<typeof explainCosts>['figures'] | null} */ figures) => {
+        // Runs only once the tray button exists
+        const shield = /** @type {HTMLButtonElement} */ (tray);
         const state = figures === null ? 'warn' : figures?.overturned ? 'danger' : '';
-        if ((tray.dataset.trust ?? '') === state) return;
-        if (state) tray.dataset.trust = state; else delete tray.dataset.trust;
-        tray.title = state === 'danger' ? `Verified locally · ${figures.overturned} signed step${figures.overturned === 1 ? '' : 's'} turned out wrong when checked`
+        if ((shield.dataset.trust ?? '') === state) return;
+        if (state) shield.dataset.trust = state; else delete shield.dataset.trust;
+        shield.title = state === 'danger' ? `Verified locally · ${figures?.overturned} signed step${figures?.overturned === 1 ? '' : 's'} turned out wrong when checked`
           : state === 'warn' ? 'Verified locally · this browser cannot count its checks yet'
             : 'Verified locally: what this browser downloaded, ran, trusted and checked';
       };
-      const peek = () => { void Promise.resolve().then(() => demand.costs()).then(c => show(c ? explainCosts(c).figures : null)).catch(() => show(null)); };
+      const peek = () => { void Promise.resolve().then(costs).then(c => show(c ? explainCosts(c).figures : null)).catch(() => show(null)); };
       tray = button('', { variant: 'ghost', size: 'sm', doc, label: 'Verified locally',
         title: 'Verified locally: what this browser downloaded, ran, trusted and checked', onClick: () => { closeCoach(true); openBrowserWork({
-          costs: () => demand.costs(), attestation: target => demand.attestation(target), windows, name, onFigures: show, doc }); } });
+          costs, attestation: (/** @type {NonNullable<TrustWindow['target']>} */ target) => demand.attestation(target), windows, name, onFigures: show, doc }); } });
       tray.id = 'sb-browser-work';
       tray.addEventListener('pointerenter', peek);
       tray.addEventListener('focus', peek);
@@ -545,14 +594,15 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
     coachTray() {
       // Automated browsers (navigator.webdriver) get no onboarding overlay over the windows they drive
       if (!tray?.isConnected || coach || coachSeen() || globalThis.navigator?.webdriver) return null;
-      const rect = tray.getBoundingClientRect();
+      const shield = tray;
+      const rect = shield.getBoundingClientRect();
       if (!rect.width) return null;
       coach = el(doc, 'div', { className: 'sb-coach' });
       coach.setAttribute('role', 'dialog');
       coach.setAttribute('aria-label', 'Verified locally');
       const text = el(doc, 'p', { textContent: COACH_TEXT });
       const actions = el(doc, 'div', { className: 'sb-coach-actions' }, [
-        button('Show me', { variant: 'ghost', size: 'sm', doc, onClick: () => tray.click() }),
+        button('Show me', { variant: 'ghost', size: 'sm', doc, onClick: () => tray?.click() }),
         button('Got it', { size: 'sm', doc, onClick: () => closeCoach(true) }),
       ]);
       coach.append(text, actions);
@@ -569,12 +619,12 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
         const inside = coach.contains(doc.activeElement);
         if (inside) event.stopPropagation();
         closeCoach(true);
-        if (inside) tray.focus();
+        if (inside) shield.focus();
       };
       doc.addEventListener('keydown', coachKeys);
       (doc.getElementById('computer-chassis') ?? doc.body).append(coach);
       // Any click elsewhere puts it away for this visit; only Got it or the shield remember it
-      const away = event => { if (!coach?.contains(event.target)) closeCoach(false); };
+      const away = (/** @type {Event} */ event) => { if (!coach?.contains(/** @type {Node | null} */ (event.target))) closeCoach(false); };
       doc.addEventListener('pointerdown', away, { capture: true, once: true });
       return coach;
     },

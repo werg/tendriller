@@ -46,6 +46,7 @@ import { connectOrStartNativeSession } from '../../session/native.mjs';
 import { exportSourceHandoff } from '../../tools/cli/lib/handoff.mjs';
 import { createServerlessHostAdapter } from '../../contract/serverless.mjs';
 import { handleStdioMcpMessage } from '../../tools/cli/lib/mcp-stdio.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -71,7 +72,7 @@ test('shared release verifier enforces hashes, redirect allowlists, and nondestr
   const downloader = createReleaseDownloader('https://github.com/werg/tendriller/releases/download/source-' + 'a'.repeat(40), {
     fetcher: async url => {
       if (url.includes('github.com')) return new Response(null, { status: 302, headers: { location: 'https://release-assets.githubusercontent.com/kit.tgz' } });
-      return new Response(/** @type {any} */ (archive), { status: 200, headers: { 'content-length': String(archive.byteLength) } });
+      return new Response(archive, { status: 200, headers: { 'content-length': String(archive.byteLength) } });
     },
   });
   const verified = await downloader.download('kit.tgz', hash, archive.byteLength, true);
@@ -96,7 +97,7 @@ test('shared release verifier enforces hashes, redirect allowlists, and nondestr
 
 test('capability probe reports structured runtime, storage, IPC, proxy, and unknown network fields', async t => {
   const dir = tempDir(t, 'tendriller-probe-');
-  const report = /** @type {any} */ (await probeCapabilities({ projectPath: dir, checkNetwork: false }));
+  const report = (await probeCapabilities({ projectPath: dir, checkNetwork: false }));
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.runtime.wasm, true);
   assert.equal(report.storage.writableProjectPath, true);
@@ -134,12 +135,12 @@ test('standalone zero-dependency bootstrapper probes, extracts nondestructively,
   assert.equal(readFileSync(join(projectDir, '.tendriller/handle.json'), 'utf8'), '{"keep":true}');
 
   // A profile option no longer exists, and an unknown option is refused, never ignored.
-  assert.throws(() => execFileSync(process.execPath, [bootstrap, '--probe-only', '--profile', 'events-full'], { encoding: 'utf8', stdio: 'pipe' }), (/** @type {any} */ error) => error.status !== 0);
+  assert.throws(() => execFileSync(process.execPath, [bootstrap, '--probe-only', '--profile', 'events-full'], { encoding: 'utf8', stdio: 'pipe' }), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.status !== 0);
 
   // Tampered hash exits with semantic code 3 (INTEGRITY_FAILURE).
   assert.throws(() => execFileSync(process.execPath, [
     bootstrap, '--archive-file', kitPath, '--expected-sha256', '0'.repeat(64), '--project', projectDir,
-  ], { encoding: 'utf8' }), (/** @type {any} */ error) => error.status === 3);
+  ], { encoding: 'utf8' }), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.status === 3);
 });
 
 test('the bootstrapper (the npm kit route) refuses a Node older than 24 before touching the project', t => {
@@ -179,7 +180,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   // The page's log, and one identity every owner of this profile reopens (a fresh device store each)
   const log = await import('@chronolog/peer-session/log-service');
   const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
-  const { connectPageOwner } = /** @type {any} */ (await import('../../session/native.mjs'));
+  const { connectPageOwner } = (await import('../../session/native.mjs'));
   const host = new log.LogService({ identity: log.createLogIdentity(), store: new log.MemoryBytesStore() });
   const identity = log.createLogIdentity();
   const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'values', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['values'] }] });
@@ -191,7 +192,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   assert.equal((await setup.bindTopic({ domain: 'values', topic: 'values', module, initialState: [] })).ok, true);
   const appId = genesis.logId;
   let opened = 0;
-  /** @type {any} a stand-in owner: the page session over an in-memory host */
+    /** @type {any} any: a deliberately partial owner, the page session over an in-memory host */
   const openOwner = async () => {
     opened++;
     const app = await log.LogApplicationSession.open({ genesis, identity, host, store: new log.MemoryBytesStore(), syncIntervalMs: 0 });
@@ -217,7 +218,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
 
   // 2. Concurrent shared callers over loopback-tcp with verbatim operationId preservation
   const sharedDir = join(dir, 'shared');
-  const [first, second] = /** @type {any[]} */ (await Promise.all([
+  const [first, second] = (await Promise.all([
     connectOrStartNativeSession({
       directory: sharedDir, profileId: 'p1', openOwner, connect,
       applicationId: appId, preferredTransport: 'loopback-tcp',
@@ -229,10 +230,12 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   ]));
   assert.equal([first.startedSupervisor, second.startedSupervisor].filter(Boolean).length, 1);
   assert.equal(first.session.identity.publicKey,second.session.identity.publicKey);
-  const operation=await first.session.command('add',{a:42},{operationId:'my-verbatim-op-42'});
+  // The owner serves a definition, so its session is the bound one of `connectPageOwner`'s two
+  const commands=/** @type {typeof first.session & Pick<import('@chronolog/peer-session').BoundApplicationSession,'command'>} */ (first.session);
+  const operation=await commands.command('add',{a:42},{operationId:'my-verbatim-op-42'});
   assert.equal(operation.stored,true);assert.equal((await operation.materialized()).outcome,'accepted');
   assert.equal((await operation.inspect()).operationId,'my-verbatim-op-42');
-  assert.equal((await second.session.query('list',null)).value.count,1);
+  assert.equal(/** @type {{ value: { count: number } }} */ (await second.session.query('list',null)).value.count,1);
   assert.equal(opened,2,'one explicit bounded owner plus exactly one shared retained owner');
   const owner = first.startedSupervisor ? first : second;
   const peer = first.startedSupervisor ? second : first;
@@ -256,10 +259,10 @@ test('source handoff blocks secrets and excludes device state', async t => {
 
 });
 
-test('local Stdio MCP batch acknowledges locally stored operations without conflating materialization or peer retention', { timeout: 30_000 }, async t => {
+test('local Stdio MCP batch acknowledges locally stored operations without conflating them with materialization', { timeout: 30_000 }, async t => {
   const host=pageLogHost();t.after(()=>host.close());
   const session=pageClient(await host.open({definition,...reducerOpts}),definition);
-  const pages={list:async()=>[{slug:'notes'}],open:async page=>{assert.equal(page,'notes');return {session};}};
+  const pages={list:async()=>[{slug:'notes',id:'notes'}],open:async page=>{assert.equal(page,'notes');return {session,detach:async()=>{}};}};
   {
     const init=await handleStdioMcpMessage(pages,{jsonrpc:'2.0',id:1,method:'initialize',params:{}});
     assert.equal(init.result.serverInfo.name,'tendriller-local-stdio');
@@ -267,14 +270,14 @@ test('local Stdio MCP batch acknowledges locally stored operations without confl
       {command:'add',input:{a:1},operationId:'stdio-1'},{command:'add',input:{a:2},operationId:'stdio-2'},
     ]}}});
     assert.equal(batch.result.structuredContent.results.length,2);
-    for(const result of batch.result.structuredContent.results){assert.equal(result.stored,true);assert.equal(result.finalized,false);assert.deepEqual(result.retained,[]);}
+    for(const result of batch.result.structuredContent.results){assert.equal(result.stored,true);assert.equal(result.finalized,false);}
     for(const id of ['stdio-1','stdio-2'])assert.equal((await(await session.operations.get(id)).materialized()).outcome,'accepted');
     assert.equal((await session.query('list',null)).value.count,2);
   }
 });
 test('ServerlessHostAdapter acknowledges stored operations with independent facts and reads them back', async () => {
   const ops = new Map(), id = '33'.repeat(32);
-  const inspection = (operationId, input) => ({ applicationId: id, author: 'author', opId: 'p'.repeat(64), operationId, stored: true, pending: 'materializer', materialized: null, retained: [], finalized: false, excluded: false, input });
+  const inspection = (operationId, input) => ({ applicationId: id, author: 'author', opId: 'p'.repeat(64), operationId, stored: true, pending: 'materializer', materialized: null, finalized: false, excluded: false, input });
   const fakeSession = {
     applicationId: id, identity: { publicKey: '44'.repeat(1952) }, status: { canAuthor: true },
     async query() { return { applicationId: id, revision: { digest: 'a'.repeat(64) }, value: { count: ops.size } }; },
@@ -285,7 +288,7 @@ test('ServerlessHostAdapter acknowledges stored operations with independent fact
   const adapter = createServerlessHostAdapter({
     applicationId: id, withLock: (_id, work) => work(), retainTask: () => {},
     storage: { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, list: async () => [...kv.keys()] },
-    authorize: req => req.headers.get('Authorization') === 'Bearer ok', openSession: async () => ({ session: /** @type {any} */ (fakeSession) }),
+    authorize: req => req.headers.get('Authorization') === 'Bearer ok', openSession: async () => fake({ session: fakeSession }),
   });
   const url = path => `https://worker.test/v1/apps/${id}${path}`, headers = { Authorization: 'Bearer ok', 'Content-Type': 'application/json' };
   assert.equal((await adapter.handleRequest(new Request(url('/health')))).status, 401);

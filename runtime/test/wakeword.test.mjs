@@ -1,20 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "../../scripts/lib/esbuild.mjs";
+import { fake } from '../../scripts/test/helpers/fake.mjs';
+
+/** The handlers the code under test sets on these fakes. @typedef {{ onstart?: () => void, onend?: () => void, onresult?: (event: object) => void, onerror?: (event: object) => void }} Handlers */
 
 const compiled = await build({ entryPoints: [new URL("../src/voice/wakeword.ts", import.meta.url).pathname],
   bundle: true, format: "esm", platform: "node", write: false });
 const { WakeWordCapture, matchWakePhrase } = await import(
   "data:text/javascript;base64," + Buffer.from(compiled.outputFiles[0].text).toString("base64"));
 
+/** A recognizer fake with only the members its test reaches. @returns {NonNullable<Window['SpeechRecognition']>} */
+const recognition = (/** @type {object} */ constructor) => /** @type {NonNullable<Window['SpeechRecognition']>} */ (constructor);
+
 function env({ local = true } = {}) {
   const instances = [];
   let visibility = "visible";
   let outputSpeaking = false;
-  globalThis.window = /** @type {any} */ (new EventTarget());
+  Object.assign(globalThis, { window: new EventTarget() });
   window.setTimeout = setTimeout;
   window.clearTimeout = clearTimeout;
-  globalThis.document = /** @type {any} */ (new EventTarget());
+  globalThis.document = fake(new EventTarget());
   Object.defineProperty(document, "visibilityState", { get: () => visibility, configurable: true });
   class FakeRecognition {
     processLocally = false;
@@ -22,23 +28,21 @@ function env({ local = true } = {}) {
     interimResults = true;
     results = [];
     constructor() { instances.push(this); }
-    start() { this.started = true; /** @type {any} */ (this).onstart?.(); }
-    abort() { this.aborted = true; /** @type {any} */ (this).onend?.(); }
+    start() { this.started = true; /** @type {Handlers} */ (this).onstart?.(); }
+    abort() { this.aborted = true; /** @type {Handlers} */ (this).onend?.(); }
     heard(transcript) {
       const resultIndex = this.results.length;
       this.results.push({ isFinal: true, 0: { transcript } });
-      /** @type {any} */ (this).onresult?.({ resultIndex, results: this.results });
+      /** @type {Handlers} */ (this).onresult?.({ resultIndex, results: this.results });
     }
-    error(error) { /** @type {any} */ (this).onerror?.({ error }); /** @type {any} */ (this).onend?.(); }
+    error(error) { /** @type {Handlers} */ (this).onerror?.({ error }); /** @type {Handlers} */ (this).onend?.(); }
   }
   // Simulate a browser without support for on-device recognition.
   class BrowserOnly extends FakeRecognition {
     constructor() { super(); delete this.processLocally; }
   }
-  const factory = /** @type {any} */ (local ? FakeRecognition : BrowserOnly);
-  factory.available = async () => "downloadable";
-  factory.install = async () => true;
-  window.SpeechRecognition = factory;
+  const factory = Object.assign(local ? FakeRecognition : BrowserOnly, { available: async () => "downloadable", install: async () => true });
+  window.SpeechRecognition = recognition(factory);
   const states = [], wakes = [], commands = [];
   const capture = new WakeWordCapture({
     onState: (state, detail) => states.push({ state, detail }),
@@ -139,7 +143,7 @@ test("browser language pack availability can be checked and explicitly installed
 
 test("recognizer construction failure leaves the microphone off", () => {
   const { capture, states } = env();
-  window.SpeechRecognition = class { constructor() { throw new Error("browser unavailable"); } };
+  window.SpeechRecognition = recognition(class { constructor() { throw new Error("browser unavailable"); } });
   assert.equal(capture.start({ phrase: "Hey Tendril", lang: "en-US", mode: "browser" }), false);
   assert.equal(capture.running, false);
   assert.equal(states.at(-1).state, "error");
@@ -160,12 +164,12 @@ test("prefixed browser recognition is explicit and never used for local mode", (
 
 test("a browser that ignores processLocally cannot silently send audio to its provider", () => {
   const { capture, states } = env(); let starts = 0;
-  window.SpeechRecognition = class {
+  window.SpeechRecognition = recognition(class {
     get processLocally() { return false; }
     set processLocally(_value) {}
     start() { starts++; }
     abort() {}
-  };
+  });
   assert.equal(capture.start({ phrase: "Hey Tendril", lang: "en-US", mode: "local" }), false);
   assert.equal(starts, 0); assert.match(states.at(-1).detail, /could not enable on-device/);
 });
@@ -182,8 +186,8 @@ test("invalid phrases and language tags do not start a recognizer", () => {
 test("startup and overall session deadlines stop without a recognition result", () => {
   const { capture, states, instances } = env();
   const timers = new Map(); let serial = 0;
-  window.setTimeout = /** @type {any} */ ((callback, ms) => { const id = ++serial; timers.set(id, { callback, ms }); return id; });
-  window.clearTimeout = id => timers.delete(id);
+  Object.assign(window, { setTimeout: (callback, ms) => { const id = ++serial; timers.set(id, { callback, ms }); return id; },
+    clearTimeout: id => timers.delete(id) });
   const Factory = window.SpeechRecognition;
   window.SpeechRecognition = class extends Factory { start() { this.started = true; } };
   assert.equal(capture.start({ phrase: "Hey Tendril", lang: "en-US", mode: "browser" }), true);

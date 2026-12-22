@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { directedRequest, relayedAnswer, requestKey, RELAY_LABELS } from '../../session/chat-relay.mjs';
 import { roomAgents, reviewedSharedFile } from '../../docs/tutorial/shared/helpers/room-agents.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // @cloud and @local answer through the person who asked: the answer reaches the page's one
 // conversation as that person's relay, never as the agent's own signature.
@@ -31,7 +32,7 @@ test('only a message that starts with @cloud or @local is a relay request', () =
 
 function withLocation(t, href) {
   const old = globalThis.location;
-  globalThis.location = /** @type {any} */ (new URL(href));
+  globalThis.location = fake(new URL(href));
   t.after(() => { if (old) globalThis.location = old; else delete globalThis.location; });
 }
 
@@ -41,9 +42,9 @@ test('the cloud relay sends no page context or URL credentials to the model endp
   const agents = roomAgents({
     configuration: { page_url: 'https://page.test/' },
     fetcher: async (url, opts) => {
-      assert.equal(url.href, 'https://page.test/_tendril/agents/cloud');
+      assert.equal(/** @type {URL} */ (url).href, 'https://page.test/_tendril/agents/cloud');
       if (!opts.body) return Response.json({ available: true });
-      assert.deepEqual(JSON.parse(opts.body), { text: '@cloud hi', requestId });
+      assert.deepEqual(JSON.parse(/** @type {string} */ (opts.body)), { text: '@cloud hi', requestId });
       return Response.json({ answer: 'ok', requestId });
     },
   });
@@ -51,7 +52,7 @@ test('the cloud relay sends no page context or URL credentials to the model endp
   const { cloud, local } = agents.relays();
   assert.ok(cloud);
   assert.equal(local, null, 'no loopback agent is paired to this tab');
-  assert.equal((await cloud.request({ requestId, text: '@cloud hi', files: ['private'] })).answer, 'ok');
+  assert.equal((await cloud.request(/** @type {any} any: an extra field the relay must not post */ ({ requestId, text: '@cloud hi', files: ['private'] }))).answer, 'ok');
   await assert.rejects(agents.request('cloud', { requestId, text: '@local hi' }));
 });
 
@@ -63,9 +64,9 @@ test('a lost cloud response is read by id without repeating the paid post', asyn
     configuration: { page_url: location.href },
     fetcher: async (url, options) => {
       if (options.method === 'POST') { posts++; throw Error('connection lost'); }
-      if (!url.search) return Response.json({ available: true });
+      if (!/** @type {URL} */ (url).search) return Response.json({ available: true });
       reads++;
-      assert.equal(url.searchParams.get('requestId'), requestId);
+      assert.equal(/** @type {URL} */ (url).searchParams.get('requestId'), requestId);
       return Response.json({ answer: 'recovered', requestId });
     },
   });
@@ -81,7 +82,7 @@ test('saving a relayed file to shared files never overwrites, and checks the abs
   const content = 'print(42)';
   let entry = null, calls = 0, writer = true;
   const save = reviewedSharedFile({
-    session: { readView: async () => ({ query: async () => entry }) },
+    session: /** @type {any} any: a partial session that only reads */ ({ readView: async () => ({ query: async () => entry }) }),
     canWrite: () => writer,
     async submit([cmd]) {
       ++calls;

@@ -6,7 +6,7 @@ const sha = data => createHash('sha256').update(data).digest();
 const be32 = value => { const b = Buffer.alloc(4); b.writeUInt32BE(value >>> 0); return b; };
 const CPUS = { arm64: 0x0100000c, x64: 0x01000007 };
 
-export function adhocMachO(/** @type {any} */ { cpu = 'arm64', text = '', identifier = 'dev.tendriller.tendril', flags = 0x2, version = 0x20400, mutate = {} } = {}) {
+export function adhocMachO(/** @type {{ cpu?: keyof typeof CPUS, text?: string, identifier?: string, flags?: number, version?: number, mutate?: { body?: (body: Buffer) => unknown, directory?: (directory: Buffer) => unknown } }} */ { cpu = 'arm64', text = '', identifier = 'dev.tendriller.tendril', flags = 0x2, version = 0x20400, mutate = {} } = {}) {
   const textSize = 16384, linkeditData = 4096;
   const commandBytes = 72 + 72 + 16, header = Buffer.alloc(32);
   header.writeUInt32LE(0xfeedfacf, 0); header.writeUInt32LE(CPUS[cpu], 4); header.writeUInt32LE(2, 12);

@@ -14,7 +14,8 @@ export async function openPage(context) {
   // The page is open from here on: a failure to follow the call must close it again, or the
   // next start finds this page's device store still held (BYTES_STORE_IN_USE).
   try {
-    call = followCall(owner.session, {
+    // The definition passed above binds `command`, which the session's type does not show
+    call = followCall(/** @type {Parameters<typeof followCall>[0]} */ (/** @type {unknown} */ (owner.session)), {
       rtc: owner.rtc,
       handle: context.agent?.handle ?? 'scribe',
       mode,

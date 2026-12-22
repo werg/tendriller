@@ -10,6 +10,7 @@ import { buildPageDirectory, collectPageBuild, createPageBuildRunner, loadPageBu
 import { onProgress } from '../lib/progress.mjs';
 import { INSTANCE_FORMAT, copyTemplateToPage, pageSource } from '../lib/template-registry.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 // The pinned esbuild-wasm ships with @chronolog/pack.
 const builder = await loadPageBuilder();
@@ -66,6 +67,10 @@ async function rederive(from, build, commitFiles) {
   const runner = createPageBuildRunner({ esbuild: builder.esbuild, readSource: async () => commitFiles });
   return runner({ params: build.params }, { source: null, ...build.inputs }, to, 'public');
 }
+
+/** The page runner narrows the node's params itself, which its type does not show the evaluator.
+ * @param {ReturnType<typeof import('../lib/runtime-bundle.mjs').createRuntimePageRunner>} runner */
+const asRunner = runner => /** @type {NonNullable<Parameters<typeof import('@chronolog/peer-session/kernel').evaluateDerivation>[0]['runners']['wasi-cas-v1']>[string]} */ (/** @type {unknown} */ (runner));
 
 test('a page build from the same commit is byte-identical in another folder and re-derives from its recorded inputs alone', async () => {
   const a = ownedTempDir('tendril-build-a-'), b = ownedTempDir('other-place-');
@@ -138,7 +143,7 @@ test('a template builds to the same bytes under the same names whether a page fo
 test('a page with no build step is a pinned copy of its committed files', async () => {
   const cas = scratchCas();
   const commitFiles = new Map([['index.html', new TextEncoder().encode('<p>static</p>\n')], ['style.css', new TextEncoder().encode('p{}\n')]]);
-  const build = await pinnedPageBuild(/** @type {any} */ ({ cas, commitFiles, mode: 'copy', params: { root: 'page' } }));
+  const build = await pinnedPageBuild(fake({ cas, commitFiles, mode: 'copy', params: { root: 'page' } }));
   assert.deepEqual([...build.files.keys()], ['index.html', 'style.css']);
   assert.equal(await rederive(cas, build, commitFiles), build.treeRoot);
 });
@@ -150,7 +155,7 @@ test('a page build that reads an uncommitted page file is refused', async () => 
     const commitFiles = new Map(PAGE_FILES.filter(p => p !== 'lib/label.mjs').map(path => [path, new Uint8Array(readFileSync(join(page, path)))]));
     await assert.rejects(pinnedPageBuild({ cas: scratchCas(), commitFiles, mode: 'bundle', params,
       collect: { workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') } }),
-    (/** @type {any} */ error) => error.code === 'page_build_uncommitted');
+    (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_build_uncommitted');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -169,7 +174,7 @@ test('tendril page build (native esbuild) writes the bytes the pinned esbuild-wa
     assert.deepEqual([...fast.keys()], [...pinned.keys()]);
     for (const [path, bytes] of pinned) assert.equal(Buffer.compare(Buffer.from(fast.get(path)), Buffer.from(bytes)), 0, path);
     const out = join(root, 'dist');
-    await buildPageDirectory(/** @type {any} */ ({ workspaceRoot: root, pageDir: page, output: out, params, sharedDir: join(root, 'shared') }));
+    await buildPageDirectory(fake({ workspaceRoot: root, pageDir: page, output: out, params, sharedDir: join(root, 'shared') }));
     for (const [path, bytes] of pinned) assert.equal(Buffer.compare(readFileSync(join(out, path)), Buffer.from(bytes)), 0, `dist/${path}`);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -213,8 +218,8 @@ test('prebuilt SDK reopens from CAS and builds a Worker from source bytes alone 
     assert.deepEqual(page.get('runtime/sdk-0.mjs'), sdk.files.get('runtime/sdk-0.mjs'));
     const { evaluateDerivation } = await import('@chronolog/peer-session/kernel');
     const { putOutputTree } = await import('../lib/page-derivation.mjs');
-    const { drvRef, builderRef } = await recordRuntimeBuild(cas, /** @type {any} */ (inputs));
-    const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, runners: { 'wasi-cas-v1': { [builderRef]: createRuntimePageRunner() } } });
+    const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
+    const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, runners: { 'wasi-cas-v1': { [builderRef]: asRunner(createRuntimePageRunner()) } } });
     assert.equal(replay.outputRef, await putOutputTree(scratchCas(), page));
     await assert.rejects(readRuntimeBundle(scratchCas(), sdk.treeRoot), { code: 'runtime_tree_mismatch' });
   } finally {
@@ -233,7 +238,7 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
     ['importmap.json', Buffer.from(JSON.stringify({ imports: { '@tendriller/kit': './runtime/sdk.mjs' } }))],
     ['runtime/sdk.mjs', Buffer.from('export const title = "nested";')],
   ]);
-  const sdk = { files, treeRoot: await putOutputTree(cas, files) };
+  const sdk = { files, imports: { '@tendriller/kit': './runtime/sdk.mjs' }, treeRoot: await putOutputTree(cas, files) };
   const manifest = { format: 'tendriller-page/v1', name: 'sample',
     entry: 'src/main.ts', worker: 'src/worker/start.ts', html: 'views/shell.html' };
   const commitFiles = new Map();
@@ -246,16 +251,16 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
   put('src/data.ts', 'export const value: number = 42;');
   const context = { page: { applicationId: 'abc', name: 'Nested', id: 'id', pageUrl: 'https://sample.example/' },
     signer: { publicKey: 'key' }, readPrivate: async () => ({ applicationId: 'abc', publisherKey: 'key' }), service: 'https://example/' };
-  const snapshot = { source, context, commitFiles, runtime: async () => sdk };
+  const snapshot = { source, context: /** @type {import('../lib/workspace.mjs').PageContext} */ (fake(context)), commitFiles, runtime: async () => sdk };
   const { built, inputs } = await buildPublicSnapshot(snapshot);
   assert.match(Buffer.from(built.get('index.html')).toString(), /<title>Nested<\/title>/u);
   for (const path of ['page.mjs', 'worker.mjs']) assert.match(Buffer.from(built.get(path)).toString(), /\.\/runtime\/sdk\.mjs/u);
   assert.equal(built.has(manifest.html), false);
   assert.equal(inputs.files.get('page/index.html').toString(), 'unused');
   const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
-  const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, runners: { 'wasi-cas-v1': { [builderRef]: createRuntimePageRunner() } } });
+  const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, runners: { 'wasi-cas-v1': { [builderRef]: asRunner(createRuntimePageRunner()) } } });
   assert.equal(replay.outputRef, await putOutputTree(scratchCas(), built));
-  await assert.rejects(buildPublicSnapshot({ ...snapshot, wasm: {} }), { code: 'page_build_unsupported' });
+  await assert.rejects(buildPublicSnapshot({ ...snapshot, wasm: /** @type {any} a deliberately empty executor */ ({}) }), { code: 'page_build_unsupported' });
   for (const [key, path, code] of [
     ['entry', '../outside.ts', 'source_path_invalid'], ['worker', '/src/main.ts', 'page_build_unsupported'],
     ['entry', 'src/data.json', 'page_build_unsupported'], ['html', 'views/missing.html', 'page_build_entry_missing'],
@@ -288,7 +293,7 @@ test('collecting a page and its Worker resolves each import once per directory, 
       build.resolve = (path, opts) => { if (opts?.pluginData?.collect) asked.push(`${opts.resolveDir}\0${opts.kind}\0${path}`); return resolve(path, opts); };
       return plugin.setup(build);
     } })) }) };
-    const collected = await collectPageBuild(/** @type {any} */ ({ esbuild: counting, workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs' }));
+    const collected = await collectPageBuild(fake({ esbuild: counting, workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs' }));
     // left-pad from pages/shared-graph and from its lib/, ./lib/label.mjs and ./lib/more.mjs: each asked once
     assert.deepEqual(asked.toSorted(), [...new Set(asked)].toSorted(), 'no resolution is asked twice');
     assert.equal(asked.length, 4);
@@ -305,7 +310,7 @@ test('collecting a page and its Worker resolves each import once per directory, 
 // kit that maps the package's subpath to the declarations, as the type-checking project docs/tutorial/tsconfig.json
 // maps each `@tendriller/core/*` export. esbuild applies a tsconfig's `paths` to JavaScript importers too,
 // so a collection that reads it resolved the import to `x.d.mts` ("No matching export in …sandbox-build.d.mts").
-for (const [engine, esbuildOf] of /** @type {[string, () => any][]} */ ([
+for (const [engine, esbuildOf] of /** @type {[string, () => Pick<typeof import('esbuild'), 'build'>][]} */ ([
   ['the pinned esbuild-wasm', () => builder.esbuild],
   ['the native esbuild', () => createRequire(import.meta.url)('esbuild')],
 ])) test(`a module with its declarations beside it resolves to the module at build time, whatever tsconfig sits beside the importer (${engine})`, async () => {
@@ -330,7 +335,7 @@ for (const [engine, esbuildOf] of /** @type {[string, () => any][]} */ ([
   writeFileSync(join(page, 'page.mjs'), "import { text } from '@tendriller/kit/helpers/typed';\nimport { sub } from 'dual/sub';\ndocument.title = text + sub;\n");
   writeFileSync(join(page, 'worker.mjs'), "import { plain } from 'dual/plain';\nself.ready = plain;\n");
   writeFileSync(join(page, 'index.html'), '<!doctype html><html><head></head><body></body></html>\n');
-  const collected = await collectPageBuild({ esbuild: /** @type {any} */ (esbuildOf()), workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') });
+  const collected = await collectPageBuild({ esbuild: (esbuildOf()), workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') });
   const resolutions = collected.lock.resolutions;
   assert.equal(resolutions['page/page.mjs\0dual/sub'], 'node_modules/dual/sub.mjs');
   assert.equal(resolutions['shared/helpers/typed.mjs\0dual/sub'], 'node_modules/dual/sub.mjs', 'the kit file beside the tsconfig resolves the export, not its declarations');

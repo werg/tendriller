@@ -3,26 +3,8 @@ import { createVoice, type VoiceConsentMode } from "./index";
 import { SPEECH_DOWNLOAD_BYTES, SPEECH_LANGUAGES, SPEECH_MODEL_BYTES } from "./resources";
 import { MAX_WAKE_SESSION_MS } from "./microphone";
 import { utilityBottom, utilityMaxWidth, utilityRight, utilityTop } from "../utility-layout";
-
-/** Optional, shared presentation for local voice input and spoken output. */
-export interface VoiceControlsOptions {
-  container?: HTMLElement;
-  transcript?(text: string): void | Promise<void>;
-  language?: string;
-  phrase?: string;
-  /**
-   * "auto": immediate 1-tap recording (browser permission is consent).
-   * "session": confirm once per session per purpose (default; zero per-utterance popups).
-   * "prompt": confirm every time before starting.
-   */
-  consentMode?: VoiceConsentMode;
-  /** When true and `transcript` is provided, sends recognized speech directly instead of holding in draft. */
-  autoSend?: boolean;
-  /** Expose spoken reply controls (browser/neural TTS + Stop speaking). Defaults to true. */
-  output?: boolean;
-  /** Automatically enable spoken replies ("browser" | "neural" | true). */
-  autoOutput?: boolean | "browser" | "neural";
-}
+import type { VoiceControls, VoiceControlsOptions } from "../../../contract/voice.mjs";
+export type { VoiceControls, VoiceControlsOptions } from "../../../contract/voice.mjs";
 
 const LANGUAGE_NAMES: Record<string, [string, string]> = {
   en: ["en-US", "English"],
@@ -42,7 +24,7 @@ const terminal = (state: string) => ["off", "idle", "paused", "error"].includes(
  * Ambient recognition results never enter the DOM. Only a detected command or a
  * deliberate recording becomes an editable draft, and Use text is a local click.
  */
-export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOptions = {}) {
+export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOptions = {}): VoiceControls {
   if (options.transcript !== undefined && typeof options.transcript !== "function") throw new TypeError("The transcript callback must be a function");
   const host = document.createElement("tendril-voice-controls");
   host.style.cssText = options.container

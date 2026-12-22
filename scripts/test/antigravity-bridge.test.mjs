@@ -108,7 +108,7 @@ function makeFakeSession({ events = [], feed = { messages: [], activity: [], rec
     },
     signals: {
       async send(topic, payload, opts) {
-        signalFrames.push({ topic, payload: structuredClone(payload), opts });
+        return { seq: signalFrames.push({ topic, payload: structuredClone(payload), opts }) };
       },
       subscribe(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
         return {
@@ -157,6 +157,9 @@ function makeFakeSession({ events = [], feed = { messages: [], activity: [], rec
     close() { stop.abort(); },
   };
 }
+
+/** @param {unknown} signed a fixture broadcast */
+const signatureOf = signed => /** @type {{ signature?: string }} */ (signed).signature;
 
 function makeRoster() {
   return async () => ({
@@ -237,7 +240,7 @@ test('checkAntigravitySupport and readAntigravityConversationMetadata verify wor
         cwd: '/tmp/unrelated-workspace',
         execute,
       }),
-      (/** @type {any} */ error) => error.code === 'ANTIGRAVITY_CONVERSATION_UNAVAILABLE',
+      (/** @type {Error & { code?: string }} */ error) => error.code === 'ANTIGRAVITY_CONVERSATION_UNAVAILABLE',
     );
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -389,7 +392,7 @@ test('agentapi mode delivers safe references, skips answered/duplicate messages,
           checkpoint: cp2,
           roster: makeRoster(),
         }),
-        (/** @type {any} */ error) => error.code === 'ANTIGRAVITY_DELIVERY_UNCERTAIN',
+        (/** @type {Error & { code?: string }} */ error) => error.code === 'ANTIGRAVITY_DELIVERY_UNCERTAIN',
       );
       assert.equal(sent.length, 1, 'op-1 was already delivered and op-2 failed before confirmation');
 
@@ -407,7 +410,7 @@ test('agentapi mode delivers safe references, skips answered/duplicate messages,
           checkpoint: cp2,
           roster: makeRoster(),
         }),
-        (/** @type {any} */ error) => error.code === 'ANTIGRAVITY_REVIEW_REQUIRED',
+        (/** @type {Error & { code?: string }} */ error) => error.code === 'ANTIGRAVITY_REVIEW_REQUIRED',
       );
       assert.equal(sent.length, 1);
     } finally {
@@ -564,8 +567,8 @@ test('consumeAntigravityBroadcasts verifies signatures, deduplicates, and never 
         execute,
         broadcastSource: source,
         checkpoint: cp,
-        verifySignature: async signed => ({ valid: signed.signature === 'valid', reason: signed.signature === 'valid' ? null : 'bad_sig' }),
-        evaluateMatch: () => ({ matched: true }),
+        verifySignature: async signed => ({ valid: signatureOf(signed) === 'valid', reason: signatureOf(signed) === 'valid' ? null : 'bad_sig' }),
+        evaluateMatch: () => ({ matched: true, reasons: [] }),
         onState: s => states.push(s),
       });
       // Second pass must deduplicate already-delivered broadcast.
@@ -576,8 +579,8 @@ test('consumeAntigravityBroadcasts verifies signatures, deduplicates, and never 
         execute,
         broadcastSource: source,
         checkpoint: cp,
-        verifySignature: async signed => ({ valid: signed.signature === 'valid' }),
-        evaluateMatch: () => ({ matched: true }),
+        verifySignature: async signed => ({ valid: signatureOf(signed) === 'valid' }),
+        evaluateMatch: () => ({ matched: true, reasons: [] }),
         onState: s => states.push(s),
       });
     } finally {
@@ -752,10 +755,10 @@ test('headless-stream driver streams deltas to streamAgentReply, detects soft-de
         conversationId: CONV_ID,
         interactiveConversationId: CONV_ID,
       }),
-      (/** @type {any} */ err) => err.code === 'ANTIGRAVITY_HEADLESS_CONCURRENT_CONVERSATION',
+      (/** @type {Error & { code?: string }} */ err) => err.code === 'ANTIGRAVITY_HEADLESS_CONCURRENT_CONVERSATION',
     );
 
-    const fakeProc = /** @type {any} */ (new EventEmitter());
+    const fakeProc = /** @type {any} any: a partial child process */ (new EventEmitter());
     fakeProc.stdin = new PassThrough();
     fakeProc.stdout = new PassThrough();
     fakeProc.stderr = new PassThrough();

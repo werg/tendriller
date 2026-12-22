@@ -15,12 +15,18 @@ const STYLE = `
 `;
 const MAX_LABEL = 120;
 
+/**
+ * What the chat is asked about; `data` is any JSON value up to 16 KiB.
+ * @typedef {{ label: string, data?: unknown }} AskContext
+ */
+
 /** The page's chat, when the runtime provides one. */
-export const pageChat = () => globalThis.tendril?.chat ?? null;
+export const pageChat = () => /** @type {Partial<Window>} */ (/** @type {unknown} */ (globalThis)).tendril?.chat ?? null;
 
 /**
  * Open the page chat about `context` (`{ label, data? }`); `data` is any JSON value up to 16 KiB.
  * Returns false when the page has no chat.
+ * @param {AskContext} context
  */
 export function askAbout(context) {
   const chat = pageChat();
@@ -44,8 +50,8 @@ const sparkle = () => {
  * A small "Ask" button that opens the chat about `context` (a `{ label, data }` or a function
  * returning one at click time). `onAsk(context)` replaces the page chat (a custom agent hand-off).
  * Without either a chat or `onAsk` the button stays hidden.
- * @param {any} context
- * @param {{ text?: string, title?: any, onAsk?: any }} [options]
+ * @param {AskContext | (() => AskContext)} context
+ * @param {{ text?: string, title?: string, onAsk?: ((context: AskContext) => unknown) | null }} [options]
  */
 export function askButton(context, { text = 'Ask', title, onAsk = null } = {}) {
   useStyle('ds-ask-style', STYLE);

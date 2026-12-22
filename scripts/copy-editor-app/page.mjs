@@ -210,7 +210,7 @@ function renderDrawer() {
         });
         setStatus('Reverted in Chronolog');
       } catch (err) {
-        setStatus(/** @type {any} */ (err).message ?? String(err));
+        setStatus(/** @type {Error & { code?: string, status?: number }} */ (err).message ?? String(err));
       }
     });
   });
@@ -352,7 +352,7 @@ async function persistElementEdit(el, /** @type {{ formatDom?: boolean, forceRaw
         setStatus('Restored original copy');
       }
     } catch (err) {
-      setStatus(/** @type {any} */ (err).message ?? String(err));
+      setStatus(/** @type {Error & { code?: string, status?: number }} */ (err).message ?? String(err));
     } finally {
       if (inflightRaw.get(key) === raw) inflightRaw.delete(key);
       syncIframeWithState();
@@ -629,7 +629,7 @@ sendBtn.addEventListener('click', async () => {
     local.writeDraft('', 'note');
     setStatus(reached ? `Sent to agent (${batchId})` : `Signed & queued (${batchId})`);
   } catch (err) {
-    setStatus(/** @type {any} */ (err).message ?? String(err));
+    setStatus(/** @type {Error & { code?: string, status?: number }} */ (err).message ?? String(err));
   } finally {
     sendBtn.disabled = !canAuthor;
   }
@@ -705,7 +705,7 @@ const connection = createOwnerConnection({
     }
     live = createLiveView(session, deriveCopyState, {
       onError(err) {
-        if (canAuthor) setStatus(/** @type {any} */ (err).message ?? String(err));
+        if (canAuthor) setStatus(/** @type {Error & { code?: string, status?: number }} */ (err).message ?? String(err));
       },
     });
     live.subscribe((snapshot) => {

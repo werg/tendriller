@@ -49,10 +49,10 @@ export function memoryAvailableGb(read = readFileSync) {
 export async function installSoakObserver() {
   await window.tendril.signals.ready();
   window.soak?.stop?.abort();
-  const state = window.soak = /** @type {any} */ ({ pieces: 0, complete: 0, replies: new Map(), stop: new AbortController() });
+  const state = window.soak = /** @type {{ pieces: number, complete: number, replies: Map<string, { n: number, indexes: Set<number>, complete: boolean }>, stop: AbortController, error?: string }} */ ({ pieces: 0, complete: 0, replies: new Map(), stop: new AbortController() });
   void (async () => {
     for await (const signal of window.tendril.signals.subscribe({ topics: ['soak'], mode: 'all', signal: state.stop.signal })) {
-      const { id, g, i, n } = /** @type {any} */ (signal.payload ?? {});
+      const { id, g, i, n } = /** @type {{ id?: string | number, g?: unknown, i?: number, n?: number }} */ (signal.payload ?? {});
       if (!(typeof id === 'string' || Number.isSafeInteger(id)) || !Number.isSafeInteger(n) || n < 1 || n > 512 ||
           !Number.isSafeInteger(i) || i < 0 || i >= n) continue;
       const key = JSON.stringify([id, g ?? null]);

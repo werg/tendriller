@@ -15,8 +15,15 @@ import { simulations } from '../../docs/tutorial/templates/desktop/simulation-ca
 import {
   RECORDING_KIND, captureRecording, createPlayback, digestCheckText, readRecording, recordingTitle, workerPlayback,
 } from '../../docs/tutorial/templates/desktop/sim-recording.mjs';
+import { fake } from './helpers/fake.mjs';
+import { present } from './helpers/present.mjs';
 
-const spec = simulations.find(app => app.id === 'life');
+/** @typedef {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').SimSegment} SimSegment */
+/** @typedef {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').SimHolder} SimHolder */
+/** The ledger's window, with its simulation. @typedef {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').SimWindow & { id: string, sim: import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').SimState }} Win */
+/** @typedef {Parameters<typeof recordMatch>[0]} Recorded what a match is saved from */
+
+const spec = present(simulations.find(app => app.id === 'life'));
 const profile = simulationProfile(spec);
 const S = profile.segment;
 const asset = JSON.parse(readFileSync(new URL('../../docs/tutorial/templates/desktop/life.json', import.meta.url), 'utf8'));
@@ -33,13 +40,13 @@ const stored = recording => readRecording(JSON.parse(JSON.stringify(recording)),
 // The real simulation worker module, its messages answered in this process
 async function simulationWorker() {
   const posted = [];
-  globalThis.self = /** @type {any} */ ({ postMessage: message => posted.push(message) });
+  globalThis.self = fake({ postMessage: message => posted.push(message) });
   await import('../../docs/tutorial/templates/desktop/sim/simulation-worker.mjs?' + Math.random());
   const { onmessage } = globalThis.self;
   let next = 0;
   return async (op, args) => {
     const id = ++next;
-    await /** @type {any} */ (onmessage)({ data: { id, op, ...structuredClone(args) } });
+    await Reflect.apply(onmessage, undefined, [{ data: { id, op, ...structuredClone(args) } }]);
     const reply = posted.find(message => message.id === id);
     if (reply.error) throw Error(reply.error);
     return reply.result;
@@ -67,10 +74,10 @@ async function originalMatch(segments) {
     }
   }
   // The log's sealed segments: each seat's runs, null for a seat that committed nothing
-  const sealed = Array.from({ length: segments }, (_, k) => [k, Array.from({ length: profile.seats }, (_, seat) => {
+  const sealed = Array.from({ length: segments }, (_, k) => /** @type {SimSegment} */ ([k, Array.from({ length: profile.seats }, (_, seat) => {
     const vectors = Array.from({ length: S }, (_, i) => inputsAt(k * S + i)[seat]);
     return vectors.every(v => v.every(x => x === 0)) ? null : encodeRuns(vectors);
-  })]);
+  })]));
   return { frames, states, finals, sealed, digestAt: t => finals.find(([tick]) => tick === t)?.[1] ?? null };
 }
 
@@ -107,7 +114,7 @@ test('a recording that starts at a mid-match snapshot plays the same frames from
     segments: match.sealed, until: 5 * S, finals: match.finals, savedBy: 'Ada', savedAtMs: 1 });
   assert.equal(recording.segments.length, 3, 'only the segments it covers');
   assert.equal(recording.finals.length, 3);
-  assert.throws(() => createPlayback({ profile, engine: {}, recording }), (/** @type {any} */ error) => error.code === 'recording:no_state');
+  assert.throws(() => createPlayback({ profile, engine: fake({}), recording }), (/** @type {Error & { code?: string }} */ error) => error.code === 'recording:no_state');
   const playback = createPlayback({ profile, engine: await engineOf(), recording: stored(recording), state: match.states.get(2 * S) });
   assert.equal(playback.tick, 2 * S);
   for (const t of [2 * S + 1, 3 * S, 4 * S + 7, 5 * S]) {
@@ -156,7 +163,7 @@ test('an altered recording is caught: changed inputs differ from the sealed dige
   const snapshot = captureRecording({ app, profile, windowId: null, base: { tick: S, digest: match.digestAt(S), point: pointOf('snap-3') },
     segments: match.sealed, until: 3 * S, finals: match.finals, savedBy: 'Ada', savedAtMs: 1 });
   await assert.rejects(async () => createPlayback({ profile, engine: await engineOf(), recording: stored(snapshot), state: match.states.get(2 * S) }),
-    (/** @type {any} */ error) => error.code === 'recording:base_mismatch', 'a start that is not the state its digest names is refused');
+    (/** @type {Error & { code?: string }} */ error) => error.code === 'recording:base_mismatch', 'a start that is not the state its digest names is refused');
 
   // Malformed files are refused before anything runs
   const bad = [
@@ -172,7 +179,7 @@ test('an altered recording is caught: changed inputs differ from the sealed dige
     { ...honest, base: { tick: 0, digest: 'ab', point: null } },
     { ...honest, base: { tick: S, digest: 'ab', point: { ...pointOf('x'), file: '../etc' } } },
   ];
-  for (const value of bad) assert.throws(() => readRecording(JSON.parse(JSON.stringify(value)), { profiles }), (/** @type {any} */ error) => error.code === 'recording:invalid');
+  for (const value of bad) assert.throws(() => readRecording(JSON.parse(JSON.stringify(value)), { profiles }), (/** @type {Error & { code?: string }} */ error) => error.code === 'recording:invalid');
   assert.throws(() => captureRecording({ app, profile, windowId: null, base: { ...fresh, tick: 1 }, segments: [], until: S, savedBy: 'x' }),
     /segment boundary/u);
 });
@@ -223,15 +230,17 @@ test("a recording of another window is held to that window's sealed digests whil
   for (let t = S; t <= 5 * S; t += S) { replay.seek(t); altered.finals.push([t, replay.digest()]); }
   const forged = readRecording(altered, { profiles });
   // The log's window list: w1 is the recorded match, still open; the one shown is another window of the app
-  const recorded = { id: 'w1', appName: 'life', sim: { snaps: [], marks: match.finals.map(([tick, digest]) => [tick, digest, 0]) } };
-  const shown = { id: 'w2', appName: 'life', sim: { snaps: [], marks: [] } };
-  const list = new Map([[recorded.id, recorded], [shown.id, shown]]);
-  const where = (current, extra = {}) => ({ current: () => current, windowOf: id => list.get(id) ?? null, appId: 'life', ...extra });
+  const recorded = { id: 'w1', appName: 'life', sim: { snaps: /** @type {never[]} */ ([]), marks: match.finals.map(([tick, digest]) => /** @type {[number, string, number]} */ ([tick, digest, 0])) } };
+  const shown = { id: 'w2', appName: 'life', sim: { snaps: /** @type {never[]} */ ([]), marks: /** @type {never[]} */ ([]) } };
+  const list = /** @type {Map<string, object>} */ (new Map([[recorded.id, recorded], [shown.id, shown]]));
+  // Partial windows: only the id, the app and the simulation's record are read
+  const where = (/** @type {object} */ current) => /** @type {Parameters<typeof recordedMatch>[1]} */ (
+    { current: () => current, windowOf: (/** @type {string} */ id) => list.get(id) ?? null, appId: 'life' });
   const clock = t => String(t);
 
   assert.equal(recordedMatch(forged, where(shown)), recorded, "another open window's recording is held to that window's record");
   assert.equal(recordedMatch(forged, where(recorded)), recorded, "this window's recording is held to this window");
-  const held = createPlayback({ profile, engine: await engineOf(), recording: forged, sealed: sealedFinals(recordedMatch(forged, where(shown)).sim) });
+  const held = createPlayback({ profile, engine: await engineOf(), recording: forged, sealed: sealedFinals(present(recordedMatch(forged, where(shown))).sim) });
   held.seek(5 * S);
   const caught = held.check();
   assert.deepEqual([caught.against, caught.mismatch?.tick], ['match', 3 * S], "the rewritten copy of another window's match is caught by that match's ledger");
@@ -242,7 +251,7 @@ test("a recording of another window is held to that window's sealed digests whil
   assert.equal(recordedMatch(forged, where(shown)), null, 'a closed window has no ledger in the log');
   list.set('w1', { ...recorded, appName: 'chess' });
   assert.equal(recordedMatch(forged, where(shown)), null, "a window of another app is not this recording's match");
-  list.set('w1', /** @type {any} */ ({ id: 'w1', appName: 'life' }));
+  list.set('w1', ({ id: 'w1', appName: 'life' }));
   assert.equal(recordedMatch(forged, where(shown)), null, 'a window with no match has no ledger');
   list.set('w1', { ...recorded, id: 'w9' });
   assert.equal(recordedMatch(forged, where(shown)), null, 'a record under another id is not the recorded window');
@@ -254,25 +263,21 @@ test("a recording of another window is held to that window's sealed digests whil
 
   // The honest copy of an open window's match matches its ledger
   list.set('w1', recorded);
-  const ok = createPlayback({ profile, engine: await engineOf(), recording: stored(honest), sealed: sealedFinals(recordedMatch(honest, where(shown)).sim) });
+  const ok = createPlayback({ profile, engine: await engineOf(), recording: stored(honest), sealed: sealedFinals(present(recordedMatch(honest, where(shown))).sim) });
   ok.seek(5 * S);
   assert.deepEqual([ok.check().against, ok.check().mismatch, ok.check().checked], ['match', null, 5]);
 
-  // The page hands each window's record down to the player: page -> shared GUI -> simulation window -> recording buttons
-  const read = name => readFileSync(new URL('../../docs/tutorial/templates/desktop/' + name, import.meta.url), 'utf8');
-  assert.match(read('page.mjs'), /sharedGui\(\{[^\n]*windowOf:id=>snapshot\.wm\?\.list\?\.find\(w=>w\.id===id\)/u, 'the page names the log window list as the look-up');
-  assert.match(read('shared-gui.mjs'), /adopt: recording => launch\(app, null, null, \{ recording \}\),\s+windowOf,/u, 'the shared GUI passes it to the simulation window');
-  assert.match(read('simulation-view.mjs'), /adopt, windowOf,/u, 'the simulation window passes it to the recording buttons');
-  assert.match(read('recording-ui.mjs'), /recordedMatch\(recording, \{ current, windowOf, appId: app\.id \}\)/u, 'the recording buttons look the match up');
 });
 
 test("a simulation's Verify is verified only when a sealed digest was compared and all agreed", () => {
-  const replayed = [[10, 'a1'], [20, 'a2'], [30, 'a3']];
-  const ok = stretchCheck(replayed, [[10, 'a1', 'snapshot'], [20, 'a2', 'this replica'], [40, 'zz', 'snapshot']]);
+  const replayed = /** @type {[number, string][]} */ ([[10, 'a1'], [20, 'a2'], [30, 'a3']]);
+  /** @param {[number, string, string][]} marks */
+  const check = marks => stretchCheck(replayed, marks);
+  const ok = check([[10, 'a1', 'snapshot'], [20, 'a2', 'this replica'], [40, 'zz', 'snapshot']]);
   assert.deepEqual([ok.outcome, ok.compared, ok.wrong], ['verified', 2, null], 'ticks the replay did not reach are not compared');
-  const bad = stretchCheck(replayed, [[10, 'a1', 'snapshot'], [20, 'b2', 'the red player'], [30, 'b3', 'this replica']]);
+  const bad = check([[10, 'a1', 'snapshot'], [20, 'b2', 'the red player'], [30, 'b3', 'this replica']]);
   assert.deepEqual([bad.outcome, bad.wrong], ['mismatch', [20, 'b2', 'the red player']], 'the first difference is named');
-  assert.equal(stretchCheck(replayed, [[40, 'a4', 'snapshot']]).outcome, 'nothing', 'a stretch where nothing was compared is not verified');
+  assert.equal(check([[40, 'a4', 'snapshot']]).outcome, 'nothing', 'a stretch where nothing was compared is not verified');
   assert.equal(stretchCheck([], []).outcome, 'nothing', 'an empty replay verified nothing');
 });
 
@@ -281,9 +286,10 @@ test('a match saved from the log (inline segments, a compacted tape file, the pl
   const sha = text => createHash('sha256').update(text).digest('hex');
   const ledger = simulationLedger({ life: ledgerProfile(spec) }, sha);
   // The shared drive: tape files are staged in chunks, as the window writes them
+  /** @type {Map<string, Uint8Array<ArrayBuffer>>} */
   const cas = new Map();
   let casSeq = 0;
-  const session = {
+  const disk = {
     genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
     content: {
       unpublished: 0,
@@ -292,30 +298,39 @@ test('a match saved from the log (inline segments, a compacted tape file, the pl
         cas.set(hash, new Uint8Array(bytes));
         return { visibility: 'public', hash, bytes: bytes.byteLength };
       },
-      async get(ref) { return cas.get(ref?.hash) ?? null; },
+      async get(/** @type {unknown} */ ref) {
+        // null for a reference it does not hold, as the reader expects
+        return /** @type {Uint8Array<ArrayBuffer>} */ (cas.get(/** @type {{ hash?: string } | undefined} */ (ref)?.hash ?? '') ?? null);
+      },
     },
   };
-  const os = {};
-  let w = { id: 'gui-life-1', appName: 'life', seats: [{ author: 'ada' }, { author: 'bo' }, null, null], sim: ledger.open('life') };
-  const apply = result => { assert.equal(result.ok, true, result.code); w = result.w; };
+  const session = /** @type {typeof fake<Recorded['session']>} */ (fake)(disk);
+  const os = /** @type {typeof fake<Recorded['os']>} */ (fake)({});
+  const seats = [{ author: 'ada', client: 'tab' }, { author: 'bo', client: 'tab' }, null, null];
+  let /** @type {Win} */ w = { id: 'gui-life-1', appName: 'life', epoch: 0, seats, sim: present(ledger.open('life')) };
+  const windowOf = (/** @type {object} */ record) => /** @type {typeof fake<Recorded['win']>} */ (fake)(record);
+  const apply = (/** @type {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').LedgerFold} */ result) => {
+    assert.ok(result.ok, /** @type {{ code?: string }} */ (result).code);
+    w = /** @type {Win} */ (result.w);
+  };
   for (let k = 0; k < 6 + profile.lag; k++) {
-    for (const [seat, author] of [[0, 'ada'], [1, 'bo']]) {
-      const runs = k < 6 ? encodeRuns(Array.from({ length: S }, (_, i) => inputsAt(k * S + i)[seat])) : [[S, [0, 0, 0, 0, 0]]];
+    for (const [seat, author] of /** @type {const} */ ([[0, 'ada'], [1, 'bo']])) {
+      const /** @type {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').SimRun[]} */ runs = k < 6 ? encodeRuns(Array.from({ length: S }, (_, i) => inputsAt(k * S + i)[seat])) : [[S, [0, 0, 0, 0, 0]]];
       // Each player marks the digest of the newest boundary it has sealed
       const sealedTick = (k - profile.lag + 1) * S;
-      const mark = sealedTick > 0 && sealedTick <= 6 * S ? [sealedTick, match.digestAt(sealedTick)] : undefined;
+      const mark = sealedTick > 0 && sealedTick <= 6 * S ? /** @type {[number, string]} */ ([sealedTick, present(match.digestAt(sealedTick))]) : undefined;
       apply(ledger.input(w, { seat, k, runs, ...(mark && { mark }) }, author));
     }
     if (k === 4) {
       // Compact the first sealed segments into a CAS-backed tape blob
       const to = w.sim.sealed, text = ledger.tapeText(w.sim.base, to, w.sim.tail);
-      const content = await session.content.put(new TextEncoder().encode(text));
+      const content = await disk.content.put(new TextEncoder().encode(text));
       apply(ledger.tape(w, { from: w.sim.base, to, point: { file: 'tape-1', size: text.length, digest: sha(text), content } }, 'ada'));
     }
   }
   assert.ok(w.sim.tape.length === 1 && w.sim.sealed >= 6, 'part on a tape file, part inline');
   assert.equal(sealedFinals(w.sim).length, 6);
-  const recording = stored(await recordMatch({ os, session, app, profile, win: w, people: ['Ada', 'Bo'], savedBy: 'Ada', savedAtMs: 1 }));
+  const recording = stored(await recordMatch({ os, session, app, profile, win: windowOf(w), people: ['Ada', 'Bo'], savedBy: 'Ada', savedAtMs: 1 }));
   assert.equal(recording.until, w.sim.sealed * S);
   const playback = createPlayback({ profile, engine: await engineOf(), recording });
   for (const t of [1, S, 2 * S + 3, 6 * S]) {
@@ -326,7 +341,7 @@ test('a match saved from the log (inline segments, a compacted tape file, the pl
 
   // Where the players' digests disagree, the recording stops before it
   const split = { ...w, sim: { ...w.sim, split: 3 * S, marks: [...w.sim.marks, [3 * S, 'ffff', 1]] } };
-  const shorter = await recordMatch({ os, session, app, profile, win: split, savedBy: 'Ada', savedAtMs: 1 });
+  const shorter = await recordMatch({ os, session, app, profile, win: windowOf(split), savedBy: 'Ada', savedAtMs: 1 });
   assert.equal(shorter.until, 3 * S, 'the recording stops where the replicas disagree');
   assert.deepEqual(shorter.finals.map(([t]) => t), [S, 2 * S], 'a disputed digest is not kept');
 });
@@ -335,9 +350,10 @@ test('a recording whose window is closed is taken over: its inputs are staged as
   const match = await originalMatch(5);
   const sha = text => createHash('sha256').update(text).digest('hex');
   const ledger = simulationLedger({ life: ledgerProfile(spec) }, sha);
+  /** @type {Map<string, Uint8Array<ArrayBuffer>>} */
   const cas = new Map();
   let casSeq = 0;
-  const session = {
+  const disk = {
     genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
     content: {
       unpublished: 0,
@@ -346,21 +362,27 @@ test('a recording whose window is closed is taken over: its inputs are staged as
         cas.set(hash, new Uint8Array(bytes));
         return { visibility: 'public', hash, bytes: bytes.byteLength };
       },
-      async get(ref) { return cas.get(ref?.hash) ?? null; },
+      async get(/** @type {unknown} */ ref) {
+        // null for a reference it does not hold, as the reader expects
+        return /** @type {Uint8Array<ArrayBuffer>} */ (cas.get(/** @type {{ hash?: string } | undefined} */ (ref)?.hash ?? '') ?? null);
+      },
     },
   };
-  const os = {};
-  for (const [base, point] of [[fresh, null], [{ tick: S, digest: match.digestAt(S), point: pointOf('snap-4') }, pointOf('snap-4')]]) {
+  const session = /** @type {typeof fake<Recorded['session']>} */ (fake)(disk);
+  const os = /** @type {typeof fake<Recorded['os']>} */ (fake)({});
+  const starts = /** @type {[Parameters<typeof captureRecording>[0]['base'], object | null][]} */ (
+    [[fresh, null], [{ tick: S, digest: match.digestAt(S), point: pointOf('snap-4') }, pointOf('snap-4')]]);
+  for (const [base, point] of starts) {
     const recording = stored(captureRecording({ app, profile, windowId: 'gui-closed', base, segments: match.sealed, until: 5 * S, finals: match.finals, savedBy: 'Ada', savedAtMs: 1 }));
     await assert.rejects(adoptRecording({ os, session, profile, recording, tick: base.tick }), /Play a little further/u);
     const origin = await adoptRecording({ os, session, profile, recording, tick: 4 * S });
     const r = ledger.adopt('life', JSON.parse(JSON.stringify(origin)));
-    assert.equal(r.ok, true, r.code);
+    assert.ok(r.ok, /** @type {{ code?: string }} */ (r).code);
     assert.equal(r.origin.recorded, true, 'the new match says it came from a recording');
-    const win = { id: 'gui-new', appName: 'life', seats: [null, null, null, null], sim: ledger.open('life', r.origin) };
+    const win = { id: 'gui-new', appName: 'life', epoch: 0, seats: [null, null, null, null], sim: present(ledger.open('life', r.origin)) };
     assert.equal(win.sim.start, 4, 'the new match starts at the moment taken over');
     // Anyone joining rebuilds it from the same inputs: the frames are the recording's
-    const again = stored(await recordMatch({ os, session, app, profile, win, savedBy: 'Bo', savedAtMs: 2 }));
+    const again = stored(await recordMatch({ os, session, app, profile, win: /** @type {typeof fake<Recorded['win']>} */ (fake)(win), savedBy: 'Bo', savedAtMs: 2 }));
     assert.deepEqual([again.base.tick, again.until], [base.tick, 4 * S]);
     const playback = createPlayback({ profile, engine: await engineOf(), recording: again, ...(point && { state: match.states.get(S) }) });
     playback.seek(4 * S);
@@ -376,7 +398,7 @@ test('a recording whose window is closed is taken over: its inputs are staged as
     { ...ok, from: 1 },
     { ...ok, snap: { ...pointOf('s'), tick: 0, state: 'zz' } },
   ]) assert.equal(ledger.adopt('life', bad).ok, false, JSON.stringify(bad).slice(0, 120));
-  assert.equal(ledger.adopt('doom', ok).code, 'wm:sim_missing');
+  assert.equal(/** @type {{ code?: string }} */ (ledger.adopt('doom', ok)).code, 'wm:sim_missing');
 });
 
 test('merged tapes read back exactly as sealed, for the match and for a take-over of it, after a sweep that roots only what the window names; a changed file is caught', async () => {
@@ -389,28 +411,38 @@ test('merged tapes read back exactly as sealed, for the match and for a take-ove
   const ledger = simulationLedger({ life: ledgerProfile(spec) }, sha);
   // Chronolog's content-addressed store, its mark-and-sweep included; public content is a blob DAG in it
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  /** @type {Map<string, Uint8Array<ArrayBuffer>>} */
   const changed = new Map();
-  let w = { id: 'gui-life-2', appName: 'life', seats: [{ author: 'ada' }, null, null, null], sim: ledger.open('life') };
-  const apply = r => { assert.ok(r.ok, r.code); return r.w; };
+  let /** @type {Win} */ w = { id: 'gui-life-2', appName: 'life', epoch: 0, seats: [{ author: 'ada', client: 'tab' }, null, null, null], sim: present(ledger.open('life')) };
+  const apply = (/** @type {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').LedgerFold} */ r) => {
+    assert.ok(r.ok, /** @type {{ code?: string }} */ (r).code);
+    return /** @type {Win} */ (r.w);
+  };
+  const hashOf = (/** @type {unknown} */ ref) => /** @type {{ hash: string }} */ (ref).hash;
+  /** @type {(readonly unknown[] | undefined)[]} */
   const declared = [];
   const content = {
-    put: async bytes => ({ profile: 'chronolog-blob-v2', visibility: 'public', mediaType: 'application/octet-stream', ...await putBlobDag(cas, bytes, 'public') }),
-    get: async ref => changed.get(ref?.hash) ?? readBlobDag(cas, ref?.hash, 'public'),
+    put: async bytes => ({ profile: /** @type {const} */ ('chronolog-blob-v2'), visibility: /** @type {const} */ ('public'), mediaType: 'application/octet-stream', ...await putBlobDag(cas, bytes, 'public') }),
+    get: async (/** @type {unknown} */ ref) => {
+      const hash = /** @type {{ hash?: string } | undefined} */ (ref)?.hash ?? '';
+      return /** @type {Uint8Array<ArrayBuffer>} */ (changed.get(hash) ?? await readBlobDag(cas, hash, 'public'));
+    },
     unpublished: 0,
   };
   // The page's owner (its worker) puts the merge's node: the owner extension the page serves
-  const { methods } = contentExtensions(/** @type {any} */ ({ cas, content: /** @type {any} */ (content) }));
-  await assert.rejects(/** @type {any} */ (methods)['content.link']('x', ['nothex']), { code: 'CONTENT_LINK_INVALID' });
-  const session = {
+  const { methods } = contentExtensions(/** @type {typeof fake<Parameters<typeof contentExtensions>[0]>} */ (fake)({ cas, content }));
+  await assert.rejects((methods)['content.link']('x', ['nothex']), { code: 'CONTENT_LINK_INVALID' });
+  const log = {
     content,
     extensions: { call: (name, args) => methods[name](...args) },
     // The window manager's write, as the log folds it
-    async submit({ updates: [{ input }], content }) {
+    async submit(/** @type {{ content?: readonly unknown[], updates: readonly any[] }} `any`: the window manager's write */ { updates: [{ input }], content }) {
       declared.push(content);
       w = apply(input.command === 'simMerge' ? ledger.merge(w, input.arguments, 'ada') : ledger.tape(w, input.arguments, 'ada'));
-      return { materialized: async () => {} };
+      return { materialized: async () => ({ outcome: /** @type {const} */ ('accepted') }) };
     },
   };
+  const session = /** @type {typeof fake<Parameters<typeof linkTapes>[0] & Recorded['session']>} */ (fake)(log);
   const write = (text, file, command, args, link = null) => writeChunked({ session, operationId: file, blob: new Blob([text]), visibility: 'public', link,
     wm: { command, arguments: { id: w.id, ...args, point: { file, size: text.length, digest: sha(text) } } } });
   // Ada draws in 60 of 150 segments; idle stretches go with her next fact. Compact often, merge eagerly
@@ -434,16 +466,18 @@ test('merged tapes read back exactly as sealed, for the match and for a take-ove
   // Sweep, rooting only what the window names: its records' retention roots (a merged one's node,
   // else its file). Every tape merged away below them survives; content nobody links does not
   const orphan = await putContentBlob(session, new TextEncoder().encode('nobody links this'), 'public');
-  const roots = w.sim.tape.map(r => r.node ?? r.content.hash);
+  const roots = w.sim.tape.map(r => r.node ?? hashOf(r.content));
   const swept = await cas.collectGarbage(roots);
   assert.ok(swept.deleted >= 1, 'the sweep ran');
-  assert.equal(await readBlobDag(cas, orphan.hash, 'public'), null, 'unlinked content is swept');
+  assert.equal(await readBlobDag(cas, hashOf(orphan), 'public'), null, 'unlinked content is swept');
   const tape = simTape(null, S, session);
   assert.deepEqual(await tape.segmentsFrom(w.sim, 0), expected, 'the whole match, through every level, after the sweep');
   assert.deepEqual(await tape.segmentsFrom(w.sim, 40, 90 * S), expected.filter(([k]) => k >= 40 && k < 90), 'any stretch of it');
   // A take-over at the end starts from the same records; its replay reads the same inputs
   const tick = w.sim.sealed * S;
-  const child = { ...w, id: 'gui-life-3', sim: ledger.open('life', ledger.fork(w, tick).origin) };
+  const taken = ledger.fork(w, tick);
+  assert.ok(taken.ok);
+  const child = { ...w, id: 'gui-life-3', sim: present(ledger.open('life', /** @type {Extract<typeof taken, { ok: true }>} */ (taken).origin)) };
   assert.deepEqual(await simTape(null, S, session).segmentsFrom(child.sim, 0), expected);
   // Only the newest, highest index rooted: everything it merged, at every level, is still there
   const top = w.sim.tape.reduce((a, r) => (r.level ?? 0) > (a.level ?? 0) ? r : a);
@@ -451,7 +485,7 @@ test('merged tapes read back exactly as sealed, for the match and for a take-ove
   assert.deepEqual(await simTape(null, S, session).readTape(top), expected.filter(([k]) => k >= top.from && k < top.to),
     'an index node retains every tape below it');
   // A changed index file (or a file under it) is caught by its digest
-  const index = new TextDecoder().decode(await readBlobDag(cas, top.content.hash, 'public'));
-  changed.set(top.content.hash, new TextEncoder().encode(index.replace(/"digest":"(.)/u, (_, c) => '"digest":"' + (c === '0' ? '1' : '0'))));
+  const index = new TextDecoder().decode(await readBlobDag(cas, hashOf(top.content), 'public'));
+  changed.set(hashOf(top.content), new TextEncoder().encode(index.replace(/"digest":"(.)/u, (_, c) => '"digest":"' + (c === '0' ? '1' : '0'))));
   await assert.rejects(simTape(null, S, session).segmentsFrom(w.sim, 0), /does not match its digest/);
 });

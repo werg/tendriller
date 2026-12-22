@@ -24,19 +24,39 @@ import { useStyle } from '../ui/foundation.mjs';
 // replaces it, so editing moves nothing below it
 const STYLE = '.nl{min-height:var(--ds-tap);gap:.15rem .35rem}.nl[hidden]{display:none}.nl .nl-lead{color:var(--ds-muted)}.nl .ds-input{flex:1 1 11rem;width:auto;min-width:8rem}.nl .nl-form{flex:1 1 100%}.nl label{display:inline-flex;gap:.4rem;align-items:center;font-size:.84rem;color:var(--ds-muted)}';
 
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {Record<string, unknown>} [props]
+ * @param {...(Node | string | null | undefined)} children
+ */
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
   node.append(...children.filter(child => child !== null && child !== undefined));
   return node;
 };
-const textButton = (text, action, onClick) => {
+const textButton = (/** @type {string} */ text, /** @type {string} */ action, /** @type {() => void} */ onClick) => {
   const b = el('button', { type: 'button', className: 'ds-btn ghost sm', textContent: text });
   b.dataset.action = action;
   b.addEventListener('click', onClick);
   return b;
 };
 
-/** What the line says for a state (also the runtime notice's words). */
+/**
+ * What the line shows of `name.state` (session/log-names.mjs `PageNameState`).
+ * @typedef {object} NameState
+ * @property {'member' | 'guest' | 'visitor' | 'agent'} [mode]
+ * @property {boolean} [acknowledged]
+ * @property {boolean} [signedIn]
+ * @property {string | null} [name]
+ * @property {string | null} [suggested]
+ * @property {string | null} [alias]
+ * @property {'account' | 'page' | 'anonymous' | null} [choice]
+ */
+/**
+ * What the line says for a state (also the runtime notice's words).
+ * @param {NameState | null | undefined} state
+ */
 export function nameLineText(state) {
   const settled = state?.mode === 'member' && state.acknowledged;
   const lead = settled ? 'You appear here as' : 'You’ll appear here as';
@@ -44,10 +64,17 @@ export function nameLineText(state) {
 }
 
 /**
- * @param {any} container
- * @param {{ call?: any, onChange?: (...args: any[]) => any, keep?: boolean, invite?: boolean, account?: boolean }} [options]
+ * @param {Element} container
+ * @param {{
+ *   call: (name: string, ...args: unknown[]) => unknown,
+ *   onChange?: (state: NameState) => unknown,
+ *   keep?: boolean,
+ *   invite?: boolean,
+ *   account?: boolean,
+ * }} options
+ * @returns {{ refresh: () => Promise<NameState | null>, readonly state: NameState | null, close: () => void }}
  */
-export function mountNameLine(container, { call, onChange = () => {}, keep = false, invite = false, account = false } = {}) {
+export function mountNameLine(container, { call, onChange = () => {}, keep = false, invite = false, account = false } = /** @type {{ call: (name: string, ...args: unknown[]) => unknown }} */ ({})) {
   useStyle('nl-style', STYLE);
   const root = el('div', { className: 'nl ds-toolbar' });
   root.setAttribute('role', 'group');
@@ -55,17 +82,19 @@ export function mountNameLine(container, { call, onChange = () => {}, keep = fal
   const live = el('span', { className: 'ds-sr' });
   live.setAttribute('aria-live', 'polite');
   container.append(root, live);
-  let state = null, editing = false, closed = false, error = '', busy = false;
-  const choose = async choice => {
+  /** @type {NameState | null} */
+  let state = null;
+  let editing = false, closed = false, error = '', busy = false;
+  const choose = async (/** @type {{ choice: 'account' | 'page' | 'anonymous', name?: string | null }} */ choice) => {
     if (busy) return;
     busy = true; error = '';
     try {
-      state = await call('name.choose', choice);
+      state = /** @type {NameState} */ (await call('name.choose', choice));
       editing = false;
       live.textContent = state.name ? `You appear here as ${state.name}.` : 'You appear here anonymously.';
       onChange(state);
     } catch (e) {
-      error = String(e?.message ?? e).replace(/^[A-Z_]+:\s*/u, '') || 'That did not work. Try again.';
+      error = String(/** @type {{ message?: unknown } | null | undefined} */ (e)?.message ?? e).replace(/^[A-Z_]+:\s*/u, '') || 'That did not work. Try again.';
     } finally { busy = false; }
     render(!editing);
   };
@@ -73,6 +102,7 @@ export function mountNameLine(container, { call, onChange = () => {}, keep = fal
   const editor = () => {
     const input = el('input', { type: 'text', className: 'ds-input', value: state?.name ?? state?.suggested ?? '', maxLength: MAX_NAME, autocomplete: 'name', spellcheck: false, placeholder: 'Your name' });
     input.setAttribute('aria-label', 'Your name');
+    /** @type {Node[]} */
     const parts = [input];
     // Signed in: everywhere by default, or this page only. Without an account it is this page's only
     const only = el('input', { type: 'checkbox', className: 'ds-check', checked: state?.choice === 'page' });
@@ -93,6 +123,7 @@ export function mountNameLine(container, { call, onChange = () => {}, keep = fal
   const cancel = () => { editing = false; error = ''; render(true); };
   const errorNode = () => error ? el('p', { className: 'ds-error', role: 'alert', textContent: error }) : null;
   const renderError = () => { root.querySelector('.ds-error')?.remove(); const node = errorNode(); if (node) root.append(node); };
+  /** @returns {void} */
   function render(focusEdit = false) {
     if (closed) return;
     if (!state || state.mode === 'agent') { root.hidden = true; return; }
@@ -109,7 +140,7 @@ export function mountNameLine(container, { call, onChange = () => {}, keep = fal
     if (!anonymous && !account) parts.push(textButton(state.mode === 'guest' ? 'Post anonymously' : 'Stay anonymous', 'anonymous', () => void choose({ choice: 'anonymous' })));
     if (keep && !state.acknowledged) {
       // The one primary action, as the runtime's first-connect bar shows it
-      const kept = textButton(anonymous ? 'OK' : 'Keep', 'keep', () => void choose(anonymous ? { choice: 'anonymous' } : state.signedIn ? { choice: 'account', name: state.name } : { choice: 'page', name: state.name }));
+      const kept = textButton(anonymous ? 'OK' : 'Keep', 'keep', () => void choose(anonymous ? { choice: 'anonymous' } : /** @type {NameState} */ (state).signedIn ? { choice: 'account', name: /** @type {NameState} */ (state).name } : { choice: 'page', name: /** @type {NameState} */ (state).name }));
       kept.className = 'ds-btn sm';
       parts.push(kept);
     }
@@ -118,7 +149,7 @@ export function mountNameLine(container, { call, onChange = () => {}, keep = fal
     if (focusEdit) edit?.focus();
   }
   const refresh = async () => {
-    try { state = await call('name.state'); } catch { state = null; }
+    try { state = /** @type {NameState} */ (await call('name.state')); } catch { state = null; }
     if (!editing) render();
     return state;
   };

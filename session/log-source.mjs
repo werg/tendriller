@@ -12,10 +12,34 @@ import { bindLogTopics } from './log-bindings.mjs';
 import { PAGE_SOURCE_TOPIC, contentImports } from './log-page.mjs';
 import { putContentBatch, sourceContentOptions } from '../contract/content-batch.mjs';
 
-const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
-const refused = (code, message) => Object.assign(Error(message), { code });
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
+/** @typedef {import('../contract/content-batch.mjs').ContentBatchItem} ContentBatchItem */
+/**
+ * @typedef {object} SourceState
+ * @property {true} log
+ * @property {string} topic
+ * @property {string} [domain] The topic's domain.
+ * @property {string} [group] The key group the domain is sealed to.
+ * @property {readonly string[]} repositories
+ * @property {string} logId
+ * @property {boolean} available
+ * @property {boolean} bound
+ * @property {boolean} sealed
+ * @property {boolean} privateLog
+ * @property {boolean} paranoid
+ * @property {boolean} canPush
+ */
 
-/** Whether the page log has a source topic, and whether it is bound to the source module. */
+const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
+
+/**
+ * Whether the page log has a source topic, and whether it is bound to the source module.
+ * @param {LogApplicationSession} app
+ * @param {string} [topic]
+ * @returns {SourceState}
+ */
 export function sourceState(app, topic = PAGE_SOURCE_TOPIC) {
   if (topic !== PAGE_SOURCE_TOPIC && (typeof topic !== 'string' || !/^repo\.[a-z][a-z0-9-]{0,47}$/u.test(topic))) {
     throw refused('source_topic_invalid', 'Use source or a repo.<name> topic.');
@@ -42,7 +66,12 @@ export function sourceState(app, topic = PAGE_SOURCE_TOPIC) {
   };
 }
 
-/** Bind the page's source topic to the source module (needs `bind`; a no-op when bound). */
+/**
+ * Bind the page's source topic to the source module (needs `bind`; a no-op when bound).
+ * @param {LogApplicationSession} app
+ * @param {string} [topic]
+ * @returns {Promise<{ readonly topic: string, readonly bound: true, readonly created: boolean }>}
+ */
 export async function initSource(app, topic = PAGE_SOURCE_TOPIC) {
   const state = sourceState(app, topic);
   if (!state.available) throw refused('source_unavailable', 'This page log was created without a source topic; copy the page into a new one to keep its source.');
@@ -57,6 +86,9 @@ export async function initSource(app, topic = PAGE_SOURCE_TOPIC) {
  * Store a repository's trees and files (`[{ bytes, mediaType }]`) as the page's content, public on a
  * public log and under the topic's group (convergent) on a private one, and put them on the host
  * together (contract/content-batch.mjs). Returns the content references, in order.
+ * @param {LogApplicationSession} app
+ * @param {string | undefined} topic
+ * @param {readonly ContentBatchItem[]} items
  */
 export async function putSourceObjects(app, topic, items) {
   const state = sourceState(app, topic);
@@ -64,29 +96,32 @@ export async function putSourceObjects(app, topic, items) {
   return putContentBatch(app, items, sourceContentOptions(state.privateLog, state.group));
 }
 
-/** The `source.*` owner extensions. */
+/**
+ * The `source.*` owner extensions.
+ * @param {LogApplicationSession} app
+ */
 export function sourceExtensions(app) {
   return {
     methods: {
-      'source.meta': topic => sourceState(app, topic),
-      'source.init': topic => initSource(app, topic),
-      'source.put': (topic, items) => putSourceObjects(app, topic, items),
-      async 'source.seal'(topic, server) {
+      'source.meta': (/** @type {string | undefined} */ topic) => sourceState(app, topic),
+      'source.init': (/** @type {string | undefined} */ topic) => initSource(app, topic),
+      'source.put': (/** @type {string | undefined} */ topic, /** @type {readonly ContentBatchItem[]} */ items) => putSourceObjects(app, topic, items),
+      async 'source.seal'(/** @type {string} */ topic, /** @type {string} */ server) {
         const state = sourceState(app, topic);
         if (!state.bound) throw refused('source_uninitialized', 'Bind the repository first.');
-        const policy = await app.query(topic, { kind: 'mainApproval' });
+        const policy = /** @type {{ readonly server?: string, readonly owner?: string } | null} */ (await app.query(topic, { kind: 'mainApproval' }));
         const standard = await contentImports(app.cas, {});
-        const binding = app.session.authority.latest().registers.bindings.get(topic);
-        if (!policy || policy.server !== server || policy.owner !== app.publicKeyHex || binding.module !== standard[SOURCE_BINDING.module]) {
+        const binding = app.session.authority?.latest().registers.bindings.get(topic);
+        if (!policy || policy.server !== server || policy.owner !== app.publicKeyHex || binding?.module !== standard[SOURCE_BINDING.module]) {
           throw refused('source_seal_refused', 'Check the protected repository, server key and enrolling device.');
         }
         if (!state.sealed) {
           const result = await app.session.submitAuthority([{ relation: 'seal', action: 'bind', resource: topic }]);
-          if (!result.ok) throw refused(result.code, 'Could not seal the repository program.');
+          if (result.ok !== true) throw refused(result.code, 'Could not seal the repository program.');
         }
         return sourceState(app, topic).sealed;
       },
     },
-    access: { 'source.meta': 'read', 'source.init': 'write', 'source.put': 'write', 'source.seal': 'write' },
+    access: /** @type {OwnerAccess} */ ({ 'source.meta': 'read', 'source.init': 'write', 'source.put': 'write', 'source.seal': 'write' }),
   };
 }

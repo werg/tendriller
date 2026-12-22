@@ -32,15 +32,15 @@ test('a signed-out reader of a public page starts from the owner device\'s check
   // At the page cadence (PAGE_CHECKPOINTS) the first checkpoint lands once 32 writes are final, and
   // the interval holds the next one back until a tail of CHECKPOINT_TAIL_BOUND x 32 writes, so where
   // the newest checkpoint sits depends on when finality reached the owner
-  const /** @type {any} */ extensions = pageOwnerExtensions(owner.app);
+  const extensions = pageOwnerExtensions(owner.app);
   const [status] = await extensions.methods['log.checkpointStatus']();
   extensions.close();
 
-  const /** @type {any} */ reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
+  const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
   assert.deepEqual([...reader.app.checkpointNotes], []);
   const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
   assert.ok(base, 'The reader started from a checkpoint');
-  assert.equal(reader.app.topic('notes').length, N, 'With the whole state');
+  assert.equal(/** @type {unknown[]} */ (reader.app.topic('notes')).length, N, 'With the whole state');
   assert.equal(base.entryCount, status.checkpointed, `From the newest checkpoint the owner published (${JSON.stringify(status)})`);
   assert.ok(base.entryCount >= PAGE_CHECKPOINTS.publishEvery && N - base.entryCount < CHECKPOINT_TAIL_BOUND * PAGE_CHECKPOINTS.publishEvery, `A checkpoint within the tail bound (${base.entryCount} of ${N})`);
   assert.equal(reader.app.familyFacts({}, 1000).facts.length, N - base.entryCount, 'Holding only the facts after the checkpoint');
@@ -74,16 +74,16 @@ test('a page of 40 writes has a checkpoint at the page cadence (PAGE_CHECKPOINTS
   assert.deepEqual([...owner.app.checkpointNotes], []);
   // The owner's log.checkpointStatus counts the checkpoints it published itself (it read the
   // checkpoint the device started from, none here, and reported 0)
-  const /** @type {any} */ extensions = pageOwnerExtensions(owner.app);
+  const extensions = pageOwnerExtensions(owner.app);
   const [status] = await extensions.methods['log.checkpointStatus']();
   assert.ok(status.checkpointed >= PAGE_CHECKPOINTS.publishEvery && status.tip - status.checkpointed < PAGE_CHECKPOINTS.publishEvery, JSON.stringify(status));
   extensions.close();
 
-  const /** @type {any} */ reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
+  const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
   const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
   assert.ok(base, 'The reader started from the owner device\'s checkpoint');
   assert.ok(base.entryCount >= PAGE_CHECKPOINTS.publishEvery, `The checkpoint covers at least ${PAGE_CHECKPOINTS.publishEvery} writes (${base.entryCount})`);
-  assert.equal(reader.app.topic('notes').length, N);
+  assert.equal(/** @type {unknown[]} */ (reader.app.topic('notes')).length, N);
   assert.ok(reader.app.familyFacts({}, 1000).facts.length <= N - PAGE_CHECKPOINTS.publishEvery, 'Holding only the facts after the checkpoint');
   await reader.close();
   await owner.app.close();

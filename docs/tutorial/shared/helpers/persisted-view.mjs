@@ -17,35 +17,51 @@ import { localDataClosed } from './page-storage.mjs';
 
 const PREFIX = 'tendril-live:';
 
-/** The persist key for view `name`, scoped to the executing publication. */
+/**
+ * The persist key for view `name`, scoped to the executing publication.
+ * @param {string} name
+ */
 export function liveViewKey(name) {
-  const publication = globalThis.window?.tendril?.identity?.publication ?? 'unpublished';
+  const publication = /** @type {{ window?: { tendril?: { identity?: { publication?: string } } } }} */ (/** @type {unknown} */ (globalThis)).window?.tendril?.identity?.publication ?? 'unpublished';
   return `${PREFIX}${name}:${publication}`;
 }
 
-const snapshotStores = new Map();
+/** @typedef {import('./page-storage.mjs').StorageRuntime} StorageRuntime */
+/** @typedef {Readonly<{ getItem(key: string): Promise<string | null>, setItem(key: string, value: string): Promise<void> }>} SnapshotStorage */
+/** A snapshot kept from an earlier visit. @typedef {{ revision: { digest: string }, value: unknown, stale: true }} PersistedSnapshot */
+
+const snapshotStores = /** @type {Map<string, SnapshotStorage>} */ (new Map());
 
 /**
  * This profile's live-view snapshot storage (one IndexedDB connection per profile), for
  * `createLiveView`'s `storage` option and `persistedSnapshot`. Once this page's local data is
  * closed (`tendril.local.closed`), reads return null and writes do nothing without opening the
  * database.
+ *
+ * @param {string} profileId
+ * @param {{ runtime?: StorageRuntime | null }} [options]
+ * @returns {SnapshotStorage}
  */
-export function liveViewStorage(profileId, { runtime = globalThis.tendril } = {}) {
+export function liveViewStorage(profileId, { runtime = /** @type {{ tendril?: StorageRuntime }} */ (/** @type {unknown} */ (globalThis)).tendril } = {}) {
   let store = snapshotStores.get(profileId);
   if (!store) {
-    let inner;
+    let inner = /** @type {ReturnType<typeof createIndexedDbSnapshotStorage> | undefined} */ (undefined);
     const database = () => (inner ??= createIndexedDbSnapshotStorage(profileId));
     store = Object.freeze({
-      async getItem(key) { return localDataClosed(runtime) ? null : database().getItem(key); },
-      async setItem(key, value) { if (!localDataClosed(runtime)) await database().setItem(key, value); },
+      async getItem(/** @type {string} */ key) { return localDataClosed(runtime) ? null : database().getItem(key); },
+      async setItem(/** @type {string} */ key, /** @type {string} */ value) { if (!localDataClosed(runtime)) await database().setItem(key, value); },
     });
     snapshotStores.set(profileId, store);
   }
   return store;
 }
 
-/** The persisted snapshot `{ revision, value, stale: true }` from `liveViewStorage(profileId)`, or null. Never throws. */
+/**
+ * The persisted snapshot `{ revision, value, stale: true }` from `liveViewStorage(profileId)`, or null. Never throws.
+ * @param {string} key
+ * @param {string} profileId
+ * @returns {Promise<PersistedSnapshot | null>}
+ */
 export async function persistedSnapshot(key, profileId) {
   try {
     const raw = await liveViewStorage(profileId).getItem(key);
@@ -55,6 +71,16 @@ export async function persistedSnapshot(key, profileId) {
     return { revision: parsed.revision, value: parsed.value, stale: true };
   } catch { return null; }
 }
+
+/** What of a session's status says whether a read is current. @typedef {{ pendingOperations?: number, extensions?: { history?: unknown } | null }} ReadStatus */
+/**
+ * A session, or a page's attachment, a live view reads.
+ * @template {{ revision: object }} View
+ * @template {ReadStatus} [Status=ReadStatus]
+ * @typedef {{ readonly status?: ReadStatus | null, readView(options?: { signal?: AbortSignal }): Promise<View>, onChange(listener: (change?: import('@chronolog/peer-session').ReactiveChange) => void): () => void, onStatus(listener: (status: Status) => void): () => void }} SnapshotSource
+ */
+/** @typedef {{ stale?: boolean, revision?: object }} Snapshot */
+/** What of a live view (`createLiveView`) the reads ask. @typedef {{ readonly snapshot: Snapshot | null, ready(): Promise<Snapshot>, refresh(): Promise<Snapshot> }} LiveSnapshots */
 
 /**
  * A live-view source with a read barrier for zero-record states. A read that started before
@@ -67,13 +93,18 @@ export async function persistedSnapshot(key, profileId) {
  * `historyFor(snapshot)` with `zeroRecordState`. On a transition to current, `refresh(live)`
  * obtains a read begun after the transition. Its completion only changes readiness: callers keep
  * rendering the live view's latest snapshot.
+ *
+ * @template {{ revision: object }} View
+ * @template {ReadStatus} Status
+ * @param {SnapshotSource<View, Status>} session
  */
 export function currentSnapshotReads(session) {
-  const generations = new WeakMap(), whileUnsent = new WeakSet();
-  let history = session.status?.extensions?.history ?? null, generation = 0, followed = null;
+  const generations = /** @type {WeakMap<object, number>} */ (new WeakMap()), whileUnsent = /** @type {WeakSet<object>} */ (new WeakSet());
+  let history = /** @type {unknown} */ (session.status?.extensions?.history ?? null), generation = 0, followed = /** @type {LiveSnapshots | null} */ (null);
   const unsent = () => (session.status?.pendingOperations ?? 0) > 0;
-  const covers = snapshot => snapshot?.stale !== true && !whileUnsent.has(snapshot?.revision)
-    && generations.get(snapshot?.revision) === generation;
+  const covers = (/** @type {Snapshot | null | undefined} */ snapshot) => snapshot?.stale !== true
+    && !(snapshot?.revision !== undefined && whileUnsent.has(snapshot.revision))
+    && (snapshot?.revision === undefined ? undefined : generations.get(snapshot.revision)) === generation;
   return Object.freeze({
     async readView(options = {}) {
       const started = generation, before = unsent();
@@ -83,23 +114,24 @@ export function currentSnapshotReads(session) {
       if (before || unsent()) whileUnsent.add(view.revision);
       return view;
     },
-    onChange: listener => session.onChange(listener),
-    onStatus(listener) {
+    onChange: (/** @type {(change?: import('@chronolog/peer-session').ReactiveChange) => void} */ listener) => session.onChange(listener),
+    onStatus(/** @type {(status: Status) => void} */ listener) {
       let waiting = unsent();
       return session.onStatus(status => {
         listener(status);
         const taken = waiting && !unsent();
         waiting = unsent();
-        if (taken && whileUnsent.has(followed?.snapshot?.revision)) void followed.refresh().catch(() => {});
+        const revision = followed?.snapshot?.revision;
+        if (taken && revision !== undefined && whileUnsent.has(revision)) void followed?.refresh().catch(() => {});
       });
     },
-    updateHistory(next) {
+    updateHistory(/** @type {unknown} */ next) {
       if (next === history) return false;
       history = next; generation++;
       return true;
     },
-    historyFor(snapshot) { return history === 'current' && !covers(snapshot) ? 'catching-up' : history; },
-    async refresh(live) {
+    historyFor(/** @type {Snapshot | null | undefined} */ snapshot) { return history === 'current' && !covers(snapshot) ? 'catching-up' : history; },
+    async refresh(/** @type {LiveSnapshots} */ live) {
       const requested = generation;
       followed = live;
       // Let the first coherent read paint while catching up. Explicit refresh
@@ -115,7 +147,11 @@ export function currentSnapshotReads(session) {
   });
 }
 
-/** Freshness of a locally derived view while history synchronizes. */
+/**
+ * Freshness of a locally derived view while history synchronizes.
+ * @param {ReadStatus | null | undefined} status
+ * @param {{ stale?: boolean }} [options]
+ */
 export function syncState(status, { stale = false } = {}) {
   const history = typeof status?.extensions?.history === 'string' ? status.extensions.history : null;
   if (stale) return { kind: 'saved', syncing: true, text: 'Saved on this device · refreshing…' };
@@ -132,6 +168,9 @@ export function syncState(status, { stale = false } = {}) {
  * held at that round) may claim the page is empty; before that a zero-record view says it is
  * joining or syncing. Local authoring is never blocked by any of these.
  * Returns `{ kind: 'empty' | 'joining' | 'syncing' | 'unknown', text }`.
+ *
+ * @param {unknown} history
+ * @param {{ empty?: string }} [options]
  */
 export function zeroRecordState(history, { empty = 'Nothing here yet.' } = {}) {
   if (history === 'current') return { kind: 'empty', text: empty };

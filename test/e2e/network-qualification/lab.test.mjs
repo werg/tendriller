@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { createFaults } from './faults.mjs';
 import { activityTimeline, assertSyncedWork, assertIdle, counterDelta, waitForHostQuiet, requestsInSegment } from './evidence.mjs';
@@ -15,6 +16,7 @@ import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mj
 
 const baseline = () => ({ instance: 'private-epoch', hostRequests: 10 });
 
+/** @typedef {Awaited<ReturnType<typeof import('./scenarios.mjs').runNetworkScenario>>} NetworkReport */
 test('controls refuse the host and never invoke a command', async () => {
   let called = false;
   const faults = createFaults({ isolated: false, run: async () => { called = true; } });
@@ -90,11 +92,10 @@ test('page-log work must reach the log service', () => {
 });
 
 const proof = () => ({ commandApplied: true, remoteRead: true, operationIdentityPreserved: true, signalDelivered: true, cameraDelivered: true });
-/** @returns {{ adapter: any, calls: any[], state: any }} */
 function fakeApplication() {
   const state = baseline();
   const calls = [];
-  const adapter = {
+  const adapter = /** @type {import('./scenarios.mjs').NetworkAdapter} */ (fake({
     faults: { impair: async () => calls.push('impaired'), restoreImpairment: async () => calls.push('impairment-restored') },
     snapshot: async () => ({ ...state }),
     exercise: async () => { calls.push('work'); state.hostRequests += 10; return proof(); },
@@ -105,7 +106,7 @@ function fakeApplication() {
     reloadAndVerify: async () => { calls.push('reload'); return proof(); },
     settle: async () => calls.push('settle'),
     cleanup: async () => calls.push('cleanup'),
-  };
+  }));
   return { adapter, calls, state };
 }
 
@@ -124,7 +125,7 @@ test('work that never reached the log service or an absent camera proof cannot q
     const { adapter, calls } = fakeApplication();
     if (missing === 'host') adapter.exercise = async () => { calls.push('work'); return proof(); };
     else adapter.exercise = async () => ({ ...proof(), cameraDelivered: false });
-    await assert.rejects(runNetworkScenario(adapter, { profile: 'impaired', idleMs: 1000 }), (/** @type {any} */ error) => {
+    await assert.rejects(runNetworkScenario(adapter, { profile: 'impaired', idleMs: 1000 }), (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
       assert.equal(error.networkReport.success, false);
       assert.equal(error.networkReport.cleanup, true);
       assert.ok(error.networkReport.timeline.items.some(item => item.event === 'failure'));
@@ -150,7 +151,7 @@ test('abort during suspension cleans up without claiming a closed idle segment',
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(new Error('operator stop')), 10);
   try {
-    await assert.rejects(runNetworkScenario(adapter, { profile: 'freeze', pauseMs: 1000, idleMs: 1000, signal: stop.signal }), (/** @type {any} */ error) => {
+    await assert.rejects(runNetworkScenario(adapter, { profile: 'freeze', pauseMs: 1000, idleMs: 1000, signal: stop.signal }), (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
       assert.equal(error.networkReport.idle, undefined);
       assert.equal(error.networkReport.timeline.items.at(-2).event, 'stop-request');
       return true;
@@ -177,7 +178,7 @@ test('nonzero closed idle segment retains exact counts and elapsed time in failu
     if (++calls === 5) value.hostRequests++;
     return value;
   };
-  await assert.rejects(runNetworkScenario(adapter, { profile: 'idle', idleMs: 1000 }), (/** @type {any} */ error) => {
+  await assert.rejects(runNetworkScenario(adapter, { profile: 'idle', idleMs: 1000 }), (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
     // The fake's work reached the host once (10 requests) before the idle segment
     assert.equal(error.networkReport.idle.before.hostRequests, 20);
     assert.equal(error.networkReport.idle.after.hostRequests, 21);
@@ -197,7 +198,7 @@ test('a nonzero idle segment names each counted request by fixed labels in the a
     return value;
   };
   adapter.requestsBetween = async (_before, after) => [{ sequence: after.hostRequests, receivedAt: 1, method: 'POST', category: 'snapshot', surface: 'page' }];
-  await assert.rejects(runNetworkScenario(adapter, { profile: 'idle', idleMs: 1000 }), (/** @type {any} */ error) => {
+  await assert.rejects(runNetworkScenario(adapter, { profile: 'idle', idleMs: 1000 }), (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
     assert.match(error.message, /^Idle segment made host requests: #21 POST snapshot \(page\)/);
     assert.deepEqual(error.networkReport.idle.requests.map(x => x.category), ['snapshot']);
     return true;

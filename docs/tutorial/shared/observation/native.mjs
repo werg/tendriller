@@ -6,7 +6,11 @@ import { createCliLifetime } from '../cli-lifetime.mjs';
 // Attach to the page owner inside the running `tendril agent run`. This module never
 // creates another signer. `attach({ signal })` returns { session, detach }.
 /**
- * @param {{ attach?: any, allowedDevices?: any, requestSource?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onOpened?: (...args: any[]) => any, onClosed?: (...args: any[]) => any }} options
+ * @param {{
+ *   attach: (options: { signal?: AbortSignal }) => Promise<{ session: import('./protocol.mjs').ObservationSession, detach(): unknown }>,
+ *   allowedDevices: readonly string[], requestSource?: string, signal?: AbortSignal,
+ *   onState?: NonNullable<Parameters<typeof serveObservations>[0]['onState']>, onOpened?: () => unknown, onClosed?: () => unknown,
+ * }} options
  */
 export async function runObservationReceiver({
   attach, allowedDevices, requestSource, signal,
@@ -22,7 +26,7 @@ export async function runObservationReceiver({
     receiver = serveObservations({ session: attached.session, allowedDevices, signal, onState });
     if (requestSource) {
       for (const peer of allowedDevices) {
-        const waitSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)].filter(Boolean));
+        const waitSignal = AbortSignal.any(/** @type {AbortSignal[]} */ ([signal, AbortSignal.timeout(30_000)].filter(Boolean)));
         await whenConnected(attached.session, peer, { signal: waitSignal });
         await receiver.requestObservation(peer, requestSource);
       }
@@ -54,8 +58,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [{ attachPage }, { workspace }] = await Promise.all([import('@tendriller/tools/workspace'), import('../local.mjs')]);
     const selected = await workspace();
     await runObservationReceiver({
-      attach: options => attachPage(selected, values.get('--page'), options),
-      allowedDevices: values.get('--allow').split(','),
+      // An attached page session serves what observing reads; the tools type it loosely.
+      attach: /** @type {Parameters<typeof runObservationReceiver>[0]['attach']} */ (/** @type {unknown} */ (
+        (/** @type {{ signal?: AbortSignal }} */ options) => attachPage(selected, values.get('--page'), options))),
+      allowedDevices: /** @type {string} */ (values.get('--allow')).split(','), // checked above
       requestSource: values.get('--request'),
       signal: cli.signal,
       onOpened: cli.opened,

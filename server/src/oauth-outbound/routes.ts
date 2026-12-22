@@ -960,7 +960,7 @@ export async function routeAgentConnectionsApi(req: Request, env: Env, url: URL)
       if (!row) throw new HttpError(404, 'connection_not_found', 'Connection not accessible to this agent');
       const b = await readJson(req, 64 * 1024);
       if (!isPlainObject(b) || typeof b.action !== 'string') throw new HttpError(400, 'bad_request', 'action is required');
-      const result = await invokeWrappedConnection(env, row, JSON.parse(row.actions) as string[], kConn, b as any);
+      const result = await invokeWrappedConnection(env, row, JSON.parse(row.actions) as string[], kConn, b as Parameters<typeof invokeWrappedConnection>[4]); // each member is checked there
       return json(result, 200, { 'Cache-Control': 'no-store' });
     }
     if (sub === 'rekey' && m === 'POST') {
@@ -1068,7 +1068,7 @@ export async function handlePageConnections(t: Tendril, req: Request, sub: strin
       if (!kConn) throw new HttpError(400, 'connection_key_required', 'Supply X-Connection-Key header');
       const b = await readJson(req, 64 * 1024);
       if (!isPlainObject(b) || typeof b.action !== 'string') throw new HttpError(400, 'bad_request', 'action is required');
-      const result = await invokeWrappedConnection(t.env, grant, JSON.parse(grant.grant_actions) as string[], kConn, b as any);
+      const result = await invokeWrappedConnection(t.env, grant, JSON.parse(grant.grant_actions) as string[], kConn, b as Parameters<typeof invokeWrappedConnection>[4]); // each member is checked there
       addActivity(t, { kind: 'connection_invoke', summary: `Invoked ${grant.provider}:${b.action} (${result.status})`, by: `${principal.role}:${principal.accountId}` });
       return json(result, 200, { 'Cache-Control': 'no-store' });
     }

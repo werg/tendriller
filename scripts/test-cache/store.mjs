@@ -43,7 +43,7 @@ function osIdentity() {
     const text = readFileSync('/etc/os-release', 'utf8');
     distro = ['ID', 'VERSION_ID'].map(name => new RegExp(`^${name}="?([^"\\n]*)`, 'm').exec(text)?.[1] ?? '').join('-');
   } catch {}
-  const glibc = /** @type {any} */ (process.report?.getReport?.())?.header?.glibcVersionRuntime ?? '';
+  const glibc = /** @type {{ header?: { glibcVersionRuntime?: string } } | undefined} */ (process.report?.getReport?.())?.header?.glibcVersionRuntime ?? '';
   return { platform: process.platform, arch: process.arch, distro, glibc };
 }
 

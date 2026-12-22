@@ -18,8 +18,8 @@ window.ready = (async () => {
   // This document's view of the page (its drafts), kept across reloads of the tab
   const viewId = sessionStorage.getItem('fixture-view') || query.get('view') || crypto.randomUUID();
   // The page names no applicationId, which openBrowserOwner allows and its declaration does not
-  const ownerOptions = /** @type {any} */ ({ workerUrl, profileId });
-  const attachment = /** @type {any} */ (await openBrowserOwner(ownerOptions));
+  const ownerOptions = /** @type {Parameters<typeof openBrowserOwner>[0]} */ (/** @type {object} */ ({ workerUrl, profileId }));
+  const attachment = await openBrowserOwner(ownerOptions);
   sessionStorage.setItem('fixture-view', viewId);
   window.attachment = attachment;
   window.session = attachment.session;
@@ -31,7 +31,7 @@ window.ready = (async () => {
   });
   window.reattach = async () => {
     await window.attachment.detach();
-    const next = /** @type {any} */ (await openBrowserOwner(ownerOptions));
+    const next = await openBrowserOwner(ownerOptions);
     window.attachment = next;
     window.session = next.session;
     return next.ownerInstanceId;

@@ -2,20 +2,23 @@ import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router'
 import { tilePath } from './app-actions.mjs';
 import { desktopLinkPath } from './desktop-links.mjs';
 
-const bytes = n => n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB';
+const bytes = (/** @type {number} */ n) => n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB';
+/** @type {Record<string, string>} */
 const names = {matched:'Replay matched', exact:'Edit matched', pending:'Checking…', saved:'Checkpoint',
   fallback:'Checkpoint only', attested:'Signed · not replayed'};
-const signer = point => typeof point?.author === 'string' && point.author ? point.author.replace(/^acct:/u, '').slice(0, 24) : null;
+const signer = (/** @type {JournalEntry | undefined} */ point) => typeof point?.author === 'string' && point.author ? point.author.replace(/^acct:/u, '').slice(0, 24) : null;
+
+/** A saved point as the history lists it. @typedef {import('./app-saves.mjs').SaveEntry & { author?: unknown }} JournalEntry */
 
 /**
- * @param {any} panel
- * @param {any} app
- * @param {any} seek
- * @param {any} play
- * @param {(...args: any[]) => any} [verify]
+ * @param {HTMLElement} panel
+ * @param {{ id?: string }} app
+ * @param {(index: number) => unknown} seek
+ * @param {() => unknown} play
+ * @param {(index: number) => unknown} [verify]
  */
 export function mountJournal(panel, app, seek, play, verify = () => {}) {
-  const panelBody = panel.querySelector('.local-main');
+  const panelBody = /** @type {HTMLElement} in the app window's markup */ (panel.querySelector('.local-main'));
   const sidebar = document.createElement('aside');
   sidebar.className = 'action-journal';
   sidebar.setAttribute('aria-label','Interaction history');
@@ -38,8 +41,8 @@ export function mountJournal(panel, app, seek, play, verify = () => {}) {
       <button class="journal-play" data-step="play">▶ Replay this path</button>
     </div>`;
   panelBody.append(sidebar);
-  const el = selector => sidebar.querySelector(selector);
-  const toggle = panel.querySelector('[data-step=history]');
+  const el = (/** @type {string} */ selector) => /** @type {PageElement} in the markup above */ (sidebar.querySelector(selector));
+  const toggle = /** @type {HTMLElement} in the app window's markup */ (panel.querySelector('[data-step=history]'));
   const list = el('.journal-steps');
   let open = app.id === 'fifteen';
   let preference = false;
@@ -59,9 +62,12 @@ export function mountJournal(panel, app, seek, play, verify = () => {}) {
   show();
 
   const link = el('.journal-link');
-  let signature, url;
+  /** @type {string | undefined} */
+  let signature;
+  /** @type {string | undefined} */
+  let url;
   link.onclick = async () => {
-    const copied = url;
+    const copied = /** @type {string} the button shows only with a link */ (url);
     try {
       await navigator.clipboard.writeText(copied);
       if (url === copied) link.textContent = 'Copied ✓';
@@ -69,7 +75,7 @@ export function mountJournal(panel, app, seek, play, verify = () => {}) {
   };
   return {
     destroy: () => observer.disconnect(),
-    render(entries, index, locked, playing) {
+    render(/** @type {JournalEntry[]} */ entries, /** @type {number} */ index, /** @type {boolean} */ locked, /** @type {boolean} */ playing) {
       const entry = entries[index], action = entry?.action;
       const tiles = app.id === 'fifteen' && tilePath(entries,index);
       link.hidden = !tiles || playing;
@@ -78,7 +84,7 @@ export function mountJournal(panel, app, seek, play, verify = () => {}) {
         // The replay link (desktop-links.mjs) on this page and confidential branch
         const next = new URL(location.pathname, location.origin);
         const { branch } = parseRouteHash(location.hash, { defaultPath: '/' });
-        next.hash = formatRouteHash(desktopLinkPath({ kind: 'replay', moves: tiles }), { branch, defaultPath: '/' });
+        next.hash = formatRouteHash(desktopLinkPath({ kind: 'replay', moves: /** @type {number[]} tile numbers */ (tiles) }), { branch, defaultPath: '/' });
         if (next.href !== url) link.textContent = 'Copy replay link';
         url = next.href;
       }
@@ -93,7 +99,7 @@ export function mountJournal(panel, app, seek, play, verify = () => {}) {
       if (key !== signature) {
         signature = key;
         const path = new Set();
-        for (let point = entry; point && !path.has(point.id); point = entries.find(e => e.id === point.parent)) path.add(point.id);
+        for (let point = entry; point && !path.has(point.id); point = /** @type {JournalEntry} the loop stops on none */ (entries.find(e => e.id === point.parent))) path.add(point.id);
         const nodes = entries.map((point,i) => {
           const line = document.createElement('button');
           const a = point.action;
@@ -106,7 +112,7 @@ export function mountJournal(panel, app, seek, play, verify = () => {}) {
           name.textContent = a?.summary || point.label;
           const parent = entries.findIndex(e => e.id === point.parent);
           state.textContent = (parent >= 0 && parent !== i-1 ? '↳ From ' + (parent+1) + ' · ' : '') +
-            (names[a?.verdict] || 'Checkpoint') + (a?.size ? ' · ' + bytes(a.size) : '');
+            (names[a?.verdict ?? ''] || 'Checkpoint') + (a?.size ? ' · ' + bytes(a.size) : '');
           line.append(n, name, state);
           line.onclick = () => {
             if (panelBody.clientWidth < 710) { open = false; preference = true; show(); }
@@ -118,15 +124,15 @@ export function mountJournal(panel, app, seek, play, verify = () => {}) {
         const selected = nodes[index];
         if (selected) list.scrollTop = selected.offsetTop - list.clientHeight + selected.offsetHeight + 8;
       }
-      for (const line of list.children) line.disabled = locked || playing;
+      for (const line of /** @type {HTMLCollectionOf<HTMLButtonElement>} */ (list.children)) line.disabled = locked || playing;
       el('.journal-stats strong').textContent = String(entries.length);
       el('.journal-stats span').textContent = entries.length === 1 ? 'saved point' : 'saved points';
       el('.journal-facts strong').textContent = action?.scope || 'Local checkpoints';
       const code = el('code');
       code.hidden = !action?.command;
       code.textContent = action?.command?.[0] === 'fields' ?
-        action.command[1].map(([op,path]) => op + ' ' + path.join('.')).join(' · ').slice(0,120) :
-        action?.kind === 'edit' ? 'Saved data · splice at ' + action.command[1] :
+        /** @type {[string, string[]][]} */ (action.command[1]).map(([op,path]) => op + ' ' + path.join('.')).join(' · ').slice(0,120) :
+        action?.kind === 'edit' ? 'Saved data · splice at ' + /** @type {unknown[]} an edit keeps its command */ (action.command)[1] :
         JSON.stringify(action?.command ?? '').slice(0,120);
       const message = {
         matched:'A fresh copy reached the same observed result.',
@@ -140,17 +146,18 @@ export function mountJournal(panel, app, seek, play, verify = () => {}) {
       const sizes = el('.journal-sizes');
       sizes.hidden = !entry;
       if (entry) {
-        sizes.firstElementChild.textContent = action?.size && action.verdict !== 'fallback'
+        /** @type {Element} */ (sizes.firstElementChild).textContent = action?.size && action.verdict !== 'fallback'
           ? (action.kind === 'edit' ? 'Edit ' : 'Action ') + bytes(action.size) : '';
-        sizes.lastElementChild.textContent = 'Save ' + bytes(entry.size);
+        /** @type {Element} */ (sizes.lastElementChild).textContent = 'Save ' + bytes(entry.size);
       }
-      const evidence = action?.evidence;
-      const checks = Array.isArray(evidence?.checks) && evidence.checks.filter(label => typeof label === 'string');
-      const result = result => typeof result?.observed === 'string' ? result.result + ' ' + result.observed.slice(0,8) :
+      /** @typedef {{ observed?: unknown, result?: string, error?: string }} Probe */
+      const evidence = /** @type {{ checks?: unknown, mismatch?: { label?: string, replay?: Probe, checkpoint?: Probe } } | undefined} */ (action?.evidence);
+      const checks = Array.isArray(evidence?.checks) && evidence.checks.filter((/** @type {unknown} */ label) => typeof label === 'string');
+      const result = (/** @type {Probe | undefined} */ result) => typeof result?.observed === 'string' ? result.result + ' ' + result.observed.slice(0,8) :
         result?.error || result?.result || 'Unavailable';
       const mismatch = evidence?.mismatch;
       const probes = mismatch?.label ? ' First difference · ' + mismatch.label + '. Replay · ' + result(mismatch.replay) +
-        '. Checkpoint · ' + result(mismatch.checkpoint) + '.' : checks?.length ? ' Successor checks · ' + checks.join(' · ') + '.' : '';
+        '. Checkpoint · ' + result(mismatch.checkpoint) + '.' : checks && checks.length ? ' Successor checks · ' + checks.join(' · ') + '.' : '';
       el('.journal-facts p').textContent = entry ? message + probes : 'Your first saved action will appear here.';
     },
   };

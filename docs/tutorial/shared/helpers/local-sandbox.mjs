@@ -1,5 +1,9 @@
 // Who writes here as a guest, from the page's grants (as session/log-grants.mjs guestWritesOf):
 // `writer` below the page for `@anyone` or `@signed-in`, on topics (`topics`) or whole domains (null)
+/**
+ * @param {{ grants?: () => ReturnType<import('@chronolog/peer-session').LogApplicationSession['grants']> }} app
+ * @returns {import('@chronolog/wasm-os/proc-interactions').GuestPolicy & { who: 'anyone' | 'signed-in', topics: string[] | null } | null}
+ */
 export function guestsOf(app) {
   const grants = (app.grants?.() ?? []).filter(g => (g.subject === '@anyone' || g.subject === '@signed-in') && g.role === 'writer');
   if (grants.length === 0) return null;
@@ -11,19 +15,79 @@ import { isProcessTreeTopic, processTreeTopic } from '@chronolog/wasm-os/jobs';
 import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { roomProcessPermissions, submitProcessWindow } from './proc-operation.mjs';
 
+/** @typedef {import('@chronolog/peer-session').LogApplicationSession} App */
+/** @typedef {import('@chronolog/peer-session').LogBranch} LogBranch */
+/** @typedef {import('@chronolog/peer-session').LogSubmission} LogSubmission */
+/** @typedef {import('@chronolog/wasm-os/shapes').ProcPermissions} ProcPermissions */
+/** @typedef {import('@chronolog/wasm-os/shapes').PermissionRule} PermissionRule */
+/** @typedef {import('@chronolog/wasm-os/shapes').ProcMap} ProcMap */
+/** @typedef {import('@chronolog/wasm-os/shapes').ProcRecord} ProcRecord */
+/**
+ * A part of a sandbox write; `command` is the fact's, else the input's.
+ * @typedef {{ topic: string, command?: string, input: { command?: string, arguments?: Record<string, unknown> } }} SandboxUpdate
+ */
+/**
+ * What `submit` and `simulate` of a private workspace take.
+ * @typedef {object} SandboxSubmission
+ * @property {readonly SandboxUpdate[]} [updates]
+ * @property {string} [operationId]
+ * @property {number} [authorTimeMs]
+ * @property {LogSubmission['assumes']} [assumes]
+ * @property {{ topic: string, pid: string }} [selectProcess] Ask for this process alone.
+ * @property {AbortSignal} [signal]
+ */
+/**
+ * What the Worker answers: a branch's result, with process rows as a delta (`processRows`) when asked.
+ * @typedef {object} SandboxReply
+ * @property {boolean} [accepted]
+ * @property {LogBranch['pending'][number]['outcomes']} [outcomes]
+ * @property {Record<string, { procs?: ProcMap, driveOutput?: unknown, staged?: unknown, results?: { result?: Record<string, unknown> }[] } | undefined>} [states]
+ * @property {number} [authorTimeMs]
+ * @property {string} [operationId]
+ * @property {ProcessRow[]} [processRows]
+ * @property {string} [processToken]
+ */
+/**
+ * One process of a delta: unchanged (`[pid]`), whole, or with `count` history entries of the previous one kept from `start`.
+ * @typedef {[pid: string, proc?: ProcRecord, start?: number, count?: number]} ProcessRow
+ */
+/**
+ * Where a local process branch is run: the page session, or a port client of the Worker's.
+ * @typedef {object} SandboxClient
+ * @property {{ call: (name: string, args?: readonly unknown[]) => Promise<unknown> }} extensions
+ * @property {DomainHost['genesis']} [genesis]
+ * @property {DomainHost['session']} [session]
+ * @property {DomainHost['domainOfTopic']} [domainOfTopic]
+ */
+/**
+ * What names a log's domains.
+ * @typedef {object} DomainHost
+ * @property {{ domains?: readonly { domain?: string, topics?: readonly string[], isDefaultDomain?: boolean }[] }} [genesis]
+ * @property {(topic: string) => string | null | undefined} [domainOfTopic]
+ * @property {DomainHost} [session]
+ */
+/** @typedef {{ now: () => number, measure: (name: string, startedAt: number, detail: Record<string, unknown>) => void, counters?: () => Readonly<Record<string, number>> | null | undefined }} SandboxTrace */
+
+/** @param {string} topic @param {string} name @param {Record<string, unknown>} args */
 const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
 
 const processActions = ['compute', 'deliver', 'signal', 'fork'];
-const processPermissions = (permissions, inherited, replacement) => Object.fromEntries(
+/**
+ * @param {Partial<ProcPermissions> | null | undefined} permissions
+ * @param {PermissionRule} inherited
+ * @param {PermissionRule} replacement
+ */
+const processPermissions = (permissions, inherited, replacement) => /** @type {ProcPermissions} */ (Object.fromEntries(
   processActions.map(action => {
-    const rule = permissions?.[action] ?? inherited;
+    const rule = permissions?.[/** @type {keyof ProcPermissions} */ (action)] ?? inherited;
     return [action, rule === inherited ? replacement : rule];
   }),
-);
+));
 
 // A scratchpad process is controlled by its local signer, even when that
 // signer has no writer role on the published log. Rewrite `'writers'` -> `'owner'`
 // on both `spawn` and `setPermissions` (including atomic warm-template forks).
+/** @param {readonly SandboxUpdate[]} updates @returns {SandboxUpdate[]} */
 function scratchpadUpdates(updates) {
   return updates.map(update => {
     const cmd = update.command ?? update.input?.command;
@@ -34,7 +98,7 @@ function scratchpadUpdates(updates) {
       ...update,
       input: { ...update.input, arguments: {
         ...args,
-        permissions: processPermissions(args.permissions, 'writers', 'owner'),
+        permissions: processPermissions(/** @type {Partial<ProcPermissions> | undefined} */ (args.permissions), 'writers', 'owner'),
       } },
     };
   });
@@ -43,26 +107,31 @@ function scratchpadUpdates(updates) {
 
 // Process rows are JSON. Compare their actual contents: permissions, child
 // output and even the last frame can change without advancing a step.
+/** @param {unknown} a @param {unknown} b @returns {boolean} */
 function sameValue(a, b) {
   if (Object.is(a, b)) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
   const keys = Object.keys(a), other = Object.keys(b);
-  return keys.length === other.length && keys.every((k, i) => k === other[i] && sameValue(a[k], b[k]));
+  const x = /** @type {Record<string, unknown>} */ (a), y = /** @type {Record<string, unknown>} */ (b);
+  return keys.length === other.length && keys.every((k, i) => k === other[i] && sameValue(x[k], y[k]));
 }
 
 // Send every PID in order, but omit unchanged rows and the retained suffix of
 // each scrubber's previous history. The first reply (also after lost replies,
 // another tab or a reset) contains every row. The originals stay immutable.
+/** @param {SandboxSubmission} submission */
 function processTopicOf(submission) {
   return submission.selectProcess?.topic ?? submission.updates?.find(u => u.topic === 'procs' || isProcessTreeTopic(u.topic))?.topic;
 }
 
+/** @param {ProcMap} procs @param {ProcMap | null | undefined} previous @returns {ProcessRow[]} */
 function processRows(procs, previous) {
-  return Object.entries(procs).map(([pid, proc]) => {
+  return Object.entries(procs).map(/** @returns {ProcessRow} */ ([pid, proc]) => {
     const prior = previous?.[pid];
     if (!prior || !proc) return [pid, proc];
     if (proc.step === prior.step && sameValue(proc, prior)) return [pid];
-    const history = proc.stepHistory, old = prior.stepHistory;
+    const history = proc.stepHistory;
+    const old = prior.stepHistory;
     if (!Array.isArray(history) || !history.length || !Array.isArray(old)) return [pid, proc];
     const start = old.findIndex(item => item?.step === history[0]?.step && item?.stepId === history[0]?.stepId);
     if (start < 0) return [pid, proc];
@@ -74,11 +143,30 @@ function processRows(procs, previous) {
 
 /** Desktop process branch. Only submissions advance the tab's immutable baseline.
  * Each concurrent preview decodes against the baseline its own request named. */
+/**
+ * The domain the private workspace branches: the one asked for, else the one holding `vfs` or `wm`.
+ * @overload
+ * @param {DomainHost | null | undefined} sessionOrApp
+ * @param {string | null | undefined} explicitDomain
+ * @param {{ fallback: null }} options
+ * @returns {string | null}
+ */
+/**
+ * @overload
+ * @param {DomainHost | null | undefined} sessionOrApp
+ * @param {string | null} [explicitDomain]
+ * @returns {string}
+ */
+/**
+ * @param {DomainHost | null | undefined} sessionOrApp
+ * @param {string | null} [explicitDomain]
+ * @param {{ fallback?: string | null }} [options]
+ */
 function resolveLocalSandboxDomain(sessionOrApp, explicitDomain = null, { fallback = 'os' } = {}) {
   if (typeof explicitDomain === 'string' && explicitDomain.trim()) return explicitDomain.trim();
   const s = sessionOrApp?.session ?? sessionOrApp;
   const domains = sessionOrApp?.genesis?.domains ?? s?.genesis?.domains;
-  const known = Array.isArray(domains) ? new Set(domains.map(d => d?.domain).filter(Boolean)) : null;
+  const known = domains && Array.isArray(domains) ? new Set(domains.map(d => d?.domain).filter(Boolean)) : null;
   const fromTopic = s?.domainOfTopic?.('vfs') ?? s?.domainOfTopic?.('wm');
   if (typeof fromTopic === 'string' && fromTopic && (!known || known.has(fromTopic))) return fromTopic;
   if (Array.isArray(domains)) {
@@ -92,10 +180,17 @@ function resolveLocalSandboxDomain(sessionOrApp, explicitDomain = null, { fallba
   return fallback;
 }
 
+/**
+ * The page's end of the Worker's private workspace (`localSandboxExtensions`).
+ * @param {SandboxClient} session
+ * @param {string | null} [domain]
+ */
 export function localProcessBranch(session, domain = null) {
   const resolvedDomain = resolveLocalSandboxDomain(session, domain, { fallback: null });
+  /** @type {{ topic: string | undefined, token: string, procs: ProcMap } | null} */
   let baseline = null;
-  const call = (name, args) => session.extensions.call(name, [{ ...(resolvedDomain ? { domain: resolvedDomain } : {}), ...args }]);
+  const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => session.extensions.call(name, [{ ...(resolvedDomain ? { domain: resolvedDomain } : {}), ...args }]);
+  /** @param {string} name @param {SandboxSubmission} submission @returns {Promise<SandboxReply>} */
   async function request(name, submission) {
     const { signal, ...wireSubmission } = submission ?? {};
     if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -105,43 +200,48 @@ export function localProcessBranch(session, domain = null) {
     const onAbort = abortToken !== undefined
       ? () => { void Promise.resolve().then(() => session.extensions.call('sandbox.abort', [{ abortToken }])).catch(error => console.warn('Cancelling sandbox request failed', error)); }
       : null;
-    if (onAbort) signal.addEventListener('abort', onAbort, { once: true });
+    if (onAbort) signal?.addEventListener('abort', onAbort, { once: true });
+    /** @type {SandboxReply} */
     let result;
     try {
-      result = await call(name, {
+      result = /** @type {SandboxReply} */ (await call(name, {
         ...wireSubmission,
         processBase: prior?.token ?? null,
         ...(abortToken !== undefined ? { abortToken } : {}),
-      });
+      }));
     } catch (error) {
       if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
       throw error;
     } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
     }
     if (!result.processRows) return result; // Older worker or a rejected submission.
     const { processRows, processToken, ...reply } = result;
-    const procs = Object.fromEntries(processRows.map(row => {
+    const procs = /** @type {ProcMap} */ (Object.fromEntries(processRows.map(row => {
       const [pid, proc, start, count] = row;
-      if (row.length === 1) return [pid, prior.procs[pid]];
-      if (!count) return [pid, proc];
-      const retained = prior.procs[pid].stepHistory.slice(start, start + count);
-      return [pid, { ...proc, stepHistory: retained.concat(proc.stepHistory) }];
-    }));
+      // A delta row only ever refers to the baseline this request named
+      if (row.length === 1) return [pid, /** @type {NonNullable<typeof prior>} */ (prior).procs[pid]];
+      if (!count || !proc) return [pid, proc];
+      const retained = (/** @type {NonNullable<typeof prior>} */ (prior).procs[pid].stepHistory ?? []).slice(start, /** @type {number} */ (start) + count);
+      return [pid, { ...proc, stepHistory: retained.concat(proc.stepHistory ?? []) }];
+    })));
+    const named = String(topic);
     if (processToken) baseline = { topic, token: processToken, procs };
-    return { ...reply, states: { [topic]: { ...reply.states?.[topic], procs } } };
+    return { ...reply, states: { [named]: { ...reply.states?.[named], procs } } };
   }
   // Keep the tab’s delta baseline in reply order across writes and resets.
+  /** @type {Promise<unknown>} */
   let writes = Promise.resolve();
   return {
+    /** @param {SandboxSubmission} submission */
     submit(submission) {
       const result = writes.then(() => request('sandbox.submit', submission));
       writes = result.then(() => {}, () => {});
       return result;
     },
-    simulate: submission => writes.then(() => request('sandbox.simulate', submission)),
-    query: (topic, input) => writes.then(() => call('sandbox.query', { topic, input })),
-    topicState: topic => writes.then(() => call('sandbox.topicState', { topic })),
+    simulate: (/** @type {SandboxSubmission} */ submission) => writes.then(() => request('sandbox.simulate', submission)),
+    query: (/** @type {string} */ topic, /** @type {unknown} */ input) => writes.then(() => call('sandbox.query', { topic, input })),
+    topicState: (/** @type {string} */ topic) => writes.then(() => call('sandbox.topicState', { topic })),
     info: () => writes.then(() => call('sandbox.info', {})),
     reset: () => {
       const result = writes.then(() => {
@@ -157,24 +257,27 @@ export function localProcessBranch(session, domain = null) {
 /**
  * Private persisted VFS adapter matching the `@tendriller/core/os-bridge` surface used by
  * File Explorer (`workspace-apps.mjs`), backed directly by the private persisted `os` branch.
+ * @param {Pick<ReturnType<typeof localProcessBranch>, 'submit' | 'simulate' | 'query'>} branch
+ * @param {string} [vfsTopic]
+ * @param {{ osTopic?: string }} [options]
  */
 export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/desktop' } = {}) {
   const utf8Dec = new TextDecoder();
   const utf8Enc = new TextEncoder();
-  const b64ToBytes = b64 => {
+  const b64ToBytes = (/** @type {string} */ b64) => {
     const bin = atob(b64);
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   };
-  const bytesToB64 = bytes => {
+  const bytesToB64 = (/** @type {Uint8Array} */ bytes) => {
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) {
       bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     }
     return btoa(bin);
   };
-  const runVfs = async (cmd, args) => {
+  const runVfs = async (/** @type {string} */ cmd, /** @type {Record<string, unknown>} */ args) => {
     const res = await branch.submit({
       updates: [{ topic: vfsTopic, command: cmd, input: { command: cmd, arguments: args } }],
     });
@@ -184,15 +287,18 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
     }
     return res;
   };
-  const statPath = path => branch.query(vfsTopic, { query: 'stat', arguments: { path } });
-  const readBytes = async path => {
+  const statPath = async (/** @type {string} */ path) => /** @type {import('@chronolog/wasm-os/shapes').VfsEntry & { mediaType?: string } | null | undefined} */ (
+    await branch.query(vfsTopic, { query: 'stat', arguments: { path } }));
+  const readBytes = async (/** @type {string} */ path) => {
     const stat = await statPath(path);
     const size = Number(stat?.size ?? 0);
     if (!size) return new Uint8Array(0);
+    /** @type {Uint8Array[]} */
     const chunks = [];
     let offset = 0;
     while (offset < size) {
-      const part = await branch.query(vfsTopic, { query: 'readRange', arguments: { path, offset, length: Math.min(262144, size - offset) } });
+      const part = /** @type {Partial<import('@chronolog/wasm-os/shapes').VfsRange> & { bytes?: unknown, base64?: unknown, text?: unknown } | null | undefined} */ (
+        await branch.query(vfsTopic, { query: 'readRange', arguments: { path, offset, length: Math.min(262144, size - offset) } }));
       const data = part?.bytes instanceof Uint8Array
         ? part.bytes
         : typeof part?.base64 === 'string'
@@ -209,7 +315,7 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
     for (const c of chunks) { out.set(c, pos); pos += c.byteLength; }
     return out;
   };
-  const file = path => ({
+  const file = (/** @type {string} */ path) => ({
     stat: () => statPath(path),
     async readText() { return utf8Dec.decode(await readBytes(path)); },
     async readBytes() { return readBytes(path); },
@@ -222,11 +328,13 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
         expectedOpId: stat?.opId,
       };
     },
+    /** @param {string} text @param {{ mediaType?: string }} [opts] */
     async writeText(text, opts = {}) {
       await runVfs('writeFile', { path, text, ...(opts.mediaType ? { mediaType: opts.mediaType } : {}) });
       const stat = await statPath(path);
       return { version: stat?.version ?? 1, opId: stat?.opId ?? 'local', pageRoot: stat?.pageRoot ?? null, local: true };
     },
+    /** @param {Uint8Array | ArrayBuffer | ArrayLike<number>} bytes @param {{ mediaType?: string }} [opts] */
     async writeBytes(bytes, opts = {}) {
       const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       await runVfs('writeFile', { path, base64: bytesToB64(arr), ...(opts.mediaType ? { mediaType: opts.mediaType } : {}) });
@@ -239,12 +347,17 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
     vfsTopic,
     isLocal: true,
     file,
-    mkdir: path => runVfs('mkdir', { path }),
-    delete: path => runVfs('delete', { path }),
+    mkdir: (/** @type {string} */ path) => runVfs('mkdir', { path }),
+    delete: (/** @type {string} */ path) => runVfs('delete', { path }),
+    /** @param {string} path */
     async blobUrl(path) {
       const [stat, bytes] = await Promise.all([statPath(path), readBytes(path)]);
       return URL.createObjectURL(new Blob([bytes], { type: stat?.mediaType || 'application/octet-stream' }));
     },
+    /**
+     * @param {string} cmd
+     * @param {{ mode?: 'commit' | 'ephemeral', env?: Record<string, string>, cwd?: string }} [options]
+     */
     async run(cmd, { mode = 'commit', env = {}, cwd = '/mnt/shared' } = {}) {
       const updates = [
         { topic: osTopic, command: 'run', input: { command: 'run', arguments: { cmd, cwd, env } } },
@@ -262,11 +375,11 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
         cwd: r.cwd ?? cwd,
       };
     },
-    tree: (dir = '/') => ({
+    tree: (/** @type {string} */ dir = '/') => ({
       async list() {
         const clean = String(dir || '/').replace(/\/+$/u, '') || '/';
-        const got = await branch.query(vfsTopic, { query: 'readdir', arguments: { path: clean } });
-        const raw = Array.isArray(got) ? got : (got?.entries ?? []);
+        const got = /** @type {Listing} */ (await branch.query(vfsTopic, { query: 'readdir', arguments: { path: clean } }));
+        const raw = /** @type {readonly ListedEntry[]} */ (Array.isArray(got) ? got : (/** @type {{ entries?: readonly ListedEntry[] } | null | undefined} */ (got)?.entries ?? []));
         return raw.map(e => ({
           name: e.name ?? e.path?.slice(e.path.lastIndexOf('/') + 1) ?? '',
           path: e.path ?? (clean === '/' ? `/${e.name}` : `${clean}/${e.name}`),
@@ -276,8 +389,8 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
       },
       async walk() {
         const clean = String(dir || '/').replace(/\/+$/u, '') || '/';
-        const tree = await branch.query(vfsTopic, { query: 'tree', arguments: {} });
-        const raw = Array.isArray(tree) ? tree : (tree?.entries ?? []);
+        const tree = /** @type {Listing} */ (await branch.query(vfsTopic, { query: 'tree', arguments: {} }));
+        const raw = /** @type {readonly (ListedEntry & { path: string })[]} */ (Array.isArray(tree) ? tree : (tree?.entries ?? []));
         return raw.filter(e => e.path !== '/' && (clean === '/' || e.path === clean || e.path.startsWith(`${clean}/`))).map(e => ({
           name: e.path.slice(e.path.lastIndexOf('/') + 1),
           path: e.path,
@@ -294,23 +407,33 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
 // over the call: content faults and read-ahead, bytes hashed and decoded, and Wasm compiles.
 const TRACED_WORK = Object.freeze(['cas.fault', 'cas.prefetch.nodes', 'sha256Sync.bytes', 'sha256Many.bytes',
   'cbor.decode.bytes', 'wasm.compile.async', 'wasm.compile.sync', 'wasi-proc-v3.compile-restart']);
-const commandsOf = updates => (Array.isArray(updates) ? updates : []).slice(0, 8)
+/** @typedef {{ name?: string, path?: string, kind?: string, size?: number, pageRoot?: string | null, ref?: string | null }} ListedEntry what `readdir` and `tree` list */
+/** @typedef {readonly ListedEntry[] | { entries?: readonly ListedEntry[] } | null | undefined} Listing */
+
+const commandsOf = (/** @type {readonly { topic?: string, command?: string, input?: unknown }[] | null | undefined} */ updates) => (Array.isArray(updates) ? updates : []).slice(0, 8)
   .map(u => `${u?.topic}:${u?.command ?? u?.input?.command}`).join(' ');
 
 /**
  * Time `run` as the timeline span `name` (`trace`: `{ now, measure }` from the session's timeline,
  * `counters`: Chronolog's `perfCounters`), with the commands it ran, whether they were accepted and
  * the work counters that changed. No trace: just `run()`.
+ * @template T
+ * @param {SandboxTrace | null} trace
+ * @param {string} name
+ * @param {readonly SandboxUpdate[] | null} updates
+ * @param {() => Promise<T>} run
+ * @returns {Promise<T>}
  */
 async function traced(trace, name, updates, run) {
   if (!trace) return run();
   const startedAt = trace.now();
   const before = trace.counters?.();
-  const end = detail => {
+  const end = (/** @type {Record<string, unknown>} */ detail) => {
     const after = trace.counters?.();
+    /** @type {Record<string, number>} */
     const work = {};
     for (const key of before && after ? TRACED_WORK : []) {
-      const delta = (after[key] ?? 0) - (before[key] ?? 0);
+      const delta = (after?.[key] ?? 0) - (before?.[key] ?? 0);
       if (delta) work[key] = delta;
     }
     trace.measure(name, startedAt, { ...(updates ? { commands: commandsOf(updates) } : {}), ...detail,
@@ -318,22 +441,38 @@ async function traced(trace, name, updates, run) {
   };
   try {
     const result = await run();
-    end(updates ? { accepted: result?.accepted ?? (result?.outcomes?.every?.(o => o?.outcome === 'accepted') ?? null) } : {});
+    const answer = /** @type {{ accepted?: boolean, outcomes?: readonly { outcome?: string }[] } | null | undefined} */ (result);
+    end(updates ? { accepted: answer?.accepted ?? (answer?.outcomes?.every?.(o => o?.outcome === 'accepted') ?? null) } : {});
     return result;
   } catch (error) {
-    end({ error: String(error?.code ?? error?.name ?? 'error').slice(0, 80) });
+    const failure = /** @type {{ code?: unknown, name?: unknown } | null | undefined} */ (error);
+    end({ error: String(failure?.code ?? failure?.name ?? 'error').slice(0, 80) });
     throw error;
   }
 }
 
+/** @typedef {{ procs?: ProcMap, driveOutput?: unknown, staged?: unknown }} ProcState a process topic's state */
+/** @typedef {SandboxSubmission & { domain?: string | null, processBase?: string | null, abortToken?: string }} SandboxWireSubmission */
+/** @typedef {{ batchId: string, updates: readonly SandboxUpdate[], authorTimeMs?: number, operationId?: string, dependsOn?: readonly string[] }} SandboxBatch */
+/** @typedef {{ pid: string, kind: string, appName?: string, title?: string }} SharedWindow */
+
 /**
  * A browser's private persisted workspace branches (stored locally in IndexedDB, never synced).
  * `trace` (optional) times each branch open, submit and simulation on the session's timeline.
+ * @param {object} options
+ * @param {App} options.app
+ * @param {{ state: () => Promise<{ signedIn?: unknown } | null | undefined> } | null} [options.names] The page's name helper (`member-names.mjs`).
+ * @param {string} [options.persistId]
+ * @param {SandboxTrace | null} [options.trace]
  */
 export function localSandboxExtensions({ app, names, persistId = 'private-os', trace = null }) {
+  /** @type {Map<string, Promise<LogBranch>>} */
   const sandboxes = new Map();
+  /** @type {WeakMap<LogBranch, { token: string, procs: ProcMap }>} */
   const processBases = new WeakMap();
+  /** @type {Map<string, AbortController>} */
   const aborts = new Map();
+  /** @template T @param {string | undefined} abortToken @param {(signal: AbortSignal | undefined) => Promise<T>} run */
   const withAbort = async (abortToken, run) => {
     if (abortToken === undefined) return run(undefined);
     const controller = new AbortController();
@@ -341,12 +480,14 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     try { return await run(controller.signal); }
     finally { aborts.delete(abortToken); }
   };
-  const previous = (branch, token) => {
+  const previous = (/** @type {LogBranch} */ branch, /** @type {string | null} */ token) => {
     const prior = processBases.get(branch);
     return prior && prior.token === token ? prior.procs : null;
   };
+  /** @type {Map<string, Promise<{ ok: boolean }>>} */
   const resets = new Map();
   const defaultDomain = () => resolveLocalSandboxDomain(app);
+  /** @param {string | null} [domain] @returns {Promise<LogBranch>} */
   const get = domain => {
     const resolved = resolveLocalSandboxDomain(app, domain);
     const reset = resets.get(resolved);
@@ -355,7 +496,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     if (!pending) {
       const branchId = resolved === 'os' || resolved === defaultDomain() ? persistId : `${persistId}-${resolved}`;
       const open = async () => {
-        try { await app.session?.getEngine?.(resolved)?.hydrateTopics?.(); } catch {}
+        try { await /** @type {{ getEngine?: (domain: string) => { hydrateTopics?: () => unknown } | undefined } | undefined} */ (/** @type {unknown} */ (app.session))?.getEngine?.(resolved)?.hydrateTopics?.(); } catch {}
         return app.branch({ domain: resolved, follow: false, persist: branchId });
       };
       pending = traced(trace, 'sandbox:open', null, open).catch(error => {
@@ -366,7 +507,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     }
     return pending;
   };
-  const closeDomain = async domain => {
+  const closeDomain = async (/** @type {string} */ domain) => {
     const resolved = resolveLocalSandboxDomain(app, domain);
     const pending = sandboxes.get(resolved);
     sandboxes.delete(resolved);
@@ -379,17 +520,19 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     if (!guests) return false;
     const guestAllowed = guests.who === 'anyone' || Boolean((await names?.state())?.signedIn);
     if (!guestAllowed) return false;
-    if (guests.topics === null) return true;
+    const { topics } = guests;
+    if (topics === null) return true;
     return targetTopics.every(topic =>
-      guests.topics.includes(topic) ||
-      (isProcessTreeTopic(topic) && (guests.topics.includes('procs') || guests.topics.includes('proc-tree/'))));
+      topics.includes(topic) ||
+      (isProcessTreeTopic(topic) && (topics.includes('procs') || topics.includes('proc-tree/'))));
   };
-  const firstRejection = outcomes => {
-    if (!Array.isArray(outcomes) || outcomes.length === 0) return 'empty_outcomes';
+  const firstRejection = (/** @type {readonly { outcome?: string, status?: string, reason?: string | null }[] | undefined} */ outcomes) => {
+    if (!outcomes || !Array.isArray(outcomes) || outcomes.length === 0) return 'empty_outcomes';
     const bad = outcomes.find(o => o?.outcome !== 'accepted' && o?.status !== 'accepted');
     return bad ? String(bad.reason ?? bad.outcome ?? bad.status ?? 'rejected') : null;
   };
   const methods = {
+    /** @param {{ domain?: string | null, casRefs?: readonly unknown[] }} [options] */
     'sandbox.warm': async ({ domain = null, casRefs = [] } = {}) => {
       await get(domain);
       if (Array.isArray(casRefs) && casRefs.length && typeof app.cas?.get === 'function') {
@@ -398,24 +541,20 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           if (typeof ref === 'string' && /^cas:sha256-[a-f0-9]{64}$/u.test(ref)) hashes.add(ref.slice(11));
           if (hashes.size === 8) break;
         }
-        await Promise.all([...hashes].map(hash => app.cas.get(hash)));
+        await Promise.all([...hashes].map(hash => /** @type {NonNullable<App['cas']['get']>} */ (app.cas.get)(hash)));
       }
       return { ok: true };
     },
-    /**
-     * @param {{ abortToken?: any }} [options]
-     */
+    /** @param {{ abortToken?: string }} [options] */
     'sandbox.abort': ({ abortToken } = {}) => {
-      const controller = aborts.get(abortToken);
+      const controller = aborts.get(String(abortToken));
       if (controller) {
-        aborts.delete(abortToken);
+        aborts.delete(String(abortToken));
         controller.abort();
       }
       return { ok: true };
     },
-    /**
-     * @param {{ domain?: any, updates?: any[], authorTimeMs?: any, assumes?: any, processBase?: any, abortToken?: any }} [options]
-     */
+    /** @param {SandboxWireSubmission} [options] */
     'sandbox.submit': async ({ domain = null, updates = [], authorTimeMs, assumes, processBase, abortToken } = {}) => {
       return traced(trace, 'sandbox:submit', updates, () => withAbort(abortToken, async signal => {
         const branch = await get(domain);
@@ -430,7 +569,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         if (!result.accepted) return receipt;
         const topic = processTopicOf({ updates });
         if (!topic) return result;
-        const procs = states?.[topic]?.procs ?? branch.topicState?.(topic)?.procs;
+        const procs = /** @type {ProcState | undefined} */ (states?.[topic])?.procs ?? /** @type {ProcState | undefined} */ (branch.topicState?.(topic))?.procs;
         if (!procs) return result;
         const rows = processRows(procs, previous(branch, processBase));
         const token = crypto.randomUUID();
@@ -438,34 +577,33 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         return { ...receipt, processRows: rows, processToken: token };
       }));
     },
-    /**
-     * @param {{ domain?: any, mode?: string, updates?: any[], operationId?: any, authorTimeMs?: any, assumes?: any, selectProcess?: any, processBase?: any, abortToken?: any }} [options]
-     */
+    /** @param {SandboxWireSubmission & { mode?: 'private' | 'shared' }} [options] */
     'sandbox.simulate': async ({ domain = null, mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess, processBase, abortToken } = {}) => {
       return traced(trace, 'sandbox:simulate', updates, () => withAbort(abortToken, async signal => {
         // The process planner checks every outcome and any staged drive effects.
         // Other processes and topic states can stay in the worker.
-        const reply = (result, { slimHistory = false } = {}) => {
-          if (!selectProcess) return result;
+        const reply = (/** @type {import('@chronolog/peer-session').LogSimulation | Awaited<ReturnType<LogBranch['simulate']>>} */ result, { slimHistory = false } = {}) => {
+          if (!selectProcess) return /** @type {SandboxReply} */ (result);
           const { topic, pid } = selectProcess;
-          const state = result.states?.[topic];
+          const state = /** @type {ProcState | undefined} */ (result.states?.[topic]);
           const rawProc = state?.procs?.[pid];
           const proc = slimHistory ? slimProcessRecord(rawProc) : rawProc;
-          return {
+          const { authorTimeMs: at, operationId: id } = /** @type {SandboxReply} */ (result);
+          return /** @type {SandboxReply} */ ({
             outcomes: result.outcomes,
-            ...(result.authorTimeMs !== undefined ? { authorTimeMs: result.authorTimeMs } : {}),
-            ...(result.operationId !== undefined ? { operationId: result.operationId } : {}),
+            ...(at !== undefined ? { authorTimeMs: at } : {}),
+            ...(id !== undefined ? { operationId: id } : {}),
             states: { [topic]: {
-              procs: { [pid]: proc }, driveOutput: state?.driveOutput, staged: state?.staged,
+              procs: /** @type {ProcMap} */ ({ [pid]: proc }), driveOutput: state?.driveOutput, staged: state?.staged,
             } },
-          };
+          });
         };
         if (mode === 'private') {
           const branch = await get(domain);
           const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), authorTimeMs, assumes, ...(signal ? { signal } : {}) }));
           if (processBase === undefined || !selectProcess?.topic) return result;
-          const { procs, ...effects } = result.states[selectProcess.topic];
-          return { ...result, states: { [selectProcess.topic]: effects }, processRows: processRows(procs, previous(branch, processBase)) };
+          const { procs, ...effects } = /** @type {NonNullable<NonNullable<SandboxReply['states']>[string]>} */ (result.states?.[selectProcess.topic]);
+          return { ...result, states: { [selectProcess.topic]: effects }, processRows: processRows(procs ?? {}, previous(branch, processBase)) };
         }
         if (await canAuthorShared([...new Set(updates.map(u => u.topic))])) {
           return reply(await app.simulate({
@@ -489,12 +627,12 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
      * or the private scratchpad branch in a single Worker RPC, without writing any log fact.
      * On the 1-batch shared fast path with an authorable identity, uses `app.simulate` so
      * Chronolog caches the exact Wasm derivation answer for the upcoming debounced commit.
-     * @param {{ domain?: any, mode?: string, pid?: any, topic?: string, batches?: any[] }} [options]
+     * @param {{ domain?: string | null, mode?: 'private' | 'shared', pid?: string, topic?: string, batches?: readonly SandboxBatch[] }} [options]
      */
     'sandbox.previewProvisional': async ({ domain = null, mode = 'shared', pid, topic = 'procs', batches = [] } = {}) => {
       const local = mode === 'private' ? await get(domain) : null;
       const source = local ?? app;
-      const readProc = target => target.query(topic, { query: 'get', arguments: { pid } });
+      const readProc = async (/** @type {Pick<LogBranch, 'query'>} */ target) => /** @type {ProcRecord | null} */ (await target.query(topic, { query: 'get', arguments: { pid } }));
       if (!Array.isArray(batches) || !batches.length) return { proc: await readProc(source), batchResults: [] };
 
       // One intent can reuse the exact simulation at commit. A sequence needs
@@ -507,13 +645,14 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         });
       }
       const probe = single ? null : local
-        ? await local.openPreview()
+        ? await /** @type {NonNullable<LogBranch['openPreview']>} */ (local.openPreview).call(local)
         : await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: !canWrite });
       try {
         const batchResults = [];
         const accepted = new Set();
+        /** @type {ProcRecord | null} */
         let proc = null;
-        for (const batch of batches) {
+        for (const batch of /** @type {readonly SandboxBatch[]} */ (batches)) {
           const { batchId, authorTimeMs, operationId } = batch;
           if (batch.dependsOn?.some(id => !accepted.has(id))) {
             batchResults.push({ batchId, accepted: false, conflict: true, reason: 'proc:predecessor_refused', outcomes: [] });
@@ -525,15 +664,15 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
             ...(single && !local && operationId !== undefined ? { operationId } : {}),
           };
           const result = probe ? await probe.submit(submission) : await source.simulate(submission);
-          const reason = firstRejection(result.outcomes) ?? (result.accepted === false ? 'rejected' : null);
+          const reason = firstRejection(result.outcomes) ?? (/** @type {SandboxReply} */ (result).accepted === false ? 'rejected' : null);
           if (!reason) {
             accepted.add(batchId);
-            const tree = result.states?.[topic]?.procs;
-            if (tree) proc = tree[pid] ?? null;
+            const tree = /** @type {ProcState | undefined} */ (result.states?.[topic])?.procs;
+            if (tree) proc = tree[String(pid)] ?? null;
           }
           batchResults.push({ batchId, accepted: !reason, conflict: Boolean(reason), reason, outcomes: result.outcomes });
         }
-        if (!local && probe && !proc) proc = await readProc(probe);
+        if (!local && probe && !proc) proc = await readProc(/** @type {LogBranch} */ (probe));
         return { proc: single && !local ? slimProcessRecord(proc) : proc, batchResults };
       } finally {
         await probe?.close();
@@ -541,14 +680,18 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     },
     /**
      * Probe the exact cumulative batch with a single continuation quantum.
-     * @param {{ domain?: any, mode?: string, pid?: any, topic?: string, opUpdates?: any[], authorTimeMs?: any, dependencies?: any[] }} [options]
+     * @param {{ domain?: string | null, mode?: 'private' | 'shared', pid?: string, topic?: string, opUpdates?: readonly (readonly SandboxUpdate[])[], authorTimeMs?: number, dependencies?: readonly (readonly number[] | undefined)[] }} [options]
      */
     'sandbox.resolveConflict': async ({ domain = null, mode = 'shared', pid, topic = 'procs', opUpdates = [], authorTimeMs, dependencies = [] } = {}) => {
       const probe = mode === 'private' ? await get(domain) :
         await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: !await canAuthorShared([topic]) });
+      /** @type {number[]} */
       const acceptedIndices = [];
+      /** @type {SandboxUpdate[]} */
       const acceptedUpdates = [];
+      /** @type {{ index: number, reason: string }[]} */
       const rejected = [];
+      /** @type {ProcRecord | null} */
       let proc = null;
       try {
         for (const [index, single] of opUpdates.entries()) {
@@ -559,7 +702,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           }
           const all = [...acceptedUpdates, ...single];
           const updates = all.map((update, i) => {
-            const args = update.input.arguments;
+            const args = update.input.arguments ?? {};
             if (!Object.hasOwn(args, 'step')) return update;
             return { ...update, input: { ...update.input, arguments: { ...args, step: i === all.length - 1 } } };
           });
@@ -572,7 +715,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           } else {
             acceptedIndices.push(index);
             acceptedUpdates.push(...single);
-            proc = result.states?.[topic]?.procs?.[pid] ?? proc;
+            proc = /** @type {ProcState | undefined} */ (result.states?.[topic])?.procs?.[String(pid)] ?? proc;
           }
         }
         return { acceptedIndices, rejected, proc };
@@ -580,14 +723,11 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         if (mode !== 'private') await probe.close();
       }
     },
-    /**
-     * @param {{ domain?: any, topic?: any, input?: any }} [options]
-     */
-    'sandbox.query': async ({ domain = null, topic, input } = {}) => (await get(domain)).query(topic, input),
-    /**
-     * @param {{ domain?: any, topic?: any }} [options]
-     */
-    'sandbox.topicState': async ({ domain = null, topic } = {}) => (await get(domain)).topicState?.(topic) ?? null,
+    /** @param {{ domain?: string | null, topic?: string, input?: unknown }} [options] */
+    'sandbox.query': async ({ domain = null, topic = '', input } = {}) => (await get(domain)).query(topic, input),
+    /** @param {{ domain?: string | null, topic?: string }} [options] */
+    'sandbox.topicState': async ({ domain = null, topic = '' } = {}) => (await get(domain)).topicState?.(topic) ?? null,
+    /** @param {{ domain?: string | null }} [options] */
     'sandbox.info': async ({ domain = null } = {}) => {
       const branch = await get(domain);
       return {
@@ -596,7 +736,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         pending: Array.isArray(branch.pending) ? branch.pending.length : 0,
       };
     },
-    'sandbox.reset': ({ domain = null } = {}) => {
+    'sandbox.reset': (/** @type {{ domain?: string | null }} */ { domain = null } = {}) => {
       const resolved = resolveLocalSandboxDomain(app, domain);
       const current = resets.get(resolved);
       if (current) return current;
@@ -613,35 +753,33 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       resets.set(resolved, reset);
       return reset;
     },
-    /**
-     * @param {{ sourcePid?: any, sourceTopic?: any, window?: any, control?: string }} [options]
-     */
-    'sandbox.shareDesktopProcess': async ({ sourcePid, sourceTopic, window, control = 'source' } = {}) => {
+    /** @param {{ sourcePid?: string, sourceTopic?: string, window?: SharedWindow, control?: 'source' | 'room' }} [options] */
+    'sandbox.shareDesktopProcess': async ({ sourcePid, sourceTopic = '', window, control = 'source' } = {}) => {
       const domain = defaultDomain();
       const guests = guestsOf(app);
-      const guestAllowed = Boolean(guests) && (guests.who === 'anyone' || Boolean((await names?.state())?.signedIn));
-      if (!app.can('write') && (!guestAllowed ||
-          (guests.topics !== null && !['proc-tree', 'wm'].every(topic => guests.topics.includes(topic))))) {
+      const guestAllowed = !!guests && (guests.who === 'anyone' || Boolean((await names?.state())?.signedIn));
+      if (!app.can('write') && (!guests || !guestAllowed ||
+          (guests.topics !== null && !['proc-tree', 'wm'].every(topic => guests.topics?.includes(topic))))) {
         throw new Error('Sign in with access to the Shared Workspace to share an app.');
       }
-      if (app.genesis.domains.find(d => d.domain === domain)?.privacy.content !== 'public') {
+      if (app.genesis.domains?.find(d => d.domain === domain)?.privacy?.content !== 'public') {
         throw new Error('Checkpoint sharing is only available on a public workspace.');
       }
       if (app.session.domainOfTopic('wm') !== domain || app.session.domainOfTopic('proc-tree') !== domain)
         throw Error('Sharing a process and its window requires both topics in the same domain.');
       if (!['source', 'room'].includes(control) ||
-          !/^[A-Za-z0-9._-]{1,60}$/u.test(window?.pid ?? '') || !['canvas', 'view', 'tui'].includes(window?.kind)) {
+          !window || !/^[A-Za-z0-9._-]{1,60}$/u.test(window.pid ?? '') || !['canvas', 'view', 'tui'].includes(window.kind)) {
         throw new Error('Invalid shared app window.');
       }
       const branch = await get(domain);
-      const proc = await branch.query(sourceTopic, { query: 'get', arguments: { pid: sourcePid } });
+      const proc = /** @type {ProcRecord | null | undefined} */ (await branch.query(sourceTopic, { query: 'get', arguments: { pid: sourcePid } }));
       const virtualRequest = proc?.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request;
       if (!proc?.checkpointRoot || proc.status === 'exited' || proc.status === 'killed' || proc.httpRequest || virtualRequest) {
         throw new Error('This app has no shareable checkpoint.');
       }
       const roots = [proc.checkpointRoot, ...(proc.ramRoot ? [proc.ramRoot] : [])].map(ref => ref.slice('cas:sha256-'.length));
-      const nodes = await branch.exportCas(roots, { maxNodes: 4096, maxBytes: 32 * 1024 * 1024 });
-      await app.cas.putManyVerified(nodes);
+      const nodes = await /** @type {NonNullable<LogBranch['exportCas']>} */ (branch.exportCas).call(branch, roots, { maxNodes: 4096, maxBytes: 32 * 1024 * 1024 });
+      await /** @type {NonNullable<App['cas']['putManyVerified']>} */ (app.cas.putManyVerified).call(app.cas, nodes);
       await app.session.publishContent(roots);
       const spawnCmd = command(processTreeTopic(window.pid), 'spawn', {
         pid: window.pid, descriptorRef: proc.descriptorRef, lifecycle: 'resident', halt: proc.halt,
@@ -649,7 +787,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         // `room`: what the scratchpad kept for its signer goes to the room, by the rules of every
         // shared window (guests who may write processes type into it and fork it, 596751b6)
         permissions: control === 'room'
-          ? roomProcessPermissions(guests, /** @type {any} */ (processPermissions(proc.permissions, 'owner', 'writers'))) : proc.permissions,
+          ? roomProcessPermissions(guests, processPermissions(proc.permissions, 'owner', 'writers')) : proc.permissions,
         runFirstQuantum: false,
         initialCheckpointRoot: proc.checkpointRoot, initialRamRoot: proc.ramRoot, initialFrame: proc.frame,
         initialStdout: String(proc.stdout ?? '').slice(-8192),
@@ -663,14 +801,19 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
   return {
     methods,
     // Shared promotion additionally checks the signer and is committed through normal admission.
-    access: Object.fromEntries(Object.keys(methods).map(name => [name, 'read'])),
-    /** Export persisted local topic state + its local-only CAS nodes into `app.cas` for Private → Shared/Permanent VM promotion. */
+    access: Object.fromEntries(Object.keys(methods).map(name => [name, /** @type {const} */ ('read')])),
+    /**
+     * Export persisted local topic state + its local-only CAS nodes into `app.cas` for Private → Shared/Permanent VM promotion.
+     * @param {string | null} [domain]
+     * @param {string} [topic]
+     */
     async exportTopicToApp(domain = null, topic = 'vfs') {
       const branch = await get(domain);
       const state = branch.topicState?.(topic) ?? null;
       if (!state || typeof state !== 'object') return null;
+      /** @type {Set<string>} */
       const hashes = new Set();
-      const collect = value => {
+      const collect = (/** @type {unknown} */ value) => {
         if (typeof value === 'string') {
           const m = /^(?:cas:sha256-)?([0-9a-f]{64})$/u.exec(value);
           if (m) hashes.add(m[1]);
@@ -683,7 +826,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       collect(state);
       if (hashes.size > 0 && typeof branch.exportCas === 'function') {
         const nodes = await branch.exportCas([...hashes], { maxNodes: 4096, maxBytes: 32 * 1024 * 1024 });
-        if (nodes?.length) await app.cas.putManyVerified(nodes);
+        if (nodes?.length) await /** @type {NonNullable<App['cas']['putManyVerified']>} */ (app.cas.putManyVerified).call(app.cas, nodes);
       }
       return state;
     },

@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeGroupDeclaration, declaredGroups } from '../../session/log-groups.mjs';
-import { visibilityLabel, visibilityTarget } from '../../docs/tutorial/shared/helpers/visibility.mjs';
+import { mountVisibilityLabel, visibilityLabel, visibilityTarget } from '../../docs/tutorial/shared/helpers/visibility.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const names = { acct_owner: 'Alice', acct_reader: 'Bob' };
 
@@ -31,7 +32,7 @@ test('visibility labels name people, never hidden members', () => {
   assert.equal(visibilityLabel({ canRead: true, everyone: false, members: [{ ...bob, self: true }, { ...me, self: false }, agent] }, { names }), 'You, Alice and the owner\'s agent');
   assert.equal(visibilityLabel({ canRead: false, everyone: false, members: [] }), 'Not shared with you');
   assert.equal(visibilityLabel({ canRead: true, everyone: true, members: [me] }), 'Everyone on this page');
-  assert.deepEqual(visibilityTarget({ format: 'chronolog-group-box/v1', registry: '$keys', group: 'e'.repeat(64) }), { group: 'e'.repeat(64) });
+  assert.deepEqual(visibilityTarget({ group: 'e'.repeat(64) }), { group: 'e'.repeat(64) });
 });
 
 test('shipped knowledge template declares the owner-only personal group (agents: false)', async () => {
@@ -57,22 +58,22 @@ test('a role:writer group stops naming @signed-in once the page opens to read', 
   }
   const regs = { grants, timeMs: 0, cuts: new Set(['keys:g1']) };
   // Opening to read (`@signed-in` writer -> reader) takes @signed-in's group key grant in the same fact
-  assert.deepEqual(replaceGrantAssertions(regs, '@signed-in', 'reader'), [
+  assert.deepEqual(replaceGrantAssertions(fake(regs), '@signed-in', 'reader'), [
     { relation: 'grant', subject: '@signed-in', role: 'reader', target: 'page' },
     { relation: 'revoke_grant', subject: '@signed-in', role: 'writer', target: 'page' },
     { relation: 'revoke_grant', subject: '@signed-in', role: 'reader', target: 'keys:g1' },
   ]);
   // Nearest kept case: still a writer (no change), or a named account (left to the group's policy)
-  assert.deepEqual(replaceGrantAssertions(regs, '@signed-in', 'writer'), []);
-  assert.deepEqual(keyReaderRevocations(regs, '@signed-in', 'writer'), []);
-  assert.deepEqual(keyReaderRevocations(regs, 'acct:owner', null), []);
+  assert.deepEqual(replaceGrantAssertions(fake(regs), '@signed-in', 'writer'), []);
+  assert.deepEqual(keyReaderRevocations(fake(regs), '@signed-in', 'writer'), []);
+  assert.deepEqual(keyReaderRevocations(fake(regs), 'acct:owner', null), []);
 });
 
 test('closing the page again gives a declared role:writer group back to @signed-in', async () => {
-  const { declaredAudienceReaders } = /** @type {any} */ (await import('../../session/log-admission.mjs'));
+  const { declaredAudienceReaders } = (await import('../../session/log-admission.mjs'));
   const groups = { team: { members: ['role:writer'], topics: ['notes'] }, journal: { members: ['owner'], topics: ['journal'] } };
   const domains = [
-    { domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['main'] },
+    { domain: 'app', privacy: { content: /** @type {const} */ ('public') }, isDefaultDomain: true, topics: ['main'] },
     { domain: 'g-team', privacy: { content: { group: 'g1' } }, topics: ['notes'] },
     { domain: 'g-journal', privacy: { content: { group: 'g2' } }, topics: ['journal'] },
   ];
@@ -84,7 +85,17 @@ test('closing the page again gives a declared role:writer group back to @signed-
   ]) });
   const appWith = regs => ({ genesis: { domains }, session: { authority: { latest: () => ({ registers: regs }) } } });
   // Private again (`@signed-in` writes): the team group's key comes back to it, the owner-only group stays closed
-  assert.deepEqual(declaredAudienceReaders(appWith(regsWith('writer')), groups), [{ relation: 'grant', subject: '@signed-in', role: 'reader', target: 'keys:g1' }]);
+  assert.deepEqual(declaredAudienceReaders(fake(appWith(regsWith('writer'))), groups), [{ relation: 'grant', subject: '@signed-in', role: 'reader', target: 'keys:g1' }]);
   // Still open to read: nothing to give back
-  assert.deepEqual(declaredAudienceReaders(appWith(regsWith('reader')), groups), []);
+  assert.deepEqual(declaredAudienceReaders(fake(appWith(regsWith('reader'))), groups), []);
+});
+
+test('a holder\'s label is titled with the declared group, as `groups.visibility` names it', async () => {
+  const element = { textContent: '', title: '', dataset: {} };
+  const session = { groups: { visibility: async () => ({ everyone: false, canRead: true, group: 'e'.repeat(64), label: 'journal', policy: null, members: [] }) } };
+  const stop = mountVisibilityLabel(/** @type {HTMLElement} a partial one */ (fake(element)), /** @type {Parameters<typeof mountVisibilityLabel>[1]} only `groups.visibility` is read */ (fake(session)), 'journal');
+  await new Promise(resolve => setImmediate(resolve));
+  stop();
+  assert.equal(element.textContent, 'Only you');
+  assert.equal(element.title, 'Key group journal');
 });

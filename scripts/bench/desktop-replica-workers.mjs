@@ -11,7 +11,7 @@ if (workerData?.desktopReaders) {
         : await group[method](args[0], args[1], args[2], start);
       parentPort.postMessage({ id, times });
     } catch (error) {
-      parentPort.postMessage({ id, error: error.message, times: error.times });
+      parentPort.postMessage({ id, error: /** @type {Error} */ (error).message, times: /** @type {Error & { times?: number[] }} */ (error).times });
     }
   });
   parentPort.postMessage({ id: 0 });

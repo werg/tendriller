@@ -18,7 +18,7 @@ const MAX_COPY_KEYS = 256;
 const MAX_COPY_VALUE_CHARS = 8192;
 const STYLE_ID = 'tce-inline-copy-style';
 
-export function escapeCopyHtml(value) {
+export function escapeCopyHtml(/** @type {unknown} */ value) {
   return String(value ?? '')
     .replace(/&/gu, '&amp;')
     .replace(/</gu, '&lt;')
@@ -26,6 +26,10 @@ export function escapeCopyHtml(value) {
     .replace(/"/gu, '&quot;');
 }
 
+/**
+ * @param {unknown} template
+ * @param {CopyVars | null} [vars]
+ */
 export function substituteCopyVars(template, vars = {}) {
   let out = String(template ?? '');
   if (!vars || typeof vars !== 'object') return out;
@@ -38,6 +42,9 @@ export function substituteCopyVars(template, vars = {}) {
 /**
  * Render safe escaped HTML with `{var}` interpolation and lightweight inline Markdown
  * (`**bold**` and `` `code` ``). Never permits raw HTML tags from copy strings.
+ *
+ * @param {unknown} raw
+ * @param {CopyVars | null} [vars]
  */
 export function renderCopyHtml(raw, vars = {}) {
   return escapeCopyHtml(substituteCopyVars(raw, vars))
@@ -45,9 +52,18 @@ export function renderCopyHtml(raw, vars = {}) {
     .replace(/`([^`]+)`/gu, '<code>$1</code>');
 }
 
-/** Validate and normalize a `{ [key]: string }` copy override map into a clean null-prototype-free object. */
+/** Copy overrides: each key's text. @typedef {Record<string, string>} CopyMap */
+/** Values for the `{name}` placeholders of a copy string. @typedef {Readonly<Record<string, unknown>>} CopyVars */
+/** @typedef {{ key: string, before: string, after: string, removed: boolean }} CopyDiff */
+
+/**
+ * Validate and normalize a `{ [key]: string }` copy override map into a clean null-prototype-free object.
+ * @param {unknown} input
+ * @param {{ maxKeys?: number, maxValueLength?: number }} [limits]
+ * @returns {CopyMap}
+ */
 export function normalizeCopyMap(input, { maxKeys = MAX_COPY_KEYS, maxValueLength = MAX_COPY_VALUE_CHARS } = {}) {
-  const out = {};
+  const out = /** @type {CopyMap} */ ({});
   if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
   let count = 0;
   for (const [key, value] of Object.entries(input)) {
@@ -61,11 +77,16 @@ export function normalizeCopyMap(input, { maxKeys = MAX_COPY_KEYS, maxValueLengt
   return out;
 }
 
-/** Compute ordered before/after diffs between captured defaults (`Map` or object) and current overrides. */
+/**
+ * Compute ordered before/after diffs between captured defaults (`Map` or object) and current overrides.
+ * @param {ReadonlyMap<string, string> | Readonly<CopyMap> | null | undefined} defaults
+ * @param {unknown} overrides
+ * @returns {CopyDiff[]}
+ */
 export function diffCopyMaps(defaults, overrides) {
   const base = defaults instanceof Map ? defaults : new Map(Object.entries(defaults ?? {}));
   const current = normalizeCopyMap(overrides);
-  const diffs = [];
+  const diffs = /** @type {CopyDiff[]} */ ([]);
   for (const [key, after] of Object.entries(current)) {
     const before = base.get(key) ?? '';
     if (after === before) continue;
@@ -74,20 +95,23 @@ export function diffCopyMaps(defaults, overrides) {
   return diffs.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-/** Extract lightweight inline Markdown (`**bold**`, `` `code` ``) from an existing DOM element. */
+/**
+ * Extract lightweight inline Markdown (`**bold**`, `` `code` ``) from an existing DOM element.
+ * @param {Node & Partial<Element> | null | undefined} el
+ */
 export function extractRawCopy(el) {
   if (!el) return '';
   const explicit = el.getAttribute?.('data-copy-raw');
   if (typeof explicit === 'string') return explicit;
   if (!el.childNodes || el.childNodes.length === 0) return String(el.textContent ?? '').trim();
   let out = '';
-  const walk = node => {
+  const walk = (/** @type {Node} */ node) => {
     if (node.nodeType === 3) {
       out += node.nodeValue ?? '';
       return;
     }
     if (node.nodeType !== 1) return;
-    const tag = String(node.tagName || '').toUpperCase();
+    const tag = String(/** @type {Element} */ (node).tagName || '').toUpperCase();
     if (tag === 'STRONG' || tag === 'B') {
       out += '**';
       for (const child of node.childNodes) walk(child);
@@ -110,6 +134,8 @@ export function extractRawCopy(el) {
  * Deterministic Chronolog ES Module reducer source for a standalone copy-overrides topic.
  * Enforces `ctx.can(role, tx.author)` (default `'administrator'`) on every write, while any
  * reader of the page can query the current copy map via `copy`.
+ *
+ * @param {{ role?: string, maxKeys?: number, maxValueLength?: number }} [options]
  */
 export function copyTopicProgramSource({
   role = 'administrator',
@@ -192,14 +218,36 @@ export default applicationProgram;
 }
 
 /**
+ * The drive as copy storage uses it (a page's OS bridge).
+ * @typedef {object} CopyFiles
+ * @property {(path: string) => { readText(): Promise<string | null>, writeText?: (text: string, options?: { mediaType?: string }) => Promise<unknown> }} file
+ * @property {(files: { path: string, text: string, mediaType: string }[]) => Promise<unknown>} [writeFiles]
+ */
+/**
+ * Where `mountInlineCopy` keeps overrides.
+ * @typedef {object} CopyStorage
+ * @property {() => Promise<unknown>} load
+ * @property {(entries: CopyMap) => Promise<unknown>} save
+ * @property {(key: string, value: string) => Promise<unknown>} [set]
+ * @property {(key: string) => Promise<unknown>} [reset]
+ * @property {() => Promise<unknown>} [resetAll]
+ */
+/** @typedef {{ query(topic: string, input?: unknown): Promise<unknown>, command(name: string, input: unknown, options?: { operationId?: string }): Promise<{ materialized?: () => Promise<{ outcome?: string, rejectionCode?: string | null }> } | null | undefined> }} CopySession */
+
+/**
  * Storage adapter backed by an admin-only Chronolog OS VFS JSON file (default `/system/welcome-copy.json`).
  * `/system/*` is cryptographically restricted to page administrators (`vfs:admin_only`), while all
- * visitors can read the latest copy live from the shared VFS.
+ * visitors can read the latest copy live from the shared VFS. `load` answers `{}` for a file that
+ * is absent or not copy JSON, and rejects when the file cannot be read, so no write replaces
+ * overrides it never saw.
+ *
+ * @param {CopyFiles} os
+ * @param {string} [path]
  */
 export function vfsCopyStorage(os, path = '/system/welcome-copy.json') {
   const filePath = String(path || '/system/welcome-copy.json');
   async function load() {
-    const text = await os.file(filePath).readText().catch(() => null);
+    const text = await os.file(filePath).readText();
     if (!text) return {};
     try {
       const parsed = JSON.parse(text);
@@ -208,7 +256,7 @@ export function vfsCopyStorage(os, path = '/system/welcome-copy.json') {
       return {};
     }
   }
-  async function save(entries) {
+  async function save(/** @type {unknown} */ entries) {
     const clean = normalizeCopyMap(entries);
     const body = JSON.stringify({ format: INLINE_COPY_FORMAT, entries: clean }, null, 2) + '\n';
     const file = os.file(filePath);
@@ -226,12 +274,12 @@ export function vfsCopyStorage(os, path = '/system/welcome-copy.json') {
     path: filePath,
     load,
     save,
-    async set(key, value) {
+    async set(/** @type {string} */ key, /** @type {string} */ value) {
       const current = await load();
       current[key] = value;
       return save(current);
     },
-    async reset(key) {
+    async reset(/** @type {string} */ key) {
       const current = await load();
       delete current[key];
       return save(current);
@@ -244,6 +292,9 @@ export function vfsCopyStorage(os, path = '/system/welcome-copy.json') {
 
 /**
  * Storage adapter backed by a dedicated Chronolog topic running `copyTopicProgramSource(...)`.
+ *
+ * @param {CopySession} session
+ * @param {{ query?: string, setCommand?: string, resetCommand?: string, resetAllCommand?: string }} [names]
  */
 export function topicCopyStorage(session, {
   query = 'copy',
@@ -251,7 +302,7 @@ export function topicCopyStorage(session, {
   resetCommand = 'resetCopy',
   resetAllCommand = 'resetAllCopy',
 } = {}) {
-  const runCmd = async (command, args) => {
+  const runCmd = async (/** @type {string} */ command, /** @type {object} */ args) => {
     const op = await session.command(command, args, { operationId: `copy.${crypto.randomUUID()}` });
     const done = await op?.materialized?.();
     if (done && done.outcome !== 'accepted') {
@@ -261,19 +312,19 @@ export function topicCopyStorage(session, {
   };
   return Object.freeze({
     async load() {
-      const res = await session.query(query, {}).catch(() => null);
+      const res = /** @type {{ entries?: unknown } | null} */ (await session.query(query, {}));
       return normalizeCopyMap(res?.entries ?? res);
     },
-    async set(key, value) {
+    async set(/** @type {string} */ key, /** @type {string} */ value) {
       await runCmd(setCommand, { key, value });
     },
-    async reset(key) {
+    async reset(/** @type {string} */ key) {
       await runCmd(resetCommand, { key });
     },
     async resetAll() {
       await runCmd(resetAllCommand, {});
     },
-    async save(entries) {
+    async save(/** @type {unknown} */ entries) {
       await runCmd('setManyCopy', { entries: normalizeCopyMap(entries) });
     },
   });
@@ -315,7 +366,7 @@ const INLINE_COPY_CSS = `
 .tce-diff-new{font-size:12px;color:#b8f0d0;white-space:pre-wrap;word-break:break-word}
 `;
 
-function ensureStyles(doc) {
+function ensureStyles(/** @type {Document} */ doc) {
   if (!doc?.head || doc.getElementById(STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
@@ -330,8 +381,15 @@ function ensureStyles(doc) {
  *   and updated live whenever `refresh()` loads persisted overrides from `storage`.
  * - When `canEdit()` is true, renders an "Edit copy" toggle (inside `buttonHost` if supplied, else
  *   a floating bottom-right pill) plus a Changes diff drawer and per-field Restore / Remove toolbar.
- * @param {any} root
- * @param {{ canEdit?: (...args: any[]) => any, storage?: any, vars?: Record<string, any>, buttonHost?: any, onStatus?: (...args: any[]) => any, onExport?: any, label?: string }} [options]
+ * @param {Element | null | undefined} root
+ * @param {object} [options]
+ * @param {() => unknown} [options.canEdit]
+ * @param {CopyStorage | null} [options.storage] required
+ * @param {CopyVars | (() => CopyVars | null | undefined) | null} [options.vars]
+ * @param {Element | null} [options.buttonHost]
+ * @param {(message: string, tone: 'ok' | 'warn' | 'info') => unknown} [options.onStatus]
+ * @param {((payload: { format: string, exportedAt: string, overrides: CopyMap, diffs: CopyDiff[] }) => unknown) | null} [options.onExport]
+ * @param {string} [options.label]
  */
 export function mountInlineCopy(root, {
   canEdit = () => false,
@@ -348,19 +406,20 @@ export function mountInlineCopy(root, {
   if (!storage || typeof storage.load !== 'function') {
     throw new TypeError('mountInlineCopy requires a storage adapter with load()');
   }
+  const page = root, store = storage;
   const doc = root.ownerDocument ?? globalThis.document;
   ensureStyles(doc);
 
   const stop = new AbortController();
-  const defaults = new Map();
-  let overrides = {};
+  const defaults = /** @type {Map<string, string>} */ (new Map());
+  let overrides = /** @type {CopyMap} */ ({});
   let editing = false;
-  let focusedEl = null;
+  let focusedEl = /** @type {HTMLElement | null} */ (null);
   let preFocusRaw = '';
-  const inflight = new Set();
+  const inflight = /** @type {Set<string>} */ (new Set());
 
   const resolveVars = () => (typeof vars === 'function' ? (vars() ?? {}) : (vars ?? {}));
-  const copyElements = () => [...root.querySelectorAll('[data-copy]')];
+  const copyElements = () => /** @type {HTMLElement[]} */ ([...page.querySelectorAll('[data-copy]')]);
 
   function captureDefaults() {
     for (const el of copyElements()) {
@@ -374,7 +433,7 @@ export function mountInlineCopy(root, {
     }
   }
 
-  function applyOne(el, key) {
+  function applyOne(/** @type {HTMLElement} */ el, /** @type {string} */ key) {
     if (el === doc.activeElement || inflight.has(key)) return;
     const base = defaults.get(key) ?? '';
     const hasOverride = Object.hasOwn(overrides, key) && overrides[key] !== base;
@@ -424,7 +483,7 @@ export function mountInlineCopy(root, {
 
   ctrlWrap.append(toggleBtn, diffBtn);
   if (buttonHost) buttonHost.append(ctrlWrap);
-  else (doc.body ?? root).append(ctrlWrap);
+  else (doc.body ?? page).append(ctrlWrap);
 
   // --- Floating per-field bar ---
   const fieldBar = doc.createElement('div');
@@ -440,14 +499,14 @@ export function mountInlineCopy(root, {
   fieldRemove.className = 'tce-del';
   fieldRemove.textContent = 'Remove';
   fieldBar.append(fieldKey, fieldRestore, fieldRemove);
-  (doc.body ?? root).append(fieldBar);
+  (doc.body ?? page).append(fieldBar);
 
   // --- Diff drawer ---
   const drawer = doc.createElement('aside');
   drawer.className = 'tce-drawer';
   drawer.setAttribute('aria-label', 'Copy edits');
   drawer.hidden = true;
-  (doc.body ?? root).append(drawer);
+  (doc.body ?? page).append(drawer);
 
   function positionFieldBar() {
     if (!editing || !focusedEl || !focusedEl.isConnected) {
@@ -569,7 +628,7 @@ export function mountInlineCopy(root, {
     if (!drawer.hidden) renderDrawer();
   }
 
-  async function commitKey(key, rawValue) {
+  async function commitKey(/** @type {string} */ key, /** @type {unknown} */ rawValue) {
     if (!canEdit() || !COPY_KEY_RE.test(key)) return;
     const base = defaults.get(key) ?? '';
     const nextValue = String(rawValue ?? '').replace(/\r\n/gu, '\n').trim();
@@ -584,24 +643,24 @@ export function mountInlineCopy(root, {
     else overrides[key] = nextValue;
     try {
       if (nextValue === base) {
-        if (typeof storage.reset === 'function') await storage.reset(key);
-        else await storage.save(overrides);
-      } else if (typeof storage.set === 'function') {
-        await storage.set(key, nextValue);
+        if (typeof store.reset === 'function') await store.reset(key);
+        else await store.save(overrides);
+      } else if (typeof store.set === 'function') {
+        await store.set(key, nextValue);
       } else {
-        await storage.save(overrides);
+        await store.save(overrides);
       }
       onStatus(nextValue === base ? `Restored ${key}` : `Saved ${key}`, 'ok');
     } catch (error) {
       overrides = prevOverrides;
-      onStatus(error?.message ?? 'Could not save copy edit', 'warn');
+      onStatus(/** @type {Error | null} */ (error)?.message ?? 'Could not save copy edit', 'warn');
     } finally {
       inflight.delete(key);
       applyAll();
     }
   }
 
-  async function resetKey(key) {
+  async function resetKey(/** @type {string} */ key) {
     await commitKey(key, defaults.get(key) ?? '');
   }
 
@@ -610,22 +669,23 @@ export function mountInlineCopy(root, {
     const prev = { ...overrides };
     overrides = {};
     try {
-      if (typeof storage.resetAll === 'function') await storage.resetAll();
-      else await storage.save({});
+      if (typeof store.resetAll === 'function') await store.resetAll();
+      else await store.save({});
       onStatus('Restored all default copy', 'ok');
     } catch (error) {
       overrides = prev;
-      onStatus(error?.message ?? 'Could not reset copy', 'warn');
+      onStatus(/** @type {Error | null} */ (error)?.message ?? 'Could not reset copy', 'warn');
     } finally {
       applyAll();
     }
   }
 
-  function setEditing(next) {
+  /** @returns {boolean} whether it is editing now */
+  function setEditing(/** @type {unknown} */ next) {
     const enabled = Boolean(next) && Boolean(canEdit());
     if (enabled === editing) return editing;
     editing = enabled;
-    root.classList.toggle('tce-editing', editing);
+    page.classList.toggle('tce-editing', editing);
     for (const el of copyElements()) {
       if (editing) {
         el.setAttribute('contenteditable', 'plaintext-only');
@@ -670,32 +730,32 @@ export function mountInlineCopy(root, {
   }, { signal: stop.signal });
 
   // Prevent clicking buttons/links while editing copy inside them (so users can edit card titles/buttons cleanly).
-  root.addEventListener('click', ev => {
+  page.addEventListener('click', ev => {
     if (!editing) return;
     const target = ev.target instanceof Element ? ev.target.closest('[data-copy]') : null;
-    if (!target || !root.contains(target)) return;
+    if (!target || !page.contains(target)) return;
     const interactive = target.closest('button, a');
-    if (interactive && root.contains(interactive) && !interactive.closest('.tce-ctrl-wrap, .tce-field-bar, .tce-drawer')) {
+    if (interactive && page.contains(interactive) && !interactive.closest('.tce-ctrl-wrap, .tce-field-bar, .tce-drawer')) {
       ev.preventDefault();
       ev.stopPropagation();
-      target.focus?.();
+      /** @type {HTMLElement} */ (target).focus?.();
     }
   }, { capture: true, signal: stop.signal });
 
-  root.addEventListener('focusin', ev => {
+  page.addEventListener('focusin', ev => {
     if (!editing) return;
     const target = ev.target instanceof Element ? ev.target.closest('[data-copy]') : null;
-    if (!target || !root.contains(target)) return;
-    focusedEl = target;
+    if (!target || !page.contains(target)) return;
+    focusedEl = /** @type {HTMLElement} */ (target);
     preFocusRaw = target.getAttribute('data-copy-raw') ?? extractRawCopy(target);
     target.textContent = preFocusRaw;
     positionFieldBar();
   }, { signal: stop.signal });
 
-  root.addEventListener('focusout', ev => {
+  page.addEventListener('focusout', ev => {
     if (!editing) return;
     const target = ev.target instanceof Element ? ev.target.closest('[data-copy]') : null;
-    if (!target || !root.contains(target)) return;
+    if (!target || !page.contains(target)) return;
     const key = target.getAttribute('data-copy');
     const edited = target.textContent ?? '';
     if (focusedEl === target) {
@@ -705,18 +765,19 @@ export function mountInlineCopy(root, {
     if (key) void commitKey(key, edited);
   }, { signal: stop.signal });
 
-  root.addEventListener('keydown', ev => {
+  page.addEventListener('keydown', event => {
+    const ev = /** @type {KeyboardEvent} */ (event);
     if (!editing) return;
     const target = ev.target instanceof Element ? ev.target.closest('[data-copy]') : null;
-    if (!target || !root.contains(target)) return;
+    if (!target || !page.contains(target)) return;
     if (ev.key === 'Escape') {
       ev.preventDefault();
       ev.stopPropagation();
       target.textContent = preFocusRaw;
-      target.blur?.();
+      /** @type {HTMLElement} */ (target).blur?.();
     } else if (ev.key === 'Enter' && !ev.shiftKey && /^(?:H[1-6]|SPAN|STRONG|SMALL|BUTTON|A)$/u.test(target.tagName)) {
       ev.preventDefault();
-      target.blur?.();
+      /** @type {HTMLElement} */ (target).blur?.();
     }
   }, { signal: stop.signal });
 
@@ -728,7 +789,7 @@ export function mountInlineCopy(root, {
 
   async function refresh() {
     try {
-      const loaded = await storage.load();
+      const loaded = await store.load();
       overrides = normalizeCopyMap(loaded);
     } catch { /* Keep previous copy if unavailable */ }
     applyAll();

@@ -5,13 +5,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { defaultRuntimeImportmap } from '../../contract/sandbox-package.mjs';
 import { buildPortablePage } from '../../tools/cli/lib/sandbox-build.mjs';
+import { fake } from './helpers/fake.mjs';
+import { bareImports } from './helpers/bare-imports.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONTRIB_TEMPLATES = resolve(ROOT, '../tendriller-contrib/templates');
 
 const NODE_ONLY_SCRIPTS = new Set(['agent.mjs', 'setup.mjs', 'demo.mjs', 'site-preview.mjs', 'source-watch.mjs', 'build.mjs', 'publish.mjs']);
-const BARE_IMPORT_RE = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](@(?:tendriller|chronolog)\/[^'"]+)['"]|import\(\s*['"](@(?:tendriller|chronolog)\/[^'"]+)['"]\s*\)/gu;
-
 function walkTemplateDirs() {
   const dirs = [];
   for (const parent of [join(ROOT, 'docs/tutorial/templates'), join(ROOT, '.tendriller/templates'), CONTRIB_TEMPLATES]) {
@@ -54,9 +54,8 @@ test('every official template browser import (and every contrib template\'s, whe
   for (const tpl of templates) {
     for (const file of listJsFiles(tpl.dir)) {
       const src = readFileSync(file.abs, 'utf8');
-      for (const m of src.matchAll(BARE_IMPORT_RE)) {
-        const spec = m[1] || m[2];
-        if (!spec || spec === '@tendriller/kit/local') continue;
+      for (const spec of bareImports(src)) {
+        if (spec === '@tendriller/kit/local') continue;
         if (!Object.hasOwn(importMap, spec)) {
           missing.push(`${tpl.name}/${file.rel} -> ${spec}`);
         }
@@ -85,9 +84,9 @@ test('every standard declarative template builds cleanly with Oxc Wasm (buildPor
   for (const tpl of templates) {
     const manifest = JSON.parse(readFileSync(join(tpl.dir, 'tendril.json'), 'utf8'));
     const plan = {
-      mode: 'bundle',
+      mode: /** @type {const} */ ('bundle'),
       pageDir: tpl.dir,
-      source: { kind: 'declarative', directory: tpl.dir, manifest, output: join(tpl.dir, 'dist') },
+      source: { kind: /** @type {const} */ ('declarative'), directory: tpl.dir, manifest, output: join(tpl.dir, 'dist') },
       params: {
         configuration: {
           applicationId: appId,
@@ -102,7 +101,10 @@ test('every standard declarative template builds cleanly with Oxc Wasm (buildPor
       signer: { publicKey: pubKey },
       service: 'https://service.example',
     };
-    const built = await buildPortablePage({ workspaceRoot: ROOT, plan, context, writeOutput: false, allowEncrypted: true });
+    const built = await buildPortablePage({ workspaceRoot: ROOT, writeOutput: false, allowEncrypted: true,
+      // A plan and a context with what the bundler reads
+      plan: /** @type {typeof fake<Parameters<typeof buildPortablePage>[0]['plan']>} */ (fake)(plan),
+      context: /** @type {typeof fake<Parameters<typeof buildPortablePage>[0]['context']>} */ (fake)(context) });
     assert.equal(built.engine, 'tendril-build.wasm', `${tpl.name} should compile with tendril-build.wasm`);
     assert.ok(built.built.has('index.html'), `${tpl.name}: missing index.html`);
     assert.ok(built.built.has('page.mjs'), `${tpl.name}: missing page.mjs`);
@@ -110,7 +112,7 @@ test('every standard declarative template builds cleanly with Oxc Wasm (buildPor
     for (const [path, bytes] of built.built.entries()) {
       if (!path.endsWith('.mjs')) continue;
       const code = decoder.decode(bytes);
-      const leftover = [...code.matchAll(BARE_IMPORT_RE)].map(m => m[1] || m[2]).filter(Boolean);
+      const leftover = bareImports(code);
       assert.deepEqual(leftover, [], `${tpl.name}/${path} left unresolved bare SDK imports: ${leftover.join(', ')}`);
     }
   }

@@ -6,6 +6,30 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+/** What Antigravity passes a hook on stdin. @typedef {{ cwd?: unknown, workspacePaths?: unknown, conversationId?: unknown }} HookPayload */
+/**
+ * What consumers/antigravity-bridge.mjs writes about itself.
+ * @typedef {object} BridgeStatus
+ * @property {number} [pid]
+ * @property {string} [state]
+ * @property {string} [conversationId]
+ * @property {string} [lsAddress]
+ * @property {string[]} [pages]
+ * @property {number} [pendingCount]
+ */
+/**
+ * The release-channel advisories the agent program last verified.
+ * @typedef {object} ChannelCache
+ * @property {ReleaseChannelSource} [source]
+ * @property {string[]} [acknowledged]
+ * @property {ChannelAdvisory[]} [advisories]
+ * @property {{ alias?: string }[]} [staleChannels]
+ * @property {{ cutTimeMs?: number }} [cut]
+ */
+/** @typedef {{ logId?: string, viewName?: string, domain?: string, authPolicy?: string, expectedCadenceMs?: number }} ReleaseChannelSource */
+/** @typedef {{ id: string, title?: string, action?: string, kind?: string, severity?: string, revoked?: boolean, expiresAtMs?: number, audiences?: string[], match?: object | null }} ChannelAdvisory */
+
+/** @returns {Promise<string>} */
 function readStdin() {
   return new Promise(resolvePromise => {
     let data = '';
@@ -16,13 +40,16 @@ function readStdin() {
   });
 }
 
+/** @param {number | undefined} pid */
 function isPidAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; }
-  catch (err) { return err?.code !== 'ESRCH'; }
+  catch (err) { return /** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ESRCH'; }
 }
 
+/** @param {HookPayload} payload */
 function findTendrillerRoots(payload) {
+  /** @type {Set<string>} */
   const candidates = new Set();
   if (typeof payload?.cwd === 'string' && payload.cwd) candidates.add(resolve(payload.cwd));
   if (Array.isArray(payload?.workspacePaths)) {
@@ -33,6 +60,7 @@ function findTendrillerRoots(payload) {
   return [...candidates].filter(dir => existsSync(join(dir, 'tendriller.json')));
 }
 
+/** @param {string} root */
 function inspectBridgeStatuses(root) {
   const base = join(root, '.tendriller', 'consumers', 'antigravity');
   if (!existsSync(base)) return [];
@@ -42,19 +70,23 @@ function inspectBridgeStatuses(root) {
     const statusPath = join(base, entry.name, 'bridge-status.json');
     if (!existsSync(statusPath)) continue;
     try {
-      const parsed = JSON.parse(readFileSync(statusPath, 'utf8'));
+      const parsed = /** @type {BridgeStatus} */ (JSON.parse(readFileSync(statusPath, 'utf8')));
       results.push({ ...parsed, alive: isPidAlive(parsed.pid), statusPath });
     } catch { /* ignore unreadable status */ }
   }
   return results;
 }
 
+/** @param {string} root */
 function inspectCachedAdvisories(root) {
+  /** @type {string[]} */
   const notices = [];
   const p = join(root, '.tendriller', 'agent', 'channel-advisories.json');
   if (!existsSync(p)) return notices;
+  /** @type {ChannelCache | null} */
   let channelCache = null;
   try { channelCache = JSON.parse(readFileSync(p, 'utf8')); } catch { return notices; }
+  /** @type {ReleaseChannelSource | undefined} */
   let configured;
   try {
     const logId = process.env.TENDRIL_RELEASE_CHANNEL_LOG_ID;
@@ -66,14 +98,14 @@ function inspectCachedAdvisories(root) {
       configured = JSON.parse(readFileSync(join(root, 'tendriller.json'), 'utf8')).releaseChannel;
     }
   } catch { return notices; }
-  if (typeof configured?.logId !== 'string' || channelCache?.source?.logId !== configured.logId ||
+  if (typeof configured?.logId !== 'string' || !channelCache?.source || channelCache.source.logId !== configured.logId ||
       channelCache.source.viewName !== (configured.viewName ?? 'channel/production') ||
       (channelCache.source.domain ?? 'release') !== (configured.domain ?? 'release') ||
       channelCache.source.authPolicy !== (configured.authPolicy ?? 'quorum')) return notices;
   const ack = new Set(Array.isArray(channelCache.acknowledged) ? channelCache.acknowledged : []);
   const now = Date.now();
   const active = (Array.isArray(channelCache.advisories) ? channelCache.advisories : []).filter(
-    a => a && !a.revoked && !ack.has(a.id) && (!Number.isFinite(a.expiresAtMs) || a.expiresAtMs > now) &&
+    a => a && !a.revoked && !ack.has(a.id) && (a.expiresAtMs === undefined || !Number.isFinite(a.expiresAtMs) || a.expiresAtMs > now) &&
       (!Array.isArray(a.audiences) || a.audiences.includes('agents') || a.audiences.includes('mcp')) &&
       (!a.match || Object.keys(a.match).length === 0) &&
       (a.kind === 'upgrade' || a.kind === 'security' || a.severity === 'critical' || a.severity === 'warning'),
@@ -84,7 +116,7 @@ function inspectCachedAdvisories(root) {
   }
   const stale = Array.isArray(channelCache.staleChannels) ? [...channelCache.staleChannels] : [];
   const cadence = configured.expectedCadenceMs ?? channelCache.source.expectedCadenceMs;
-  if (stale.length === 0 && Number.isFinite(cadence) && now - channelCache.cut?.cutTimeMs > cadence) stale.push({ alias: 'release' });
+  if (stale.length === 0 && cadence !== undefined && Number.isFinite(cadence) && now - (channelCache.cut?.cutTimeMs ?? NaN) > cadence) stale.push({ alias: 'release' });
   if (stale.length > 0) {
     notices.push(`Tendriller workspace (${root}): ${stale.length} release channel(s) have no recent verified cut (${stale.map(s => s.alias).join(', ')}). Check mirror/peer connectivity.`);
   }
@@ -93,6 +125,7 @@ function inspectCachedAdvisories(root) {
 
 async function main() {
   const raw = await readStdin();
+  /** @type {HookPayload} */
   let payload = {};
   try { payload = raw.trim() ? JSON.parse(raw) : {}; } catch { /* ignore */ }
 
@@ -110,7 +143,7 @@ async function main() {
     const attachExists = existsSync(join(root, '.tendriller', 'agent', 'attach.json'));
     const statuses = inspectBridgeStatuses(root);
     const matching = statuses.find(s => s.conversationId && s.conversationId.toLowerCase() === currentConvId);
-    const pendingTotal = statuses.reduce((acc, s) => acc + (Number.isSafeInteger(s.pendingCount) ? s.pendingCount : 0), 0);
+    const pendingTotal = statuses.reduce((acc, s) => acc + (s.pendingCount !== undefined && Number.isSafeInteger(s.pendingCount) ? s.pendingCount : 0), 0);
 
     if (matching) {
       const lsMismatch = Boolean(currentLs && matching.lsAddress && matching.lsAddress !== currentLs);

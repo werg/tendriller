@@ -51,7 +51,7 @@ async function buildMockedHomeBundle() {
       const session = {
         logId: 'd'.repeat(64),
         onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-        onStatus(fn) { fn({ extensions: { history: 'current' }, pendingOperations: 0 }); return () => {}; },
+        onStatus(fn) { fn({ phase: 'ready', canAuthor: true, connectedPeers: 2, extensions: { history: 'current' }, pendingOperations: 0 }); return () => {}; },
         groups: {
           async visibility() { return { canRead: true, everyone: false }; },
         },
@@ -63,6 +63,8 @@ async function buildMockedHomeBundle() {
               return window.inboxGate;
             }
             if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
+            // Agents asking to be let into a private area (session/log-group-asks.mjs): none
+            if (name === 'homePages.asks' || name === 'groups.asks') return [];
             // Trusted contacts (session/log-home-guardians.mjs): none yet
             if (name === 'homeGuardians.status') return { contacts: [], incoming: [], guarding: [], recovery: null, helper: null };
             if (name === 'name.state') return { mode: 'member', signedIn: true, name: 'Ada Lovelace', suggested: 'Ada Lovelace', confirmed: 'Ada Lovelace', choice: 'account', acknowledged: true, alias: 'aaaa', guestWrites: false, onLog: 'Ada Lovelace' };
@@ -218,7 +220,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
           subdomainAllowed: true, subdomainUsed: 1, subdomainLimit: 10,
           linkedProviders: ['github'], providersConfigured: { github: true, google: true },
           limits: { activePages: 25, agents: 10, storageBytes: 1073741824, mcpCallsPerMonth: 10000 },
-          usage: { active_pages: 2, agents: 1, storageBytes: 1253376, activeStorageBytes: 204800, archivedStorageBytes: 1048576, archivedHostDataPages: 1, mcpCalls: 42 },
+          usage: { activePages: { used: 2, limit: 100 }, agents: 1, storageBytes: 1253376, activeStorageBytes: 204800, archivedStorageBytes: 1048576, archivedHostDataPages: 1, mcpCalls: 42 },
         },
         billing: { plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } },
         homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
@@ -417,12 +419,12 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
     const pageIcon = page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon img');
     assert.equal(await pageIcon.getAttribute('src'), new URL('/_tendril/icon-blob/roadmap/authored', iconServiceOrigin).href, `${label}: icon uses service origin, not Home path`);
-    await pageIcon.evaluate((/** @type {any} */ img) => img.decode());
-    assert.equal(await pageIcon.evaluate((/** @type {any} */ img) => img.naturalWidth), 64, `${label}: published image renders`);
+    await pageIcon.evaluate((/** @type {HTMLImageElement} */ img) => img.decode());
+    assert.equal(await pageIcon.evaluate((/** @type {HTMLImageElement} */ img) => img.naturalWidth), 64, `${label}: published image renders`);
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForSelector('text=Project Roadmap', {timeout: 5000});
-    await pageIcon.evaluate((/** @type {any} */ img) => img.decode());
-    assert.equal(await pageIcon.evaluate((/** @type {any} */ img) => img.naturalWidth), 64, `${label}: image survives reload`);
+    await pageIcon.evaluate((/** @type {HTMLImageElement} */ img) => img.decode());
+    assert.equal(await pageIcon.evaluate((/** @type {HTMLImageElement} */ img) => img.naturalWidth), 64, `${label}: image survives reload`);
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     assert.equal(overflow, false, `${label}: no horizontal overflow`);
@@ -480,6 +482,13 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('dialog[open] [data-action="delete-page"]');
       await page.waitForSelector('dialog[open] summary:has-text("Share & invite someone")');
       await page.waitForSelector('dialog[open] summary:has-text("Move to team")');
+      // A page with no hold has no appeal link: nothing stands in its place
+      assert.doesNotMatch(await page.locator('dialog[open]').textContent(), /null|undefined/u);
+      await page.keyboard.press('Escape');
+
+      // The diagnostics panel reports the session's own status
+      await page.evaluate(() => { location.hash = '#/system/diagnostics'; });
+      await page.waitForFunction(() => document.querySelector('#tendriller-diagnostics-view')?.textContent?.includes('"connectedPeers": 2'));
       await page.keyboard.press('Escape');
 
       // 2. Verify + Build or link sheet has starter prompt, NO raw 64-hex logId input, and saves cleanly
@@ -502,6 +511,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForFunction(() => window.__TEST_HOME__.templateReads.length === 6, null, {timeout: 5000});
       await page.evaluate(() => window.__TEST_HOME__.releaseTemplates.splice(0).forEach(resolve => resolve()));
       await page.waitForSelector('text=Notes Pro');
+      assert.equal(await page.locator('.ds-item[aria-current="true"]').count(), 0, 'no template card is drawn as the current one');
       assert.equal(await page.evaluate(() => window.__TEST_HOME__.templateReads.every(read => read.commit === 'abc123')), true, 'all manifest reads remain pinned to the same commit');
 
       // 4. Switch to Device access tab -> Version history & rollback card
@@ -526,6 +536,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
       // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
       await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [] }));
+      assert.doesNotMatch(await page.locator('[aria-label="Admission and recovery status"]').textContent(), /null/u);
       await page.waitForSelector('text=Waiting for access to your Home');
       const recHref = await page.getAttribute('[data-action="home-recovery-link"]', 'href');
       assert.ok(recHref?.includes('/dashboard/recovery?reason=locked'), `expected recovery link, got ${recHref}`);

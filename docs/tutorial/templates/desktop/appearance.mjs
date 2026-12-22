@@ -9,8 +9,8 @@ const THEME = 'chronolog.desktop.theme';
 const MOTION = 'chronolog.desktop.motion';
 const privateMetaKey = () => 'chronolog.desktop.privateMeta:' + (globalThis.location?.pathname ?? '/');
 
-const read = key => { try { return localStorage.getItem(key); } catch { return null; } };
-const write = (key, value) => {
+const read = (/** @type {string} */ key) => { try { return localStorage.getItem(key); } catch { return null; } };
+const write = (/** @type {string} */ key, /** @type {string | null | undefined} */ value) => {
   try {
     if (value === 'system' || value === null || value === undefined) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
@@ -43,19 +43,23 @@ export const CHROMES = Object.freeze([
   { id: 'retro', label: 'Retro' },
 ]);
 
-export function wallpaperSwatch(id) {
+export function wallpaperSwatch(/** @type {string | undefined} */ id) {
   return (WALLPAPERS.find(w => w.id === id) ?? WALLPAPERS[0]).swatch;
 }
 
-export function accentColor(id, dark = true) {
+export function accentColor(/** @type {string | undefined} */ id, dark = true) {
   const a = ACCENTS.find(item => item.id === id) ?? ACCENTS[0];
   return dark ? a.dark : a.light;
 }
 
 /** The theme to show for a stored preference and the system setting. */
-export const resolveTheme = (preference, systemDark) =>
+export const resolveTheme = (/** @type {unknown} */ preference, /** @type {boolean} */ systemDark) =>
   (preference === 'light' || preference === 'dark' ? preference : systemDark ? 'dark' : 'light');
 
+/** The look a desktop wears. @typedef {{ wallpaper?: string, accent?: string, theme?: string, chrome?: string }} DesktopStyle */
+/** A desktop's own name, description and look. @typedef {{ name?: string, description?: string, style?: DesktopStyle }} DesktopMeta */
+
+/** @returns {DesktopMeta | null} */
 export function loadCachedPrivateMeta() {
   try {
     const raw = read(privateMetaKey());
@@ -67,15 +71,19 @@ export function loadCachedPrivateMeta() {
   }
 }
 
-export function saveCachedPrivateMeta(meta) {
+export function saveCachedPrivateMeta(/** @type {DesktopMeta | null | undefined} */ meta) {
   try {
     if (!meta || typeof meta !== 'object') localStorage.removeItem(privateMetaKey());
     else localStorage.setItem(privateMetaKey(), JSON.stringify(meta));
   } catch {}
 }
 
+/**
+ * @param {Document} doc
+ * @param {{ name: string, legend: string, options: string[][], value: string, onChange: (value: string) => unknown }} spec
+ */
 function choice(doc, { name, legend, options, value, onChange }) {
-  const set = doc.createElement('fieldset');
+  const set = /** @type {HTMLFieldSetElement & { setValue?: (next: string) => void }} */ (doc.createElement('fieldset'));
   set.className = 'pop-choice';
   const title = doc.createElement('legend');
   title.textContent = legend;
@@ -97,7 +105,7 @@ function choice(doc, { name, legend, options, value, onChange }) {
     seg.append(label);
   }
   set.append(title, seg);
-  set.setValue = next => {
+  set.setValue = (/** @type {string} */ next) => {
     for (const [k, inp] of inputs) inp.checked = k === next;
   };
   return set;
@@ -114,6 +122,7 @@ export function mountAppearance(doc = document) {
   let chrome = cached?.style?.chrome ?? 'glass';
   let metaName = cached?.name ?? '';
   let metaDescription = cached?.description ?? '';
+  /** @type {((style: Required<DesktopStyle>) => unknown) | null} */
   let onStyleChange = null;
   const sounds = desktopSounds();
 
@@ -134,7 +143,9 @@ export function mountAppearance(doc = document) {
   paint();
 
   const host = doc.getElementById('appearance-settings');
+  /** @type {ReturnType<typeof choice> | null} */
   let themeControl = null;
+  /** @type {ReturnType<typeof choice> | null} */
   let chromeControl = null;
   const wpButtons = new Map();
   const acButtons = new Map();
@@ -264,7 +275,7 @@ export function mountAppearance(doc = document) {
     currentMeta() {
       return { name: metaName, description: metaDescription, style: currentStyle() };
     },
-    applyMeta(meta) {
+    applyMeta(/** @type {DesktopMeta | null | undefined} */ meta) {
       if (!meta || typeof meta !== 'object') return;
       if (typeof meta.name === 'string') metaName = meta.name;
       if (typeof meta.description === 'string') metaDescription = meta.description;
@@ -284,6 +295,6 @@ export function mountAppearance(doc = document) {
       emitStyle();
       return theme;
     },
-    onStyleChange(fn) { onStyleChange = fn; },
+    onStyleChange(/** @type {(style: Required<DesktopStyle>) => unknown} */ fn) { onStyleChange = fn; },
   };
 }

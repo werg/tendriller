@@ -231,7 +231,7 @@ export async function runBench({ url, scenario = 'startup', runs = 1, out, works
         });
         delete sample.partial;
       } catch (error) {
-        sample.error = error.message.slice(0, 800);
+        sample.error = /** @type {Error} */ (error).message.slice(0, 800);
         if (out) await page.screenshot({ path: out + '.' + (i + 1) + '.png', timeout: 5000 }).catch(() => {});
       } finally {
         sample.marks = await page.evaluate(() => performance.getEntriesByType('mark')

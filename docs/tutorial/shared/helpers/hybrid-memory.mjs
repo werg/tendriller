@@ -6,7 +6,7 @@
 
 export const DEFAULT_EMBED_DIMS = 64;
 
-function fnv1a32(str) {
+function fnv1a32(/** @type {string} */ str) {
   let hash = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) {
     hash ^= str.charCodeAt(i);
@@ -18,6 +18,10 @@ function fnv1a32(str) {
 /**
  * Deterministic, zero-dependency L2-normalized text embedding using signed feature hashing
  * over normalized word tokens and character trigrams. Identical across browser, Node, and Workers.
+ *
+ * @param {unknown} text
+ * @param {number} [dims]
+ * @returns {number[]}
  */
 export function embedTextLocal(text, dims = DEFAULT_EMBED_DIMS) {
   const d = Number.isSafeInteger(dims) && dims >= 4 && dims <= 4096 ? dims : DEFAULT_EMBED_DIMS;
@@ -28,7 +32,7 @@ export function embedTextLocal(text, dims = DEFAULT_EMBED_DIMS) {
     return Array.from(vec);
   }
   const tokens = cleaned.split(' ').filter(Boolean);
-  const addFeature = (feat, weight) => {
+  const addFeature = (/** @type {string} */ feat, /** @type {number} */ weight) => {
     const h = fnv1a32(feat);
     const idx = h % d;
     const sign = (h & 0x80000000) ? -1 : 1;
@@ -45,14 +49,18 @@ export function embedTextLocal(text, dims = DEFAULT_EMBED_DIMS) {
   let normSq = 0;
   for (let i = 0; i < d; i++) normSq += vec[i] * vec[i];
   const norm = normSq > 0 ? Math.sqrt(normSq) : 1;
-  const out = new Array(d);
+  const out = /** @type {number[]} */ (new Array(d));
   for (let i = 0; i < d; i++) {
     out[i] = Math.round((vec[i] / norm) * 1_000_000) / 1_000_000;
   }
   return out;
 }
 
-/** Normalize and validate an external or local numeric embedding vector. */
+/**
+ * Normalize and validate an external or local numeric embedding vector.
+ * @param {unknown} vector
+ * @param {number} [dims]
+ */
 export function normalizeEmbedding(vector, dims = DEFAULT_EMBED_DIMS) {
   if (!Array.isArray(vector) || vector.length !== dims) {
     throw Object.assign(new Error(`Expected embedding array of length ${dims}`), { code: 'INVALID_EMBEDDING' });
@@ -68,7 +76,10 @@ export function normalizeEmbedding(vector, dims = DEFAULT_EMBED_DIMS) {
   return nums.map(n => Math.round((n / norm) * 1_000_000) / 1_000_000);
 }
 
-/** Escape a user query string into a safe FTS5 prefix-OR expression that never throws syntax errors. */
+/**
+ * Escape a user query string into a safe FTS5 prefix-OR expression that never throws syntax errors.
+ * @param {unknown} query
+ */
 export function buildSafeFtsQuery(query) {
   const tokens = String(query ?? '')
     .toLowerCase()

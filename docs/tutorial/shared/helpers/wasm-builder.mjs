@@ -9,22 +9,36 @@ const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 const PACKAGE_MAX_BYTES = 1024 * 1024;
 
-/** Deterministic canonical JSON serialization (sorted object keys). */
+/** @typedef {ReturnType<typeof import('@tendriller/core/os-bridge').createOsBridge>} OsBridge */
+/** @typedef {import('./build-plan.mjs').BuildRecipe} BuildRecipe */
+/** The metered work of a compiler run. @typedef {{ wasmOps?: number } & Readonly<Record<string, number>>} BuildUsage */
+/** What a build keeps to show where its output came from. @typedef {{ format: string, operationId: string, drvHash: string, sourceSha256: string, rawDigest: string, outputSha256: string, compiler: string, compilerRef: string, validatorRef: string, usage: BuildUsage | undefined }} BuildReceipt */
+/** A build the consumer's topic recorded, by `drvHash`. @typedef {{ drv: unknown, drvHash: string, rawDigest: string, operationId: string, usage?: BuildUsage }} RetainedBuild */
+/** A file a build leaves on the drive. @typedef {{ path: string, mediaType: string } & ({ bytes: Uint8Array, text?: undefined } | { text: string, bytes?: undefined })} BuildOutput */
+
+/**
+ * Deterministic canonical JSON serialization (sorted object keys).
+ * @param {unknown} value
+ * @returns {string}
+ */
 export function canonicalJson(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(/** @type {Record<string, unknown>} */ (value)[k])}`).join(',')}}`;
 }
 
-/** SHA-256 hex digest over Uint8Array or UTF-8 string. */
+/**
+ * SHA-256 hex digest over Uint8Array or UTF-8 string.
+ * @param {string | Uint8Array} input
+ */
 export async function sha256Hex(input) {
   const bytes = typeof input === 'string' ? TEXT_ENCODER.encode(input) : input;
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', /** @type {Uint8Array<ArrayBuffer>} never shared memory */ (bytes));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function bytesToBase64(bytes) {
+function bytesToBase64(/** @type {Uint8Array} */ bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
     bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -32,7 +46,7 @@ function bytesToBase64(bytes) {
   return btoa(bin);
 }
 
-function readUleb128(bytes, offset) {
+function readUleb128(/** @type {Uint8Array} */ bytes, /** @type {number} */ offset) {
   let result = 0;
   let shift = 0;
   let pos = offset;
@@ -50,6 +64,8 @@ function readUleb128(bytes, offset) {
  * Deterministic WebAssembly binary optimizer: strips all non-semantic custom sections
  * (`section id == 0`: debug info, `name`, `producers`, `target_features`, etc.) while
  * preserving every semantic section (`1..12`) bit-for-bit.
+ *
+ * @param {Uint8Array | ArrayBuffer} wasmBytes
  */
 export function stripWasmCustomSections(wasmBytes) {
   const bytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
@@ -67,7 +83,7 @@ export function stripWasmCustomSections(wasmBytes) {
     throw new Error('WASM_INVALID_HEADER');
   }
   const kept = [bytes.subarray(0, 8)];
-  const strippedSections = [];
+  const strippedSections = /** @type {string[]} */ ([]);
   let pos = 8;
   while (pos < bytes.length) {
     const sectionStart = pos;
@@ -107,6 +123,12 @@ export function stripWasmCustomSections(wasmBytes) {
 
 // Adapt the C compiler's one defined memory to the portable ABI. The
 // original compiler output is retained verbatim in the package for audit.
+/**
+ * @param {Uint8Array | ArrayBuffer} raw
+ * @param {string} language
+ * @param {string} kind
+ * @returns {Uint8Array<ArrayBuffer>}
+ */
 export function executableBytes(raw, language, kind) {
   const { bytes } = stripWasmCustomSections(raw);
   if (language !== 'c' || kind !== 'rgba-wasm') return bytes;
@@ -139,7 +161,11 @@ export function executableBytes(raw, language, kind) {
   return output;
 }
 
-/** Validate compiled Wasm ABI for either `rgba-wasm` (`env.memory` + `step`) or `wasi-cli` (`_start` + `memory`). */
+/**
+ * Validate compiled Wasm ABI for either `rgba-wasm` (`env.memory` + `step`) or `wasi-cli` (`_start` + `memory`).
+ * @param {BufferSource} wasmBytes
+ * @param {string} [kind]
+ */
 export async function validateCompiledWasmAbi(wasmBytes, kind = 'rgba-wasm') {
   const mod = await WebAssembly.compile(wasmBytes);
   const imports = WebAssembly.Module.imports(mod);
@@ -172,7 +198,19 @@ export async function validateCompiledWasmAbi(wasmBytes, kind = 'rgba-wasm') {
   throw new Error(`UNKNOWN_BUILD_KIND:${kind}`);
 }
 
-/** Build a canonical `tendriller/build-recipe/v2` derivation descriptor and its deterministic `drvHash`. */
+/**
+ * Build a canonical `tendriller/build-recipe/v2` derivation descriptor and its deterministic `drvHash`.
+ * @param {object} recipe
+ * @param {string} [recipe.name]
+ * @param {string} [recipe.title]
+ * @param {string} [recipe.kind]
+ * @param {string} [recipe.language]
+ * @param {string} [recipe.sourcePath]
+ * @param {string} [recipe.sourceSha256]
+ * @param {{ tool?: string, ref?: string | null } | null} [recipe.compiler]
+ * @param {string} [recipe.validatorRef]
+ * @param {{ width: number, height: number, stateBytes: number, buttons: readonly string[] } | null} [recipe.display]
+ */
 export async function createDerivationDescriptor({
   name,
   title,
@@ -218,8 +256,21 @@ export async function createDerivationDescriptor({
 }
 
 /**
- * @param {any} os
- * @param {{ name?: any, title?: any, language?: string, sourcePath?: any, kind?: string, width?: number, height?: number, stateBytes?: number, buttons?: any[], builds?: Record<string, any>, consumer?: any, operationId?: any, onProgress?: (...args: any[]) => any }} [options]
+ * @param {Pick<OsBridge, 'file' | 'run' | 'environment' | 'writeFiles'>} os
+ * @param {object} [options]
+ * @param {string} [options.name]
+ * @param {string} [options.title]
+ * @param {string} [options.language]
+ * @param {string} [options.sourcePath]
+ * @param {string} [options.kind]
+ * @param {number} [options.width]
+ * @param {number} [options.height]
+ * @param {number} [options.stateBytes]
+ * @param {readonly string[]} [options.buttons]
+ * @param {Readonly<Record<string, RetainedBuild>>} [options.builds]
+ * @param {{ topic: string, command: string }} [options.consumer] what records the recipe with the run
+ * @param {string} [options.operationId]
+ * @param {(message: string) => unknown} [options.onProgress]
  */
 export async function compileAppInSandbox(
   os,
@@ -248,7 +299,7 @@ export async function compileAppInSandbox(
 
   const sourceSha256 = await sha256Hex(srcText);
   const compilerTool = language === 'c' ? 'wcc' : 'wasm-tools';
-  const { packages } = await os.environment();
+  const { packages } = /** @type {{ packages: import('@chronolog/wasm-os/shapes').OsState['packages'] }} */ (await os.environment());
   const compilerRef = packages[compilerTool]?.ref;
   const validatorRef = packages['wasm-tools']?.ref;
   if (!compilerRef || !validatorRef) throw Error('Compiler or validator unavailable.');
@@ -266,17 +317,17 @@ export async function compileAppInSandbox(
     display,
   });
 
-  const plan = planBuild(drv, drvHash);
+  const plan = planBuild(/** @type {BuildRecipe} it checks each field */ (/** @type {unknown} */ (drv)), drvHash);
   if (!plan) throw Error('Unsupported build recipe or source path.');
   const buildDir = plan.dir;
   // The recipe is closed for WAT and single translation units without
   // preprocessing. Never reuse arbitrary headers via a source-only key.
   const closed = language === 'wat' || !/#|%:|\?\?=|__/u.test(srcText);
-  const cached = closed && builds[drvHash];
-  let raw, rawDigest, usage, reused = false;
+  const cached = closed ? builds[drvHash] : undefined;
+  let raw = /** @type {Uint8Array | null} */ (null), rawDigest = /** @type {string} */ (''), usage = /** @type {BuildUsage | undefined} */ (undefined), reused = false;
   const output = os.file(plan.out.slice(4));
   if (cached?.drvHash === drvHash && canonicalJson(cached.drv) === canonicalJson(drv) &&
-      cached.operationId && cached.usage?.wasmOps > 0) {
+      cached.operationId && (cached.usage?.wasmOps ?? 0) > 0) {
     onProgress('Checking retained compiler output…');
     const candidate = await output.readBytes().catch(() => null);
     if (candidate && await sha256Hex(candidate) === cached.rawDigest) {
@@ -295,10 +346,12 @@ export async function compileAppInSandbox(
     });
     if (!run.ok) throw Error(run.reason || run.stderr || 'Compiler failed');
     raw = await os.file(plan.out.slice(4)).readBytes();
+    if (!raw) throw Error('Compiler output changed after settlement.');
     rawDigest = await sha256Hex(raw);
-    if (!run.stdout.includes(rawDigest)) throw Error('Compiler output changed after settlement.');
-    usage = run.usage;
+    if (!run.stdout?.includes(rawDigest)) throw Error('Compiler output changed after settlement.');
+    usage = /** @type {BuildUsage | undefined} */ (run.usage);
   }
+  if (!raw) throw Error('Compiler output changed after settlement.');
   const bytes = executableBytes(raw, language, kind);
   await validateCompiledWasmAbi(bytes, kind);
   const outputSha256 = await sha256Hex(bytes);
@@ -308,7 +361,7 @@ export async function compileAppInSandbox(
     optimizedBytes: bytes.length,
     savedBytes: raw.length - bytes.length,
   };
-  const receipt = {
+  const receipt = /** @type {BuildReceipt} */ ({
     format: BUILD_RECEIPT_FORMAT,
     operationId,
     drvHash,
@@ -319,12 +372,12 @@ export async function compileAppInSandbox(
     compilerRef,
     validatorRef,
     usage,
-  };
-  let packageDoc = null,
-    packageBytes = null,
-    packageBuild = null;
+  });
+  let packageDoc = /** @type {{ wasm?: unknown } | null} */ (null),
+    packageBytes = /** @type {Uint8Array | null} */ (null),
+    packageBuild = /** @type {string | null} */ (null);
 
-  const extraWrites = [
+  const extraWrites = /** @type {BuildOutput[]} */ ([
     { path: `${buildDir}/${drv.name}.opt.wasm`, bytes: opt.bytes, mediaType: 'application/wasm' },
     {
       path: `${buildDir}/${drv.name}.drv.json`,
@@ -336,10 +389,10 @@ export async function compileAppInSandbox(
       text: `${JSON.stringify(receipt, null, 2)}\n`,
       mediaType: 'application/json',
     },
-  ];
+  ]);
 
   if (kind === 'rgba-wasm') {
-    const pkgJson = buildPackage(drv, drvHash, bytesToBase64(raw));
+    const pkgJson = buildPackage(/** @type {BuildRecipe} `planBuild` accepted it */ (/** @type {unknown} */ (drv)), drvHash, bytesToBase64(raw));
     packageDoc = JSON.parse(pkgJson);
     packageBytes = TEXT_ENCODER.encode(pkgJson);
     if (packageBytes.byteLength > PACKAGE_MAX_BYTES) {
@@ -567,8 +620,14 @@ export const STARTER_BUILD_APPS = Object.freeze([
 
 // Repair only missing or damaged members. Limit concurrent VFS reads so
 // a large package does not monopolize the worker's request queue.
+/**
+ * @param {Pick<OsBridge, 'file' | 'writeFiles'>} os
+ * @param {readonly BuildOutput[]} files
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<number>} how many it wrote
+ */
 export async function stageOutputs(os, files, signal) {
-  const pending = [];
+  const pending = /** @type {BuildOutput[]} */ ([]);
   for (let i = 0; i < files.length; i += 4) {
     signal?.throwIfAborted();
     const batch = files.slice(i,i+4);
@@ -585,7 +644,15 @@ export async function stageOutputs(os, files, signal) {
 }
 
 /**
- * @param {{ os?: any, wmCommand?: any, compiled?: any, existingPackages?: Record<string, any>, prefix?: string, operationId?: any, signal?: AbortSignal, onProgress?: (...args: any[]) => any }} options
+ * @param {object} options
+ * @param {Pick<OsBridge, 'file' | 'run' | 'writeFiles' | 'applicationId'>} options.os
+ * @param {(command: string, args: Record<string, unknown>) => unknown} [options.wmCommand] for a recipe of an older format
+ * @param {Partial<Awaited<ReturnType<typeof compileAppInSandbox>>> | null | undefined} options.compiled
+ * @param {Readonly<Record<string, { build?: string }>> | null} [options.existingPackages]
+ * @param {string} [options.prefix]
+ * @param {string} [options.operationId]
+ * @param {AbortSignal} [options.signal]
+ * @param {(message: string) => unknown} [options.onProgress]
  */
 export async function publishCompiledRoomApp({
   os,
@@ -600,30 +667,32 @@ export async function publishCompiledRoomApp({
   if (!compiled?.packageBytes || !compiled?.packageBuild || !compiled?.receipt) {
     throw new Error('Expected compiled rgba-wasm package with derivation receipt.');
   }
+  // What compiled a package also describes it
+  const { drv, drvHash, packageBuild, packageDoc } = /** @type {Awaited<ReturnType<typeof compileAppInSandbox>> & { packageBuild: string, packageDoc: { wasm?: unknown } }} */ (compiled);
   const cleanPrefix = prefix === '/system' ? '/system' : '/shared/packages';
-  const pkgId = `pkg-${compiled.drv.name}`;
+  const pkgId = `pkg-${drv.name}`;
   const prior = existingPackages?.[pkgId] ?? null;
   const bytes = compiled.packageBytes;
-  const layout = publicationPlan(compiled.drv, compiled.packageBuild, bytes.length, cleanPrefix);
-  if (!layout || await sha256Hex(bytes) !== compiled.packageBuild) throw Error('Package bytes changed.');
-  const chunks = layout.paths.map((path,i) => ({
+  const layout = publicationPlan(drv, packageBuild, bytes.length, cleanPrefix);
+  if (!layout || await sha256Hex(bytes) !== packageBuild) throw Error('Package bytes changed.');
+  const chunks = layout.paths.map((path,i) => /** @type {BuildOutput} */ ({
     path, bytes: bytes.subarray(i*layout.chunkSize,(i+1)*layout.chunkSize), mediaType:'application/octet-stream',
   }));
   const scope = os.applicationId ?? 'wm';
-  const basis = compiled.drvHash;
+  const basis = drvHash;
   const stage = operation({
-    scope, basis, id:'stage.'+compiled.packageBuild,
-    intent:{kind:'stage',digest:compiled.packageBuild}, writes:layout.paths,
+    scope, basis, id:'stage.'+packageBuild,
+    intent:{kind:'stage',digest:packageBuild}, writes:layout.paths,
   });
   const install = operation({
     scope, basis, id:operationId, intent:{kind:'install',name:pkgId}, dependsOn:[stage.id],
     reads:{
       [pkgId]:prior?.build ?? null,
-      ...Object.fromEntries(await Promise.all(chunks.map(async c=>[c.path,await sha256Hex(c.bytes)]))),
-      ...(compiled.drv.sourcePath ? {
-        [compiled.drv.sourcePath]:compiled.drv.sourceSha256,
-        ['/pkg/'+compiled.drv.compiler.tool]:compiled.drv.compiler.ref,
-        '/pkg/wasm-tools':compiled.drv.validatorRef,
+      ...Object.fromEntries(await Promise.all(chunks.map(async c=>[c.path,await sha256Hex(/** @type {Uint8Array} a chunk */ (c.bytes))]))),
+      ...(drv.sourcePath ? {
+        [drv.sourcePath]:drv.sourceSha256,
+        ['/pkg/'+drv.compiler.tool]:drv.compiler.ref,
+        '/pkg/wasm-tools':drv.validatorRef,
       } : {}),
     },
     writes:[pkgId],effects:['publish.'+pkgId],
@@ -631,39 +700,39 @@ export async function publishCompiledRoomApp({
   const steps = planOperations([install, stage]);
   const args = {
     name: pkgId,
-    build: compiled.packageBuild,
-    title: compiled.drv.title,
+    build: packageBuild,
+    title: drv.title,
     base: install.reads[pkgId],
     bytes: bytes.length,
     prefix: cleanPrefix,
-    recipe: compiled.drvHash,
-    artifact: compiled.packageDoc.wasm,
+    recipe: drvHash,
+    artifact: packageDoc.wasm,
   };
   let repaired = 0;
   for (const task of steps) {
     signal?.throwIfAborted();
-    if (task.intent.kind === 'stage') {
+    if (/** @type {{ kind: string }} */ (task.intent).kind === 'stage') {
       onProgress('Checking '+chunks.length+' package chunks…');
       repaired = await stageOutputs(os, chunks,signal);
       continue;
     }
-    onProgress('Publishing '+compiled.drv.title+' to Room Apps…');
-    if (compiled.drv.format === DERIVATION_FORMAT) {
-      const result = await os.run(layout.cmd, {
+    onProgress('Publishing '+drv.title+' to Room Apps…');
+    if (drv.format === DERIVATION_FORMAT) {
+      const result = await os.run(/** @type {string} a system or shared prefix has one */ (layout.cmd), {
         mode:'commit', attest:true, operationId:task.id,
         consume:{topic:'wm',command:'installPackage',args},
       });
       if (!result.ok) throw Error(result.reason || 'Publish failed');
     } else {
-      await wmCommand('installPackage', args);
+      await /** @type {NonNullable<typeof wmCommand>} */ (wmCommand)('installPackage', args);
     }
   }
   return {
     id: pkgId,
     steps, repaired,
-    title: compiled.drv.title,
-    build: compiled.packageBuild,
-    drvHash: compiled.drvHash,
+    title: drv.title,
+    build: packageBuild,
+    drvHash: drvHash,
     bytes: bytes.length,
     prefix: cleanPrefix,
   };

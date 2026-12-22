@@ -19,31 +19,51 @@ const recipes = Object.freeze({
   worker: 'Supervise consumers/request-worker.mjs and verify an addressed request, receipt, and reply; see docs/CONVERSATION_DELIVERY.md.',
   'signed-webhook': 'Initialize and supervise consumers/signed-webhook.mjs, then verify the intended host accepts and answers an addressed request; see docs/CONVERSATION_DELIVERY.md.',
 });
-const known = route => typeof route === 'string' && Object.hasOwn(recipes, route);
-const names = values => Array.isArray(values) ? values.map(item => typeof item === 'string' ? item : item?.name) : Object.keys(values ?? {});
+/**
+ * @typedef {keyof typeof recipes} Route How an agent's harness hears messages.
+ * @typedef {{ route: Route | null, passive: boolean, onDemand: boolean, invalid?: boolean }} ConversationPolicy
+ * @typedef {{ conversationWake: 'opted-out' | 'not-applicable' | 'check-unavailable' | 'listener-observed' | 'on-demand' | 'unknown' | 'not-established',
+ *   route: Route | null, observedAt?: number, note?: string, finding?: { code: string, severity: 'error', message: string, nextAction: string } }} ConversationReport
+ * @typedef {{ commands?: unknown, queries?: unknown }} DeclaredDefinition
+ * @typedef {{ pageId?: string, declared?: unknown, observedAt?: number | null, checkFailure?: string }} LivenessRecord
+ */
 
+/** @param {string | undefined} code @returns {code is keyof typeof checkFailures} */
+const isCheckFailure = code => typeof code === 'string' && Object.hasOwn(checkFailures, code);
+/** @param {unknown} route @returns {route is Route} */
+const known = route => typeof route === 'string' && Object.hasOwn(recipes, route);
+/** @param {unknown} values @returns {unknown[]} */
+const names = values => Array.isArray(values) ? values.map(item => typeof item === 'string' ? item : /** @type {{ name?: unknown } | null | undefined} */ (item)?.name) : Object.keys(values ?? {});
+
+/** @param {DeclaredDefinition | null | undefined} definition */
 export function declaresConversation(definition) {
   if (!definition || (!definition.commands && !definition.queries)) return null;
   return names(definition.commands).includes('agentMessage') || names(definition.queries).includes('agentFeed');
 }
 
+/** @param {unknown} value @param {Route | null} hint @returns {ConversationPolicy} */
 function parsePolicyValue(value, hint) {
   if (value === 'passive') return { route: null, passive: true, onDemand: false };
   if (value === 'on-demand') return { route: hint, passive: false, onDemand: true };
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const keys = Object.keys(value);
-    if (value.mode === 'passive' && keys.length === 1) return { route: null, passive: true, onDemand: false };
-    if (value.mode === 'on-demand' && (keys.length === 1 || (keys.length === 2 && known(value.route)))) {
-      return { route: known(value.route) ? value.route : hint, passive: false, onDemand: true };
+    const { mode, route } = /** @type {{ mode?: unknown, route?: unknown }} */ (value);
+    if (mode === 'passive' && keys.length === 1) return { route: null, passive: true, onDemand: false };
+    if (mode === 'on-demand' && (keys.length === 1 || (keys.length === 2 && known(route)))) {
+      return { route: known(route) ? route : hint, passive: false, onDemand: true };
     }
-    if (value.mode === 'listen' && known(value.route) && keys.length === 2) return { route: value.route, passive: false, onDemand: false };
+    if (mode === 'listen' && known(route) && keys.length === 2) return { route, passive: false, onDemand: false };
   }
   return { route: hint, passive: false, onDemand: false, invalid: true };
 }
 
+/**
+ * @param {string} root @param {string | undefined} slug
+ * @returns {Promise<ConversationPolicy>}
+ */
 export async function pageConversationPolicy(root, slug, env = process.env) {
   const hint = known(env.TENDRILLER_CONVERSATION_HARNESS) ? env.TENDRILLER_CONVERSATION_HARNESS : null;
-  if (!safeSlug.test(slug ?? '')) return { route: hint, passive: false, onDemand: false };
+  if (!slug || !safeSlug.test(slug)) return { route: hint, passive: false, onDemand: false };
   const pageDir = join(root, 'pages', slug);
   try {
     const file = join(pageDir, 'conversation-delivery.json');
@@ -51,7 +71,7 @@ export async function pageConversationPolicy(root, slug, env = process.env) {
     if (!info.isFile() || info.size > 4096) return { route: hint, passive: false, onDemand: false, invalid: true };
     return parsePolicyValue(JSON.parse(await readFile(file, 'utf8')), hint);
   } catch (error) {
-    if (error.code !== 'ENOENT') return { route: hint, passive: false, onDemand: false, invalid: true };
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') return { route: hint, passive: false, onDemand: false, invalid: true };
   }
   // Declarative fallback in pages/<slug>/tendril.json ("conversationDelivery": "passive" | "on-demand" | {...})
   try {
@@ -76,18 +96,19 @@ export async function pageConversationPolicy(root, slug, env = process.env) {
 
 /**
  * Configuration or a connected peer is not evidence that a worker takes messages.
- * @param {{ declared?: any, policy?: Record<string, any>, observedAt?: any, checkFailure?: any, now?: any }} options
+ * @param {{ declared?: boolean | null, policy?: Partial<ConversationPolicy>, observedAt?: number | null, checkFailure?: string, now?: number }} options
+ * @returns {ConversationReport}
  */
 export function assessConversationDelivery({ declared, policy = {}, observedAt = null, checkFailure, now = Date.now() }) {
   const route = known(policy.route) ? policy.route : null;
   if (policy.passive === true) return { conversationWake: 'opted-out', route: null };
   if (declared === false) return { conversationWake: 'not-applicable', route: null };
-  if (typeof checkFailure === 'string' && Object.hasOwn(checkFailures, checkFailure)) return { conversationWake: 'check-unavailable', route, finding: {
+  if (isCheckFailure(checkFailure)) return { conversationWake: 'check-unavailable', route, finding: {
     code: 'CONVERSATION_RECEIVER_CHECK_UNAVAILABLE', severity: 'error',
     message: 'The receiver check could not run. Receiver availability is unknown.',
     nextAction: checkFailures[checkFailure],
   } };
-  if (Number.isSafeInteger(observedAt) && observedAt <= now && now - observedAt < maxAgeMs) {
+  if (typeof observedAt === 'number' && Number.isSafeInteger(observedAt) && observedAt <= now && now - observedAt < maxAgeMs) {
     return { conversationWake: 'listener-observed', route, observedAt,
       note: 'An authenticated listener is live. This does not prove a future idle wake or reply.' };
   }
@@ -100,13 +121,19 @@ export function assessConversationDelivery({ declared, policy = {}, observedAt =
     code: 'CONVERSATION_RECEIVER_UNCONFIRMED', severity: 'error',
     message: 'No conversation receiver is confirmed. Owner chat can be stored without anyone answering.',
     nextAction: policy.invalid ? 'Fix pages/<slug>/conversation-delivery.json or tendril.json conversationDelivery: use {"mode":"passive"}, {"mode":"on-demand"}, or {"mode":"listen","route":"<harness>"}.'
-      : recipes[route] ?? 'Identify your harness using docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup, attach its receiver, and verify an actual addressed request and reply.',
+      : (route ? recipes[route] : undefined) ?? 'Identify your harness using docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup, attach its receiver, and verify an actual addressed request and reply.',
   } };
 }
 
+/** @param {string} root @param {string} slug */
 const reportPath = (root, slug) => join(root, '.tendriller', 'agent', 'conversation', slug + '.json');
+/** @param {string} root @param {string} slug */
 const declarationPath = (root, slug) => join(root, '.tendriller', 'agent', 'conversation', slug + '.declaration.json');
 
+/**
+ * @param {string} file
+ * @returns {Promise<unknown>}
+ */
 async function smallRecord(file, maxBytes = 4096) {
   try {
     const info = await lstat(file);
@@ -116,30 +143,35 @@ async function smallRecord(file, maxBytes = 4096) {
 }
 
 /** The local preparation record contains the checked schema without evaluating user source. */
+/**
+ * @param {string | undefined} pagesDir
+ * @param {{ id?: string, initialized?: boolean } | null | undefined} page
+ */
 export async function readPreparedConversationDeclaration(pagesDir, page) {
-  if (!pagesDir || page?.initialized !== true || !safePageId.test(page.id ?? '')) return null;
-  const prepared = await smallRecord(join(pagesDir, page.id, 'host-configuration.json'), 300 * 1024);
+  if (!pagesDir || page?.initialized !== true || !page.id || !safePageId.test(page.id)) return null;
+  const prepared = /** @type {{ tools?: DeclaredDefinition } | null} */ (await smallRecord(join(pagesDir, page.id, 'host-configuration.json'), 300 * 1024));
   return declaresConversation(prepared?.tools);
 }
 
 /**
- * @param {any} root
- * @param {any} slug
- * @param {{ declared?: any, preparedDeclaration?: any, pageId?: any }} [options]
+ * @param {string} root
+ * @param {string} slug
+ * @param {{ declared?: boolean | null, preparedDeclaration?: boolean | null, pageId?: string }} [options]
  */
 export async function readConversationReport(root, slug, { declared = null, preparedDeclaration = null, pageId } = {}) {
   const valid = safeSlug.test(slug ?? '');
-  const [policy, snapshot, declaration] = await Promise.all([
+  const [policy, snapshot, declaration] = /** @type {[ConversationPolicy, LivenessRecord | null, LivenessRecord | null]} */ (await Promise.all([
     pageConversationPolicy(root, slug),
     valid && pageId ? smallRecord(reportPath(root, slug)) : null,
     valid && pageId ? smallRecord(declarationPath(root, slug)) : null,
-  ]);
+  ]));
   const matching = snapshot?.pageId === pageId ? snapshot : null;
   const retained = declaration?.pageId === pageId && typeof declaration?.declared === 'boolean' ? declaration.declared : null;
   return assessConversationDelivery({ declared: declared ?? retained ?? preparedDeclaration, policy,
     observedAt: matching?.observedAt, checkFailure: matching?.checkFailure });
 }
 
+/** @param {string} root @param {string} file @param {unknown} state */
 async function replaceReport(root, file, state) {
   const tmp = file + '.' + randomUUID() + '.tmp';
   await mkdir(join(root, '.tendriller', 'agent', 'conversation'), { recursive: true, mode: 0o700 });
@@ -149,33 +181,50 @@ async function replaceReport(root, file, state) {
   } finally { await rm(tmp, { force: true }).catch(() => {}); }
 }
 
+/** @param {string} root @param {string} slug @param {{ pageId?: string, declared?: boolean | null }} declaration */
 export async function recordConversationDeclaration(root, slug, { pageId, declared }) {
   if (!safeSlug.test(slug ?? '') || !pageId || typeof declared !== 'boolean') return;
   await replaceReport(root, declarationPath(root, slug), { pageId, declared });
 }
 
 /** Only the agent monitor writes liveness; CLI publication writes declaration instead. */
+/** @param {string} root @param {string} slug @param {{ pageId?: string, observedAt?: number | null, checkFailure?: string }} report */
 export async function recordConversationReport(root, slug, { pageId, observedAt, checkFailure }) {
   if (!safeSlug.test(slug ?? '') || !pageId) return;
   await replaceReport(root, reportPath(root, slug), { pageId, observedAt, checkFailure });
 }
 
+/** @param {string} root @returns {Promise<{ watchAgentsPresence?: WatchPresence }>} */
 const loadWorkspacePresence = async root => {
   const { importSharedKitModule } = await import('./template-registry.mjs');
   return importSharedKitModule(root, 'helpers/agent-requests.mjs');
 };
 
+/**
+ * @typedef {{ presence?: { available?: boolean }, identity?: { publicKey?: string } }} MonitoredSession
+ * @typedef {(session: MonitoredSession, options: { signal: AbortSignal, onChange: (live: Record<string, { chatReceiverActive?: boolean }>) => void }) => { done?: unknown }} WatchPresence
+ */
+/**
+ * @param {MonitoredSession} session
+ * @param {{ root: string, pageId: string, slug: string, declared: boolean | null, signal: AbortSignal, report: (event: { conversationDelivery: ConversationReport }) => void,
+ *   loadPresence?: (root: string) => Promise<{ watchAgentsPresence?: WatchPresence }>, keepaliveMs?: number }} options
+ */
 export function monitorConversationDelivery(session, { root, pageId, slug, declared, signal, report,
   loadPresence = loadWorkspacePresence, keepaliveMs = 15_000 }) {
   if (typeof declared !== 'boolean' || signal.aborted) return Promise.resolve();
   let writer = recordConversationDeclaration(root, slug, { pageId, declared }).catch(() => {});
   if (!declared) return writer;
-  let previous, last, lastWrite = 0;
+  /** @type {string | undefined} */
+  let previous;
+  /** @type {string | boolean | undefined} */
+  let last;
+  let lastWrite = 0;
   let checkEnded = false;
+  /** @type {ReturnType<typeof setInterval> | null} */
   let keepalive = null;
   const stopKeepalive = () => { if (keepalive) { clearInterval(keepalive); keepalive = null; } };
   signal.addEventListener('abort', stopKeepalive, { once: true });
-  const publish = (live, checkFailure, force = false) => {
+  const publish = (/** @type {boolean} */ live, /** @type {string | undefined} */ checkFailure = undefined, force = false) => {
     const now = Date.now(), key = checkFailure ?? live;
     if (signal.aborted || (!force && key === last && now - lastWrite < 10_000)) return;
     last = key; lastWrite = now;
@@ -204,6 +253,7 @@ export function monitorConversationDelivery(session, { root, pageId, slug, decla
   };
   return (async () => {
     if (session.presence?.available !== true) { publish(false, 'presence-unavailable'); return writer; }
+    /** @type {WatchPresence | undefined} */
     let watchAgentsPresence;
     try {
       ({ watchAgentsPresence } = await loadPresence(root));
@@ -215,7 +265,7 @@ export function monitorConversationDelivery(session, { root, pageId, slug, decla
         if (checkEnded) return;
         // This device's own workers, from its own presence: a peer or an arbitrary enrolled
         // browser is not proof of our receiver.
-        const active = live?.[session.identity?.publicKey]?.chatReceiverActive === true;
+        const active = live?.[session.identity?.publicKey ?? '']?.chatReceiverActive === true;
         publish(active);
       } });
       // The helper emits an empty final snapshot when its stream ends. Keep the

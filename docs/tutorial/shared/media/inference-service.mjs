@@ -1,11 +1,27 @@
 import { INFERENCE_TOPICS, INFERENCE_LIMITS, validDeviceId, deviceFingerprint, validId, inferenceError, sha256, jsonCopy, validRequest, requestFingerprint } from './inference-protocol.mjs';
 
+/** @typedef {import('./inference-protocol.mjs').InferenceRequest} InferenceRequest */
+/** @typedef {{ bytes: Uint8Array, mediaType: string, prompt: string, context: unknown, source: { candidateId: string, sha256: string, contentId: string }, signal: AbortSignal }} InferenceInput */
+/** The provider: one bounded computation that answers with a suggestion object. @typedef {(input: InferenceInput) => object | Promise<object>} Infer */
+/** @typedef {{ recipientFingerprint: string, requestId: string, candidateId: string, sha256: string, contentId: string }} ReplyBase */
+/** @typedef {ReplyBase & ({ kind: 'suggestion', suggestion: unknown } | { kind: 'error', code: string })} InferenceReply */
+
 /**
  * Opt-in native computation only. The operator explicitly grants device IDs a
  * bounded process-lifetime spend budget. Credentials stay in infer's closure.
  * This is not recovery finality, a durable effect queue, or a ChatGPT bridge.
  * Replies and request metadata are visible to authorized application readers.
- * @param {{ session?: any, allowedDevices?: any, maxRequests?: number, maxConcurrent?: number, maxEvidenceBytes?: any, timeoutMs?: number, infer?: any, signal?: AbortSignal, onStatus?: (...args: any[]) => any }} options
+ * @param {{
+ *   session: import('./inference-client.mjs').InferenceSession,
+ *   allowedDevices: readonly string[],
+ *   maxRequests?: number,
+ *   maxConcurrent?: number,
+ *   maxEvidenceBytes?: number,
+ *   timeoutMs?: number,
+ *   infer: Infer,
+ *   signal?: AbortSignal,
+ *   onStatus?: (status: { admitted: number, remaining: number, active: number, stopped: boolean }) => unknown,
+ * }} options
  */
 export function servePeerInference({ session, allowedDevices, maxRequests = 1, maxConcurrent = 1,
   maxEvidenceBytes = INFERENCE_LIMITS.evidenceBytes, timeoutMs = 30_000, infer, signal, onStatus = () => {} }) {
@@ -14,19 +30,23 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
     || !Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 4
     || !Number.isSafeInteger(maxEvidenceBytes) || maxEvidenceBytes < 1 || maxEvidenceBytes > INFERENCE_LIMITS.evidenceBytes
     || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 || typeof infer !== 'function') throw inferenceError('invalid');
-  const allowed = new Set(allowedDevices), stopped = new AbortController(), records = new Map(), cancellations = new Set(), jobs = new Set();
+  const allowed = new Set(allowedDevices), stopped = new AbortController();
+  /** @typedef {{ fingerprint: string, owner: AbortController, response: InferenceReply | null }} InferenceRecord */
+  /** @type {Map<string, InferenceRecord>} */ const records = new Map();
+  /** @type {Set<string>} */ const cancellations = new Set();
+  /** @type {Set<Promise<unknown>>} */ const jobs = new Set();
   const lifetime = signal ? AbortSignal.any([stopped.signal, signal]) : stopped.signal;
   let admitted = 0, cancellationOverflow = false;
-  let workerFingerprint;
+  /** @type {string | undefined} */ let workerFingerprint;
   const status = () => ({ admitted, remaining: Math.max(0, maxRequests - admitted), active: jobs.size, stopped: lifetime.aborted });
   const notify = () => onStatus(status());
-  const reply = async (value, replySignal = lifetime) => {
+  const reply = async (/** @type {InferenceReply | null} */ value, replySignal = lifetime) => {
     if (replySignal.aborted) return;
     try { await session.signals.send(INFERENCE_TOPICS.reply, jsonCopy(value, INFERENCE_LIMITS.wireBytes), { ttlMs: 30_000, signal: replySignal }); }
     catch { /* An ephemeral reply can be lost. It is never a reason to rerun inference. */ }
   };
-  const reject = (responseBase, code) => reply({ ...responseBase, kind: 'error', code });
-  const run = async (record, request, responseBase) => {
+  const reject = (/** @type {ReplyBase} */ responseBase, /** @type {string} */ code) => reply({ ...responseBase, kind: 'error', code });
+  const run = async (/** @type {InferenceRecord} */ record, /** @type {InferenceRequest} */ request, /** @type {ReplyBase} */ responseBase) => {
     const owner = record.owner, requestSignal = AbortSignal.any([lifetime, owner.signal]);
     const timer = setTimeout(() => owner.abort(inferenceError('deadline')), timeoutMs);
     try {
@@ -44,12 +64,13 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
       requestSignal.throwIfAborted();
       if (!suggestion || typeof suggestion !== 'object' || Array.isArray(suggestion)) throw inferenceError('provider');
       record.response = { ...responseBase, kind: 'suggestion', suggestion: jsonCopy(suggestion, INFERENCE_LIMITS.suggestionBytes) };
-    } catch (error) {
+    } catch (cause) {
+      const error = /** @type {{ code?: string } | null | undefined} */ (cause);
       const code = requestSignal.aborted ? (requestSignal.reason?.code === 'deadline' ? 'deadline' : 'cancelled')
-        : ['source', 'invalid'].includes(error.code) ? error.code : 'provider';
+        : error?.code && ['source', 'invalid'].includes(error.code) ? error.code : 'provider';
       record.response = { ...responseBase, kind: 'error', code };
     } finally { clearTimeout(timer); }
-    await reply(record.response, record.response.kind === 'suggestion' ? requestSignal : lifetime);
+    await reply(record.response, record.response?.kind === 'suggestion' ? requestSignal : lifetime);
   };
   const done = (async () => {
     notify();
@@ -58,7 +79,7 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
         lifetime.throwIfAborted();
         // Identity comes from the authenticated envelope, never a payload role.
         if (envelope.scope !== session.applicationId || !allowed.has(envelope.authorId)) continue;
-        const input = envelope.payload;
+        const input = /** @type {{ workerFingerprint?: unknown, requestId?: unknown } | null | undefined} */ (envelope.payload);
         workerFingerprint ??= await deviceFingerprint(session.identity.publicKey);
         lifetime.throwIfAborted();
         if (!input || input.workerFingerprint !== workerFingerprint || !validId(input.requestId)) continue;
@@ -89,7 +110,7 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
         if (cancellations.has(key) || cancellationOverflow) { await reject(responseBase, 'cancelled'); continue; }
         if (admitted >= maxRequests) { await reject(responseBase, 'budget'); continue; }
         if (jobs.size >= maxConcurrent) { await reject(responseBase, 'busy'); continue; }
-        const record = { fingerprint, owner: new AbortController(), response: null }; records.set(key, record); admitted++;
+        const record = /** @type {InferenceRecord} */ ({ fingerprint, owner: new AbortController(), response: null }); records.set(key, record); admitted++;
         // Keep the physical slot until infer settles, even if it ignores abort.
         // A cancelled waiter must not allow unbounded provider requests.
         const task = run(record, request, responseBase).finally(() => { jobs.delete(task); notify(); });

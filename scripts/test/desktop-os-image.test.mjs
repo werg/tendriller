@@ -13,6 +13,8 @@ import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@c
 import { importWasmOsModule, resolveWasmArtifact, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { OS_IMAGE_PROFILES, osImage, releaseOsImageDigest } from '../lib/os-images.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
+import { present } from './helpers/present.mjs';
 
 // The setup helpers import `@tendriller/core/*` as a page's application does: this checkout's
 // session module of that name (what the SDK ships), else the built SDK's export
@@ -47,9 +49,13 @@ test('the standalone kit includes every tool requested by Desktop setup', () => 
 
 /** Run `fn` as the named step: a failure says which step it was. */
 async function step(name, fn) {
-  try { return await fn(); } catch (error) { throw new Error(`${name}: ${error?.message ?? error}`, { cause: error }); }
+  try { return await fn(); } catch (error) { throw new Error(`${name}: ${/** @type {{ message?: unknown } | null | undefined} */ (error)?.message ?? error}`, { cause: error }); }
 }
 const TTY = { cols: 80, rows: 24 };
+
+/** What these tests read of the `os/desktop` topic's binding and state. @typedef {{ config: { osImage: string } }} OsBinding */
+/** @param {LogApplicationSession} app */
+const desktop = async app => /** @type {{ packages?: Record<string, unknown> }} */ (await app.query('os/desktop', null));
 
 for (const exceptions of OS_IMAGE_PROFILES) {
   test(`a Desktop's OS from the ${exceptions ?? 'base'} image root binds programs that fit their descriptors, and runs a command and a job`, { timeout: 600_000 }, async () => {
@@ -67,11 +73,12 @@ for (const exceptions of OS_IMAGE_PROFILES) {
     const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
     const owner = createLogIdentity();
     const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
-    const app = /** @type {any} */ (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    const app = (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
       derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
     try {
       await app.sync();
-      const spec = /** @type {any} */ ({ ...DESKTOP_SANDBOX });
+      /** @type {Omit<typeof DESKTOP_SANDBOX, 'exceptions'> & { exceptions?: string }} */
+      const spec = { ...DESKTOP_SANDBOX };
       if (exceptions === undefined) delete spec.exceptions;
       else spec.exceptions = exceptions;
       // The Desktop's own options: its tools, its process tree and its apps (pi)
@@ -80,10 +87,10 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       let rejectInstall = exceptions === undefined;
       const submit = app.submit.bind(app);
       app.submit = async request => {
-        const names = request.updates?.filter(u => u.command === 'installPackage').map(u => u.input.name);
+        const names = request.updates?.filter(u => u.command === 'installPackage').map(u => /** @type {{ name: string }} */ (u.input).name);
         if (names?.length && rejectInstall) {
           rejectInstall = false;
-          return { materialized: async () => ({ outcome: 'rejected', rejectionCode: 'test_refusal' }) };
+          return fake({ materialized: async () => ({ outcome: /** @type {const} */ ('rejected'), rejectionCode: 'test_refusal' }) });
         }
         if (names?.length) installs.push(names);
         batches.push(request.updates.map(u => u.command));
@@ -96,7 +103,7 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       } };
       if (rejectInstall) {
         await assert.rejects(provisionDeclarativeSandbox(app, spec, options), /SANDBOX_PACKAGES_FAILED:test_refusal/);
-        assert.equal((await app.query('os/desktop', null)).packages?.['tendril-build'], undefined);
+        assert.equal((await desktop(app)).packages?.['tendril-build'], undefined);
         assert.ok(!await app.query('vfs', { query: 'stat', arguments: { path: spec.seed[0].path } }), 'a refused Desktop setup leaves no starter files');
       }
       const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, spec, options));
@@ -105,7 +112,7 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       assert.ok(batches.some(commands => commands.includes('installPackage') && commands.includes('applyEnv') && commands.includes('mkdir') && commands.includes('writeFile')), 'install packages, policy and app updates together');
       await provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host });
       assert.equal(installs.length, 1, 'a repeated setup installs nothing');
-      const config = app.session.authority.latest().registers.bindings.get('os/desktop').config;
+      const config = /** @type {OsBinding} */ (present(app.session.authority.latest().registers.bindings.get('os/desktop'))).config;
       assert.equal(await releaseOsImageDigest(ROOT, exceptions), await app.query('os/desktop', { query: 'image' }),
         'the advertised release digest must match the shared image bound at setup');
       assert.equal(config.osImage, image.ref, 'the OS names the root');
@@ -125,7 +132,7 @@ for (const exceptions of OS_IMAGE_PROFILES) {
         for (let i = 0; i < 256 && (cur?.status === 'yielded' || cur?.status === 'ready'); i++) {
           const c = cur.pendingContinuation;
           const fence = { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId };
-          const done = await step(`${argv[0]} slice ${i}`, async () => (await app.submit({ domain: 'os', attest: true,
+          const done = await step(`${argv[0]} slice ${i}`, async () => (await app.submit({ attest: true,
             updates: [{ topic: procTopic, command: 'step', input: { command: 'step', arguments: { pid, fence } } }] })).materialized());
           assert.equal(done.outcome, 'accepted', done.rejectionCode);
           await app.sync();
@@ -177,7 +184,7 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
   const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
   const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
-  const app = /** @type {any} */ (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
+  const app = (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
   const directory = ownedTempDir('desktop-no-image-');
   const saved = process.env.TENDRIL_SANDBOX_ROOT;
@@ -185,7 +192,7 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
     await app.sync();
     // A page made before shared images: its OS pins this checkout's image in the page
     await step('setup', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, { callerDir: DESKTOP_DIR }));
-    const config = () => app.session.authority.latest().registers.bindings.get('os/desktop').config;
+    const config = () => /** @type {OsBinding} */ (present(app.session.authority.latest().registers.bindings.get('os/desktop'))).config;
     const before = config();
     assert.equal(before.osImage, image.ref);
 
@@ -249,7 +256,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   const group = 'a'.repeat(64), key = generateEpochKey();
   const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', ...(encrypted ? { initialGroups: [groupEpoch(group, key)] } : {}),
     domains: [{ domain: 'os', privacy: { content: encrypted ? { group } : 'public' }, isDefaultDomain: true, topics: encrypted ? ['vfs', 'db'] : [] }] });
-  const app = /** @type {any} */ (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
+  const app = (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
   try {
     if (encrypted) app.session.setGroupKey(group, 1, key);
@@ -299,7 +306,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
         assert.equal(text.includes('chronolog-tree/v1'), false, 'private encrypted OS run must not publish unsealed tree nodes to host');
       }
     }
-    const packages = (await app.query('os/desktop', null)).packages;
+    const packages = present((await desktop(app)).packages);
     for (const name of ['tendril-build', 'rg', 'jq', 'wcc']) assert.ok(packages[name], `/pkg/${name} is installed`);
   } finally {
     await app.close?.();
@@ -312,16 +319,16 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   const genesis = await createLog(host, { creator: identity, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['procs'] }] });
-  const app = /** @type {any} */ (await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 }));
+  const app = (await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 }));
   try {
     await app.caughtUp();
     await ensureProcTreeTopic(app, { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os') });
     await app.caughtUp();
-    const [, apply] = terminalJobUpdates(/** @type {any} */ ({ topic: 'os/desktop', pid: 'guard', argv: ['nano', 'file.txt'], cwd: '/mnt/shared', tty: TTY }));
+    const [, apply] = terminalJobUpdates({ topic: 'os/desktop', pid: 'guard', argv: ['nano', 'file.txt'], cwd: '/mnt/shared', tty: TTY });
     assert.equal(apply.input.arguments.protectFile, '/shared/file.txt');
     // Without a staged OS launch the reducer must refuse. A stale package
     // rejects the guard in schema validation before reaching the reducer.
-    const op = await app.submit({ domain: 'os', updates: [apply] });
+    const op = await app.submit({ updates: [apply] });
     assert.equal((await op.materialized()).rejectionCode, 'proc:nothing_to_apply');
   } finally { await app.close(); }
 });

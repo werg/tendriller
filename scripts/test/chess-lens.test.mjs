@@ -11,7 +11,8 @@ const tags = (engine = 'none', black = 'Black') => [
   ['White', 'White'], ['Black', black], ['Result', '*'], ['Engine', engine], ['EngineNodes', '100000'],
 ].map(([name, value]) => ({ name, value }));
 const move = (ply, uci, san, line, engine) => ({ ply, id: line, uci, san, ...(engine && { engine }) });
-const game = (moves, headers = tags()) => lens.document({ headers, moves });
+/** @typedef {{ headers: { name: string, value: string }[], moves: ReturnType<typeof move>[] }} ChessDoc */
+const game = (moves, headers = tags()) => /** @type {ChessDoc} */ (lens.document({ headers, moves }));
 const bytes = doc => new TextEncoder().encode(canonicalText(doc));
 const decode = value => JSON.parse(new TextDecoder().decode(value));
 const reconcile = (base, mine, theirs, options) => reconcileGuiCheckpoint(bytes(base), bytes(mine), bytes(theirs), options);

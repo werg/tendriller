@@ -12,6 +12,7 @@ import {
 } from '../lib/page-export.mjs';
 import { runSessionCommand } from '../lib/session.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 test('defaultQueryInput and summarizeExportValue classify query schemas and shapes without leaking text', () => {
   assert.equal(defaultQueryInput({ type: 'null' }), null);
@@ -80,7 +81,7 @@ test('exportPageData writes 0600 JSON snapshot, skips parameterized & unreadable
   };
 
   const outFile = join(dir, 'backup.json');
-  const res = await exportPageData(fakeWorkspace, 'recovery', {
+  const res = await exportPageData(fake(fakeWorkspace), 'recovery', {
     outPath: outFile,
     attach: async () => ({ session: fakeSession, detach: async () => {} }),
   });
@@ -98,7 +99,7 @@ test('exportPageData writes 0600 JSON snapshot, skips parameterized & unreadable
   const disk = JSON.parse(await readFile(outFile, 'utf8'));
   assert.equal(disk.queries.checkinsAll.value[0].note, 'PERSONAL_SECRET');
 
-  const wsRes = await exportWorkspaceData(fakeWorkspace, {
+  const wsRes = await exportWorkspaceData(fake(fakeWorkspace), {
     outDir: join(dir, 'ws-export'),
     attach: async () => ({ session: fakeSession, detach: async () => {} }),
   });
@@ -107,11 +108,12 @@ test('exportPageData writes 0600 JSON snapshot, skips parameterized & unreadable
   assert.equal(wsRes.exported[0].slug, 'recovery');
 });
 
+/** A query answered by the fake below: its name and input echoed. @typedef {{ value: { input: unknown } }} Answer */
 test('runSessionCommand query infers null for zero-arg null-schema queries and retries on expected null', async () => {
   const calls = [];
   const owned = {
     session: {
-      describe: () => ({
+      describe: async () => ({
         queries: [
           { name: 'dashboard', inputSchema: { type: 'null' } },
           { name: 'search', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } },
@@ -127,13 +129,13 @@ test('runSessionCommand query infers null for zero-arg null-schema queries and r
     },
   };
 
-  const r1 = await runSessionCommand(owned, 'query', ['dashboard']);
+  const r1 = /** @type {Answer} */ (await runSessionCommand(fake(owned), 'query', ['dashboard']));
   assert.equal(r1.value.input, null);
 
-  const r2 = await runSessionCommand(owned, 'query', ['search']);
+  const r2 = /** @type {Answer} */ (await runSessionCommand(fake(owned), 'query', ['search']));
   assert.deepEqual(r2.value.input, {});
 
-  const r3 = await runSessionCommand(owned, 'query', ['legacyNull']);
+  const r3 = /** @type {Answer} */ (await runSessionCommand(fake(owned), 'query', ['legacyNull']));
   assert.equal(r3.value.input, null);
   assert.equal(calls.filter(c => c.name === 'legacyNull').length, 2);
 });

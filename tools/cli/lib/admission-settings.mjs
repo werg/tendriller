@@ -14,6 +14,11 @@ const SETTINGS = {
  * (`paranoid_unsupported`, …) when the page still reads the old value. A rejection by the
  * page keeps its own error.
  */
+/**
+ * @param {{ setting: keyof typeof SETTINGS, slug: string, value: string,
+ *   call: (name: string, ...input: unknown[]) => Promise<Record<string, unknown> | null | undefined> }} change
+ * @returns {Promise<Record<string, unknown>>}
+ */
 export async function setAdmissionSetting({ setting, slug, value, call }) {
   const spec = SETTINGS[setting];
   if (!spec) throw Error(`Unknown admission setting ${setting}`);

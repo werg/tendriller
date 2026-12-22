@@ -54,7 +54,7 @@ test('scheduled reader recovers the same unhandled receipt after a process crash
     }
 
     await setPage(false, ['already-handled', 'request-a']);
-    await assert.rejects(scheduled, (/** @type {any} */ error) => {
+    await assert.rejects(scheduled, (/** @type {import('./helpers/present.mjs').Thrown} */ error) => {
       assert.equal(error.code, 1);
       assert.equal(error.stdout, '', 'an unsuccessful read is not an empty window or a receipt');
       assert.match(error.stderr, /INBOX_IDENTITY_UNAVAILABLE/);

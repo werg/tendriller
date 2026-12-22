@@ -5,6 +5,7 @@ import { createLog, createLogIdentity, LogApplicationSession, LogService } from 
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
 import { importWasmOsModule, resolveWasmArtifact } from '../lib/wasm-os-runtime.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 const { createOs, runOnOs } = await importWasmOsModule('os.mjs');
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
 
@@ -32,7 +33,7 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   let privateLog = false;
   const calls = [];
   const session = {
-    extensions: { async call(name, args = []) {
+    extensions: { async call(name, /** @type {readonly unknown[]} */ args = []) {
       if (name === 'source.meta') return { log: true, privateLog };
       if (name === 'branches.list') return { defaultBranch: 'stable', branches: [], routes: {} };
       if (name === 'privatePub.meta') return { privateLog, hasPublicShell: true, paranoid: false };
@@ -42,17 +43,17 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
       }
       throw Error(name);
     } },
-    query: (...args) => /** @type {any} */ (app).query(...args),
-    publishRelease: async release => calls.push(['release', release]),
+    query: (/** @type {Parameters<typeof app.query>} */ ...args) => app.query(...args),
+    publishRelease: async release => { calls.push(['release', release]); },
   };
   const pages = {
     open: async () => ({ session }),
     buildContext: async () => ({
       page: { pageUrl: 'https://page.example/' },
-      host: { request: async (path, { body }) => { calls.push([path, body]); return { missing: body.have ?? [] }; } },
+      host: { request: async (path, /** @type {{ body?: { have?: unknown[] } }} */ { body } = {}) => { calls.push([path, body]); return { missing: body.have ?? [] }; } },
     }),
   };
-  const call = async args => (await handleStdioMcpMessage(pages, {
+  const call = async args => (await handleStdioMcpMessage(fake(pages), {
     jsonrpc: '2.0', id: 1, method: 'tools/call',
     params: { name: 'page_os_preview', arguments: { page: 'demo', branch: 'review', ...args } },
   })).result.structuredContent;

@@ -1,5 +1,25 @@
 // These functions are also pinned into the consuming reducer. Keep them closed
 // over their arguments so an arbitrary shell command cannot impersonate a build.
+/**
+ * A build recipe (`tendriller/build-recipe/v2`).
+ * @typedef {object} BuildRecipe
+ * @property {'tendriller/build-recipe/v2'} format
+ * @property {string} name
+ * @property {string} title
+ * @property {string} sourcePath
+ * @property {string} sourceSha256
+ * @property {'rgba-wasm' | 'wasi-cli'} kind
+ * @property {'c' | 'wat'} language
+ * @property {{ tool: string } | undefined} compiler
+ * @property {'portable-v2'} optimizer
+ * @property {{ width: number, height: number, stateBytes: number, buttons: unknown }} display
+ */
+/**
+ * The commands of a recipe's build, or null when the recipe is not one this builds.
+ * @param {BuildRecipe | null | undefined} d Checked field by field.
+ * @param {string} hash The recipe's sha256.
+ * @returns {{ dir: string, cmd: string, src: string, out: string } | null}
+ */
 export function planBuild(d, hash) {
   if (
     d?.format !== 'tendriller/build-recipe/v2' ||
@@ -39,6 +59,12 @@ export function planBuild(d, hash) {
   return { dir, cmd, src, out };
 }
 
+/**
+ * The installed package's JSON text.
+ * @param {BuildRecipe} d
+ * @param {string} hash
+ * @param {unknown} wasm
+ */
 export function buildPackage(d, hash, wasm) {
   const { width, height, stateBytes, buttons } = d.display;
   return (
@@ -59,6 +85,13 @@ export function buildPackage(d, hash, wasm) {
 
 // Used by both the writer and the log. Bind the actual ordered package bytes
 // and the source to the installation in a single derived read.
+/**
+ * @param {{ sourcePath?: string, sourceSha256?: string }} drv
+ * @param {string} build The package bytes' sha256.
+ * @param {number} size
+ * @param {string} prefix
+ * @returns {{ paths: string[], chunkSize: number, cmd?: string, stdout?: string } | null}
+ */
 export function publicationPlan(drv, build, size, prefix) {
   if (!/^[a-f0-9]{64}$/.test(build) || !Number.isSafeInteger(size) || size < 1 || size > 1048576 ||
       !['/system','/shared/packages'].includes(prefix)) return null;

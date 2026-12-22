@@ -4,7 +4,7 @@ import { workspaceReleaseAdvisories } from './upgrade-advisories.mjs';
 import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, syncWorkspaceBroadcasts } from './workspace.mjs';
 
 /** Merged display for two independent feeds. Keep acknowledgement and verification scoped to their source. */
-export async function workspaceBroadcastFeed(workspace, /** @type {{ server?: string, audience?: import('../../../contract/broadcasts.d.mts').BroadcastAudience, acknowledgeId?: string, acknowledgeAll?: boolean, acknowledgeAdvisoryId?: string, all?: boolean, cached?: boolean, fetcher?: typeof fetch, signal?: AbortSignal }} */ {
+export async function workspaceBroadcastFeed(/** @type {import('./workspace.mjs').Workspace | null | undefined} */ workspace, /** @type {{ server?: string, audience?: import('../../../contract/broadcasts.mjs').BroadcastAudience, acknowledgeId?: string, acknowledgeAll?: boolean, acknowledgeAdvisoryId?: string, all?: boolean, cached?: boolean, fetcher?: typeof fetch, signal?: AbortSignal }} */ {
   server, audience, acknowledgeId, acknowledgeAll, acknowledgeAdvisoryId, all, cached, fetcher, signal,
 } = {}) {
   const acknowledgeModes = [acknowledgeId !== undefined, acknowledgeAdvisoryId !== undefined, Boolean(acknowledgeAll)]
@@ -24,7 +24,7 @@ export async function workspaceBroadcastFeed(workspace, /** @type {{ server?: st
   }
   const versions = workspace ? await detectWorkspaceVersions(workspace.root, workspace.config.kit) : undefined;
   const hostFeed = async () => {
-    if (!workspace) return fetchBroadcasts(server, { audience, verifyKeys: 'discover', fetch: fetcher, signal });
+    if (!workspace) return fetchBroadcasts(/** @type {string} given whenever there is no workspace */ (server), { audience, verifyKeys: 'discover', fetch: fetcher, signal });
     try {
       return await syncWorkspaceBroadcasts(workspace, { signal, all, remote: !cached, versions });
     } catch (error) {
@@ -33,7 +33,7 @@ export async function workspaceBroadcastFeed(workspace, /** @type {{ server?: st
     }
   };
   const [hostResult, releaseChannel] = await Promise.all([
-    /** @type {Promise<{ value?: any, error?: any }>} */ (hostFeed().then(value => ({ value }), error => ({ error }))),
+    /** @type {Promise<{ value?: Awaited<ReturnType<typeof hostFeed>>, error?: { code?: string, message?: string } }>} */ (hostFeed().then(value => ({ value }), error => ({ error }))),
     workspaceReleaseAdvisories(workspace, {
       refreshChannel: !cached, versions, fetcher, signal, ...(audience ? { audiences: [audience] } : {}),
     }),

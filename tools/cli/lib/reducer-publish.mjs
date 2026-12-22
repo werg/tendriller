@@ -9,14 +9,19 @@
 
 const ownerUnreachable = () => Object.assign(Error('Publishing reducers needs the page owner (tendril agent run).'), { code: 'OWNER_UNREACHABLE' });
 
+/** @typedef {{ extensions?: { call?: (name: string, args: unknown[]) => Promise<unknown> } }} OwnerSession Each extension answers its own shape */
+/** @typedef {{ module: string, export?: string, config?: unknown, initialState?: unknown, imports?: Record<string, string> }} LogBinding */
+/** @typedef {{ logId?: string, sealed?: unknown, domains?: { topics?: string[] }[], topics?: Record<string, LogBinding> }} LogBindings */
+
 /** The log's bindings as the owner serves them (`log.bindings`): `{ logId, domains, topics }`. */
+/** @param {OwnerSession} session @returns {Promise<LogBindings>} */
 export async function logBindings(session) {
   if (typeof session.extensions?.call !== 'function') throw ownerUnreachable();
-  return session.extensions.call('log.bindings', []);
+  return /** @type {Promise<LogBindings>} */ (session.extensions.call('log.bindings', []));
 }
 
 /** Every topic the page's log has, bound or not. */
-export function logTopics(bindings) {
+export function logTopics(/** @type {LogBindings | null | undefined} */ bindings) {
   return new Set((bindings?.domains ?? []).flatMap(domain => domain.topics ?? []));
 }
 
@@ -25,8 +30,10 @@ export function logTopics(bindings) {
  * `{ module, export }`. A binding names its module by content address; the specifier is the one
  * its own import map gives that address.
  */
-export function liveReducerState(bindings) {
+export function liveReducerState(/** @type {LogBindings | null | undefined} */ bindings) {
+  /** @type {Record<string, string>} */
   const imports = {};
+  /** @type {Record<string, { module: string, export?: string }>} */
   const topics = {};
   for (const [topic, binding] of Object.entries(bindings?.topics ?? {})) {
     Object.assign(imports, binding.imports ?? {});
@@ -36,19 +43,22 @@ export function liveReducerState(bindings) {
   return { imports, topics };
 }
 
+/** @typedef {{ hash: string, bytes: unknown }} PackageNode */
+/** @typedef {{ specifier: string, ref: string, casNodes?: PackageNode[], nodes?: PackageNode[] }} PackedPackage */
 /**
  * Publish reducer sources and/or one packed `chronolog-pkg/v1` (`{ specifier, ref, casNodes }`) and
  * bind topics (`{ topic: { module, export? } }`). Resolves `{ bound, topics }` once the log took
  * the binding; a refusal rejects with the log's code (`LOG_BIND_DENIED`, `LOG_BIND_INVALID`).
- * @param {any} session
- * @param {{ sources?: Record<string, any>, pkg?: any, topics?: Record<string, any> }} [options]
+ * @param {OwnerSession} session
+ * @param {{ sources?: Record<string, string>, pkg?: PackedPackage | null, topics?: Record<string, LogBinding> }} [options]
+ * @returns {Promise<{ bound: number, topics?: unknown }>} `bound` counts the topics the log newly took
  */
 export async function publishReducers(session, { sources = {}, pkg, topics = {} } = {}) {
   if (typeof session.extensions?.call !== 'function') throw ownerUnreachable();
   const packages = pkg ? [{ specifier: pkg.specifier, ref: pkg.ref, nodes: (pkg.casNodes ?? pkg.nodes ?? []).map(n => ({ hash: n.hash, bytes: n.bytes })) }] : [];
   const bindings = Object.fromEntries(Object.entries(topics).map(([topic, binding]) =>
     [topic, { module: binding.module, ...(binding.config === undefined ? {} : { config: binding.config }), ...(binding.export ? { export: binding.export } : {}), ...(binding.initialState === undefined ? {} : { initialState: binding.initialState }) }]));
-  return session.extensions.call('log.bind', [{ sources, packages, topics: bindings }]);
+  return /** @type {Promise<{ bound: number, topics?: unknown }>} */ (session.extensions.call('log.bind', [{ sources, packages, topics: bindings }]));
 }
 
 /**

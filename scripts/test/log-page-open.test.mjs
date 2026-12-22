@@ -169,7 +169,7 @@ test('a warm open of a log the page replaced opens the page\'s log and keeps its
 test('a lent sandbox is disposed only by the session that keeps it', () => {
   let disposed = 0;
   const sandbox = { dispose() { disposed++; }, run(x) { return [this === sandbox, x]; } };
-  const lent = lendSandbox(sandbox);
+  const lent = lendSandbox(/** @type {any} any: a deliberately partial sandbox */ (sandbox));
   assert.deepEqual(lent.sandbox.run(1), [true, 1], 'its methods are the sandbox\'s own');
   lent.sandbox.dispose();
   assert.equal(disposed, 0, 'a guess thrown away leaves the sandbox alone');

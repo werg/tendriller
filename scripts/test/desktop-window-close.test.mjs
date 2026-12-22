@@ -36,9 +36,9 @@ test('Process Manager lists a running process no window shows from the index alo
   const forked = { ...pi, pid: 'kid', procTopic: 'proc-tree/pi-7' };
   const running = [pi, shown, forked];
   const windows = [
-    { id: 'term', isLocal: false, pid: 'sh-1', procTopic: 'proc-tree/sh-1' },
+    { id: 'term', kind: 'terminal', isLocal: false, pid: 'sh-1', procTopic: 'proc-tree/sh-1' },
     // A private process of the same name is another process
-    { id: 'local', isLocal: true, pid: 'pi-7', procTopic: 'proc-tree/pi-7' },
+    { id: 'local', kind: 'terminal', isLocal: true, pid: 'pi-7', procTopic: 'proc-tree/pi-7' },
   ];
   // `kid` is in a tree another window has the snapshot read: its record (and its own status) lists it
   const listed = [{ pid: 'kid', procTopic: 'proc-tree/pi-7', status: 'killed' }];
@@ -72,7 +72,7 @@ test('Process Manager says how many processes the full index dropped, and Show a
     { pid: 'kernel', procTopic: 'proc-tree/nb-1', status: 'waiting' },
     { pid: 'mine', procTopic: 'proc-tree/mine', status: 'waiting', isLocal: true },
   ];
-  const windows = [{ id: 'w', isLocal: false, pid: 'shown', procTopic: 'proc-tree/shown' }];
+  const windows = [{ id: 'w', kind: 'terminal', isLocal: false, pid: 'shown', procTopic: 'proc-tree/shown' }];
   const index = [{ pid: 'indexed', procTopic: 'proc-tree/indexed' }];
   assert.equal(unlistedRunning(listed, windows, index, running), 1, 'only the running shared process neither a window nor the index holds');
   assert.equal(unlistedRunning(listed.filter(p => p.pid !== 'dropped'), windows, index, running), 0, 'it ended: the count goes back to 0');

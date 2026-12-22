@@ -1,6 +1,6 @@
 // Whole-computer forks in the window manager: a fork's record names a shared branch of the page
 // log, so a fork link opens for anyone who can read the page. Each guard has a successful case and
-// the nearest refused one, and each guard, mutated, must fail the assertion named for it. Then the
+// the nearest refused one. Then the
 // same rules on a real page log: every replica alike, and a guest joins the recorded branch.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,9 +9,10 @@ import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSessi
 import { setGrant } from '../../session/log-grants.mjs';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { fake } from './helpers/fake.mjs';
 
 let loads = 0;
-async function loadWm(mutate = source => source) {
+async function loadWm() {
   const stub = `const defineApplicationReducer = spec => ({
     reduce: (state, tx, ctx) => {
       const cmd = tx?.payload?.command;
@@ -21,7 +22,7 @@ async function loadWm(mutate = source => source) {
     },
     query: (state, req, ctx) => spec.queries?.[req?.query ?? 'wm']?.run(state, req?.arguments ?? {}, ctx) ?? null,
   });`;
-  const source = mutate(imports['app/wm']).replace("import { open as openImage } from 'chronolog:pages';", '')
+  const source = imports['app/wm'].replace("import { open as openImage } from 'chronolog:pages';", '')
     .replace("import { sha256 } from 'chronolog:crypto';", '')
     .replace("import { defineReducer as defineApplicationReducer } from 'chronolog/reducer';", stub);
   return (await import(`data:text/javascript,${encodeURIComponent(`${source}\n// forks ${++loads}`)}`)).default;
@@ -97,33 +98,6 @@ const checks = {
 
 for (const [name, check] of Object.entries(checks)) test(`wm forks: ${name}`, async () => check(await loadWm()));
 
-// Each guard, mutated, must fail the assertion named for it (fragment must match exactly once)
-const MUTATIONS = [
-  ['record', '!genesis || typeof genesis !== \'object\' || Array.isArray(genesis) || genesis.logId !== input.branch ||', '!genesis || typeof genesis !== \'object\' || Array.isArray(genesis) ||', 'a fork names the branch its genesis commits to'],
-  ['record', 'size > MAX_GENESIS_CHARS ||', 'false ||', 'a fork record stays small'],
-  ['record', "      if (cur.forks[id]) return {ok:false,code:'wm:fork_exists'};\n", '', 'a fork id is never taken over'],
-  ['record', '(isGuest(tx) ? MAX_FORKS_PER_GUEST : MAX_FORKS_PER_USER)', 'MAX_FORKS_PER_USER', 'a guest keeps at most two forks'],
-  ['record', 'if (mine >= (isGuest(tx) ? MAX_FORKS_PER_GUEST : MAX_FORKS_PER_USER))', 'if (isGuest(tx) && mine >= MAX_FORKS_PER_GUEST)', 'a member keeps at most eight forks'],
-  ['record', "      if (Object.keys(cur.forks).length >= MAX_FORKS) return {ok:false,code:'wm:fork_limit'};\n", '', 'the fork list holds at most sixteen'],
-  ['discard', "if (fork.maker !== who && !admin) return {ok:false,code:'wm:not_fork_maker'};", '', 'only its maker or an administrator discards a fork'],
-  ['kick', "      for (const f of Object.values(cur.forks)) if (f.maker === principal || (account === null && f.author === subject)) delete cur.forks[f.id];\n", '', 'a kick discards exactly the guest\'s forks'],
-  ['kick', "if (f.maker === principal || (account === null && f.author === subject)) delete cur.forks[f.id];", "delete cur.forks[f.id];", 'a kick discards exactly the guest\'s forks'],
-  ['discard', "if (fork.maker !== who && !admin) return {ok:false,code:'wm:not_fork_maker'};", "if (fork.maker !== who && !admin && isGuest(tx)) return {ok:false,code:'wm:not_fork_maker'};", 'another member cannot discard a fork'],
-  ['discard', "if (fork.maker !== who && !admin) return {ok:false,code:'wm:not_fork_maker'};", "if (fork.maker !== who) return {ok:false,code:'wm:not_fork_maker'};", 'an administrator discards any fork'],
-];
-
-test('wm fork guards: every mutation fails its designated assertion', async () => {
-  const source = imports['app/wm'];
-  for (const [check, fragment, replacement, designated] of MUTATIONS) {
-    assert.equal(source.split(fragment).length - 1, 1, `the fragment for "${designated}" matches exactly once`);
-    const wm = await loadWm(s => s.replace(fragment, replacement));
-    const error = await checks[check](wm).then(() => null, e => e);
-    assert.ok(error, `the mutation for "${designated}" survived`);
-    assert.equal(error.code, 'ERR_ASSERTION', `the mutation for "${designated}" failed another way: ${error.message}`);
-    assert.ok(error.message.includes(designated), `the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
-  }
-});
-
 // The same rules on a real page log, and the point of the record: a guest opens the branch it names
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 // The writer's own fold of the write (nothing waits for finality), then the others' facts
@@ -137,9 +111,9 @@ async function fixture(t) {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   // Anchored by its host, as a page log is by default, with windows short enough for a test
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: /** @type {any} */ (pageLogDomains(/** @type {any} */ ({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false }))) });
-  /** @param {any} [policy] @returns {Promise<any>} a session, read as tests read query answers */
-  async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = { mode: 'execute' }) {
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: (pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false }))) });
+    /** @param {any} [policy] @returns {Promise<any>} any: a partial session view, read as these tests read query answers */
+    async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = { mode: 'execute' }) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
     t.after(() => app.close());

@@ -1,11 +1,12 @@
 import test from 'node:test';
+import { fake } from './helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { pageSession } from '../../session/page-session.mjs';
 
 /** A stand-in log session: a status that changes only when `emit` is called, as with pushed notices. */
 function fakeLog() {
   const listeners = new Set(), peerListeners = new Set();
-  let status = { phase: 'ready', online: true, pendingOperations: 0, lastSyncAtMs: 5, syncError: null, canAuthor: true };
+  let status = { phase: /** @type {'ready' | 'closed'} */ ('ready'), online: true, pendingOperations: 0, lastSyncAtMs: 5, syncError: null, canAuthor: true };
   let links = [];
   return {
     applicationId: 'app', publicKeyHex: 'ab'.repeat(1952),
@@ -26,7 +27,7 @@ function fakeLog() {
 
 test('a page status listener hears the current status first, then each change, and nothing after it stops', async () => {
   const log = fakeLog();
-  const session = pageSession(log);
+  const session = pageSession(/** @type {typeof fake<Parameters<typeof pageSession>[0]>} */ (fake)(log));
   const heard = [];
   const stop = session.onStatus(status => heard.push(status));
   assert.equal(heard.length, 0, 'the current status arrives after the subscriber returns, never re-entrantly');
@@ -58,16 +59,24 @@ test('a page status listener hears the current status first, then each change, a
 test('a session without a mesh, or whose list fails, reports no peers', () => {
   const log = fakeLog();
   delete log.peers;
-  assert.equal(pageSession(log).status.connectedPeers, 0);
+  assert.equal(pageSession(/** @type {typeof fake<Parameters<typeof pageSession>[0]>} */ (fake)(log)).status.connectedPeers, 0);
   const broken = fakeLog();
   broken.peers.list = () => { throw Error('closed'); };
-  assert.equal(pageSession(broken).status.connectedPeers, 0);
+  assert.equal(pageSession(/** @type {typeof fake<Parameters<typeof pageSession>[0]>} */ (fake)(broken)).status.connectedPeers, 0);
 });
 
 test('a listener stopped before its first delivery hears nothing', async () => {
   const log = fakeLog();
   const heard = [];
-  pageSession(log).onStatus(status => heard.push(status))();
+  pageSession(/** @type {typeof fake<Parameters<typeof pageSession>[0]>} */ (fake)(log)).onStatus(status => heard.push(status))();
   await Promise.resolve();
   assert.deepEqual(heard, []);
+});
+
+test('asking a page session which members it has answers as reading them does', () => {
+  const log = /** @type {typeof fake<Parameters<typeof pageSession>[0]>} */ (fake)(fakeLog());
+  const has = (/** @type {object} */ session) => ['applicationId', 'signals', 'extensions', 'groups', 'isMember', 'nothing'].map(name => name in session);
+  assert.deepEqual(has(pageSession(log)), [true, true, false, false, true, false]);
+  // An owner's methods sit beside the log session, not on it: a private release asks for them this way
+  assert.deepEqual(has(pageSession(log, { extensions: { call: async () => null } })), [true, true, true, true, true, false]);
 });

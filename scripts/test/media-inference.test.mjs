@@ -60,7 +60,7 @@ function network() {
         return { profile: 'authored-content-v1', applicationId, id, epoch: 0, bytes: bytes.length, mediaType };
       },
       // The one read path: verified bytes, or null when no source holds the content.
-      async get(reference, /** @type {any} */ { signal } = {}) {
+      async get(reference, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
         reads.push(reference); signal?.throwIfAborted();
         return content.get(reference.id)?.slice() ?? null;
       },
@@ -78,6 +78,9 @@ async function request(net, id = crypto.randomUUID()) {
   return { workerFingerprint: nativeFingerprint, requestId: id, candidateId: evidence.id, sha256: evidence.sha256, reference, context: evidence.context, prompt: 'Suggest a short editable description.' };
 }
 const replyFor = (net, id, kind) => net.sent.filter(item => item.topic === topics.reply && item.payload.requestId === id && (!kind || item.payload.kind === kind));
+
+/** The stored reference an analysis or a saved source names. @param {{ reference?: unknown }} source */
+const referenceOf = source => /** @type {{ id?: string, mediaType?: string }} */ (source.reference);
 
 test('inference identities require the complete signing key and routing hashes include its final byte', async () => {
   assert.equal(browserFingerprint, createHash('sha256').update(Buffer.from(browser, 'hex')).digest('hex'));
@@ -101,7 +104,7 @@ test('inference uses immutable session content, returns a suggestion, and dedupl
   const analysis = await client.analyze({ candidate: evidence });
   assert.deepEqual(analysis.suggestion, { text: 'Review this proposed description.' });
   assert.equal(analysis.source.candidateId, evidence.id); assert.equal(analysis.source.sha256, evidence.sha256);
-  assert.equal(analysis.source.reference.id, calls[0].source.contentId);
+  assert.equal(referenceOf(analysis.source).id, calls[0].source.contentId);
   assert.equal(calls.length, 1); assert.equal(new TextDecoder().decode(calls[0].bytes), 'reviewed image');
   assert.deepEqual(calls[0].context, evidence.context); assert.equal(calls[0].source.sha256, evidence.sha256);
   assert.equal('session' in calls[0], false); assert.equal('command' in calls[0], false); assert.deepEqual(net.commands, []);
@@ -254,7 +257,7 @@ test('client bounds repeated local cache contention and never sends the photo on
 test('client refuses a combined request exceeding the signal payload budget before dispatch', async () => {
   const net = network(), client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native,
     prompt: '漢'.repeat(INFERENCE_LIMITS.promptCharacters) });
-  const evidence = await candidate(); evidence.context = /** @type {any} */ ({ text: 'x'.repeat(4000) });
+  const evidence = await candidate(); evidence.context = /** @type {any} any: deliberately invalid, a context of the wrong shape */ ({ text: 'x'.repeat(4000) });
   await assert.rejects(client.analyze({ candidate: evidence }), { code: 'invalid' });
   assert.equal(net.sent.length, 0); assert.equal(net.reads.length, 0); assert.deepEqual(net.commands, []);
   client.close();
@@ -276,7 +279,7 @@ test('OpenAI adapter uses the selected model, native credential and bounded sugg
   assert.equal(body.store, false); assert.equal(body.max_output_tokens, 600); assert.equal(body.tools, undefined);
   assert.equal(body.input[0].content[1].image_url, 'data:image/png;base64,AQI='); assert(!options.body.includes(secret));
   const failing = createInferenceProvider({ apiKey: secret, model: 'explicit-model', fetch: async () => new Response('private provider diagnostic', { status: 401 }) });
-  await assert.rejects(failing({ bytes: new Uint8Array([1]), mediaType: 'image/png', prompt: 'Describe.', signal }), (/** @type {any} */ error) => /HTTP 401/.test(error.message) && !error.message.includes('private provider diagnostic'));
+  await assert.rejects(failing({ bytes: new Uint8Array([1]), mediaType: 'image/png', prompt: 'Describe.', signal }), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => /HTTP 401/.test(error.message) && !error.message.includes('private provider diagnostic'));
 });
 
 
@@ -293,7 +296,7 @@ test('bounded audio clips preserve container type and bytes with an explicitly a
     const blob = new Blob([new Uint8Array(65_537).fill(27)], { type });
     const input = { id: crypto.randomUUID(), blob, sha256: await sha256(await blob.arrayBuffer()), context: { durationMs: 1000 } };
     const result = await client.analyze({ candidate: input });
-    assert.equal(result.source.reference.mediaType, type.split(';', 1)[0]);
+    assert.equal(referenceOf(result.source).mediaType, type.split(';', 1)[0]);
     assert.equal(input.blob.type, type);
     assert.equal(result.suggestion.text, 'Editable transcript suggestion.');
     assert.equal(calls.at(-1).mediaType, type.split(';', 1)[0]); assert.equal(calls.at(-1).bytes.length, 65_537);
@@ -348,7 +351,7 @@ test('maximum inference payloads cross a page log\'s relayed signals and content
   const client = createPeerInferenceClient({ session: measured(pageSession, sentRequests), workerDeviceId: workerSession.identity.publicKey, prompt, timeoutMs: 5000 });
   cleanup.push(async () => client.close());
   const bytes = new Uint8Array(65_537).map((_, index) => index % 251), blob = new Blob([bytes], { type: 'audio/webm;codecs=opus' });
-  const evidence = { id: crypto.randomUUID(), blob, sha256: await sha256(bytes), context: { text: '' } };
+  const evidence = { id: crypto.randomUUID(), blob, type: blob.type, sha256: await sha256(bytes), context: { text: '' } };
   const expectedRequest = { workerFingerprint: await deviceFingerprint(workerSession.identity.publicKey), requestId: '0'.repeat(36),
     candidateId: evidence.id, sha256: evidence.sha256, reference: { profile: 'authored-content-v1', applicationId: pageSession.applicationId,
       id: '0'.repeat(64), epoch: 0, bytes: bytes.length, mediaType: 'audio/webm' }, context: evidence.context, prompt };
@@ -356,7 +359,7 @@ test('maximum inference payloads cross a page log\'s relayed signals and content
   assert.equal(jsonBytes(expectedRequest), INFERENCE_LIMITS.wireBytes);
   assert(jsonBytes(evidence.context) <= INFERENCE_LIMITS.contextBytes);
   const result = await client.analyze({ candidate: evidence });
-  assert.equal(result.source.reference.mediaType, 'audio/webm');
+  assert.equal(referenceOf(result.source).mediaType, 'audio/webm');
   assert.equal(result.source.sha256, evidence.sha256);
   assert.equal(evidence.blob.type, 'audio/webm;codecs=opus', 'The local capture metadata is preserved.');
   assert.equal(received[0].mediaType, 'audio/webm');
@@ -368,8 +371,8 @@ test('maximum inference payloads cross a page log\'s relayed signals and content
   const saved = await preparePhotoSource({
     applicationId: pageSession.applicationId,
     content: { put() { assert.fail('Save must not store an analyzed photo a second time'); } },
-  }, { candidate: evidence, source: result.source, signal: saveSignal });
-  assert.equal(saved.reference.id, result.source.reference.id);
+  }, { candidate: evidence, source: /** @type {Parameters<typeof preparePhotoSource>[1]['source']} */ (result.source), signal: saveSignal });
+  assert.equal(referenceOf(saved).id, referenceOf(result.source).id);
   assert.equal(received[0].prompt, prompt); assert.deepEqual(received[0].context, evidence.context);
   assert.equal(sentRequests.length, 1); assert.equal(sentReplies.length, 1);
   // The log service relays a signal of at most 64 KiB; both directions fit well within it

@@ -21,12 +21,9 @@ import {
 } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
 import { pageClient } from './page-log-fixture.mjs';
 import {
-  createLocalDispatcher, FIXTURE_OWNER, startAgentProgram as startAgentProgramImpl, startPackedHost as startPackedHostImpl, writeLocalNetworkPreload,
+  createLocalDispatcher, FIXTURE_OWNER, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../first-app-fixture.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
-const startAgentProgram = /** @type {(...args: any[]) => ReturnType<typeof startAgentProgramImpl>} */ (startAgentProgramImpl);
-// Options without defaults are left out of the inferred type.
-const startPackedHost = /** @type {(...args: any[]) => ReturnType<typeof startPackedHostImpl>} */ (startPackedHostImpl);
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const execute = promisify(execFile);
@@ -113,6 +110,8 @@ function lastResult(text) {
   return null
 }
 
+/** @typedef {{ materialized(): Promise<{ outcome: string }> }} Op */
+
 async function runCli({ cwd, preload, cli, args, expectFail = false, timeout = 120_000 }) {
   try {
     const { stdout, stderr } = await execute(process.execPath, ['--import', preload, cli, ...args], {
@@ -122,7 +121,8 @@ async function runCli({ cwd, preload, cli, args, expectFail = false, timeout = 1
     });
     if (expectFail) assert.fail(`Expected CLI failure for: ${args.join(' ')}, got stdout: ${stdout}`);
     return { stdout, stderr, json: lastResult(stdout) };
-  } catch (error) {
+  } catch (caught) {
+    const error = /** @type {import('node:child_process').ExecFileException & { stdout?: string, stderr?: string }} */ (caught);
     if (!expectFail) {
       throw new Error(`CLI failed (${args.join(' ')}): ${error.stderr || error.stdout || error.message}`);
     }
@@ -311,14 +311,14 @@ test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, select
 
   // Routine non-chat update MUST NOT wake either waiter!
   const routineOp = await humanHub.event('Routine background worktree check', { kind: 'info', repoId: 'sample-repo' });
-  assert.equal((await routineOp.materialized()).outcome, 'accepted');
+  assert.equal((await /** @type {Op} */ (routineOp).materialized()).outcome, 'accepted');
   await new Promise(r => setTimeout(r, 1_200));
   assert.equal(waitReview.exited, false, 'routine non-chat hub event must not wake review-pilot');
   assert.equal(waitBuild.exited, false, 'routine non-chat hub event must not wake build-captain');
 
   // Addressed `@review-pilot` message MUST wake ONLY `review-pilot`, NEVER sibling `build-captain`!
   const askReviewOp = await humanHub.chat.post('@review-pilot Please audit the release lockfile.');
-  assert.equal((await askReviewOp.materialized()).outcome, 'accepted');
+  assert.equal((await /** @type {Op} */ (askReviewOp).materialized()).outcome, 'accepted');
 
   const reviewWoke = await waitReview.done;
   assert.equal(reviewWoke.code, 0, `review-pilot wait failed: ${reviewWoke.stderr}`);
@@ -357,7 +357,7 @@ test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, select
 
   // Human sends an addressed request to `@build-captain` while the agent daemon is completely offline!
   const offlineAsk = await humanHub.chat.post('@build-captain Run the post-restart check.');
-  assert.equal((await offlineAsk.materialized()).outcome, 'accepted');
+  assert.equal((await /** @type {Op} */ (offlineAsk).materialized()).outcome, 'accepted');
 
   // Restart `tendril agent run` from the retained `.tendriller/` store.
   const restartEvents = [];

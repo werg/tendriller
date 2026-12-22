@@ -172,8 +172,8 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
       const { NETWORK_PROFILES } = await import('../test/e2e/network-qualification/scenarios.mjs');
       report.network_qualification = { profiles: [], success: false };
       for (const selected of network === 'suite' ? NETWORK_PROFILES : [network]) {
-        try { report.network_qualification.profiles.push(await qualifyFirstAppNetwork(/** @type {any} */ ({ page: first.page, context: first.context, peer, expect, transportCounters, evidencePng: EVIDENCE_PNG, browserDevice: browserKey, sha256, profile: selected }))); }
-        catch (error) { if (error.networkReport) report.network_qualification.profiles.push(error.networkReport); throw error; }
+        try { report.network_qualification.profiles.push(await qualifyFirstAppNetwork({ page: first.page, peer, expect, transportCounters, evidencePng: EVIDENCE_PNG, browserDevice: browserKey, sha256, profile: selected })); }
+        catch (error) { const { networkReport } = /** @type {Error & { networkReport?: unknown }} */ (error); if (networkReport) report.network_qualification.profiles.push(networkReport); throw error; }
       }
       report.network_qualification.success = true;
     }

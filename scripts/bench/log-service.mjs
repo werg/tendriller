@@ -184,7 +184,7 @@ async function benchNodeLogService() {
       published.cutTimeMs,
     );
     const exportProofMs = Math.round((performance.now() - tExport0) * 100) / 100;
-    const proved = /** @type {any} */ (proofBundle.proof).value;
+    const proved = /** @type {{ value?: unknown }} */ (proofBundle.proof).value;
     if (proved === null || proved === undefined) {
       throw new Error('expected exported Prolly lookup proof to find member-7');
     }

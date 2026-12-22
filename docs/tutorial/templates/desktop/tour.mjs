@@ -29,12 +29,31 @@
 
 import { announce, button as osButton } from './desktop-design.mjs';
 
+/** What `state()` answers. @typedef {{ windows: import('./desktop-store.mjs').DesktopWindow[], people: unknown[], shellLast?: unknown, canWrite?: unknown, me?: unknown }} TourState */
+/**
+ * What the page gives the tour's steps (built in together.mjs; see above).
+ * @typedef {object} TourContext
+ * @property {(id: string) => unknown} openScene
+ * @property {(id: string) => unknown} openApp
+ * @property {(id: string) => unknown} has
+ * @property {() => unknown} invite
+ * @property {(command: string) => unknown} runShared
+ * @property {() => TourState} state
+ * @property {(test: (state: TourState) => unknown, signal?: AbortSignal) => Promise<void>} waitFor
+ * @property {AbortSignal} signal
+ * @property {() => unknown} [onEnd]
+ */
+/** @typedef {{ id: string, title: string, body?: string, order?: number, available?: (ctx: TourContext) => unknown, run?: (ctx: TourContext) => unknown, act?: { label: string, run: (ctx: TourContext) => unknown }, done?: (ctx: TourContext, signal: AbortSignal) => unknown }} TourStep */
+/** A registered step, with its defaults filled in. @typedef {TourStep & { body: string, order: number }} RegisteredStep */
+
+/** @type {Map<string, Readonly<RegisteredStep>>} */
 const steps = new Map();
+/** @type {Set<() => unknown>} */
 const listeners = new Set();
 const ID = /^[a-z0-9][a-z0-9._-]{0,47}$/u;
 
 /** Register step `step` (see above); returns its unregister. */
-export function registerTourStep(step) {
+export function registerTourStep(/** @type {TourStep} */ step) {
   if (!step || typeof step !== 'object') throw new TypeError('A tour step is an object');
   const { id, title, body = '', order = 100, available, run, act, done } = step;
   if (typeof id !== 'string' || !ID.test(id)) throw new TypeError('A tour step needs an id like "rewind" or "ux1.restore"');
@@ -54,14 +73,14 @@ export function registerTourStep(step) {
 }
 
 /** The steps offered now, in order (ties by id). A step whose `available` throws is left out. */
-export function tourSteps(ctx) {
+export function tourSteps(/** @type {TourContext} */ ctx) {
   return [...steps.values()]
     .filter(step => { try { return !step.available || Boolean(step.available(ctx)); } catch { return false; } })
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 }
 
 /** Called whenever a step is registered or removed. */
-export function onTourStepsChange(listener) {
+export function onTourStepsChange(/** @type {() => unknown} */ listener) {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -103,19 +122,23 @@ registerTourStep({
   run: ctx => ctx.openScene('rewind'),
 });
 
+/** @type {HTMLElement | null} */
 let card = null;
+/** @type {{ stop(): void } | null} */
 let running = null;
 
-const button = (label, primary = false) => osButton(label, { variant: primary ? 'primary' : 'secondary', size: 'sm' });
+const button = (/** @type {string} */ label, primary = false) => osButton(label, { variant: primary ? 'primary' : 'secondary', size: 'sm' });
 
 /**
  * Start the tour with page context `ctx` (see above), at step index `from`. Returns
  * `{ stop() }`. Starting again stops the running tour first. Escape ends it.
  */
-export function startTour(ctx, { from = 0 } = {}) {
+export function startTour(/** @type {TourContext} */ ctx, { from = 0 } = {}) {
   running?.stop();
   const stop = new AbortController();
-  let index = from, stepAbort = null;
+  let index = from;
+  /** @type {AbortController | null} */
+  let stepAbort = null;
   card ??= (() => {
     const el = document.createElement('section');
     el.className = 'tour-card os-panel';
@@ -126,9 +149,11 @@ export function startTour(ctx, { from = 0 } = {}) {
       '<p class="tour-status"></p><div class="tour-buttons"></div>';
     return el;
   })();
-  (document.fullscreenElement ?? document.body).append(card);
-  card.hidden = false;
-  const onKey = event => { if (event.key === 'Escape' && card.contains(document.activeElement)) controller.stop(); };
+  const view = card;
+  const part = (/** @type {string} */ selector) => /** @type {PageElement} in the card's markup */ (view.querySelector(selector));
+  (document.fullscreenElement ?? document.body).append(view);
+  view.hidden = false;
+  const onKey = (/** @type {KeyboardEvent} */ event) => { if (event.key === 'Escape' && view.contains(document.activeElement)) controller.stop(); };
   document.addEventListener('keydown', onKey);
 
   function show() {
@@ -137,13 +162,13 @@ export function startTour(ctx, { from = 0 } = {}) {
     if (index >= list.length) { controller.stop(); return; }
     const step = list[index];
     const signal = (stepAbort = new AbortController()).signal;
-    const status = card.querySelector('.tour-status');
-    card.dataset.step = step.id;
-    card.querySelector('.tour-progress').textContent = `Tour · step ${index + 1} of ${list.length}`;
-    card.querySelector('#tour-card-title').textContent = step.title;
-    card.querySelector('.tour-body').textContent = step.body;
+    const status = part('.tour-status');
+    view.dataset.step = step.id;
+    part('.tour-progress').textContent = `Tour · step ${index + 1} of ${list.length}`;
+    part('#tour-card-title').textContent = step.title;
+    part('.tour-body').textContent = step.body;
     status.textContent = '';
-    delete card.dataset.done;
+    delete view.dataset.done;
     announce(`Tour step ${index + 1} of ${list.length}: ${step.title}`);
     const next = button(index + 1 < list.length ? (step.done ? 'Skip' : 'Next') : 'Finish', !step.done);
     next.dataset.tour = 'next';
@@ -152,23 +177,25 @@ export function startTour(ctx, { from = 0 } = {}) {
     end.dataset.tour = 'end';
     end.onclick = () => controller.stop();
     const buttons = [];
-    if (step.act) {
-      const act = button(step.act.label, true);
+    const offered = step.act;
+    if (offered) {
+      const act = button(offered.label, true);
       act.dataset.tour = 'act';
       act.onclick = async () => {
         act.disabled = true;
-        try { await step.act.run(ctx); } catch (error) { status.textContent = error?.message ?? String(error); }
+        try { await offered.run(ctx); } catch (error) { status.textContent = /** @type {Error | undefined} */ (error)?.message ?? String(error); }
         finally { act.disabled = false; }
       };
       buttons.push(act);
     }
-    card.querySelector('.tour-buttons').replaceChildren(...buttons, next, end);
-    const fail = error => { if (!signal.aborted) { status.textContent = error?.message ?? String(error); announce(status.textContent); } };
+    part('.tour-buttons').replaceChildren(...buttons, next, end);
+    const fail = (/** @type {unknown} */ error) => { if (!signal.aborted) { const text = /** @type {Error | undefined} */ (error)?.message ?? String(error); status.textContent = text; announce(text); } };
     void Promise.resolve().then(() => step.run?.(ctx)).catch(fail);
-    if (step.done) {
-      void Promise.resolve().then(() => step.done(ctx, signal)).then(() => {
+    const done = step.done;
+    if (done) {
+      void Promise.resolve().then(() => done(ctx, signal)).then(() => {
         if (signal.aborted) return;
-        card.dataset.done = '1';
+        view.dataset.done = '1';
         status.textContent = 'Done.';
         next.textContent = index + 1 < tourSteps(ctx).length ? 'Next' : 'Finish';
         next.classList.add('primary');
@@ -178,7 +205,7 @@ export function startTour(ctx, { from = 0 } = {}) {
     }
   }
 
-  const offSteps = onTourStepsChange(() => { if (!stop.signal.aborted) card.querySelector('.tour-progress').textContent = `Tour · step ${index + 1} of ${tourSteps(ctx).length}`; });
+  const offSteps = onTourStepsChange(() => { if (!stop.signal.aborted) part('.tour-progress').textContent = `Tour · step ${index + 1} of ${tourSteps(ctx).length}`; });
   const controller = {
     stop() {
       if (stop.signal.aborted) return;
@@ -186,7 +213,7 @@ export function startTour(ctx, { from = 0 } = {}) {
       stepAbort?.abort();
       offSteps();
       document.removeEventListener('keydown', onKey);
-      card.hidden = true;
+      view.hidden = true;
       ctx.onEnd?.();
       if (running === controller) running = null;
     },
@@ -195,17 +222,24 @@ export function startTour(ctx, { from = 0 } = {}) {
   };
   running = controller;
   show();
-  card.querySelector('button')?.focus({ preventScroll: true });
+  view.querySelector('button')?.focus({ preventScroll: true });
   return controller;
 }
 
 /**
  * `waitFor` for a tour context: resolves when `test(read())` holds, checked now and after each
  * `subscribe(listener)` notification; rejects when `signal` aborts.
+ * @template S
+ * @param {() => S} read
+ * @param {(listener: () => unknown) => () => unknown} subscribe
+ * @param {(state: S) => unknown} test
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
  */
 export function waitForState(read, subscribe, test, signal) {
-  return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+  return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
+    /** @type {() => unknown} */
     let off = () => {};
     const check = () => {
       let ok = false;
@@ -213,7 +247,7 @@ export function waitForState(read, subscribe, test, signal) {
       if (ok) { off(); signal?.removeEventListener('abort', abort); resolve(); }
       return ok;
     };
-    const abort = () => { off(); reject(signal.reason); };
+    const abort = () => { off(); reject(signal?.reason); };
     if (check()) return;
     off = subscribe(check);
     signal?.addEventListener('abort', abort, { once: true });

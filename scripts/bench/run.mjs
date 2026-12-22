@@ -62,8 +62,10 @@ const USAGE = `Usage: npm run bench -- [options]
   --skip-cold-object  skip the large page's cold page-object visit (restarts the local host)
   --headed            show the browser
   --keep              keep the temporary world directory`;
-/** @type {{ values: any }} */
-const { values } = parseArgs({ options: {
+/** The parsed flags: switches are booleans, everything else a string (the large-page flags are read by `largeOptionsFromFlags`).
+ * @typedef {Record<'runs' | 'ops' | 'scenarios' | 'large-runs' | 'large-gap' | 'large-phone-cpu' | 'items' | 'small-items' | 'shape' | 'cpu' | 'latency' | 'port' | 'root' | 'out' | 'rate-limit' | 'write-block', string>
+ *   & Partial<Record<'help' | 'skip-cold-object' | 'heap-snapshot' | 'throttle' | 'headed' | 'keep' | 'cpu-profile' | 'h1' | 'frames', boolean>> & { [flag: string]: string | boolean | undefined }} Flags */
+const values = /** @type {Flags} */ (parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: DEFAULT_SCENARIOS.join(',') },
   ...Object.fromEntries(LARGE_FLAGS.map(name => [name, { type: 'string' }])),
   'large-runs': { type: 'string' }, 'large-gap': { type: 'string', default: '0' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' }, 'heap-snapshot': { type: 'boolean' },
@@ -71,7 +73,7 @@ const { values } = parseArgs({ options: {
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
   port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, h1: { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
   help: { type: 'boolean' },
-} });
+} }).values);
 if (values.help) { console.log(USAGE); process.exit(0); }
 const int = (name, min = 1) => { const value = Number(values[name]); if (!Number.isSafeInteger(value) || value < min) throw Error(`--${name} must be an integer >= ${min}`); return value; };
 const runs = int('runs'), ops = int('ops'), items = int('items'), smallItems = int('small-items'), port = int('port', 1024);
@@ -127,7 +129,7 @@ function captureSession() {
       const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
       descriptor = { ...descriptor, value: Object.freeze(copy) };
     }
-    return define.call(Object, target, key, descriptor);
+    return /** @type {typeof target} */ (define.call(Object, target, key, descriptor));
   };
 }
 
@@ -237,7 +239,7 @@ try {
     const started = Date.now();
     try { await work(); }
     catch (error) {
-      const message = String(error?.stack ?? error).split('\n').slice(0, 6).join('\n');
+      const message = String(/** @type {Error} */ (error)?.stack ?? error).split('\n').slice(0, 6).join('\n');
       result.scenarios[name] = { ...result.scenarios[name], error: message };
       result.failures = [...(result.failures ?? []), name];
       log(`bench: ${name} FAILED after ${Date.now() - started} ms: ${message.split('\n')[0]}`);
@@ -289,7 +291,7 @@ setInterval(() => {
     if (timedOut.length) throw Error(`${name}: ${timedOut.length} load(s) timed out: ${timedOut[0].timedOut}`);
     log(`bench: ${name}: dataRendered median ${summary.dataRendered?.median} ms p90 ${summary.dataRendered?.p90} ms`);
   };
-  const coldLoad = async (slug, expected, label, /** @type {any} */ { viewport, cpu = throttle.cpu, initScript, timeoutMs, profileUntil, heapSnapshot } = {}) => {
+  const coldLoad = async (slug, expected, label, /** @type {{ viewport?: { width: number, height: number }, cpu?: number, initScript?: (arg?: unknown) => void, timeoutMs?: number, profileUntil?: string, heapSnapshot?: string }} */ { viewport, cpu = throttle.cpu, initScript, timeoutMs, profileUntil, heapSnapshot } = {}) => {
     const fresh = await profile({ label, expected, ...(viewport ? { viewport } : {}) });
     if (initScript) await fresh.context.addInitScript(initScript);
     // The new device's session too, for its diagnostics below
@@ -447,7 +449,7 @@ setInterval(() => {
       const t0 = await a.evaluate(text => {
         // "New note" first so every operation adds a note rather than editing the last one.
         document.querySelector('#new').click();
-        const t0 = Date.now(); document.querySelector('#note').value = text; /** @type {any} */ (document.querySelector('#form')).requestSubmit(); return t0;
+        const t0 = Date.now(); document.querySelector('#note').value = text; /** @type {HTMLFormElement} */ (document.querySelector('#form')).requestSubmit(); return t0;
       }, text);
       const localAt = await local;
       if (localAt === null) throw Error('converge: note did not render on the authoring browser');
@@ -525,7 +527,7 @@ setInterval(() => {
     }, 120_000);
     const desktop = { width: 1280, height: 900 }, phone = { width: 390, height: 844 };
     let keep = null;
-    for (const [name, viewport, cpu] of /** @type {[string, any, number][]} */ ([['large', desktop, throttle.cpu], ['large-phone', phone, largePhoneCpu]])) {
+    for (const [name, viewport, cpu] of /** @type {[string, { width: number, height: number }, number][]} */ ([['large', desktop, throttle.cpu], ['large-phone', phone, largePhoneCpu]])) {
       const loads = [], reopens = [], catchups = [];
       for (let index = 0; index < largeRuns; index++) {
         log(`bench: ${name} cold first visit ${index + 1}/${largeRuns} (cpu ${cpu}x)`);

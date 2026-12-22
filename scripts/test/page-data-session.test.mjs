@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { fake } from './helpers/fake.mjs';
 
 const events = [];
 globalThis.__pageDataSessionEvents = events;
@@ -31,19 +32,20 @@ registerHooks({
 });
 const { initializePageData } = await import('../../docs/tutorial/shared/helpers/page-data.mjs');
 
+/** The members the initialization reaches. */
 function context() {
   const saved = {};
-  return {
+  return /** @type {typeof fake<Parameters<typeof initializePageData>[0]>} */ (fake)({
     page: { applicationId: 'app' }, signer: { publicKey: 'key' },
     readPrivate: async name => saved[name] ?? null, savePrivate: async (name, value) => { saved[name] = value; },
     host: { request: async () => ({ logId: 'log' }) },
-  };
+  });
 }
 
 test('a template\'s setup runs in the page data\'s one session, opened with its options, before it closes', async () => {
   events.length = 0;
   const imports = { 'app/x': 'x' }, topics = { x: { module: 'app/x' } };
-  const result = await initializePageData(context(), { imports, topics, open: { derive: 'submitters', prefetch: false, definition: { id: 'd' } },
+  const result = await initializePageData(context(), { imports, topics, open: { derive: 'submitters', prefetch: false, definition: fake({ id: 'd' }) },
     withOwner: async owner => { events.push(['setup', owner.created]); } });
   assert.deepEqual(events, [['open', { derive: 'submitters', prefetch: false, definition: { id: 'd' }, deferHandover: true, imports, topics }], ['setup', true], ['finishHandover'], ['close']]);
   assert.equal(result.dataInitialized, true);

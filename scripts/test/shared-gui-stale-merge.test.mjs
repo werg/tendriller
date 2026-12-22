@@ -5,8 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { memoryIndexedDB } from './helpers/memory-indexeddb.mjs';
+import { fake } from './helpers/fake.mjs';
 
-globalThis.indexedDB = /** @type {any} */ (memoryIndexedDB());
+globalThis.indexedDB = fake(memoryIndexedDB());
 const { sharedGui } = await import('../../docs/tutorial/templates/desktop/shared-gui.mjs');
 const { appSaves, encode } = await import('../../docs/tutorial/templates/desktop/app-saves.mjs');
 await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
@@ -18,7 +19,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 let pages = 0;
 
 // One shared window on a log that orders saves: a save on a head that moved is refused as stale
-async function desktop(initial = { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3' } }) {
+async function desktop(initial = { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3' } }, { unsettled = false } = {}) {
   const page = 'stale-merge-' + ++pages;
   const blobs = new Map();
   const log = [];
@@ -26,16 +27,18 @@ async function desktop(initial = { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3' }
   const session = {
     content: {
       unpublished: 0,
-      async put(bytes) { const ref = 'blob-' + blobs.size; blobs.set(ref, bytes.slice()); return ref; },
-      async get(ref) { return blobs.get(ref); },
+      async put(bytes) { const ref = { id: 'blob-' + blobs.size, bytes: bytes.length }; blobs.set(ref.id, bytes.slice()); return ref; },
+      async get(ref) { return blobs.get(ref.id); },
     },
-    async submit({ updates: [{ input }] }) {
+    async submit(/** @type {{ updates: readonly any[] }} `any`: the GUI's save input */ { updates: [{ input }] }) {
       const point = input.arguments.point;
       const accepted = input.arguments.base === (log.at(-1)?.id ?? null);
       if (accepted) log.push(point);
-      submitted.push({ point, accepted });
-      const outcome = accepted ? { outcome: 'accepted' } : { outcome: 'rejected', rejectionCode: 'wm:gui_stale' };
-      return { materialized: async () => outcome, finalized: async () => outcome, inspect: async () => ({ materialized: outcome }) };
+      // `unsettled`: the save has folded here and the log has not ordered it yet, so a test may still refuse it
+      const outcome = accepted ? { outcome: /** @type {const} */ ('accepted') } : { outcome: /** @type {const} */ ('rejected'), rejectionCode: 'wm:gui_stale' };
+      submitted.push({ point, accepted, outcome });
+      return { materialized: async () => ({ ...outcome }), finalized: () => unsettled ? new Promise(() => {}) : Promise.resolve(outcome),
+        inspect: async () => ({ materialized: outcome }) };
     },
   };
   // A checkpoint someone else's save put on the log
@@ -49,28 +52,29 @@ async function desktop(initial = { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3' }
   const win = () => ({ id: 'gui-notes', kind: 'gui', appName: app.id, build: app.build, title: app.title, epoch: 1, points: structuredClone(log) });
   const statuses = [];
   const validated = [];
+  const shown = [];
   let timeline, handle;
   const mounted = new Promise(resolve => {
     timeline = (_body, options) => {
       const controller = {
         async validateCheckpoint(bytes, route) { validated.push({ bytes, route }); return 'observed-' + validated.length; },
         async advance() { return true; },
-        async flush() {}, settling: () => false, render() {}, destroy() {}, async applySave() {},
+        async flush() {}, settling: () => false, render() {}, destroy() {}, async applySave(save) { shown.push(save); },
       };
       resolve(options);
       return controller;
     };
   });
   const gui = sharedGui({
-    os: null, session, tabId: 'tab-ada', canWrite: () => true,
+    os: null, session: /** @type {typeof fake<Parameters<typeof sharedGui>[0]['session']>} */ (fake)(session), tabId: 'tab-ada', canWrite: () => true,
     refresh: async () => handle?.update(win()),
     setSeat: async () => {}, open: async () => {}, focus() {}, page, resumeRecovery() {},
     loadApp: async () => app, mountTimeline: timeline, pictures: false, contentVisibility: 'public',
   });
   await land('base', initial, null);
-  handle = gui.mount({ textContent: '' }, win(), next => statuses.push(next));
+  handle = gui.mount(/** @type {typeof fake<HTMLElement>} */ (fake)({ textContent: '' }), win(), next => statuses.push(next));
   const { saves, branch } = await mounted;
-  return { saves, branch, land, log, submitted, statuses, validated, deviceSaves: appSaves(page) };
+  return { saves, branch, land, log, submitted, statuses, validated, shown, deviceSaves: appSaves(page), update: () => handle.update(win()) };
 }
 
 // Ada saves her first keystrokes on `base`; Bob's checkpoint lands first, so the log refuses hers
@@ -177,4 +181,54 @@ test('a stale notebook save that changed the same line of a cell keeps both vers
   assert.equal(kept(desk.statuses), false, 'nothing is kept in Apps → Resume');
   await tick(); await tick(); await tick();
   assert.deepEqual(await desk.deviceSaves.list(), [], 'the settled merge leaves no recovery copy');
+});
+
+// Two peers save on `base` and both fold at home as accepted; the log then orders one first
+async function savedOnBase(bob) {
+  const desk = await desktop(undefined, { unsettled: true });
+  const action = { kind: 'snapshot', summary: 'Ada edits a', scope: 'Cell a', observed: 'ada-1', verdict: 'saved', command: null };
+  await desk.saves.save(desk.branch, json({ cells: { a: 'x = 10', b: 'y = 2', c: 'z = 3' } }), 'Ada edits a', 'base', '/', action);
+  const theirs = { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3', ...bob } };
+  return {
+    ...desk,
+    async adaFirst() { await desk.land('bob', theirs, desk.log.at(-1).id); desk.update(); },
+    async bobFirst() {
+      desk.log.splice(1);
+      Object.assign(desk.submitted[0].outcome, { outcome: 'rejected', rejectionCode: 'wm:gui_stale' });
+      await desk.land('bob', theirs, 'base');
+      desk.update();
+    },
+  };
+}
+const until = async done => { for (let i = 0; i < 200 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 5)); };
+
+test('a save the log orders first stands as it was: a later checkpoint from a peer merges nothing', async () => {
+  const desk = await savedOnBase({ c: 'z = 30' });
+  await desk.adaFirst();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(desk.submitted.length, 1, 'nothing is saved again');
+  assert.equal(desk.shown.length, 0);
+  assert.equal(kept(desk.statuses), false);
+});
+
+test("a save superseded by a peer's earlier order is merged into theirs", async () => {
+  const desk = await savedOnBase({ c: 'z = 30' });
+  await desk.bobFirst();
+  await until(() => desk.shown.length);
+  assert.equal(desk.shown.length, 1, 'the window reopens with the merge');
+  assert.deepEqual(parse(desk.shown[0].reopen), { cells: { a: 'x = 10', b: 'y = 2', c: 'z = 30' } }, 'both edits');
+  assert.equal(desk.log.at(-1).parent, 'bob');
+  assert.equal(kept(desk.statuses), false);
+});
+
+test("a superseded save that conflicts with the peer's edit is kept in Apps → Resume, never dropped", async () => {
+  const desk = await savedOnBase({ a: 'x = 99' });
+  await desk.bobFirst();
+  await until(() => kept(desk.statuses));
+  assert.ok(kept(desk.statuses), 'the person is told the edit is kept');
+  assert.equal(desk.submitted.length, 1, 'nothing overwrites their edit');
+  const [copy, ...others] = await desk.deviceSaves.list();
+  assert.equal(others.length, 0);
+  assert.equal(copy.recovery.pending, undefined, 'the copy is offered back');
+  assert.deepEqual(parse(await desk.deviceSaves.load(copy, copy.entries.at(-1), app)), { cells: { a: 'x = 10', b: 'y = 2', c: 'z = 3' } });
 });

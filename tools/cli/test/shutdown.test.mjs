@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { present } from '../../../scripts/test/helpers/present.mjs';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
@@ -36,7 +37,7 @@ export async function attach({ signal, page }) {
   const socket = new WebSocket('ws://127.0.0.1:${server.address().port}');
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
   const record = value => appendFile(${JSON.stringify(calls)}, JSON.stringify(value)+'\\n');
-  const saved = { applicationId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',author:'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',authorTimestampMs:'1',opId:'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',operationId:'stable-op',stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false };
+  const saved = { applicationId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',author:'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',authorTimestampMs:'1',opId:'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',operationId:'stable-op',stored:true,pending:'materializer',materialized:null,finalized:false,excluded:false };
   const lost = () => Object.assign(Error(process.env.LARGE_ERROR ? 'x'.repeat(1024*1024) : 'Reply lost'), { code:'ACK_LOST',
     ...(process.env.FIXTURE_ERROR_EXIT === undefined ? {} : {exit:JSON.parse(process.env.FIXTURE_ERROR_EXIT)}) });
   const handle={id:saved.opId,operationId:saved.operationId,stored:true,inspect:()=>saved,materialized:async()=>{throw lost();}};
@@ -88,7 +89,7 @@ test('uncertain command and secondary cleanup failure retain the original signed
   const error = JSON.parse(result.stderr); assert.equal(result.code, 1); assert.equal(result.stdout, '');
   assert.equal(error.error.code, 'ACK_LOST'); assert.equal(error.cleanup.code, 'CLOSE_FAILED');
   assert.equal(error.operation.stored,true); assert.equal(error.operation.operationId,'stable-op'); assert.equal(error.operation.opId,'c'.repeat(64)); assert.equal(error.operation.materialized,null);
-  assert.deepEqual((await readFile(f.calls, 'utf8')).trim().split('\n').map(/** @type {any} */ (JSON.parse)), [{ command: 'stable-op' }]);
+  assert.deepEqual((await readFile(f.calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line)), [{ command: 'stable-op' }]);
   assert.equal(JSON.parse(await readFile(f.cleanup)).finished, true);
 });
 
@@ -104,7 +105,7 @@ test('caught errors normalize zero and invalid exit codes while preserving valid
     const result = await f.start(['command', 'addItem', '{}', '--operation', 'stable-op', '--wait', 'materialized'], {
       CLOSE_FAIL: '1', FIXTURE_ERROR_EXIT: JSON.stringify(exit),
     }).result();
-    assert.equal(result.code, Number.isInteger(exit) && /** @type {any} */ (exit) >= 1 && /** @type {any} */ (exit) <= 255 ? exit : 1);
+    assert.equal(result.code, Number.isInteger(exit) && /** @type {number} */ (exit) >= 1 && /** @type {number} */ (exit) <= 255 ? exit : 1);
     const error = JSON.parse(result.stderr);
     assert.equal(error.error.code, 'ACK_LOST'); assert.equal(error.cleanup.code, 'CLOSE_FAILED');
     assert.equal(error.operation.operationId, 'stable-op'); assert.equal(error.operation.opId, 'c'.repeat(64)); assert.equal(error.operation.stored,true);
@@ -123,9 +124,9 @@ test('watch stays alive beyond the disposal budget, then awaits cleanup and exit
 
 test('bounded flush preserves complete large stdout and primary stderr through temporary pipe backpressure', async t => {
   const f = await fixture(t);
-  for (const [variables, stream] of [[{ LARGE_RESULT: '1' }, 'stdout'], [{ LARGE_ERROR: '1' }, 'stderr']]) {
+  for (const [variables, stream] of /** @type {[Record<string, string>, 'stdout' | 'stderr'][]} */ ([[{ LARGE_RESULT: '1' }, 'stdout'], [{ LARGE_ERROR: '1' }, 'stderr']])) {
     const invocation = f.start(['query', 'items', 'null'], variables, [stream]);
-    await delay(250); invocation.child[/** @type {any} */ (stream)].resume(); const result = await invocation.result();
+    await delay(250); present(invocation.child[stream]).resume(); const result = await invocation.result();
     assert.equal(result.code, stream === 'stdout' ? 0 : 1);
     const value = JSON.parse(result[stream]);
     assert.equal(stream === 'stdout' ? value.value.length : value.error.message.length, 1024 * 1024);

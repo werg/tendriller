@@ -12,25 +12,33 @@ import { deflateSync } from 'node:zlib';
 
 // Lazy-load core so standalone `bin/tendril.mjs` (used by `workspace upgrade` before workspace
 // node_modules exist) has zero top-level core imports.
+/** @type {Promise<typeof import('@tendriller/core/source')> | undefined} */
 let _sourceCore;
 const loadSourceCore = () => (_sourceCore ??= import('@tendriller/core/source'));
 const encoder = new TextEncoder();
 const SHA1_RE = /^[0-9a-f]{40}$/u;
-const fail = (code, message) => Object.assign(new Error(message), { code });
-const stripGitSuffix = s => s.replace(/\/+$/u, '').replace(/\.git$/u, '');
+const fail = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(new Error(message), { code });
+const stripGitSuffix = (/** @type {string} */ s) => s.replace(/\/+$/u, '').replace(/\.git$/u, '');
 const CHRONOLOG_SCHEME = /^chronolog(?:\+https|\+peer)?:\/\//u;
 const RELEASE_STREAM = /^(?:channel\/)?[a-z0-9][a-z0-9._-]{0,63}$/u;
 const RELEASE_ENTRY_KEY = /^(?:std|pkg|template|verifier|shell|advisory)\/[A-Za-z0-9._:/-]{1,127}$/u;
 const RELEASE_MANIFEST = '.chronolog/release.json';
 
-export function parseTendrilRemoteUrl(rawUrl) {
+/**
+ * What a remote URL names: a Chronolog log, a page of this workspace, or a page's public URL.
+ * @typedef {{ kind: 'chronolog', transport: string, logId: string, hostUrl: string | null, branch: string | null, slug?: undefined, topic?: undefined, url?: undefined }
+ *   | { kind: 'workspace-page', slug: string, topic?: string, branch?: undefined, url?: undefined }
+ *   | { kind: 'url', url: string, slug?: undefined, topic?: undefined, branch?: undefined }} RemoteTarget
+ */
+/** @returns {RemoteTarget} */
+export function parseTendrilRemoteUrl(/** @type {string | null | undefined} */ rawUrl) {
   let text = String(rawUrl ?? '').trim();
   if (text.startsWith('tendril::')) text = text.slice('tendril::'.length);
   if (text.startsWith('chronolog+https://')) {
     let url;
     try { url = new URL(text.slice('chronolog+'.length)); } catch {}
     const match = /^(?:\/logs?)?\/([0-9a-f]{64})(?:\/([a-z0-9._/-]+))?$/iu.exec(stripGitSuffix(url?.pathname ?? ''));
-    if (match && !url.username && !url.password && !url.search && !url.hash) {
+    if (match && url && !url.username && !url.password && !url.search && !url.hash) {
       return {
         kind: 'chronolog',
         transport: 'https',
@@ -66,7 +74,7 @@ export function parseTendrilRemoteUrl(rawUrl) {
 }
 
 /** Parse Chronolog-as-Git release push options (`-o ci`, `-o propose`, `-o stage=<stream>`, `-o publish`). */
-/** @param {Iterable<any>} [rawOptions] */
+/** @param {Iterable<unknown>} [rawOptions] */
 export function parseReleasePushOptions(rawOptions = []) {
   let ci = false, propose = false, publish = false, stageStream = null;
   for (const raw of rawOptions) {
@@ -85,7 +93,7 @@ export function parseReleasePushOptions(rawOptions = []) {
   return { ci, propose, publish, stageStream };
 }
 
-export function formatTendrilRemoteUrl(target) {
+export function formatTendrilRemoteUrl(/** @type {string} */ target) {
   if (/^https?:\/\//u.test(target) || CHRONOLOG_SCHEME.test(target)) return `tendril::${target}`;
   return `tendril://${target}`;
 }
@@ -103,38 +111,42 @@ function cleanGitEnv(extra = {}) {
   return env;
 }
 
-const git = (cwd, args, options = {}) => {
+const git = (/** @type {string} */ cwd, /** @type {string[]} */ args, /** @type {import('node:child_process').ExecFileSyncOptions} */ options = {}) => {
   try {
     return execFileSync('git', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, ...options });
   } catch (error) {
-    if (error?.code === 'ENOENT') {
+    if (/** @type {NodeJS.ErrnoException} */ (error)?.code === 'ENOENT') {
       throw fail('git_missing', 'git is not installed on PATH. Use git-less source commands instead: tendril source export|push|publish|read|tree|log|diff.');
     }
     throw error;
   }
 };
 // execFileSync returns a string when `encoding` is set; the options spread hides that from its overloads.
-const gitText = (cwd, args, options) => /** @type {string} */ (/** @type {unknown} */ (git(cwd, args, { encoding: 'utf8', ...options }))).trim();
+const gitText = (/** @type {string} */ cwd, /** @type {string[]} */ args, /** @type {import('node:child_process').ExecFileSyncOptions} */ options = {}) => /** @type {string} */ (/** @type {unknown} */ (git(cwd, args, { encoding: 'utf8', ...options }))).trim();
 
 /** Run git against a remote without letting a credential in its URL reach an error message. */
-async function gitRemote(cwd, args, url, options = {}) {
+async function gitRemote(/** @type {string} */ cwd, /** @type {string[]} */ args, /** @type {string} */ url, /** @type {import('node:child_process').ExecFileSyncOptions} */ options = {}) {
   const { redactGitRemoteUrl } = await loadSourceCore();
   try { return gitText(cwd, args, options); }
-  catch (error) {
-    const clean = value => String(value ?? '').replaceAll(url, redactGitRemoteUrl(url));
+  catch (thrown) {
+    const error = /** @type {Error & { code?: string, stderr?: Buffer }} */ (thrown);
+    const clean = (/** @type {unknown} */ value) => String(value ?? '').replaceAll(url, redactGitRemoteUrl(url));
     throw Object.assign(new Error(clean(error.stderr?.toString?.() || error.message)), { code: error.code === 'non_fast_forward' ? error.code : 'git_remote_failed' });
   }
 }
 
 /** Chunk-backed line/byte reader over a child stdout stream that rejects cleanly on EOF or error. */
-function createStreamReader(child, label) {
+function createStreamReader(/** @type {import('node:child_process').ChildProcessByStdio<import('node:stream').Writable, import('node:stream').Readable, null>} */ child, /** @type {string} */ label) {
+  /** @type {Buffer[]} */
   const chunks = [];
   let offset = 0;
   let total = 0;
   let ended = false;
+  /** @type {Error | null} */
   let streamError = null;
+  /** @type {(() => void)[]} */
   const waiters = [];
-  const wake = () => { while (waiters.length) waiters.shift()(); };
+  const wake = () => { while (waiters.length) /** @type {() => void} */ (waiters.shift())(); };
   child.stdout.on('data', chunk => { chunks.push(chunk); total += chunk.length; wake(); });
   child.stdout.on('end', () => { ended = true; wake(); });
   child.on('error', error => { streamError = error; ended = true; wake(); });
@@ -143,7 +155,7 @@ function createStreamReader(child, label) {
     ended = true;
     wake();
   });
-  const wait = () => new Promise(/** @param {(value?: any) => void} resolveWait */ (resolveWait, rejectWait) => {
+  const wait = () => new Promise(/** @param {(value?: undefined) => void} resolveWait */ (resolveWait, rejectWait) => {
     if (streamError) return rejectWait(streamError);
     if (ended) return rejectWait(fail('git_process_eof', `${label} closed unexpectedly`));
     waiters.push(() => {
@@ -162,7 +174,7 @@ function createStreamReader(child, label) {
     if (merged.length) chunks.push(merged);
     return merged;
   };
-  const take = n => {
+  const take = (/** @type {number} */ n) => {
     const buf = compact();
     const out = buf.subarray(0, n);
     if (n >= buf.length) { chunks.length = 0; offset = 0; total = 0; }
@@ -188,7 +200,7 @@ function createStreamReader(child, label) {
         await wait();
       }
     },
-    async readExact(length) {
+    async readExact(/** @type {number} */ length) {
       while (total < length) await wait();
       return take(length);
     },
@@ -199,8 +211,11 @@ function createStreamReader(child, label) {
  * A local Git object database: verified reads through persistent `git cat-file --batch` and
  * `--batch-check` processes, and loose-object writes (exact bytes, so signatures, annotated tags
  * and mergetags survive).
- * @param {any} cwd
- * @param {{ env?: any }} [options]
+ * @typedef {'commit' | 'tree' | 'blob' | 'tag'} GitType
+ * @typedef {Awaited<ReturnType<typeof openGitObjects>>} GitObjects
+ *
+ * @param {string} cwd
+ * @param {{ env?: NodeJS.ProcessEnv }} [options]
  */
 export async function openGitObjects(cwd, { env } = {}) {
   const gitOpts = env ? { env } : {};
@@ -214,9 +229,10 @@ export async function openGitObjects(cwd, { env } = {}) {
   const checkChild = spawn('git', ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { cwd, stdio: ['pipe', 'pipe', 'inherit'], ...gitOpts });
   const checkReader = createStreamReader(checkChild, 'git cat-file --batch-check');
 
-  /** @type {Promise<any>} */
+  /** @type {Promise<unknown>} */
   let readQueue = Promise.resolve();
-  const readObj = sha => (readQueue = readQueue.then(async () => {
+  /** @returns {Promise<{ type: GitType, body: Uint8Array } | null>} */
+  const readObj = (/** @type {string} */ sha) => /** @type {Promise<{ type: GitType, body: Uint8Array } | null>} */ (readQueue = readQueue.then(async () => {
     batchChild.stdin.write(`${sha}\n`);
     const header = await batchReader.readLine();
     if (header.endsWith(' missing')) return null;
@@ -224,49 +240,50 @@ export async function openGitObjects(cwd, { env } = {}) {
     const length = Number(size);
     const rawWithNl = await batchReader.readExact(length + 1);
     const body = new Uint8Array(rawWithNl.subarray(0, length));
-    if (gitObjectSha(type, body) !== sha) throw fail('git_object_hash_mismatch', `Local object ${sha} does not match its id`);
-    return { type, body };
+    if (gitObjectSha(/** @type {GitType} */ (type), body) !== sha) throw fail('git_object_hash_mismatch', `Local object ${sha} does not match its id`);
+    return { type: /** @type {GitType} */ (type), body };
   }));
 
-  const types = new Map(); // sha -> 'commit' | 'tree' | 'blob' | 'tag' | null
+  /** @type {Map<string, GitType | null>} */
+  const types = new Map();
   let checkQueue = Promise.resolve();
-  const checkMissing = shas => (checkQueue = checkQueue.then(async () => {
+  const checkMissing = (/** @type {string[]} */ shas) => (checkQueue = checkQueue.then(async () => {
     const unknown = [...new Set(shas)].filter(sha => SHA1_RE.test(sha) && !types.has(sha));
     if (!unknown.length) return;
     checkChild.stdin.write(unknown.join('\n') + '\n');
     for (const sha of unknown) {
       const line = await checkReader.readLine();
       const match = /^([0-9a-f]{40}) (commit|tree|blob|tag)$/u.exec(line);
-      types.set(sha, match ? match[2] : null);
+      types.set(sha, match ? /** @type {GitType} */ (match[2]) : null);
     }
   }));
 
   return {
     gitDir,
     objectsDir,
-    async read(sha, type) {
+    async read(/** @type {string} */ sha, /** @type {GitType=} */ type = undefined) {
       const object = await readObj(sha);
       if (!object || (type && object.type !== type)) throw fail('git_object_missing', `Local ${type ?? 'object'} ${sha} is missing`);
       return object.body;
     },
-    async readAny(sha) {
+    async readAny(/** @type {string} */ sha) {
       const object = await readObj(sha);
       if (!object) throw fail('git_object_missing', `Local object ${sha} is missing`);
       return object;
     },
     /** Whether `sha` is already known to be present locally. */
-    known: sha => Boolean(types.get(sha)),
+    known: (/** @type {string} */ sha) => Boolean(types.get(sha)),
     /** Type of `sha` in the local database, or null if absent. */
-    async typeOf(sha) {
+    async typeOf(/** @type {string} */ sha) {
       await checkMissing([sha]);
       return types.get(sha) ?? null;
     },
     /** Which of `shas` the local database holds (loose or packed, zero extra process spawns). */
-    async has(shas) {
+    async has(/** @type {string[]} */ shas) {
       await checkMissing(shas);
       return new Set(shas.filter(sha => Boolean(types.get(sha))));
     },
-    async write(type, sha, body) {
+    async write(/** @type {GitType} */ type, /** @type {string} */ sha, /** @type {Uint8Array} */ body) {
       if (types.get(sha)) return;
       const path = join(objectsDir, sha.slice(0, 2), sha.slice(2));
       if (!existsSync(path)) {
@@ -284,12 +301,18 @@ export async function openGitObjects(cwd, { env } = {}) {
   };
 }
 
+/** @typedef {import('@tendriller/core/source').SourceRepo} SourceRepo */
+/** The page log session a repository lives on. @typedef {Parameters<typeof import('@tendriller/core/source').createSourceRepo>[0]} RepoSession */
+
 /** Every ref of the repository (all pages). */
-async function allRefs(repo, prefix) {
+async function allRefs(/** @type {SourceRepo} */ repo, /** @type {string=} */ prefix = undefined) {
+  /** @type {Awaited<ReturnType<SourceRepo['refs']>>['refs'][number][]} */
   const refs = [];
+  /** @type {Awaited<ReturnType<SourceRepo['refs']>>['cursor'] | undefined} */
   let cursor;
   let defaultBranch = 'main';
   do {
+    /** @type {Awaited<ReturnType<SourceRepo['refs']>>} */
     const page = await repo.refs({ ...(prefix ? { prefix } : {}), ...(cursor ? { cursor } : {}) });
     defaultBranch = page.defaultBranch;
     refs.push(...page.refs);
@@ -300,11 +323,11 @@ async function allRefs(repo, prefix) {
 
 /**
  * Copy the commits/tags/trees/blobs reachable from `tips` and missing locally into the local database.
- * @param {any} repo
- * @param {any} objects
- * @param {any} tips
- * @param {any} cwd
- * @param {{ cloning?: boolean, env?: any, onProgress?: any }} [options]
+ * @param {SourceRepo} repo
+ * @param {GitObjects} objects
+ * @param {string[]} tips
+ * @param {string} cwd
+ * @param {{ cloning?: boolean, env?: NodeJS.ProcessEnv, onProgress?: (note: string) => void }} [options]
  */
 async function exportToLocal(repo, objects, tips, cwd, { cloning = false, env, onProgress } = {}) {
   const localTips = cloning
@@ -317,9 +340,9 @@ async function exportToLocal(repo, objects, tips, cwd, { cloning = false, env, o
   const result = await repo.exportGit({
     tips: wanted,
     exclude: localTips.filter(sha => held.has(sha)),
-    skip: sha => objects.known(sha),
-    has: shas => objects.has(shas),
-    write: async (type, sha, body) => {
+    skip: (/** @type {string} */ sha) => objects.known(sha),
+    has: (/** @type {string[]} */ shas) => objects.has(shas),
+    write: async (/** @type {GitType} */ type, /** @type {string} */ sha, /** @type {Uint8Array} */ body) => {
       await objects.write(type, sha, body);
       writtenObjects += 1;
       if (onProgress && writtenObjects % 50 === 0) onProgress(`Receiving objects: ${writtenObjects}`);
@@ -329,7 +352,7 @@ async function exportToLocal(repo, objects, tips, cwd, { cloning = false, env, o
 }
 
 /** Parse the target SHA and type of a raw Git annotated tag object. */
-function parseTagTarget(raw) {
+function parseTagTarget(/** @type {Uint8Array} */ raw) {
   const text = Buffer.from(raw).toString('utf8');
   const lines = text.split('\n');
   const obj = /^object ([0-9a-f]{40})$/u.exec(lines[0] ?? '');
@@ -339,22 +362,27 @@ function parseTagTarget(raw) {
 
 /**
  * Store local commits (and annotated tags) reachable from `sha` and move `ref`.
- * @param {any} repo
- * @param {any} objects
- * @param {any} cwd
- * @param {{ ref?: any, sha?: any, expectedOldSha?: any, force?: any, cas?: boolean, allowUnignored?: boolean, dryRun?: boolean, operationId?: any, env?: any, onProgress?: any }} options
+ * @param {SourceRepo} repo
+ * @param {GitObjects} objects
+ * @param {string} cwd
+ * @param {{ ref: string, sha: string, expectedOldSha?: string | null, force?: boolean, cas?: boolean, allowUnignored?: boolean, dryRun?: boolean, operationId?: string,
+ *   env?: NodeJS.ProcessEnv, onProgress?: (note: string) => void }} options
+ * @returns {Promise<Partial<import('@tendriller/core/source').SourcePushResult> & { dryRun?: boolean }>}
  */
 async function importFromLocal(repo, objects, cwd, {
   ref, sha, expectedOldSha, force, cas = false, allowUnignored = false, dryRun = false, operationId, env, onProgress,
 }) {
   const gitOpts = env ? { env } : {};
   const remoteAll = (await allRefs(repo)).refs.map(r => r.sha);
-  const candidates = [...new Set([expectedOldSha, ...remoteAll].filter(Boolean))];
+  const candidates = [...new Set(/** @type {string[]} */ ([expectedOldSha, ...remoteAll].filter(Boolean)))];
+  /** @type {Set<string>} */
   const heldCandidates = candidates.length ? await objects.has(candidates) : new Set();
   const known = candidates.filter(c => heldCandidates.has(c));
 
   // If `sha` is an annotated tag (or chain of tags), collect every tag object and peel to commit.
+  /** @type {{ sha: string, raw: Uint8Array }[]} */
   const tags = [];
+  /** @type {string | null} */
   let commitTip = sha;
   for (let depth = 0; depth < 8 && commitTip; depth++) {
     const t = await objects.typeOf(commitTip);
@@ -367,6 +395,7 @@ async function importFromLocal(repo, objects, cwd, {
   }
   tags.reverse();
 
+  /** @type {{ sha: string, raw: Uint8Array }[]} */
   const commits = [];
   if (commitTip) {
     const list = gitText(cwd, ['rev-list', '--topo-order', '--reverse', commitTip, ...(known.length ? ['--not', ...known] : [])], gitOpts);
@@ -382,7 +411,7 @@ async function importFromLocal(repo, objects, cwd, {
   if (dryRun) {
     // Validate commits, trees, path policy and fast-forward/CAS without mutating the page.
     const seenTrees = new Set();
-    const checkTree = async (treeSha, prefix = '') => {
+    const checkTree = async (/** @type {string} */ treeSha, prefix = '') => {
       if (seenTrees.has(treeSha)) return;
       seenTrees.add(treeSha);
       for (const entry of decodeGitTree(await objects.read(treeSha, 'tree'))) {
@@ -403,8 +432,8 @@ async function importFromLocal(repo, objects, cwd, {
 
   return repo.importGit({
     ref, newSha: sha, commits, tags, expectedOldSha: expectedOldSha ?? null, force, cas, allowUnignored, operationId,
-    loadTree: async treeSha => decodeGitTree(await objects.read(treeSha, 'tree')),
-    loadBlob: blobSha => objects.read(blobSha, 'blob'),
+    loadTree: async (/** @type {string} */ treeSha) => decodeGitTree(await objects.read(treeSha, 'tree')),
+    loadBlob: (/** @type {string} */ blobSha) => objects.read(blobSha, 'blob'),
   });
 }
 
@@ -415,11 +444,11 @@ async function importFromLocal(repo, objects, cwd, {
  * repository answers `unchanged` when the ref already holds the target).
  */
 const HELPER_RUN = crypto.randomUUID();
-const pushOperationId = (ref, oldSha, oldOpId, newSha) =>
+const pushOperationId = (/** @type {string} */ ref, /** @type {string | null} */ oldSha, /** @type {string | null} */ oldOpId, /** @type {string} */ newSha) =>
   `git-push-${createHash('sha256').update(`${ref}\0${oldSha ?? ''}\0${oldOpId ?? HELPER_RUN}\0${newSha}`).digest('hex').slice(0, 40)}`;
 
 /** Read the release entries from the exact commit Git is pushing. */
-export function readGitReleaseEntries(cwd, commitSha) {
+export function readGitReleaseEntries(/** @type {string} */ cwd, /** @type {string} */ commitSha) {
   let manifest;
   try { manifest = JSON.parse(gitText(cwd, ['show', `${commitSha}:${RELEASE_MANIFEST}`], { maxBuffer: 512 * 1024 })); }
   catch { throw fail('release_manifest_missing', `Commit ${commitSha} must contain a valid ${RELEASE_MANIFEST} to stage artifacts.`); }
@@ -427,7 +456,7 @@ export function readGitReleaseEntries(cwd, commitSha) {
     throw fail('release_manifest_invalid', 'The release manifest must declare 1 to 128 artifact entries.');
   }
   const keys = new Set();
-  return manifest.entries.map(entry => {
+  return /** @type {Record<string, unknown>[]} */ (manifest.entries).map(entry => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.key !== 'string' ||
         !RELEASE_ENTRY_KEY.test(entry.key) || keys.has(entry.key) || typeof entry.version !== 'string' || !entry.version ||
         (entry.commitSha !== undefined && entry.commitSha !== commitSha)) {
@@ -439,21 +468,31 @@ export function readGitReleaseEntries(cwd, commitSha) {
 }
 
 /** Git accepts a staging receipt once the signed release transaction has folded. */
+/** A log session, as far as staging uses it. @typedef {{ query(topic: string, input: unknown): Promise<unknown>, submit(input: unknown): Promise<unknown>, sync?(): Promise<unknown> }} StagingSession */
+/** An entry of `.chronolog/release.json`, tied to the pushed commit. @typedef {Record<string, unknown> & { commitSha: string }} ReleaseEntry */
+
+/** @param {StagingSession} session @param {string} stream @param {ReleaseEntry[]} entries */
 export async function stageGitRelease(session, stream, entries) {
   const { ReleaseChannelClient } = await import('@chronolog/pack');
   if (typeof ReleaseChannelClient !== 'function') throw fail('release_stage_unavailable', 'Install the release-channel Chronolog package to stage a release.');
   // The client calls only these three methods of a session.
   const release = new ReleaseChannelClient(/** @type {ConstructorParameters<typeof ReleaseChannelClient>[0]} */ (/** @type {unknown} */ ({
-    query: (topic, input) => session.query(topic, input),
-    submit: input => session.submit(input),
+    query: (/** @type {string} */ topic, /** @type {unknown} */ input) => session.query(topic, input),
+    submit: (/** @type {unknown} */ input) => session.submit(input),
     sync: async () => { await session.sync?.(); },
   })));
-  await release.stage(stream, entries);
+  await release.stage(stream, /** @type {Parameters<typeof release.stage>[1]} checked against the release schema by the client */ (/** @type {unknown} */ (entries)));
 }
 
 /**
  * `gitremote-helpers(7)` loop with `fetch`, `push` and `option` capabilities: objects move verbatim
  * between the local repository (`GIT_DIR`) and the page repository, verified by their Git ids.
+ *
+ * @param {{ remoteUrl: string, stdin: AsyncIterable<Buffer | string>, stdout: { write(text: string): unknown }, stderr: { write(text: string): unknown }, cwd?: string,
+ *   withTargetSession: (target: RemoteTarget, run: (session: RepoSession & StagingSession, meta?: { readOnly?: boolean, slug?: string | null, workspaceRoot?: string | null }) => Promise<void>) => Promise<unknown>,
+ *   onCloning?: (clone: { cwd: string, gitDir: string }) => unknown,
+ *   onPublish?: (push: { session: RepoSession & StagingSession, repo: SourceRepo, branch: string, commitSha: string }) => Promise<{ revision?: unknown, version?: unknown, url?: string } | null | undefined>,
+ *   onStage?: (push: { session: StagingSession, stream: string, entries: ReleaseEntry[] }) => unknown }} options
  */
 export async function runGitRemoteHelper({
   remoteUrl, stdin, stdout, stderr, withTargetSession, cwd = process.cwd(), onCloning, onPublish, onStage,
@@ -470,8 +509,8 @@ export async function runGitRemoteHelper({
       pending = Buffer.concat([pending, Buffer.from(value)]);
     }
   };
-  const batch = async first => { const lines = [first]; for (let l; (l = await readLine()); ) lines.push(l); return lines; };
-  const out = text => stdout.write(text);
+  const batch = async (/** @type {string} */ first) => { const lines = [first]; for (let l; (l = await readLine()); ) lines.push(l); return lines; };
+  const out = (/** @type {string} */ text) => stdout.write(text);
   const { createSourceRepo } = await loadSourceCore();
 
   const state = {
@@ -479,13 +518,13 @@ export async function runGitRemoteHelper({
     progress: false,
     cloning: false,
     dryRun: false,
-    pushOptions: new Set(),
-    cas: new Map(), // ref -> expectedSha | null
+    pushOptions: /** @type {Set<string>} */ (new Set()),
+    cas: /** @type {Map<string, string | null>} ref -> expectedSha */ (new Map()),
   };
-  const note = msg => { if (state.verbosity > 0) stderr.write(`remote: ${msg}\n`); };
-  const progress = msg => { if (state.progress && state.verbosity > 0) stderr.write(`remote: ${msg}\n`); };
+  const note = (/** @type {string} */ msg) => { if (state.verbosity > 0) stderr.write(`remote: ${msg}\n`); };
+  const progress = (/** @type {string} */ msg) => { if (state.progress && state.verbosity > 0) stderr.write(`remote: ${msg}\n`); };
 
-  const applyOption = line => {
+  const applyOption = (/** @type {string} */ line) => {
     const rest = line.slice('option '.length);
     const sp = rest.indexOf(' ');
     const name = sp >= 0 ? rest.slice(0, sp) : rest;
@@ -516,9 +555,11 @@ export async function runGitRemoteHelper({
   const target = parseTendrilRemoteUrl(remoteUrl);
   return withTargetSession(target, async (session, meta = {}) => {
     const repo = createSourceRepo(session, { topic: target.topic });
+    /** @type {GitObjects | undefined} */
     let objects;
     const local = async () => (objects ??= await openGitObjects(cwd));
-    const remoteRefs = new Map(); // name -> { sha, opId }
+    /** @type {Map<string, { sha: string | null, opId: string | null }>} by ref name */
+    const remoteRefs = new Map();
     let defaultBranch = 'main';
     let cloningPersisted = false;
     const maybePersistCloning = async () => {
@@ -562,7 +603,9 @@ export async function runGitRemoteHelper({
             continue;
           }
           const lines = await batch(line);
+          /** @type {string[]} */
           const specs = [];
+          /** @type {string | null} */
           let optionError = null;
           for (const entry of lines) {
             if (!entry.startsWith('option ')) {
@@ -617,7 +660,7 @@ export async function runGitRemoteHelper({
               const sha = gitText(cwd, ['rev-parse', '--verify', src]);
               const entries = stageStream ? readGitReleaseEntries(cwd, sha) : null;
               if (entries) {
-                const stream = await session.query('releases', { kind: 'stream', stream: stageStream });
+                const stream = /** @type {{ viewName?: unknown, entries?: unknown } | null | undefined} */ (await session.query('releases', { kind: 'stream', stream: stageStream }));
                 if (!stream || stream.viewName !== stageStream || !Array.isArray(stream.entries)) {
                   throw fail('release_stage_unavailable', 'This page needs a bound release-channel topic before staging.');
                 }
@@ -650,7 +693,7 @@ export async function runGitRemoteHelper({
                   if (propose) {
                     const ref = `refs/proposals/${branch}`;
                     const prior = remoteRefs.get(ref) ?? { sha: null, opId: null };
-                    const proposal = await repo.importGit({
+                    const proposal = await repo.importGit({ // the branch push stored the commits
                       ref, newSha: sha, expectedOldSha: prior.sha, cas: true,
                       operationId: pushOperationId(ref, prior.sha, prior.opId, sha),
                     });
@@ -659,15 +702,15 @@ export async function runGitRemoteHelper({
                     note(`Updated ${ref} to ${sha}.`);
                   }
                   if (entries) {
-                    try { await onStage({ session, stream: stageStream, entries }); }
+                    try { await /** @type {NonNullable<typeof onStage>} required above for a stage push */ (onStage)({ session, stream: /** @type {string} */ (stageStream), entries }); }
                     catch (cause) {
-                      throw Object.assign(new Error(`The branch advanced but staging failed for ${sha}: ${cause?.message ?? cause}`, { cause }), {
+                      throw Object.assign(new Error(`The branch advanced but staging failed for ${sha}: ${/** @type {Error | undefined} */ (cause)?.message ?? cause}`, { cause }), {
                         code: 'release_stage_failed',
                       });
                     }
                     note(`Staged ${sha} on ${stageStream}.`);
                   } else if (publish) {
-                    const pub = await onPublish({ session, repo, branch, commitSha: sha });
+                    const pub = await /** @type {NonNullable<typeof onPublish>} required above for a publish push */ (onPublish)({ session, repo, branch, commitSha: sha });
                     note(`Published branch '${branch}' (rev ${pub?.revision ?? pub?.version ?? '?'})${pub?.url ? ` -> ${pub.url}` : ''}`);
                   } else if (!propose) {
                     const pubStatus = await repo.publication({ branch }).catch(() => null);
@@ -679,7 +722,8 @@ export async function runGitRemoteHelper({
                 }
                 out(`ok ${dst}\n`);
               }
-            } catch (error) {
+            } catch (thrown) {
+              const error = /** @type {Error & { code?: string } | undefined} */ (thrown);
               stderr.write(`git-remote-tendril: ${dst}: ${error?.message ?? error}\n`);
               out(`error ${dst} ${String(error?.code ?? 'push_failed').replaceAll('\n', ' ')}\n`);
             }
@@ -694,13 +738,13 @@ export async function runGitRemoteHelper({
 }
 
 /**
- * @param {any} dir
- * @param {{ originUrl?: any, upstreamUrl?: any, workspaceRoot?: any }} [options]
+ * @param {string} dir
+ * @param {{ originUrl?: string, upstreamUrl?: string | null, workspaceRoot?: string | null }} [options]
  */
 export function configureSourceRemotes(dir, { originUrl, upstreamUrl = null, workspaceRoot = null } = {}) {
   if (!existsSync(join(dir, '.git'))) throw new Error('Open an existing Git checkout before configuring Tendril remotes.');
   const env = cleanGitEnv();
-  const setRemote = (name, url, { useVcs = false, includeConflicts = false } = {}) => {
+  const setRemote = (/** @type {string} */ name, /** @type {string} */ url, { useVcs = false, includeConflicts = false } = {}) => {
     try { git(dir, ['remote', 'remove', name], { env }); } catch { /* not configured */ }
     if (useVcs && /^https?:\/\//u.test(url)) {
       git(dir, ['remote', 'add', name, url], { env });
@@ -720,9 +764,9 @@ export function configureSourceRemotes(dir, { originUrl, upstreamUrl = null, wor
 
 /**
  * Materialize the page repository into an empty directory with standard Git tracking refs and remotes.
- * @param {any} session
- * @param {any} targetDir
- * @param {{ originUrl?: any, upstreamUrl?: any, workspaceRoot?: any, branch?: any }} [options]
+ * @param {RepoSession} session
+ * @param {string} targetDir
+ * @param {{ originUrl?: string, upstreamUrl?: string | null, workspaceRoot?: string | null, branch?: string | null }} [options]
  */
 export async function checkoutSourceToDirectory(session, targetDir, { originUrl, upstreamUrl = null, workspaceRoot = null, branch = null } = {}) {
   const dir = resolve(targetDir);
@@ -762,6 +806,7 @@ export async function checkoutSourceToDirectory(session, targetDir, { originUrl,
  * Two-way fast-forward mirror between the page repository and a Git remote (GitHub or any URL).
  * Never force-pushes; the recorded mirror URL never carries credentials.
  */
+/** @param {RepoSession} session @param {string} gitRemoteUrl @param {{ direction?: string, branch?: string, all?: boolean }} [options] */
 export async function mirrorSourceWithGitRemote(session, gitRemoteUrl, { direction = 'both', branch = undefined, all = false } = {}) {
   if (!['push', 'pull', 'both'].includes(direction)) throw new Error(`Invalid mirror direction: ${direction}. Use push, pull, or both.`);
   const { createSourceRepo, redactGitRemoteUrl } = await loadSourceCore();
@@ -773,6 +818,7 @@ export async function mirrorSourceWithGitRemote(session, gitRemoteUrl, { directi
   try {
     git(scratch, ['init', '-q', '--bare'], { env });
     const objects = await openGitObjects(scratch, { env });
+    /** @type {{ ref: string, pulledSha: string | null, pushedSha: string | null, latestSha: string | null }[]} */
     const mirrored = [];
     try {
       // Probe the remote up front so auth/network errors fail immediately instead of being swallowed.
@@ -789,7 +835,7 @@ export async function mirrorSourceWithGitRemote(session, gitRemoteUrl, { directi
         ? [...new Set([...localMap.keys(), ...remoteMap.keys()])].sort()
         : [`refs/heads/${targetBranch}`];
 
-      const localTips = refsToMirror.map(r => localMap.get(r)?.sha).filter(Boolean);
+      const localTips = /** @type {string[]} */ (refsToMirror.map(r => localMap.get(r)?.sha).filter(Boolean));
       if (localTips.length) {
         await exportToLocal(repo, objects, [...new Set(localTips)], scratch, { cloning: true, env });
         for (const ref of refsToMirror) {
@@ -802,7 +848,10 @@ export async function mirrorSourceWithGitRemote(session, gitRemoteUrl, { directi
         const localEntry = localMap.get(ref) ?? null;
         let localSha = localEntry?.sha ?? null;
         const remoteSha = remoteMap.get(ref) ?? null;
-        let pulledSha = null, pushedSha = null;
+        /** @type {string | null} */
+        let pulledSha = null;
+        /** @type {string | null} */
+        let pushedSha = null;
 
         if (direction !== 'push' && remoteSha && remoteSha !== localSha) {
           const tmpRef = `refs/remotes/mirror/${createHash('sha1').update(ref).digest('hex')}`;
@@ -826,7 +875,7 @@ export async function mirrorSourceWithGitRemote(session, gitRemoteUrl, { directi
             let localAhead = false;
             try { git(scratch, ['merge-base', '--is-ancestor', remoteSha, localSha], { env }); localAhead = true; } catch { localAhead = false; }
             if (direction === 'pull' || !localAhead) {
-              throw fail('non_fast_forward', `${redactGitRemoteUrl(gitRemoteUrl)} ${ref} (${remoteSha.slice(0, 10)}) and page (${localSha.slice(0, 10)}) have diverged. Merge locally first.`);
+              throw fail('non_fast_forward', `${redactGitRemoteUrl(gitRemoteUrl)} ${ref} (${remoteSha.slice(0, 10)}) and page (${/** @type {string} diverged, so the page has the ref */ (localSha).slice(0, 10)}) have diverged. Merge locally first.`);
             }
           }
         }
@@ -854,10 +903,12 @@ export async function mirrorSourceWithGitRemote(session, gitRemoteUrl, { directi
 }
 
 /** Simple `.gitignore` matcher for non-Git directory snapshots (`tendril source push`). */
-async function loadGitignoreMatcher(dir) {
+/** @returns {Promise<(rel: string, isDir: boolean) => boolean>} */
+async function loadGitignoreMatcher(/** @type {string} */ dir) {
   const path = join(dir, '.gitignore');
   if (!existsSync(path)) return () => false;
   const text = await readFile(path, 'utf8').catch(() => '');
+  /** @type {{ negated: boolean, dirOnly: boolean, re: RegExp }[]} */
   const rules = [];
   for (const raw of text.split(/\r?\n/u)) {
     const line = raw.trim();
@@ -883,11 +934,14 @@ async function loadGitignoreMatcher(dir) {
 }
 
 /** Walk a local page directory into `{ files, fileModes }`, skipping ignored, `.gitignore`d, and secret files. */
-export async function collectDirectorySourceFiles(dir, { allowUnignored = false } = {}) {
+export async function collectDirectorySourceFiles(/** @type {string} */ dir, { allowUnignored = false } = {}) {
   const { isIgnoredSourcePath, normalizeSourcePath } = await loadSourceCore();
   const gitignored = allowUnignored ? () => false : await loadGitignoreMatcher(dir);
-  const files = {}, fileModes = {};
-  const walk = async (cur, prefix = '') => {
+  /** @type {Record<string, Uint8Array>} */
+  const files = {};
+  /** @type {Record<string, '100755' | '120000'>} Git modes of links and executables */
+  const fileModes = {};
+  const walk = async (/** @type {string} */ cur, prefix = '') => {
     for (const entry of (await readdir(cur, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (/^\.git[. ]*$/iu.test(entry.name) || (!allowUnignored && isIgnoredSourcePath(rel))) continue;
@@ -910,6 +964,7 @@ export async function collectDirectorySourceFiles(dir, { allowUnignored = false 
  * Materialize the page repository's files into a plain directory without requiring the `git` binary.
  * Reads every entry via `createSourceRepo` (works anywhere Node or the standalone SEA binary runs).
  */
+/** @param {RepoSession} session @param {string} targetDir @param {{ branch?: string | null, ref?: string | null }} [options] */
 export async function exportSourceToDirectory(session, targetDir, { branch = null, ref = null } = {}) {
   const dir = resolve(targetDir);
   await mkdir(dir, { recursive: true });
@@ -924,9 +979,11 @@ export async function exportSourceToDirectory(session, targetDir, { branch = nul
   if (!commitSha) {
     return { directory: dir, ref: resolvedRef, branch: branch || summary.defaultBranch || 'main', commitSha: null, fileCount: 0, git: false };
   }
+  /** @type {string | null | undefined} */
   let cursor;
   let fileCount = 0;
   do {
+    /** @type {Awaited<ReturnType<typeof repo.tree>>} */
     const page = await repo.tree(commitSha, { ...(cursor ? { cursor } : {}), limit: 256 });
     for (const entry of page.files ?? []) {
       const rel = normalizeSourcePath(entry.path);
@@ -949,9 +1006,10 @@ export async function exportSourceToDirectory(session, targetDir, { branch = nul
 
 /**
  * Commit a local directory to the page repository (`tendril source push`).
- * @param {any} session
- * @param {any} dir
- * @param {{ message?: string, ref?: any, allowUnignored?: boolean, author?: any, skipIfUnchanged?: boolean, operationId?: any, onProgress?: any }} [options]
+ * @param {RepoSession} session
+ * @param {string} dir
+ * @param {{ message?: string, ref?: string, allowUnignored?: boolean, author?: Parameters<SourceRepo['commit']>[0]['author'], skipIfUnchanged?: boolean, operationId?: string,
+ *   onProgress?: Parameters<SourceRepo['commit']>[0]['onProgress'] | null }} [options]
  */
 export async function commitDirectoryToSource(session, dir, { message = 'Update Tendril source\n', ref, allowUnignored = false, author, skipIfUnchanged = true, operationId, onProgress = null } = {}) {
   const { createSourceRepo } = await loadSourceCore();

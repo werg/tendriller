@@ -98,18 +98,23 @@ test('multi-agent bus retains chat messages, backchannel activity and receipts a
   assert.equal(messageDelivery(feed.messages[0], feed), 'delivered', 'nor answer it on another agent\'s behalf');
 });
 
+/** @typedef {Partial<import('../../docs/tutorial/shared/helpers/agent-requests.mjs').AgentMessage>} Message */
+/** @typedef {Record<string, { state: import('../../docs/tutorial/shared/helpers/agent-requests.mjs').AgentLiveState['state'] }>} LiveMap */
+
 test('messageDelivery counts only receipts and replies from other signers', () => {
   const user = 'a'.repeat(3904), agent = 'b'.repeat(3904);
   const message = { author: user, operationId: 'm1' };
-  const feed = (receipts, /** @type {any[]} */ messages = [message]) => ({ messages, activity: [], receipts: { [`${user}:m1`]: receipts } });
+  // Partial messages and receipts: delivery reads their authors and references only
+  const feedOf = standIn => /** @type {import('../../docs/tutorial/shared/helpers/agent-requests.mjs').AgentFeed} */ (fake(standIn));
+  const feed = (receipts, messages = [message]) => feedOf({ messages, activity: [], receipts: { [`${user}:m1`]: receipts } });
   assert.equal(messageDelivery(message, feed([])), 'delivered');
   assert.equal(messageDelivery(message, feed([{ author: user, state: 'done' }])), 'delivered');
   assert.equal(messageDelivery(message, feed([{ author: agent, state: 'seen' }])), 'seen');
   assert.equal(messageDelivery(message, feed([{ author: agent, state: 'thinking' }])), 'thinking');
   assert.equal(messageDelivery(message, feed([{ author: agent, state: 'done' }])), 'answered');
-  assert.equal(messageDelivery(message, { messages: [message], receipts: {},
-    activity: [{ author: agent, inReplyTo: { author: user, operationId: 'm1' } }] }), 'answered', 'a backchannel reply answers too');
-  assert.equal(messageDelivery(message, feed([], [message, { author: user, inReplyTo: { author: user, operationId: 'm1' } }])), 'delivered');
+  assert.equal(messageDelivery(message, feedOf({ messages: [message], receipts: {},
+    activity: [{ author: agent, inReplyTo: { author: user, operationId: 'm1' } }] })), 'answered', 'a backchannel reply answers too');
+  assert.equal(messageDelivery(message, feed([], [message, /** @type {import('@tendriller/kit/helpers/agent-requests').AgentMessage} */ (fake({ author: user, inReplyTo: { author: user, operationId: 'm1' } }))])), 'delivered');
 });
 
 test('parseAddressing resolves @handles, @all and voice prefixes against the roster', () => {
@@ -135,15 +140,15 @@ test('shouldAgentRespond enforces primary step-back, secondary silence, @all, ex
       { id: 'ag_2', handle: 'reviewer', public_key: reviewerKey, is_primary: false },
     ],
   };
-  const general = { author: userKey, channel: 'chat', to: [], text: 'Hello' };
+  const general = /** @type {Message} */ ({ author: userKey, channel: 'chat', to: [], text: 'Hello' });
   assert.equal(shouldAgentRespond(general, { selfPublicKey: atlasKey, roster }), true);
   assert.equal(shouldAgentRespond(general, { selfPublicKey: reviewerKey, roster }), false);
 
-  const directSecondary = { author: userKey, channel: 'chat', to: [reviewerKey], text: '@reviewer help' };
+  const directSecondary = /** @type {Message} */ ({ author: userKey, channel: 'chat', to: [reviewerKey], text: '@reviewer help' });
   assert.equal(shouldAgentRespond(directSecondary, { selfPublicKey: atlasKey, roster }), false, 'primary steps back on direct secondary mention');
   assert.equal(shouldAgentRespond(directSecondary, { selfPublicKey: reviewerKey, roster }), true);
 
-  const broadcast = { author: userKey, channel: 'chat', to: ['*'], text: '@all chime in' };
+  const broadcast = /** @type {Message} */ ({ author: userKey, channel: 'chat', to: ['*'], text: '@all chime in' });
   assert.equal(shouldAgentRespond(broadcast, { selfPublicKey: atlasKey, roster }), true);
   assert.equal(shouldAgentRespond(broadcast, { selfPublicKey: reviewerKey, roster }), true);
 
@@ -153,8 +158,8 @@ test('shouldAgentRespond enforces primary step-back, secondary silence, @all, ex
   assert.equal(shouldAgentRespond({ ...directSecondary, hopCount: 5 }, { selfPublicKey: reviewerKey, roster }), false);
 
   // Backchannel delegation to secondary works when addressed, ignores unaddressed notes.
-  assert.equal(shouldAgentRespond({ author: atlasKey, channel: 'agents', to: [reviewerKey], hopCount: 1, text: 'audit' }, { selfPublicKey: reviewerKey, roster }), true);
-  assert.equal(shouldAgentRespond({ author: atlasKey, channel: 'agents', to: [], hopCount: 1, text: 'log' }, { selfPublicKey: reviewerKey, roster }), false);
+  assert.equal(shouldAgentRespond(/** @type {Message} */ ({ author: atlasKey, channel: 'agents', to: [reviewerKey], hopCount: 1, text: 'audit' }), { selfPublicKey: reviewerKey, roster }), true);
+  assert.equal(shouldAgentRespond(/** @type {Message} */ ({ author: atlasKey, channel: 'agents', to: [], hopCount: 1, text: 'log' }), { selfPublicKey: reviewerKey, roster }), false);
 });
 
 test('evaluateFailover suppresses offline/no-backup cases and triggers on stopped, offline threshold, or unacknowledged message', () => {
@@ -166,13 +171,13 @@ test('evaluateFailover suppresses offline/no-backup cases and triggers on stoppe
       { id: 'ag_2', handle: 'reviewer', public_key: reviewerKey, kind: 'workspace', is_primary: false },
     ],
   };
-  const backupOnline = { [atlasKey]: { state: 'offline' }, [reviewerKey]: { state: 'online' } };
+  const backupOnline = /** @type {LiveMap} */ ({ [atlasKey]: { state: 'offline' }, [reviewerKey]: { state: 'online' } });
   // Suppressed while browser is offline.
   assert.equal(evaluateFailover({ roster, liveMap: backupOnline, online: false, primaryOfflineSinceMs: 0, now: 60_000 }), null);
   // Suppressed when no backup is online.
-  assert.equal(evaluateFailover({ roster, liveMap: { [atlasKey]: { state: 'stopped' }, [reviewerKey]: { state: 'offline' } }, online: true }), null);
+  assert.equal(evaluateFailover({ roster, liveMap: /** @type {LiveMap} */ ({ [atlasKey]: { state: 'stopped' }, [reviewerKey]: { state: 'offline' } }), online: true }), null);
   // Fires immediately when primary explicitly stopped and backup is online.
-  const stopped = evaluateFailover({ roster, liveMap: { [atlasKey]: { state: 'stopped' }, [reviewerKey]: { state: 'online' } }, online: true });
+  const stopped = evaluateFailover({ roster, liveMap: /** @type {LiveMap} */ ({ [atlasKey]: { state: 'stopped' }, [reviewerKey]: { state: 'online' } }), online: true });
   assert.equal(stopped?.reason, 'stopped');
   assert.equal(stopped?.backup.handle, 'reviewer');
   // Fires on 12s unacknowledged message even before 30s offline threshold.
@@ -197,10 +202,11 @@ test('agent feed helper forwards one pinned query at the supplied immutable view
 });
 
 import { readFile, stat } from 'node:fs/promises';
-import { runRequestWorker as runRequestWorkerImpl } from '../../docs/tutorial/consumers/request-worker.mjs';
+import { runRequestWorker } from '../../docs/tutorial/consumers/request-worker.mjs';
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
+import { fake } from './helpers/fake.mjs';
 // `signal` may be left out.
-const runRequestWorker = /** @type {(...args: any[]) => ReturnType<typeof runRequestWorkerImpl>} */ (runRequestWorkerImpl);
+// any: deliberately partial workers
 
 const eventually = async (check, timeoutMs = 15000) => {
   const deadline = Date.now() + timeoutMs;
@@ -215,7 +221,7 @@ async function workerFiles(t) {
 }
 const checkpoint = async path => {
   try { return JSON.parse(await readFile(path, 'utf8')).value; }
-  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return null; throw error; }
 };
 const waitForCheckpoint = path => eventually(async () => {
   const value = await checkpoint(path);
@@ -436,7 +442,7 @@ test('a stale cursor rescans the snapshot, skips answered messages and keeps the
   const runUntilCheckpoint = async id => {
     await f.arrived(id);
     const stopped = new AbortController(), run = runRequestWorker(f.agent, { ...options, signal: stopped.signal });
-    const ended = assert.rejects(run, (/** @type {any} */ error) => {
+    const ended = assert.rejects(run, (/** @type {Error & { code?: string }} */ error) => {
       if (error !== stopped.signal.reason) t.diagnostic(error?.stack ?? String(error));
       return error === stopped.signal.reason;
     });
@@ -508,7 +514,7 @@ test('host base64url ML-DSA-65 roster keys normalize to complete hex keys for pr
   };
 
   // General unaddressed chat message matches primary agent even though roster uses base64url and session uses hex.
-  const general = { author: userHex, channel: 'chat', to: [], text: 'Good morning' };
+  const general = /** @type {Message} */ ({ author: userHex, channel: 'chat', to: [], text: 'Good morning' });
   assert.equal(shouldAgentRespond(general, { selfPublicKey: atlasHex, roster: hostRoster }), true);
   assert.equal(shouldAgentRespond(general, { selfPublicKey: reviewerHex, roster: hostRoster }), false);
 

@@ -1,18 +1,70 @@
 // Optional presentation controller for local owner opening, not a peer authoring gate.
 // Loaded when first needed: the connection view stays importable without the runtime (Node tests)
 const homeLink = () => import('@tendriller/core/home-link');
-const pageHome = async configuration => (await homeLink()).pageHome(configuration);
-const codeOf = error => String(error?.code ?? error?.message ?? error?.name ?? 'OPEN_FAILED');
+/** @typedef {import('@tendriller/core/log-admission').AdmissionState} AdmissionState */
+/**
+ * The parts of a session status the connection copy reads.
+ * @typedef {object} ConnectionStatus
+ * @property {{ readonly history?: unknown } | null} [extensions]
+ * @property {readonly { readonly reason?: unknown }[]} [interruptedFolds]
+ * @property {readonly unknown[]} [authorityCheckpointWarnings]
+ * @property {number} [connectedPeers]
+ * @property {string} [keyState]
+ * @property {boolean} [canAuthor]
+ * @property {boolean} [canAuthorData]
+ */
+/**
+ * The parts of the admission state the connection copy reads.
+ * @typedef {object} ConnectionAdmission
+ * @property {string | null} [phase]
+ * @property {unknown} [error]
+ * @property {unknown} [homeSharing]
+ * @property {unknown} [passkeyUnlock]
+ * @property {unknown} [homeUnlock]
+ * @property {boolean} [waitingForKeys]
+ * @property {boolean} [keysNeedMember]
+ * @property {number} [savedWrites]
+ * @property {readonly { readonly self?: boolean, readonly writer?: boolean }[]} [members]
+ */
+/**
+ * What the connection view shows.
+ * @typedef {object} ConnectionDescription
+ * @property {'opening' | 'key-required' | 'connected' | 'preview' | 'failed'} phase
+ * @property {string} title
+ * @property {string} [detail]
+ * @property {string | null} [admissionPhase]
+ * @property {boolean} [readOnly]
+ * @property {boolean} [homeUnlock]
+ * @property {boolean} [keysNeedMember]
+ * @property {number} [savedWrites]
+ * @property {string} [history]
+ * @property {boolean} [syncing]
+ * @property {boolean} [waitingForOlderKey]
+ */
+/** A description, with the one thing the person can do about it. @typedef {ConnectionDescription & { technical?: string, retry?: boolean, checkpointReplaced?: boolean, notice?: string, action?: { label: string, run(): unknown } }} ConnectionState */
+/** @typedef {Parameters<typeof import('@tendriller/core/home-link').requestHomeUnlock>[0] & Parameters<typeof observeAdmission>[0] & { readonly status?: ConnectionStatus, onStatus?(listener: (status: ConnectionStatus) => void): () => void }} ConnectionSession */
 
+const pageHome = async (/** @type {Parameters<typeof import('@tendriller/core/home-link').pageHome>[0]} */ configuration) => (await homeLink()).pageHome(configuration);
+const codeOf = (/** @type {unknown} */ error) => {
+  const thrown = /** @type {{ code?: unknown, message?: unknown, name?: unknown } | null | undefined} */ (error);
+  return String(thrown?.code ?? thrown?.message ?? thrown?.name ?? 'OPEN_FAILED');
+};
+
+/**
+ * @param {unknown} error
+ * @param {{ appName?: string }} [options]
+ * @returns {{ title: string, detail: string, technical: string, retry?: boolean, action?: 'sign-in' | 'reload' }}
+ */
 export function describeConnectionError(error, { appName = 'this app' } = {}) {
+  const thrown = /** @type {{ status?: unknown, message?: string } | null | undefined} */ (error);
   const code = codeOf(error), technical = code;
   if (code === 'session_expired')
     return { title: 'Sign in to sync', detail: `Your sign-in expired. Sign in again to open and sync ${appName} on this device.`, action: 'sign-in', technical };
-  if (['host_unreachable', 'host_timeout', 'host_unavailable', 'rate_limited', 'read_budget_exhausted', 'page_rate_limited', 'account_rate_limited'].includes(code) || error?.status === 429)
+  if (['host_unreachable', 'host_timeout', 'host_unavailable', 'rate_limited', 'read_budget_exhausted', 'page_rate_limited', 'account_rate_limited'].includes(code) || thrown?.status === 429)
     return { title: 'Waiting for the host', detail: 'The host could not be reached. Opening retries by itself; your local work stays on this device.', retry: true, technical };
   if (code === 'PAGE_LOG_MISSING')
     return { title: 'Waiting for the page owner', detail: `The owner of ${appName} needs to open this page once to set up its encrypted log and keys.`, retry: true, technical };
-  if (['browser_account_required', 'owner_required', 'unauthorized', 'AUTH_REQUIRED'].includes(code) || error?.status === 401)
+  if (['browser_account_required', 'owner_required', 'unauthorized', 'AUTH_REQUIRED'].includes(code) || thrown?.status === 401)
     return { title: 'Sign in to initialize this device', detail: `Open the signed ${appName} page with its actual owner/account session.`, action: 'reload', technical };
   if (['AUTHORITY_CACHE_MISSING', 'BOOTSTRAP_KEY_MISSING', 'APPLICATION_DEVICE_KEYS_MISSING'].includes(code))
     return { title: 'Restore this device’s retained setup', detail: 'Keep its private identity, bootstrap intent and original data keys. Never initialize replacement keys for an existing epoch.', technical };
@@ -24,7 +76,7 @@ export function describeConnectionError(error, { appName = 'this app' } = {}) {
     return { title: 'The local owner could not answer', detail: 'Retry attaching this profile. Original signed operations remain retained locally.', retry: true, technical };
   if (['OWNER_CAPABILITY_UNAVAILABLE', 'OWNER_STORAGE_UNSUPPORTED', 'QuotaExceededError'].includes(code))
     return { title: 'Local browser storage needs attention', detail: 'Use the supported Worker/IndexedDB storage without clearing this retained profile. Copy unsent drafts if storage is full.', technical };
-  return { title: 'This local session could not open', detail: error?.message ?? String(error), retry: true, technical };
+  return { title: 'This local session could not open', detail: thrown?.message ?? String(error), retry: true, technical };
 }
 
 /**
@@ -38,9 +90,9 @@ export function describeConnectionError(error, { appName = 'this app' } = {}) {
  * (`status.authorityCheckpointWarnings`) keeps its title and adds a `notice` (`checkpointReplaced`).
  */
 /**
- * @param {any} status
- * @param {any} [admission]
- * @returns {ReturnType<typeof describeConnected> & { checkpointReplaced?: boolean, notice?: string }}
+ * @param {ConnectionStatus | null | undefined} status
+ * @param {ConnectionAdmission | null} [admission]
+ * @returns {ConnectionDescription & { checkpointReplaced?: boolean, notice?: string }}
  */
 export function describeAdmissionStatus(status, admission = null) {
   const described = describeConnected(status, admission);
@@ -53,6 +105,11 @@ export function describeAdmissionStatus(status, admission = null) {
 /** What `describeAdmissionStatus` says beside a connected status when a checkpoint was dropped. */
 export const CHECKPOINT_REPLACED_NOTICE = 'A shortcut this device took to load the page’s members did not match the page’s history, so it read the history itself. Everything shown is checked; nothing was lost. Let the page’s admins know.';
 
+/**
+ * @param {ConnectionStatus | null | undefined} status
+ * @param {ConnectionAdmission | null} admission
+ * @returns {ConnectionDescription}
+ */
 function describeConnected(status, admission) {
   const described = describeAccess(status, admission);
   const history = typeof status?.extensions?.history === 'string' ? status.extensions.history : null;
@@ -67,30 +124,33 @@ function describeConnected(status, admission) {
 }
 
 /** A member waiting for keys only a member can share: where its writes are, in plain words. */
-function savedWritesText(count) {
+function savedWritesText(/** @type {number} */ count) {
   const saved = count === 1 ? 'Your change is saved on this device. It is sent' : count > 1 ? `Your ${count} changes are saved on this device. They are sent` : 'What you add is saved on this device. It is sent';
   return `${saved} when someone with access to this page opens it, and you see the rest of the page then.`;
 }
 
-function waitingProgress(status, admission) {
+function waitingProgress(/** @type {ConnectionStatus | null | undefined} */ status, /** @type {ConnectionAdmission | null} */ admission) {
   if (admission?.error) return ' The latest access check could not finish. Keep this page open while it tries again.';
   if (status?.connectedPeers === 0) return ' No page device or agent is connected to this browser yet.';
   return '';
 }
 
+/**
+ * @param {ConnectionStatus | null | undefined} status
+ * @param {ConnectionAdmission | null} admission
+ * @returns {ConnectionDescription}
+ */
 function describeAccess(status, admission) {
   const phase = admission?.phase ?? null;
-  if (phase === 'waiting-admission') {
+  if (admission && phase === 'waiting-admission') {
     const detail = admission.homeSharing ? 'Open Devices and access to unlock this Tendril with your Home.'
       : admission.passkeyUnlock ? 'Open Devices and access to use your passkey on this browser.'
       : 'Keep an admitted device or the page’s agent online to approve this browser and share the page key. The page opens automatically when access arrives.';
     return {phase:'key-required', admissionPhase:phase, title:'Waiting for device access', detail: detail + waitingProgress(status, admission)};
   }
   if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses paranoid mode. An administrator must approve this browser in Devices and access on an admitted device.' + waitingProgress(status, admission) };
-  if (phase === 'waiting-keys' && admission.homeUnlock) return { phase: 'key-required', admissionPhase: phase, homeUnlock: true, title: 'Open this page with your Home', detail: 'This browser is signed in to your account. Your Home holds this page’s key and opens it here, even when no other device is online.' };
-  if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser was approved. Keep an admitted device or agent that holds the key online so it can share the key.' + waitingProgress(status, admission) };
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
-  if ((!phase || phase === 'admitted') && (admission?.waitingForKeys === true || status?.keyState === 'missing-keys' || status?.phase === 'awaiting-keys' || status?.keyState === 'pending-unseal')) {
+  if ((!phase || phase === 'admitted') && (admission?.waitingForKeys === true || status?.keyState === 'missing-keys')) {
     if (admission?.homeUnlock) return { phase: 'key-required', admissionPhase: 'waiting-keys', homeUnlock: true, title: 'Open this page with your Home', detail: 'This browser is signed in to your account. Your Home holds this page’s key and opens it here, even when no other device is online.' };
     // No key can come without a member: say what happens to this person's work, plainly
     if (admission?.keysNeedMember) return { phase: 'key-required', admissionPhase: 'waiting-keys', keysNeedMember: true, savedWrites: admission.savedWrites ?? 0,
@@ -103,7 +163,7 @@ function describeAccess(status, admission) {
   if (phase === 'admitted' && ((self && self.writer === false) || status?.canAuthorData === false)) {
     return { phase: 'connected', admissionPhase: phase, readOnly: true, title: 'Read-only access', detail: 'This browser is admitted with read-only access. It can read and sync locally, but cannot save new edits.' };
   }
-  if (!phase && status?.canAuthor === false && status?.keyState !== 'ready' && status?.keyState !== 'public') {
+  if (!phase && status?.canAuthor === false && status?.keyState !== 'ready') {
     return { phase: 'key-required', title: 'Device attached; waiting for admission', detail: 'An online admitted device or agent that holds the page keys admits this device automatically (or an administrator device approves it in paranoid mode). Other admitted devices can keep writing; account access alone cannot decrypt data.' };
   }
   return { phase: 'connected', ...(phase ? { admissionPhase: phase } : {}), title: 'Local session ready', detail: 'Save can store signed work with zero peers. Network delivery is separate.' };
@@ -111,47 +171,61 @@ function describeAccess(status, admission) {
 
 /**
  * Subscribe before reading the initial snapshot so a delayed reply cannot undo a live change.
- * @param {any} session
- * @param {any} listener
- * @param {(...args: any[]) => any} [onError]
+ * @param {{ readonly extensions?: { subscribe?(listener: (message: unknown) => void): (() => unknown) | void, call?(method: string, args: unknown[]): Promise<unknown> } }} session
+ * @param {(state: AdmissionState) => unknown} listener
+ * @param {(error: unknown) => unknown} [onError]
+ * @returns {() => void}
  */
 export function observeAdmission(session, listener, onError = () => {}) {
   let live = false, closed = false;
-  const stop = session.extensions?.subscribe?.(message => {
+  const stop = session.extensions?.subscribe?.(value => {
+    const message = /** @type {{ topic?: string, state?: AdmissionState } | null | undefined} */ (value);
     if (!closed && message?.topic === 'admission' && message.state) {
       live = true;
       listener(message.state);
     }
   });
   if (!live) void session.extensions?.call?.('admission.state', []).then(snapshot => {
-    if (!live && !closed) listener(snapshot);
+    if (!live && !closed) listener(/** @type {AdmissionState} */ (snapshot));
   }).catch(error => { if (!live && !closed) onError(error); });
   return () => { closed = true; stop?.(); };
 }
 
 /**
- * @param {{ configuration?: any, connect?: any, onState?: (...args: any[]) => any, appName?: string }} options
+ * @template {object} C What `connect` attaches: a session, or `{ session }`.
+ * @param {{
+ *   configuration: { readonly page_url?: string, readonly pageId?: string },
+ *   connect: (options: { signal: AbortSignal, onRetry: (retry: { delayMs: number, error: unknown }) => void, onProgress: (progress: { elapsedMs: number, stage?: string }) => void }) => C | Promise<C>,
+ *   onState?: (state: Readonly<ConnectionState>) => unknown,
+ *   appName?: string,
+ * }} options
  */
 export function createOwnerConnection({ configuration, connect, onState = () => {}, appName = 'this app' }) {
   if (typeof connect !== 'function') throw TypeError('Supply the real retained owner attachment function');
-  const lifetime = new AbortController(); let opening, closed = false, stopStatus = () => {}, stopAdmission = () => {};
-  let state = { phase: 'opening', title: 'Opening this device…', detail: 'Retained local identity and storage open before background discovery.' };
-  const emit = value => { if (closed) return; state = Object.freeze(value); try { onState(state); } catch {} };
+  const lifetime = new AbortController();
+  /** @type {Promise<C | void> | undefined} */ let opening;
+  let closed = false;
+  /** @type {() => unknown} */ let stopStatus = () => {};
+  /** @type {() => unknown} */ let stopAdmission = () => {};
+  /** @type {Readonly<ConnectionState>} */ let state = { phase: 'opening', title: 'Opening this device…', detail: 'Retained local identity and storage open before background discovery.' };
+  const emit = (/** @type {ConnectionState} */ value) => { if (closed) return; state = Object.freeze(value); try { onState(state); } catch {} };
+  /** @returns {Promise<C | void>} */
   function start() {
     if (closed) return Promise.reject(lifetime.signal.reason);
     if (opening) return opening;
-    const hostedPageId = globalThis.tendril?.identity?.page ?? globalThis.__TENDRIL__?.id ?? null;
-    const authorizedOrigin = globalThis.location?.origin === new URL(configuration.page_url).origin
+    const page = /** @type {Partial<Window>} */ (/** @type {unknown} */ (globalThis));
+    const hostedPageId = page.tendril?.identity?.page ?? page.__TENDRIL__?.id ?? null;
+    const authorizedOrigin = globalThis.location?.origin === new URL(/** @type {string} */ (configuration.page_url)).origin
       || Boolean(configuration?.pageId && hostedPageId === configuration.pageId);
     if (!authorizedOrigin) { emit({ phase: 'preview', title: 'Layout preview only', detail: 'Open the signed page at its authorized origin for actual local storage and enrollment.' }); return Promise.resolve(); }
     emit({ phase: 'opening', title: 'Opening this device…', detail: 'A native participant or peer is not a prerequisite.' });
     opening = (async () => {
       try {
         // Pass `onRetry` to `openBrowserOwner`: transient failures retry by themselves.
-        const onRetry = ({ delayMs, error }) => emit({ phase: 'opening', title: 'Waiting for the host',
+        const onRetry = (/** @type {{ delayMs: number, error: unknown }} */ { delayMs, error }) => emit({ phase: 'opening', title: 'Waiting for the host',
           detail: `Opening retries in ${Math.ceil(delayMs / 1000)} s. Your local work stays on this device.`, technical: codeOf(error) });
         // Surface first-open encrypted log creation immediately, and long opens (large history folds) after 10 s
-        const onProgress = ({ elapsedMs, stage }) => {
+        const onProgress = (/** @type {{ elapsedMs: number, stage?: string }} */ { elapsedMs, stage }) => {
           if (stage === 'creating-log') {
             emit({ phase: 'opening', title: 'Setting up your encrypted page…',
               detail: 'Creating your private page log and keys on this device. This only happens once.' });
@@ -161,11 +235,14 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
             detail: `Loading this page’s history on this device (${Math.round(elapsedMs / 1000)} s). It continues by itself.` });
         };
         const connected = await connect({ signal: lifetime.signal, onRetry, onProgress }); lifetime.signal.throwIfAborted();
-        const session = connected?.session ?? connected;
-        let lastStatus = session?.status, admission = null;
+        const session = /** @type {ConnectionSession} */ (/** @type {{ session?: unknown } | null | undefined} */ (connected)?.session ?? connected);
+        let lastStatus = session?.status;
+        /** @type {AdmissionState | null} */ let admission = null;
         let awaitingAdmission = typeof session?.extensions?.call === 'function';
         // A page linked to the owner's Home: one click opens it through Home (a pop-up, so on a click)
-        let home, homeAsk, homeError = null;
+        /** @type {Awaited<ReturnType<typeof pageHome>> | undefined} */ let home;
+        /** @type {ReturnType<typeof import('@tendriller/core/home-link').requestHomeUnlock> | null | undefined} */ let homeAsk;
+        /** @type {string | null} */ let homeError = null;
         const openWithHome = async () => {
           home ??= await pageHome(configuration).catch(() => null);
           if (!home) { homeError = 'Open your Home on this device first, then try again.'; render(); return; }
@@ -173,9 +250,9 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
           homeAsk?.close();
           homeAsk = requestHomeUnlock(session, home.homeUrl, { pageId: home.pageId, onState: phase => {
             homeError = null;
-            emit({ ...describeAdmissionStatus(lastStatus, admission), detail: { opening: 'Opening your Home…', 'waiting-approval': 'Confirm in the Home window.', checking: 'Opening the page keys…' }[phase] ?? state.detail });
+            emit({ ...describeAdmissionStatus(lastStatus, admission), detail: { opening: 'Opening your Home…', 'waiting-approval': 'Confirm in the Home window.', checking: 'Opening the page keys…' }[/** @type {'opening' | 'waiting-approval' | 'checking'} */ (phase)] ?? state.detail });
           } });
-          try { await homeAsk.ready; homeError = null; } catch (error) { homeError = error?.message || 'Home could not open this page.'; render(); } finally { homeAsk = null; }
+          try { await homeAsk.ready; homeError = null; } catch (error) { homeError = /** @type {Error | null | undefined} */ (error)?.message || 'Home could not open this page.'; render(); } finally { homeAsk = null; }
         };
         const render = () => {
           if (awaitingAdmission) return;
@@ -201,7 +278,7 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
             ...copy,
             phase: 'failed',
             ...(copy.retry ? { action: { label: 'Retry this local attachment', run: start } }
-              : copy.action === 'sign-in' ? { action: { label: 'Sign in', run: () => location.assign(globalThis.tendril?.local?.signInUrl ?? location.href) } }
+              : copy.action === 'sign-in' ? { action: { label: 'Sign in', run: () => location.assign(page.tendril?.local?.signInUrl ?? location.href) } }
               : copy.action === 'reload' ? { action: { label: 'Reload and sign in', run: () => location.reload() } }
                 : { action: undefined }),
           });

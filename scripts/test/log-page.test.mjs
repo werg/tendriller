@@ -16,6 +16,10 @@ import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs'
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
 import { pageLogHost } from './page-log-fixture.mjs';
+import { fake } from './helpers/fake.mjs';
+
+/** The label Chronolog gives a domain a page log declares. @param {object} domain */
+const labelOf = domain => domainLabel(/** @type {Parameters<typeof domainLabel>[0]} */ (domain));
 
 test('fresh public access is set in one authority request and survives a cold reopen', async t => {
   const host = pageHost();
@@ -80,18 +84,18 @@ test('the owner creates the page log, a second device of the account joins, a vi
   // A visitor without an account opens outside the log and joins with an invite link
   const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0 });
   assert.equal(visitor.app.isMember(), false);
-  const /** @type {any} */ ownerAdmission = admissionExtensions(first.app);
-  const /** @type {any} */ visitorAdmission = admissionExtensions(visitor.app, { onJoined: visitor.bindTopics });
+  const ownerAdmission = admissionExtensions(first.app);
+  const visitorAdmission = admissionExtensions(visitor.app, { onJoined: visitor.bindTopics });
   assert.equal((await visitorAdmission.methods['admission.state']()).phase, 'waiting-admission');
-  const /** @type {any} */ invite = await ownerAdmission.methods['admission.invite']({ role: 'reader', binding: { kind: 'open' } });
+  const invite = await ownerAdmission.methods['admission.invite']({ role: 'reader', binding: { kind: 'open' } });
   assert.match(invite.fragment, /^invite=[0-9a-f]{64}$/u);
-  const /** @type {any} */ listed = await ownerAdmission.methods['admission.state']();
+  const listed = await ownerAdmission.methods['admission.state']();
   assert.equal(listed.invites.find(i => i.inviteId === invite.inviteId)?.role, 'reader');
-  const /** @type {any} */ joinedState = await visitorAdmission.methods['admission.redeem'](invite.fragment);
+  const joinedState = await visitorAdmission.methods['admission.redeem'](invite.fragment);
   assert.equal(joinedState.phase, 'admitted');
   assert.ok(visitor.app.isReader() && !visitor.app.isWriter());
   // The devices view's role words map to the log's: an administrator invite admits an admin
-  const /** @type {any} */ adminInvite = await ownerAdmission.methods['admission.invite']({ role: 'administrator', binding: { kind: 'open' } });
+  const adminInvite = await ownerAdmission.methods['admission.invite']({ role: 'administrator', binding: { kind: 'open' } });
   assert.equal(adminInvite.role, 'administrator');
   await handKeys(first);
   await visitor.app.sync();
@@ -113,14 +117,15 @@ test('the owner creates the page log, a second device of the account joins, a vi
 
 test('a topic that names a domain folds in a domain of its own, with the page\'s key', { timeout: 120_000 }, async () => {
   const split = { notes: topics.notes, board: { ...topics.notes, domain: 'side' } };
-  assert.deepEqual(pageLogDomains(/** @type {any} */ ({ topics: split, privateLog: false })).map((/** @type {any} */ d) => [d.domain, domainLabel(d), d.isDefaultDomain, d.topics]),
+  assert.deepEqual(pageLogDomains(fake({ topics: split, privateLog: false })).map((d) => [d.domain, labelOf(d), d.isDefaultDomain, d.topics]),
     [['app', 'public', true, ['notes', 'source']], ['side', 'public', false, ['board']]]);
-  assert.deepEqual(pageLogDomains({ topics: split, privateLog: true, group: 'k'.repeat(32) }).map((/** @type {any} */ d) => domainLabel(d)), ['k'.repeat(32), 'k'.repeat(32)]);
+  assert.deepEqual(pageLogDomains({ topics: split, privateLog: true, group: 'k'.repeat(32) }).map((d) => labelOf(d)), ['k'.repeat(32), 'k'.repeat(32)]);
   // A public page's key group keeps its topics out of the public domain
-  assert.deepEqual(pageLogDomains(/** @type {any} */ ({ topics: { notes: topics.notes, ballots: topics.notes }, privateLog: false, groups: { ballots: { label: 'ballots', topics: ['ballots'] } }, groupIds: { ballots: 'b'.repeat(64) } }))
-    .map((/** @type {any} */ d) => [d.domain, domainLabel(d), d.topics]), [['app', 'public', ['notes', 'source']], ['g-ballots', 'b'.repeat(64), ['ballots']]]);
+  assert.deepEqual(pageLogDomains(fake({ topics: { notes: topics.notes, ballots: topics.notes }, privateLog: false, groups: { ballots: { label: 'ballots', topics: ['ballots'] } }, groupIds: { ballots: 'b'.repeat(64) } }))
+    .map((d) => [d.domain, labelOf(d), d.topics]), [['app', 'public', ['notes', 'source']], ['g-ballots', 'b'.repeat(64), ['ballots']]]);
   for (const domain of ['app', 'g-x', 'Side', '', 7]) {
-    assert.throws(() => pageLogDomains(/** @type {any} */ ({ topics: { ...split, board: { ...split.board, domain } }, privateLog: false })), { code: 'PAGE_LOG_DOMAIN_INVALID' });
+    // any: deliberately invalid domain names
+    assert.throws(() => pageLogDomains(/** @type {any} any: deliberately invalid, a domain that is no name */ ({ topics: { ...split, board: { ...split.board, domain } }, privateLog: false })), { code: 'PAGE_LOG_DOMAIN_INVALID' });
   }
 
   for (const privateLog of [false, true]) {
@@ -150,7 +155,7 @@ test('page topics use the pinned batch API for every nonempty list and report th
     },
   };
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const bind = names => bindPageTopics(/** @type {any} */ ({ session: /** @type {any} */ (session), genesis: /** @type {any} */ ({ domains: [] }) }), {
+  const bind = names => bindPageTopics(fake({ session: session, genesis: { domains: [] } }), {
     cas, imports, topics: Object.fromEntries(names.map(name => [name, { module: 'app/notes' }])),
   });
   assert.equal(await bind([]), 0);
@@ -160,17 +165,22 @@ test('page topics use the pinned batch API for every nonempty list and report th
 });
 
 test('pageSettlement: a test host\'s windows (`settlementWindows`) replace the default; the page\'s own windows still win; an owners page never takes them', () => {
-  const anchorKeyHex = 'ab'.repeat(16), windowsOf = ({ slackMs, intervalMs }) => ({ slackMs, intervalMs });
+  const anchorKeyHex = 'ab'.repeat(16), windowsOf = (/** @type {ReturnType<typeof pageSettlement>} */ policy) => {
+    assert.ok(typeof policy === 'object' && 'slackMs' in policy && 'intervalMs' in policy);
+    return { slackMs: policy.slackMs, intervalMs: policy.intervalMs };
+  };
   // A deployed host names no windows: five minutes
-  assert.deepEqual(windowsOf(/** @type {any} */ (pageSettlement({ anchorKeyHex, finality: 'host' }))), PAGE_HOST_SETTLEMENT);
-  const test = { anchorKeyHex, finality: 'host', settlementWindows: { slackMs: 30_000, intervalMs: 1_000 } };
-  const /** @type {any} */ policy = pageSettlement(/** @type {any} */ (test));
+  assert.deepEqual(windowsOf((pageSettlement({ anchorKeyHex, finality: 'host' }))), PAGE_HOST_SETTLEMENT);
+  const test = { anchorKeyHex, finality: /** @type {const} */ ('host'), settlementWindows: { slackMs: 30_000, intervalMs: 1_000 } };
+  const policy = pageSettlement(test);
   assert.deepEqual(windowsOf(policy), { slackMs: 30_000, intervalMs: 1_000 });
+  assert.ok(typeof policy === 'object' && 'signers' in policy);
   assert.deepEqual(policy.signers.keys, [anchorKeyHex]);
-  assert.deepEqual(windowsOf(/** @type {any} */ (pageSettlement(/** @type {any} */ (test), { slackMs: 3_000 }))), { slackMs: 3_000, intervalMs: 1_000 });
+  assert.deepEqual(windowsOf((pageSettlement(test, { slackMs: 3_000 }))), { slackMs: 3_000, intervalMs: 1_000 });
   // Only whole-number windows count
-  assert.deepEqual(windowsOf(/** @type {any} */ (pageSettlement(/** @type {any} */ ({ ...test, settlementWindows: { slackMs: '1', intervalMs: 0.5 } })))), PAGE_HOST_SETTLEMENT);
-  assert.notEqual(/** @type {any} */ (pageSettlement({ ...test, finality: 'owners' })).slackMs, 30_000);
+  assert.deepEqual(windowsOf((pageSettlement(/** @type {any} any: deliberately invalid windows */ ({ ...test, settlementWindows: { slackMs: '1', intervalMs: 0.5 } })))), PAGE_HOST_SETTLEMENT);
+  const owners = pageSettlement({ ...test, finality: 'owners' });
+  assert.notEqual(typeof owners === 'object' && 'slackMs' in owners ? owners.slackMs : undefined, 30_000);
 });
 
 test('pageRunOptions: a page adds its run lane and a lazy proof verifier to whom it believes, and loads nothing', () => {
@@ -198,8 +208,9 @@ test('pageDerive: a submitter runs and signs its own commands; every device take
   assert.equal(policy.mode, 'trust', 'it runs what nobody claimed: it never waits for another device');
   assert.equal(policy.threshold, 1);
   assert.equal(policy.trustedSigners, '*');
-  for (const gone of ['attest', 'administrators', 'trust-me']) assert.throws(() => pageDerive(gone), { code: 'PAGE_LOG_DERIVE_INVALID' });
-  const own = { policy: { mode: 'execute' } };
+  // any: derive settings the page log no longer takes
+  for (const gone of ['attest', 'administrators', 'trust-me']) assert.throws(() => pageDerive(/** @type {any} any: deliberately invalid, a removed setting */ (gone)), { code: 'PAGE_LOG_DERIVE_INVALID' });
+  const own = { policy: { mode: /** @type {const} */ ('execute') } };
   assert.equal(pageDerive(own), own);
   // Actually open a page log with derive: 'submitters' so Chronolog's captureLogDeriveOptions accepts it!
   const host = pageHost();
@@ -210,11 +221,11 @@ test('pageDerive: a submitter runs and signs its own commands; every device take
 test('an email invite from the page: the host binds the address, and the invited account joins with the invite\'s role', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const /** @type {any} */ owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
-  const /** @type {any} */ ownerAdmission = admissionExtensions(owner.app, { inviteEmail: owner.inviteEmail });
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  const ownerAdmission = admissionExtensions(owner.app, { inviteEmail: owner.inviteEmail });
   await assert.rejects(ownerAdmission.methods['admission.invite']({ role: 'reader', binding: { kind: 'email', email: 'nope' } }), { code: 'ADMISSION_EMAIL_INVALID' });
-  await assert.rejects(/** @type {any} */ (admissionExtensions(owner.app).methods)['admission.invite']({ binding: { kind: 'email', email: 'boss@acme.test' } }), { code: 'ADMISSION_EMAIL_UNAVAILABLE' });
-  const /** @type {any} */ invite = await ownerAdmission.methods['admission.invite']({ role: 'reader', binding: { kind: 'email', email: 'Boss@Acme.test' } });
+  await assert.rejects((admissionExtensions(owner.app).methods)['admission.invite']({ binding: { kind: 'email', email: 'boss@acme.test' } }), { code: 'ADMISSION_EMAIL_UNAVAILABLE' });
+  const invite = await ownerAdmission.methods['admission.invite']({ role: 'reader', binding: { kind: 'email', email: 'Boss@Acme.test' } });
   assert.deepEqual(invite.binding, { kind: 'email', email: 'boss@acme.test' });
   assert.equal(host.emailBindings.get(invite.inviteId), 'boss@acme.test');
   // The link opens through the service's invite route, the secret in the fragment
@@ -225,7 +236,7 @@ test('an email invite from the page: the host binds the address, and the invited
   const boss = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:boss'), builtins, syncIntervalMs: 0 });
   assert.equal(boss.joined, false);
   assert.equal(boss.app.isMember(), false);
-  const /** @type {any} */ joined = await admissionExtensions(boss.app, { onJoined: boss.bindTopics }).methods['admission.redeem'](invite.fragment);
+  const joined = await admissionExtensions(boss.app, { onJoined: boss.bindTopics }).methods['admission.redeem'](invite.fragment);
   assert.equal(joined.phase, 'admitted');
   assert.ok(boss.app.isReader() && !boss.app.isWriter(), 'the invite\'s role, not the default writer role of a signed-in account');
   for (const s of [boss, owner]) await s.app.close();
@@ -273,15 +284,15 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['from the agent']);
   assert.deepEqual(guest.app.topic('journal'), []);
   // The owner's devices view of groups; widening the journal to the guest's account
-  const /** @type {any} */ ext = groupExtensions(owner.app);
-  const /** @type {any} */ status = ext.methods['groups.status']();
+  const ext = groupExtensions(owner.app);
+  const status = ext.methods['groups.status']();
   assert.deepEqual(status.map(g => [g.id === 'default' ? 'default' : 'group', g.label, g.held, g.exists]), [['default', 'page', true, true], ['group', 'journal', true, true]]);
-  assert.equal(/** @type {any} */ (groupExtensions(agent.app).methods)['groups.status']().find(g => g.label === 'journal').held, false);
-  const /** @type {any} */ seen = ext.methods['groups.visibility']('journal');
+  assert.equal((groupExtensions(agent.app).methods)['groups.status']().find(g => g.label === 'journal').held, false);
+  const seen = ext.methods['groups.visibility']('journal');
   assert.equal(seen.canRead, true);
   assert.deepEqual(seen.members.map(m => [m.self, m.owner, m.agent]), [[true, true, false]], 'only the owner device holds it');
   assert.equal(ext.methods['groups.visibility']('notes').everyone, true);
-  const /** @type {any} */ outside = groupExtensions(guest.app).methods['groups.visibility']('journal');
+  const outside = groupExtensions(guest.app).methods['groups.visibility']('journal');
   assert.equal(outside.canRead, false);
   assert.deepEqual(outside.members, [], 'a viewer outside the group learns nothing about its holders');
   // One device, by its key's fingerprint (a whole key fits no policy entry): the friend's phone, not its laptop
@@ -378,7 +389,7 @@ test('an agent granted host:manage is an admin on the log and delivers the page 
   await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the agent' } })).finalized();
   // The agent joins with its own identity, attested as its agent account
   const agentIdentity = createLogIdentity();
-  const agent = await openLogPage(/** @type {any} */ ({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
+  const agent = await openLogPage(({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
     identity: agentIdentity, ...host.agentRoutes('a1') }));
   assert.equal(agent.joined, true);
   assert.equal(agent.app.publicKeyHex, agentIdentity.publicKeyHex);
@@ -410,7 +421,7 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   const host = pageHost({ owner: 'nobody-yet' });
   const builtins = createBuiltinRuntime();
   const agentIdentity = createLogIdentity();
-  const agent = await openLogPage(/** @type {any} */ ({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
+  const agent = await openLogPage(({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
     identity: agentIdentity, ...host.agentRoutes('a1') }));
   assert.equal(agent.created, true);
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'prepared by the agent' } })).finalized();
@@ -433,7 +444,7 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   await agent.app.sync();
   assert.equal(agent.app.can('admin'), false, 'the owner governs');
   assert.equal(agent.app.can('administrator'), true, 'the agent administers');
-  const /** @type {any} */ agentBranches = branchExtensions(agent.app).methods;
+  const agentBranches = branchExtensions(agent.app).methods;
   await agentBranches['branches.setPolicy']('supervisor', { read: { mode: 'restricted', accounts: ['acct:claimer'], hidden: true } });
   await assert.rejects(agentBranches['branches.route']('default', 'supervisor'), { code: 'branch_admin_required' });
   await owner.app.sync();
@@ -456,14 +467,14 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   const builtins = createBuiltinRuntime();
   const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const first = await open();
-  const /** @type {any} */ owner = admissionExtensions(first.app);
+  const owner = admissionExtensions(first.app);
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the passkey' } })).finalized();
   const secret = 'ab'.repeat(32);
   assert.equal((await owner.methods['admission.state']()).keyringEnroll, true);
-  const /** @type {any} */ enrolled = await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' });
+  const enrolled = await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' });
   assert.equal(enrolled.created, true);
   assert.deepEqual(await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' }), { ...enrolled, created: false, repaired: false }, 'Enrolling again is a no-op');
-  const /** @type {any} */ listed = await owner.methods['admission.state']();
+  const listed = await owner.methods['admission.state']();
   assert.deepEqual(listed.keyrings, [{ publicKey: enrolled.keyring, scope: 'account' }]);
   assert.equal(listed.members.find(m => m.publicKey === enrolled.keyring)?.subject, 'keyring');
   // A guest joins and is removed: the page key rotates, and the keyring gets the new epoch too
@@ -476,12 +487,12 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
 
   const phone = await open();
   assert.equal(phone.joined, true, 'The new device is a member by the host sign-in check');
-  const /** @type {any} */ mine = admissionExtensions(phone.app);
-  const /** @type {any} */ waiting = await mine.methods['admission.state']();
+  const mine = admissionExtensions(phone.app);
+  const waiting = await mine.methods['admission.state']();
   assert.equal(waiting.waitingForKeys, true);
   assert.equal(waiting.passkeyUnlock, true, 'The devices view offers the passkey');
   await assert.rejects(mine.methods['admission.keyring.unlock']('cd'.repeat(32)), { code: 'KEYRING_NO_MATCH' });
-  const /** @type {any} */ unlocked = await mine.methods['admission.keyring.unlock'](secret);
+  const unlocked = await mine.methods['admission.keyring.unlock'](secret);
   assert.equal(unlocked.keys, 2);
   assert.equal(unlocked.state.waitingForKeys, false);
   assert.equal(unlocked.state.passkeyUnlock, false);
@@ -489,7 +500,7 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   // The phone writes under the current key
   await (await phone.app.write('notes', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
   // Removing the passkey rotates the keys again; it no longer opens anything new
-  const /** @type {any} */ removed = await mine.methods['admission.keyring.remove']({});
+  const removed = await mine.methods['admission.keyring.remove']({});
   assert.deepEqual(removed.removed, [enrolled.keyring]);
   assert.deepEqual(removed.state.keyrings, []);
   await phone.app.close();
@@ -503,9 +514,9 @@ test('an invite link carries the page keys: a visitor opens a private page with 
   const first = await open('acct:owner', ownerStore);
   const owner = admissionExtensions(first.app);
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the invite' } })).finalized();
-  const /** @type {any} */ invite = await owner.methods['admission.invite']({ role: 'writer', binding: { kind: 'open' } });
+  const invite = await owner.methods['admission.invite']({ role: 'writer', binding: { kind: 'open' } });
   assert.equal(invite.carriesKeys, true);
-  const /** @type {any} */ made = await owner.methods['admission.state']();
+  const made = await owner.methods['admission.state']();
   assert.equal(made.invites.find(i => i.inviteId === invite.inviteId)?.carriesKeys, true);
   const keyring = made.members.find(m => m.scopes.includes(`keyring:invite:${invite.inviteId}`));
   assert.equal(keyring?.label, 'Invite link');
@@ -521,9 +532,9 @@ test('an invite link carries the page keys: a visitor opens a private page with 
 
   // A visitor without an account opens the link: joins with the invite and opens the keys it carries
   const visitor = await open(null);
-  const /** @type {any} */ theirs = admissionExtensions(visitor.app, { onJoined: visitor.bindTopics });
+  const theirs = admissionExtensions(visitor.app, { onJoined: visitor.bindTopics });
   await assert.rejects(theirs.methods['admission.redeem']('invite=nope'), { code: 'ADMISSION_INVITE_MALFORMED' });
-  const /** @type {any} */ joined = await theirs.methods['admission.redeem'](invite.fragment);
+  const joined = await theirs.methods['admission.redeem'](invite.fragment);
   assert.equal(joined.phase, 'admitted');
   assert.equal(joined.waitingForKeys, false, 'The link opened the page keys');
   assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['before the invite', 'after a rotation']);
@@ -535,8 +546,8 @@ test('an invite link carries the page keys: a visitor opens a private page with 
   // visitor, a member now, gets the new epoch from the owner
   const again = await open('acct:owner', ownerStore);
   assert.deepEqual(await again.background, { failures: [] });
-  const /** @type {any} */ ownerAgain = admissionExtensions(again.app);
-  const /** @type {any} */ after = await ownerAgain.methods['admission.state']();
+  const ownerAgain = admissionExtensions(again.app);
+  const after = await ownerAgain.methods['admission.state']();
   assert.equal(after.members.some(m => m.accountId?.startsWith('keyring:invite:')), false, 'The used-up invite no longer carries keys');
   assert.equal(after.invites.find(i => i.inviteId === invite.inviteId)?.carriesKeys, false);
   await again.app.sync();
@@ -545,11 +556,11 @@ test('an invite link carries the page keys: a visitor opens a private page with 
   assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['before the invite', 'after a rotation', 'from the visitor', 'after the keyring left']);
 
   // Withdrawing an invite withdraws its keyring; an expired one retires on the next open
-  const /** @type {any} */ withdrawn = await ownerAgain.methods['admission.invite']({ role: 'reader', binding: { kind: 'public', max: 5 } });
+  const withdrawn = await ownerAgain.methods['admission.invite']({ role: 'reader', binding: { kind: 'public', max: 5 } });
   assert.equal(withdrawn.carriesKeys, true);
-  const /** @type {any} */ revoked = await ownerAgain.methods['admission.revokeInvite'](withdrawn.inviteId);
+  const revoked = await ownerAgain.methods['admission.revokeInvite'](withdrawn.inviteId);
   assert.equal(revoked.members.some(m => m.accountId === `keyring:invite:${withdrawn.inviteId}`), false);
-  const /** @type {any} */ expiring = await ownerAgain.methods['admission.invite']({ role: 'reader', expiresInMs: 60_000 });
+  const expiring = await ownerAgain.methods['admission.invite']({ role: 'reader', expiresInMs: 60_000 });
   assert.equal(expiring.carriesKeys, true);
   assert.deepEqual(await retireInviteKeyrings(again.app), [], 'A live invite keeps its keyring');
   assert.equal((await retireInviteKeyrings(again.app, { now: Date.now() + 120_000 })).length, 1);
@@ -565,16 +576,16 @@ test('paranoid mode: a signed-in device waits until an administrator approves it
   const builtins = createBuiltinRuntime();
   const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const first = await open();
-  const /** @type {any} */ owner = admissionExtensions(first.app);
+  const owner = admissionExtensions(first.app);
   assert.equal((await owner.methods['admission.paranoid'](null)).paranoid, false);
-  const /** @type {any} */ on = await owner.methods['admission.paranoid'](true);
+  const on = await owner.methods['admission.paranoid'](true);
   assert.equal(on.state.paranoid, true);
   assert.equal(on.state.keyringEnroll, false, 'No passkey keyrings in paranoid mode');
 
   // A second device of the owner's account signs in: it waits for approval
   const phone = await open();
   assert.equal(phone.joined, false);
-  const /** @type {any} */ mine = admissionExtensions(phone.app, { onJoined: phone.bindTopics });
+  const mine = admissionExtensions(phone.app, { onJoined: phone.bindTopics });
   assert.equal((await mine.methods['admission.state']()).phase, 'waiting-approval');
   await first.app.sync();
   const pending = (await owner.methods['admission.state']()).pending;
@@ -598,7 +609,7 @@ test('paranoid mode: a signed-in device waits until an administrator approves it
 
   // Paranoid off, and owner devices sign in able to edit only
   await owner.methods['admission.paranoid'](false);
-  const /** @type {any} */ grant = await owner.methods['admission.ownerGrant']('writer');
+  const grant = await owner.methods['admission.ownerGrant']('writer');
   assert.deepEqual(grant.ownerGrant, { reader: true, writer: true, administrator: false, publisher: false });
   const laptop = await open();
   assert.equal(laptop.joined, true);
@@ -612,7 +623,7 @@ test('an agent granted without host:manage is a key courier: it writes and deliv
   const builtins = createBuiltinRuntime();
   host.agents.add('agent:courier');
   const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
-  const agent = await openLogPage(/** @type {any} */ ({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
+  const agent = await openLogPage(({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
     identity: createLogIdentity(), ...host.agentRoutes('courier') }));
   const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await handKeys(roles);
@@ -780,13 +791,14 @@ test('agent creator profile shares the initial private group fact only on a supp
     const host = pageHost();
     host.agents.add('agent:maker');
     const routes = host.agentRoutes('maker');
-    let relations;
+    /** @type {(string | undefined)[]} */
+    let relations = [];
     const { app, background } = await openLogPage({
       base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, syncIntervalMs: 0,
       builtins: createBuiltinRuntime(), fetch: host.fetchAs(null), identity: createLogIdentity(), ...routes,
-      pageInfo: async () => /** @type {any} */ (({ ...await routes.pageInfo(), creatorProfile, name: { confirmed: 'maker' } })),
-      openLog: (/** @type {any} */ param) => {
-        relations = param.facts.flatMap(fact => fact.parts.map(part => part.relation));
+      pageInfo: async () => fake(({ ...await routes.pageInfo(), creatorProfile, name: { confirmed: 'maker' } })),
+      openLog: (param) => {
+        relations = param.facts.flatMap(fact => fact.parts.map(part => 'relation' in part ? part.relation : undefined));
         return routes.openLog(param);
       },
     });
@@ -818,7 +830,7 @@ test('fresh private creator installs its keys before the first sync even with sl
       methods.push(new URL(url).pathname.split('/').at(-1));
       return localFetch(url, init);
     },
-    pageInfo: async () => /** @type {any} */ (({ ...await routes.pageInfo(), creatorProfile: true, nowMs: Date.now() })),
+    pageInfo: async () => fake(({ ...await routes.pageInfo(), creatorProfile: true, nowMs: Date.now() })),
   });
   t.after(() => app.close());
   await background;
@@ -836,13 +848,13 @@ test('only the creator can defer page bindings into the OS batch and a retry fin
     builtins: createBuiltinRuntime(), identity, ...host.agentRoutes('maker'),
     fetch: host.fetchAs(null), deferInitialBindings: true,
   };
-  const /** @type {any} */ page = await openLogPage(/** @type {any} */ (options));
+  const page = await openLogPage(options);
   try {
     await page.background;
     assert.deepEqual(page.initialBindings?.map(b => b.topic), ['notes']);
     assert.equal(registersOf(page.app).bindings.has('notes'), false);
   } finally { await page.app.close(); }
-  const /** @type {any} */ retry = await openLogPage(/** @type {any} */ (options));
+  const retry = await openLogPage(options);
   t.after(() => retry.app.close());
   await retry.background;
   assert.equal(retry.created, false);
@@ -924,7 +936,7 @@ test('fresh private log creation re-reads log/page and admits central access whe
     builtins: createBuiltinRuntime(), fetch: host.fetchAs(null), identity: createLogIdentity(), ...routes,
     // Mirror the real server: centralAccessOffer returns null before openLog creates the log,
     // then returns the central keyring offer once the log exists.
-    pageInfo: /** @type {any} */ (async () => {
+    pageInfo: (async () => {
       pageInfoCalls++;
       const info = await routes.pageInfo();
       return { ...info, centralAccess: info.logId ? centralOffer : null };

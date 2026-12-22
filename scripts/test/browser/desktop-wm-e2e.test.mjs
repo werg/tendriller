@@ -357,7 +357,7 @@ globalThis.fetch=async(...args)=>{
   }
 }
 
-const scenarioName = /** @type {[any, string][]} */ ([
+const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [lifeTest, 'Life reconnect and writer handoff'],
   [directTest, 'Direct desktop previews, durable edits and reconnect'],
   [startupTest, 'Desktop private startup, verified handoff and unavailable workspace'],
@@ -540,7 +540,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         await (await inWelcome(anon, '#try-history')).click();
         const privateApp = anon.locator('.wm-window.local[data-local-app="fifteen"]');
         await privateApp.waitFor();
-        await anon.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some((/** @type {any} */ mark) => mark.detail.id === 'fifteen'));
+        await anon.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some(mark => /** @type {PerformanceMark} */ (mark).detail.id === 'fifteen'));
         const iframe = privateApp.locator('iframe');
         const puzzle = await (await iframe.elementHandle()).contentFrame();
         const canvas = puzzle.locator('#puzzlecanvas');
@@ -548,7 +548,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         await expect(privateApp.locator('.local-history output')).toHaveText('4 / 4', { timeout: 30_000 });
         const original = await canvas.evaluate(surface => surface.toDataURL());
         await puzzle.locator('#new').click();
-        await puzzle.waitForFunction(previous => /** @type {any} */ (document.querySelector('#puzzlecanvas')).toDataURL() !== previous, original);
+        await puzzle.waitForFunction(previous => /** @type {HTMLCanvasElement} */ (document.querySelector('#puzzlecanvas')).toDataURL() !== previous, original);
         await expect(privateApp.locator('.local-history output')).toHaveText('5 / 5');
         await iframe.evaluate(frame => { frame.dataset.startupFrame = 'unchanged'; });
         assert.equal(await anon.locator('.wm-window.shared').count(), 0);
@@ -599,7 +599,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         await expect(unavailable.locator('#status')).toContainText('workspace unavailable · queued launches cancelled');
         assert.equal(await unavailable.locator('.wm-window[data-win-kind="terminal"]').count(), 0);
         await (await inWelcome(unavailable, '#try-history')).click();
-        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some((/** @type {any} */ mark) => mark.detail.id === 'fifteen'));
+        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some(mark => /** @type {PerformanceMark} */ (mark).detail.id === 'fifteen'));
         await expect(unavailable.locator('.wm-window.local[data-local-app="fifteen"]')).toHaveCount(1);
         await expect(unavailable.locator('html')).toHaveAttribute('data-os-mode', 'private');
         assert.equal(await unavailable.evaluate(() => performance.getEntriesByName('desktop.session-ready').length), 0);
@@ -956,7 +956,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     });
   } catch (error) {
     // What needs no page first: a tab busy in a long task cannot hold the rest back
-    console.error(`Failed at step "${current()}": ${error?.message ?? error}`);
+    console.error(`Failed at step "${current()}": ${/** @type {Error | undefined} */ (error)?.message ?? error}`);
     console.error('agent events:', events.slice(-20).map(e => JSON.stringify(e)).join('\n'));
     if (agent?.stderr?.()) console.error('agent stderr:', agent.stderr());
     console.error('host OS images:', JSON.stringify(await within(hostImages(w.host.service), 15_000, 'host OS images')));

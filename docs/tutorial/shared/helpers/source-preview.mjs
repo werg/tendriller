@@ -18,6 +18,30 @@ export const PREVIEW_MIME_BY_EXT = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
 });
 
+/** The OS handle of a page (`createOsBridge`), as far as previews use it. @typedef {Pick<ReturnType<typeof import('@tendriller/core/os-bridge').createOsBridge>, 'run' | 'file' | 'tree' | 'writeFiles'>} PreviewOs */
+/** A request a preview's frame, or a virtual port's client, made. @typedef {{ method?: string, url?: string, headers?: Record<string, string>, body?: string, port?: number | string | null }} PreviewRequest */
+/** @typedef {{ status: number, headers: Record<string, string>, body: string, ms: number, mode: string }} PreviewReply */
+/** @typedef {{ appDir?: string, handlerPath?: string, runtime?: string, apiPrefix?: string }} PreviewAppOptions */
+/**
+ * @typedef {object} VirtualPort
+ * @property {'chronolog-virtual-port/v1'} format
+ * @property {number} port
+ * @property {'ephemeral' | 'resident'} mode
+ * @property {string} pid
+ * @property {string} procsTopic
+ * @property {string} appDir
+ * @property {string} handlerPath
+ * @property {string} runtime
+ * @property {string} apiPrefix
+ * @property {string} label
+ * @property {number} registeredAtMs
+ */
+/** A page's session, as far as a resident port and the source head need it. @typedef {Pick<import('@chronolog/peer-session').LogApplicationSession, 'query'> & Partial<Pick<import('@chronolog/peer-session').LogApplicationSession, 'submit' | 'genesis'>>} PreviewSession */
+
+/**
+ * @param {string | null | undefined} baseDir
+ * @param {string} rawPath
+ */
 export function normalizeVfsPath(baseDir, rawPath) {
   const base = String(baseDir || '/shared/app').replace(/\/+$/u, '') || '/';
   const joined = rawPath.startsWith('/') ? rawPath : `${base}/${rawPath.replace(/^\.\//u, '')}`;
@@ -30,7 +54,7 @@ export function normalizeVfsPath(baseDir, rawPath) {
   return `/${parts.join('/')}`;
 }
 
-function escapeInlineScript(code) {
+function escapeInlineScript(/** @type {unknown} */ code) {
   return String(code ?? '').replace(/<\/script/giu, '<\\/script');
 }
 
@@ -38,6 +62,9 @@ function escapeInlineScript(code) {
  * Build the sandboxed `srcdoc` HTML for a VFS web app, rewriting `/_tendril/sdk/*` bare
  * importmap/module URLs to absolute `sdkOrigin`, inlining relative CSS/JS assets read from VFS,
  * and injecting the `window.fetch` bridge + error telemetry.
+ *
+ * @param {string | null | undefined} rawHtml
+ * @param {{ assets?: Readonly<Record<string, string | null | undefined>>, apiPrefix?: string, bridgeId?: string, sdkOrigin?: string }} [options]
  */
 export function buildPreviewDocument(rawHtml, {
   assets = {},
@@ -49,11 +76,11 @@ export function buildPreviewDocument(rawHtml, {
   const originBase = typeof sdkOrigin === 'string' && /^https?:\/\//iu.test(sdkOrigin)
     ? sdkOrigin.replace(/\/+$/u, '')
     : '';
-  const assetMap = new Map();
+  const assetMap = /** @type {Map<string, string>} */ (new Map());
   for (const [k, v] of Object.entries(assets)) {
     const clean = k.replace(/^\.\//u, '').replace(/^\/+/u, '');
     const text = originBase && /\.(?:mjs|js|json)$/iu.test(clean)
-      ? String(v ?? '').replace(/(['"])(\/_tendril\/sdk\/[^'"]+)\1/gu, (_, q, p) => `${q}${originBase}${p}${q}`)
+      ? String(v ?? '').replace(/(['"])(\/_tendril\/sdk\/[^'"]+)\1/gu, (/** @type {string} */ _, /** @type {string} */ q, /** @type {string} */ p) => `${q}${originBase}${p}${q}`)
       : String(v ?? '');
     assetMap.set(clean, text);
     assetMap.set(`./${clean}`, text);
@@ -63,7 +90,7 @@ export function buildPreviewDocument(rawHtml, {
     html = html.replace(
       /<script\b([^>]*\btype=["']importmap["'][^>]*)>([\s\S]*?)<\/script>/giu,
       (_full, attrs, jsonBody) => {
-        const rewritten = jsonBody.replace(/(")(\/_tendril\/sdk\/[^"]+)(")/gu, (_, q1, p, q2) => `${q1}${originBase}${p}${q2}`);
+        const rewritten = jsonBody.replace(/(")(\/_tendril\/sdk\/[^"]+)(")/gu, (/** @type {string} */ _, /** @type {string} */ q1, /** @type {string} */ p, /** @type {string} */ q2) => `${q1}${originBase}${p}${q2}`);
         return `<script${attrs}>${rewritten}</script>`;
       },
     );
@@ -243,9 +270,16 @@ if(OrigWS){
   return `<!doctype html><html><head>${bridgeScript}</head><body>${html}</body></html>`;
 }
 
+/** What a request handler answers with. @typedef {{ status?: number, headers?: Record<string, string>, body?: unknown }} HandlerReply */
+
 /**
  * Execute one preview HTTP request against the guest WASI runtime (dynamic JS/Python handler)
  * or serve a static file directly from the shared VFS.
+ *
+ * @param {PreviewOs} os
+ * @param {PreviewRequest | null | undefined} req
+ * @param {PreviewAppOptions} [options]
+ * @returns {Promise<PreviewReply>}
  */
 export async function dispatchPreviewRequest(os, req, {
   appDir = '/shared/app',
@@ -291,13 +325,13 @@ export async function dispatchPreviewRequest(os, req, {
       };
     }
     const lastLine = String(res.stdout ?? '').trim().split('\n').at(-1) || '{}';
-    let reply;
+    let reply = /** @type {HandlerReply | null | undefined} */ (undefined);
     try {
       reply = JSON.parse(lastLine);
     } catch {
       return { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: String(res.stdout ?? ''), ms, mode: 'dynamic' };
     }
-    const status = Number.isInteger(reply?.status) ? reply.status : 200;
+    const status = Number.isInteger(reply?.status) ? /** @type {number} */ (reply?.status) : 200;
     const headers = { 'content-type': 'application/json; charset=utf-8', ...(reply?.headers && typeof reply.headers === 'object' ? reply.headers : {}) };
     const body = typeof reply?.body === 'string' ? reply.body : JSON.stringify(reply?.body ?? '');
     return { status, headers, body, ms, mode: 'dynamic' };
@@ -311,12 +345,15 @@ export async function dispatchPreviewRequest(os, req, {
     return { status: 404, headers: { 'content-type': 'text/plain' }, body: `Not Found: ${vfsPath}`, ms, mode: 'static' };
   }
   const ext = vfsPath.slice(vfsPath.lastIndexOf('.')).toLowerCase();
-  return { status: 200, headers: { 'content-type': PREVIEW_MIME_BY_EXT[ext] ?? 'text/plain; charset=utf-8' }, body: text, ms, mode: 'static' };
+  return { status: 200, headers: { 'content-type': /** @type {Readonly<Record<string, string>>} */ (PREVIEW_MIME_BY_EXT)[ext] ?? 'text/plain; charset=utf-8' }, body: text, ms, mode: 'static' };
 }
 
 /**
  * Fetch and cache the live host `/_tendril/sdk/importmap.json` into VFS for `/src` rebuilds,
  * falling back to the packaged offline importmap when offline or non-HTTP.
+ *
+ * @param {PreviewOs} os
+ * @param {{ cachePath?: string, fallbackPath?: string, origin?: string, fetcher?: typeof fetch | null }} [options]
  */
 export async function resolveSdkImportmapPath(os, {
   cachePath = '/shared/builds/.sdk-importmap.json',
@@ -339,12 +376,16 @@ export async function resolveSdkImportmapPath(os, {
   return fallbackPath;
 }
 
-/** Recursively read all built text files under `outDir` in VFS as `{ path, text }[]`. */
+/**
+ * Recursively read all built text files under `outDir` in VFS as `{ path, text }[]`.
+ * @param {PreviewOs} os
+ * @param {string} outDir
+ */
 export async function readBuiltVfsFiles(os, outDir) {
   const cleanRoot = String(outDir).replace(/\/+$/u, '');
-  const walk = async dir => {
+  const walk = async (/** @type {string} */ dir) => {
     const list = await os.tree(dir).list().catch(() => []);
-    const files = [];
+    const files = /** @type {{ path: string, text: string }[]} */ ([]);
     for (const entry of list) {
       if (entry.kind === 'dir') files.push(...(await walk(entry.path)));
       else if (entry.kind === 'file') {
@@ -360,25 +401,33 @@ export async function readBuiltVfsFiles(os, outDir) {
   return walk(cleanRoot);
 }
 
-/** Read current `/src` commit SHA from the `source` topic, falling back to a VFS listing digest. */
+/**
+ * Read current `/src` commit SHA from the `source` topic, falling back to a VFS listing digest.
+ * @param {PreviewOs} os
+ * @param {Partial<PreviewSession> | null} [session]
+ * @param {string} [srcDir]
+ * @returns {Promise<string>}
+ */
 export async function currentSourceHeadSha(os, session = null, srcDir = '/src') {
   if (typeof session?.query === 'function') {
     try {
-      const refs = await session.query('source', { query: 'refs', arguments: {} });
-      const head = refs?.head ?? refs?.refs?.['refs/heads/main'] ?? null;
+      // The source program reads `kind`; its summary names the default branch's head
+      const summary = /** @type {{ head?: string | null } | null} */ (await session.query('source', { kind: 'summary' }));
+      const head = summary?.head ?? null;
       if (typeof head === 'string' && head) return head;
     } catch { /* fall through */ }
   }
   const entries = await os.tree(srcDir).list().catch(() => []);
-  return entries.map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`).sort().join('|');
+  return entries.map(e => `${e.path}:${e.size ?? 0}:${/** @type {{ version?: unknown }} */ (e).version ?? ''}`).sort().join('|');
 }
 
 /**
  * Register a virtual in-VM loopback port (`localhost:<port>`) in `/var/run/ports/<port>.json`
  * so any sandboxed Live Preview iframe on the page can route `fetch('http://localhost:<port>/...')`
  * and `new WebSocket('ws://localhost:<port>/...')` directly to an in-VM handler or static dir.
- * @param {any} os
- * @param {{ port?: any, appDir?: string, handlerPath?: string, runtime?: string, apiPrefix?: string, mode?: string, pid?: string, procsTopic?: string, label?: string }} [options]
+ * @param {PreviewOs} os
+ * @param {PreviewAppOptions & { port?: number | string, mode?: string, pid?: string, procsTopic?: string, label?: string }} [options]
+ * @returns {Promise<VirtualPort>}
  */
 export async function registerVirtualPort(os, {
   port,
@@ -395,7 +444,7 @@ export async function registerVirtualPort(os, {
   if (!Number.isInteger(num) || num < 1 || num > 65535) {
     throw new RangeError(`Invalid virtual port: ${port}`);
   }
-  const entry = {
+  const entry = /** @type {VirtualPort} */ ({
     format: 'chronolog-virtual-port/v1',
     port: num,
     mode: mode === 'resident' && pid ? 'resident' : 'ephemeral',
@@ -407,7 +456,7 @@ export async function registerVirtualPort(os, {
     apiPrefix: String(apiPrefix || '/api'),
     label: String(label || `localhost:${num}`),
     registeredAtMs: Date.now(),
-  };
+  });
   await os.writeFiles([{
     path: `${VIRTUAL_PORTS_DIR}/${num}.json`,
     text: JSON.stringify(entry, null, 2) + '\n',
@@ -416,10 +465,13 @@ export async function registerVirtualPort(os, {
   return entry;
 }
 
-/** List all registered in-VM virtual loopback ports from `/var/run/ports/*.json`. */
+/**
+ * List all registered in-VM virtual loopback ports from `/var/run/ports/*.json`.
+ * @param {PreviewOs} os
+ */
 export async function listVirtualPorts(os) {
   const list = await os.tree(VIRTUAL_PORTS_DIR).list().catch(() => []);
-  const ports = [];
+  const ports = /** @type {VirtualPort[]} */ ([]);
   for (const item of list) {
     if (item?.kind !== 'file' || !String(item.path).endsWith('.json')) continue;
     const raw = await os.file(item.path).readText().catch(() => null);
@@ -437,11 +489,18 @@ export async function listVirtualPorts(os) {
  * Dispatch a request into a stateful resident `procs` server process over its stdin/stdout JSON-line
  * loop (`{ method, url, headers, body }\n` -> `{ status, headers, body }\n`), preserving all
  * in-memory server state across requests with zero cold restart per request.
+ *
+ * @param {PreviewSession} session
+ * @param {VirtualPort} svc
+ * @param {PreviewRequest | null | undefined} req
+ * @param {number} started
+ * @returns {Promise<PreviewReply>}
  */
 async function dispatchResidentVirtualPort(session, svc, req, started) {
+  /** @typedef {import('@chronolog/wasm-os/shapes').ProcRecord} ProcRecord */
   const procsTopic = svc.procsTopic || 'procs';
   const pid = svc.pid;
-  const before = await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null);
+  const before = /** @type {ProcRecord | null} */ (await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null));
   if (!before || before.status === 'exited' || before.status === 'killed') {
     return {
       status: 503,
@@ -459,7 +518,7 @@ async function dispatchResidentVirtualPort(session, svc, req, started) {
     body: typeof req?.body === 'string' ? req.body : '',
   }) + '\n';
   const domain = session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
-  const op = await session.submit({
+  const op = await /** @type {import('@chronolog/peer-session').LogApplicationSession} a resident port takes writes */ (session).submit(/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ ({
     domain,
     operationId: `vport.${svc.port}.${globalThis.crypto.randomUUID()}`,
     attest: true,
@@ -468,18 +527,18 @@ async function dispatchResidentVirtualPort(session, svc, req, started) {
       command: 'deliver',
       input: { command: 'deliver', arguments: { pid, kind: 'stdin', data: line, step: true } },
     }],
-  });
+  }));
   const mat = await op.materialized();
   if (mat?.outcome !== 'accepted') {
     return {
       status: 502,
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ error: 'RESIDENT_DELIVER_REFUSED', reason: mat?.rejectionCode ?? mat?.reason }),
+      body: JSON.stringify({ error: 'RESIDENT_DELIVER_REFUSED', reason: mat?.rejectionCode }),
       ms: Math.round(performance.now() - started),
       mode: 'resident-error',
     };
   }
-  const after = await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null);
+  const after = /** @type {ProcRecord | null} */ (await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null));
   const nextStdout = String(after?.stdout ?? '');
   const delta = nextStdout.startsWith(prevStdout) ? nextStdout.slice(prevStdout.length) : nextStdout;
   const lastLine = delta.trim().split('\n').filter(Boolean).at(-1) || '{}';
@@ -487,7 +546,7 @@ async function dispatchResidentVirtualPort(session, svc, req, started) {
   try {
     const reply = JSON.parse(lastLine);
     return {
-      status: Number.isInteger(reply?.status) ? reply.status : 200,
+      status: Number.isInteger(reply?.status) ? /** @type {number} */ (reply?.status) : 200,
       headers: { 'content-type': 'application/json; charset=utf-8', ...(reply?.headers && typeof reply.headers === 'object' ? reply.headers : {}) },
       body: typeof reply?.body === 'string' ? reply.body : JSON.stringify(reply?.body ?? ''),
       ms,
@@ -498,7 +557,13 @@ async function dispatchResidentVirtualPort(session, svc, req, started) {
   }
 }
 
-/** Dispatch a preview request with virtual loopback port resolution (`req.port` -> `/var/run/ports/<port>.json`). */
+/**
+ * Dispatch a preview request with virtual loopback port resolution (`req.port` -> `/var/run/ports/<port>.json`).
+ * @param {PreviewOs} os
+ * @param {PreviewRequest | null | undefined} req
+ * @param {PreviewAppOptions & { session?: PreviewSession | null }} [fallbackOptions]
+ * @returns {Promise<PreviewReply>}
+ */
 export async function dispatchVirtualPortRequest(os, req, fallbackOptions = {}) {
   const started = performance.now();
   const port = Number(req?.port);
@@ -523,7 +588,11 @@ export async function dispatchVirtualPortRequest(os, req, fallbackOptions = {}) 
   return dispatchPreviewRequest(os, req, fallbackOptions);
 }
 
-/** Send a zero-reload HMR patch (`{ css: [{ path, text }], modules: [{ path, text }] }`) into a Live Preview iframe. */
+/**
+ * Send a zero-reload HMR patch (`{ css: [{ path, text }], modules: [{ path, text }] }`) into a Live Preview iframe.
+ * @param {Pick<Window, 'postMessage'> | null | undefined} iframeWindow
+ * @param {{ bridgeId?: string, css?: readonly { path: string, text: string }[], modules?: readonly { path: string, text: string }[] }} [patch]
+ */
 export function postHmrPatch(iframeWindow, { bridgeId = 'preview', css = [], modules = [] } = {}) {
   if (!iframeWindow || typeof iframeWindow.postMessage !== 'function') return false;
   iframeWindow.postMessage({
@@ -537,8 +606,8 @@ export function postHmrPatch(iframeWindow, { bridgeId = 'preview', css = [], mod
 
 /**
  * Rebuild a self-hosted `/src` page inside the guest WASI runtime with incremental caching.
- * @param {any} os
- * @param {{ session?: any, srcDir?: string, outDir?: string, canWrite?: boolean, origin?: any, fetcher?: any }} [options]
+ * @param {PreviewOs} os
+ * @param {{ session?: Partial<PreviewSession> | null, srcDir?: string, outDir?: string, canWrite?: boolean, origin?: string, fetcher?: typeof fetch | null }} [options]
  */
 export async function buildSelfHostedSource(os, {
   session = null,

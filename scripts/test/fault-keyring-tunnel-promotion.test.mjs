@@ -14,12 +14,11 @@ import test from 'node:test';
 import { createServer } from 'node:http';
 import { createLogIdentity, createLogServiceHandler, LogService, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
-import { admissionExtensions as logAdmissionExtensions, setAccess } from '../../session/log-admission.mjs';
+import { admissionExtensions, setAccess } from '../../session/log-admission.mjs';
 import { createTunnelClient, serveLocalTunnel, watchTunnels } from '../../session/tunnel.mjs';
 import { memorySignalSockets, pageClient, PAGE_BASE, testBuiltins } from './page-log-fixture.mjs';
+import { fake } from './helpers/fake.mjs';
 
-// The extension's methods answer `unknown`; these tests read their answers.
-const admissionExtensions = /** @type {(...args: Parameters<typeof logAdmissionExtensions>) => { methods: Record<string, (...args: any[]) => any> }} */ (logAdmissionExtensions);
 
 const notesSource = `
 export default {
@@ -69,7 +68,7 @@ async function startEchoServer() {
 function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
   const seqIdentity = createLogIdentity();
   const service = new LogService({ identity: seqIdentity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   const signalSockets = memorySignalSockets(service);
   let logId = null;
   let httpFaultsRemaining = 0;
@@ -91,7 +90,7 @@ function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
     injectStoreLockbox500s(count) { httpFaultsRemaining = count; },
     async open({ account = owner, store = new MemoryBytesStore(), syncIntervalMs = 0 } = {}) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, settlement: { slackMs: 3_000, intervalMs: 20 }, fetch, signals: /** @type {any} */ (signalSockets.Socket), syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: { slackMs: 3_000, intervalMs: 20 }, fetch, signals: /** @type {any} any: the in-memory socket is a deliberately partial WebSocket */ (signalSockets.Socket), syncIntervalMs,
         builtins: testBuiltins(),
         pageInfo: async () => ({
           logId,
@@ -129,7 +128,7 @@ function makeCapturingWebSocketClass() {
       this.init = init;
       this.headers = init && typeof init === 'object' && !Array.isArray(init) ? (init.headers ?? {}) : {};
       this.protocol = '';
-      this.readyState = 0;
+      this.readyState = /** @type {0 | 1 | 2 | 3} */ (0);
       this.closed = null;
       instances.push(this);
       queueMicrotask(() => {
@@ -147,9 +146,7 @@ function makeCapturingWebSocketClass() {
       if (this.readyState === 3) return;
       this.readyState = 3;
       this.closed = { code, reason };
-      const ev = /** @type {any} */ (new Event('close'));
-      ev.code = code;
-      ev.reason = reason;
+      const ev = Object.assign(new Event('close'), { code, reason });
       this.dispatchEvent(ev);
     }
   }
@@ -195,7 +192,7 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
     port: echo.port,
     authorHeader: 'x-tendril-author',
     announceIntervalMs: 150,
-    WebSocketImpl: /** @type {any} */ (CapturingWebSocket),
+    WebSocketImpl: fake(CapturingWebSocket),
   });
   const watcher = watchTunnels(visiting, { tunnelId: 'studio' });
   t.after(async () => { watcher.close(); await tunnel.close(); });
@@ -256,8 +253,8 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
   assert.equal(wsInstances[0].closed?.code, 4403, 'revoked member upstream WebSocket is terminated with 4403');
 
   // Subsequent tunnel HTTP request must either be refused at the log service or return 403 from the tunnel
-  const afterRevoke = /** @type {any} */ (await client.fetch({ method: 'GET', path: '/api/ping' }).catch(err => ({ error: err })));
-  assert.ok(afterRevoke.error || afterRevoke.status === 403, `revoked member tunnel HTTP must fail or 403, got ${JSON.stringify(afterRevoke)}`);
+  const afterRevoke = (await client.fetch({ method: 'GET', path: '/api/ping' }).catch(err => ({ error: err })));
+  assert.ok('error' in afterRevoke ? afterRevoke.error : afterRevoke.status === 403, `revoked member tunnel HTTP must fail or 403, got ${JSON.stringify(afterRevoke)}`);
 });
 
 test('injected HTTP 500 lockbox faults mid-enrollment repair in the same session and unlock on a fresh device with nobody online', { timeout: 120_000 }, async t => {
@@ -288,5 +285,5 @@ test('injected HTTP 500 lockbox faults mid-enrollment repair in the same session
   const phone = await host.open({ account: 'acct:owner' });
   const unlocked = await admissionExtensions(phone.app).methods['admission.keyring.unlock'](secret);
   assert.ok(unlocked.keys > 0);
-  assert.deepEqual(/** @type {any[]} */ (phone.app.topic('notes')).map(n => n.text), ['secret under fault']);
+  assert.deepEqual(/** @type {{ text: string }[]} */ (phone.app.topic('notes')).map(n => n.text), ['secret under fault']);
 });

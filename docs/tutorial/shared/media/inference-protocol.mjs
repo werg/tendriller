@@ -14,45 +14,69 @@ export const MEDIA_TYPES = Object.freeze([...IMAGE_TYPES, ...AUDIO_TYPES]);
 // Content references use the canonical type/subtype; staging normalizes only
 // that metadata while preserving the original capture bytes and digest.
 // Byte limits bound transport; acquisition controllers additionally bound time.
+/** @param {unknown} type */
 export function normalizeEvidenceType(type) {
   if (typeof type !== 'string' || type.length > 128 || /[\x00-\x1f\x7f]/u.test(type)) return null;
   if (IMAGE_TYPES.includes(type)) return type;
   const base = type.split(';', 1)[0].trim().toLowerCase();
   return AUDIO_TYPES.includes(base) ? base : null;
 }
+/** @param {unknown} type */
 export function isEvidenceType(type) { return normalizeEvidenceType(type) !== null; }
 export const digestPattern = /^[a-f0-9]{64}$/u;
-export const validDeviceId = value => typeof value === 'string' && /^[a-f0-9]{3904}$/u.test(value);
-export const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value);
+/** @type {(value: unknown) => value is string} */
+export const validDeviceId = /** @returns {value is string} */ value => typeof value === 'string' && /^[a-f0-9]{3904}$/u.test(value);
+export const validId = /** @returns {value is string} */ (/** @type {unknown} */ value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value);
+/** @param {string} code */
 export function inferenceError(code) {
   const messages = { cancelled: 'Analysis was cancelled. No suggestion was accepted.', deadline: 'Analysis timed out. Retry only if you want a new provider request.',
     busy: 'The authorized inference peer is busy. Try again after it finishes.', budget: 'The native inference request budget is exhausted.',
     invalid: 'The inference request is invalid or exceeds its limits.', source: 'The immutable evidence bytes do not match this request.',
     conflict: 'This request identity was already used with different inputs.', provider: 'The selected inference provider failed. Check the private native process.',
     closed: 'The inference connection is closed.', unavailable: 'The inference peer is unavailable. Keep the candidate and try again deliberately.' };
-  return Object.assign(Error(messages[code] ?? 'Analysis could not finish.'), { code });
+  return Object.assign(Error(messages[/** @type {keyof typeof messages} */ (code)] ?? 'Analysis could not finish.'), { code });
 }
+/** @param {Uint8Array | ArrayBuffer} bytes */
 export async function sha256(bytes) {
-  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(value => value.toString(16).padStart(2, '0')).join('');
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', /** @type {BufferSource} */ (bytes)))].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 // Hash every decoded public-key byte for compact routing. Authorization still
 // compares the complete identity from the authenticated signal envelope.
+/** @param {unknown} publicKey */
 export async function deviceFingerprint(publicKey) {
   if (!validDeviceId(publicKey)) throw inferenceError('invalid');
-  return sha256(Uint8Array.from(publicKey.match(/../gu), value => Number.parseInt(value, 16)));
+  // A valid id is hex pairs, so the match is not null.
+  return sha256(Uint8Array.from(/** @type {RegExpMatchArray} */ (publicKey.match(/../gu)), value => Number.parseInt(value, 16)));
 }
+/**
+ * The value as it arrives over the wire, within `maximum` bytes; `unknown` in, the caller's shape out.
+ * @template [T=unknown]
+ * @param {unknown} value
+ * @param {number} maximum
+ * @returns {T}
+ */
 export function jsonCopy(value, maximum) {
   const encoded = JSON.stringify(value);
   if (typeof encoded !== 'string' || new TextEncoder().encode(encoded).length > maximum) throw inferenceError('invalid');
   return JSON.parse(encoded);
 }
+/** @param {unknown} value */
 export function requestFingerprint(value) {
+  /** @type {(item: unknown) => string} */
   const canonical = item => item === null || typeof item !== 'object' ? JSON.stringify(item)
     : Array.isArray(item) ? `[${item.map(canonical).join(',')}]`
-      : `{${Object.keys(item).sort().map(key => `${JSON.stringify(key)}:${canonical(item[key])}`).join(',')}}`;
+      : `{${Object.keys(item).sort().map(key => `${JSON.stringify(key)}:${canonical(/** @type {Record<string, unknown>} */ (item)[key])}`).join(',')}}`;
   return canonical(value);
 }
-export function validRequest(value, { applicationId, workerFingerprint, maxEvidenceBytes }) {
+/** @typedef {{ profile: 'authored-content-v1', applicationId: string, id: string, epoch: number, bytes: number, mediaType: string }} EvidenceReference */
+/** @typedef {{ workerFingerprint: string, requestId: string, candidateId: string, sha256: string, reference: EvidenceReference, context: unknown, prompt: string }} InferenceRequest */
+/**
+ * @param {unknown} input
+ * @param {{ applicationId: string, workerFingerprint: string, maxEvidenceBytes: number }} expected
+ * @returns {InferenceRequest}
+ */
+export function validRequest(input, { applicationId, workerFingerprint, maxEvidenceBytes }) {
+  const value = /** @type {InferenceRequest} */ (input); // every field is checked below
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).sort().join(',') !== 'candidateId,context,prompt,reference,requestId,sha256,workerFingerprint'
     || value.workerFingerprint !== workerFingerprint || !validId(value.requestId) || !validId(value.candidateId)
@@ -68,9 +92,15 @@ export function validRequest(value, { applicationId, workerFingerprint, maxEvide
   jsonCopy(value.context, INFERENCE_LIMITS.contextBytes);
   return value;
 }
+/**
+ * @template T
+ * @param {T | PromiseLike<T>} task
+ * @param {AbortSignal} signal
+ * @returns {Promise<T>}
+ */
 export function abortable(task, signal) {
   return new Promise((resolve, reject) => {
-    const finish = (callback, value) => { signal.removeEventListener('abort', abort); callback(value); };
+    const finish = /** @type {<V>(callback: (value: V) => void, value: V) => void} */ ((callback, value) => { signal.removeEventListener('abort', abort); callback(value); });
     const abort = () => finish(reject, signal.reason ?? inferenceError('cancelled'));
     signal.addEventListener('abort', abort, { once: true });
     Promise.resolve(task).then(value => finish(resolve, value), error => finish(reject, error));

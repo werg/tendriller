@@ -10,7 +10,8 @@ const CLIPPING = 1200, CLOSE = 160, SWING = 96 / 128;
 const VOICES = 8;
 
 /** The WAD's sound lumps (`DS…`) by name: `{ offset, size }` into `wad`. */
-export function wadSounds(wad) {
+export function wadSounds(/** @type {unknown} */ wad) {
+  /** @type {Map<string, { offset: number, size: number }>} */
   const out = new Map();
   if (!(wad instanceof Uint8Array) || wad.length < 12) return out;
   const view = new DataView(wad.buffer, wad.byteOffset, wad.byteLength);
@@ -31,7 +32,7 @@ export function wadSounds(wad) {
  * A DMX sound lump: format 3, its sample rate, then unsigned 8-bit samples between 16 padding
  * bytes on each side. Returns `{ rate, samples }` (samples as -1..1), or null when it is not one.
  */
-export function decodeDmx(bytes) {
+export function decodeDmx(/** @type {unknown} */ bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 8 + 32) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const rate = view.getUint16(2, true), count = view.getUint32(4, true);
@@ -46,10 +47,12 @@ export function decodeDmx(bytes) {
  * How loud and where a sound is for `listener` (`{ x, y, angle }`, angle in Doom's 32-bit binary
  * units) from `source` (`{ x, y }`, or none for a sound without a place, like a menu or the
  * marine's own). `{ gain: 0..1, pan: -1 (left) .. 1 (right) }`, or null when out of earshot.
+ * @param {{ x?: number, y?: number, angle?: number } | null | undefined} listener
+ * @param {{ x?: number, y?: number } | null | undefined} source
  */
 export function soundMix(listener, source) {
   if (!source || !listener || !Number.isFinite(source.x) || !Number.isFinite(listener.x)) return { gain: 1, pan: 0 };
-  const dx = source.x - listener.x, dy = source.y - listener.y;
+  const dx = /** @type {number} */ (source.x) - /** @type {number} */ (listener.x), dy = /** @type {number} a place has both */ (source.y) - /** @type {number} */ (listener.y);
   const adx = Math.abs(dx), ady = Math.abs(dy);
   const dist = adx + ady - Math.min(adx, ady) / 2;
   if (dist > CLIPPING) return null;
@@ -64,19 +67,26 @@ export function soundMix(listener, source) {
 
 /**
  * The page's player for one match. Nothing is decoded or started until a sound plays.
- * @param {{ wad?: any, volume?: number, AudioContextClass?: any }} [options]
+ * @param {{ wad?: Uint8Array, volume?: number, AudioContextClass?: typeof AudioContext }} [options]
  */
-export function createSoundPlayer({ wad, volume = 0.5, AudioContextClass = globalThis.AudioContext ?? globalThis.webkitAudioContext } = {}) {
-  let context = null, lumps = null;
-  const buffers = new Map(), voices = [];
-  function buffer(name) {
+export function createSoundPlayer({ wad, volume = 0.5, AudioContextClass = globalThis.AudioContext ?? /** @type {{ webkitAudioContext?: typeof AudioContext }} */ (/** @type {unknown} */ (globalThis)).webkitAudioContext } = {}) {
+  /** @type {AudioContext | null} */
+  let context = null;
+  /** @type {ReturnType<typeof wadSounds> | null} */
+  let lumps = null;
+  /** @type {Map<string, AudioBuffer | null>} */
+  const buffers = new Map();
+  /** @type {AudioBufferSourceNode[]} */
+  const voices = [];
+  /** Only called while a context runs. */
+  function buffer(/** @type {string} */ name) {
     if (buffers.has(name)) return buffers.get(name);
     lumps ??= wadSounds(wad);
     const lump = lumps.get(name);
-    const sound = lump ? decodeDmx(wad.subarray(lump.offset, lump.offset + lump.size)) : null;
+    const sound = lump ? decodeDmx(/** @type {Uint8Array} it has lumps */ (wad).subarray(lump.offset, lump.offset + lump.size)) : null;
     let made = null;
     if (sound) {
-      made = context.createBuffer(1, sound.samples.length, sound.rate);
+      made = /** @type {AudioContext} */ (context).createBuffer(1, sound.samples.length, sound.rate);
       made.copyToChannel(sound.samples, 0);
     }
     buffers.set(name, made);
@@ -95,7 +105,7 @@ export function createSoundPlayer({ wad, volume = 0.5, AudioContextClass = globa
       return true;
     },
     /** Play `sounds` (`[{ name, x, y }]`) as heard by `listener`. */
-    play(sounds, listener) {
+    play(/** @type {{ name?: unknown, x?: number, y?: number }[]} */ sounds, /** @type {Parameters<typeof soundMix>[0]} */ listener) {
       if (!context || context.state !== 'running' || !Array.isArray(sounds)) return 0;
       let started = 0;
       for (const sound of sounds.slice(0, VOICES)) {
@@ -105,6 +115,7 @@ export function createSoundPlayer({ wad, volume = 0.5, AudioContextClass = globa
         const source = context.createBufferSource(), gain = context.createGain();
         source.buffer = data;
         gain.gain.value = mix.gain * volume;
+        /** @type {AudioNode} */
         let node = source.connect(gain);
         if (context.createStereoPanner) {
           const pan = context.createStereoPanner();
@@ -115,7 +126,7 @@ export function createSoundPlayer({ wad, volume = 0.5, AudioContextClass = globa
         source.start();
         voices.push(source);
         source.onended = () => { const i = voices.indexOf(source); if (i >= 0) voices.splice(i, 1); };
-        while (voices.length > VOICES) { try { voices.shift().stop(); } catch { /* ended */ } }
+        while (voices.length > VOICES) { try { voices.shift()?.stop(); } catch { /* ended */ } }
         started++;
       }
       return started;

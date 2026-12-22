@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { createFaults } from './faults.mjs';
 import { runNetworkScenario } from './scenarios.mjs';
@@ -25,13 +26,14 @@ function application({ nonzeroIdle = false } = {}) {
   };
 }
 
+/** @typedef {Awaited<ReturnType<typeof import('./scenarios.mjs').runNetworkScenario>>} NetworkReport */
 test('terminal progress rejection preserves the original scenario error and cleanup report', async () => {
   const adapter = application(), original = new Error('exercise failed'), publication = new Error('private progress error');
   adapter.exercise = async () => { throw original; };
-  await assert.rejects(runNetworkScenario(adapter, { profile: 'idle', idleMs: 1000,
+  await assert.rejects(runNetworkScenario(fake(adapter), { profile: 'idle', idleMs: 1000,
     onProgress: async value => { if (value.state === 'failed') throw publication; },
-  }), (/** @type {any} */ error) => {
-    assert.equal(error, /** @type {any} */ (original));
+  }), (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
+    assert.equal(/** @type {unknown} */ (error), original);
     assert.equal(error.networkReport.success, false);
     assert.equal(error.networkReport.cleanup, true);
     assert.equal(error.networkReport.progressPublished, false);
@@ -45,9 +47,9 @@ test('terminal progress rejection preserves the original scenario error and clea
 test('an exact nonzero closed idle segment survives terminal publication failure', async () => {
   const adapter = application({ nonzeroIdle: true });
   let terminal;
-  await assert.rejects(runNetworkScenario(adapter, { profile: 'idle', idleMs: 1000,
+  await assert.rejects(runNetworkScenario(fake(adapter), { profile: 'idle', idleMs: 1000,
     onProgress: async value => { if (value.state === 'failed') { terminal = value; throw new Error('publication failed'); } },
-  }), (/** @type {any} */ error) => {
+  }), (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
     assert.notEqual(error.message, 'publication failed');
     const report = error.networkReport;
     assert.equal(report.success, false); assert.equal(report.cleanup, true);
@@ -64,10 +66,10 @@ test('an exact nonzero closed idle segment survives terminal publication failure
 
 test('sole terminal publication failure becomes an unsuccessful error with the complete report', async () => {
   const adapter = application(), original = new Error('terminal writer failed');
-  await assert.rejects(runNetworkScenario(adapter, { profile: 'idle', idleMs: 1000,
+  await assert.rejects(runNetworkScenario(fake(adapter), { profile: 'idle', idleMs: 1000,
     onProgress: async value => { if (value.state === 'complete') throw original; },
-  }), (/** @type {any} */ error) => {
-    assert.equal(error, /** @type {any} */ (original));
+  }), (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
+    assert.equal(/** @type {unknown} */ (error), original);
     assert.equal(error.networkReport.success, false); assert.equal(error.networkReport.cleanup, true);
     assert.equal(error.networkReport.supported, true); assert.equal(error.networkReport.progressPublished, false);
     assert.equal(error.networkReport.idle.closed, true);
@@ -81,10 +83,10 @@ test('cleanup failure takes precedence over a later terminal publication failure
   const adapter = application(), original = new Error('cleanup failed');
   adapter.background = async () => ({ hiddenObserved: false });
   adapter.cleanup = async () => { throw original; };
-  await assert.rejects(runNetworkScenario(adapter, { profile: 'background', idleMs: 1000,
+  await assert.rejects(runNetworkScenario(fake(adapter), { profile: 'background', idleMs: 1000,
     onProgress: async value => { if (value.state === 'failed') throw new Error('publication failed'); },
-  }), (/** @type {any} */ error) => {
-    assert.equal(error, /** @type {any} */ (original));
+  }), (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
+    assert.equal(/** @type {unknown} */ (error), original);
     assert.equal(error.networkReport.success, false); assert.equal(error.networkReport.cleanup, false);
     assert.equal(error.networkReport.progressPublished, false);
     return true;
@@ -105,10 +107,10 @@ test('a phase timeout cannot report cleanup success while the first fault syscal
   adapter.faults = faults;
   adapter.setOffline = async () => faults.blockApplicationNetwork();
   adapter.cleanup = async () => { await faults.close(); assert.equal(resources, 0); };
-  const scenario = runNetworkScenario(adapter, { profile: 'offline', phaseMs: 20, idleMs: 1000,
+  const scenario = runNetworkScenario(fake(adapter), { profile: 'offline', phaseMs: 20, idleMs: 1000,
     onProgress: async value => { if (value.state === 'failed') { assert.equal(released, true); finished = true; } },
   });
-  const result = assert.rejects(scenario, (/** @type {any} */ error) => {
+  const result = assert.rejects(scenario, (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
     assert.equal(error.name, 'TimeoutError'); assert.equal(error.networkReport.cleanup, true);
     assert.equal(error.networkReport.success, false); return true;
   });

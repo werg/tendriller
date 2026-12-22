@@ -34,7 +34,7 @@ test('a peer\'s signed picture costs a hidden visitor nothing and a shown one ex
     assert.equal(found.bytes, picture.byteLength);
     const img = { hidden: true, removeAttribute() {}, set src(v) { this._src = v; }, get src() { return this._src; } };
     let shown = false;
-    const view = showPreview(img, found, { read: previews.read, shown: () => shown });
+    const view = showPreview(/** @type {HTMLImageElement} partial fake: what a preview sets */ (/** @type {object} */ (img)), found, { read: previews.read, shown: () => shown });
     const hidden = spent(start, await counters.measure());
     t.diagnostic(`preview hidden ${JSON.stringify(hidden)}`);
     assert.equal(overBudget(hidden, PREVIEW_BUDGETS.hidden), null, 'folding, listing and a hidden summary fetch nothing');

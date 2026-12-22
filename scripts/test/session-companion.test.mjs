@@ -2,6 +2,7 @@
 // log: the pinned chronolog:sqlite reducer, the agent-side API, burn-down, bounds, decisions
 // that agents may not make, and the page-message inbox.
 import assert from 'node:assert/strict';
+import { fake } from './helpers/fake.mjs';
 import test from 'node:test';
 import * as p from '@chronolog/peer-session';
 import { createChatFeed } from '../../session/chat-feed.mjs';
@@ -85,7 +86,7 @@ test('the agent-side API renders status, todos, burn-down, points, timeline, cha
   assert.equal(view.artifacts[0].kind, 'pr');
   assert.deepEqual(view.artifacts[0].meta, { sha: 'abc1234' });
   assert.deepEqual(view.data.verdict, { status: 'changes_requested', blockers: 1 });
-  assert.equal(view.data.checks.length, 2);
+  assert.equal(/** @type {unknown[]} */ (view.data.checks).length, 2);
   await settle(await c.data.delete('checks'));
   assert.equal((await c.view()).data.checks, undefined);
 
@@ -182,12 +183,13 @@ test('session dashboard budget is one batch per changed session and none for unr
   const { createSessionReader } = await import('../../docs/tutorial/shared/helpers/session-companion.mjs');
   const derive = createSessionReader();
   let batches = 0;
-  const view = (stateRoot, last) => ({
+  // A deliberately partial read view
+  const view = (stateRoot, last) => /** @type {typeof fake<Parameters<typeof derive>[0]>} */ (fake)({
     stateRoot, bindingsRoot: 'bindings', authorityRoot: 'authority', topics: ['session'],
     topicLastOpId: () => last,
     async queryMany(items) {
       batches++;
-      assert.deepEqual(items.map(item => item.input.query), ['sessionView', 'agentFeed']);
+      assert.deepEqual(items.map(item => /** @type {{ query: string }} */ (item.input).query), ['sessionView', 'agentFeed']);
       return items.map(() => ({ ok: true, value: null }));
     },
   });

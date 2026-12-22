@@ -10,11 +10,19 @@ import { localHubRunner } from './hub-launch.mjs';
 import { noContinuationCompiler } from './no-compiler.mjs';
 import { assertLoopbackTarget, sanitizeTunnelPath } from '@tendriller/core/tunnel';
 
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** @typedef {import('./agent.mjs').AttachedSession} AttachedSession */
+/** @typedef {import('./hub.mjs').ProjectHub} ProjectHub */
+/** A tool as `tool.json` declares it, validated, with its paths resolved. @typedef {Awaited<ReturnType<typeof discoverRepoTools>>[number]} RepoTool */
+/** Uploads a preview's files to the page's content store (the kit's `publishAssetTree`). @typedef {(session: AttachedSession, files: unknown, options?: unknown) => Promise<unknown>} PublishAssetTree */
+
 const TOOL_ID = /^[a-z][a-z0-9_-]{1,63}$/u;
 const TOOL_KINDS = new Set(['editor', 'inspector', 'preview', 'dashboard', 'custom']);
+/** @param {string} code @param {string} message */
 const fail = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const sha256 = (/** @type {Uint8Array} */ bytes) => createHash('sha256').update(bytes).digest('hex');
 
+/** @param {string} rootDir @param {unknown} relPath @param {string} label */
 function resolveContained(rootDir, relPath, label) {
   if (typeof relPath !== 'string' || !relPath.trim()) throw fail('tool_manifest_invalid', `${label} must be a relative path.`);
   const full = resolve(rootDir, relPath);
@@ -28,10 +36,13 @@ function resolveContained(rootDir, relPath, label) {
 /**
  * Discover and validate all repo-scoped tools under `<repoRoot>/.tendriller/tools/<id>/tool.json`.
  */
-export async function discoverRepoTools(repoRoot) {
+export async function discoverRepoTools(/** @type {string} */ repoRoot) {
   const toolsDir = join(resolve(repoRoot), '.tendriller', 'tools');
   if (!existsSync(toolsDir)) return [];
   const entries = readdirSync(toolsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  /** @type {{ id: string, title: string, description: string, icon: string, kind: string, topic: string, facetModule: string | null, dir: string, manifestPath: string,
+   *   reducerPath: string | null, viewPath: string | null, actionsPath: string | null, watchPaths: string[], onWatchChange: string | null, watchDebounceMs: number,
+   *   tunnel: { port: number, host: string, path: string, cmd: string | null, allowReaders: boolean } | null }[]} */
   const out = [];
   for (const dirent of entries) {
     if (!dirent.isDirectory()) continue;
@@ -50,7 +61,7 @@ export async function discoverRepoTools(repoRoot) {
     const reducerPath = raw.reducer ? resolveContained(dir, raw.reducer, `${id}.reducer`) : null;
     const viewPath = raw.view ? resolveContained(dir, raw.view, `${id}.view`) : null;
     const actionsPath = raw.actions ? resolveContained(dir, raw.actions, `${id}.actions`) : null;
-    const watchPaths = Array.isArray(raw.watch) ? raw.watch.map(p => resolve(repoRoot, String(p))) : [];
+    const watchPaths = Array.isArray(raw.watch) ? raw.watch.map((/** @type {unknown} */ p) => resolve(repoRoot, String(p))) : [];
     const onWatchChange = typeof raw.onWatchChange === 'string' && raw.onWatchChange.trim() ? raw.onWatchChange.trim() : null;
     const watchDebounceMs = Number.isFinite(raw.watchDebounceMs) ? Math.max(250, Math.min(60_000, Number(raw.watchDebounceMs))) : 1500;
     let tunnel = null;
@@ -91,7 +102,7 @@ export async function discoverRepoTools(repoRoot) {
  * Uses `esbuild` when available in the workspace, and automatically falls back to zero-esbuild
  * bare-import rewriting against Tendriller's shared `/_tendril/sdk/*` importmap in SEA / Oxc-only environments.
  */
-export async function bundleToolView(viewPath) {
+export async function bundleToolView(/** @type {string} */ viewPath) {
   let esbuildMod = null;
   try { esbuildMod = await import('esbuild'); } catch { /* fall back to zero-esbuild ESM rewrite */ }
   if (esbuildMod && typeof esbuildMod.build === 'function') {
@@ -112,13 +123,17 @@ export async function bundleToolView(viewPath) {
   const imports = defaultRuntimeImportmap().imports;
   const raw = await readFile(viewPath, 'utf8');
   const rewritten = raw
-    .replace(/(\b(?:from|import)\s*['"])([^'"]+)(['"])/gu, (m, pre, spec, post) => (Object.hasOwn(imports, spec) ? `${pre}${imports[spec]}${post}` : m))
-    .replace(/(\bimport\s*\(\s*['"])([^'"]+)(['"]\s*\))/gu, (m, pre, spec, post) => (Object.hasOwn(imports, spec) ? `${pre}${imports[spec]}${post}` : m));
+    .replace(/(\b(?:from|import)\s*['"])([^'"]+)(['"])/gu, (/** @type {string} */ m, /** @type {string} */ pre, /** @type {string} */ spec, /** @type {string} */ post) => (Object.hasOwn(imports, spec) ? `${pre}${imports[spec]}${post}` : m))
+    .replace(/(\bimport\s*\(\s*['"])([^'"]+)(['"]\s*\))/gu, (/** @type {string} */ m, /** @type {string} */ pre, /** @type {string} */ spec, /** @type {string} */ post) => (Object.hasOwn(imports, spec) ? `${pre}${imports[spec]}${post}` : m));
   const bytes = new TextEncoder().encode(rewritten);
   return { bytes, sha256: sha256(bytes) };
 }
 
 /** Load a tool's optional host-side `actions.mjs` map. */
+/**
+ * @param {{ actionsPath?: string | null } | null | undefined} tool
+ * @returns {Promise<Record<string, unknown>>}
+ */
 export async function loadToolActions(tool) {
   if (!tool?.actionsPath || !existsSync(tool.actionsPath)) return {};
   const mod = await import(`${pathToFileURL(tool.actionsPath).href}?t=${Date.now()}`);
@@ -126,7 +141,7 @@ export async function loadToolActions(tool) {
 }
 
 /** Execute one named host action from a tool's `actions.mjs` with full hub + CAS context. */
-export async function runToolAction(tool, actionName, /** @type {{ workspace?: any, hub?: any, session?: any, repoRoot?: string, machine?: any, payload?: any, publishAssetTree?: any, signal?: AbortSignal }} */ { workspace, hub, session, repoRoot, machine, payload = {}, publishAssetTree, signal } = {}) {
+export async function runToolAction(/** @type {RepoTool} */ tool, /** @type {string} */ actionName, /** @type {{ workspace?: Workspace, hub?: ProjectHub, session: AttachedSession, repoRoot?: string, machine?: unknown, payload?: unknown, publishAssetTree: PublishAssetTree, signal?: AbortSignal }} */ { workspace, hub, session, repoRoot, machine, payload = {}, publishAssetTree, signal }) {
   const actions = await loadToolActions(tool);
   const fn = Object.hasOwn(actions, actionName) ? actions[actionName] : null;
   if (typeof fn !== 'function') {
@@ -137,7 +152,7 @@ export async function runToolAction(tool, actionName, /** @type {{ workspace?: a
     try { return await view.query(tool.topic, arg); }
     finally { await view.release?.(); }
   };
-  const submitTopic = async (input, /** @type {{ operationId?: string }} */ { operationId } = {}) => {
+  const submitTopic = async (/** @type {unknown} */ input, /** @type {{ operationId?: string }} */ { operationId } = {}) => {
     const op = await session.submit({
       updates: [{ topic: tool.topic, input }],
       ...(operationId ? { operationId } : {}),
@@ -156,7 +171,7 @@ export async function runToolAction(tool, actionName, /** @type {{ workspace?: a
     machine,
     tool,
     payload,
-    publishAssetTree: (files, opts) => publishAssetTree(session, files, opts),
+    publishAssetTree: (/** @type {unknown} */ files, /** @type {unknown} */ opts) => publishAssetTree(session, files, opts),
     queryTopic,
     submitTopic,
     signal,
@@ -170,7 +185,7 @@ export async function runToolAction(tool, actionName, /** @type {{ workspace?: a
  * 3. Registers/updates the tool in `hub.tools` so every browser immediately gets `#/tools/<id>`.
  * 4. Optionally runs `rebuild_preview` if present and requested (or on first sync).
  */
-export async function syncRepoTools(workspace, hub, session, /** @type {{ repoRoot?: string, toolIds?: string[] | null, withPreview?: boolean, publishAssetTree?: any, signal?: AbortSignal }} */ { repoRoot, toolIds = null, withPreview = false, publishAssetTree, signal } = {}) {
+export async function syncRepoTools(/** @type {Workspace} */ workspace, /** @type {ProjectHub} */ hub, /** @type {AttachedSession} */ session, /** @type {{ repoRoot: string, toolIds?: string[] | null, withPreview?: boolean, publishAssetTree: PublishAssetTree, signal?: AbortSignal }} */ { repoRoot, toolIds = null, withPreview = false, publishAssetTree, signal }) {
   const discovered = await discoverRepoTools(repoRoot);
   const selected = Array.isArray(toolIds) && toolIds.length
     ? discovered.filter(t => toolIds.includes(t.id))
@@ -179,8 +194,7 @@ export async function syncRepoTools(workspace, hub, session, /** @type {{ repoRo
     throw fail('tool_not_found', `No repo tool matching ${toolIds.join(', ')} in ${join(repoRoot, '.tendriller/tools')}.`);
   }
 
-  const visibility = session.genesis?.privateLog === false ? 'public' : 'private';
-  const requireAccepted = async (op, step) => {
+  const requireAccepted = async (/** @type {{ materialized(options: { signal: AbortSignal }): Promise<{ outcome: string, rejectionCode?: string | null }> } | null | undefined} */ op, /** @type {string} */ step) => {
     if (!op) throw fail('tool_sync_failed', step + ' returned no operation.', 1);
     const outcome = await op.materialized({ signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]) });
     if (outcome.outcome !== 'accepted') throw fail(outcome.rejectionCode ?? 'tool_sync_failed', step + ' failed (' + (outcome.rejectionCode ?? outcome.outcome) + ').', 1);
@@ -201,17 +215,18 @@ export async function syncRepoTools(workspace, hub, session, /** @type {{ repoRo
         });
         reducerPublished = true;
       } catch (error) {
-        throw fail(error?.code ?? 'tool_sync_failed', `Publishing the ${tool.id} reducer failed: ${error?.message ?? error}`, 1);
+        const { code, message } = /** @type {{ code?: string, message?: string }} */ (error) ?? {};
+        throw fail(code ?? 'tool_sync_failed', `Publishing the ${tool.id} reducer failed: ${message ?? error}`, 1);
       }
     }
 
+    /** @type {unknown} */
     let viewRef = null;
     let viewSha = null;
     if (tool.viewPath && existsSync(tool.viewPath)) {
       const bundled = await bundleToolView(tool.viewPath);
       viewSha = bundled.sha256;
       viewRef = await session.content.put(bundled.bytes, {
-        visibility,
         mediaType: 'text/javascript; charset=utf-8',
         deduplicate: true,
       });
@@ -230,7 +245,7 @@ export async function syncRepoTools(workspace, hub, session, /** @type {{ repoRo
     await requireAccepted(op, `Registering ${tool.id}`);
 
     let previewResult = null;
-    const prior = (existingView.tools ?? []).find(t => t.id === tool.id);
+    const prior = (/** @type {{ tools?: { id: string, previewRef?: unknown }[] }} */ (existingView).tools ?? []).find(t => t.id === tool.id);
     if ((withPreview || !prior?.previewRef) && tool.actionsPath && existsSync(tool.actionsPath)) {
       const actions = await loadToolActions(tool);
       const previewHook = typeof actions.rebuild_preview === 'function' ? 'rebuild_preview'
@@ -261,8 +276,9 @@ export async function syncRepoTools(workspace, hub, session, /** @type {{ repoRo
  * Start managed debounced file watchers for every repo tool that declares `watch` + `onWatchChange`.
  * Runs inside `tendril hub runner` so repos never need bespoke watcher daemons.
  */
-export async function startRepoToolWatchers(repoRoot, /** @type {{ onTrigger?: (tool: any, actionName: string, info: any) => unknown, signal?: AbortSignal }} */ { onTrigger, signal } = {}) {
+export async function startRepoToolWatchers(/** @type {string} */ repoRoot, /** @type {{ onTrigger?: (tool: RepoTool, actionName: string, info: { changedFile: string }) => unknown, signal?: AbortSignal }} */ { onTrigger, signal } = {}) {
   const tools = (await discoverRepoTools(repoRoot)).filter(t => t.watchPaths.length > 0 && t.onWatchChange);
+  /** @type {import('node:fs').FSWatcher[]} */
   const watchers = [];
   const timers = new Map();
 
@@ -275,13 +291,13 @@ export async function startRepoToolWatchers(repoRoot, /** @type {{ onTrigger?: (
   signal?.addEventListener('abort', stopAll, { once: true });
 
   for (const tool of tools) {
-    const trigger = file => {
+    const trigger = (/** @type {string} */ file) => {
       if (signal?.aborted) return;
       const prior = timers.get(tool.id);
       if (prior) clearTimeout(prior);
       timers.set(tool.id, setTimeout(() => {
         timers.delete(tool.id);
-        if (!signal?.aborted) void Promise.resolve(onTrigger(tool, tool.onWatchChange, { changedFile: file })).catch(() => {});
+        if (!signal?.aborted) void Promise.resolve(onTrigger?.(tool, /** @type {string} */ (tool.onWatchChange), { changedFile: file })).catch(() => {});
       }, tool.watchDebounceMs));
     };
 

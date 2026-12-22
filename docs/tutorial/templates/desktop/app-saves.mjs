@@ -12,12 +12,21 @@ const maxRecoveries = 8;
 const maxPendingRecoveries = 64;
 export { encode, decodePoint, fingerprint };
 
-const read = request => new Promise((resolve, reject) => {
+/**
+ * How one saved point came about (app-actions.mjs plans it, a verifier sets `verdict`).
+ * @typedef {{ scope?: string, summary: string, observed?: string, kind?: 'snapshot' | 'input' | 'edit' | 'undo' | 'merge', basis?: string, undoOf?: string, verdict: string, command?: unknown[] | null, start?: number[] | null, size?: number, evidence?: unknown, reconcile?: unknown, rebasedFrom?: string, display?: import('./step-program.mjs').StepDisplay }} SaveAction
+ */
+/** One saved point of an app copy. @typedef {{ id: string, time: number, path: string, parent: string | null, action?: SaveAction | null, digest: string, gzip: boolean, length: number, size: number, label: string }} SaveEntry */
+/** An app copy kept on this device. @typedef {{ id: string, app?: string, build?: string, title?: string, head?: string | null, size?: number, updated?: number, entries: SaveEntry[], recovery?: { task?: ReturnType<typeof import('@tendriller/kit/helpers/operation').operation>, window?: string, format?: unknown, pending?: string } }} SaveBranch `task` is a `ReturnType<typeof operation>` */
+
+/** A copy as the store holds it: `save` sets its size, head and time. @typedef {SaveBranch & { head: string, size: number, updated: number }} StoredSaveBranch */
+
+const read = (/** @type {IDBRequest} */ request) => new Promise((resolve, reject) => {
   request.onsuccess = () => resolve(request.result);
   request.onerror = () => reject(request.error);
 });
 
-async function transact(db, mode, task) {
+async function transact(/** @type {IDBDatabase} */ db, /** @type {IDBTransactionMode} */ mode, /** @type {(branches: IDBObjectStore, frames: IDBObjectStore) => unknown} */ task) {
   const tx = db.transaction(['branches', 'frames'], mode);
   const done = new Promise((resolve, reject) => {
     tx.oncomplete = resolve;
@@ -34,7 +43,8 @@ async function transact(db, mode, task) {
   }
 }
 
-export function appSaves(page) {
+export function appSaves(/** @type {string | Promise<string>} */ page) {
+  /** @type {Promise<IDBDatabase> | undefined} */
   let connection;
   const open = () => {
     if (!connection) {
@@ -52,18 +62,18 @@ export function appSaves(page) {
   return {
     async list() {
       const all = await transact(await open(), 'readonly', store => read(store.getAll()));
-      return all.sort((a,b) => b.updated - a.updated);
+      return /** @type {StoredSaveBranch[]} */ (all).sort((a,b) => b.updated - a.updated);
     },
     // The shared saves' signature (shared-gui.mjs), so a window saves through either: a device
     // copy has no inverse, and `packed` is bytes the caller already encoded
-    async save(branch, bytes, label, from, path, action, _inverse = false, { packed = null } = {}) {
+    async save(/** @type {SaveBranch} */ branch, /** @type {Uint8Array} */ bytes, /** @type {string} */ label, /** @type {string | null | undefined} */ from, /** @type {string} */ path, /** @type {SaveAction | null | undefined} */ action, _inverse = false, /** @type {{ packed?: Awaited<ReturnType<typeof encode>> | null }} */ { packed = null } = {}) {
       const {blob, gzip, digest} = packed ?? await encode(bytes);
       const frame = {
         id: crypto.randomUUID(), time: Date.now(), path, parent: from || null,
         action, digest, gzip, length: bytes.length, size: blob.size,
         label: String(label || 'Checkpoint').slice(0,100),
       };
-      return transact(await open(), 'readwrite', async (store, frames) => {
+      return /** @type {StoredSaveBranch} the stored copy, or the one just written */ (await transact(await open(), 'readwrite', async (store, frames) => {
         const current = await read(store.get(branch.id));
         if ((current?.head || null) !== (branch.head || null))
           throw Error('This copy changed in another tab. Fork to keep your version.');
@@ -71,7 +81,7 @@ export function appSaves(page) {
         const last = entries.at(-1);
         if (last?.digest === digest && last.path === path) return current;
         if (!current) {
-          const records = await read(store.getAll());
+          const records = /** @type {SaveBranch[]} */ (await read(store.getAll()));
           if (branch.recovery) {
             // In-flight saves marked `recovery.pending` are awaiting finality (not user-actionable
             // conflicts, and hidden from Apps -> Resume). Never count them against the actionable
@@ -84,7 +94,7 @@ export function appSaves(page) {
               .filter(record => record.recovery?.pending)
               .sort((a, b) => (a.updated ?? 0) - (b.updated ?? 0));
             while (pending.length >= maxPendingRecoveries) {
-              const evicted = pending.shift();
+              const evicted = /** @type {SaveBranch} */ (pending.shift()); // length checked above
               for (const entry of evicted.entries ?? []) frames.delete(entry.id);
               store.delete(evicted.id);
             }
@@ -106,13 +116,13 @@ export function appSaves(page) {
         frames.add(blob, frame.id);
         store.put(next);
         return next;
-      });
+      }));
     },
-    async verdict(branch, entry, verdict, evidence) {
+    async verdict(/** @type {SaveBranch} */ branch, /** @type {SaveEntry} */ entry, /** @type {string} */ verdict, /** @type {unknown} */ evidence) {
       // A late verifier can annotate its own point only. Never replace a
       // newer head, reinsert an evicted point, or revive a deleted branch.
       await transact(await open(), 'readwrite', async store => {
-        const record = await read(store.get(branch.id));
+        const record = /** @type {SaveBranch | undefined} */ (await read(store.get(branch.id)));
         const point = record?.entries.find(x => x.id === entry.id && x.digest === entry.digest);
         if (!point?.action) return;
         point.action.verdict = verdict;
@@ -122,9 +132,9 @@ export function appSaves(page) {
     },
     // A recovery copy of a shared save that has yet to settle names that save's operation; Resume
     // leaves it out. `null` offers it back (the save was refused).
-    async pending(branch, operationId) {
+    async pending(/** @type {SaveBranch} */ branch, /** @type {string | null | undefined} */ operationId) {
       return transact(await open(), 'readwrite', async store => {
-        const record = await read(store.get(branch.id));
+        const record = /** @type {SaveBranch | undefined} */ (await read(store.get(branch.id)));
         if (!record?.recovery || record.head !== branch.head) return null;
         const recovery = {...record.recovery};
         if (operationId) recovery.pending = operationId; else delete recovery.pending;
@@ -133,13 +143,13 @@ export function appSaves(page) {
         return next;
       });
     },
-    async load(branch, entry, app) {
+    async load(/** @type {SaveBranch} */ branch, /** @type {SaveEntry} */ entry, /** @type {{ id: string, build?: string }} */ app) {
       if (app.id !== branch.app || app.build !== branch.build || !branch.entries.some(x => x.id === entry.id))
         throw Error('This checkpoint needs its original application build.');
       const blob = await transact(await open(), 'readonly', (_, frames) => read(frames.get(entry.id)));
-      return decodePoint(blob,entry);
+      return decodePoint(/** @type {Blob} */ (blob),entry);
     },
-    async remove(branch) {
+    async remove(/** @type {SaveBranch} */ branch) {
       return transact(await open(), 'readwrite', async (store, frames) => {
         const current = await read(store.get(branch.id));
         if (current?.head !== branch.head) throw Error('This copy changed. Refresh the list.');

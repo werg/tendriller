@@ -1,12 +1,40 @@
 import { el, toast, copyButton } from '../ui/design.mjs';
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
 
-/** Set up one recovery method, keeping the seed in this dialog across retries. */
+/** @typedef {import('@tendriller/core/page-session').PageSession} PageSession */
+/** @typedef {import('@tendriller/core/log-home').RecoveryMethods} RecoveryMethods */
+/** The page configuration, as far as recovery reads it. @typedef {{ readonly serviceOrigin?: string, readonly passkey?: unknown }} RecoveryConfiguration */
+/** An admitted Home device. @typedef {{ session: PageSession, configuration: RecoveryConfiguration, logId: string }} HomeDevice */
+/**
+ * @typedef {object} HomeRecoveryOptions
+ * @property {'setup' | 'settings' | 'open' | 'inbox'} mode `setup` (or `settings` while recovery is off) walks
+ *   through choosing a method; `open` and `inbox` recover Home on this device.
+ * @property {boolean} [enabled] Recovery is already on.
+ * @property {RecoveryConfiguration} configuration
+ * @property {PageSession} [session] Absent in `setup` while the device is still opening: then `getDevice`.
+ * @property {string} [logId]
+ * @property {(method: 'hosted' | 'passkey' | 'code') => unknown} [onComplete] `setup`: awaited once a method is saved.
+ * @property {RecoveryMethods} [methods] `setup`: the account's recovery copies, if already read.
+ * @property {string} [continueLabel]
+ * @property {() => Promise<HomeDevice | null>} [getDevice]
+ * @property {HTMLElement | null} [container] `setup`: render here instead of in a dialog.
+ * @property {'hosted' | 'private' | 'contacts' | null} [initialMethod]
+ * @property {string | null} [destination] What opens once this is done, named in the headings.
+ */
+
+/**
+ * Set up one recovery method, keeping the seed in this dialog across retries.
+ * @param {HomeRecoveryOptions} options
+ * @returns {Promise<boolean>} Whether a method was set up.
+ */
 async function setupHomeRecovery({enabled, configuration, session, logId, onComplete, methods, continueLabel, getDevice, container = null, initialMethod = null, destination = null}) {
   async function readyDevice() {
-    if (!session) ({session, configuration, logId} = await getDevice());
+    if (session) return;
+    const device = await getDevice?.();
+    if (!device) throw new Error('Home is not open on this device yet.');
+    ({session, configuration, logId} = device);
   }
-  const call = (name, ...args) => session.extensions.call('homeRecovery.' + name, args);
+  const call = (/** @type {string} */ name, /** @type {unknown[]} */ ...args) => /** @type {PageSession} */ (session).extensions.call('homeRecovery.' + name, args);
   const inline = Boolean(container);
   const dialog = inline ? null : el('dialog.home-access-setup', {'aria-labelledby':'home-access-title'});
   const eyebrow = el('span.home-access-eyebrow');
@@ -14,9 +42,18 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   const head = el('div.home-access-head', eyebrow, title);
   const body = el('div.home-access-body');
   const status = el('p.ds-muted.home-access-status', {role:'status'});
-  const action = (label, work, secondary = false) => el('button.ds-btn' + (secondary ? '.secondary' : ''), {type:'button', onclick:work}, label);
-  let seed, broker, busy = false, savedMethod, success = false, active = true, resolveClosed;
-  const closed = new Promise(resolve => { resolveClosed = resolve; });
+  const action = (/** @type {string} */ label, /** @type {() => unknown} */ work, secondary = false) => el('button.ds-btn' + (secondary ? '.secondary' : ''), {type:'button', onclick:work}, label);
+  /** @typedef {'hosted' | 'passkey' | 'code'} Method */
+  /** @type {string | undefined} */
+  let seed;
+  /** @type {import('./passkey.mjs').PasskeyButton | undefined} */
+  let broker;
+  /** @type {Method | undefined} */
+  let savedMethod;
+  let busy = false, success = false, active = true;
+  /** @type {(ok: boolean) => void} */
+  let resolveClosed;
+  const closed = /** @type {Promise<boolean>} */ (new Promise(resolve => { resolveClosed = resolve; }));
   function dismiss(ok = success) {
     if (!active) return;
     active = false;
@@ -33,15 +70,16 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     continueLabel || (onComplete ? 'Skip for now' : 'Close'));
   const foot = el('div.home-access-foot', close);
   if (inline) {
-    container.replaceChildren(head, body, status, foot);
+    /** @type {HTMLElement} */ (container).replaceChildren(head, body, status, foot);
   } else {
-    dialog.append(head, body, status, foot);
-    document.body.append(dialog);
-    dialog.showModal();
-    dialog.addEventListener('close', () => dismiss(success), {once:true});
-    dialog.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
+    const shown = /** @type {HTMLDialogElement} */ (dialog);
+    shown.append(head, body, status, foot);
+    document.body.append(shown);
+    shown.showModal();
+    shown.addEventListener('close', () => dismiss(success), {once:true});
+    shown.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
   }
-  function screen(heading, ...children) {
+  function screen(/** @type {string} */ heading, /** @type {(Node | string)[]} */ ...children) {
     broker?.close();
     broker = undefined;
     eyebrow.textContent = '';
@@ -51,17 +89,21 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     status.textContent = '';
     title.focus();
   }
-  function setEyebrow(text) {
+  function setEyebrow(/** @type {string} */ text) {
     eyebrow.textContent = text || '';
     eyebrow.hidden = !text;
   }
-  function progress(step, message) {
+  function progress(/** @type {number} */ step, /** @type {string} */ message) {
     status.textContent = message;
     for (const [index, item] of body.querySelectorAll('.home-setup-steps li').entries()) {
       item.classList.toggle('done', index < step);
       item.classList.toggle('current', index === step);
     }
   }
+  /**
+   * @param {Method} method
+   * @param {() => unknown} [operation] Absent to finish a method already saved.
+   */
   async function save(method, operation) {
     if (busy || !active) return;
     busy = true;
@@ -73,7 +115,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
       close.disabled = true;
       progress(1, method === 'hosted' ? 'Setting up automatic unlock…' : 'Saving your choice…');
       if (!savedMethod) {
-        await operation();
+        await /** @type {() => unknown} */ (operation)();
         savedMethod = method;
       }
       if (onComplete) progress(2, 'Confirming your choice…');
@@ -85,22 +127,25 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
       if (savedMethod) {
         screen('Finish setting up access',
           el('p.ds-muted', 'Your choice is saved on this device, but we could not finish syncing yet.'),
-          el('div.home-access-actions', action('Try again', () => save(savedMethod))));
+          el('div.home-access-actions', action('Try again', () => save(/** @type {Method} */ (savedMethod)))));
       } else if (method === 'hosted' && initialMethod === 'hosted') {
         screen('Could not finish automatic sign-in',
-          el('p.ds-muted', error.message || 'Check your connection and try again, or pick another option.'),
+          el('p.ds-muted', /** @type {Error} */ (error).message || 'Check your connection and try again, or pick another option.'),
           el('div.home-access-actions',
             action('Try again', () => autoHosted()),
             action('Choose another option', chooseMethod, true)));
       }
-      status.textContent = error.message || 'Could not save your choice. Try again.';
+      status.textContent = /** @type {Error} */ (error).message || 'Could not save your choice. Try again.';
     } finally { busy = false; body.inert = false; close.disabled = false; }
   }
   const recoverySeed = () => seed ??= Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
-  const enable = (method, options) => save(method, async () => {
-    await call('enable', recoverySeed(), {...options, expectedEnrollment:methods.enrollment ?? null});
+  // Every screen is shown by `load` or later, once `methods` has been read
+  const known = () => /** @type {RecoveryMethods} */ (methods);
+  const enable = (/** @type {Method} */ method, /** @type {{ hosted?: boolean, passkey?: string }} */ options) => save(method, async () => {
+    await call('enable', recoverySeed(), {...options, expectedEnrollment:known().enrollment ?? null});
   });
-  const back = (callback, label = 'Back') => action(label, callback, true);
+  const back = (/** @type {() => unknown} */ callback, label = 'Back') => action(label, callback, true);
+  /** @type {boolean | undefined} */
   let canPasskey;
   function autoHosted() {
     screen(destination ? `Opening ${destination}` : 'Setting up automatic unlock',
@@ -109,7 +154,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     void enable('hosted', {hosted:true});
   }
   function showCode() {
-    const field = el('input.ds-input.home-code-field', {readOnly:true, ariaLabel:'Home recovery code', value:recoverySeed().match(/.{8}/gu).join('-')});
+    const field = el('input.ds-input.home-code-field', {readOnly:true, ariaLabel:'Home recovery code', value:(recoverySeed().match(/.{8}/gu) ?? []).join('-')});
     screen('Save your recovery code',
       el('p.ds-muted', 'Store this code somewhere safe (like a password manager or notebook). It unlocks your private pages on a new device.'),
       field,
@@ -132,16 +177,16 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
       void (async () => {
         await readyDevice();
         if (!active || !slot.isConnected) return;
-        broker = passkeyButton({ scope:passkeyScope(configuration), serviceOrigin:configuration.serviceOrigin, logId, mode:'setup',
+        broker = passkeyButton({ scope:passkeyScope(configuration), serviceOrigin:configuration.serviceOrigin, logId:/** @type {string} */ (logId), mode:'setup',
           onSecret:prf => enable('passkey', {passkey:prf}),
           onError:() => { status.textContent = 'Passkey setup did not finish. Try again or use a recovery code.'; },
           onUnsupported:() => { status.textContent = 'Use a recovery code on this browser.'; }
         });
         slot.replaceWith(broker.element);
-      })().catch(error => { if (slot.isConnected) slot.textContent = error.message || 'Passkey unavailable.'; });
+      })().catch((/** @type {Error} */ error) => { if (slot.isConnected) slot.textContent = error.message || 'Passkey unavailable.'; });
     }
     buttons.append(action('Use a recovery code', showCode, canPasskey));
-    if (methods.accountStorage) buttons.append(back(chooseMethod, 'Other options'));
+    if (known().accountStorage) buttons.append(back(chooseMethod, 'Other options'));
     body.append(buttons);
   }
   /**
@@ -156,11 +201,11 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
       if (!email.value.trim()) { status.textContent = 'Enter their email address: they accept in their own Home.'; return; }
       try {
         await readyDevice();
-        await session.extensions.call('homeGuardians.invite', [{email:email.value.trim(), label:name.value.trim()}]);
+        await /** @type {PageSession} */ (session).extensions.call('homeGuardians.invite', [{email:email.value.trim(), label:name.value.trim()}]);
         sent.append(el('li', `${name.value.trim() || email.value.trim()}: invited`));
         name.value = ''; email.value = '';
         status.textContent = sent.children.length >= 3 ? 'Three contacts invited. You can turn them on once they accept.' : 'Invited. Two or three contacts work well.';
-      } catch (error) { status.textContent = error.message || 'Could not invite. Try again.'; }
+      } catch (error) { status.textContent = /** @type {Error} */ (error).message || 'Could not invite. Try again.'; }
     };
     screen('Choose trusted contacts',
       el('p.ds-muted', 'Invite two or three people you trust. Once they accept, any two of them can help you unlock a new device after a 24-hour waiting period — without ever seeing your data.'),
@@ -175,6 +220,12 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   }
   // Clean two-choice surface; trusted contacts and deeper privacy details live under More options.
   let optSeq = 0;
+  /**
+   * @param {string} heading
+   * @param {string} line
+   * @param {() => unknown} work
+   * @param {{ badge?: string | null, primary?: boolean, compact?: boolean }} [look]
+   */
   const option = (heading, line, work, {badge = null, primary = false, compact = false} = {}) => {
     const descId = `home-opt-desc-${++optSeq}`;
     return el('button.home-access-option' + (primary ? '.primary' : '') + (compact ? '.compact' : ''),
@@ -185,7 +236,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
       el('span.home-access-option-arrow', {ariaHidden:'true'}, '›'));
   };
   function chooseMethod() {
-    if (!methods.accountStorage) return privateMethods();
+    if (!known().accountStorage) return privateMethods();
     screen(destination ? `Opening ${destination}` : 'Choose how your devices unlock',
       el('p.ds-muted', 'Choose how your pages unlock across devices.'),
       option('Automatic', 'Your pages unlock whenever you sign in on a device.', () => enable('hosted', {hosted:true}), {badge:'Recommended', primary:true}),
@@ -199,13 +250,14 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
             el('p', el('strong', 'Only I hold the key: '), 'Only your devices hold the key (passkey or recovery code). Tendriller cannot read your private pages and cannot help if you lose both.'),
             el('p', el('strong', 'Trusted contacts: '), 'Any two people you choose can approve a new device after a 24-hour cancel window, and never see your data.')))));
   }
+  /** @returns {Promise<void>} */
   async function load() {
     screen('Preparing access…', el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')));
     try {
-      methods ??= await call('methods');
+      if (!methods) { await readyDevice(); methods = /** @type {RecoveryMethods} */ (await call('methods')); }
       // Start automatic unlock immediately. Probe in parallel so the private
       // options are ready if the user changes their mind.
-      const support = () => methods.passkeyStorage && passkeyScope(configuration) !== 'off' && passkeySupported();
+      const support = () => known().passkeyStorage && passkeyScope(configuration) !== 'off' && passkeySupported();
       if (active && !enabled && !methods.enrollment && initialMethod === 'hosted' && methods.accountStorage) {
         autoHosted();
         Promise.resolve(support()).then(value => { canPasskey = value; }).catch(() => {});
@@ -238,23 +290,30 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
             action('Choose another option', chooseMethod, true)));
       }
     } catch (error) {
-      if (active) screen('Could not load options', el('p.ds-muted', error.message || 'Check your connection.'), el('div.home-access-actions', action('Try again', load)));
+      if (active) screen('Could not load options', el('p.ds-muted', /** @type {Error} */ (error).message || 'Check your connection.'), el('div.home-access-actions', action('Try again', load)));
     }
   }
   void load();
   return closed;
 }
 
+/**
+ * Set up, change or use Home's recovery.
+ * @param {HomeRecoveryOptions} options
+ * @returns {Promise<boolean>} Whether a method was set up, changed or used.
+ */
 export async function openHomeRecoveryDialog(options) {
-  const {mode, enabled, configuration, session, logId} = options;
+  const {mode, enabled, configuration} = options;
   if (mode === 'setup' || (mode === 'settings' && !enabled)) return setupHomeRecovery(options);
+  const session = /** @type {PageSession} */ (options.session), logId = /** @type {string} */ (options.logId); // only setup runs without them
   const inboxOnly = mode === 'inbox';
   const opening = mode === 'open' || inboxOnly;
-  const call = (name, ...args) => session.extensions.call('homeRecovery.' + name, args);
+  const call = (/** @type {string} */ name, /** @type {unknown[]} */ ...args) => session.extensions.call('homeRecovery.' + name, args);
+  /** @type {RecoveryMethods | undefined} */
   let methods;
   if (inboxOnly) {
     try {
-      methods = await call('methods');
+      methods = /** @type {RecoveryMethods} */ (await call('methods'));
       if (methods.hosted) {
         await call('openHosted', true);
         return true;
@@ -266,11 +325,17 @@ export async function openHomeRecoveryDialog(options) {
   const buttons = el('div.home-bounce-actions');
   const code = el('input', { type: 'password', autocomplete: 'off', spellcheck: false, ariaLabel: 'Home recovery code' });
   const readCode = () => code.value.replace(/[-\s]/gu, '').toLowerCase();
-  const save = (options, credential = readCode()) => call('saveMethod', credential, options);
-  let busy = false, passkey, success = false;
-  const closed = new Promise(resolve => dialog.addEventListener('close', () => resolve(success), {once:true}));
+  const save = (/** @type {{ hosted?: boolean, passkey?: string }} */ options, /** @type {string | { hosted?: boolean, passkey?: string }} */ credential = readCode()) => call('saveMethod', credential, options);
+  let busy = false, success = false;
+  /** @type {import('./passkey.mjs').PasskeyButton | undefined} */
+  let passkey;
+  const closed = /** @type {Promise<boolean>} */ (new Promise(resolve => dialog.addEventListener('close', () => resolve(success), {once:true})));
   const closeButton = el('button.ds-btn.ghost', {type: 'button', onclick: () => dialog.close()}, 'Close');
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+  /**
+   * @param {() => Promise<unknown>} work
+   * @param {string | ((result: unknown) => string)} message
+   */
   async function run(work, message) {
     if (busy) return;
     busy = true;
@@ -279,10 +344,10 @@ export async function openHomeRecoveryDialog(options) {
     details.inert = true;
     status.textContent = 'Working…';
     try { const result = await work(); success = true; dialog.close(); toast(typeof message === 'function' ? message(result) : message); }
-    catch (error) { status.textContent = error.message || 'Recovery failed. Try again.'; }
+    catch (error) { status.textContent = /** @type {Error} */ (error).message || 'Recovery failed. Try again.'; }
     finally { busy = false; buttons.inert = false; details.inert = false; closeButton.disabled = false; }
   }
-  const button = (label, work, message) => el('button.ds-btn.secondary', { type: 'button', onclick: () => run(work, message) }, label);
+  const button = (/** @type {string} */ label, /** @type {() => Promise<unknown>} */ work, /** @type {string | ((result: unknown) => string)} */ message) => el('button.ds-btn.secondary', { type: 'button', onclick: () => run(work, message) }, label);
   const details = el('details', el('summary', 'Recovery code'), el('p', 'Enter your saved code to recover Home or add another method.'), code);
   const accountInfo = el('p.ds-muted');
   dialog.append(el('h2', opening ? 'Recover Home' : 'Home recovery'), accountInfo, details, buttons, status, closeButton);
@@ -291,9 +356,9 @@ export async function openHomeRecoveryDialog(options) {
   dialog.showModal();
   const recovered = 'Home recovered. This device can manage access and recovery.';
   const stored = 'Your Home recovery method is ready.';
-  try { methods ??= await call('methods'); }
+  try { methods ??= /** @type {RecoveryMethods} */ (await call('methods')); }
   catch { status.textContent = 'Account storage is unavailable. You can still use a saved code.'; }
-  if (!dialog.open) return;
+  if (!dialog.open) return closed;
   accountInfo.textContent = methods?.hosted
     ? 'Account recovery is on. Tendriller can restore full Home management and read the private content linked to recovery. You can delete the account copy below.'
     : !methods?.accountStorage ? 'Save a recovery code to open this Home on a new device.'
@@ -313,7 +378,7 @@ export async function openHomeRecoveryDialog(options) {
       buttons.append(el('details', el('summary', 'Turn off Home recovery'),
         el('p', 'Your recovery methods will stop working. This rotates their Home keys and deletes any account and passkey copies.'),
         button('Disable all recovery methods', () => call('disable'), result =>
-          result?.pendingRotations?.length
+          /** @type {{ pendingRotations?: unknown[] } | null | undefined} */ (result)?.pendingRotations?.length
             ? 'Home recovery is off. Open the remaining private areas on an authorized device to finish updating their keys.'
             : 'Home recovery disabled.')));
     }
@@ -327,7 +392,7 @@ export async function openHomeRecoveryDialog(options) {
       onSecret: prf => run(() => {
         if (opening) return call('openPasskey', prf, inboxOnly);
         if (addAccountWithPasskey) return save({hosted:true}, {passkey:prf});
-        return save({passkey:prf}, methods.hosted ? {hosted:true} : readCode());
+        return save({passkey:prf}, /** @type {RecoveryMethods} */ (methods).hosted ? {hosted:true} : readCode());
       }, opening ? recovered : stored),
       onError: (reason, error) => { status.textContent = /** @type {Error | undefined} */ (error)?.message || (reason === 'cancelled' ? 'Passkey request cancelled.' : 'This passkey could not unlock Home.'); },
     });

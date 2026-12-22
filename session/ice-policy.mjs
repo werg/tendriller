@@ -4,6 +4,32 @@
 // (`LogApplicationSession.open({ peers: { ice: policy.ice } })`), so the call room's media links
 // too, and the call SFU's own connection. No other ICE configuration exists in Tendriller.
 
+/**
+ * The host's `peers/ice` answer, checked.
+ * @typedef {object} IceAnswer
+ * @property {Readonly<{ iceServers: RTCIceServer[] }>} configuration
+ * @property {boolean} turn
+ * @property {boolean} sfuAvailable
+ * @property {number} expiresAtMs
+ * @property {Record<string, unknown> | null} mediaQuota
+ */
+/**
+ * @typedef {object} IcePolicyStatus
+ * @property {boolean} turn Fresh TURN credentials are in the configuration dials use.
+ * @property {boolean} sfuAvailable The deployment has the call SFU and the owner's plan includes it.
+ * @property {number | null} expiresAtMs
+ * @property {Record<string, unknown> | null} mediaQuota
+ * @property {{ readonly code: 'ICE_POLICY_UNAVAILABLE', readonly cause: string, readonly message: string } | null} error
+ *   Why the host's policy could not be fetched (dials then use STUN without TURN).
+ */
+/**
+ * @typedef {object} IcePolicy
+ * @property {() => Promise<RTCConfiguration>} ice The configuration for the next dial (the mesh's `peers.ice`).
+ * @property {() => Promise<RTCConfiguration>} refresh
+ * @property {() => Readonly<IcePolicyStatus>} status
+ * @property {(listener: (status: Readonly<IcePolicyStatus>) => void) => () => void} onChange
+ */
+
 /** Ask again this long before the answer's credentials lapse, so a dial never gets a stale one. */
 export const ICE_REFRESH_MARGIN_MS = 5 * 60_000;
 /** After a failed fetch, dials use the fallback this long before the host is asked again. */
@@ -11,23 +37,33 @@ export const ICE_RETRY_MS = 15_000;
 
 const ICE_UNAVAILABLE = 'ICE_POLICY_UNAVAILABLE';
 
-/** Whether an ICE server entry carries credentials (TURN): those lapse, STUN entries do not. */
+/**
+ * Whether an ICE server entry carries credentials (TURN): those lapse, STUN entries do not.
+ * @param {RTCIceServer} server
+ */
 const hasCredentials = server => server?.username !== undefined || server?.credential !== undefined;
 
-/** Check the host's answer field by field: the result becomes an `RTCConfiguration`. */
-export function parseIceAnswer(body, _now = Date.now()) {
+/**
+ * Check the host's answer field by field: the result becomes an `RTCConfiguration`.
+ * @param {unknown} answer
+ * @param {number} [_now]
+ * @returns {Readonly<IceAnswer>}
+ */
+export function parseIceAnswer(answer, _now = Date.now()) {
+  const body = /** @type {Partial<Record<'iceServers' | 'expiresAtMs' | 'turnEnabled' | 'sfuAvailable' | 'mediaQuota', unknown>> | null | undefined} */ (answer);
   if (!body || typeof body !== 'object' || !Array.isArray(body.iceServers) || body.iceServers.length > 16)
     throw Object.assign(Error('The ICE policy answer has no ICE server list'), { code: 'ICE_POLICY_INVALID' });
-  const iceServers = body.iceServers.map(server => {
+  const iceServers = body.iceServers.map((/** @type {Partial<Record<keyof RTCIceServer, unknown>> | null} */ server) => {
     const urls = Array.isArray(server?.urls) ? server.urls : [server?.urls];
     if (!urls.length || urls.length > 8 || !urls.every(url => typeof url === 'string' && /^(stun|stuns|turn|turns):/u.test(url)))
       throw Object.assign(Error('The ICE policy answer names an ICE server that is not STUN or TURN'), { code: 'ICE_POLICY_INVALID' });
-    const entry = { urls: Array.isArray(server.urls) ? [...urls] : urls[0] };
-    if (typeof server.username === 'string') entry.username = server.username;
-    if (typeof server.credential === 'string') entry.credential = server.credential;
+    /** @type {RTCIceServer} */
+    const entry = { urls: Array.isArray(server?.urls) ? [...urls] : /** @type {string} */ (urls[0]) };
+    if (typeof server?.username === 'string') entry.username = server.username;
+    if (typeof server?.credential === 'string') entry.credential = server.credential;
     return entry;
   });
-  if (!Number.isSafeInteger(body.expiresAtMs))
+  if (typeof body.expiresAtMs !== 'number' || !Number.isSafeInteger(body.expiresAtMs))
     throw Object.assign(Error('The ICE policy answer has no expiresAtMs'), { code: 'ICE_POLICY_INVALID' });
   const expiresAtMs = body.expiresAtMs;
   return Object.freeze({
@@ -35,7 +71,7 @@ export function parseIceAnswer(body, _now = Date.now()) {
     turn: body.turnEnabled === true && iceServers.some(hasCredentials),
     sfuAvailable: body.sfuAvailable === true,
     expiresAtMs,
-    mediaQuota: body.mediaQuota && typeof body.mediaQuota === 'object' ? body.mediaQuota : null,
+    mediaQuota: body.mediaQuota && typeof body.mediaQuota === 'object' ? /** @type {Record<string, unknown>} */ (body.mediaQuota) : null,
   });
 }
 
@@ -47,10 +83,15 @@ export function parseIceAnswer(body, _now = Date.now()) {
  *   credentials (none at all before a first answer) and `status().error` says why, in words; the
  *   host is asked again after `ICE_RETRY_MS`.
  * - `status()` / `onChange(listener)`: `{ turn, sfuAvailable, expiresAtMs, error }`.
+ * @param {{ fetchIce?: () => Promise<unknown>, now?: () => number, refreshMarginMs?: number, retryMs?: number }} [options] `fetchIce` is required.
+ * @returns {Readonly<IcePolicy>}
  */
-export function createIcePolicy(/** @type {{ fetchIce?: any, now?: () => number, refreshMarginMs?: any, retryMs?: any }} */ { fetchIce, now = Date.now, refreshMarginMs = ICE_REFRESH_MARGIN_MS, retryMs = ICE_RETRY_MS } = {}) {
+export function createIcePolicy({ fetchIce, now = Date.now, refreshMarginMs = ICE_REFRESH_MARGIN_MS, retryMs = ICE_RETRY_MS } = {}) {
   if (typeof fetchIce !== 'function') throw TypeError('createIcePolicy needs fetchIce');
-  let answer = null, failure = null, failedAtMs = -Infinity, pending = null;
+  const askHost = fetchIce;
+  let /** @type {IceAnswer | null} */ answer = null, /** @type {IcePolicyStatus['error']} */ failure = null, failedAtMs = -Infinity,
+    /** @type {Promise<RTCConfiguration> | null} */ pending = null;
+  /** @type {Set<(status: Readonly<IcePolicyStatus>) => void>} */
   const listeners = new Set();
 
   const status = () => Object.freeze({
@@ -71,10 +112,11 @@ export function createIcePolicy(/** @type {{ fetchIce?: any, now?: () => number,
   function refresh() {
     return pending ??= (async () => {
       try {
-        const next = parseIceAnswer(await fetchIce(), now());
+        const next = parseIceAnswer(await askHost(), now());
         answer = next;
         failure = null;
-      } catch (error) {
+      } catch (caught) {
+        const error = /** @type {import('./log-primitives.mjs').Caught} */ (caught);
         failedAtMs = now();
         failure = Object.freeze({
           code: ICE_UNAVAILABLE,
@@ -85,12 +127,12 @@ export function createIcePolicy(/** @type {{ fetchIce?: any, now?: () => number,
         pending = null;
       }
       emit();
-      return failure === null ? answer.configuration : fallback();
+      return failure === null && answer ? answer.configuration : fallback();
     })();
   }
 
   async function ice() {
-    if (fresh()) return answer.configuration;
+    if (answer && fresh()) return answer.configuration;
     if (failure !== null && now() - failedAtMs < retryMs) return fallback();
     return refresh();
   }
@@ -103,7 +145,12 @@ export function createIcePolicy(/** @type {{ fetchIce?: any, now?: () => number,
   });
 }
 
-/** A page origin's `peers/ice` fetch (`base`: the page's API base, `fetch`: the page's fetch). */
+/**
+ * A page origin's `peers/ice` fetch (`base`: the page's API base, `fetch`: the page's fetch).
+ * @param {string | URL} base
+ * @param {typeof fetch} [doFetch]
+ * @returns {() => Promise<unknown>}
+ */
 export function pageIceFetch(base, doFetch = fetch) {
   return async () => {
     const response = await doFetch(new URL('_tendril/peers/ice', base), {

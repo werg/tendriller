@@ -7,14 +7,18 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-function git(cwd, args, env = process.env) {
+/** @typedef {import('@tendriller/core/upstream').UpstreamSpec} UpstreamSpec */
+/** A workspace page that may take a template's changes. @typedef {{ slug: string, title: string, pageUrl: string | null, upstream: UpstreamSpec | null }} PageNode */
+
+function git(/** @type {string} */ cwd, /** @type {string[]} */ args, env = process.env) {
   return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-function tryGit(cwd, args, env = process.env) {
+function tryGit(/** @type {string} */ cwd, /** @type {string[]} */ args, env = process.env) {
   try {
     return { ok: true, stdout: git(cwd, args, env), stderr: '' };
-  } catch (err) {
+  } catch (thrown) {
+    const err = /** @type {{ stdout?: unknown, stderr?: unknown, message?: unknown } | null | undefined} */ (thrown);
     return {
       ok: false,
       stdout: String(err?.stdout ?? ''),
@@ -27,19 +31,21 @@ function tryGit(cwd, args, env = process.env) {
  * Inspect workspace pages to build a multi-hop downstream propagation graph from `templateSlug`
  * (or a template URL), classifying each downstream page.
  */
-export async function analyzeTemplatePropagation(workspace, templateSlugOrUrl, { fetcher = globalThis.fetch } = {}) {
+export async function analyzeTemplatePropagation(/** @type {import('./workspace.mjs').Workspace} */ workspace, /** @type {string} */ templateSlugOrUrl, { fetcher = globalThis.fetch } = {}) {
   const { inspectUpstream, normalizeUpstreamSpec } = await import('@tendriller/core/upstream');
   const pagesRoot = join(workspace.root, 'pages');
   const entries = existsSync(pagesRoot)
     ? readdirSync(pagesRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort()
     : [];
 
+  /** @type {PageNode[]} */
   const nodes = [];
   const byUrl = new Map();
   const bySlug = new Map();
   for (const slug of entries) {
     const manifestPath = join(pagesRoot, slug, 'tendril.json');
     if (!existsSync(manifestPath)) continue;
+    /** @type {{ title?: string, upstream?: unknown, upstreamUrl?: string }} */
     let manifest;
     try { manifest = JSON.parse(readFileSync(manifestPath, 'utf8')); } catch { continue; }
     const rawUp = manifest.upstream || (manifest.upstreamUrl ? { url: manifest.upstreamUrl } : null);
@@ -64,12 +70,13 @@ export async function analyzeTemplatePropagation(workspace, templateSlugOrUrl, {
 
   // BFS multi-hop downstream discovery: Official Template -> Team Template -> Personal/Project Page
   const downstream = [];
+  /** @type {{ node: PageNode, parent: string, hop: number }[]} */
   const queue = [];
   const seen = new Set();
   const targetMatchers = new Set([templateSlugOrUrl]);
   if (rootTargetUrl) targetMatchers.add(rootTargetUrl);
 
-  const enqueueChildren = (parentSlug, parentUrl, hop) => {
+  const enqueueChildren = (/** @type {string} */ parentSlug, /** @type {string | null} */ parentUrl, /** @type {number} */ hop) => {
     for (const node of nodes) {
       if (seen.has(node.slug) || node.slug === templateSlugOrUrl) continue;
       const upUrl = node.upstream?.url?.replace(/\/+$/u, '') || null;
@@ -85,13 +92,13 @@ export async function analyzeTemplatePropagation(workspace, templateSlugOrUrl, {
   enqueueChildren(templateSlugOrUrl, rootTargetUrl, 1);
 
   while (queue.length) {
-    const { node, parent, hop } = queue.shift();
+    const { node, parent, hop } = /** @type {(typeof queue)[number]} the queue is not empty */ (queue.shift());
     let inspection = null;
     if (node.upstream) {
       try {
         inspection = await inspectUpstream(null, { upstream: node.upstream, fetcher });
       } catch (err) {
-        inspection = { status: 'error', fastForwardEligible: false, error: err?.message || String(err) };
+        inspection = { status: 'error', fastForwardEligible: false, error: /** @type {{ message?: string } | null | undefined} */ (err)?.message || String(err) };
       }
     }
     const recommendedAction = inspection?.fastForwardEligible
@@ -128,6 +135,8 @@ export async function analyzeTemplatePropagation(workspace, templateSlugOrUrl, {
  * Perform a 3-way Git merge from an upstream template Tendril (or Git URL) into a preview branch
  * (`upgrade-upstream`), reporting clean merge vs conflicts for agent resolution.
  */
+/** @param {{ originGitUrl: string, upstreamGitUrl: string, baseBranch?: string, upstreamBranch?: string, previewBranch?: string,
+ *   dryRun?: boolean, keepWorkdirOnConflict?: boolean, env?: NodeJS.ProcessEnv }} request */
 export async function mergeUpstreamInGit({
   originGitUrl,
   upstreamGitUrl,
@@ -222,7 +231,7 @@ export async function mergeUpstreamInGit({
 }
 
 /** Update or write `upstream` metadata inside a local page's `tendril.json`. */
-export async function updateLocalManifestUpstream(pageDir, upstreamPatch) {
+export async function updateLocalManifestUpstream(/** @type {string} */ pageDir, /** @type {Record<string, unknown>} */ upstreamPatch) {
   const { normalizeUpstreamSpec } = await import('@tendriller/core/upstream');
   const manifestPath = join(pageDir, 'tendril.json');
   const existing = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : { format: 'tendriller-page/v1', name: dirname(pageDir) };

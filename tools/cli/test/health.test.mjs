@@ -5,17 +5,20 @@ import test from 'node:test';
 import { classifyAgentReport, createAgentHealthTracker, peerLinkReporter } from '../lib/health.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
+/** A report's severity, undefined for a healthy one. @param {Parameters<typeof classifyAgentReport>[0]} report */
+const severity = report => /** @type {{ severity?: string }} */ (classifyAgentReport(report)).severity;
+
 test('classifyAgentReport detects critical and warning faults across hub, grants, admission, pages, and peer links', () => {
-  assert.equal(classifyAgentReport({ state: 'agent_revoked', next: 'reenroll' }).severity, 'critical');
-  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', state: 'page_failed', code: 'corrupt', message: 'boom' }).severity, 'critical');
-  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', state: 'session_ended', code: 'crash' }).severity, 'critical');
-  assert.equal(classifyAgentReport({ broadcast_rejected: { reason: 'bad_sig' } }).severity, 'critical');
-  assert.equal(classifyAgentReport({ state: 'grants_unavailable', code: 'page_unavailable' }).severity, 'warn');
-  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', error: 'host_unreachable' }).severity, 'warn');
+  assert.equal(severity({ state: 'agent_revoked', next: 'reenroll' }), 'critical');
+  assert.equal(severity({ page: 'p1', slug: 'notes', state: 'page_failed', code: 'corrupt', message: 'boom' }), 'critical');
+  assert.equal(severity({ page: 'p1', slug: 'notes', state: 'session_ended', code: 'crash' }), 'critical');
+  assert.equal(severity({ broadcast_rejected: { reason: 'bad_sig' } }), 'critical');
+  assert.equal(severity({ state: 'grants_unavailable', code: 'page_unavailable' }), 'warn');
+  assert.equal(severity({ page: 'p1', slug: 'notes', error: 'host_unreachable' }), 'warn');
   assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', peerLinks: { direct: 0, neighbours: 0, groups: 0, requested: 0 } }), null);
   assert.equal(classifyAgentReport({ page: 'p1', slug: 'recovery', state: 'awaiting_owner_init', code: 'PAGE_LOG_MISSING' }), null);
   assert.equal(classifyAgentReport({ page: 'p1', slug: 'recovery', state: 'awaiting_initialization' }), null);
-  assert.equal(classifyAgentReport({ hub: 'reconnecting', retryInMs: 16000 }).severity, 'warn');
+  assert.equal(severity({ hub: 'reconnecting', retryInMs: 16000 }), 'warn');
   assert.equal(classifyAgentReport({ hub: 'reconnecting', retryInMs: 1000 }), null);
   assert.deepEqual(classifyAgentReport({ hub: 'connected' }), { kind: 'healthy', source: 'hub', page: null });
 });

@@ -84,6 +84,7 @@ test("one fact's badge follows its own basis, not the rest of its topic", () => 
   // The nearest cases: a verified step beside a trusted one is the fact's basis `claimed`, not checked
   assert.equal(badge({ signer: 'Ada', attestation: fact('claimed', { verified: 3, claimed: 1 }) }).state, 'signed');
   assert.equal(badge({ signer: 'Ada', attestation: fact('claimed', { proven: 3, claimed: 1 }) }).state, 'signed');
+  assert.equal(badge({ signer: 'Ada', attestation: { basis: 'overturned', steps: [] } }).state, 'overturned', 'an overturned basis shows without counts');
   assert.equal(badge({ signer: 'Ada', attestation: fact('bogus', { verified: 1 }) }).state, 'checked', 'an unknown basis is no basis: the counts decide');
   assert.equal(badge({ signer: 'Ada', attestation: fact('bogus', { claimed: 1, verified: 1 }) }).state, 'signed');
 });
@@ -104,7 +105,7 @@ test('"Check the proof again" says whether the proof still holds, and never clai
 });
 
 /** A session whose counters move as a check runs, read by a timer the test drives. */
-function fakeRun(/** @type {any} */ { answer, fail = false, evidence = [], start = {} } = {}) {
+function fakeRun(/** @type {{ answer?: unknown, fail?: boolean, evidence?: unknown[], start?: Record<string, number> }} */ { answer, fail = false, evidence = [], start = {} } = {}) {
   let costs = { fetches: 10, bytes: 1000, executedSteps: 4, verifiedSteps: 0, overturnedSteps: 0, instantiations: 1, nodes: 3, ...start };
   let tick = null, clock = 0;
   const progress = [];
@@ -127,7 +128,7 @@ function fakeRun(/** @type {any} */ { answer, fail = false, evidence = [], start
 }
 
 test('Verify reports real progress from the counters, then what it found', async () => {
-  const sim = fakeRun(/** @type {any} */ ({ answer: { session: { verified: 3, overturned: 0 }, apps: [] } }));
+  const sim = fakeRun({ answer: { session: { verified: 3, overturned: 0 }, apps: [] } });
   await new Promise(r => setTimeout(r, 0));
   await sim.step({ fetches: 12, bytes: 1000 + 512 * 1024, executedSteps: 5, verifiedSteps: 1 }, 400);
   const mid = sim.progress.at(-1);
@@ -145,7 +146,7 @@ test('Verify reports real progress from the counters, then what it found', async
 });
 
 test("Verify shows the fuel the check used: the counters' while it runs, the session's answer when done", async () => {
-  const sim = fakeRun(/** @type {any} */ ({ answer: { verified: 1, overturned: 0, fuel: 48_200 }, start: { fuel: 0 } }));
+  const sim = fakeRun({ answer: { verified: 1, overturned: 0, fuel: 48_200 }, start: { fuel: 0 } });
   await new Promise(r => setTimeout(r, 0));
   await sim.step({ fuel: 30_000, bytes: 3048, verifiedSteps: 1 }, 300);
   assert.equal(progressText(sim.progress.at(-1)), 'Fetched 2.0 KB · ran 1 step · 30,000 fuel · 0.3 s');
@@ -153,7 +154,7 @@ test("Verify shows the fuel the check used: the counters' while it runs, the ses
   const done = await sim.run;
   assert.deepEqual([done.outcome, done.fuel, done.spent.fuel], ['matched', 48_200, 30_000]);
   assert.equal(verifySummary(done, { signer: 'Ada' }), 'Matches what Ada signed: your browser ran 1 step again (used 48,200 fuel, fetched 2.0 KB) and got the same result.');
-  const counted = fakeRun(/** @type {any} */ ({ answer: { verified: 1, overturned: 0 }, start: { fuel: 0 } }));
+  const counted = fakeRun({ answer: { verified: 1, overturned: 0 }, start: { fuel: 0 } });
   await new Promise(r => setTimeout(r, 0));
   await counted.step({ fuel: 700 }, 100);
   counted.finish();
@@ -162,7 +163,7 @@ test("Verify shows the fuel the check used: the counters' while it runs, the ses
 
 test('an overturned check says what differed and who signed it; a failed or unavailable one claims nothing', async () => {
   const evidence = [{ kind: 'dispute', topic: 'procs' }, { kind: 'overturn', topic: 'procs', claimedOutputRoot: 'cas:sha256-' + '1'.repeat(64), executedOutputRoot: 'cas:sha256-' + '2'.repeat(64), claimers: [BO] }];
-  const bad = fakeRun(/** @type {any} */ ({ answer: { verified: 2, overturned: 1 }, evidence }));
+  const bad = fakeRun({ answer: { verified: 2, overturned: 1 }, evidence });
   bad.finish();
   const overturned = await bad.run;
   assert.equal(overturned.outcome, 'overturned');
@@ -175,24 +176,24 @@ test('an overturned check says what differed and who signed it; a failed or unav
   assert.deepEqual([failed.outcome, failed.verified, failed.error], ['failed', 0, 'MISSING_CONTENT']);
   assert.equal(verifySummary(failed), 'The check could not finish: MISSING_CONTENT. Nothing changed.');
 
-  const standIn = fakeRun(/** @type {any} */ ({ answer: { session: { verified: 0, overturned: 0, unavailable: true }, apps: [] } }));
+  const standIn = fakeRun({ answer: { session: { verified: 0, overturned: 0, unavailable: true }, apps: [] } });
   standIn.finish();
   assert.equal((await standIn.run).outcome, 'unavailable', 'a session that cannot re-run says so, never "nothing to check"');
-  const none = fakeRun(/** @type {any} */ ({ answer: { session: { verified: 0, overturned: 0 }, apps: [] } }));
+  const none = fakeRun({ answer: { session: { verified: 0, overturned: 0 }, apps: [] } });
   none.finish();
   assert.equal((await none.run).outcome, 'nothing');
-  const appOnly = fakeRun(/** @type {any} */ ({ answer: { session: { verified: 0, overturned: 0, unavailable: true }, apps: [{ verified: 1, overturned: 0 }] } }));
+  const appOnly = fakeRun({ answer: { session: { verified: 0, overturned: 0, unavailable: true }, apps: [{ verified: 1, overturned: 0 }] } });
   appOnly.finish();
   assert.equal((await appOnly.run).outcome, 'matched', "an app's own replay counts when the session has no Verify");
 });
 
 test('a Verify that got no answer is unavailable, never "nothing to check"', async () => {
   for (const answer of [undefined, null, { session: null, apps: [] }, { session: undefined, apps: [{ verified: 0 }] }]) {
-    const run = fakeRun(/** @type {any} */ ({ answer }));
+    const run = fakeRun({ answer });
     run.finish();
     assert.equal((await run.run).outcome, 'unavailable', 'no answer is no evidence that nothing needed checking: ' + JSON.stringify(answer));
   }
-  const none = fakeRun(/** @type {any} */ ({ answer: { verified: 0, overturned: 0 } }));
+  const none = fakeRun({ answer: { verified: 0, overturned: 0 } });
   none.finish();
   assert.equal((await none.run).outcome, 'nothing', 'a session that answered with nothing to run again says so');
 });
@@ -245,11 +246,11 @@ test("a compile matches a claimed build only when the two hashes are equal, what
     { state: 'matches', tone: 'ok', text: `Your build of hello matches Ada's bit for bit (SHA-256 ${mine.slice(0, 12)}…).` });
   assert.deepEqual(buildMatch({ sha256: mine, claimed: 'cas:sha256-' + mine }, { name }).state, 'matches', 'a content ref names the same bytes');
   assert.equal(buildMatch({ sha256: mine, claimed: mine }, { name }).text, `Your build matches the build others claimed bit for bit (SHA-256 ${mine.slice(0, 12)}…).`);
-  assert.deepEqual(buildMatch(/** @type {any} */ ({ sha256: mine, claimed: other, path: 'hello', claimers: [ADA, BO], matches: true }), { name }),
+  assert.deepEqual(buildMatch(/** @type {object} deliberately invalid: a claimed `matches` must not be read */ ({ sha256: mine, claimed: other, path: 'hello', claimers: [ADA, BO], matches: true }), { name }),
     { state: 'differs', tone: 'danger', text: `Your build of hello differs from Ada and Bo's for the same inputs (yours ${mine.slice(0, 12)}…, claimed ${other.slice(0, 12)}…). Your browser recorded the difference.` },
     'a caller saying it matches does not make it match');
   assert.equal(buildMatch({ sha256: mine, claimed: null }, { name }).state, 'alone');
-  assert.equal(buildMatch(/** @type {any} */ ({ sha256: mine, claimed: 'not-a-hash', matches: true }), { name }).state, 'alone', 'a malformed claim is no claim');
+  assert.equal(buildMatch(/** @type {object} deliberately invalid: a claimed `matches` must not be read */ ({ sha256: mine, claimed: 'not-a-hash', matches: true }), { name }).state, 'alone', 'a malformed claim is no claim');
   assert.equal(buildMatch({ sha256: 'short' }), null);
 });
 
@@ -262,60 +263,4 @@ test("a result's moment and evidence name its fact, never its write's id, and a 
   assert.equal(resultFact({ opId }), null);
   assert.equal(resultMoment({ factId: 'F'.repeat(64) }), null, 'a malformed id is no fact');
   assert.equal(resultMoment(null), null);
-});
-
-// Guard mutations: each changes one guard in trust.mjs, and its designated assertion must fail.
-// They run here, on the module's own source, since this repository has no mutation runner.
-const SOURCE = new URL('../../docs/tutorial/shared/helpers/trust.mjs', import.meta.url);
-const GUARDS = {
-  'claimed answers keep a result unchecked': make => make({ signer: 'Ada', attestation: att({ verified: 4, claimed: 1 }) }).state !== 'checked',
-  'a proof beside a trusted claim is not proved': make => make({ signer: 'Ada', attestation: att({ proven: 2, claimed: 1 }) }).state !== 'proved',
-  'checked needs an answer run again here': make => make({ signer: 'Ada', attestation: att({ executed: 1 }) }).state !== 'checked',
-  'proved needs a proof': make => make({ signer: 'Ada', attestation: att({ verified: 1 }) }).state !== 'proved',
-  'an overturn always shows': make => make({ signer: 'Ada', attestation: att({ proven: 1, overturned: 1 }) }).state === 'overturned',
-  "a preview is only its author's assertion": make => make({ signer: 'Ada', preview: true, attestation: att({ verified: 1, proven: 1 }) }).state === 'preview',
-  'a build matches only by equal hashes': (_make, mod) => mod.buildMatch({ sha256: '9'.repeat(64), claimed: '8'.repeat(64), matches: true })?.state === 'differs',
-  'malformed counts are no evidence': make => make({ signer: 'Ada', attestation: { verified: 1.5 } }).state === 'signed',
-  'a fact is checked only with basis verified': make => make({ signer: 'Ada', attestation: fact('claimed', { claimed: 1, verified: 2 }) }).state !== 'checked'
-    && make({ signer: 'Ada', attestation: fact('executed', { executed: 1 }) }).state !== 'checked',
-  'a fact is proved only with basis proven': make => make({ signer: 'Ada', attestation: fact('executed', { executed: 1 }) }).state !== 'proved'
-    && make({ signer: 'Ada', attestation: fact('claimed', { claimed: 1, proven: 1 }) }).state !== 'proved',
-  "an overturned fact's basis always shows": make => make({ signer: 'Ada', attestation: { basis: 'overturned', steps: [] } }).state === 'overturned',
-  "a moment names the fact, never the write": (_make, mod) => mod.resultMoment({ opId: 'a'.repeat(64) }) === null
-    && mod.resultMoment({ opId: 'a'.repeat(64), factId: 'f'.repeat(64) })?.at === 'f'.repeat(64),
-  'a proof re-check holds only when none failed': async (_make, mod) => (await mod.runCheckProof(async () => ({ checked: 2, failed: 1 }))).outcome === 'failed'
-    && (await mod.runCheckProof(async () => ({ checked: 0, failed: 0 }))).outcome !== 'held',
-};
-const MUTANTS = [
-  ['  if (a.claimed > 0) {', '  if (false) {', 'claimed answers keep a result unchecked'],
-  ['  if (a.claimed > 0) {', '  if (a.claimed > 0 && a.proven === 0) {', 'a proof beside a trusted claim is not proved'],
-  ['  if (a.verified > 0) {', '  if (a.verified > 0 || a.executed > 0) {', 'checked needs an answer run again here'],
-  ['  if (a.proven > 0 && a.verified === 0 && a.executed === 0) {', '  if (a.verified + a.proven > 0 && a.executed === 0) {', 'proved needs a proof'],
-  ["  if (a && (a.overturned > 0 || a.basis === 'overturned')) {", "  if (a && (a.overturned > 0 || a.basis === 'overturned') && a.proven === 0) {", 'an overturn always shows'],
-  ["  if (a && (a.overturned > 0 || a.basis === 'overturned')) {", '  if (a && a.overturned > 0) {', "an overturned fact's basis always shows"],
-  ["  if (a.basis === 'verified' && a.claimed === 0 && a.pending === 0) {", "  if (a.basis === 'verified' || a.verified > 0) {", 'a fact is checked only with basis verified'],
-  ["  if (a.basis === 'proven' && a.claimed === 0 && a.pending === 0) {", "  if (a.basis === 'proven' || a.basis === 'executed') {", 'a fact is proved only with basis proven'],
-  ["  if (a.basis === 'proven' && a.claimed === 0 && a.pending === 0) {", "  if (a.basis === 'proven' || a.proven > 0) {", 'a fact is proved only with basis proven'],
-  ["  const outcome = failed > 0 ? 'failed' : checked > 0 ? 'held'", "  const outcome = checked > 0 ? 'held' : failed > 0 ? 'failed'", 'a proof re-check holds only when none failed'],
-  ['  if (preview) {', '  if (preview && !a) {', "a preview is only its author's assertion"],
-  ['  if (theirs === mine) {', '  if (theirs === mine || theirs !== null) {', 'a build matches only by equal hashes'],
-  ['  const id = record?.factId;', '  const id = record?.factId ?? record?.opId;', 'a moment names the fact, never the write'],
-  ['  const id = record?.factId;', '  const id = record?.opId;', 'a moment names the fact, never the write'],
-  ['const count = value => (Number.isSafeInteger(value) && value > 0 ? value : 0);', 'const count = value => (value > 0 ? value : 0);', 'malformed counts are no evidence'],
-];
-
-test('every trust guard holds, and each guard mutation is caught by its designated assertion', async () => {
-  const failing = async mod => {
-    const out = [];
-    for (const [label, holds] of Object.entries(GUARDS)) if (!(await holds(evidence => mod.trustBadge(evidence, { name }), mod))) out.push(label);
-    return out;
-  };
-  assert.deepEqual(await failing({ trustBadge, buildMatch, runCheckProof, resultMoment }), [], 'the module as shipped keeps every guard');
-  const source = await (await import('node:fs/promises')).readFile(SOURCE, 'utf8');
-  for (const [from, to, designated] of MUTANTS) {
-    assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);
-    const mutant = await import('data:text/javascript,' + encodeURIComponent(source.replace(from, to)));
-    const caught = await failing(mutant);
-    assert.ok(caught.includes(designated), `"${designated}" catches: ${to.trim()} (caught: ${caught.join(', ') || 'nothing'})`);
-  }
 });

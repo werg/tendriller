@@ -3,12 +3,20 @@
  * address, never the agent's keyed page link (`/s/<key>/`, the owner's) or its key.
  */
 
-/** The link key of a keyed page link `https://<page>/s/<key>/…`, or null for any other URL. */
+/**
+ * The link key of a keyed page link `https://<page>/s/<key>/…`, or null for any other URL.
+ * @param {unknown} pageUrl
+ * @returns {string | null}
+ */
 export function pageLinkKey(pageUrl) {
-  try { return /^\/s\/([A-Za-z0-9_-]{8,})\//u.exec(new URL(pageUrl).pathname)?.[1] ?? null; } catch { return null; }
+  try { return /^\/s\/([A-Za-z0-9_-]{8,})\//u.exec(new URL(/** @type {string} */ (pageUrl)).pathname)?.[1] ?? null; } catch { return null; }
 }
 
-/** Refuse publishing `entries` (`{ path, bytes }`) if any file contains the link key of `pageUrl`. */
+/**
+ * Refuse publishing `entries` if any file contains the link key of `pageUrl`.
+ * @param {Iterable<{ path: string, bytes: Uint8Array }>} entries
+ * @param {unknown} pageUrl
+ */
 export function refuseLinkKey(entries, pageUrl) {
   const key = pageLinkKey(pageUrl);
   if (!key) return;

@@ -14,13 +14,16 @@ import { announce, button } from './desktop-design.mjs';
 /** How long the hint stays when nobody touches it. */
 export const NAME_HINT_MS = 9000;
 
+/** A `name.state` answer: the line's fields, and the account the page service names. @typedef {import('@tendriller/kit/helpers/name-line').NameState & { account?: string | null }} NameState */
+/** The page owner's `name.*` methods. @typedef {(name: string, ...args: unknown[]) => Promise<unknown>} NameCall */
+
 /** The hint shows for a signed-in member who has not answered on this page yet (as the runtime's notice did). */
-export function asksName(state) {
+export function asksName(/** @type {NameState | null | undefined} */ state) {
   return state?.mode === 'member' && state.signedIn === true && state.acknowledged === false;
 }
 
 /** Keep the shown name: the account's name, or anonymous when there is none. */
-export function keepChoice(state) {
+export function keepChoice(/** @type {NameState | null | undefined} */ state) {
   return state?.name ? { choice: 'account' } : { choice: 'anonymous' };
 }
 
@@ -29,20 +32,22 @@ export function keepChoice(state) {
  * name line goes; `chip`: the session chip the hint points at; `call(name, ...args)`: the page
  * owner's `name.*` methods; `openPopover()`: opens the session popover; `onChange(state)`: a choice
  * was made (here or in the hint).
- * @param {{ section?: any, line?: any, chip?: any, call?: any, openPopover?: any, onChange?: (...args: any[]) => any, doc?: Document, delay?: any, hint?: boolean }} options
+ * @param {{ section: HTMLElement, line: HTMLElement, chip?: HTMLElement | null, call: NameCall, openPopover?: () => unknown, onChange?: (state: NameState | null) => unknown, doc?: Document, delay?: number, hint?: boolean }} options
  */
 export function mountNameHome({ section, line, chip, call, openPopover, onChange = () => {}, doc = document, delay = NAME_HINT_MS, hint: forceHint = false }) {
+  /** @type {ReturnType<typeof mountNameLine> | null} */
   let nameLine = null;
-  /** @type {(HTMLDivElement & { timer?: any, escape?: (event: KeyboardEvent) => void }) | null} */
+  /** @type {(HTMLDivElement & { timer?: ReturnType<typeof setTimeout>, escape?: (event: Event) => void }) | null} */
   let hint = null;
   let asked = false;
   let closed = false;
+  /** @type {NameState | null} */
   let state = null;
   // An answer may arrive after the home is gone: nothing left to draw then
-  const changed = next => { if (closed) return; state = next ?? state; render(); onChange(state); };
+  const changed = (/** @type {unknown} */ answer) => { const next = /** @type {NameState | null | undefined} */ (answer); if (closed) return; state = next ?? state; render(); onChange(state); };
   // The line reads the state this home already holds (every `update` and choice brings a fresh
   // one), so refreshing it asks the page owner nothing again
-  const lineCall = (name, ...args) => name === 'name.state' && state ? Promise.resolve(state) : call(name, ...args);
+  const lineCall = (/** @type {string} */ name, /** @type {unknown[]} */ ...args) => name === 'name.state' && state ? Promise.resolve(state) : call(name, ...args);
   const render = () => {
     // A choice may be answered after close(): it is still reported (`onChange`), and nothing is mounted again
     if (closed) return;
@@ -52,17 +57,17 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     if (show && !nameLine) nameLine = mountNameLine(line, { call: lineCall, onChange: next => { closeHint(false); changed(next); } });
     else void nameLine?.refresh();
   };
-  const choose = async choice => {
+  const choose = async (/** @type {ReturnType<typeof keepChoice>} */ choice) => {
     try { changed(await call('name.choose', choice)); }
     catch (error) { console.warn('Keeping your name failed:', error); }
   };
   // `answered`: the person chose already (or Change opens the editor, which records its own choice)
-  function closeHint(keep) {
+  function closeHint(/** @type {boolean} */ keep) {
     if (!hint) return;
     const node = hint;
     hint = null;
     clearTimeout(node.timer);
-    chip?.removeEventListener?.('keydown', node.escape);
+    chip?.removeEventListener?.('keydown', /** @type {(event: Event) => void} set as the hint showed */ (node.escape));
     // Focus inside the hint (its buttons, Escape) goes back to the chip it pointed at
     const hadFocus = node.contains(doc.activeElement);
     node.remove();
@@ -92,7 +97,7 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
       // The editor answers the question; closing it unanswered keeps the name
       closeHint(true);
       openPopover?.();
-      queueMicrotask(() => line.querySelector('[data-action="edit"]')?.click());
+      queueMicrotask(() => /** @type {HTMLElement | null} */ (line.querySelector('[data-action="edit"]'))?.click());
     } });
     change.dataset.action = 'change-name';
     actions.append(change);
@@ -119,7 +124,7 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     // Escape dismisses it from its own buttons or the chip it points at; elsewhere Escape is the
     // focused window's or dialog's, and does not answer the question for the person
     node.escape = event => {
-      if (event.key !== 'Escape' || hint !== node) return;
+      if (/** @type {KeyboardEvent} */ (event).key !== 'Escape' || hint !== node) return;
       event.stopPropagation();
       closeHint(true);
     };
@@ -132,7 +137,7 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
   }
   return {
     /** A fresh `name.state` answer: the popover line follows it; the first time it asks, the hint shows once. */
-    update(next) {
+    update(/** @type {NameState | null | undefined} */ next) {
       if (closed) return;
       state = next ?? null;
       render();

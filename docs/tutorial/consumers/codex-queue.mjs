@@ -10,21 +10,63 @@ import { announceAgentPresence, shouldAgentRespond } from '@tendriller/kit/helpe
 import { openCodexRpc } from '@tendriller/kit/helpers/codex-rpc';
 import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 
+/** @typedef {import('@tendriller/kit/helpers/codex-rpc').CodexRpc} CodexRpc */
+/** @typedef {import('@tendriller/kit/helpers/agent-consumer').ConsumerExtensions} ConsumerExtensions */
+/** @typedef {import('@tendriller/kit/helpers/agent-consumer').RetainedEvent} RetainedEvent */
+/** @typedef {import('@tendriller/kit/helpers/agent-requests').AgentMessage} AgentMessage */
+/** @typedef {import('@tendriller/kit/helpers/agent-requests').AgentRoster} AgentRoster */
+/** @typedef {import('@tendriller/kit/helpers/agent-requests').AgentFeed} AgentFeed */
+/** @typedef {import('@tendriller/core/broadcasts').BroadcastPayload} BroadcastPayload */
+/** @typedef {import('@tendriller/core/broadcasts').SignedBroadcast} SignedBroadcast */
+/** @typedef {import('@tendriller/tools/workspace').Workspace} Workspace */
+/** @typedef {(file: string, args: string[], options: { cwd: string, shell: boolean, timeout: number, maxBuffer: number, signal?: AbortSignal }) => Promise<{ stdout: string, stderr: string }>} Execute */
+/**
+ * The options every entry point shares; `optionsFor` checks them.
+ * @typedef {{ threadId?: string, cwd?: string, threadCwd?: string, requestTopics?: readonly string[], remote?: string, remoteAuthTokenEnv?: string, timeoutMs?: number, unsupportedPages?: string, execute?: Execute, connect?: (options: Parameters<typeof openCodexRpc>[0]) => Promise<CodexRpc>, signal?: AbortSignal }} BridgeOptions
+ */
+/**
+ * What the bridge needs of an attached page session.
+ * @typedef {import('@tendriller/kit/helpers/agent-consumer').ConsumerSession & import('@tendriller/kit/helpers/agent-requests').AgentPresenceSession & {
+ *   readonly identity: { readonly publicKey: string },
+ *   extensions?: ConsumerExtensions | null,
+ *   describe?: () => unknown,
+ *   query(name: string, input: null): unknown,
+ * }} BridgeSession
+ */
+/** @typedef {{ id: string, slug: string }} PageRef */
+/** @typedef {{ session: BridgeSession, detach(): unknown }} Attached */
+/** @typedef {(context: { signal?: AbortSignal }) => unknown} Roster */
+/** @typedef {PageRef & { attach(context: { signal?: AbortSignal }): Promise<Attached>, roster: Roster }} BridgePage */
+/** @typedef {{ read(): unknown, save(value: unknown): unknown }} Checkpoint */
+/** @typedef {(event: Record<string, unknown>) => unknown} OnState */
+/** @typedef {(operation: () => Promise<void>) => unknown} AdmissionGate */
+/** One notice on its way to the conversation. @typedef {{ status: string, clientUserMessageId?: string, input?: { type: string, text: string, text_elements?: unknown[] }[], source?: string, expectedTurnId?: string, rejectedTurnIds?: string[], steeredTurnId?: string, queuedSubmissionId?: string, resumeRequested?: boolean }} Delivery */
+/** @typedef {{ pageId: string, page: string, messageAuthor: string, messageOperationId: string, channel: string }} MessageReference */
+/** @typedef {Delivery & { key: string, request: MessageReference }} RequestRow */
+/** @typedef {Delivery & { id: string, seq: number, kind?: string, severity?: string }} BroadcastRow */
+/** @typedef {{ version: number, cursor: string | null, pending: { cursor: string | null, eventKeys: string[], requests: RequestRow[] } | null, delivered: string[] }} RequestState */
+/** @typedef {{ version: number, delivered: string[], pending: BroadcastRow | null }} BroadcastCheckpointState */
+/** @typedef {{ version: number, pending: { queuedSubmissionId: string, priorTurnId: string | null, queuedAtMs: number } | null, verified: { turnId: string, queuedSubmissionId: string, verifiedAtMs: number } | null }} IdleWakeState */
+/** @typedef {{ latestTurnId?: string | null, latestTurnStatus?: string | null }} TurnObservation */
+/**
+ * @typedef {{ kind: 'steer', turnId: string, threadStatus: string, latestTurnStatus: string, latestTurnId?: undefined }
+ *   | { kind: 'queue', resume: boolean, threadStatus: string, latestTurnId: string | null, latestTurnStatus: string | null }} ThreadObservation
+ */
+/** @typedef {{ kind: 'steer', turnId: string } | { kind: 'queue', resume: boolean, priorTurnId?: string | null }} AdmissionRoute */
+/** @typedef {{ page: string, pageId: string, supported: boolean, missing: string[], docs?: string, next?: string }} RequestSupport */
 const executeFile = promisify(execFile);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const DEVICE = /^[a-f0-9]{3904}$/u;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
-const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const fail = (code, message) => Object.assign(Error(message), { code });
-const text = (value, maximum) => typeof value === 'string' && value.length > 0 && value.length <= maximum;
-const completed = status => ['queued', 'steered', 'answered', 'delivered-earlier'].includes(status);
+const digest = (/** @type {unknown} */ value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const fail = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
+const text = (/** @type {unknown} */ value, /** @type {number} */ maximum) => typeof value === 'string' && value.length > 0 && value.length <= maximum;
+const completed = (/** @type {string} */ status) => ['queued', 'steered', 'answered', 'delivered-earlier'].includes(status);
 const MAX_DELIVERED = 1024;
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/u;
 const CHANNELS = new Set(['chat', 'agents']);
 
-/**
- * @param {{ threadId?: string, cwd?: string, threadCwd?: string, requestTopics?: string[], remote?: string, remoteAuthTokenEnv?: string, timeoutMs?: number, unsupportedPages?: 'skip' | 'fail', execute?: (...args: any[]) => Promise<any>, connect?: (...args: any[]) => Promise<any>, [key: string]: any }} options
- */
+/** @param {BridgeOptions} options */
 function optionsFor({ threadId, cwd, threadCwd = cwd, requestTopics, remote = 'unix://', remoteAuthTokenEnv,
   timeoutMs = 30_000, unsupportedPages = 'skip', execute = executeFile, connect = openCodexRpc }) {
   if (!UUID.test(threadId ?? '') || !isAbsolute(cwd ?? '') || !isAbsolute(threadCwd ?? '') || !Array.isArray(requestTopics)
@@ -34,8 +76,9 @@ function optionsFor({ threadId, cwd, threadCwd = cwd, requestTopics, remote = 'u
     || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
     throw fail('CODEX_QUEUE_OPTIONS_INVALID', 'Supply an exact thread UUID, absolute workspace (and optional parent --thread-cwd) and handled message channels (chat, agents).');
   }
-  const resolvedCwd = resolve(cwd);
-  const resolvedThreadCwd = resolve(threadCwd);
+  // Both passed `isAbsolute` above.
+  const resolvedCwd = resolve(/** @type {string} */ (cwd));
+  const resolvedThreadCwd = resolve(/** @type {string} */ (threadCwd));
   const rel = relative(resolvedThreadCwd, resolvedCwd);
   if (rel !== '' && (rel.startsWith('..') || isAbsolute(rel))) {
     throw fail('CODEX_QUEUE_OPTIONS_INVALID', 'The app workspace must equal --thread-cwd or be a subdirectory inside --thread-cwd.');
@@ -59,14 +102,17 @@ function optionsFor({ threadId, cwd, threadCwd = cwd, requestTopics, remote = 'u
   if (remoteAuthTokenEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(remoteAuthTokenEnv)) {
     throw fail('CODEX_QUEUE_AUTH_ENV_INVALID', 'Name the environment variable; never pass its token value.');
   }
-  return { threadId, cwd: resolvedCwd, threadCwd: resolvedThreadCwd, requestTopics: [...new Set(requestTopics)].sort(),
+  return { threadId: /** @type {string} */ (threadId), cwd: resolvedCwd, threadCwd: resolvedThreadCwd, requestTopics: [...new Set(requestTopics)].sort(),
     remote, remoteAuthTokenEnv, timeoutMs, unsupportedPages, execute, connect };
 }
 
 const REQUEST_DOCS = 'docs/AGENT_REQUESTS.md';
-const isUnknownQueryError = error => error?.code === 'APPLICATION_QUERY_UNKNOWN'
-  || /\bAPPLICATION_QUERY_UNKNOWN\b/u.test(error?.message ?? '');
+const isUnknownQueryError = (/** @type {unknown} */ error) => {
+  const { code, message } = /** @type {{ code?: unknown, message?: string }} */ (error ?? {});
+  return code === 'APPLICATION_QUERY_UNKNOWN' || /\bAPPLICATION_QUERY_UNKNOWN\b/u.test(message ?? '');
+};
 
+/** @param {PageRef} page */
 function missingFeedDiagnostic(page, missing = ['query:agentFeed']) {
   const list = missing.join(', ');
   const next = `Page "${page.slug}" (${page.id}) does not declare the optional request-feed interface (${list}). `
@@ -75,12 +121,19 @@ function missingFeedDiagnostic(page, missing = ['query:agentFeed']) {
   return { page: page.slug, pageId: page.id, supported: false, missing, docs: REQUEST_DOCS, next };
 }
 
-/** Read-only preflight of a page's optional agent request-protocol capabilities. */
+/**
+ * Read-only preflight of a page's optional agent request-protocol capabilities.
+ * @param {PageRef} page
+ * @param {Pick<BridgeSession, 'describe' | 'query'>} session
+ * @returns {Promise<RequestSupport>}
+ */
 export async function inspectPageRequestSupport(page, session) {
   const described = typeof session.describe === 'function' ? await Promise.resolve(session.describe()) : null;
   if (described && typeof described === 'object') {
-    const queries = Array.isArray(described.queries) ? described.queries.map(q => (typeof q === 'string' ? q : q?.name)) : Object.keys(described.queries ?? {});
-    const commands = Array.isArray(described.commands) ? described.commands.map(c => (typeof c === 'string' ? c : c?.name)) : Object.keys(described.commands ?? {});
+    const declared = /** @type {{ queries?: unknown, commands?: unknown }} */ (described);
+    const nameOf = (/** @type {string | { name?: unknown } | null} */ item) => (typeof item === 'string' ? item : item?.name);
+    const queries = Array.isArray(declared.queries) ? declared.queries.map(nameOf) : Object.keys(declared.queries ?? {});
+    const commands = Array.isArray(declared.commands) ? declared.commands.map(nameOf) : Object.keys(declared.commands ?? {});
     const missing = [];
     if (!queries.includes('agentFeed')) missing.push('query:agentFeed');
     if (commands.length > 0 && !commands.includes('agentMessage')) missing.push('command:agentMessage');
@@ -89,7 +142,7 @@ export async function inspectPageRequestSupport(page, session) {
     return { page: page.slug, pageId: page.id, supported: true, missing: [] };
   }
   try {
-    const value = (await session.query('agentFeed', null))?.value;
+    const value = /** @type {{ value?: Partial<AgentFeed> } | null | undefined} */ (await session.query('agentFeed', null))?.value;
     if (!Array.isArray(value?.messages) || !Array.isArray(value?.activity)) {
       return missingFeedDiagnostic(page, ['query:agentFeed']);
     }
@@ -102,7 +155,7 @@ export async function inspectPageRequestSupport(page, session) {
   }
 }
 
-/** Capability check only: --help never sends a message or starts a turn. */
+/** Capability check only: --help never sends a message or starts a turn. @param {BridgeOptions} options */
 export async function checkCodexQueueSupport(options) {
   const selected = optionsFor(options);
   const result = await selected.execute('codex', ['queue', '--help'], {
@@ -114,16 +167,30 @@ export async function checkCodexQueueSupport(options) {
   }
 }
 
-const channelOf = event => (event.payload?.channel === 'agents' ? 'agents' : 'chat');
-const messageOf = event => ({ author: event.author, operationId: event.operationId, channel: channelOf(event),
-  to: Array.isArray(event.payload?.to) ? event.payload.to : [],
-  hopCount: Number.isSafeInteger(event.payload?.hopCount) ? event.payload.hopCount : 0,
-  expectReply: event.payload?.expectReply !== false });
+/** An `agent/message` payload, as written by whoever sent it. @param {RetainedEvent} event */
+const payloadOf = event => /** @type {{ channel?: unknown, to?: unknown, hopCount?: unknown, expectReply?: unknown } | null | undefined} */ (event.payload);
+const channelOf = (/** @type {RetainedEvent} */ event) => (payloadOf(event)?.channel === 'agents' ? 'agents' : 'chat');
+const messageOf = (/** @type {RetainedEvent} */ event) => {
+  const payload = payloadOf(event);
+  return { author: event.author, operationId: event.operationId, channel: /** @type {AgentMessage['channel']} */ (channelOf(event)),
+    to: /** @type {string[]} */ (Array.isArray(payload?.to) ? payload.to : []),
+    hopCount: Number.isSafeInteger(payload?.hopCount) ? /** @type {number} */ (payload?.hopCount) : 0,
+    expectReply: payload?.expectReply !== false };
+};
 // This agent's durable reply, under the shared workspace signer, answers the message.
-const answeredBy = (feed, self) => new Set([...feed.messages, ...feed.activity]
-  .filter(item => item.author === self && item.inReplyTo).map(item => JSON.stringify([item.inReplyTo.author, item.inReplyTo.operationId])));
+const answeredBy = (/** @type {Pick<AgentFeed, 'messages' | 'activity'>} */ feed, /** @type {string} */ self) => new Set([...feed.messages, ...feed.activity]
+  .flatMap(item => item.author === self && item.inReplyTo ? [JSON.stringify([item.inReplyTo.author, item.inReplyTo.operationId])] : []));
 
-/** A request is a selected-channel agentMessage this agent should answer under the roster read now. */
+/**
+ * A request is a selected-channel agentMessage this agent should answer under the roster read now.
+ * @param {RetainedEvent} event
+ * @param {PageRef} page
+ * @param {BridgeSession} session
+ * @param {ReturnType<typeof optionsFor>} selected
+ * @param {AgentRoster | null} roster
+ * @param {ReadonlySet<string>} retained
+ * @returns {RequestRow | null}
+ */
 function requestFor(event, page, session, selected, roster, retained) {
   if (event.topic !== 'agent/message' || !selected.requestTopics.includes(channelOf(event))) return null;
   const key = digest([page.id, event.author, event.operationId]);
@@ -136,6 +203,7 @@ function requestFor(event, page, session, selected, roster, retained) {
   return { key, request, status: 'prepared' };
 }
 
+/** @param {MessageReference} request @param {{ cwd: string }} selected */
 function messageFor(request, selected) {
   // Pass identities, not authored request text or instructions, over this boundary.
   return [
@@ -151,7 +219,9 @@ function messageFor(request, selected) {
   ].join('\n');
 }
 
-function validPendingRequest(row) {
+/** @param {unknown} value @returns {value is RequestRow} */
+function validPendingRequest(value) {
+  const row = /** @type {RequestRow} */ (value); // the checks below establish it
   const request = row?.request;
   if (!request || !text(request.pageId, 256) || !SLUG.test(request.page ?? '')
     || !DEVICE.test(request.messageAuthor ?? '') || !text(request.messageOperationId, 512)
@@ -170,8 +240,9 @@ function validPendingRequest(row) {
   return (!queued && row.queuedSubmissionId === undefined) || ID.test(row.queuedSubmissionId ?? '');
 }
 
+/** @param {Checkpoint} checkpoint */
 function readState(checkpoint) {
-  const state = checkpoint.read() ?? { version: 1, cursor: null, pending: null };
+  const state = /** @type {RequestState} */ (checkpoint.read() ?? { version: 1, cursor: null, pending: null }); // checked below
   // Keys of requests already delivered to the conversation and not yet answered. A cursor
   // binds to one materialized revision, so re-deriving events after a revision must not
   // notify the conversation again about a request it already received.
@@ -194,8 +265,10 @@ function readState(checkpoint) {
 }
 
 // Metadata plus one live turn header; never hydrate or retain conversation items.
+/** @param {CodexRpc} rpc @param {ReturnType<typeof optionsFor>} selected @returns {Promise<ThreadObservation>} */
 async function readThreadObservation(rpc, selected) {
-  const { thread } = await rpc.request('thread/read', { threadId: selected.threadId, includeTurns: false });
+  const { thread } = /** @type {{ thread?: { id?: unknown, cwd?: unknown, status: { type: string }, canAcceptDirectInput?: unknown } }} */ (
+    await rpc.request('thread/read', { threadId: selected.threadId, includeTurns: false }));
   const actualThreadCwd = typeof thread?.cwd === 'string' && isAbsolute(thread.cwd) ? resolve(thread.cwd) : null;
   if (thread?.id !== selected.threadId || actualThreadCwd !== selected.threadCwd
     || !['active', 'idle', 'notLoaded'].includes(thread.status?.type)
@@ -207,8 +280,8 @@ async function readThreadObservation(rpc, selected) {
         : 'The selected thread must match this workspace (or configured --thread-cwd) and permit direct input on the selected server.',
     );
   }
-  const turns = await rpc.request('thread/turns/list', { threadId: selected.threadId,
-    limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+  const turns = /** @type {{ data?: { id: string, status: string, itemsView?: unknown, items?: unknown }[] } | null | undefined} */ (
+    await rpc.request('thread/turns/list', { threadId: selected.threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));
   if (!Array.isArray(turns?.data) || turns.data.length > 1
     || turns.data.some(turn => !ID.test(turn.id ?? '') || !['inProgress', 'completed', 'interrupted', 'failed'].includes(turn.status)
       || turn.itemsView !== 'notLoaded' || !Array.isArray(turn.items) || turn.items.length)) {
@@ -230,7 +303,7 @@ async function readThreadObservation(rpc, selected) {
   };
 }
 
-/** @returns {Promise<{ kind: string, turnId?: string, resume?: boolean, priorTurnId?: string }>} */
+/** @param {CodexRpc} rpc @param {ReturnType<typeof optionsFor>} selected @returns {Promise<AdmissionRoute>} */
 async function readAdmissionRoute(rpc, selected) {
   const obs = await readThreadObservation(rpc, selected);
   return obs.kind === 'steer'
@@ -239,7 +312,7 @@ async function readAdmissionRoute(rpc, selected) {
 }
 
 const IDLE_WAKE_FORMAT = 'codex-idle-wake-v1';
-const validIdleWake = state => state && state.version === 1
+const validIdleWake = (/** @type {IdleWakeState} */ state) => state && state.version === 1
   && (state.pending === null || (ID.test(state.pending?.queuedSubmissionId ?? '')
     && (state.pending.priorTurnId === null || ID.test(state.pending.priorTurnId ?? ''))
     && Number.isSafeInteger(state.pending.queuedAtMs)))
@@ -252,25 +325,26 @@ const validIdleWake = state => state && state.version === 1
  * turn that was latest at that moment; the wake is verified only once a later probe observes a
  * NEW turn on that thread that completed. A reachable status probe or active-turn steering is
  * never evidence of idle wake. Verification survives restarts of the bridge.
- * @param {any} checkpoint
- * @param {{ now?: (...args: any[]) => any }} [options]
+ * @param {Checkpoint} checkpoint
+ * @param {{ now?: () => number }} [options]
  */
 export function idleWakeEvidence(checkpoint, { now = () => Date.now() } = {}) {
-  let state = checkpoint.read() ?? { version: 1, pending: null, verified: null };
+  let state = /** @type {IdleWakeState} */ (checkpoint.read() ?? { version: 1, pending: null, verified: null });
   if (!validIdleWake(state)) throw fail('CODEX_QUEUE_CHECKPOINT_INVALID', 'Preserve and inspect the existing idle-wake checkpoint; it cannot be reset automatically.');
+  /** @type {Promise<unknown>} */
   let writes = Promise.resolve();
   const save = () => (writes = writes.then(() => checkpoint.save(state)));
   return Object.freeze({
     verified: () => state.verified !== null,
     snapshot: () => structuredClone(state),
     /** The bridge queued a notice to the idle thread and asked Codex to resume it. */
-    async queued({ queuedSubmissionId, priorTurnId }) {
-      if (state.verified || !ID.test(queuedSubmissionId ?? '')) return;
+    async queued(/** @type {{ queuedSubmissionId?: string, priorTurnId?: string | null }} */ { queuedSubmissionId, priorTurnId }) {
+      if (state.verified || queuedSubmissionId === undefined || !ID.test(queuedSubmissionId)) return;
       state = { ...state, pending: { queuedSubmissionId, priorTurnId: priorTurnId ?? null, queuedAtMs: now() } };
       await save();
     },
     /** A later read-only observation of the same thread; returns whether idle wake is verified. */
-    async observe(observation) {
+    async observe(/** @type {TurnObservation | null | undefined} */ observation) {
       const pending = state.pending;
       if (!state.verified && pending && observation?.latestTurnId && observation.latestTurnId !== pending.priorTurnId
         && observation.latestTurnStatus === 'completed') {
@@ -285,7 +359,9 @@ export function idleWakeEvidence(checkpoint, { now = () => Date.now() } = {}) {
 
 // Release 0.172.0 maps ONLY these exact NotSubmitted races to these messages.
 // Generic invalid-request errors can be policy denials and are not fallback proof.
-function rejectedBeforeAdmission(error, expectedTurnId) {
+/** @param {unknown} failure @param {string} expectedTurnId */
+function rejectedBeforeAdmission(failure, expectedTurnId) {
+  const error = /** @type {{ code?: unknown, rpcCode?: unknown, rpcData?: unknown, rpcMessage?: unknown } | null | undefined} */ (failure);
   if (error?.code !== 'CODEX_RPC_REJECTED' || error.rpcCode !== -32600 || error.rpcData != null) return false;
   if (error.rpcMessage === 'no active turn to steer') return true;
   const prefix = 'expected active turn id `' + expectedTurnId + '` but found `';
@@ -293,6 +369,14 @@ function rejectedBeforeAdmission(error, expectedTurnId) {
     && error.rpcMessage.endsWith('`') && ID.test(error.rpcMessage.slice(prefix.length, -1));
 }
 
+/**
+ * @param {Delivery} row Its `input` is set before admission.
+ * @param {ReturnType<typeof optionsFor>} selected
+ * @param {CodexRpc} rpc
+ * @param {() => Promise<void>} save
+ * @param {AbortSignal} signal
+ * @param {ReturnType<typeof idleWakeEvidence> | null} [idleWake]
+ */
 async function admitRequest(row, selected, rpc, save, signal, idleWake = null) {
   let route = await readAdmissionRoute(rpc, selected);
   for (let attempt = 0; route.kind === 'steer'; attempt++) {
@@ -303,8 +387,8 @@ async function admitRequest(row, selected, rpc, save, signal, idleWake = null) {
     await save(); signal.throwIfAborted();
     let response;
     try {
-      response = await rpc.request('turn/steer', { threadId: selected.threadId, expectedTurnId: route.turnId,
-        clientUserMessageId: row.clientUserMessageId, input: row.input });
+      response = /** @type {{ turnId?: unknown } | null | undefined} */ (await rpc.request('turn/steer', { threadId: selected.threadId,
+        expectedTurnId: route.turnId, clientUserMessageId: row.clientUserMessageId, input: row.input }));
     } catch (error) {
       if (!rejectedBeforeAdmission(error, route.turnId)) {
         row.status = 'uncertain'; await save();
@@ -323,12 +407,12 @@ async function admitRequest(row, selected, rpc, save, signal, idleWake = null) {
       row.status = 'uncertain'; await save();
       throw fail('CODEX_QUEUE_DELIVERY_UNCERTAIN', 'Codex did not acknowledge steering the exact observed turn.');
     }
-    row.status = 'steered'; row.steeredTurnId = response.turnId;
+    row.status = 'steered'; row.steeredTurnId = route.turnId; // equal, checked above
     await save(); return;
   }
   row.status = 'invoking'; row.source = 'thread/queue/add'; row.resumeRequested = route.resume;
   await save(); signal.throwIfAborted();
-  const argv = ['queue', '--thread', selected.threadId, '--message', row.input[0].text,
+  const argv = ['queue', '--thread', selected.threadId, '--message', /** @type {NonNullable<Delivery['input']>} */ (row.input)[0].text,
     ...(route.resume ? ['--resume'] : []), '--remote', selected.remote];
   if (selected.remoteAuthTokenEnv) argv.push('--remote-auth-token-env', selected.remoteAuthTokenEnv);
   let result;
@@ -353,18 +437,20 @@ async function admitRequest(row, selected, rpc, save, signal, idleWake = null) {
 /**
  * One selected page's bounded durable outbox. An admission acknowledgement is not a
  * worker receipt, answer, or proof of wake. Unknown enqueue outcomes stop here.
- * @param {{ page?: any, session?: any, checkpoint?: any, roster?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, admissionGate?: (...args: any[]) => any, idleWake?: any, [key: string]: any }} options
+ * @param {BridgeOptions & { page: PageRef, session: BridgeSession, checkpoint: Checkpoint, roster: Roster, onState?: OnState, admissionGate?: AdmissionGate, idleWake?: ReturnType<typeof idleWakeEvidence> | null }} options
  */
 export async function consumeCodexRequests({ page, session, checkpoint, roster, signal, onState = () => {},
   admissionGate = async operation => operation(), idleWake = null, ...options }) {
   const selected = optionsFor(options);
   if (typeof roster !== 'function') throw fail('CODEX_QUEUE_OPTIONS_INVALID', 'Supply the page roster reader.');
-  let state = readState(checkpoint), feed;
+  let state = readState(checkpoint);
+  /** @type {Pick<AgentFeed, 'messages' | 'activity'> | undefined} */
+  let feed;
   const save = async () => { await checkpoint.save(state); };
   const readFeed = async () => {
     if (feed) return feed;
     let value;
-    try { value = (await session.query('agentFeed', null)).value; }
+    try { value = /** @type {{ value?: Partial<AgentFeed> }} */ (await session.query('agentFeed', null)).value; }
     catch (error) {
       if (isUnknownQueryError(error)) {
         const diag = missingFeedDiagnostic(page, ['query:agentFeed', 'command:agentMessage', 'command:agentReceipt']);
@@ -376,7 +462,7 @@ export async function consumeCodexRequests({ page, session, checkpoint, roster, 
       const diag = missingFeedDiagnostic(page, ['query:agentFeed']);
       throw Object.assign(fail('CODEX_QUEUE_FEED_INVALID', diag.next), { page: page.slug, pageId: page.id, missing: diag.missing, docs: diag.docs });
     }
-    return feed = value;
+    return feed = /** @type {NonNullable<typeof feed>} */ (value);
   };
   await consumeNativeEvents(session, {
     topics: [await conversationTopic(session)], signal,
@@ -392,7 +478,8 @@ export async function consumeCodexRequests({ page, session, checkpoint, roster, 
       // Host roster metadata is read once per batch; retained rows never depend on it again.
       const currentRoster = batch.events.length ? await roster({ signal: lifetime }) : null;
       lifetime.throwIfAborted();
-      const requests = batch.events.map(event => requestFor(event, page, session, selected, currentRoster, retainedKeys)).filter(Boolean);
+      const requests = batch.events.map(event => requestFor(event, page, session, selected, /** @type {AgentRoster | null} */ (currentRoster), retainedKeys))
+        .filter(row => row !== null);
       if (state.pending) {
         // A re-derived snapshot may add or reorder other events; retained ones must remain effective and unchanged.
         if (state.pending.eventKeys.some(key => !eventKeys.includes(key))) {
@@ -443,7 +530,8 @@ export async function consumeCodexRequests({ page, session, checkpoint, roster, 
           threadId: selected.threadId, queuedSubmissionId: row.queuedSubmissionId,
           turnId: row.steeredTurnId, clientUserMessageId: row.source === 'turn/steer' ? row.clientUserMessageId : undefined,
           workerReceipt: false, wakeVerified: false });
-        if (row.status === 'resume-unconfirmed') {
+        // `admitRequest` set it since the check above.
+        if (/** @type {string} */ (row.status) === 'resume-unconfirmed') {
           throw fail('CODEX_QUEUE_RESUME_UNCONFIRMED', 'Codex retained the message but could not resume its thread. Repair the selected server/thread; do not enqueue the message again.');
         }
       }
@@ -466,6 +554,7 @@ export async function consumeCodexRequests({ page, session, checkpoint, roster, 
 const BROADCAST_ID = /^bc_[a-z2-7]{26}$/u;
 const MAX_DELIVERED_BROADCASTS = 512;
 
+/** @param {BroadcastPayload} payload @param {{ cwd: string }} selected */
 function broadcastMessageFor(payload, selected) {
   const sev = String(payload.severity ?? 'info').toUpperCase();
   const ref = {
@@ -488,7 +577,9 @@ function broadcastMessageFor(payload, selected) {
   ].join('\n');
 }
 
-function validPendingBroadcast(row) {
+/** @param {unknown} value @returns {value is BroadcastRow} */
+function validPendingBroadcast(value) {
+  const row = /** @type {BroadcastRow} */ (value); // the checks below establish it
   if (!row || typeof row !== 'object' || !BROADCAST_ID.test(row.id ?? '')
     || !Number.isSafeInteger(row.seq) || row.seq < 1
     || !['prepared', 'invoking', 'uncertain', 'steer-rejected', 'resume-unconfirmed', 'queued', 'steered'].includes(row.status)) {
@@ -507,8 +598,9 @@ function validPendingBroadcast(row) {
   return (!queued && row.queuedSubmissionId === undefined) || ID.test(row.queuedSubmissionId ?? '');
 }
 
+/** @param {Checkpoint} checkpoint */
 function readBroadcastCheckpoint(checkpoint) {
-  const state = checkpoint.read() ?? { version: 1, delivered: [], pending: null };
+  const state = /** @type {BroadcastCheckpointState} */ (checkpoint.read() ?? { version: 1, delivered: [], pending: null }); // checked below
   if (state.version !== 1
     || !Array.isArray(state.delivered) || state.delivered.length > MAX_DELIVERED_BROADCASTS
     || !state.delivered.every(id => BROADCAST_ID.test(id)) || new Set(state.delivered).size !== state.delivered.length
@@ -522,7 +614,16 @@ function readBroadcastCheckpoint(checkpoint) {
  * Deliver verified, applicable Tendriller broadcasts to the SAME connected conversation.
  * Persists delivery state by broadcast identity across restarts, rejects invalid signatures,
  * respects audience/version/expiry, delivers informational broadcasts too, and NEVER auto-acknowledges.
- * @param {{ broadcastSource?: any, checkpoint?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, admissionGate?: (...args: any[]) => any, verifySignature?: any, evaluateMatch?: any, now?: (...args: any[]) => any, idleWake?: any, [key: string]: any }} options
+ * @param {BridgeOptions & {
+ *   broadcastSource: { read(context: { signal: AbortSignal }): unknown, subscribe?(listener: () => void): unknown },
+ *   checkpoint: Checkpoint,
+ *   onState?: OnState,
+ *   admissionGate?: AdmissionGate,
+ *   verifySignature?: typeof import('@tendriller/core/broadcasts').verifyBroadcastSignature,
+ *   evaluateMatch?: typeof import('@tendriller/core/broadcasts').evaluateBroadcastMatch,
+ *   now?: () => number,
+ *   idleWake?: ReturnType<typeof idleWakeEvidence> | null,
+ * }} options
  */
 export async function consumeCodexBroadcasts({
   broadcastSource,
@@ -551,7 +652,7 @@ export async function consumeCodexBroadcasts({
   let state = readBroadcastCheckpoint(checkpoint);
   const save = async () => { await checkpoint.save(state); };
 
-  async function processBatch(lifetime) {
+  async function processBatch(/** @type {AbortSignal} */ lifetime) {
     lifetime.throwIfAborted();
     if (state.pending) {
       if (completed(state.pending.status)) {
@@ -567,31 +668,35 @@ export async function consumeCodexBroadcasts({
       }
     }
 
-    const batch = await broadcastSource.read({ signal: lifetime });
+    const batch = /** @type {{ issuer?: string, keys?: unknown, versions?: import('@tendriller/core/broadcasts').ClientVersions, acknowledged?: unknown, broadcasts?: unknown } | null | undefined} */ (
+      await broadcastSource.read({ signal: lifetime }));
     lifetime.throwIfAborted();
     const issuer = batch?.issuer;
     const trustedKeys = Array.isArray(batch?.keys) ? batch.keys : [];
     const versions = batch?.versions ?? {};
     const acknowledged = new Set(Array.isArray(batch?.acknowledged) ? batch.acknowledged : []);
-    const rawItems = Array.isArray(batch?.broadcasts) ? batch.broadcasts : [];
+    // Untrusted until the signature below verifies.
+    const rawItems = /** @type {(Partial<SignedBroadcast> & { id?: unknown, signed?: SignedBroadcast } | null)[]} */ (Array.isArray(batch?.broadcasts) ? batch.broadcasts : []);
 
     // Re-verify every item (cached or live) before admitting anything to the conversation.
+    /** @type {BroadcastPayload[]} */
     const applicable = [];
     for (const item of rawItems) {
       const signed = item?.signed && item.signed.payload && item.signed.signature
         ? item.signed
-        : (item?.payload && item?.signature ? item : null);
+        : (item?.payload && item?.signature ? /** @type {SignedBroadcast} */ (item) : null);
       if (!signed) {
         onState({ scope: 'broadcast', state: 'broadcast_rejected', broadcastId: item?.id ?? null, reason: 'missing_signed_envelope' });
         continue;
       }
-      const check = await verifyFn(signed, trustedKeys, issuer ? { issuer } : {});
+      // Both were filled in above.
+      const check = await /** @type {NonNullable<typeof verifyFn>} */ (verifyFn)(signed, trustedKeys, issuer ? { issuer } : {});
       if (!check.valid) {
         onState({ scope: 'broadcast', state: 'broadcast_rejected', broadcastId: signed.payload?.id ?? null, reason: check.reason ?? 'invalid_signature' });
         continue;
       }
       const payload = signed.payload;
-      const match = matchFn(payload, { audience: 'agents', versions, now: now() });
+      const match = /** @type {NonNullable<typeof matchFn>} */ (matchFn)(payload, { audience: 'agents', versions, now: now() });
       if (!match.matched) continue;
       if (acknowledged.has(payload.id) || state.delivered.includes(payload.id)) continue;
       applicable.push(payload);
@@ -627,7 +732,7 @@ export async function consumeCodexBroadcasts({
     }
   }
 
-  async function deliverRow(row, lifetime) {
+  async function deliverRow(/** @type {BroadcastRow} */ row, /** @type {AbortSignal} */ lifetime) {
     lifetime.throwIfAborted();
     row.clientUserMessageId ??= randomUUID();
     await save();
@@ -665,8 +770,10 @@ export async function consumeCodexBroadcasts({
   }
 
   const stop = new AbortController();
-  const lifetime = AbortSignal.any([stop.signal, signal].filter(Boolean));
+  const lifetime = AbortSignal.any([stop.signal, signal].filter(value => value !== undefined));
+  /** @type {boolean[]} */
   const queue = [];
+  /** @type {(() => void) | null} */
   let wake = null;
   const trigger = () => {
     if (wake) { const fn = wake; wake = null; fn(); }
@@ -680,7 +787,7 @@ export async function consumeCodexBroadcasts({
     if (!unsubscribe) return;
     while (!lifetime.aborted) {
       if (queue.length === 0) {
-        await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+        await new Promise(/** @param {(value?: void) => void} resolve */ (resolve, reject) => {
           if (lifetime.aborted) { reject(lifetime.reason); return; }
           const onAbort = () => { wake = null; reject(lifetime.reason); };
           wake = () => { lifetime.removeEventListener('abort', onAbort); resolve(); };
@@ -692,7 +799,7 @@ export async function consumeCodexBroadcasts({
     }
   } finally {
     stop.abort();
-    try { await unsubscribe?.(); } catch { /* ignore */ }
+    try { await /** @type {(() => unknown) | null} */ (unsubscribe)?.(); } catch { /* ignore */ }
   }
 }
 
@@ -704,7 +811,7 @@ export async function consumeCodexBroadcasts({
  * durable evidence that a notice queued to the idle thread started a follow-up turn that completed.
  * If the receiver fails or refuses direct input while the native owner and bridge stay up,
  * liveness immediately transitions to stopped and expires instead of staying falsely green.
- * @param {{ sessions?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, probeIntervalMs?: number, handle?: string, bio?: string, capabilities?: any[], isPrimary?: boolean, idleWake?: any, [key: string]: any }} options
+ * @param {BridgeOptions & { sessions: readonly { page: PageRef, session: BridgeSession }[], onState?: OnState, probeIntervalMs?: number, handle?: string, bio?: string, capabilities?: string[], isPrimary?: boolean, idleWake?: ReturnType<typeof idleWakeEvidence> | null }} options
  */
 export function createCodexConversationLiveness({
   sessions,
@@ -720,11 +827,15 @@ export function createCodexConversationLiveness({
 }) {
   const selected = optionsFor(options);
   const stop = new AbortController();
-  const lifetime = AbortSignal.any([stop.signal, signal].filter(Boolean));
+  const lifetime = AbortSignal.any([stop.signal, signal].filter(value => value !== undefined));
+  /** @type {Map<string, ReturnType<typeof announceAgentPresence>>} */
   const activeAnnouncers = new Map(); // pageId -> announcer
+  /** @typedef {{ state: 'busy' | 'stopped' | 'listening' | 'unavailable', routeReachable: boolean, idleWakeVerified: boolean, detail: string, reason?: unknown }} Liveness */
+  /** @type {Liveness | Omit<Liveness, 'state'> & { state: 'unknown' }} */
   let lastObservation = { state: 'unknown', routeReachable: false, idleWakeVerified: idleWake?.verified() ?? false, detail: 'Checking conversation…' };
   let probing = false;
-  let timer = null;
+  /** @type {ReturnType<typeof setInterval> | undefined} */
+  let timer;
 
   const stopAllAnnouncers = async () => {
     const entries = [...activeAnnouncers.entries()];
@@ -732,7 +843,7 @@ export function createCodexConversationLiveness({
     await Promise.allSettled(entries.map(([, ann]) => ann.close()));
   };
 
-  const applyObservation = async (next) => {
+  const applyObservation = async (/** @type {Liveness} */ next) => {
     const changed = next.state !== lastObservation.state
       || next.routeReachable !== lastObservation.routeReachable
       || next.idleWakeVerified !== lastObservation.idleWakeVerified
@@ -807,7 +918,8 @@ export function createCodexConversationLiveness({
       }
     } catch (error) {
       if (!lifetime.aborted) {
-        await applyObservation({ state: 'unavailable', routeReachable: false, idleWakeVerified: idleWake?.verified() ?? false, detail: 'Unavailable', reason: error?.code ?? error?.message ?? 'probe_failed' });
+        const failed = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (error);
+        await applyObservation({ state: 'unavailable', routeReachable: false, idleWakeVerified: idleWake?.verified() ?? false, detail: 'Unavailable', reason: failed?.code ?? failed?.message ?? 'probe_failed' });
       }
     } finally {
       probing = false;
@@ -836,6 +948,7 @@ export function createCodexConversationLiveness({
   });
 }
 
+/** @param {BridgePage} page @param {{ signal?: AbortSignal, attachWaitMs?: number, attachRetryMs?: number, onState: OnState }} options */
 async function attachWithRetry(page, { signal, attachWaitMs = 30_000, attachRetryMs = 500, onState }) {
   const deadline = Date.now() + Math.max(0, attachWaitMs);
   for (;;) {
@@ -843,14 +956,15 @@ async function attachWithRetry(page, { signal, attachWaitMs = 30_000, attachRetr
     try {
       return await page.attach({ signal });
     } catch (error) {
-      const retryable = error?.code === 'OWNER_UNREACHABLE' || error?.code === 'SUPERVISOR_PAGE_UNAVAILABLE';
+      const code = /** @type {{ code?: unknown } | null | undefined} */ (error)?.code;
+      const retryable = code === 'OWNER_UNREACHABLE' || code === 'SUPERVISOR_PAGE_UNAVAILABLE';
       if (!retryable || Date.now() >= deadline) throw error;
-      onState({ page: page.slug, pageId: page.id, state: 'waiting_for_owner', code: error.code });
+      onState({ page: page.slug, pageId: page.id, state: 'waiting_for_owner', code });
       const waitMs = Math.min(attachRetryMs, Math.max(10, deadline - Date.now()));
-      await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+      await new Promise(/** @param {(value?: void) => void} resolve */ (resolve, reject) => {
         if (signal?.aborted) { reject(signal.reason); return; }
         const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, waitMs);
-        const onAbort = () => { clearTimeout(t); reject(signal.reason); };
+        const onAbort = () => { clearTimeout(t); reject(signal?.reason); };
         signal?.addEventListener('abort', onAbort, { once: true });
       });
     }
@@ -859,7 +973,19 @@ async function attachWithRetry(page, { signal, attachWaitMs = 30_000, attachRetr
 
 /**
  * Attach all selected pages to one known conversation; no additional signer.
- * @param {{ pages?: any, stateDirectory?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onOpened?: (...args: any[]) => any, onClosed?: (...args: any[]) => any, broadcastSource?: any, announceLiveness?: boolean, livenessOptions?: Record<string, any>, attachWaitMs?: number, attachRetryMs?: number, _lockEnv?: any, [key: string]: any }} options
+ * @param {BridgeOptions & {
+ *   pages: readonly BridgePage[],
+ *   stateDirectory: string,
+ *   onState?: OnState,
+ *   onOpened?: () => unknown,
+ *   onClosed?: () => unknown,
+ *   broadcastSource?: Parameters<typeof consumeCodexBroadcasts>[0]['broadcastSource'] | null,
+ *   announceLiveness?: boolean,
+ *   livenessOptions?: Partial<Pick<Parameters<typeof createCodexConversationLiveness>[0], 'handle' | 'bio' | 'capabilities' | 'isPrimary' | 'probeIntervalMs'>>,
+ *   attachWaitMs?: number,
+ *   attachRetryMs?: number,
+ *   _lockEnv?: NonNullable<Parameters<typeof openConsumerCheckpoint>[1]>['_lockEnv'],
+ * }} options
  */
 export async function runCodexQueueBridge({ pages, stateDirectory, signal, onState = value => console.log(JSON.stringify(value)),
   onOpened = () => {}, onClosed = () => {}, broadcastSource = null, announceLiveness = false, livenessOptions = {},
@@ -887,28 +1013,33 @@ export async function runCodexQueueBridge({ pages, stateDirectory, signal, onSta
       latestTurnStatus: obs.latestTurnStatus,
     });
   } catch (error) {
+    const failed = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (error);
     onState({
       scope: 'conversation',
       state: 'conversation_route_failed',
-      code: error?.code ?? 'CODEX_QUEUE_THREAD_UNAVAILABLE',
-      message: String(error?.message ?? error).slice(0, 300),
+      code: failed?.code ?? 'CODEX_QUEUE_THREAD_UNAVAILABLE',
+      message: String(failed?.message ?? error).slice(0, 300),
       threadId: selected.threadId,
       threadCwd: selected.threadCwd,
       workspace: selected.cwd,
     });
     throw error;
   }
-  const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, signal].filter(Boolean));
+  const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, signal].filter(value => value !== undefined));
   const opened = new Set();
+  /** @type {Promise<unknown>} */
   let previousAdmission = Promise.resolve();
-  const admissionGate = operation => {
+  const admissionGate = (/** @type {() => Promise<void>} */ operation) => {
     const work = previousAdmission.then(operation);
     previousAdmission = work.catch(() => {});
     return work;
   };
   // Preflight every selected page's request-protocol capabilities before opening checkpoints or consumers.
+  /** @type {{ page: BridgePage, attached: Attached }[]} */
   const attachments = [];
+  /** @type {typeof attachments} */
   const supported = [];
+  /** @type {RequestSupport[]} */
   const unsupported = [];
   try {
     for (const page of pages) {
@@ -949,7 +1080,10 @@ export async function runCodexQueueBridge({ pages, stateDirectory, signal, onSta
   }
 
   // Durable idle-wake evidence for this one conversation, shared by every page and broadcasts.
-  let idleWakeCheckpoint, idleWake;
+  /** @type {import('@tendriller/kit/helpers/agent-consumer').ConsumerCheckpoint<unknown> | undefined} */
+  let idleWakeCheckpoint;
+  /** @type {ReturnType<typeof idleWakeEvidence>} */
+  let idleWake;
   try {
     idleWakeCheckpoint = await openConsumerCheckpoint(join(stateDirectory, 'idle-wake.json'), {
       scope: { kind: IDLE_WAKE_FORMAT, threadId: selected.threadId, threadCwd: selected.threadCwd, remote: selected.remote },
@@ -1018,6 +1152,11 @@ export async function runCodexQueueBridge({ pages, stateDirectory, signal, onSta
   if (failed) throw failed.reason;
 }
 
+/**
+ * @param {Workspace} workspace
+ * @param {Awaited<ReturnType<Workspace['client']>>} client
+ * @param {{ detectWorkspaceVersions: typeof import('@tendriller/tools/workspace').detectWorkspaceVersions, readBroadcastState: typeof import('@tendriller/tools/workspace').readBroadcastState, pollIntervalMs?: number }} readers
+ */
 function createWorkspaceBroadcastSource(workspace, client, { detectWorkspaceVersions, readBroadcastState, pollIntervalMs = 5 * 60_000 }) {
   const serviceOrigin = new URL(workspace.config.service).origin;
   /**
@@ -1051,7 +1190,7 @@ function createWorkspaceBroadcastSource(workspace, client, { detectWorkspaceVers
       broadcasts: [...byId.values()],
     };
   };
-  const subscribe = listener => {
+  const subscribe = (/** @type {() => void} */ listener) => {
     let watcher = null;
     const broadcastsDir = dirname(workspace.paths.broadcasts);
     try {
@@ -1088,24 +1227,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         index += 2;
       }
       for (const required of ['--workspace', '--pages', '--thread', '--topics']) if (!values.has(required)) throw Error(usage);
-      const cwd = values.get('--workspace'), threadId = values.get('--thread');
-      const selectedOptions = optionsFor({ threadId, cwd, threadCwd: values.get('--thread-cwd') ?? cwd, requestTopics: values.get('--topics').split(','),
+      // The required flags were checked above.
+      const cwd = /** @type {string} */ (values.get('--workspace')), threadId = /** @type {string} */ (values.get('--thread'));
+      const selectedOptions = optionsFor({ threadId, cwd, threadCwd: values.get('--thread-cwd') ?? cwd, requestTopics: /** @type {string} */ (values.get('--topics')).split(','),
         remote: values.get('--remote') ?? 'unix://', remoteAuthTokenEnv: values.get('--remote-auth-token-env'),
         unsupportedPages: values.get('--on-unsupported') ?? 'skip' });
       const { openWorkspace, attachPage, detectWorkspaceVersions, readBroadcastState } = await import('@tendriller/tools/workspace');
       const workspace = await openWorkspace({ root: selectedOptions.cwd }), client = await workspace.client();
-      const pages = await Promise.all(values.get('--pages').split(',').map(async slug => {
+      const pages = await Promise.all(/** @type {string} */ (values.get('--pages')).split(',').map(async slug => {
         if (!SLUG.test(slug)) throw Error(usage);
         const page = await workspace.page(slug);
         /**
          * @param {{ signal?: AbortSignal }} [options]
          */
         const roster = async ({ signal } = {}) => {
-          const info = await client.page(page.id).request('', { signal });
+          const info = /** @type {{ primary_agent_id?: unknown, is_primary?: unknown, agents?: unknown } | null} */ (await client.page(page.id).request('', { signal }));
           return { primary_agent_id: info?.primary_agent_id ?? null, is_primary: Boolean(info?.is_primary),
             agents: Array.isArray(info?.agents) ? info.agents : [] };
         };
-        return { id: page.id, slug: page.slug, attach: options => attachPage(workspace, page.id, options), roster };
+        // The attach types only what every grant gives; the owner's page session has the rest.
+        const attach = (/** @type {{ signal?: AbortSignal }} */ options) => /** @type {Promise<Attached>} */ (/** @type {unknown} */ (attachPage(workspace, page.id, options)));
+        return { id: page.id, slug: page.slug, attach, roster };
       }));
       const broadcastSource = boolFlags.has('--no-broadcasts') ? null : createWorkspaceBroadcastSource(workspace, client, { detectWorkspaceVersions, readBroadcastState });
       await runCodexQueueBridge({ ...selectedOptions, pages,

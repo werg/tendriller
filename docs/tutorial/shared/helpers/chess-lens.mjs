@@ -18,9 +18,9 @@ export const chessLens = defineLens({
   labels: {
     headers: { silent: true },
     moves: {
-      noun: move => move?.engine ? 'engine move' : 'move',
+      noun: (/** @type {{ engine?: unknown } | null | undefined} */ move) => move?.engine ? 'engine move' : 'move',
       many: 'moves',
-      name: move => move?.san ?? '',
+      name: (/** @type {{ san?: string } | null | undefined} */ move) => move?.san ?? '',
     },
   },
 });

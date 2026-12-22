@@ -11,14 +11,14 @@ import { requiredStorageSchema } from './storage-schema.mjs';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 /** An optional artifact directory contains the same manifest and complete release assets. */
-export async function prepareDevHostRelease(/** @type {{ release?: any, directory?: any, artifacts?: any, manifestSha256?: any, fetcher?: typeof fetch, signal?: AbortSignal }} */ { release, directory, artifacts, manifestSha256, fetcher = globalThis.fetch, signal }) {
+export async function prepareDevHostRelease(/** @type {{ release?: string, directory: string, artifacts?: string, manifestSha256?: string, fetcher?: typeof fetch, signal?: AbortSignal }} */ { release, directory, artifacts, manifestSha256, fetcher = globalThis.fetch, signal }) {
   if (!/^[a-f0-9]{40}$/.test(release ?? '')) throw Error('--release requires a full 40-character source commit SHA.');
   const base = `https://github.com/werg/tendriller/releases/download/source-${release}/`;
   const source = artifacts ? async input => {
     const url = String(input), name = url.slice(base.length);
     if (!url.startsWith(base) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw Error('Invalid local release asset request.');
     try { return new Response(await readFile(join(resolve(artifacts), name))); }
-    catch (error) { if (error.code === 'ENOENT') return new Response(null, { status: 404 }); throw error; }
+    catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return new Response(null, { status: 404 }); throw error; }
   } : fetcher;
   const bytes = await readPublishedManifest(release, { fetcher: source, signal });
   const hash = digest(bytes);

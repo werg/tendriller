@@ -27,13 +27,18 @@ import {
 import { badge, copyButton, el, icon, toast } from '../ui/design.mjs';
 import { askAbout, pageChat } from '../ui/ask.mjs';
 
+/** @typedef {import('@tendriller/core/upstream').ApplicationSession & { readonly applicationId?: string }} UpgradeSession */
+/** @typedef {import('@tendriller/core/upstream').UpstreamInspection} UpstreamInspection */
+/** @typedef {NonNullable<Parameters<typeof applyFastForwardUpgrade>[2]>['configuration']} PageUpgradeConfiguration */
+
+/** @param {string | null | undefined} pageBaseUrl @returns {string} */
 function resolvePageBaseUrl(pageBaseUrl) {
   return pageBaseUrl
-    || globalThis.window?.tendril?.identity?.base
+    || /** @type {{ tendril?: { identity?: { base?: string } } } | undefined} */ (/** @type {unknown} */ (globalThis.window))?.tendril?.identity?.base
     || `${location.origin}${location.pathname.replace(/\/_publications\/[^/]+\/.*$/u, '/').replace(/\/?$/u, '/')}`;
 }
 
-function navigateToMainBranch(transport) {
+function navigateToMainBranch(/** @type {'explicit' | 'public' | 'confidential'} */ transport) {
   if (transport === 'confidential') {
     const cleanHash = location.hash.replace(/^#~[a-zA-Z0-9._-]+(?:\/|$)/u, '#/');
     location.hash = cleanHash || '#/overview';
@@ -48,8 +53,20 @@ function navigateToMainBranch(transport) {
  * Sticky Preview Bar for `P~upgrade-*` and `#~upgrade-*` Published Branch Views (Item 3).
  * Shows commits & changed files from `chronolog/source`, with 1-click "Approve & land on main"
  * and inline-confirmed "Discard preview" (never calls `window.confirm`).
- * @param {any} container
- * @param {{ session?: any, configuration?: any, pageBaseUrl?: any, branch?: any, baseBranch?: string, encrypted?: boolean, group?: string, fetcher?: any, onPromoted?: any, onDiscarded?: any }} [options]
+ * @param {HTMLElement | null} container
+ * @param {{
+ *   session?: UpgradeSession | null,
+ *   configuration?: PageUpgradeConfiguration | null,
+ *   pageBaseUrl?: string | null,
+ *   branch?: string | null,
+ *   baseBranch?: string,
+ *   encrypted?: boolean,
+ *   group?: string,
+ *   fetcher?: typeof fetch,
+ *   onPromoted?: ((result: Awaited<ReturnType<typeof promotePreviewBranch>>) => unknown) | null,
+ *   onDiscarded?: ((result: Awaited<ReturnType<typeof discardPreviewBranch>>) => unknown) | null,
+ * }} [options]
+ * @returns {{ refresh?: () => Promise<void>, destroy: () => void }}
  */
 export function mountUpgradePreviewBar(container, {
   session,
@@ -67,7 +84,7 @@ export function mountUpgradePreviewBar(container, {
   const detected = detectActivePreviewBranch({ branch });
   if (!detected) return { destroy: () => {} };
 
-  const previewBranch = detected.name;
+  const previewBranch = detected.name, transport = detected.transport;
   const baseUrl = resolvePageBaseUrl(pageBaseUrl);
   const appId = configuration?.applicationId || session?.applicationId || null;
 
@@ -82,7 +99,7 @@ export function mountUpgradePreviewBar(container, {
   let confirmingDiscard = false;
 
   async function render() {
-    const info = await inspectPreviewBranch(session, { branch: previewBranch, baseBranch, encrypted, group }).catch(() => ({
+    const info = await inspectPreviewBranch(/** @type {UpgradeSession} */ (session), { branch: previewBranch, baseBranch, encrypted, group }).catch(() => ({
       branch: previewBranch,
       baseBranch,
       release: null,
@@ -100,7 +117,7 @@ export function mountUpgradePreviewBar(container, {
         approveBtn.disabled = true;
         statusText.textContent = `Landing ${previewBranch} onto ${baseBranch}…`;
         try {
-          const res = await promotePreviewBranch(session, {
+          const res = await promotePreviewBranch(/** @type {UpgradeSession} */ (session), {
             branch: previewBranch,
             targetBranch: baseBranch,
             encrypted,
@@ -112,10 +129,11 @@ export function mountUpgradePreviewBar(container, {
           if(res.sourceWarning){statusText.textContent=res.sourceWarning;toast(res.sourceWarning,{tone:'warn'});return;}
           toast(`Published preview — opening ${baseBranch}…`);
           if (typeof onPromoted === 'function') await onPromoted(res);
-          else setTimeout(() => navigateToMainBranch(detected.transport), 500);
+          else setTimeout(() => navigateToMainBranch(transport), 500);
         } catch (err) {
-          toast(err?.message || 'Could not promote preview branch', { tone: 'danger' });
-          statusText.textContent = err?.message || 'Promotion failed.';
+          const message = /** @type {{ message?: string } | null | undefined} */ (err)?.message;
+          toast(message || 'Could not promote preview branch', { tone: 'danger' });
+          statusText.textContent = message || 'Promotion failed.';
           approveBtn.disabled = false;
           busy = false;
         }
@@ -141,13 +159,13 @@ export function mountUpgradePreviewBar(container, {
             if (busy) return;
             busy = true;
             try {
-              const res = await discardPreviewBranch(session, { branch: previewBranch, encrypted, group });
+              const res = await discardPreviewBranch(/** @type {UpgradeSession} */ (session), { branch: previewBranch, encrypted, group });
               if(res.sourceWarning){statusText.textContent=res.sourceWarning;toast(res.sourceWarning,{tone:'warn'});return;}
               toast(`Discarded ${previewBranch}`);
               if (typeof onDiscarded === 'function') await onDiscarded(res);
-              else setTimeout(() => navigateToMainBranch(detected.transport), 350);
+              else setTimeout(() => navigateToMainBranch(transport), 350);
             } catch (err) {
-              toast(err?.message || 'Could not discard preview', { tone: 'danger' });
+              toast(/** @type {{ message?: string } | null | undefined} */ (err)?.message || 'Could not discard preview', { tone: 'danger' });
               busy = false;
               confirmingDiscard = false;
               renderDiscardControl();
@@ -167,12 +185,12 @@ export function mountUpgradePreviewBar(container, {
           el('summary', `View changes (${info.diffFiles.length} file${info.diffFiles.length === 1 ? '' : 's'}${info.commits.length ? `, ${info.commits.length} commit${info.commits.length === 1 ? '' : 's'}` : ''})`),
           info.commits.length
             ? el('ul', { style: 'margin:.4rem 0;padding-left:1.2rem;font-size:.84rem' },
-                info.commits.slice(0, 8).map(c => el('li', `${String(c.sha || '').slice(0, 7)} — ${c.message || c.summary || 'commit'}`)),
+                info.commits.slice(0, 8).map(c => el('li', `${String(c.sha || '').slice(0, 7)} — ${c.message || /** @type {{ summary?: string }} */ (c).summary || 'commit'}`)),
               )
             : null,
           info.diffFiles.length
             ? el('ul', { style: 'margin:.35rem 0 0;padding-left:1.2rem;font-size:.82rem;font-family:var(--ds-mono)' },
-                info.diffFiles.slice(0, 20).map(f => el('li', typeof f === 'string' ? f : `${f.status || 'M'} ${f.path || f.file || ''}`)),
+                info.diffFiles.slice(0, 20).map(f => el('li', typeof f === 'string' ? f : `${f.status || 'M'} ${f.path || /** @type {{ file?: string }} */ (f).file || ''}`)),
               )
             : null,
         )
@@ -186,7 +204,7 @@ export function mountUpgradePreviewBar(container, {
       ),
       el('p.ds-muted', { style: 'margin:0;font-size:.88rem' },
         'Try this preview with your real data. Changes to your data here also affect the current page. Choose Use this version to publish the update, or discard the preview.'),
-      diffSummary,
+      ...(diffSummary ? [diffSummary] : []),
       el('div.home-bounce-actions', approveBtn, discardWrap, statusText),
     );
   }
@@ -201,8 +219,17 @@ export function mountUpgradePreviewBar(container, {
 /**
  * Mount a 1-click Rollback control (Item 4) inside a Device/Settings panel, listing the page log's
  * earlier releases of a branch (or a key group's private releases) + watchdog baseline.
- * @param {any} container
- * @param {{ session?: any, configuration?: any, pageBaseUrl?: any, encrypted?: boolean, group?: string, branch?: string, fetcher?: any, onRolledBack?: any }} [options]
+ * @param {HTMLElement | null} container
+ * @param {{
+ *   session?: UpgradeSession | null,
+ *   configuration?: PageUpgradeConfiguration | null,
+ *   pageBaseUrl?: string | null,
+ *   encrypted?: boolean,
+ *   group?: string,
+ *   branch?: string,
+ *   fetcher?: typeof fetch,
+ *   onRolledBack?: ((result: Awaited<ReturnType<typeof rollbackToRelease>>, target: import('@tendriller/core/upstream').RollbackTarget) => unknown) | null,
+ * }} [options]
  */
 export function mountRollbackControl(container, {
   session,
@@ -220,11 +247,13 @@ export function mountRollbackControl(container, {
   const wrap = el('div', { dataset: { rollbackControl: '1' }, style: 'display:grid;gap:.5rem' });
   container.append(wrap);
 
+  /** @type {string | null} */
   let confirmingRoot = null;
   let busy = false;
 
+  /** @returns {Promise<void>} */
   async function refresh() {
-    const targets = await listRollbackTargets(session, { branch, encrypted, group, appId }).catch(() => []);
+    const targets = await listRollbackTargets(/** @type {UpgradeSession} */ (session), { branch, encrypted, group, appId }).catch(() => []);
     if (!targets.length) {
       wrap.replaceChildren(el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'No previous version is available to restore yet.'));
       return;
@@ -242,12 +271,12 @@ export function mountRollbackControl(container, {
                 if (busy) return;
                 busy = true;
                 try {
-                  const res = await rollbackToRelease(session, target, { branch, encrypted, group, appId, pageBaseUrl: baseUrl, fetcher });
+                  const res = await rollbackToRelease(/** @type {UpgradeSession} */ (session), target, { branch, encrypted, group, appId, pageBaseUrl: baseUrl, fetcher });
                   toast(`Reverted to ${label} — reloading…`);
                   if (typeof onRolledBack === 'function') await onRolledBack(res, target);
                   else setTimeout(() => location.reload(), 500);
                 } catch (err) {
-                  toast(err?.message || 'Rollback failed', { tone: 'danger' });
+                  toast(/** @type {{ message?: string } | null | undefined} */ (err)?.message || 'Rollback failed', { tone: 'danger' });
                   busy = false;
                   confirmingRoot = null;
                   void refresh();
@@ -285,6 +314,14 @@ export function mountRollbackControl(container, {
 /**
  * Boot-failure watchdog recovery CTA (Item 4): if an uncaught startup error occurs within 45s
  * of an upgrade, renders an immediate 1-click "Revert to previous version" action on the recovery UI.
+ * @param {HTMLElement | null} container
+ * @param {{
+ *   session?: UpgradeSession | null,
+ *   configuration?: PageUpgradeConfiguration | null,
+ *   pageBaseUrl?: string | null,
+ *   fetcher?: typeof fetch,
+ *   onRolledBack?: ((result: Awaited<ReturnType<typeof rollbackToRelease>>, previous: import('@tendriller/core/upstream').RollbackRelease) => unknown) | null,
+ * }} [options]
  */
 export function mountBootRollbackPrompt(container, {
   session = null,
@@ -325,7 +362,7 @@ export function mountBootRollbackPrompt(container, {
         if (typeof onRolledBack === 'function') await onRolledBack(res, prev);
         else setTimeout(() => location.reload(), 450);
       } catch (err) {
-        status.textContent = err?.message || 'Rollback failed.';
+        status.textContent = /** @type {{ message?: string } | null | undefined} */ (err)?.message || 'Rollback failed.';
         btn.disabled = false;
       }
     },
@@ -341,9 +378,26 @@ export function mountBootRollbackPrompt(container, {
   return card;
 }
 
+/** What an `ask` function is handed to have an agent prepare the update. @typedef {{ label: string, data: { versionLabel: string, command: string, previewBranch: string, page: string }, inspection: UpstreamInspection, cliCmd: string, versionLabel: string }} UpdateAskContext */
 /**
- * @param {any} container
- * @param {{ session?: any, configuration?: any, serviceOrigin?: any, upstream?: any, pageBaseUrl?: any, slug?: string, paranoid?: boolean, encrypted?: boolean, group?: string, branch?: string, fetcher?: any, ask?: boolean | ((context: { label: any, data: any, cliCmd: any, versionLabel: any }) => Promise<any>), onUpgraded?: any, onPromoted?: any, onDiscarded?: any }} [options]
+ * @param {HTMLElement | null} container
+ * @param {{
+ *   session?: UpgradeSession | null,
+ *   configuration?: PageUpgradeConfiguration | null,
+ *   serviceOrigin?: string | null,
+ *   upstream?: import('@tendriller/core/upstream').UpstreamSpec | null,
+ *   pageBaseUrl?: string | null,
+ *   slug?: string,
+ *   paranoid?: boolean,
+ *   encrypted?: boolean,
+ *   group?: string,
+ *   branch?: string,
+ *   fetcher?: typeof fetch,
+ *   ask?: boolean | ((context: UpdateAskContext) => unknown),
+ *   onUpgraded?: ((result: Awaited<ReturnType<typeof applyFastForwardUpgrade>>, inspection: UpstreamInspection) => unknown) | null,
+ *   onPromoted?: ((result: Awaited<ReturnType<typeof promotePreviewBranch>>) => unknown) | null,
+ *   onDiscarded?: ((result: Awaited<ReturnType<typeof discardPreviewBranch>>) => unknown) | null,
+ * }} [options]
  */
 export function mountUpstreamUpdateBanner(container, {
   session,
@@ -389,11 +443,13 @@ export function mountUpstreamUpdateBanner(container, {
     dataset: { upstreamBanner: '1' },
   });
   container.append(slot);
-  const renderBanner=(...nodes)=>slot.replaceChildren(...nodes.filter(node=>node!=null));
+  const renderBanner=(/** @type {(Node | null | undefined)[]} */ ...nodes)=>slot.replaceChildren(...nodes.filter(node=>node!=null));
 
+  /** @type {string | null | undefined} */
   let dismissedDigest = null;
   let upgrading = false;
   let currentServiceOrigin = serviceOrigin;
+  /** @type {ReturnType<typeof createUpstreamWatcher> | null} */
   let activeWatcher = null;
 
   const baseUrl = resolvePageBaseUrl(pageBaseUrl);
@@ -401,7 +457,7 @@ export function mountUpstreamUpdateBanner(container, {
   const checkAgain = () => el('button.ds-btn.secondary.sm', {
     type: 'button', onclick: () => { void activeWatcher?.checkNow().catch(() => {}); },
   }, 'Check again');
-  function renderState(state) {
+  function renderState(/** @type {import('@tendriller/core/upstream').UpstreamWatchState | null | undefined} */ state) {
     // Do not destroy an in-flight action or its feedback when the watcher refreshes.
     if (upgrading) return;
     if (state?.phase === 'error') {
@@ -454,7 +510,7 @@ export function mountUpstreamUpdateBanner(container, {
           upgrading = true;
           upgradeBtn.disabled = true;
           try {
-            const result = await applyFastForwardUpgrade(session, inspection, {
+            const result = await applyFastForwardUpgrade(/** @type {UpgradeSession} */ (session), inspection, {
               fetcher,
               configuration,
               pageBaseUrl: baseUrl,
@@ -469,7 +525,7 @@ export function mountUpstreamUpdateBanner(container, {
             } else {
               setTimeout(() => location.reload(), 600);
             }
-          } catch (err) {
+          } catch {
             toast('Update could not be completed. See the update panel to retry.', { tone: 'danger' });
             statusText.textContent = 'We could not confirm the update. Check your connection, then try again. Your saved data is still here.';
             upgradeBtn.disabled = false;
@@ -501,21 +557,22 @@ export function mountUpstreamUpdateBanner(container, {
         label: `Prepare the ${versionLabel} update`,
         data: { versionLabel, command: cliCmd, previewBranch: 'upgrade-upstream', page: baseUrl },
       };
-      /** @type {((context: Record<string, any>) => any) | null} */
+      /** @type {((context: UpdateAskContext) => unknown) | null} */
       const handOff = typeof ask === 'function' ? ask : ask && pageChat() ? context => askAbout(context) : null;
       const askBtn = handOff
         ? el('button.ds-btn.sm', {
             type: 'button',
             dataset: { action: 'ask-agent-merge' },
             onclick: async () => {
-              askBtn.disabled = true;
+              const button = /** @type {HTMLButtonElement} */ (askBtn);
+              button.disabled = true;
               try {
                 await handOff({ ...askContext, inspection, cliCmd, versionLabel });
                 if (typeof ask === 'function') toast('Asked an agent to prepare the update as a preview.');
-                else askBtn.disabled = false;
+                else button.disabled = false;
               } catch (err) {
-                toast(err?.message || 'Could not reach an agent', { tone: 'danger' });
-                askBtn.disabled = false;
+                toast(/** @type {{ message?: string } | null | undefined} */ (err)?.message || 'Could not reach an agent', { tone: 'danger' });
+                button.disabled = false;
               }
             },
           }, icon('sparkles'), el('span', 'Ask agent to prepare update'))
@@ -562,7 +619,7 @@ export function mountUpstreamUpdateBanner(container, {
           verifyBtn.disabled = true;
           pinStatus.textContent = 'Verifying release manifest hash…';
           try {
-            const verified = await verifyPinnedUpstream(session, {
+            const verified = await verifyPinnedUpstream(/** @type {UpgradeSession} */ (session), {
               upstream: inspection.upstream,
               pin,
               configuration,
@@ -570,7 +627,7 @@ export function mountUpstreamUpdateBanner(container, {
               pageBaseUrl: baseUrl,
               fetcher,
             });
-            const result = await applyFastForwardUpgrade(session, verified, {
+            const result = await applyFastForwardUpgrade(/** @type {UpgradeSession} */ (session), verified, {
               fetcher,
               configuration,
               pageBaseUrl: baseUrl,
@@ -583,8 +640,9 @@ export function mountUpstreamUpdateBanner(container, {
             if (typeof onUpgraded === 'function') await onUpgraded(result, verified);
             else setTimeout(() => location.reload(), 600);
           } catch (err) {
-            pinStatus.textContent = err?.message || 'Verification failed.';
-            toast(err?.message || 'Manifest verification failed', { tone: 'danger' });
+            const message = /** @type {{ message?: string } | null | undefined} */ (err)?.message;
+            pinStatus.textContent = message || 'Verification failed.';
+            toast(message || 'Manifest verification failed', { tone: 'danger' });
             verifyBtn.disabled = false;
           }
         },
@@ -633,7 +691,7 @@ export function mountUpstreamUpdateBanner(container, {
 
   function startWatcher() {
     activeWatcher?.stop();
-    activeWatcher = createUpstreamWatcher(session, {
+    activeWatcher = createUpstreamWatcher(/** @type {UpgradeSession} */ (session), {
       upstream,
       configuration,
       serviceOrigin: currentServiceOrigin,
@@ -651,7 +709,7 @@ export function mountUpstreamUpdateBanner(container, {
 
   return {
     checkNow: () => activeWatcher?.checkNow(),
-    setServiceOrigin(nextOrigin) {
+    setServiceOrigin(/** @type {string | null | undefined} */ nextOrigin) {
       if (!nextOrigin || nextOrigin === currentServiceOrigin) return;
       currentServiceOrigin = nextOrigin;
       startWatcher();

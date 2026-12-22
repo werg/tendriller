@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCanvasAppView, decodeRle1Bitmap, drawDisplayList } from '../../docs/tutorial/shared/helpers/canvas-view.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const encode = bytes => Buffer.from(bytes).toString('base64');
+/** @type {Extract<import('../../docs/tutorial/shared/helpers/canvas-view.mjs').CanvasOp, { op: 'bitmap' }>} */
 const bitmap = {
   op: 'bitmap',
   w: 2,
@@ -59,6 +61,9 @@ test('RLE1 rejects invalid sizes, palettes, base64, runs and pixel totals', () =
     Uint8ClampedArray.of(16, 32, 48, 255));
 });
 
+// A partial element: the view replaces its children only
+const container = () => /** @type {HTMLElement} */ (fake({ replaceChildren() {} }));
+
 function mockCanvas() {
   const calls = [];
   const ctx = { measureText: text => ({ width: text.length * 6 }) };
@@ -68,7 +73,8 @@ function mockCanvas() {
   ]) {
     ctx[method] = (...args) => calls.push([method, ...args]);
   }
-  return { calls, ctx, canvas: { getContext: () => ctx } };
+  // A partial canvas: drawing asks it for its context only
+  return { calls, ctx, canvas: /** @type {HTMLCanvasElement} */ (fake({ getContext: () => ctx })) };
 }
 
 test('drawDisplayList renders each legacy v1 operation', () => {
@@ -130,7 +136,7 @@ test('drawDisplayList blits a full-bleed bitmap with nearest-neighbor and skips 
     putImageData: (image, x, y) => calls.push(['putImageData', [...image.data], x, y]),
   };
   const previous = globalThis.OffscreenCanvas;
-  globalThis.OffscreenCanvas = /** @type {any} */ (class {
+  globalThis.OffscreenCanvas = fake(class {
     getContext() { return offscreen; }
   });
   t.after(() => {
@@ -150,12 +156,15 @@ test('drawDisplayList blits a full-bleed bitmap with nearest-neighbor and skips 
   assert.ok(calls.some(call => call.join() === 'moveTo,20,0'));
 });
 
-function mockView(t, appName) {
+/** The listeners the view put on its canvas, which here is this file's fake element. @param {{ canvas: object }} view */
+const listeners = view => /** @type {{ listeners: Record<string, (event: object) => void> }} */ (view.canvas).listeners;
+
+function mockView(t) {
   const { ctx, calls } = mockCanvas();
   ctx.setLineDash = () => {};
   const elements = [];
   const previous = globalThis.document;
-  globalThis.document = /** @type {any} */ ({
+  Object.assign(globalThis, { document: {
     createElement(tag) {
       const element = {
         tag, style: {}, dataset: {}, listeners: {}, value: '',
@@ -168,10 +177,10 @@ function mockView(t, appName) {
       elements.push(element);
       return element;
     },
-  });
+  } });
   const actions = [];
-  const view = createCanvasAppView({ replaceChildren() {} }, /** @type {any} */ ({
-    appName, onAction: action => actions.push(action),
+  const view = createCanvasAppView(container(), ({
+    onAction: action => actions.push(action),
   }));
   t.after(() => {
     view.destroy();
@@ -180,8 +189,8 @@ function mockView(t, appName) {
   });
   const clickAt = (clientX, clientY) => {
     const event = { clientX, clientY, button: 0, pointerId: 1 };
-    /** @type {any} */ (view.canvas).listeners.pointerdown(event);
-    /** @type {any} */ (view.canvas).listeners.pointerup(event);
+    listeners(view).pointerdown(event);
+    listeners(view).pointerup(event);
   };
   return {
     actions, calls, clickAt, view,
@@ -191,7 +200,7 @@ function mockView(t, appName) {
 }
 
 test('history previews stay local across live updates and fork with the selected entry', t => {
-  const { actions, clickAt, control, input, view } = mockView(t, 'drawing');
+  const { actions, clickAt, control, input, view } = mockView(t);
   view.update({ width: 200, height: 100, step: 3, grid: false });
   const entries = [
     { step: 1, checkpointRoot: 'root1', frame: { width: 50, height: 25, grid: false } },
@@ -218,7 +227,7 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
   ctx.setLineDash = () => {};
   const elements = [];
   const previous = globalThis.document;
-  globalThis.document = /** @type {any} */ ({
+  Object.assign(globalThis, { document: {
     createElement(tag) {
       const element = {
         tag, style: {}, dataset: {}, listeners: {}, value: '',
@@ -231,10 +240,10 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
       elements.push(element);
       return element;
     },
-  });
-  let rejectAction;
-  const view = createCanvasAppView({ replaceChildren() {} }, /** @type {any} */ ({
-    appName: 'drawing',
+  } });
+  /** @type {(error: Error) => void} */
+  let rejectAction = () => assert.fail('no action was sent');
+  const view = createCanvasAppView(container(), ({
     onAction: () => new Promise((_, reject) => { rejectAction = reject; }),
   }));
   t.after(() => {
@@ -245,10 +254,10 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
 
   view.update({ width: 640, height: 360, step: 1, grid: false, ops: [] });
   calls.length = 0;
-  /** @type {any} */ (view.canvas).listeners.pointerdown({ clientX: 20, clientY: 30, button: 0, pointerId: 1 });
-  /** @type {any} */ (view.canvas).listeners.pointermove({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
+  listeners(view).pointerdown({ clientX: 20, clientY: 30, button: 0, pointerId: 1 });
+  listeners(view).pointermove({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
   calls.length = 0;
-  /** @type {any} */ (view.canvas).listeners.pointerup({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
+  listeners(view).pointerup({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
   // Optimistic polyline must remain drawn right after pointerup (zero blank flash).
   assert.ok(calls.some(([method, x, y]) => method === 'lineTo' && x === 80 && y === 90));
 
@@ -259,9 +268,9 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
   assert.ok(!calls.some(([method, x, y]) => method === 'lineTo' && x === 80 && y === 90));
 
   // When a newer step arrives, the optimistic overlay clears cleanly.
-  /** @type {any} */ (view.canvas).listeners.pointerdown({ clientX: 10, clientY: 10, button: 0, pointerId: 2 });
-  /** @type {any} */ (view.canvas).listeners.pointermove({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
-  /** @type {any} */ (view.canvas).listeners.pointerup({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
+  listeners(view).pointerdown({ clientX: 10, clientY: 10, button: 0, pointerId: 2 });
+  listeners(view).pointermove({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
+  listeners(view).pointerup({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
   calls.length = 0;
   view.update({ width: 640, height: 360, step: 2, grid: false, ops: [] });
   assert.ok(!calls.some(([method, x, y]) => method === 'lineTo' && x === 50 && y === 50));
@@ -269,7 +278,7 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
 
 test('idle canvas removes disconnected cursors without another pointer or process update', t => {
   t.mock.timers.enable({apis:['Date','setTimeout']});
-  const {view,calls} = mockView(t,'drawing');
+  const {view,calls} = mockView(t);
   view.update({grid:false,ops:[]});
   view.setRemoteCursor('a','Ada',{x:10,y:15});
   t.mock.timers.tick(5000);

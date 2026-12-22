@@ -24,10 +24,45 @@ import {
 
 export { buildPreviewDocument, dispatchPreviewRequest, dispatchVirtualPortRequest, listVirtualPorts, postHmrPatch, registerVirtualPort };
 
+/** @typedef {{ level: string, message: string, at: number }} ConsoleError */
+/** What the preview reports of itself. @typedef {{ appDir: string, status: string, handlerPath?: string | null, buildError?: string | null, consoleErrors: ConsoleError[], commitSha?: string, buildMs?: number }} Telemetry */
+/** @typedef {Awaited<ReturnType<typeof readBuiltVfsFiles>>} BuiltFiles */
+/** What staging or publishing answered. @typedef {{ treeRoot?: string, fileCount?: number, previewPath?: string }} Staged */
+
+/**
+ * The private drive as a preview uses it. A command there answers its exit code alone, and a
+ * preview asks whether it was `ok`.
+ * @param {ReturnType<typeof import('@tendriller/kit/helpers/local-sandbox').localVfsAdapter>} drive
+ * @returns {import('@tendriller/kit/helpers/source-preview').PreviewOs}
+ */
+export function privatePreviewOs(drive) {
+  const os = {
+    file: drive.file,
+    tree: drive.tree,
+    async run(/** @type {string} */ command, /** @type {Parameters<typeof drive.run>[1]} */ options) {
+      const reply = await drive.run(command, options);
+      return { ...reply, ok: reply.exitCode === 0 };
+    },
+    async writeFiles(/** @type {readonly { path: string, text: string, mediaType?: string }[]} */ files) {
+      for (const { path, text, mediaType } of files) await drive.file(path).writeText(text, { mediaType });
+    },
+  };
+  return /** @type {import('@tendriller/kit/helpers/source-preview').PreviewOs} the calls a preview makes */ (/** @type {unknown} */ (os));
+}
+
 /**
  * Mount the interactive Full-Stack Live Preview Desktop window.
- * @param {any} container
- * @param {{ os?: any, session?: any, canWrite?: (...args: any[]) => any, canPublish?: (...args: any[]) => any, initialDir?: string, onOpenFile?: any, onTelemetry?: any, onStagePreview?: any, onPublishLive?: any }} [options]
+ * @param {HTMLElement} container
+ * @param {object} options
+ * @param {import('@tendriller/kit/helpers/source-preview').PreviewOs} options.os
+ * @param {import('./page.mjs').DesktopSession | null} [options.session]
+ * @param {() => boolean} [options.canWrite]
+ * @param {() => boolean} [options.canPublish]
+ * @param {string} [options.initialDir]
+ * @param {((path: string) => unknown) | null} [options.onOpenFile]
+ * @param {((telemetry: Telemetry) => unknown) | null} [options.onTelemetry]
+ * @param {((release: { branch: string, files: BuiltFiles, commitSha: string | null }) => Promise<Staged> | Staged) | null} [options.onStagePreview]
+ * @param {((release: { branch: string, files: BuiltFiles, expectedTreeRoot?: string, commitSha: string | null }) => Promise<Staged> | Staged) | null} [options.onPublishLive]
  */
 export function createLivePreview(container, {
   os,
@@ -39,29 +74,36 @@ export function createLivePreview(container, {
   onTelemetry = null,
   onStagePreview = null,
   onPublishLive = null,
-} = {}) {
+} = /** @type {{ os: import('@tendriller/kit/helpers/source-preview').PreviewOs }} a caller always gives an OS */ ({})) {
   const bridgeId = `lp-${Math.random().toString(36).slice(2, 10)}`;
   let appDir = initialDir;
   let handlerPath = '';
   let autoReload = true;
   let autoRebuild = true;
   let lastDigest = '';
+  /** @type {string | null} */
   let lastHtml = null;
+  /** @type {Record<string, string> | null} */
   let lastAssets = null;
   let lastAutoBuildDigest = '';
   let lastWatchedSourceSig = '';
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let hmrTimer = null;
+  /** @type {(Staged & { files: BuiltFiles, commitSha: string | null }) | null} */
   let stagedRelease = null;
   let loading = false;
+  /** @type {{ method: unknown, url: unknown, status: number, ms: number, mode: unknown, preview: string }[]} */
   const reqLog = [];
+  /** @type {ConsoleError[]} */
   let consoleErrors = [];
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let telemetryTimer = null;
   let lastTelemetrySig = '';
-  const emitTelemetry = (payload, { immediate = false } = {}) => {
+  const emitTelemetry = (/** @type {Telemetry} */ payload, { immediate = false } = {}) => {
     if (!onTelemetry) return;
     const sig = JSON.stringify([payload.appDir, payload.status, payload.buildError ?? null, payload.consoleErrors]);
     if (sig === lastTelemetrySig) return;
-    clearTimeout(telemetryTimer);
+    clearTimeout(/** @type {ReturnType<typeof setTimeout> | undefined} */ (telemetryTimer));
     const send = () => {
       telemetryTimer = null;
       lastTelemetrySig = sig;
@@ -94,7 +136,7 @@ export function createLivePreview(container, {
   apiIn.setAttribute('aria-label', 'API handler path');
   apiIn.style.cssText = 'flex:1 1 180px;min-width:140px;padding:3px 7px;border:1px solid var(--deck-line,#2a3b33);border-radius:6px;background:var(--deck-surface,#0e1512);color:inherit;font:12px var(--mono,monospace)';
 
-  const mkBtn = (label, title) => {
+  const mkBtn = (/** @type {string} */ label, /** @type {string} */ title) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'os-btn sm';
@@ -211,7 +253,7 @@ export function createLivePreview(container, {
     }));
   }
 
-  async function detectHandler(dir, entries = null) {
+  async function detectHandler(/** @type {string} */ dir, /** @type {{ path: string, kind?: string }[] | null} */ entries = null) {
     if (apiIn.value.trim()) return apiIn.value.trim();
     const candidates = [`${dir}/api.mjs`, `${dir}/api.js`, `${dir}/api.py`];
     if (Array.isArray(entries)) {
@@ -224,7 +266,7 @@ export function createLivePreview(container, {
   }
 
   const SRC_PREVIEW_OUT = '/shared/builds/src-preview';
-  const effectiveServeDir = raw => (raw === '/src' ? SRC_PREVIEW_OUT : raw);
+  const effectiveServeDir = (/** @type {string} */ raw) => (raw === '/src' ? SRC_PREVIEW_OUT : raw);
 
   async function loadApp({ force = false } = {}) {
     if (loading) return;
@@ -234,13 +276,13 @@ export function createLivePreview(container, {
     srcToggleBtn.textContent = rawDir === '/src' ? '/shared/app' : '/src';
     srcToggleBtn.setAttribute('aria-pressed', String(rawDir === '/src'));
     try {
-      const entries = await os.tree(appDir).list().catch(() => []);
+      const entries = /** @type {(import('@chronolog/wasm-os/shapes').VfsEntry & { name?: string })[]} */ (await os.tree(appDir).list().catch(() => []));
       const digest = entries.map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`).sort().join('|');
       handlerPath = await detectHandler(appDir, entries);
       if (!force && digest && digest === lastDigest) { loading = false; return; }
       lastDigest = digest;
 
-      const assetEntries = entries.filter(e => e.kind === 'file' && /\.(css|js|mjs|json|svg)$/iu.test(e.name ?? e.path.split('/').pop()));
+      const assetEntries = entries.filter(e => e.kind === 'file' && /\.(css|js|mjs|json|svg)$/iu.test(e.name ?? /** @type {string} */ (e.path.split('/').pop())));
       const [html, ...assetTexts] = await Promise.all([
         os.file(`${appDir}/index.html`).readText().catch(() => null),
         ...assetEntries.map(entry => os.file(entry.path).readText().catch(() => null)),
@@ -255,14 +297,15 @@ export function createLivePreview(container, {
         emitTelemetry({ appDir: displayDir, status: 'missing', handlerPath: handlerPath || null, buildError: null, consoleErrors: [] }, { immediate: true });
         return;
       }
+      /** @type {Record<string, string>} */
       const assets = {};
       assetEntries.forEach((entry, idx) => {
-        const name = entry.name ?? entry.path.split('/').pop();
+        const name = entry.name ?? /** @type {string} */ (entry.path.split('/').pop());
         if (typeof assetTexts[idx] === 'string') assets[name] = assetTexts[idx];
       });
       // If index.html loads ./page.mjs and it has not been built yet while page.tsx/page.ts exists, build once automatically.
       const needsPageMjs = /<script\b[^>]*src=["'](?:\.\/)?page\.mjs["']/iu.test(html) && !assets['page.mjs'];
-      const hasTsSource = entries.some(e => e.kind === 'file' && /^(?:page\.tsx|page\.ts)$/u.test(e.name ?? e.path.split('/').pop()));
+      const hasTsSource = entries.some(e => e.kind === 'file' && /^(?:page\.tsx|page\.ts)$/u.test(e.name ?? /** @type {string} */ (e.path.split('/').pop())));
       if (needsPageMjs && hasTsSource && lastAutoBuildDigest !== digest) {
         lastAutoBuildDigest = digest;
         loading = false;
@@ -273,6 +316,7 @@ export function createLivePreview(container, {
       // is already mounted, hot-swap only the changed <style> tags in-place (preserves DOM/scroll state!).
       if (!force && lastHtml === html && lastAssets && iframe.contentWindow) {
         const allKeys = new Set([...Object.keys(lastAssets), ...Object.keys(assets)]);
+        /** @type {{ path: string, text: string }[]} */
         const changedCss = [];
         let nonCssChanged = false;
         for (const k of allKeys) {
@@ -285,7 +329,7 @@ export function createLivePreview(container, {
             }
           }
         }
-        if (!nonCssChanged && changedCss.length > 0 && postHmrPatch(iframe.contentWindow, { bridgeId, css: changedCss })) {
+        if (!nonCssChanged && changedCss.length > 0 && postHmrPatch(iframe.contentWindow, { bridgeId, css: /** @type {never[]} the helper's type is from its empty default */ (changedCss) })) {
           lastAssets = { ...assets };
           statusEl.textContent = handlerPath
             ? `Live · ${appDir} + ${handlerPath.split('/').pop()} (HMR)`
@@ -304,14 +348,15 @@ export function createLivePreview(container, {
         : `Live · ${appDir}`;
       emitTelemetry({ appDir, status: 'ok', handlerPath: handlerPath || null, buildError: null, consoleErrors: [] });
     } catch (err) {
-      statusEl.textContent = `Preview error: ${err?.message ?? err}`;
-      emitTelemetry({ appDir, status: 'runtime_error', handlerPath: handlerPath || null, buildError: null, consoleErrors: [{ level: 'error', message: String(err?.message ?? err), at: Date.now() }] }, { immediate: true });
+      const message = /** @type {Error | undefined} */ (err)?.message ?? err;
+      statusEl.textContent = `Preview error: ${message}`;
+      emitTelemetry({ appDir, status: 'runtime_error', handlerPath: handlerPath || null, buildError: null, consoleErrors: [{ level: 'error', message: String(message), at: Date.now() }] }, { immediate: true });
     } finally {
       loading = false;
     }
   }
 
-  const readBuiltOutputFiles = outDir => readBuiltVfsFiles(os, outDir);
+  const readBuiltOutputFiles = (/** @type {string} */ outDir) => readBuiltVfsFiles(os, outDir);
 
   async function runBuildAndReload() {
     const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
@@ -331,7 +376,7 @@ export function createLivePreview(container, {
         const { commitSha, buildMs } = built;
         lastWatchedSourceSig = `src:${commitSha}`;
         if (!built.ok) {
-          const detail = built.error;
+          const detail = /** @type {string} a failed build says why */ (built.error);
           statusEl.textContent = `/src build failed (${buildMs}ms): ${detail.slice(0, 64)}`;
           iframe.srcdoc = `<!doctype html><body style="margin:0;padding:16px;background:#1a1512;color:#fde68a;font:13px/1.45 system-ui,sans-serif"><strong>Build failed for /src</strong><pre style="white-space:pre-wrap;margin:8px 0 0;font-family:monospace">${detail.replace(/</gu, '&lt;')}</pre></body>`;
           emitTelemetry({ appDir: '/src', status: 'build_error', commitSha, buildMs, handlerPath: null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
@@ -392,7 +437,7 @@ export function createLivePreview(container, {
       }
       syncReleaseBar();
     } catch (err) {
-      releaseInfo.textContent = `Stage failed: ${err?.message ?? err}`;
+      releaseInfo.textContent = `Stage failed: ${/** @type {Error | undefined} */ (err)?.message ?? err}`;
     } finally {
       stageBtn.disabled = false;
     }
@@ -412,7 +457,7 @@ export function createLivePreview(container, {
       const shortRoot = String(res?.treeRoot ?? stagedRelease.treeRoot ?? '').replace(/^cas:sha256-/u, '').slice(0, 12);
       releaseInfo.textContent = `Published live · tree ${shortRoot}… (reload tab to run new Desktop)`;
     } catch (err) {
-      releaseInfo.textContent = `Publish failed: ${err?.message ?? err}`;
+      releaseInfo.textContent = `Publish failed: ${/** @type {Error | undefined} */ (err)?.message ?? err}`;
     } finally {
       publishBtn.disabled = false;
     }
@@ -422,7 +467,7 @@ export function createLivePreview(container, {
     if (!autoRebuild || loading || buildBtn.disabled) return;
     const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
     if (rawDir === '/src') {
-      const sig = `src:${await currentSourceHeadSha()}`;
+      const sig = `src:${await currentSourceHeadSha(os, session)}`;
       if (lastWatchedSourceSig && sig !== lastWatchedSourceSig) {
         lastWatchedSourceSig = sig;
         void runBuildAndReload();
@@ -448,7 +493,7 @@ export function createLivePreview(container, {
     if (autoReload) void loadApp({ force: false });
   }
 
-  const onMessage = async ev => {
+  const onMessage = async (/** @type {MessageEvent} */ ev) => {
     const data = ev.data;
     if (!data || data.channel !== BRIDGE_CHANNEL || data.bridgeId !== bridgeId) return;
     if (ev.source !== iframe.contentWindow) return;
@@ -513,19 +558,19 @@ export function createLivePreview(container, {
     editBtn.onclick = async () => {
       const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
       if (rawDir === '/src') {
-        void onOpenFile('/src/page.mjs');
+        void /** @type {NonNullable<typeof onOpenFile>} the button exists only with it */ (onOpenFile)('/src/page.mjs');
         return;
       }
       const targetDir = effectiveServeDir(rawDir);
       const candidates = [`${targetDir}/page.tsx`, `${targetDir}/page.ts`, `${targetDir}/page.mjs`, `${targetDir}/index.html`];
       const stats = await Promise.all(candidates.map(p => os.file(p).stat().catch(() => null)));
       const found = candidates[stats.findIndex(Boolean)] ?? `${targetDir}/index.html`;
-      void onOpenFile(found);
+      void /** @type {NonNullable<typeof onOpenFile>} */ (onOpenFile)(found);
     };
   }
   dirIn.onchange = () => void loadApp({ force: true });
   apiIn.onchange = () => void loadApp({ force: true });
-  apiForm.onsubmit = async ev => {
+  apiForm.onsubmit = async (/** @type {Event} */ ev) => {
     ev.preventDefault();
     sendBtn.disabled = true;
     try {
@@ -546,16 +591,16 @@ export function createLivePreview(container, {
   return {
     update() {
       if (!autoReload && !autoRebuild) return;
-      clearTimeout(hmrTimer);
+      clearTimeout(/** @type {ReturnType<typeof setTimeout> | undefined} */ (hmrTimer));
       hmrTimer = setTimeout(() => { hmrTimer = null; void checkAutoRebuild(); }, 300);
     },
     reload: () => loadApp({ force: true }),
-    openPath(path) {
+    openPath(/** @type {string} */ path) {
       if (onOpenFile) void onOpenFile(path);
     },
     destroy() {
-      clearTimeout(telemetryTimer);
-      clearTimeout(hmrTimer);
+      clearTimeout(/** @type {ReturnType<typeof setTimeout> | undefined} */ (telemetryTimer));
+      clearTimeout(/** @type {ReturnType<typeof setTimeout> | undefined} */ (hmrTimer));
       window.removeEventListener('message', onMessage);
       iframe.srcdoc = '';
     },

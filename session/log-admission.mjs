@@ -19,14 +19,39 @@ import { nameExtensions } from './log-names.mjs';
 import { observationExtensions } from './log-observations.mjs';
 import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
 
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').AuthorityRegisters} AuthorityRegisters */
+/** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
+/** @typedef {import('./log-names.mjs').PageNames} PageNames */
+/** @typedef {import('./log-groups.mjs').KeyGroupPolicy} KeyGroupPolicy */
+/** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
+/** @typedef {ReturnType<LogApplicationSession['members']>[number]} LogMember */
+/** @typedef {ReturnType<LogApplicationSession['guestLimits']>} GuestLimits */
+/** @typedef {NonNullable<Parameters<LogApplicationSession['setGuestLimits']>[0]>} GuestLimitsInput */
+/** @typedef {NonNullable<NonNullable<Parameters<typeof import('@chronolog/peer-session/log-service').serveLogApplication>[2]>['extensions']> & { readonly close?: () => unknown }} OwnerExtensions Owner extensions a page Worker or the agent program serves beside its session. */
+/** @typedef {'private' | 'read' | 'write' | 'write-anonymous'} AccessLevel */
+/** @typedef {{ readonly anyone: 'reader' | null, readonly signedIn: 'reader' | 'writer', readonly guests: '@signed-in' | '@anyone' | null }} AccessPlan */
+/** @typedef {{ readonly who: 'signed-in' | 'anyone', readonly topics: readonly string[] | null, readonly limits: GuestLimits }} GuestScope Who writes without joining, where (null: every public topic) and how much. */
+/** @typedef {{ readonly topics?: readonly string[] | null, readonly limits?: GuestLimitsInput | null }} GuestScopeInput */
+/** @typedef {Readonly<Record<string, unknown>> | null} DeclaredGroups Declared key groups (`tendril.json` "groups"), fixed when the log is created. */
+/** @typedef {'administrator' | 'writer' | 'reader'} ViewRole The devices view's words for roles. */
+/** @typedef {{ readonly reader: boolean, readonly writer: boolean, readonly administrator: boolean, readonly publisher: boolean }} OwnerGrant */
+/** @typedef {string | { readonly administrator?: boolean, readonly writer?: boolean, readonly reader?: boolean, readonly inherit?: boolean }} RoleInput A role by name, or the CLI's approve flags. */
+/** @typedef {{ readonly id: string, readonly kind: 'passkey-added' | 'new-device', readonly subject: string, readonly label: string, readonly publicKey: string }} AdmissionNotice */
+/** @typedef {{ readonly publicKey: string, readonly scope: string | null, readonly settingUp?: true }} KeyringEntry */
+/** @typedef {Awaited<ReturnType<typeof admissionState>>} AdmissionState What the devices view renders (`admission.state`). */
+/** @typedef {{ kind: string, email?: string, max?: number }} InviteBinding `open` (one use), `public` (`max` uses) or `email` (one address). */
+/** @typedef {(body: { readonly inviteId: string, readonly email: string }) => Promise<{ readonly link: string }>} InviteEmail Binds a log invite to an email address on the host. */
+
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
 const ROLES = new Map([['administrator', 'admin'], ['admin', 'admin'], ['writer', 'writer'], ['reader', 'reader']]);
+/** @type {Readonly<Record<string, ViewRole>>} */
 const VIEW_ROLE = { owner: 'administrator', admin: 'administrator', writer: 'writer', reader: 'reader' };
 
-const refused = (code, message) => Object.assign(Error(message), { code });
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 /** How a member without a name shows: "Anonymous · 3f2a" (helpers/member-names.mjs `anonymousLabel`). */
-const anonymousLabel = keyHex => `Anonymous · ${String(keyHex).slice(0, 4)}`;
+const anonymousLabel = (/** @type {string} */ keyHex) => `Anonymous · ${String(keyHex).slice(0, 4)}`;
 
 /**
  * Page access levels (`admission.access`), as grants on the log: the role anyone holds on the page
@@ -40,6 +65,7 @@ const anonymousLabel = keyHex => `Anonymous · ${String(keyHex).slice(0, 4)}`;
  * - `write-anonymous`: anyone reads and anyone writes as a guest, signed in or not.
  * People and agents the page names (an account's grant, an invite, an organization group) still
  * join as members with their role. Guests write commands only, within the log's guest limits.
+ * @type {Readonly<Record<AccessLevel, AccessPlan>>}
  */
 export const ACCESS_LEVELS = Object.freeze({
   private: Object.freeze({ anyone: null, signedIn: 'writer', guests: null }),
@@ -48,16 +74,21 @@ export const ACCESS_LEVELS = Object.freeze({
   'write-anonymous': Object.freeze({ anyone: 'reader', signedIn: 'reader', guests: ANYONE }),
 });
 
-const publicDomains = app => app.genesis.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain);
+const publicDomains = (/** @type {LogApplicationSession} */ app) => app.genesis.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain);
 
 /** The targets guests write: the topics named (`topic:<t>`), else every public domain (`domain:<d>`). */
-const guestTargets = (app, topics) => (Array.isArray(topics) ? topics.map(t => `topic:${t}`) : publicDomains(app).map(d => `domain:${d}`)).sort();
+const guestTargets = (/** @type {LogApplicationSession} */ app, /** @type {readonly string[] | null} */ topics) => (Array.isArray(topics) ? topics.map(t => `topic:${t}`) : publicDomains(app).map(d => `domain:${d}`)).sort();
 
-/** Grant `writer` on `targets` to `who` (`@signed-in`, `@anyone`, or null: nobody), taking every other guest grant away. */
+/**
+ * Grant `writer` on `targets` to `who` (`@signed-in`, `@anyone`, or null: nobody), taking every other guest grant away.
+ * @param {LogApplicationSession} app
+ * @param {AccessPlan['guests']} who
+ * @param {readonly string[]} targets
+ */
 async function setGuestWriters(app, who, targets) {
   const held = liveGrants(registersOf(app)).filter(g => g.target !== PAGE && (g.subject === ANYONE || g.subject === SIGNED_IN) && g.role === 'writer');
   const wanted = who === null ? [] : targets;
-  for (const target of wanted) if (!held.some(g => g.subject === who && g.target === target)) await app.grant({ subject: who, role: 'writer', target });
+  for (const target of wanted) if (who !== null && !held.some(g => g.subject === who && g.target === target)) await app.grant({ subject: who, role: 'writer', target });
   for (const g of held) if (g.subject !== who || !wanted.includes(g.target)) await app.revokeGrant({ subject: g.subject, role: g.role, target: g.target });
 }
 
@@ -65,6 +96,9 @@ async function setGuestWriters(app, who, targets) {
  * Set the page's access level (`ACCESS_LEVELS`) on its log: no authority fact when the log already
  * reads so, and a guest level keeps the topics the page set for guests. Needs an owner or admin
  * device. A private log takes only `private`.
+ * @param {LogApplicationSession} app
+ * @param {AccessLevel} level
+ * @param {{ newlyCreated?: boolean, groups?: DeclaredGroups }} [options]
  */
 export async function setAccess(app, level, { newlyCreated = false, groups = null } = {}) {
   const plan = Object.hasOwn(ACCESS_LEVELS, level) ? ACCESS_LEVELS[level] : null;
@@ -74,11 +108,12 @@ export async function setAccess(app, level, { newlyCreated = false, groups = nul
   }
   // On a fresh, entirely public log none of these grants distribute or rotate encryption keys.
   const regs = registersOf(app);
+  const guestSubject = plan.guests;
   if (newlyCreated && publicDomains(app).length === app.genesis.domains.length && app.openRole === null && !guestWritesOf(regs)) {
     await submitAssertions(app, [
       ...replaceGrantAssertions(regs, ANYONE, plan.anyone),
       ...replaceGrantAssertions(regs, SIGNED_IN, plan.signedIn),
-      ...(plan.guests === null ? [] : guestTargets(app, null).map(target => ({ relation: 'grant', subject: plan.guests, role: 'writer', target }))),
+      ...(guestSubject === null ? [] : guestTargets(app, null).map(target => ({ relation: /** @type {const} */ ('grant'), subject: guestSubject, role: 'writer', target }))),
     ]);
     return;
   }
@@ -101,17 +136,21 @@ export async function setAccess(app, level, { newlyCreated = false, groups = nul
  * members name under the page's grants now. Only additions: an audience leaving the role loses its
  * grant with its page grant (`keyReaderRevocations`), and named accounts and devices stay as the
  * group's policy has them.
+ * @param {LogApplicationSession} app
+ * @param {DeclaredGroups} groups
+ * @returns {AuthorityAssertion[]}
  */
 export function declaredAudienceReaders(app, groups) {
   const regs = registersOf(app);
   if (!regs) return [];
   const pageGrants = liveGrants(regs);
+  /** @type {AuthorityAssertion[]} */
   const out = [];
   for (const decl of Object.values(declaredGroups({ groups }))) {
     if (!decl.members.some(m => m === 'role:writer' || m === 'role:admin')) continue;
     const record = app.genesis.domains.find(d => d.domain === groupDomainName(decl.label));
     if (!record) continue;
-    const target = keysTarget(domainLabel(record));
+    const target = keysTarget(domainLabel(record) ?? '');
     if (!regs.cuts?.has(target)) continue;
     for (const g of logGroupPolicy(decl, { pageGrants }) ?? []) {
       if (audienceSubject(g.subject) && grantsTo(regs, g.subject, target).length === 0) out.push({ relation: 'grant', subject: g.subject, role: g.role, target });
@@ -120,7 +159,11 @@ export function declaredAudienceReaders(app, groups) {
   return out;
 }
 
-/** The access level the log's grants give (`ACCESS_LEVELS`). */
+/**
+ * The access level the log's grants give (`ACCESS_LEVELS`).
+ * @param {LogApplicationSession} app
+ * @returns {AccessLevel}
+ */
 export function accessOf(app) {
   const guests = guestWritesOf(registersOf(app));
   if (guests?.who === 'anyone') return 'write-anonymous';
@@ -132,6 +175,8 @@ export function accessOf(app) {
  * Who writes without joining, where, and how much, as `admission.guests` reads it: `who`
  * (`signed-in` or `anyone`), `topics` (null: every public topic) and `limits` (the log's guest
  * limits, per window: `perKey`, `perAccount`, `perLog`, `windowMs`; `maxFactBytes`). Null: nobody.
+ * @param {LogApplicationSession} app
+ * @returns {GuestScope | null}
  */
 export function guestsOf(app) {
   const writes = guestWritesOf(registersOf(app));
@@ -143,8 +188,10 @@ export function guestsOf(app) {
 /**
  * Where guests write and how much (`admission.guests`): `topics` (null: every public topic) and
  * `limits` (null: the defaults). Who they are is the access level's (`setAccess`).
+ * @param {LogApplicationSession} app
+ * @param {GuestScopeInput} [scope]
  */
-export async function setGuestScope(app, /** @type {{ topics?: any, limits?: any }} */ { topics, limits } = {}) {
+export async function setGuestScope(app, { topics, limits } = {}) {
   const guests = guestsOf(app);
   if (!guests) throw refused('GUESTS_CLOSED', 'Nobody writes without joining here: set page access to write or write-anonymous first.');
   if (topics !== undefined) await setGuestWriters(app, guests.who === 'anyone' ? ANYONE : SIGNED_IN, guestTargets(app, topics));
@@ -162,19 +209,23 @@ const ACCEPTED = 'accepted';
  * so they never happened. A later fact by someone else that built on them can then be refused:
  * those are returned as `refused`, so the timeline can list them with the undo. Facts dated
  * before `sinceMs` stay, and so does anything this device never held (behind its checkpoint).
+ * @param {LogApplicationSession} app
+ * @param {{ by?: string, sinceMs?: number }} [options]
  */
-export async function withdrawSince(app, /** @type {{ by?: any, sinceMs?: any }} */ { by, sinceMs } = {}) {
+export async function withdrawSince(app, { by, sinceMs = -1 } = {}) {
   const subject = typeof by === 'string' ? by.trim() : '';
   if (!WITHDRAW_SUBJECT.test(subject) || !Number.isSafeInteger(sinceMs) || sinceMs < 0) {
     throw refused('WITHDRAW_INPUT_INVALID', 'Undo names a key (hex) or account:<id>, and a time in milliseconds.');
   }
   const account = subject.startsWith('account:') ? subject.slice('account:'.length) : null;
-  const authored = c => (account !== null ? c.credentialAccount === account : c.authorHex === subject);
+  /** @typedef {ReturnType<LogApplicationSession['session']['finalCommands']>[number] | ReturnType<LogApplicationSession['session']['provisionalCommands']>[number]} Command */
+  const authored = (/** @type {Command} */ c) => (account !== null ? c.credentialAccount === account : c.authorHex === subject);
   const finalCommands = app.session.finalCommands.bind(app.session);
   const provisionalCommands = app.session.provisionalCommands.bind(app.session);
   // Commands dated at or after sinceMs: authored order is (time, id), and no id sorts after f…f
   const start = { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) };
   const since = () => {
+    /** @type {Command[]} */
     const out = [];
     for (const { domain } of app.genesis.domains) {
       // Page by (authorTimeMs, factId), and only forward: a page whose last dated command does not
@@ -186,17 +237,18 @@ export async function withdrawSince(app, /** @type {{ by?: any, sinceMs?: any }}
         const page = finalCommands(domain, { after, limit: 256 });
         for (const c of page) if (!seen.has(c.factId)) { seen.add(c.factId); out.push(c); }
         if (page.length < 256) break;
-        const last = page.findLast(c => Number.isSafeInteger(c.authorTimeMs));
-        const forward = last && (last.authorTimeMs > after.authorTimeMs || (last.authorTimeMs === after.authorTimeMs && last.factId > after.factId));
+        const last = page.findLast(c => Number.isSafeInteger(c.authorTimeMs)), lastMs = last?.authorTimeMs ?? null;
+        if (!last || lastMs === null) break;
+        const forward = lastMs > after.authorTimeMs || (lastMs === after.authorTimeMs && last.factId > after.factId);
         if (!forward) break;
-        after = { authorTimeMs: last.authorTimeMs, factId: last.factId };
+        after = { authorTimeMs: lastMs, factId: last.factId };
       }
       for (const c of provisionalCommands(domain, { after: start })) if (!seen.has(c.factId)) { seen.add(c.factId); out.push(c); }
     }
     // Both lists start at sinceMs
     return out.filter(c => c.withdrawn !== true);
   };
-  const accepted = c => c.parts.length > 0 && c.parts.every(p => p.outcome === ACCEPTED);
+  const accepted = (/** @type {Command} */ c) => c.parts.length > 0 && c.parts.every(p => p.outcome === ACCEPTED);
   const before = since();
   const mine = before.filter(authored);
   const factIds = [...new Set(mine.map(c => c.factId))].sort();
@@ -216,12 +268,14 @@ export async function withdrawSince(app, /** @type {{ by?: any, sinceMs?: any }}
 
 // The rights the owner account's signed-in devices get (the owner grant: `grp:owners`'s role on the
 // page, session/log-grants.mjs), as the devices view words them: Administrator is the log's default, the owner role.
+/** @type {Readonly<Record<string, OwnerGrant>>} */
 const GRANT_OF_ROLE = {
   owner: { reader: true, writer: true, administrator: true, publisher: true },
   admin: { reader: true, writer: true, administrator: true, publisher: true },
   writer: { reader: true, writer: true, administrator: false, publisher: false },
   reader: { reader: true, writer: false, administrator: false, publisher: false },
 };
+/** @param {RoleInput} input */
 function ownerGrantRole(input) {
   const grant = typeof input === 'string' ? GRANT_OF_ROLE[input === 'administrator' ? 'admin' : input] : input;
   if (!grant || typeof grant !== 'object') throw refused('ADMISSION_GRANT_INVALID', 'A grant is admin, writer or reader.');
@@ -233,18 +287,28 @@ function ownerGrantRole(input) {
 // passkey's per-page secret); an invite that carries keys has one of scope `invite:<inviteId>`
 // (session/log-invite-keyring.mjs) and the host's central access keyring is of scope `central`
 // (session/log-central-access.mjs). The devices view names an invite's keyrings `invite`.
-const keyringScopeOf = m => (m?.keyringScope === undefined ? null : inviteOfKeyring(m.keyringScope) ? 'invite' : m.keyringScope);
+const keyringScopeOf = (/** @type {Pick<LogMember, 'keyringScope'> | undefined} */ m) => (m?.keyringScope === undefined ? null : inviteOfKeyring(m.keyringScope) ? 'invite' : m.keyringScope);
+/** @type {Readonly<Record<string, string>>} */
 const KEYRING_LABELS = { recovery: 'Home recovery kit', home: 'Personal Home', invite: 'Invite link', central: 'Central access (host)' };
 const HEX64 = /^[0-9a-f]{64}$/u;
+/** Whether a listed member (its `scopes`) is an invite's keyring. */
+const invitedKeyring = (/** @type {readonly string[]} */ scopes) => scopes.some(s => s.startsWith('keyring:') && inviteOfKeyring(s.slice('keyring:'.length)) !== null);
 
-/** A copy of a keyring secret given as bytes or 64-hex (CLI and Worker RPC); the caller zeroes it. */
+/**
+ * A copy of a keyring secret given as bytes or 64-hex (CLI and Worker RPC); the caller zeroes it.
+ * @param {unknown} secret
+ */
 function secretBytes(secret) {
   if (secret instanceof Uint8Array) return Uint8Array.from(secret);
-  if (typeof secret === 'string' && HEX64.test(secret)) return Uint8Array.from(secret.match(/../gu), b => parseInt(b, 16));
+  if (typeof secret === 'string' && HEX64.test(secret)) return Uint8Array.from(secret.match(/../gu) ?? [], b => parseInt(b, 16));
   throw refused('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
 }
 
-/** The keyring's log identity, derived from its secret and this page's log id. */
+/**
+ * The keyring's log identity, derived from its secret and this page's log id.
+ * @param {LogApplicationSession} app
+ * @param {string | Uint8Array} secret
+ */
 async function keyringIdentity(app, secret) {
   const bytes = secretBytes(secret);
   try { return deriveKeyring(bytes, app.logId); } finally { bytes.fill(0); }
@@ -255,6 +319,7 @@ async function keyringIdentity(app, secret) {
  * entitled to, or a fact it stopped at. A group whose policy leaves this device out (an owner-only
  * journal, `agents: false` for an agent) is never sealed to it, and one with no epoch yet has no key
  * to wait for: neither keeps the device waiting.
+ * @param {LogApplicationSession} app
  */
 function needsKeys(app) {
   const groups = app.session.authority?.latest().registers.groups;
@@ -266,17 +331,25 @@ function needsKeys(app) {
   return false;
 }
 
+/**
+ * @param {RoleInput} value
+ * @returns {string}
+ */
 function roleOf(value) {
   // The CLI's approve flags: { writer } or { writer, administrator }; none means a reader
   if (value && typeof value === 'object') return value.administrator ? 'admin' : value.writer ? 'writer' : 'reader';
-  const role = ROLES.get(value);
+  const role = ROLES.get(/** @type {string} */ (value));
   if (!role) throw refused('ADMISSION_ROLE_INVALID', `Unknown role ${value}`);
   return role;
 }
 
-const fingerprintOf = key => key.slice(0, 16).match(/.{4}/gu).join(' ');
+const fingerprintOf = (/** @type {string} */ key) => (key.slice(0, 16).match(/.{4}/gu) ?? []).join(' ');
 
-/** The admission state the devices view renders, from the log's members and invites. */
+/**
+ * The admission state the devices view renders, from the log's members and invites.
+ * @param {LogApplicationSession} app
+ * @param {{ readonly now?: number }} [options]
+ */
 export async function admissionState(app, { now = Date.now() } = {}) {
   const self = app.publicKeyHex;
   const member = app.isMember();
@@ -292,8 +365,9 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   // A keyring this device is still enrolling (or whose enrollment failed) is listed as `settingUp`
   // and counts for nothing below: it is on only once the host holds its keys (log-member-keys.mjs)
   const settingUp = keyringsSettingUp(app);
+  /** @type {KeyringEntry[]} */
   const allKeyrings = members.filter(m => keyringScopeOf(m) !== null)
-    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), ...(settingUp.has(m.principalHex) ? { settingUp: true } : {}) }));
+    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), ...(settingUp.has(m.principalHex) ? { settingUp: /** @type {const} */ (true) } : {}) }));
   const keyrings = allKeyrings.filter(k => !k.settingUp);
   const waitingForKeys = member && needsKeys(app);
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
@@ -312,7 +386,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     subject: members.find(m => m.principalHex === self)?.accountId?.startsWith('agent:') ? 'agent' : 'device',
     administrator,
     canAdmit: app.can('admit'),
-    accountRole: VIEW_ROLE[members.find(m => m.principalHex === self)?.role] ?? null,
+    accountRole: VIEW_ROLE[members.find(m => m.principalHex === self)?.role ?? ''] ?? null,
     ownerGrant: GRANT_OF_ROLE[ownerGrantOf(registersOf(app))],
     paranoid,
     /** Who reads and writes without an invite (`admission.access`): private, read, write or write-anonymous. */
@@ -328,11 +402,11 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       self: m.principalHex === self,
       subject: keyringScopeOf(m) || m.principalHex === contactsKeyring ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
       // Keyrings by what they are; people by the name they chose, else anonymous (an alias of the key, never the account)
-      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOf(m)] ?? (keyringScopeOf(m) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
+      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOf(m) ?? ''] ?? (keyringScopeOf(m) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
       accountId: m.accountId ?? null,
       // The name the member chose (`display_name`); null: anonymous (shown by its key's alias)
       displayName: m.displayName ?? null,
-      role: VIEW_ROLE[m.role] ?? null,
+      role: VIEW_ROLE[m.role ?? ''] ?? null,
       // The devices view's administrators let devices in (the log's `admin` role); the owner also holds `admin`
       administrator: m.capabilities.includes('admit'),
       writer: m.capabilities.includes('write'),
@@ -371,13 +445,10 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       // On a page that follows Home: an account Home lists joins with the role Home gives it
       ...(homeListsAccount(app, r.accountId) ? { throughHome: true } : {}),
       // The role it joins with when approved as is (null: nothing names its account; it needs one)
-      role: VIEW_ROLE[r.role ?? accountRole] ?? r.role ?? null,
+      role: VIEW_ROLE[r.role ?? accountRole ?? ''] ?? r.role ?? null,
       fingerprint: fingerprintOf(r.principalHex),
     }; }) : [],
-    // Nothing waits on a stuck update or a declined request on the log: the view's banners stay hidden
-    stuck: null,
-    denied: false,
-    notices: [],
+    notices: /** @type {AdmissionNotice[]} */ ([]),
     keyrings: allKeyrings,
     /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. */
     homeRecoveryEnabled: keyrings.some(k => k.scope === 'recovery'),
@@ -426,11 +497,20 @@ export async function admissionState(app, { now = Date.now() } = {}) {
 /**
  * The `LogOwnerExtensions` a page Worker serves beside its log application session.
  * `onJoined` runs after this device redeemed an invite (the Worker binds topics then, when it may).
+ * @param {LogApplicationSession} app
+ * @param {{
+ *   onJoined?: () => Promise<unknown>,
+ *   inviteEmail?: InviteEmail | null,
+ *   joinName?: () => Promise<string | undefined>,
+ *   groups?: DeclaredGroups,
+ * }} [options]
  */
 export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, joinName = async () => undefined, groups = null } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
-  let known = null;
+  let /** @type {Set<string> | null} */ known = null;
+  /** @type {AdmissionNotice[]} */
   const notices = [];
+  /** @returns {Promise<AdmissionState>} */
   const state = async () => {
     const value = await admissionState(app);
     const keys = new Set(value.members.map(m => m.publicKey));
@@ -440,7 +520,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     else {
       for (const m of value.members) {
         // An invite's keyring comes with the invite the owner just made: no news
-        if (known.has(m.publicKey) || m.self || inviteOfKeyring(m.keyringScope)) continue;
+        if (known.has(m.publicKey) || m.self || invitedKeyring(m.scopes)) continue;
         // A passkey keyring is not a device: its notice says passkey unlock was set up
         notices.push(m.subject === KEYRING_SUBJECT
           ? { id: `passkey-added:${m.publicKey}`, kind: 'passkey-added', subject: m.subject, label: m.label, publicKey: m.publicKey }
@@ -454,17 +534,17 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   const methods = {
     'admission.state': state,
     'admission.refresh': async () => { await app.sync().catch(() => {}); return state(); },
-    'admission.invite': async (/** @type {{ role?: any, expiresInMs?: number, binding?: any }} */ { role, expiresInMs = 7 * 86_400_000, binding = { kind: 'open' } } = {}) => {
+    'admission.invite': async (/** @type {{ role?: RoleInput, expiresInMs?: number, binding?: InviteBinding }} */ { role, expiresInMs = 7 * 86_400_000, binding = { kind: 'open' } } = {}) => {
       const email = binding.kind === 'email' ? String(binding.email ?? '').trim().toLowerCase() : null;
       if (email !== null && !/^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{1,63}$/u.test(email)) throw refused('ADMISSION_EMAIL_INVALID', 'Enter the invitee\'s email address');
       if (email !== null && !inviteEmail) throw refused('ADMISSION_EMAIL_UNAVAILABLE', 'This page cannot bind invites to an email address');
-      const maxUses = binding.kind === 'public' ? (Number.isSafeInteger(binding.max) && binding.max > 0 ? binding.max : 1000) : 1;
+      const { max = 0 } = binding, maxUses = binding.kind === 'public' ? (Number.isSafeInteger(max) && max > 0 ? max : 1000) : 1;
       const invite = await app.createInvite({ role: roleOf(role ?? 'writer'), maxUses, expiresAtMs: Date.now() + expiresInMs });
       const fragment = `invite=${invite.token}`;
       // An email invite opens through the service's invite route, which checks the signed-in address
       // (the host keeps the binding; the log keeps role, uses and expiry). Withdraw it if binding fails.
       let link = null;
-      if (email !== null) {
+      if (email !== null && inviteEmail) {
         try { link = `${(await inviteEmail({ inviteId: invite.inviteId, email })).link}#${fragment}`; } catch (error) {
           await app.revokeInvite(invite.inviteId).catch(() => {});
           throw error;
@@ -479,12 +559,12 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       };
     },
     // Withdrawing an invite retires its keyring too (rotating the page keys)
-    'admission.revokeInvite': async inviteId => {
+    'admission.revokeInvite': async (/** @type {string} */ inviteId) => {
       await app.revokeInvite(inviteId);
       await retireRevokedInvite(app, inviteId);
       return state();
     },
-    'admission.redeem': async fragment => {
+    'admission.redeem': async (/** @type {string} */ fragment) => {
       const match = INVITE_FRAGMENT.exec(String(fragment ?? ''));
       if (!match) throw refused('ADMISSION_INVITE_MALFORMED', 'This invite link is not valid');
       if (!app.isMember()) {
@@ -502,7 +582,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     // Home's list names inherits on a page that follows Home (its role keeps following the list),
     // and any other request joins with the role it names (its invite's or account's), else writer.
     // A device that did not ask joins with `role` (writer by default).
-    'admission.approve': async (publicKey, role) => {
+    'admission.approve': async (/** @type {string} */ publicKey, /** @type {RoleInput | null | undefined} */ role = undefined) => {
       const flagless = role === undefined || role === null || (role && typeof role === 'object' && Object.keys(role).length === 0);
       const inherit = role === 'inherit' || (role && typeof role === 'object' && role.inherit === true);
       const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === publicKey);
@@ -512,7 +592,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       return state();
     },
     // Removing a device that only asked to join declines its request
-    'admission.remove': async publicKey => {
+    'admission.remove': async (/** @type {string} */ publicKey) => {
       if (!app.isMember(publicKey) && (app.joinRequests?.() ?? []).some(r => r.principalHex === publicKey)) await app.declineJoin(publicKey);
       else await app.removeMember(publicKey);
       return { removed: true, state: await state() };
@@ -521,7 +601,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      * Paranoid mode: every signed-in device waits for an administrator's approval. Turning it on
      * removes passkey keyrings (rotating the keys); turning it off needs an owner's device.
      */
-    'admission.paranoid': async on => {
+    'admission.paranoid': async (/** @type {boolean | null | undefined} */ on) => {
       if (on === undefined || on === null) return { paranoid: app.admissionMode === 'approval' };
       if (typeof on !== 'boolean') throw refused('PARANOID_INPUT_INVALID', 'Paranoid mode takes on or off.');
       if (on) {
@@ -546,7 +626,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      * Members, the owner grant and on-log invites keep the roles they name. A private log (its
      * data encrypted) cannot be opened to everyone: publish a public copy of it instead.
      */
-    'admission.access': async input => {
+    'admission.access': async (/** @type {AccessLevel | null | undefined} */ input = undefined) => {
       const current = () => accessOf(app);
       const roles = () => ({ openRole: app.openRole, signedInRole: signedInRoleOf(registersOf(app)) });
       if (input === undefined || input === null) return { access: current(), ...roles() };
@@ -554,7 +634,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       return { access: current(), ...roles(), guests: guestsOf(app), state: await state() };
     },
     /** Where guests write and how much (`setGuestScope`): `{ topics?, limits? }`; no input reads it. */
-    'admission.guests': async input => {
+    'admission.guests': async (/** @type {GuestScopeInput | null | undefined} */ input) => {
       if (input === undefined || input === null) return { guests: guestsOf(app) };
       if (typeof input !== 'object' || Array.isArray(input)) throw refused('GUESTS_INPUT_INVALID', 'Guests take { topics, limits }.');
       return { guests: await setGuestScope(app, input), state: await state() };
@@ -565,12 +645,12 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      * checkpoints). `{ keep, minAgeDays?, minEntries? }` sets it; no input reads it. A Paranoid page
      * keeps everything.
      */
-    'admission.history': async input => {
+    'admission.history': async (/** @type {'all' | 'auto' | { readonly keep?: 'all' | 'auto', readonly minAgeDays?: number, readonly minEntries?: number } | null | undefined} */ input) => {
       const read = () => { const r = app.historyRetention(); return { keep: r.keep, minAgeDays: r.minAgeMs / 86_400_000, minEntries: r.minEntries }; };
       if (input === undefined || input === null) return { history: read() };
-      const keep = typeof input === 'string' ? input : input?.keep;
+      const { keep, minAgeDays, minEntries } = typeof input === 'string' ? { keep: input } : input;
       if (keep !== 'all' && keep !== 'auto') throw refused('HISTORY_INPUT_INVALID', 'History keeps all or auto.');
-      const minAgeDays = input?.minAgeDays, minEntries = input?.minEntries;
+
       if (minAgeDays !== undefined && (!Number.isInteger(minAgeDays) || minAgeDays < 1 || minAgeDays > 3650)) throw refused('HISTORY_INPUT_INVALID', 'minAgeDays is 1 to 3650.');
       if (minEntries !== undefined && (!Number.isInteger(minEntries) || minEntries < 1000)) throw refused('HISTORY_INPUT_INVALID', 'minEntries is at least 1000.');
       await app.setHistoryRetention(keep === 'all' ? { keep } : { keep, ...(minAgeDays !== undefined ? { minAgeMs: minAgeDays * 86_400_000 } : {}), ...(minEntries !== undefined ? { minEntries } : {}) });
@@ -580,11 +660,11 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      * Ban a guest key (its hex) or an account (`account:<id>`) from writing as a guest and from
      * joining, or lift it (`{ subject, banned: false }`); no input lists the bans.
      */
-    'admission.ban': async input => {
+    'admission.ban': async (/** @type {string | { readonly subject?: string, readonly banned?: boolean } | null | undefined} */ input) => {
       if (input === undefined || input === null) return { banned: [...app.banned()].sort() };
-      const subject = typeof input === 'string' ? input : input?.subject;
+      const { subject, banned = true } = typeof input === 'string' ? { subject: input } : input;
       if (typeof subject !== 'string' || subject.length === 0) throw refused('BAN_INPUT_INVALID', 'A ban names a key (hex) or an account (account:<id>).');
-      await app.ban(subject, input?.banned !== false);
+      await app.ban(subject, banned !== false);
       return { banned: [...app.banned()].sort(), state: await state() };
     },
     /**
@@ -593,19 +673,20 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      * device folds the page again without them, the administrator's device publishes a checkpoint
      * without them, and the service deletes their content.
      */
-    'admission.withdraw': async input => {
+    'admission.withdraw': async (/** @type {readonly string[] | { readonly factIds?: readonly string[], readonly by?: string, readonly sinceMs?: number } | null | undefined} */ input) => {
+      const named = input && typeof input === 'object' && !Array.isArray(input) ? /** @type {{ readonly factIds?: readonly string[], readonly by?: string, readonly sinceMs?: number }} */ (input) : null;
       // { by, sinceMs }: what that author did since then, final or provisional (withdrawSince)
-      if (input && typeof input === 'object' && !Array.isArray(input) && typeof input.by === 'string' && input.sinceMs !== undefined) {
-        return { ...(await withdrawSince(app, input)), state: await state() };
+      if (typeof named?.by === 'string' && named.sinceMs !== undefined) {
+        return { ...(await withdrawSince(app, named)), state: await state() };
       }
       // { by: '<key hex>' | 'account:<id>' }: every settled fact of that author this device holds
-      if (input && typeof input === 'object' && !Array.isArray(input) && typeof input.by === 'string') {
-        const by = input.by.trim();
+      if (typeof named?.by === 'string') {
+        const by = named.by.trim();
         if (!by.startsWith('account:') && !/^[0-9a-f]{64,}$/u.test(by)) throw refused('WITHDRAW_INPUT_INVALID', 'Withdraw by a key (hex) or account:<id>.');
         const ids = await app.withdrawBy(by);
         return { withdrawn: ids.length, factIds: ids, state: await state() };
       }
-      const ids = Array.isArray(input) ? input : input?.factIds;
+      const ids = Array.isArray(input) ? /** @type {readonly string[]} */ (input) : named?.factIds;
       if (!Array.isArray(ids) || ids.length === 0 || !ids.every(id => typeof id === 'string' && HEX64.test(id))) {
         throw refused('WITHDRAW_INPUT_INVALID', 'Withdraw names fact ids (64 hex).');
       }
@@ -613,14 +694,14 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       return { withdrawn: ids.length, state: await state() };
     },
     /** The rights the owner account's signed-in devices get: admin (default), writer or reader. */
-    'admission.ownerGrant': async input => {
+    'admission.ownerGrant': async (/** @type {RoleInput | null | undefined} */ input) => {
       if (input === undefined || input === null) return { ownerGrant: GRANT_OF_ROLE[ownerGrantOf(registersOf(app))] };
       const role = ownerGrantRole(input);
       if (!role) throw refused('ADMISSION_GRANT_INVALID', 'A grant is admin, writer or reader.');
       if (ownerGrantOf(registersOf(app)) !== role) await setOwnerGrant(app, role);
       return { ownerGrant: GRANT_OF_ROLE[role], state: await state() };
     },
-    'admission.removeAccount': async accountId => {
+    'admission.removeAccount': async (/** @type {string} */ accountId) => {
       for (const m of await app.members()) if (m.accountId === accountId) await app.removeMember(m.principalHex);
       return state();
     },
@@ -635,7 +716,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      * Chronolog's `enrollKeyring` stores the wrap key or lockboxes the host lacks (`repaired: true`),
      * answers only once the host holds them all, and refuses a slot holding something else.
      */
-    'admission.keyring.enroll': async (secret, /** @type {{ scope?: any }} */ { scope } = {}) => {
+    'admission.keyring.enroll': async (/** @type {string | Uint8Array} */ secret, /** @type {{ scope?: string }} */ { scope } = {}) => {
       const which = keyringScope(scope);
       const keyring = await keyringIdentity(app, secret);
       try {
@@ -652,7 +733,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      * Open the page on this device with a passkey: rebuild the keyring's keys, open the page keys
      * sealed to it (each checked against the log) and keep copies sealed to this device.
      */
-    'admission.keyring.unlock': async secret => {
+    'admission.keyring.unlock': async (/** @type {string | Uint8Array} */ secret) => {
       const keyring = await keyringIdentity(app, secret);
       try {
         const scope = keyringScopeOf((await app.members()).find(m => m.principalHex === keyring.publicKeyHex));
@@ -665,7 +746,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
     /** Remove passkey keyrings (all, or one scope's, or one by key); each removal rotates the page keys. */
-    'admission.keyring.remove': async (/** @type {{ scope?: any, publicKey?: any }} */ { scope, publicKey = null } = {}) => {
+    'admission.keyring.remove': async (/** @type {{ scope?: string | null, publicKey?: string | null }} */ { scope, publicKey = null } = {}) => {
       const which = scope === undefined || scope === null ? null : keyringScope(scope);
       const removed = [];
       for (const m of await app.members()) {
@@ -677,14 +758,17 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       return { removed, state: await state() };
     },
   };
-  // A log with a quorum (session/log-governance.mjs) turns these into proposals its approvers endorse
+  // A log with a quorum (session/log-governance.mjs) turns these into proposals its approvers endorse:
+  // they then answer `{ proposed, state }`
+  const byName = /** @type {Record<string, (...args: never[]) => unknown>} */ (methods);
   for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.history', 'admission.ban', 'admission.withdraw']) {
-    const direct = methods[name];
-    methods[name] = async (...args) => {
+    const direct = byName[name];
+    byName[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
-      return outcome.applied ? outcome.value : { proposed: outcome.proposed, state: await state() };
+      return outcome.applied === true ? outcome.value : { proposed: outcome.proposed, state: await state() };
     };
   }
+  /** @type {OwnerAccess} */
   const access = {
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
     'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write',
@@ -695,7 +779,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   return {
     methods,
     access,
-    subscribe(emit) {
+    subscribe(/** @type {(message: { readonly topic: 'admission', readonly state: AdmissionState }) => void} */ emit) {
       let last = '', queued = false;
       const push = () => {
         if (queued) return;
@@ -725,8 +809,20 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  * `observations` is the page's declaration of verified observations (exports, connections,
  * outbox; session/log-observations.mjs), applied on open; `store` is the device store the
  * owner opened the session over, where connections keep their source page's address.
+ * @param {LogApplicationSession} app
+ * @param {{
+ *   definition?: unknown,
+ *   onJoined?: () => Promise<unknown>,
+ *   inviteEmail?: InviteEmail | null,
+ *   signIn?: Parameters<typeof recoveryExtensions>[1] extends { signIn?: infer S } | undefined ? S : never,
+ *   names?: PageNames | null,
+ *   observations?: import('./log-observations.mjs').ObservationsDeclaration | null,
+ *   store?: Pick<import('@chronolog/peer-session').BytesStore, 'get' | 'put'> | null,
+ *   verifier?: (() => Promise<Uint8Array>) | null,
+ *   groups?: DeclaredGroups,
+ * }} [options]
  */
-export function pageOwnerExtensions(app, /** @type {{ definition?: any, onJoined?: any, inviteEmail?: any, signIn?: any, names?: any, observations?: any, store?: any, verifier?: any, groups?: any }} */ { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null } = {}) {
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null } = {}) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail, groups: declaredGroups, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
@@ -738,19 +834,19 @@ export function pageOwnerExtensions(app, /** @type {{ definition?: any, onJoined
   const observed = observationExtensions(app, { declared: observations, store, verifier });
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   const checkpointMethods = {
-    async 'log.checkpoint'(domain) {
+    async 'log.checkpoint'(/** @type {string | undefined} */ domain) {
       await app.sync();
       const target = typeof domain === 'string' && domain.trim() ? domain.trim() : undefined;
       const published = await app.publishCheckpoint(target);
       return published.map(entry => ({
-        ...(entry.domain ? { domain: entry.domain } : target ? { domain: target } : {}),
+        domain: entry.claim.domain,
         throughMs: entry.throughMs,
         stateRoot: entry.stateRoot,
       }));
     },
     'log.checkpointStatus'() {
       return (app.session?.domains ?? []).map(spec => {
-        const finality = app.session.finality(spec.domain);
+        const finality = app.session.finality(spec.domain), interrupted = app.session.interruptedFolds?.get(spec.domain);
         return {
           domain: spec.domain,
           tip: finality.finalCount,
@@ -766,7 +862,7 @@ export function pageOwnerExtensions(app, /** @type {{ definition?: any, onJoined
           unfinal: app.session.unfinalFacts?.(spec.domain) ?? null,
           ...(app.checkpointNotes.has(spec.domain) ? { note: app.checkpointNotes.get(spec.domain) } : {}),
           // A fold stopped at content or a key this device lacks (`key-missing` names the group and epoch)
-          ...(app.session.interruptedFolds?.has(spec.domain) ? { interrupted: (({ reason, missing, message, factId, derivation, key }) => ({ reason, missing: missing?.slice(0, 4), message, factId, derivation, key }))(app.session.interruptedFolds.get(spec.domain)) } : {}),
+          ...(interrupted ? { interrupted: (({ reason, missing, message, factId, derivation, key }) => ({ reason, missing: missing?.slice(0, 4), message, factId, derivation, key }))(interrupted) } : {}),
         };
       });
     },
@@ -777,8 +873,8 @@ export function pageOwnerExtensions(app, /** @type {{ definition?: any, onJoined
   };
   return {
     methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' },
-    subscribe: emit => { const stopAdmission = admission.subscribe(emit), stopObserved = observed.subscribe(emit); return () => { stopAdmission(); stopObserved(); }; },
+    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
+    subscribe: (/** @type {(message: unknown) => void} */ emit) => { const stopAdmission = admission.subscribe(emit), stopObserved = observed.subscribe(emit); return () => { stopAdmission(); stopObserved(); }; },
     /** The observation declaration applied (exports defined, connections followed). */
     observationsReady: observed.ready,
     close: () => observed.close(),
@@ -799,8 +895,10 @@ export function pageOwnerExtensions(app, /** @type {{ definition?: any, onJoined
  * declares it (`content`) puts it on the log with the write. Its text is public: name, never say.
  */
 const LINK_TEXT_MAX = 1024, LINKS_MAX = 4096, ROOT_RE = /^[0-9a-f]{64}$/u;
+/** @param {LogApplicationSession} app */
 export function contentExtensions(app) {
-  const status = async target => {
+  /** @typedef {Parameters<LogApplicationSession['content']['get']>[0]} ContentTarget */
+  const status = async (/** @type {ContentTarget} */ target) => {
     if (!(await app.content.has(target).catch(() => false))) return 'unconfirmed';
     if (app.content.unpublished === 0) return 'available';
     const error = String(app.status?.syncError ?? '');
@@ -811,9 +909,9 @@ export function contentExtensions(app) {
   return {
     methods: {
       'content.status': status,
-      'content.retry': async target => { await app.sync().catch(() => {}); return target === undefined ? null : status(target); },
-      'content.release': async target => { await app.content.unpin(target); return true; },
-      'content.link': async (text, links) => {
+      'content.retry': async (/** @type {ContentTarget | undefined} */ target) => { await app.sync().catch(() => {}); return target === undefined ? null : status(target); },
+      'content.release': async (/** @type {ContentTarget} */ target) => { await app.content.unpin(target); return true; },
+      'content.link': async (/** @type {string} */ text, /** @type {string[]} */ links) => {
         const bytes = new TextEncoder().encode(typeof text === 'string' ? text : '');
         if (typeof text !== 'string' || bytes.length > LINK_TEXT_MAX || !Array.isArray(links) || !links.length || links.length > LINKS_MAX ||
             !links.every(link => typeof link === 'string' && ROOT_RE.test(link))) {
@@ -822,7 +920,7 @@ export function contentExtensions(app) {
         return app.cas.put(bytes, links, 'public');
       },
     },
-    access: { 'content.status': 'read', 'content.retry': 'write', 'content.release': 'write', 'content.link': 'write' },
+    access: /** @type {OwnerAccess} */ ({ 'content.status': 'read', 'content.retry': 'write', 'content.release': 'write', 'content.link': 'write' }),
   };
 }
 
@@ -830,13 +928,14 @@ export function contentExtensions(app) {
  * The page's key groups (`groups.*`): the page's own (`default`) and each declared group
  * (`tendril.json` "groups", a domain `g-<label>` of the log's genesis), whether this device holds
  * it, who it is for, and reconciling a declaration's members with the log (`groups.declare`).
+ * @param {LogApplicationSession} app
  */
 export function groupExtensions(app) {
-  const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const sameJson = (/** @type {unknown} */ a, /** @type {unknown} */ b) => JSON.stringify(a) === JSON.stringify(b);
   const list = () => {
     const registers = registersOf(app);
     return app.genesis.domains.filter(d => domainLabel(d) !== 'public').map(d => {
-      const group = domainLabel(d), label = groupLabelOfDomain(d.domain);
+      const group = domainLabel(d) ?? '', label = groupLabelOfDomain(d.domain);
       return {
         id: label ? group : 'default',
         group,
@@ -849,7 +948,7 @@ export function groupExtensions(app) {
       };
     });
   };
-  const byLabel = label => {
+  const byLabel = (/** @type {string} */ label) => {
     const found = list().find(g => g.label === label && g.id !== 'default');
     if (!found) throw refused('GROUP_UNKNOWN', `This page has no group ${label}; key groups are fixed when its log is created.`);
     return found;
@@ -858,7 +957,7 @@ export function groupExtensions(app) {
     methods: {
       'groups.status': () => list(),
       /** Who reads a topic: everyone on the page, or a declared group's members (and whether this device does). */
-      'groups.visibility': target => {
+      'groups.visibility': (/** @type {string | { readonly group?: string } | null | undefined} */ target) => {
         const group = target && typeof target === 'object' ? String(target.group ?? '') : app.groupOfTopic(String(target));
         if (group === null) return { target, everyone: true, public: true, canRead: true, label: null, members: [] };
         const g = list().find(x => x.group === group);
@@ -868,7 +967,7 @@ export function groupExtensions(app) {
         const owners = new Set([...accountRoles(registersOf(app))].filter(([, r]) => r === 'owner').map(([a]) => a));
         const members = g.held ? app.members().filter(m => m.capabilities.includes('read') && app.holdsGroup(group, m.principalHex) && m.keyringScope === undefined).map(m => ({
           publicKey: m.principalHex, accountId: m.accountId ?? null, self: m.principalHex === app.publicKeyHex,
-          agent: /^(?:agent|mcp):/u.test(m.accountId ?? ''), owner: m.principalHex === app.genesis.creatorPublicKeyHex || owners.has(m.accountId),
+          agent: /^(?:agent|mcp):/u.test(m.accountId ?? ''), owner: m.principalHex === app.genesis.creatorPublicKeyHex || owners.has(m.accountId ?? ''),
           label: m.accountId ?? null,
         })) : [];
         return { target, everyone: false, group: g.group, label: g.label, canRead: g.held, policy: g.held ? g.policy : null, members };
@@ -877,11 +976,11 @@ export function groupExtensions(app) {
        * Set who holds a declared group (an administrator): its grants, each `{ subject, role }`
        * (`logGroupPolicy`'s form), or null for every member of the page; leaving it rotates its key.
        */
-      'groups.setPolicy': async (group, policy) => {
+      'groups.setPolicy': async (/** @type {string} */ group, /** @type {KeyGroupPolicy | undefined} */ policy) => {
         const g = list().find(x => x.group === group && x.id !== 'default');
         if (!g) throw refused('GROUP_UNKNOWN', 'No declared group of this page has that id.');
         if (!app.can('admit')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
-        const valid = p => p === null || (Array.isArray(p) && p.every(x => typeof x?.subject === 'string' && typeof x?.role === 'string'));
+        const valid = (/** @type {KeyGroupPolicy} */ p) => p === null || (Array.isArray(p) && p.every(x => typeof x?.subject === 'string' && typeof x?.role === 'string'));
         if (!valid(policy ?? null)) throw refused('GROUP_POLICY_INVALID', 'A group policy is a list of { subject, role } grants, or null for every member.');
         await setGroupPolicy(app, g.group, policy ?? null);
         return { group: g.group, policy: groupPolicyOf(registersOf(app), g.group) };
@@ -891,22 +990,22 @@ export function groupExtensions(app) {
        * `agents`, `home-recovery`, `role:admin|writer|reader`, `account:<id>` or `pk:<principal id>`
        * (`logGroupPolicy`). `role:reader` stands for every member: adding it lifts the group's cut.
        */
-      'groups.member': async (group, selector, { remove = false } = {}) => {
+      'groups.member': async (/** @type {string} */ group, /** @type {string} */ selector, { remove = false } = {}) => {
         const g = list().find(x => x.group === group && x.id !== 'default');
         if (!g) throw refused('GROUP_UNKNOWN', 'No declared group of this page has that id.');
         if (!app.can('admit')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
-        const one = logGroupPolicy({ members: [normalizeSelector(selector)] }, { pageGrants: liveGrants(registersOf(app)) });
-        const key = x => `${x.subject} ${x.role}`;
-        let next;
+        const one = logGroupPolicy({ label: g.label, topics: g.topics, members: [normalizeSelector(selector)] }, { pageGrants: liveGrants(registersOf(app)) });
+        const key = (/** @type {import('./log-groups.mjs').KeyGroupGrant} */ x) => `${x.subject} ${x.role}`;
+        let /** @type {KeyGroupPolicy} */ next;
         if (one === null) next = remove ? (g.policy ?? []) : null;
         else if (remove) next = g.policy === null ? null : g.policy.filter(x => !one.some(o => key(o) === key(x)));
-        else next = g.policy === null ? null : [...g.policy, ...one.filter(o => !g.policy.some(x => key(x) === key(o)))];
+        else { const held = g.policy; next = held === null ? null : [...held, ...one.filter(o => !held.some(x => key(x) === key(o)))]; }
         await setGroupPolicy(app, g.group, next);
         return { group: g.group, policy: groupPolicyOf(registersOf(app), g.group) };
       },
       /** Bring a declared group's members on the log in line with its declaration (`apply`: write it). */
-      'groups.declare': async (raw, { apply = false } = {}) => {
-        const decl = normalizeGroupDeclaration(raw?.label, raw);
+      'groups.declare': async (/** @type {{ readonly label?: string, readonly [field: string]: unknown }} */ raw, { apply = false } = {}) => {
+        const decl = normalizeGroupDeclaration(raw?.label ?? '', raw);
         const g = byLabel(decl.label);
         const policy = logGroupPolicy(decl, { pageGrants: liveGrants(registersOf(app)) });
         if (!sameJson(g.topics, decl.topics)) throw refused('GROUP_TOPICS_FIXED', `groups.${decl.label} keeps the topics its log was created with (${g.topics.join(', ')}).`);
@@ -917,6 +1016,6 @@ export function groupExtensions(app) {
         return { label: decl.label, status: 'updated', policy };
       },
     },
-    access: { 'groups.status': 'read', 'groups.visibility': 'read', 'groups.declare': 'write', 'groups.setPolicy': 'write', 'groups.member': 'write' },
+    access: /** @type {OwnerAccess} */ ({ 'groups.status': 'read', 'groups.visibility': 'read', 'groups.declare': 'write', 'groups.setPolicy': 'write', 'groups.member': 'write' }),
   };
 }

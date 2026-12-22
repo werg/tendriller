@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "../../scripts/lib/esbuild.mjs";
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 const compiled = await build({ entryPoints: [new URL("../src/voice/preferences.ts", import.meta.url).pathname], bundle: true, format: "esm", platform: "node", write: false });
 const { createPreferences } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
 function environment() {
   const saved = new Map();
-  globalThis.window = /** @type {any} */ (new EventTarget());
-  globalThis.localStorage = /** @type {any} */ ({ getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) });
+  Object.assign(globalThis, { window: new EventTarget() });
+  globalThis.localStorage = fake({ getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) });
   return { saved, event(key, value) { window.dispatchEvent(Object.assign(new Event("storage"), { key, newValue: value })); } };
 }
 test("voice settings are page-local and muted by default, without presentation vocabulary", () => {
@@ -35,6 +36,6 @@ test("invalid changes are atomic; unavailable storage preserves current visit se
   assert.throws(() => preferences.update({ language: "not a language" }), RangeError);
   assert.equal(preferences.get().audio, false); assert.equal(env.saved.size, 0);
   env.saved.set("tendril:voice:B:preferences", "{bad"); assert.equal(createPreferences("B").get().audio, false);
-  globalThis.localStorage = /** @type {any} */ ({ getItem() { throw Error("unavailable"); }, setItem() { throw Error("unavailable"); } });
+  globalThis.localStorage = fake({ getItem() { throw Error("unavailable"); }, setItem() { throw Error("unavailable"); } });
   const memory = createPreferences("C"); memory.update({ audio: true }); assert.equal(memory.get().audio, true);
 });

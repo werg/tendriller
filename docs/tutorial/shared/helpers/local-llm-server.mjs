@@ -18,7 +18,7 @@ const WLLAMA_CDN = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm';
 const TRANSFORMERS_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
 const MAX_RESPONSE_BYTES = 32 * 1024;
 
-async function endpointText(response) {
+async function endpointText(/** @type {Response} */ response) {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -270,10 +270,20 @@ self.onmessage = async ev => {
 `;
 
 /**
+ * How the server answers: `mode` is `webgpu`, `cpu` or `endpoint`.
+ * @typedef {{ mode: string, hfModelId: string, baseUrl: string, apiKey: string, endpointModel: string }} LlmConfig
+ */
+/** `progress` is a download's percentage, null when unknown. @typedef {{ mode: string, webgpuSupported: boolean, phase: 'idle' | 'loading' | 'ready' | 'busy' | 'error', detail: string, progress: number | null }} LlmStatus */
+/** What the model worker posts; the fields beside `type` depend on it. @typedef {{ type?: string, id: string, phase: LlmStatus['phase'], detail: string, file?: string, progress: number | null, text: string, response: unknown, error: string }} WorkerMessage */
+
+/**
  * The Pi window's one-line status and whether it needs setup, from the server's status and config.
  * `text` is "<model> · <state>" ("LFM3-1.7B · ready", "qwen2.5-coder:1.5b · needs setup"); when
  * `needsSetup`, `nextStep` says in plain words what to do. Only a failure or an endpoint without a
  * URL needs setup: a local model that is not loaded yet loads on the first prompt.
+ *
+ * @param {Partial<LlmStatus>} [status]
+ * @param {Partial<LlmConfig>} [config]
  */
 export function llmSummary(status = {}, config = {}) {
   const endpoint = (config.mode ?? status.mode) === 'endpoint';
@@ -296,7 +306,7 @@ export function llmSummary(status = {}, config = {}) {
 }
 
 /**
- * @param {{ onStatus?: (...args: any[]) => any, onToken?: (...args: any[]) => any }} [options]
+ * @param {{ onStatus?: (status: LlmStatus) => unknown, onToken?: (text: string, requestId: string) => unknown }} [options]
  */
 export function createLocalLlmServer({
   onStatus = () => {},
@@ -313,19 +323,19 @@ export function createLocalLlmServer({
     apiKey: '',
     endpointModel: 'qwen2.5-coder:1.5b',
   };
-  let status = {
+  let status = /** @type {LlmStatus} */ ({
     mode: config.mode,
     webgpuSupported,
-    phase: 'idle', // idle | loading | ready | busy | error
+    phase: 'idle',
     detail: hint(),
     progress: null,
-  };
+  });
 
-  let worker = null;
-  let workerUrl = null;
-  const pending = new Map();
+  let worker = /** @type {Worker | null} */ (null);
+  let workerUrl = /** @type {string | null} */ (null);
+  const pending = /** @type {Map<string, { resolve(value: unknown): void, reject(error: Error): void }>} */ (new Map());
 
-  const emitStatus = patch => {
+  const emitStatus = (/** @type {Partial<LlmStatus>} */ patch) => {
     status = { ...status, ...patch, mode: config.mode, webgpuSupported };
     onStatus(status);
   };
@@ -357,7 +367,7 @@ export function createLocalLlmServer({
     workerUrl = URL.createObjectURL(blob);
     worker = new Worker(workerUrl, { type: 'module' });
     worker.onmessage = ev => {
-      const msg = ev.data || {};
+      const msg = /** @type {WorkerMessage} */ (ev.data || {});
       if (msg.type === 'status') {
         emitStatus({ phase: msg.phase, detail: msg.detail });
       } else if (msg.type === 'progress') {
@@ -397,7 +407,7 @@ export function createLocalLlmServer({
     return worker;
   };
 
-  let loading;
+  let loading = /** @type {Promise<boolean> | null | undefined} */ (undefined);
   const preload = () => {
     loading ??= load().finally(() => { loading = null; });
     return loading;
@@ -415,20 +425,25 @@ export function createLocalLlmServer({
       return true;
     } catch (error) {
       pending.delete(id);
-      emitStatus({ phase: 'error', detail: error.message });
+      emitStatus({ phase: 'error', detail: /** @type {Error} */ (error).message });
       throw error;
     }
   };
 
+  /**
+   * Answer a process's chat-completions request. Its body is the request's JSON object.
+   * @param {{ id?: unknown, body?: unknown } | null | undefined} req
+   * @returns {Promise<{ type: 'http_response', id: string, status: number, body: string, error?: string }>}
+   */
   const handleVirtualHttpRequest = async req => {
     const id = String(req?.id ?? `req-${Date.now()}`);
-    const body = req?.body ?? {};
+    const body = /** @type {{ model?: string }} */ (req?.body ?? {});
     try {
       if (config.mode === 'endpoint') {
         const base = config.baseUrl.trim().replace(/\/+$/u, '');
         if (!base) throw new Error('Set an OpenAI-compatible Base URL (e.g. http://127.0.0.1:11434/v1)');
         emitStatus({ phase: 'busy', detail: `POST ${base}/chat/completions…` });
-        const headers = { 'content-type': 'application/json' };
+        const headers = /** @type {Record<string, string>} */ ({ 'content-type': 'application/json' });
         if (config.apiKey.trim()) headers.authorization = `Bearer ${config.apiKey.trim()}`;
         const reqPayload = { ...body, model: config.endpointModel.trim() || body.model || 'lfm3-1.7b' };
         const res = await fetch(`${base}/chat/completions`, {
@@ -457,7 +472,7 @@ export function createLocalLlmServer({
       return { type: 'http_response', id, status: 200, body: JSON.stringify(response) };
     } catch (err) {
       pending.delete(id);
-      const error = err?.message ?? String(err);
+      const error = /** @type {Partial<Error> | null | undefined} */ (err)?.message ?? String(err);
       emitStatus({ phase: 'error', detail: error });
       return { type: 'http_response', id, status: 500, body: '', error };
     }
@@ -466,7 +481,7 @@ export function createLocalLlmServer({
   return {
     getStatus: () => status,
     getConfig: () => ({ ...config }),
-    setConfig(patch) {
+    setConfig(/** @type {Partial<LlmConfig> | null | undefined} */ patch) {
       if (pending.size || ['loading', 'busy'].includes(status.phase)) throw Error('Wait for the current model request.');
       if (patch?.mode === 'webgpu' && !webgpuSupported) patch = { ...patch, mode: 'cpu' };
       if ((patch?.mode !== undefined && patch.mode !== config.mode)

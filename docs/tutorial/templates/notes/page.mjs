@@ -27,10 +27,31 @@ import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 // A shared notebook: write on any device, even offline. Every note opens on its own page (#/notes/<id>);
 // saves that need attention wait in "Needs attention" with a retry of the exact original save; system tools
 // (devices, versions, diagnostics) live behind the ⋯ menu.
-const $ = selector => pageElement(selector);
+/** @typedef {import('./domain.mjs').Note} Note */
+/** @typedef {import('@chronolog/peer-session').LogOperationInspection} Inspection */
+/** @typedef {Awaited<ReturnType<typeof openBrowserOwner>>} Attachment */
+/** @typedef {{ noteId: string, text: string, source?: import('./evidence.mjs').PhotoSource, capturedRevision?: string }} NoteWrite */
+/**
+ * One save's exact original intent, kept until it is known stored.
+ * @typedef {{ operationId: string, command: 'putNote' | 'addEvidence', input: NoteWrite }
+ *   | { operationId: string, command: 'deleteNote', input: { noteId: string } }} Intent
+ */
+/**
+ * What this tab knows of one intent's operation. `inspection` is undefined before the first look and null for none.
+ * @typedef {object} IntentWatch
+ * @property {Inspection | null | undefined} inspection
+ * @property {unknown} error
+ * @property {string | null} failure Why sending it failed here.
+ * @property {ReturnType<typeof createOperationView>} view
+ */
+
+const $ = (/** @type {string} */ selector) => pageElement(selector);
 adoptDesign(document);
 const diagnostics = mountDiagnosticsPanel($('#diagnostics-slot'), { appName: 'Shared notes' });
-let telemetry, unregisterFlush;
+/** @type {ReturnType<typeof mountDevTelemetry> | undefined} */
+let telemetry;
+/** @type {ReturnType<typeof registerLifecycleFlush> | undefined} */
+let unregisterFlush;
 // A 5xx, a dropped connection or a truncated body retries by itself with a notice; only a 404 is final.
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) }), profileId = browserProfileId(configuration.applicationId);
 // Removed from this device while the configuration loaded: start nothing more.
@@ -40,17 +61,51 @@ const { storage, viewId, persistent } = openPageStorage({ profileId });
 let persistence = persistent;
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
 const viewKey = liveViewKey('notes');
-const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback; } catch { persistence = false; return fallback; } };
-const save = (key, value) => { try { local.writeDraft(value, key); } catch { persistence = false; renderDraftHelp(); } };
+/** @template T @param {string} key @param {T} fallback @returns {T} */
+const read = (key, fallback) => { try { return /** @type {T | null | undefined} */ (local.readDraft(key)) ?? fallback; } catch { persistence = false; return fallback; } };
+const save = (/** @type {string} */ key, /** @type {unknown} */ value) => { try { local.writeDraft(value, key); } catch { persistence = false; renderDraftHelp(); } };
 // The open editor, unsent drafts by note, and every save's exact original intent (by operation ID).
-let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
+let editor = read('editor', { id: /** @type {string} */ (crypto.randomUUID()), isNew: true });
+let drafts = read('drafts', /** @type {Record<string, string>} */ ({}));
+let intents = read('intents', /** @type {Record<string, Intent>} */ ({}));
 // Saves sent from the composer whose exact draft clears once the save is stored (and only then, and only once).
-let clearOnStore = new Set(read('clear-on-store', []));
-let attachment, session, live, devices, pageForks, stopAdmission, agent, media, mediaUrls, appRequests, me = null;
-let notes = [], more = false, stale = false, hasSnapshot = false, lastSnapshot = null, admissionState = null, lastStatus = null, openError = null, retryNotice = '';
+let clearOnStore = new Set(read('clear-on-store', /** @type {string[]} */ ([])));
+/** @type {Attachment | undefined} */
+let attachment;
+/** @type {Attachment['session'] | undefined} */
+let session;
+/** @type {ReturnType<typeof createLiveView> | undefined} */
+let live;
+/** @type {ReturnType<typeof mountDevices> | undefined} */
+let devices;
+/** @type {ReturnType<typeof mountPageForks> | undefined} */
+let pageForks;
+/** @type {ReturnType<typeof observeAdmission> | undefined} */
+let stopAdmission;
+/** @type {ReturnType<typeof createAgentSuggestions> | undefined} */
+let agent;
+/** @type {ReturnType<typeof mountReviewedMedia> | undefined} */
+let media;
+/** @type {ReturnType<typeof createMediaUrlCache> | undefined} */
+let mediaUrls;
+/** @type {ReturnType<typeof createSignalRequests> | undefined} */
+let appRequests;
+let me = /** @type {string | null} */ (null);
+/** @type {Note[]} */
+let notes = [];
+/** @typedef {{ value: unknown, stale?: boolean, revision?: { digest?: string } }} NotesSnapshot */
+let lastSnapshot = /** @type {NotesSnapshot | null} */ (null);
+let admissionState = /** @type {Parameters<Parameters<typeof observeAdmission>[1]>[0] | null} */ (null);
+let lastStatus = /** @type {Attachment['session']['status'] | null} */ (null);
+let openError = /** @type {string | null} */ (null);
+let more = false, stale = false, hasSnapshot = false, retryNotice = '';
 // `session.status.extensions.history`: only `current` may show the empty state (joining, syncing, unknown say why it is empty).
 // Keep showing syncing until a settled snapshot was read after `history` reached `current`.
-let reads, history = null, syncStatus = null, autoOpenedDevices = false;
+/** @type {ReturnType<typeof currentSnapshotReads> | undefined} */
+let reads;
+let history = /** @type {Attachment['session']['status']['extensions']['history'] | null} */ (null);
+let syncStatus = /** @type {Attachment['session']['status'] | null} */ (null);
+let autoOpenedDevices = false;
 // How many of the newest notes the list shows; "Show older notes" grows it a page at a time.
 const NOTES_PAGE = 200;
 let shown = NOTES_PAGE;
@@ -70,7 +125,7 @@ const shell = mountAppShell(document.body, {
     { label: 'Diagnostics', hint: 'For when something feels off', icon: 'pulse', run: () => system.open('diagnostics') },
   ],
 });
-shell.header.querySelector('.ds-apptitle p').id = 'count';
+/** @type {HTMLElement} */ (shell.header.querySelector('.ds-apptitle p')).id = 'count';
 const layout = el('div.notes-layout'), side = el('div'), main = el('div.notes-main');
 layout.append(side, main); shell.main.append(layout);
 
@@ -83,6 +138,9 @@ const viewError = el('div.banner', { id: 'view-error', role: 'alert', hidden: tr
 main.append(connectionBanner, viewError);
 
 // ───────────────────────────────────────── composer
+/** @type {Set<() => void>} */
+const agentListeners = new Set();
+/** @type {import('@tendriller/kit/ui/design').SuggestObject} */
 const agentProvider = {
   manual: true,
   get available() { return agent?.available ?? false; },
@@ -92,7 +150,6 @@ const agentProvider = {
     return agent ? agent.provider({ kind: 'text', want: 3, context: { app: 'Shared notes', task: 'Suggest a clearer, complete version of this note, or a good next line. Keep the author’s voice.', recentTitles: notes.slice(-8).map(firstLine) } }).suggest(query, options) : [];
   },
 };
-const agentListeners = new Set();
 const composer = el('section.ds-card.composer', { 'aria-label': 'Write a note' });
 const form = el('form', { id: 'form', novalidate: true });
 const note = mountSmartInput(form, {
@@ -104,7 +161,7 @@ const note = mountSmartInput(form, {
 });
 const noteInput = note.input;
 noteInput.setAttribute('aria-describedby', 'draft-help submission-status');
-const heading = note.element.querySelector('.ds-field-label label'); heading.id = 'editor-heading';
+const heading = /** @type {HTMLElement} */ (note.element.querySelector('.ds-field-label label')); heading.id = 'editor-heading';
 /** @type {Array<[string, string, () => string]>} */
 const STARTERS = [
   ['🛒', 'Shopping list', () => 'Shopping list\n• '],
@@ -121,7 +178,7 @@ const newNote = el('button.ds-btn.ghost.sm', { type: 'button', id: 'new', hidden
 const photoButton = el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => attach.open('photo'), title: 'Add a photo' }, '📷', el('span', 'Photo'));
 const voiceButton = el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => attach.open('voice'), title: 'Dictate' }, '🎙', el('span', 'Dictate'));
 form.append(starters, el('div.composer-tools', photoButton, voiceButton, el('span.spacer'), submit), submissionStatus, draftHelp);
-note.element.querySelector('.ds-field-label').append(newNote);
+/** @type {HTMLElement} */ (note.element.querySelector('.ds-field-label')).append(newNote);
 // Someone writing here without joining (a guest of an open page) sees how its notes will show it,
 // before the first one: by its name only if it keeps it, or anonymously
 const guestName = el('div.composer-name', { hidden: true });
@@ -154,20 +211,21 @@ main.append(notesBox, emptyBox, older);
 // A card's icon follows what the note is: its own leading emoji, a photo, a list, a meeting…
 /** @type {Array<[RegExp, string]>} */
 const NOTE_KINDS = [[/^(shopping|groceries|grocery|buy)\b/i, '🛒'], [/^(to ?do|todo|tasks?)\b|☐/i, '✅'], [/^(meeting|call|1:1|standup)\b/i, '📅'], [/^idea\b/i, '💡'], [/\b(trip|travel|flight)\b/i, '🧳'], [/\b(recipe|cook|bake)\b/i, '🍳'], [/\b(password|wifi|wi-fi|code)\b/i, '🔑']];
+/** @param {Note} n @param {string} title */
 function noteIcon(n, title) {
   const lead = title.match(/^\p{Extended_Pictographic}/u)?.[0];
   if (lead) return lead;
   if (n.source) return '📷';
   return NOTE_KINDS.find(([re]) => re.test(title))?.[1] ?? '📝';
 }
-const firstLine = n => (n.text.split('\n').find(line => line.trim()) ?? '').trim();
-const ts = n => Number(n.authorTimestampMs) || 0;
+const firstLine = (/** @type {{ text: string }} */ n) => (n.text.split('\n').find(line => line.trim()) ?? '').trim();
+const ts = (/** @type {Note} */ n) => Number(n.authorTimestampMs) || 0;
 const collection = mountCollection(notesBox, {
-  items: null, label: 'Notes', noun: ['note', 'notes'], pageSize: NOTES_PAGE, search: { placeholder: 'Search your notes' },
+  items: /** @type {Note[] | null} */ (null), label: 'Notes', noun: ['note', 'notes'], pageSize: NOTES_PAGE, search: { placeholder: 'Search your notes' },
   href: n => detail.href(n.id), selected: () => detail.current,
   toCard: n => {
     const lines = n.text.split('\n').map(line => line.trim()).filter(Boolean);
-    return { title: (lines[0] ?? 'Untitled').slice(0, 90), subtitle: lines.slice(1).join(' · ').slice(0, 160) || null,
+    return { title: (lines[0] ?? 'Untitled').slice(0, 90), subtitle: lines.slice(1).join(' · ').slice(0, 160) || undefined,
       icon: noteIcon(n, lines[0] ?? ''), meta: identityChip(n.author), at: ts(n) || null };
   },
   filters: [
@@ -187,7 +245,12 @@ const detail = mountSheet({
   path: '/notes', label: 'Note',
   title: id => { const n = notes.find(item => item.id === id); return n ? firstLine(n) || 'Untitled' : 'Note'; },
   render(id, body, sheet) {
-    let receipt = null, image = null, shown;
+    /** @type {ReturnType<typeof createOperationView> | null} */
+    let receipt = null;
+    /** @type {Promise<unknown> | undefined | null} */
+    let image = null;
+    /** @type {string | undefined} */
+    let shown;
     const paint = () => {
       const n = notes.find(item => item.id === id);
       // Another note changing repaints nothing here: a repaint would drop a delete being confirmed
@@ -223,18 +286,15 @@ const detail = mountSheet({
           if (!inspection) return;
           steps.dataset.outcome = inspection.materialized?.outcome ?? '';
           steps.dataset.stored = String(Boolean(inspection.stored));
-          steps.dataset.retainedBy = inspection.retained.map(item => item.signer).filter(signer => signer !== session.identity.publicKey).join(' ');
           steps.dataset.finalized = String(Boolean(inspection.finalized));
-          const others = inspection.retained.filter(item => item.signer !== session.identity.publicKey).length;
           // The page's signers (its owners' devices, or its host with host finality) accept each note
           // with anchors: accepted means every device will count it; final means nothing can come before it
           const accepted = Boolean(inspection.finalized) || inspection.status === 'accepted' || inspection.status === 'final';
           steps.dataset.status = inspection.status ?? '';
-          const shared = others > 0 || accepted;
-          const row = (key, done, text) => el('li', { dataset: { step: key, done: String(done) } }, el('span.dot', done ? '✓' : ''), el('span', text));
+          const row = (/** @type {string} */ key, /** @type {boolean} */ done, /** @type {string} */ text) => el('li', { dataset: { step: key, done: String(done) } }, el('span.dot', done ? '✓' : ''), el('span', text));
           steps.replaceChildren(
             row('stored', inspection.stored, inspection.stored ? 'Saved on this device' : 'Not saved on this device yet'),
-            row('shared', shared, others > 0 ? `Reached ${others} other ${others === 1 ? 'device' : 'devices'}` : shared ? 'Accepted for everyone on this page' : 'Waiting for the page’s owners to accept it'),
+            row('shared', accepted, accepted ? 'Accepted for everyone on this page' : 'Waiting for the page’s owners to accept it'),
             ...(inspection.finalized ? [row('final', true, 'Final')] : []),
             ...(inspection.excluded ? [el('li', { dataset: { step: 'excluded', done: 'false' } }, icon('alert'), el('span', 'This edit arrived too late to count. Your words are kept in Needs attention.'))] : []),
             ...(inspection.materialized?.outcome === 'rejected' ? [el('li', { dataset: { step: 'rejected', done: 'false' } }, icon('alert'), el('span', 'Another edit landed first.'))] : []));
@@ -263,7 +323,8 @@ const detail = mountSheet({
 });
 
 // ───────────────────────────────────────── system tools and attachments (parked parts in sheets)
-const parked = id => ({ devices: $('#devices'), forks: $('#forks'), diagnostics: $('#diagnostics-slot') })[id];
+const parked = (/** @type {string} */ id) => ({ devices: $('#devices'), forks: $('#forks'), diagnostics: $('#diagnostics-slot') })[id];
+/** @type {Record<string, [title: string, subtitle: string]>} */
 const SYSTEM = {
   devices: ['Devices & access', 'Who can open this notebook, and on which devices.'],
   forks: ['Versions & forks', 'Make your own copy of this page.'],
@@ -312,15 +373,16 @@ const submission = createSubmissionState(state => {
   submissionStatus.dataset.tone = state.available ? '' : 'warn';
   renderOutbox();
 });
+/** @param {ReturnType<typeof createSubmissionState>['snapshot']} s */
 function friendlySubmission(s) {
   if (!s.attached) return 'Opening your notebook… you can start typing.';
   if (s.admissionPhase === 'removed') return 'This browser was removed from the notebook.';
   if (s.admissionPhase === 'waiting-approval') return 'Waiting for an owner to approve this browser.';
-  if (s.admissionPhase === 'waiting-keys') return 'Almost there: waiting for this notebook’s key.';
   if (s.readOnly) return 'You can read this notebook, but not edit it.';
   if (!s.keyReady) return 'This browser isn’t set up to write here yet. Your draft is kept.';
   if (!s.storageReady) return 'This browser can’t store notes right now. Keep this tab open.';
   if (s.working) return 'Saving…';
+  if (s.waitingForKeys) return 'Waiting for this notebook’s key. Notes you save stay on this device and are sent once it arrives.';
   return 'Saves on this device, even offline. ⌘/Ctrl + Enter saves.';
 }
 function renderDraftHelp() {
@@ -333,7 +395,7 @@ function retainEditor() { if (!$('#note')) return; drafts[editor.id] = noteInput
 function renderComposer() {
   const editing = !editor.isNew;
   heading.textContent = editing ? 'Edit note' : 'New note';
-  submit.lastChild.textContent = editing ? 'Save changes' : 'Save note';
+  /** @type {ChildNode} */ (submit.lastChild).textContent = editing ? 'Save changes' : 'Save note';
   newNote.hidden = !editing;
   starters.hidden = Boolean(noteInput.value.trim()) || editing;
   composer.classList.toggle('has-text', Boolean(noteInput.value.trim()) || editing);
@@ -342,6 +404,7 @@ function startNewNote() {
   retainEditor(); editor = { id: crypto.randomUUID(), isNew: true }; save('editor', editor);
   note.setValue(drafts[editor.id] ?? ''); renderComposer(); noteInput.focus();
 }
+/** @param {{ id: string, text: string }} n */
 function startEditing(n) {
   retainEditor(); editor = { id: n.id, isNew: false }; save('editor', editor);
   note.setValue(Object.hasOwn(drafts, n.id) && drafts[n.id] ? drafts[n.id] : n.text); retainEditor(); renderComposer();
@@ -352,35 +415,40 @@ note.setValue(drafts[editor.id] ?? ''); renderComposer();
 // ───────────────────────────────────────── saving, exactly once per intent
 // Each save keeps its original intent (operation ID + input) on this device before it is sent. An uncertain
 // reply never re-signs: "Try again" retries that same operation, or sends the same intent under the same ID.
+/** @type {Map<string, IntentWatch>} */
 const watchers = new Map();
+/** @param {Intent} intent */
 function rememberIntent(intent) {
   intents[intent.operationId] = intent;
   const ids = Object.keys(intents);
   if (ids.length > MAX_INTENTS) {
     // Evict oldest already-settled intents first so unresolved Needs-attention entries stay visible.
     const evictable = ids.filter(id => id !== intent.operationId && watchers.get(id)?.inspection?.stored &&
-      watchers.get(id)?.inspection?.materialized?.outcome === 'accepted' && !outboxReason(watchers.get(id)));
+      watchers.get(id)?.inspection?.materialized?.outcome === 'accepted' && !outboxReason(/** @type {IntentWatch} */ (watchers.get(id))));
     for (const id of evictable.slice(0, Math.max(0, ids.length - MAX_INTENTS))) {
       delete intents[id]; watchers.get(id)?.view.close(); watchers.delete(id);
     }
   }
   save('intents', intents);
 }
+/** @param {string} id */
 function forgetIntent(id) { clearOnStore.delete(id); save('clear-on-store', [...clearOnStore]); delete intents[id]; save('intents', intents); watchers.get(id)?.view.close(); watchers.delete(id); renderOutbox(); }
+/** @param {string} id */
 function watchIntent(id) {
   if (!session || watchers.has(id) || !intents[id]) return watchers.get(id);
-  const watch = { inspection: undefined, error: null, failure: null, view: null };
+  const watch = /** @type {IntentWatch} */ ({ inspection: undefined, error: null, failure: null });
   watchers.set(id, watch);
   watch.view = createOperationView(session, { operationId: id, observeSessionChanges: true,
     onChange({ inspection, error }) { if (error) return; watch.inspection = inspection; settled(id); renderOutbox(); },
-    onError(error) { watch.error = error; renderOutbox(); } });
+    onError(/** @type {unknown} */ error) { watch.error = error; renderOutbox(); } });
   return watch;
 }
 // A stored intent is a durable save on this device: clear exactly the draft that was sent.
+/** @param {string} id */
 function settled(id) {
   const intent = intents[id], inspection = watchers.get(id)?.inspection;
   if (!intent || !inspection?.stored) return;
-  watchers.get(id).failure = null;
+  /** @type {IntentWatch} */ (watchers.get(id)).failure = null;
   if (!clearOnStore.delete(id)) return;
   save('clear-on-store', [...clearOnStore]);
   if (intent.command === 'putNote' && editor.id === intent.input.noteId) {
@@ -394,6 +462,7 @@ function settled(id) {
     renderComposer();
   }
 }
+/** @param {IntentWatch} watch */
 function outboxReason(watch) {
   const inspection = watch.inspection;
   if (watch.failure) return { kind: 'unsent', text: `Not saved yet. ${watch.failure}` };
@@ -406,7 +475,10 @@ function outboxReason(watch) {
 }
 let outboxSignature = '';
 function renderOutbox() {
-  const rows = [], keys = [];
+  /** @type {HTMLElement[]} */
+  const rows = [];
+  /** @type {string[]} */
+  const keys = [];
   for (const [id, intent] of Object.entries(intents)) {
     const watch = watchers.get(id) ?? (session ? watchIntent(id) : null);
     const reason = watch && outboxReason(watch);
@@ -428,15 +500,18 @@ function renderOutbox() {
   outboxList.replaceChildren(...rows);
   outbox.hidden = !rows.length;
 }
+/** @param {Intent} intent */
 async function submitIntent(intent, retry = false) {
+  /** @type {ReturnType<typeof submission.begin>} */
   let done;
   try { done = submission.begin('submit'); }
   catch (error) { toast(friendlySubmission(submission.snapshot), { tone: 'danger' }); return; }
   rememberIntent(intent);
   const watch = watchIntent(intent.operationId);
   try {
+    if (!session) throw Error('Your notebook is still opening.');
     const retained = retry ? await session.operations.get(intent.operationId) : null;
-    const operation = retained ? await session.operations.retry(intent.operationId) : await session.command(intent.command, intent.input, { operationId: intent.operationId });
+    const operation = /** @type {import('@chronolog/peer-session/log-service').RemoteLogOperation} */ (retained ? await session.operations.retry(intent.operationId) : await session.command(intent.command, intent.input, { operationId: intent.operationId }));
     diagnostics.update({ lastStoredOperationId: intent.operationId });
     if (watch) { watch.failure = null; watch.inspection = await operation.inspect(); }
     settled(intent.operationId);
@@ -448,7 +523,8 @@ async function submitIntent(intent, retry = false) {
     return Boolean(watch?.inspection?.stored);
   } finally { done(); renderOutbox(); }
 }
-const friendlyError = error => /reply|network|fetch|timeout|unreachable/i.test(error?.message ?? '') ? 'The connection dropped mid-save.' : (error?.message ?? 'Something went wrong.');
+const errorMessage = (/** @type {unknown} */ error) => /** @type {{ message?: string } | null | undefined} */ (error)?.message;
+const friendlyError = (/** @type {unknown} */ error) => /reply|network|fetch|timeout|unreachable/i.test(errorMessage(error) ?? '') ? 'The connection dropped mid-save.' : (errorMessage(error) ?? 'Something went wrong.');
 form.addEventListener('submit', event => {
   event.preventDefault();
   const text = noteInput.value.trim();
@@ -461,8 +537,10 @@ form.addEventListener('submit', event => {
 });
 
 // ───────────────────────────────────────── the list
+/** @param {NotesSnapshot} snapshot */
 function renderNotes(snapshot) {
-  more = snapshot.value.length > shown; notes = more ? snapshot.value.slice(-shown) : snapshot.value;
+  const value = /** @type {Note[]} */ (snapshot.value);
+  more = value.length > shown; notes = more ? value.slice(-shown) : value;
   hasSnapshot = true; stale = snapshot.stale === true; lastSnapshot = snapshot; if (!stale) viewError.hidden = true;
   collection.setItems(notes);
   renderCount(); renderEmpty(); detail.refresh();
@@ -481,10 +559,10 @@ const waitingForKeys = () => admissionState?.waitingForKeys === true;
 function renderEmpty() {
   if (waitingForKeys()) {
     notesBox.hidden = true; emptyBox.hidden = false; emptyBox.dataset.state = 'waiting-keys';
-    emptyBox.replaceChildren(emptyState({ icon: '🔑', title: admissionState.homeUnlock ? 'Open this notebook with your Home' : 'Waiting for this notebook’s key',
-      body: admissionState.homeUnlock ? 'Your Home holds its key and opens it on this device, even when no other device is on.'
+    emptyBox.replaceChildren(emptyState({ icon: '🔑', title: admissionState?.homeUnlock ? 'Open this notebook with your Home' : 'Waiting for this notebook’s key',
+      body: admissionState?.homeUnlock ? 'Your Home holds its key and opens it on this device, even when no other device is on.'
         : 'Another device or your agent shares the key once it is online. Your notes appear then.',
-      action: { label: admissionState.homeUnlock ? 'Open with Home' : 'Devices & access', icon: 'key', run: () => system.open('devices') } }));
+      action: { label: admissionState?.homeUnlock ? 'Open with Home' : 'Devices & access', icon: 'key', run: () => system.open('devices') } }));
     return;
   }
   const effectiveHistory = reads?.historyFor(lastSnapshot) ?? history;
@@ -498,15 +576,16 @@ function renderEmpty() {
       suggestions: STARTERS.map(([emoji, label, text]) => ({ label: `${emoji} ${label}`, run: () => { note.setValue(text()); retainEditor(); renderComposer(); noteInput.focus(); } })) })
     : emptyState({ icon: zero.kind === 'unknown' ? 'offline' : 'cloud', title: zero.kind === 'joining' ? 'Waiting to join' : zero.kind === 'unknown' ? 'Offline for now' : 'Fetching notes…', body: zero.text }));
 }
+/** @param {unknown} error */
 function showViewError(error) {
   stale = true; viewError.hidden = false;
-  viewError.replaceChildren(icon('alert'), el('p', 'Couldn’t refresh your notes. You’re seeing the last copy on this device, and you can keep writing.', el('small', error?.message ?? '')));
+  viewError.replaceChildren(icon('alert'), el('p', 'Couldn’t refresh your notes. You’re seeing the last copy on this device, and you can keep writing.', el('small', errorMessage(error) ?? '')));
   if (!hasSnapshot) shell.setSubtitle('Notes unavailable right now');
   renderCount(); detail.refresh();
 }
 async function saveOffline() {
   try { await window.tendril.publication.saveOffline(); toast('Ready offline: this notebook now opens without a connection.'); }
-  catch (error) { toast(`Couldn’t save for offline use. ${error.message}`, { tone: 'danger' }); }
+  catch (error) { toast(`Couldn’t save for offline use. ${errorMessage(error)}`, { tone: 'danger' }); }
 }
 
 // ───────────────────────────────────────── connection, in plain words
@@ -516,17 +595,17 @@ function renderConnection() {
   else if (retryNotice) { text = retryNotice; tone = 'warn'; }
   else if (submission.snapshot.admissionPhase === 'checking') { text = 'Checking this device’s access…'; tone = 'info'; }
   else if (submission.snapshot.readOnly) { text = 'You can read this notebook, but not edit it.'; tone = 'info'; }
-  else if (lastStatus && (!lastStatus.canAuthor || lastStatus.phase === 'awaiting-keys' || waitingForKeys() || (admissionState && admissionState.phase !== 'admitted'))) {
+  else if (lastStatus && (!lastStatus.canAuthor || waitingForKeys() || (admissionState && admissionState.phase !== 'admitted'))) {
     needsAccess = true; tone = 'warn';
     const access = describeAdmissionStatus(lastStatus, admissionState);
-    text = access.phase === 'key-required' ? access.detail : 'This browser cannot write to the notebook yet. Check Devices and access.';
+    text = access.phase === 'key-required' ? access.detail ?? '' : 'This browser cannot write to the notebook yet. Check Devices and access.';
   }
   // A notice, never a block: a members checkpoint this device dropped for not matching the history
-  else if (lastStatus && describeAdmissionStatus(lastStatus, admissionState).notice) { text = describeAdmissionStatus(lastStatus, admissionState).notice; tone = 'info'; }
+  else if (lastStatus && describeAdmissionStatus(lastStatus, admissionState).notice) { text = describeAdmissionStatus(lastStatus, admissionState).notice ?? ''; tone = 'info'; }
   connectionStatus.textContent = text;
   // Machine-readable for test and chaos harnesses: who may write, peers, database phase.
   Object.assign(connectionStatus.dataset, {
-    ready: openError || !lastStatus || lastStatus.phase === 'awaiting-keys' || waitingForKeys() || (submission.snapshot.admissionPhase && submission.snapshot.admissionPhase !== 'admitted') ? '' : submission.snapshot.readOnly ? 'read' : lastStatus.canAuthor ? 'author' : '',
+    ready: openError || !lastStatus || waitingForKeys() || (submission.snapshot.admissionPhase && submission.snapshot.admissionPhase !== 'admitted') ? '' : submission.snapshot.readOnly ? 'read' : lastStatus.canAuthor ? 'author' : '',
     peers: String(lastStatus?.connectedPeers ?? 0), database: String(lastStatus?.database ?? '') });
   connectionBanner.hidden = !tone; connectionBanner.dataset.tone = tone ?? '';
   accessButton.hidden = !needsAccess; reconnect.hidden = !openError;
@@ -535,7 +614,7 @@ async function connect() {
   openError = null; renderConnection();
   try {
     attachment = await openBrowserOwner({
-      workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, configuration,
+      workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, configuration: /** @type {import('@tendriller/core/browser-owner').BrowserPageConfiguration} */ (configuration),
       context: { viewId }, timeoutMs: 30_000,
       // Transient failures (host unreachable, 429, 5xx, timeouts) retry by themselves.
       onRetry: ({ delayMs }) => { retryNotice = `Can’t reach the server. Trying again in ${Math.ceil(delayMs / 1000)} s; your draft stays on this device.`; renderConnection(); },
@@ -553,16 +632,18 @@ async function connect() {
       const guest = notes.find(item => item.author === key && item.authorName);
       return guest ? { name: guest.authorName, kind: 'person' } : null;
     });
-    if (session.extensions?.call) {
-      const call = (name, ...args) => session.extensions.call(name, args);
-      void call('name.state').then(state => {
+    if (typeof session.extensions?.call === 'function') {
+      const extensions = session.extensions;
+      const call = (/** @type {string} */ name, /** @type {unknown[]} */ ...args) => extensions.call(name, args);
+      void call('name.state').then(answer => {
+        const state = /** @type {{ mode?: string, guestWrites?: boolean, signedIn?: boolean } | null} */ (answer);
         if (state?.mode !== 'guest' && !(state?.mode === 'visitor' && state.guestWrites)) return;
         guestName.hidden = false;
         mountNameLine(guestName, { call, keep: state.signedIn });
       }).catch(() => {});
     }
     syncStatus = session.status ?? null;
-    submission.update({attached:true, admissionPhase:session.extensions?.call ? 'checking' : null});
+    submission.update({attached:true, admissionPhase:typeof session.extensions?.call === 'function' ? 'checking' : null});
     lastStatus = session.status;
     shell.bindSession(session, { stale: () => stale });
     session.onStatus(status => {
@@ -571,16 +652,18 @@ async function connect() {
       const nextHistory = status.extensions?.history ?? null;
       if (nextHistory !== history) {
         history = nextHistory;
-        reads.updateHistory(history);
-        if (history === 'current' && live) void reads.refresh(live).then(renderEmpty).catch(() => {});
+        reads?.updateHistory(history);
+        if (history === 'current' && live) void reads?.refresh(live).then(renderEmpty).catch(() => {});
         renderEmpty();
       }
       if (syncChanged && !stale) renderCount();
-      diagnostics.update({ localOwnerStatus: 'open', sessionStatus: { phase: status.phase, canAuthor: status.canAuthor, connectedPeers: status.connectedPeers, history: status.extensions?.history ?? null, snapshotRejections: status.snapshotRejections?.length ?? 0 } });
+      const sessionStatus = { phase: status.phase, canAuthor: status.canAuthor, connectedPeers: status.connectedPeers, history: status.extensions?.history ?? null };
+      diagnostics.update({ localOwnerStatus: 'open', sessionStatus });
       renderConnection();
     });
     stopAdmission?.();
-    stopAdmission = observeAdmission(session, next => {
+    // The cast: the page session is what observeAdmission reads, typed more widely
+    stopAdmission = observeAdmission(/** @type {Parameters<typeof observeAdmission>[0]} */ (/** @type {unknown} */ (session)), next => {
       const wasWaiting = waitingForKeys();
       admissionState = next;
       submission.admission(next);
@@ -588,36 +671,41 @@ async function connect() {
       if (wasWaiting !== waitingForKeys()) renderEmpty();
     }, () => { submission.admission(null); renderConnection(); });
 
-    window.tendril.application.install(createApplicationBackend(session));
-    window.tendril.signals.install(session.signals);
+    // The casts: the page session's types are wider than the runtime's (a description's id may be null, delivery 'none')
+    window.tendril.application.install(/** @type {Parameters<typeof window.tendril.application.install>[0]} */ (/** @type {unknown} */ (createApplicationBackend(/** @type {Parameters<typeof createApplicationBackend>[0]} */ (/** @type {unknown} */ (session))))));
+    window.tendril.signals.install(/** @type {Parameters<typeof window.tendril.signals.install>[0]} */ (/** @type {unknown} */ (session.signals)));
     window.tendril.transport.install(session);
-    telemetry = mountDevTelemetry({ session, runtime: window.tendril });
-    unregisterFlush = registerLifecycleFlush(() => telemetry.sendSnapshot());
+    const mounted = mountDevTelemetry({ session, runtime: window.tendril });
+    telemetry = mounted;
+    unregisterFlush = registerLifecycleFlush(() => mounted.sendSnapshot());
     devices = mountDevices({
       root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration,
       onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
       onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
     });
-    pageForks = mountPageForks({ root: $('#forks'), session, configuration });
+    pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
     mediaUrls = createMediaUrlCache(session);
     agent = createAgentSuggestions(session);
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });
     for (const fn of agentListeners) fn();
     // Every current snapshot is persisted for the next launch's first paint.
     const readNotes = createNotesReader();
-    live = createLiveView(reads, view => readNotes(view, shown + 1), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
-    live.subscribe(renderNotes);
+    // The cast: these reads hand out the session's read views and announce a change with no arguments
+    const source = /** @type {import('@chronolog/peer-session').ReactiveSession<import('@chronolog/peer-session').LogReadView, import('@chronolog/peer-session').ReactiveStatus>} */ (/** @type {unknown} */ (reads));
+    const liveView = createLiveView(source, captured => readNotes(captured, shown + 1), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
+    live = liveView;
+    liveView.subscribe(renderNotes);
     media = mountReviewedMedia({ container: $('#media-panel'), session, runtime: window.tendril, inferenceParticipantKey: configuration.optionalAnalysisPeer,
-      getContext: () => live.snapshot ? { revision: live.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },
+      getContext: () => liveView.snapshot ? { revision: liveView.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },
       blocked: !submission.snapshot.canSubmit, prepareCommit: prepareEvidence, commit: commitEvidence,
       onVoiceDraft: text => { note.setValue([noteInput.value, text].filter(Boolean).join('\n')); retainEditor(); renderComposer(); attach.close(); toast('Added to your note'); } });
     appRequests = createSignalRequests(session, { peer: configuration.optionalAnalysisPeer });
     Object.assign(window, { appRequests }); // for the page's console and the network checks
     for (const id of Object.keys(intents)) watchIntent(id);
     renderOutbox(); detail.refresh();
-    try { await live.ready({ timeoutMs: 30_000 }); } catch (error) { showViewError(error); }
+    try { await liveView.ready({ timeoutMs: 30_000 }); } catch (error) { showViewError(error); }
     window.tendril.ready();
-  } catch (error) { openError = error.message; renderConnection(); }
+  } catch (error) { openError = errorMessage(error) ?? null; renderConnection(); }
 }
 // Stale-while-revalidate first paint: this device's last snapshot (IndexedDB), before the Worker opens.
 void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) renderNotes(saved); });
@@ -638,19 +726,26 @@ void connect();
 
 // Media is staged only after an explicit reviewed Save (or separately consented analysis).
 // Its exact semantic intent is retained before dispatch, like edits.
+/** @typedef {Parameters<NonNullable<Parameters<typeof mountReviewedMedia>[0]['prepareCommit']>>[0]} ReviewedPhoto */
+/** What the person reviewed carries their caption. */
+const reviewedText = (/** @type {unknown} */ reviewed) => /** @type {{ text?: string }} */ (reviewed).text;
+/** @param {ReviewedPhoto} photo */
 async function prepareEvidence({ candidate, reviewed, operationId, signal }) {
-  signal.throwIfAborted(); const text = reviewed.text?.trim(); if (!text || text.length > 2000) throw Error('Write a caption of up to 2,000 characters.');
-  const source = await preparePhotoSource(session, { candidate, source: reviewed.source, signal });
-  const capturedRevision = JSON.stringify(candidate.context?.revision ?? { viewCurrent: false }); if (capturedRevision.length > 16384) throw Error('Captured revision exceeds the reviewed input bound');
+  if (!session) throw Error('Your notebook is still opening.');
+  signal.throwIfAborted(); const text = reviewedText(reviewed)?.trim(); if (!text || text.length > 2000) throw Error('Write a caption of up to 2,000 characters.');
+  const source = await preparePhotoSource(session, { candidate, source: /** @type {{ source?: import('./evidence.mjs').PhotoSource }} */ (reviewed).source, signal });
+  const capturedRevision = JSON.stringify(/** @type {{ revision?: unknown } | null | undefined} */ (candidate.context)?.revision ?? { viewCurrent: false }); if (capturedRevision.length > 16384) throw Error('Captured revision exceeds the reviewed input bound');
   rememberIntent({ operationId, command: 'addEvidence', input: { noteId: operationId, text, source, capturedRevision } });
 }
+/** @param {ReviewedPhoto} photo */
 async function commitEvidence({ candidate, reviewed, operationId, signal }) {
+  if (!session) throw Error('Your notebook is still opening.');
   signal.throwIfAborted(); const intent = intents[operationId];
-  if (intent?.command !== 'addEvidence' || intent.input.source.candidateId !== candidate.id || intent.input.source.sha256 !== candidate.sha256 || intent.input.text !== reviewed.text.trim()) throw Error('This photo note changed after it was prepared. Check it in Needs attention.');
+  if (intent?.command !== 'addEvidence' || intent.input.source?.candidateId !== candidate.id || intent.input.source.sha256 !== candidate.sha256 || intent.input.text !== reviewedText(reviewed)?.trim()) throw Error('This photo note changed after it was prepared. Check it in Needs attention.');
   const done = submission.begin('submit');
   const watch = watchIntent(operationId);
   try {
-    const previous = await session.operations.get(operationId), operation = previous ? await session.operations.retry(operationId) : await session.command(intent.command, intent.input, { operationId });
+    const previous = await session.operations.get(operationId), operation = /** @type {import('@chronolog/peer-session/log-service').RemoteLogOperation} */ (previous ? await session.operations.retry(operationId) : await session.command(intent.command, intent.input, { operationId }));
     const inspection = await operation.inspect(); if (watch) watch.inspection = inspection;
     settled(operationId);
     diagnostics.update({ lastStoredOperationId: operationId }); toast('Photo note saved');

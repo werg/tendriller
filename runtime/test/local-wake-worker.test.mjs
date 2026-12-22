@@ -6,7 +6,7 @@ import { build } from '../../scripts/lib/esbuild.mjs';
 
 const compiled = await build({ entryPoints: [new URL('../src/voice/worker.ts', import.meta.url).pathname], bundle: true, format: 'iife', platform: 'browser', write: false });
 const digest = data => createHash('sha256').update(data).digest('hex');
-function environment(/** @type {any} */ { scriptHash, modelSize, failAllocation = 0 } = {}) {
+function environment(/** @type {{ scriptHash?: string, modelSize?: number, failAllocation?: number }} */ { scriptHash, modelSize, failAllocation = 0 } = {}) {
   const assets = new Map([
     ['https://speech.test/engine.js', new TextEncoder().encode('/* verified fixture code */')],
     ['https://speech.test/engine.wasm', new Uint8Array([0, 97, 115, 109])],
@@ -27,7 +27,7 @@ function environment(/** @type {any} */ { scriptHash, modelSize, failAllocation 
   const self = { location: { href: 'https://speech.test/worker.js' }, postMessage: message => messages.push(structuredClone(message)), importScripts(url) { imports.push(url); } };
   runInNewContext(compiled.outputFiles[0].text, {
     self, crypto: webcrypto, URL: WorkerURL, Blob, ArrayBuffer, Uint8Array, Float32Array, Set,
-    fetch: async (url, options) => { reads.push({ url, options }); return new Response(assets.get(url), { headers: /** @type {any} */ ({ 'Content-Length': assets.get(url).byteLength }) }); },
+    fetch: async (url, options) => { reads.push({ url, options }); return new Response(assets.get(url), { headers: { 'Content-Length': String(assets.get(url).byteLength) } }); },
     createCactus: async () => engine,
   });
   const config = {
@@ -45,9 +45,9 @@ test('every executable/model asset is verified before code executes, including e
   assert.equal(env.reads.length, 3); assert.deepEqual(env.imports, ['blob:verified-fixture']); assert.deepEqual(env.revoked, env.imports);
   assert.equal(env.loads[0].length, 4n); assert.equal(env.freed.length, 1);
   assert.ok(env.reads.every(read => read.options.redirect === 'error' && read.options.credentials === 'same-origin'));
-  const tampered = environment(/** @type {any} */ ({ scriptHash: '0'.repeat(64) })); assert.match((await tampered.init()).error, /hash mismatch/); assert.deepEqual(tampered.imports, []);
-  const oversized = environment(/** @type {any} */ ({ modelSize: 3 })); assert.match((await oversized.init()).error, /declared size/); assert.deepEqual(oversized.imports, []);
-  const truncated = environment(/** @type {any} */ ({ modelSize: 5 })); assert.match((await truncated.init()).error, /size mismatch/); assert.deepEqual(truncated.imports, []);
+  const tampered = environment(({ scriptHash: '0'.repeat(64) })); assert.match((await tampered.init()).error, /hash mismatch/); assert.deepEqual(tampered.imports, []);
+  const oversized = environment(({ modelSize: 3 })); assert.match((await oversized.init()).error, /declared size/); assert.deepEqual(oversized.imports, []);
+  const truncated = environment(({ modelSize: 5 })); assert.match((await truncated.init()).error, /size mismatch/); assert.deepEqual(truncated.imports, []);
 });
 
 test('ambient transcripts remain inside the worker; only an exact phrase and its command leave', async () => {

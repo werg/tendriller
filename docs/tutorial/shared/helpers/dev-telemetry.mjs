@@ -2,10 +2,21 @@
 // Writes zero durable Chronolog records: diagnostics stream live when connected
 // (inspectable via `tendril --page <slug> logs`) and drop cleanly when offline.
 
+/**
+ * The part of a page session telemetry uses.
+ * @typedef {object} TelemetrySession
+ * @property {{ send: (topic: string, payload: unknown, options?: { ttlMs?: number }) => Promise<unknown>, subscribe: (query: { topics: string[], signal?: AbortSignal }) => AsyncIterable<{ authorId: string, topic: string, payload: unknown }> } | null} [signals]
+ * @property {{ online?: boolean, connectedPeers?: number, phase?: string } | null} [status]
+ * @property {(listener: (status: { connectedPeers?: number, phase?: string, connectionRevision?: unknown }) => void) => (() => void) | undefined} [onStatus]
+ * @property {AbortSignal} [signal]
+ */
+/** @typedef {{ authorId: string, receivedAt: number, topic: string, payload: unknown }} TelemetryRecord */
+
 const DEFAULT_TOPIC = 'dev/telemetry';
 const DEFAULT_MAX_PER_MINUTE = 30;
 const MAX_MESSAGE = 600;
 
+/** @param {unknown} text */
 function redact(text, limit = MAX_MESSAGE) {
   const value = String(text ?? '')
     .replace(/([?&](?:token|code|secret|key|auth|session|sig|password)=)[^&#\s]+/gi, '$1[redacted]')
@@ -13,6 +24,7 @@ function redact(text, limit = MAX_MESSAGE) {
   return value.length > limit ? value.slice(0, limit - 1) + '…' : value;
 }
 
+/** @param {Window['tendril'] | null | undefined} runtime */
 function pageMeta(runtime) {
   const identity = runtime?.identity ?? null;
   const viewport = typeof window !== 'undefined'
@@ -30,7 +42,13 @@ function pageMeta(runtime) {
 /**
  * Browser side: streams boot/runtime errors, optional console.error calls, and
  * transport/connectivity transitions over ephemeral live signals.
- * @param {{ session?: any, runtime?: any, topic?: any, captureConsoleError?: boolean, maxPerMinute?: any }} [options]
+ * @param {object} [options]
+ * @param {TelemetrySession} [options.session] Required.
+ * @param {Window['tendril'] | null} [options.runtime]
+ * @param {string} [options.topic]
+ * @param {boolean} [options.captureConsoleError]
+ * @param {number} [options.maxPerMinute]
+ * @returns {Readonly<{ sendSnapshot: () => void, close: () => void }>}
  */
 export function mountDevTelemetry({
   session,
@@ -42,8 +60,11 @@ export function mountDevTelemetry({
   if (!session?.signals) throw new TypeError('mountDevTelemetry requires a session with signals');
 
   let closed = false;
+  /** @type {Set<unknown>} */
   const sentIds = new Set();
+  /** @type {Set<unknown>} */
   const pendingIds = new Set();
+  /** @type {number[]} */
   const windowStamps = [];
   let lastLinkKey = '';
 
@@ -59,10 +80,10 @@ export function mountDevTelemetry({
     return session.status?.online === true || (session.status?.connectedPeers ?? 0) > 0;
   };
 
-  const emit = async payload => {
+  const emit = async (/** @type {{ kind: string, at?: number, [field: string]: unknown }} */ payload) => {
     if (closed || !connected() || !allowSend()) return false;
     try {
-      await session.signals.send(topic, {
+      await /** @type {NonNullable<TelemetrySession['signals']>} */ (session.signals).send(topic, {
         ...payload,
         ...pageMeta(runtime),
         at: payload.at ?? Date.now(),
@@ -71,7 +92,7 @@ export function mountDevTelemetry({
     } catch { return false; /* Diagnostics must never throw into application code. */ }
   };
 
-  const emitErrorEntry = entry => {
+  const emitErrorEntry = (/** @type {{ id?: unknown } | null | undefined} */ entry) => {
     if (!entry || sentIds.has(entry.id) || pendingIds.has(entry.id)) return;
     pendingIds.add(entry.id);
     void emit({ kind: 'error', entry }).then(sent => {
@@ -128,6 +149,7 @@ export function mountDevTelemetry({
     offLocalClose?.();
   };
   // A device whose local data was removed reports nothing more.
+  /** @type {(() => void) | undefined} */
   let offLocalClose;
   try { offLocalClose = runtime?.local?.onClose?.(close); } catch { /* No page runtime. */ }
 
@@ -142,8 +164,8 @@ export function mountDevTelemetry({
 /**
  * Native side: subscribes to browser dev telemetry signals and keeps a bounded
  * in-memory ring buffer + per-device health map (zero durable writes).
- * @param {any} session
- * @param {{ topic?: any, maxEntries?: number, onEvent?: any, signal?: AbortSignal }} [options]
+ * @param {TelemetrySession} session
+ * @param {{ topic?: string, maxEntries?: number, onEvent?: (record: TelemetryRecord) => unknown, signal?: AbortSignal }} [options]
  */
 export function collectDevTelemetry(session, {
   topic = DEFAULT_TOPIC,
@@ -153,21 +175,23 @@ export function collectDevTelemetry(session, {
 } = {}) {
   if (!session?.signals) throw new TypeError('collectDevTelemetry requires a session with signals');
   const stop = new AbortController();
-  const lifetime = signal ? AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean))
-    : AbortSignal.any([stop.signal, session.signal].filter(Boolean));
+  const lifetime = signal ? AbortSignal.any([stop.signal, signal, session.signal].filter(value => !!value))
+    : AbortSignal.any([stop.signal, session.signal].filter(value => !!value));
+  /** @type {TelemetryRecord[]} */
   const buffer = [];
+  /** @type {Map<string, TelemetryRecord>} */
   const byDevice = new Map();
 
   const task = (async () => {
     try {
-      for await (const frame of session.signals.subscribe({ topics: [topic], mode: 'all', signal: lifetime })) {
+      for await (const frame of /** @type {NonNullable<TelemetrySession['signals']>} */ (session.signals).subscribe({ topics: [topic], signal: lifetime })) {
         const record = {
           authorId: frame.authorId,
           receivedAt: Date.now(),
           topic: frame.topic,
           payload: frame.payload,
         };
-        if (frame.payload?.kind === 'health') {
+        if (/** @type {{ kind?: unknown } | null | undefined} */ (frame.payload)?.kind === 'health') {
           byDevice.set(frame.authorId, record);
         }
         buffer.push(record);

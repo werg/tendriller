@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createWorkspacePage } from '../lib/page-creation.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const service = 'https://selected.example', agent = { id: 'ag_' + 'a'.repeat(26) }, other = 'f'.repeat(64), PAGE = 'bbbbbbbbbbbb';
 const listed = (id, applicationId, extra = {}) => ({ id, name: 'Notes', page_url: `https://${id}.pages.example/`, api: `${service}/api/agent/pages/${id}`, application: { id: applicationId }, scopes: [], ...extra });
@@ -31,7 +32,7 @@ function fixture({ granted = [], failCreate = false, loseCreateReply = false } =
       if (loseCreateReply) throw Object.assign(new Error('The connection closed before the reply'), { code: 'ECONNRESET' });
       return page;
     } } };
-  const create = (extra = {}) => createWorkspacePage({ workspace, client, store, slug: 'notes', name: 'Notes', ...extra });
+  const create = (extra = {}) => createWorkspacePage({ workspace: fake(workspace), client: fake(client), store, slug: 'notes', name: 'Notes', ...extra });
   return { files, calls, store, workspace, client, hostPages, config, create, intent: () => files.get('intent.json') };
 }
 
@@ -50,8 +51,8 @@ test('a requested mode, icon, and theme_color are retained in the intent and sen
   assert.equal(page.id, PAGE); assert.equal(f.intent().mode, 'dashboard'); assert.equal(f.intent().icon, '📋'); assert.equal(f.intent().theme_color, '#165c43'); assert.equal(f.intent().applicationId, other);
   assert.deepEqual(f.calls.create, [{ name: 'Notes', mode: 'dashboard', semantic_subdomain: true, icon: '📋', theme_color: '#165c43', application: { id: other }, slug: 'notes' }]);
   for (const bad of [{ mode: 'hosted' }, { application: { id: 'AB'.repeat(32) } }, { application: { id: other, extra: true } }, { name: '' }, { icon: '' }, { theme_color: 'not a color' }])
-    await assert.rejects(fixture().create(bad), (/** @type {any} */ error) => error.code === 'invalid_page_creation');
-  await assert.rejects(fixture().create({ slug: 'Not A Slug' }), (/** @type {any} */ error) => error.code === 'invalid_slug');
+    await assert.rejects(fixture().create(bad), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'invalid_page_creation');
+  await assert.rejects(fixture().create({ slug: 'Not A Slug' }), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'invalid_slug');
 });
 
 test('a same-named page of another application is never adopted, and creation proceeds with the retained application identity', async () => {
@@ -65,7 +66,7 @@ test('more than one granted page with the retained application identity is rejec
   await assert.rejects(f.create(), /refused/);
   f.hostPages.push(listed('dddddddddddd', f.intent().applicationId), listed('eeeeeeeeeeee', f.intent().applicationId));
   const before = f.calls.create.length;
-  await assert.rejects(f.create(), (/** @type {any} */ error) => error.code === 'page_creation_ambiguous');
+  await assert.rejects(f.create(), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_creation_ambiguous');
   assert.deepEqual(f.calls.register, []); assert.equal(f.calls.create.length, before);
 });
 
@@ -73,7 +74,7 @@ test('a page of the retained application on another service origin is rejected, 
   const f = fixture({ failCreate: true });
   await assert.rejects(f.create(), /refused/);
   f.hostPages.push(listed('dddddddddddd', f.intent().applicationId, { api: 'https://another.example/api/agent/pages/dddddddddddd' }));
-  await assert.rejects(f.create(), (/** @type {any} */ error) => error.code === 'page_creation_service_mismatch');
+  await assert.rejects(f.create(), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_creation_service_mismatch');
   assert.deepEqual(f.calls.register, []);
 });
 
@@ -91,7 +92,7 @@ test('an unresolved lost reply never creates another page and names the uncertai
   await assert.rejects(f.create(), /connection closed/);
   f.hostPages.length = 0; // the page cannot be seen by this agent right now
   for (let attempt = 0; attempt < 3; attempt++)
-    await assert.rejects(f.create(), (/** @type {any} */ error) => error.code === 'page_creation_uncertain' && /tendril page list/.test(error.message) && /No second page was created/.test(error.message));
+    await assert.rejects(f.create(), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_creation_uncertain' && /tendril page list/.test(error.message) && /No second page was created/.test(error.message));
   assert.equal(f.calls.create.length, 1); assert.deepEqual(f.calls.register, []);
 });
 
@@ -100,8 +101,8 @@ test('an existing intent with a different name or mode fails before any host req
   await assert.rejects(f.create(), /refused/);
   const original = structuredClone(f.intent()), requests = f.calls.create.length;
   let listed = 0; f.client.pages.all = async function* () { listed++; };
-  await assert.rejects(f.create({ name: 'A different name on retry' }), (/** @type {any} */ error) => error.code === 'page_creation_intent_mismatch');
-  await assert.rejects(f.create({ mode: 'dashboard' }), (/** @type {any} */ error) => error.code === 'page_creation_intent_mismatch');
+  await assert.rejects(f.create({ name: 'A different name on retry' }), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_creation_intent_mismatch');
+  await assert.rejects(f.create({ mode: 'dashboard' }), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_creation_intent_mismatch');
   assert.equal(listed, 0, 'no network request before the mismatch'); assert.equal(f.calls.create.length, requests);
   assert.deepEqual(f.intent(), original);
 });
@@ -110,12 +111,12 @@ test('an intent from another service or agent, or a mismatched dispatch marker, 
   const f = fixture({ failCreate: true });
   await assert.rejects(f.create(), /refused/);
   f.config.service = 'https://elsewhere.example';
-  await assert.rejects(f.create(), (/** @type {any} */ error) => error.code === 'page_creation_intent_mismatch');
+  await assert.rejects(f.create(), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_creation_intent_mismatch');
   f.config.service = service; f.config.agent = { id: 'ag_' + 'z'.repeat(26) };
-  await assert.rejects(f.create(), (/** @type {any} */ error) => error.code === 'page_creation_intent_mismatch');
+  await assert.rejects(f.create(), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_creation_intent_mismatch');
   f.config.agent = agent; f.files.set('dispatched.json', { applicationId: other });
   const before = f.calls.create.length;
-  await assert.rejects(f.create(), (/** @type {any} */ error) => error.code === 'page_creation_intent_mismatch');
+  await assert.rejects(f.create(), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_creation_intent_mismatch');
   assert.equal(f.calls.create.length, before);
 });
 
@@ -123,7 +124,7 @@ test('an already registered page is returned only when it matches the retained i
   const f = fixture(), page = await f.create();
   assert.equal((await f.create()).id, page.id); assert.equal(f.calls.create.length, 1);
   f.files.set('intent.json', { ...f.intent(), applicationId: other });
-  await assert.rejects(f.create(), (/** @type {any} */ error) => error.code === 'page_creation_intent_mismatch');
+  await assert.rejects(f.create(), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'page_creation_intent_mismatch');
 });
 
 test('concurrent repeats of one reviewed request send exactly one create and every caller resolves the same page', async () => {

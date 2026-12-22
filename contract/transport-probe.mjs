@@ -6,6 +6,9 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 
+/** One endpoint's answer, or `unknown` when it was not asked. @typedef {'unknown' | { readonly reachable: boolean, readonly status?: number, readonly error?: string, readonly latencyMs: number }} EndpointCheck */
+/** @typedef {{ readonly fetcher?: typeof globalThis.fetch, readonly timeoutMs?: number, readonly signal?: AbortSignal }} ProbeRequest */
+
 export const EXIT_CODES = Object.freeze({
   READY: 0,
   CAPABILITY_MISSING: 2,
@@ -13,7 +16,9 @@ export const EXIT_CODES = Object.freeze({
   LOCK_CONFLICT: 4,
 });
 
+/** @param {Readonly<Record<string, string | undefined>>} [env] */
 export function detectProxyEnvironment(env = process.env) {
+  /** @param {string} key */
   const read = key => env[key] || env[key.toLowerCase()] || null;
   const httpProxy = read('HTTP_PROXY');
   const httpsProxy = read('HTTPS_PROXY');
@@ -31,7 +36,7 @@ export function detectProxyEnvironment(env = process.env) {
 function detectLibc() {
   if (platform() !== 'linux') return null;
   try {
-    const report = /** @type {any} */ (process.report?.getReport?.());
+    const report = /** @type {{ readonly header?: { readonly glibcVersionRuntime?: string } } | undefined} */ (process.report?.getReport?.());
     const header = typeof report === 'object' && report !== null ? report.header : null;
     if (header?.glibcVersionRuntime) return `glibc-${header.glibcVersionRuntime}`;
     return 'musl-or-unknown';
@@ -40,6 +45,7 @@ function detectLibc() {
   }
 }
 
+/** @param {string | undefined} projectPath */
 async function probeStorage(projectPath) {
   const root = resolve(projectPath ?? process.cwd());
   const result = {
@@ -83,7 +89,7 @@ async function probeLocalIpc() {
     return Object.freeze({ transport: 'windows-named-pipe', available: true, loopbackFallback: true });
   }
   const socketPath = join(tmpdir(), `tp-${randomUUID().slice(0, 12)}.sock`);
-  const unixOk = await new Promise(resolvePromise => {
+  const unixOk = await /** @type {Promise<boolean>} */ (new Promise(resolvePromise => {
     const server = createServer();
     server.once('error', () => resolvePromise(false));
     server.listen(socketPath, () => {
@@ -92,14 +98,14 @@ async function probeLocalIpc() {
         resolvePromise(true);
       });
     });
-  });
-  const loopbackOk = await new Promise(resolvePromise => {
+  }));
+  const loopbackOk = await /** @type {Promise<boolean>} */ (new Promise(resolvePromise => {
     const server = createServer();
     server.once('error', () => resolvePromise(false));
     server.listen(0, '127.0.0.1', () => {
       server.close(() => resolvePromise(true));
     });
-  });
+  }));
   return Object.freeze({
     transport: unixOk ? 'unix-socket' : loopbackOk ? 'loopback-tcp' : 'none',
     available: unixOk || loopbackOk,
@@ -108,7 +114,8 @@ async function probeLocalIpc() {
   });
 }
 
-async function probeHttpEndpoint(url, /** @type {{ fetcher?: typeof fetch, timeoutMs?: number, signal?: AbortSignal }} */ { fetcher = globalThis.fetch, timeoutMs = 4000, signal } = {}) {
+/** @param {string} url @param {ProbeRequest} [options] @returns {Promise<EndpointCheck>} */
+async function probeHttpEndpoint(url, { fetcher = globalThis.fetch, timeoutMs = 4000, signal } = {}) {
   if (!url) return 'unknown';
   const start = Date.now();
   try {
@@ -116,7 +123,8 @@ async function probeHttpEndpoint(url, /** @type {{ fetcher?: typeof fetch, timeo
     const response = await fetcher(url, { method: 'GET', redirect: 'manual', signal: abort });
     await response.body?.cancel();
     return { reachable: response.status >= 200 && response.status < 500, status: response.status, latencyMs: Date.now() - start };
-  } catch (error) {
+  } catch (cause) {
+    const error = /** @type {{ readonly code?: string, readonly name?: string } | null | undefined} */ (cause);
     return { reachable: false, error: error?.code ?? error?.name ?? 'network_error', latencyMs: Date.now() - start };
   }
 }
@@ -124,8 +132,9 @@ async function probeHttpEndpoint(url, /** @type {{ fetcher?: typeof fetch, timeo
 /**
  * Probe HTTPS and WebRTC capabilities independently.
  * Never infers WebRTC availability from a passing HTTPS check.
+ * @param {ProbeRequest & { readonly serviceOrigin?: string, readonly npmRegistryUrl?: string, readonly releaseAssetsUrl?: string }} [options]
  */
-export async function probeTransports(/** @type {{ serviceOrigin?: any, npmRegistryUrl?: any, releaseAssetsUrl?: any, fetcher?: typeof fetch, timeoutMs?: number, signal?: AbortSignal }} */ { serviceOrigin, npmRegistryUrl, releaseAssetsUrl, fetcher = globalThis.fetch, timeoutMs = 4000, signal } = {}) {
+export async function probeTransports({ serviceOrigin, npmRegistryUrl, releaseAssetsUrl, fetcher = globalThis.fetch, timeoutMs = 4000, signal } = {}) {
   const origin = serviceOrigin ? serviceOrigin.replace(/\/+$/u, '') : null;
   const httpsCheck = origin ? await probeHttpEndpoint(`${origin}/api/readiness`, { fetcher, timeoutMs, signal }) : 'unknown';
   const gatewayCheck = origin ? await probeHttpEndpoint(`${origin}/.well-known/oauth-protected-resource/mcp`, { fetcher, timeoutMs, signal }) : 'unknown';
@@ -144,8 +153,16 @@ export async function probeTransports(/** @type {{ serviceOrigin?: any, npmRegis
 
 /**
  * Run the compact, non-intrusive Tendriller capability probe (`tendril probe --json`).
+ * @param {ProbeRequest & {
+ *   readonly product?: string,
+ *   readonly executionSurface?: string,
+ *   readonly plan?: string,
+ *   readonly projectPath?: string,
+ *   readonly serviceOrigin?: string,
+ *   readonly checkNetwork?: boolean,
+ * }} [options]
  */
-export async function probeCapabilities(/** @type {{ product?: string, executionSurface?: string, plan?: string, projectPath?: any, serviceOrigin?: any, checkNetwork?: boolean, fetcher?: typeof fetch, timeoutMs?: number, signal?: AbortSignal }} */ {
+export async function probeCapabilities({
   product = 'local',
   executionSurface = 'shell',
   plan = 'unknown',
@@ -159,15 +176,16 @@ export async function probeCapabilities(/** @type {{ product?: string, execution
   let sqliteAvailable = false;
   try { await import('node:sqlite'); sqliteAvailable = true; } catch { sqliteAvailable = false; }
   const wasmSupported = typeof WebAssembly === 'object' && typeof WebAssembly.compile === 'function';
-  const runtimeName = typeof globalThis.Bun !== 'undefined' ? 'bun' : typeof globalThis.Deno !== 'undefined' ? 'deno' : 'node';
-  const runtimeVersion = runtimeName === 'bun' ? globalThis.Bun.version : runtimeName === 'deno' ? globalThis.Deno.version.deno : process.versions.node;
+  const { Bun, Deno } = /** @type {{ readonly Bun?: { readonly version: string }, readonly Deno?: { readonly version: { readonly deno: string } } }} */ (globalThis);
+  const runtimeName = Bun !== undefined ? 'bun' : Deno !== undefined ? 'deno' : 'node';
+  const runtimeVersion = Bun?.version ?? Deno?.version.deno ?? process.versions.node;
 
   const [storage, ipc, networking] = await Promise.all([
     probeStorage(projectPath),
     probeLocalIpc(),
     checkNetwork ? probeTransports({ serviceOrigin, fetcher, timeoutMs, signal }) : Promise.resolve({
       proxy: detectProxyEnvironment(),
-      https443: 'unknown',
+      https443: /** @type {EndpointCheck} */ ('unknown'),
       httpsGateway: 'unknown',
       webrtcDirect: typeof globalThis.RTCPeerConnection === 'function' ? 'runtime-available' : 'unknown',
       npmRegistry: 'unknown',
@@ -177,6 +195,7 @@ export async function probeCapabilities(/** @type {{ product?: string, execution
 
   const totalMemMb = Math.round(totalmem() / (1024 * 1024));
   const freeMemMb = Math.round(freemem() / (1024 * 1024));
+  /** @type {{ readonly route: string, readonly available: boolean | 'unknown', readonly reason: string }[]} */
   const recommendedRoutes = [];
 
   if (storage.writableProjectPath && storage.atomicRenameAndLock) {
@@ -187,10 +206,11 @@ export async function probeCapabilities(/** @type {{ product?: string, execution
   } else {
     recommendedRoutes.push({ route: 'bounded-local-participant', available: false, reason: 'Project path is not writable or lacks atomic rename.' });
   }
+  const https = networking.https443;
   recommendedRoutes.push({
     route: 'remote-https-mcp-connector',
-    available: networking.https443 === 'unknown' ? 'unknown' : Boolean(/** @type {any} */ (networking.https443)?.reachable),
-    reason: networking.https443 === 'unknown' ? 'Network probe not executed; supply --server with --check-network.' : /** @type {any} */ (networking.https443)?.reachable ? 'HTTPS 443 service origin reachable.' : 'HTTPS 443 service origin unreachable.',
+    available: https === 'unknown' ? 'unknown' : https.reachable,
+    reason: https === 'unknown' ? 'Network probe not executed; supply --server with --check-network.' : https.reachable ? 'HTTPS 443 service origin reachable.' : 'HTTPS 443 service origin unreachable.',
   });
   recommendedRoutes.push({
     route: 'browser-participant',

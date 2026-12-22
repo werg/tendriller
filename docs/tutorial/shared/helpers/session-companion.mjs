@@ -355,11 +355,18 @@ const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength })
 const idSchema = /** @type {const} */ ({ type: 'string', minLength: 1, maxLength: 128 });
 const metaSchema = str(0, 4096);
 const todoItem = {
-  type: 'object',
-  properties: { id: idSchema, title: str(1, 300), state: { type: 'string', enum: [...TODO_STATES] }, estimate: { type: 'number', minimum: 0, maximum: 1000 }, note: str(0, 1000), meta: metaSchema },
+  type: /** @type {const} */ ('object'),
+  properties: { id: idSchema, title: str(1, 300), state: { type: /** @type {const} */ ('string'), enum: [...TODO_STATES] }, estimate: { type: /** @type {const} */ ('number'), minimum: 0, maximum: 1000 }, note: str(0, 1000), meta: metaSchema },
   required: ['id'],
   additionalProperties: false,
 };
+/** @typedef {import('@chronolog/peer-session/browser').ApplicationInputSchema} InputSchema */
+/**
+ * @param {string} action
+ * @param {string} description
+ * @param {Readonly<Record<string, InputSchema>>} properties
+ * @param {readonly string[]} [required]
+ */
 const sessionCommand = (action, description, properties, required = []) => defineCommand({
   description,
   input: { type: 'object', properties, required, additionalProperties: false },
@@ -393,6 +400,10 @@ export const sessionCommands = Object.freeze({
   }),
 });
 
+/**
+ * @param {'pause' | 'resume' | 'stop' | 'status'} action
+ * @param {string} [note]
+ */
 export function controlText(action, note) {
   const base = { pause: 'Please pause after the current step and wait for me.', resume: 'Please resume the work.', stop: 'Please stop: finish the current step safely, then end the work.', status: 'What are you doing right now?' }[action];
   return note ? `${base} ${note}`.slice(0, 8000) : base;
@@ -402,8 +413,41 @@ export function controlText(action, note) {
 const dashboardQueries = ['sessionView', 'agentFeed'].map(query => ({
   topic: SESSION_TOPIC, key: query, input: { query, arguments: null },
 }));
-const dashboard = (result, feed) => ({ ...(result ?? shapeSessionView({})), decisions: askItems(feed) });
+/**
+ * The companion page model: the `sessionView` rows as `shapeSessionView` shapes them, with the
+ * conversation's asks as `decisions`.
+ * @typedef {{ severity?: unknown, file?: unknown, [key: string]: unknown }} SessionItemMeta
+ * @typedef {{ id: string, title: string, state: string, estimate: number, note: string | null, position: number, createdAt: number, doneAt: number | null, removedAt: number | null, updatedAt: number, meta?: SessionItemMeta }} SessionTodo
+ * @typedef {{ id: string, text: string, kind: string, at: number, author: string, meta?: SessionItemMeta }} SessionPoint
+ * @typedef {{ id: string, at: number, kind: string, text: string, detail: string | null, url: string | null, author: string, meta?: SessionItemMeta }} SessionEvent
+ * @typedef {{ id: string, title: string, kind: string, unit: string, updatedAt: number, series: Record<string, [number, number][]> }} SessionChart
+ * @typedef {{ id: string, title: string, kind: string, url: string | null, note: string | null, at: number, meta?: SessionItemMeta }} SessionArtifact
+ * @typedef {{ id: string, ref: { readonly messageAuthor: string, readonly messageOperationId: string }, kind: string, title: string, detail: string | null, options: readonly string[], decision: string | null, note: string | null }} SessionDecision
+ * @typedef {{ text?: string, phase?: string, detail?: string | null, progress?: number | null, author: string, at: number }} SessionStatus
+ * @typedef {object} SessionView
+ * @property {{ title?: string, goal?: string | null, state?: string, host?: string | null, author: string, at: number } | null} session
+ * @property {SessionStatus | null} status
+ * @property {SessionTodo[]} todos
+ * @property {{ done: number, total: number, points: number, totalPoints: number }} progress
+ * @property {{ at: number, remaining: number, scope: number }[]} burndown
+ * @property {SessionPoint[]} points
+ * @property {SessionEvent[]} events
+ * @property {SessionChart[]} charts
+ * @property {SessionArtifact[]} artifacts
+ * @property {SessionDecision[]} decisions
+ * @property {Record<string, unknown>} data
+ * @property {Record<string, { author: string, at: number }>} dataMeta
+ */
+/**
+ * @param {unknown} result The `sessionView` answer.
+ * @param {unknown} feed The `agentFeed` answer.
+ * @returns {SessionView}
+ */
+const dashboard = (result, feed) => ({ .../** @type {Omit<SessionView, 'decisions'>} */ (result ?? shapeSessionView({})), decisions: askItems(/** @type {Parameters<typeof askItems>[0]} */ (feed)) });
 
+/** A captured view or a session, asked by topic. @typedef {{ query(topic: string, input: { query: string, arguments: null }): unknown }} SessionQueryView */
+
+/** @param {SessionQueryView} view */
 export async function deriveSessionView(view) {
   const [summary, feed] = dashboardQueries;
   return dashboard(await view.query(summary.topic, summary.input), await view.query(feed.topic, feed.input));
@@ -411,12 +455,12 @@ export async function deriveSessionView(view) {
 
 /** One bounded reader per attachment. Both dashboard queries see the same pinned revision. */
 export function createSessionReader() {
-  const reader = createTopicReader({
+  const reader = /** @type {ReturnType<typeof createTopicReader<SessionView>>} */ (createTopicReader({
     queries: () => dashboardQueries,
     assemble: (_, values) => dashboard(values.get('sessionView'), values.get('agentFeed')),
-  });
-  return view => view.stateRoot && typeof view.topicLastOpId === 'function'
-    ? reader.derive(view) : deriveSessionView(view);
+  }));
+  return (/** @type {SessionQueryView & Partial<Pick<import('@chronolog/peer-session/browser').TopicReaderView, 'stateRoot' | 'bindingsRoot' | 'authorityRoot' | 'topics' | 'topicLastOpId' | 'queryMany'>>} */ view) => view.stateRoot && typeof view.topicLastOpId === 'function'
+    ? reader.derive(/** @type {Parameters<typeof reader.derive>[0]} */ (/** @type {unknown} */ (view))) : deriveSessionView(view);
 }
 
 export const sessionQueries = Object.freeze({
@@ -440,8 +484,11 @@ export const sessionTopics = Object.freeze({
  * name no other agent and carry no reply from `selfPublicKey`. Each keeps its full
  * `{ author, operationId }` reference for receipts and replies, and the `context`
  * (`{ label, data }`: the card or selection it was asked about) when the page attached one.
+ * @param {Partial<import('./agent-requests.mjs').AgentFeed>} feed
+ * @param {{ selfPublicKey: string }} self
  */
 export function pendingMessages(feed, { selfPublicKey }) {
+  /** @type {Set<string>} */
   const answered = new Set();
   for (const message of feed.messages ?? []) {
     if (message.author === selfPublicKey && message.inReplyTo) answered.add(`${message.inReplyTo.author}:${message.inReplyTo.operationId}`);
@@ -461,20 +508,32 @@ export function pendingMessages(feed, { selfPublicKey }) {
 }
 
 const slugId = (prefix = 'x') => `${prefix}-${globalThis.crypto.randomUUID().slice(0, 12)}`;
-const operation = name => `${name}-${globalThis.crypto.randomUUID()}`;
+const operation = (/** @type {string} */ name) => `${name}-${globalThis.crypto.randomUUID()}`;
 
 /**
  * The agent-side API over any session that runs this domain: an attached page session
  * (`tendril` attach, `attachPage`) or a native page session (`openNativePage`). Every call signs one
  * operation with a fresh operation ID and resolves once it is stored locally.
  * `metrics.push` batches points and writes at most one operation per `flushMs`.
- * @param {any} session
- * @param {{ flushMs?: number, now?: (...args: any[]) => any }} [options]
+ * @template [Op=unknown] What the session's `command` answers: the stored operation.
+ * @param {{
+ *   command(name: string, input: unknown, options: { operationId: string }): Promise<Op>,
+ *   query(name: string, input: null): PromiseLike<unknown> | unknown,
+ *   readonly identity: { readonly publicKey: string },
+ * }} session
+ * @param {{ flushMs?: number, now?: () => number }} [options]
  */
 export function createCompanion(session, { flushMs = 5_000, now = () => Date.now() } = {}) {
-  const submit = (name, input, options = {}) => session.command(name, input, { operationId: options.operationId ?? operation(name) });
+  /** @typedef {import('./agent-requests.mjs').AgentFeed} AgentFeed */
+  /** @typedef {{ id?: string, title?: string, state?: string, estimate?: number, note?: string, meta?: unknown }} TodoInput */
+  /** @typedef {Pick<import('./agent-requests.mjs').AgentMessage, 'author' | 'operationId'>} MessageRef */
+  /** @typedef {{ title?: string, kind?: string, unit?: string }} ChartMeta */
+  const submit = (/** @type {string} */ name, /** @type {unknown} */ input, /** @type {{ operationId?: string }} */ options = {}) => session.command(name, input, { operationId: options.operationId ?? operation(name) });
+  /** @type {Map<string, { meta: ChartMeta, series: Map<string, [number, number][]> }>} */
   const buffered = new Map(); // chart -> { meta, series: Map<name, points[]> }
-  let timer = null, flushing = Promise.resolve();
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let timer = null;
+  let flushing = Promise.resolve();
   const flush = async () => {
     if (timer) { clearTimeout(timer); timer = null; }
     const batches = [...buffered.entries()];
@@ -487,8 +546,8 @@ export function createCompanion(session, { flushMs = 5_000, now = () => Date.now
     flushing = run.catch(() => {});
     return run;
   };
-  const enqueue = (chart, meta, name, points) => {
-    const entry = buffered.get(chart) ?? { meta: {}, series: new Map() };
+  const enqueue = (/** @type {string} */ chart, /** @type {ChartMeta} */ meta, /** @type {string} */ name, /** @type {[number, number][]} */ points) => {
+    const entry = buffered.get(chart) ?? { meta: {}, series: /** @type {Map<string, [number, number][]>} */ (new Map()) };
     Object.assign(entry.meta, meta);
     const list = entry.series.get(name) ?? [];
     list.push(...points);
@@ -498,82 +557,82 @@ export function createCompanion(session, { flushMs = 5_000, now = () => Date.now
     if (flushMs <= 0) return flush();
     return Promise.resolve();
   };
-  const encodeMeta = meta => meta === undefined ? undefined : (meta === null ? '' : typeof meta === 'string' ? meta : JSON.stringify(meta));
+  const encodeMeta = (/** @type {unknown} */ meta) => meta === undefined ? undefined : (meta === null ? '' : typeof meta === 'string' ? meta : JSON.stringify(meta));
   return Object.freeze({
     /**
-     * @param {any} text
-     * @param {{ phase?: any, detail?: any, progress?: any }} [options]
+     * @param {string} text
+     * @param {{ phase?: string, detail?: string, progress?: number | null }} [options]
      */
     status: (text, { phase, detail, progress } = {}) => submit('setStatus', { text, ...(phase ? { phase } : {}), ...(detail ? { detail } : {}), ...(progress === undefined ? {} : { progress }) }),
-    session: input => submit('setSession', input),
+    session: (/** @type {{ title?: string, goal?: string, state?: string, host?: string, repo?: string }} */ input) => submit('setSession', input),
     todos: Object.freeze({
-      set: items => submit('setTodos', { items: items.map((item, index) => typeof item === 'string' ? { id: `t${index + 1}`, title: item } : { ...item, ...(item.meta !== undefined ? { meta: encodeMeta(item.meta) } : {}) }) }),
+      set: (/** @type {readonly (string | TodoInput)[]} */ items) => submit('setTodos', { items: items.map((item, index) => typeof item === 'string' ? { id: `t${index + 1}`, title: item } : { ...item, ...(item.meta !== undefined ? { meta: encodeMeta(item.meta) } : {}) }) }),
       /**
-       * @param {any} title
-       * @param {{ id?: any, estimate?: any, note?: any, state?: any, meta?: any }} [options]
+       * @param {string} title
+       * @param {TodoInput} [options]
        */
       add: (title, { id = slugId('t'), estimate, note, state, meta } = {}) => submit('upsertTodo', { id, title, ...(estimate === undefined ? {} : { estimate }), ...(note ? { note } : {}), ...(state ? { state } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }).then(op => ({ id, op })),
-      update: (id, patch) => submit('upsertTodo', { id, ...patch, ...(patch?.meta !== undefined ? { meta: encodeMeta(patch.meta) } : {}) }),
-      start: id => submit('upsertTodo', { id, state: 'active' }),
-      done: id => submit('upsertTodo', { id, state: 'done' }),
-      remove: id => submit('removeTodo', { id }),
+      update: (/** @type {string} */ id, /** @type {TodoInput} */ patch) => submit('upsertTodo', { id, ...patch, ...(patch?.meta !== undefined ? { meta: encodeMeta(patch.meta) } : {}) }),
+      start: (/** @type {string} */ id) => submit('upsertTodo', { id, state: 'active' }),
+      done: (/** @type {string} */ id) => submit('upsertTodo', { id, state: 'done' }),
+      remove: (/** @type {string} */ id) => submit('removeTodo', { id }),
     }),
     notes: Object.freeze({
       /**
-       * @param {any} text
-       * @param {{ kind?: string, id?: any, meta?: any }} [options]
+       * @param {string} text
+       * @param {{ kind?: string, id?: string, meta?: unknown }} [options]
        */
       keyPoint: (text, { kind = 'note', id = slugId('p'), meta } = {}) => submit('addPoint', { id, text, kind, ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
-      remove: id => submit('removePoint', { id }),
+      remove: (/** @type {string} */ id) => submit('removePoint', { id }),
     }),
     log: Object.freeze({
       /**
-       * @param {any} text
-       * @param {{ kind?: string, detail?: any, url?: any, meta?: any }} [options]
+       * @param {string} text
+       * @param {{ kind?: string, detail?: string, url?: string, meta?: unknown }} [options]
        */
       event: (text, { kind = 'info', detail, url, meta } = {}) => submit('logEvent', { text, kind, ...(detail ? { detail } : {}), ...(url ? { url } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
     }),
     data: Object.freeze({
-      set: (key, value) => submit('setData', { key, json: JSON.stringify(value) }),
-      delete: key => submit('deleteData', { key }),
+      set: (/** @type {string} */ key, /** @type {unknown} */ value) => submit('setData', { key, json: JSON.stringify(value) }),
+      delete: (/** @type {string} */ key) => submit('deleteData', { key }),
     }),
     metrics: Object.freeze({
       // One chart per metric (`machine.<name>`), so each keeps its own unit.
       /**
-       * @param {any} name
-       * @param {any} value
-       * @param {{ at?: any, unit?: any, group?: string }} [options]
+       * @param {string} name
+       * @param {number} value
+       * @param {{ at?: number, unit?: string, group?: string }} [options]
        */
       push: (name, value, { at = now(), unit, group = 'machine' } = {}) => enqueue(`${group}.${name}`, { title: name, kind: 'line', ...(unit === undefined ? {} : { unit }) }, name, [[at, value]]),
       flush,
     }),
     chart: Object.freeze({
       /**
-       * @param {any} chart
-       * @param {any} name
-       * @param {any} points
-       * @param {{ title?: any, kind?: any, unit?: any }} [options]
+       * @param {string} chart
+       * @param {string} name
+       * @param {readonly (readonly [number, number])[]} points
+       * @param {ChartMeta} [options]
        */
       series: (chart, name, points, { title, kind, unit } = {}) => submit('pushSeries', { chart, ...(title ? { title } : {}), ...(kind ? { kind } : {}), ...(unit === undefined ? {} : { unit }), series: [{ name, points }] }),
-      remove: chart => submit('removeChart', { chart }),
+      remove: (/** @type {string} */ chart) => submit('removeChart', { chart }),
     }),
     /**
-     * @param {any} title
-     * @param {{ url?: any, kind?: string, note?: any, id?: any, meta?: any }} [options]
+     * @param {string} title
+     * @param {{ url?: string, kind?: string, note?: string, id?: string, meta?: unknown }} [options]
      */
     artifact: (title, { url, kind = 'link', note, id = slugId('a'), meta } = {}) => submit('addArtifact', { id, title, kind, ...(url ? { url } : {}), ...(note ? { note } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
-    ask: (title, options = {}) => askPeople(submit, 'question', title, { id: slugId('q'), ...options }),
-    approval: (title, options = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),
-    async view() { return (await session.query('sessionView', null)).value; },
+    ask: (/** @type {string} */ title, /** @type {Parameters<typeof askPeople>[3]} */ options = {}) => askPeople(submit, 'question', title, { id: slugId('q'), ...options }),
+    approval: (/** @type {string} */ title, /** @type {Parameters<typeof askPeople>[3]} */ options = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),
+    async view() { return /** @type {{ value: Omit<SessionView, 'decisions'> }} */ (await session.query('sessionView', null)).value; },
     async inbox() {
-      const feed = (await session.query('agentFeed', null)).value;
+      const feed = /** @type {{ value: AgentFeed }} */ (await session.query('agentFeed', null)).value;
       return pendingMessages(feed, { selfPublicKey: session.identity.publicKey });
     },
     /** Answer one page message: a durable reply whose `inReplyTo` names the whole original reference. */
-    reply: (message, text) => submit('agentMessage', { channel: 'chat', to: [], text, inReplyTo: { author: message.author, operationId: message.operationId } }),
-    receipt: (message, state = 'seen', runId = 'session') => submit('agentReceipt', { messageAuthor: message.author, messageOperationId: message.operationId, runId, state }),
-    say: text => submit('agentMessage', { channel: 'chat', to: [], text, expectReply: false }),
+    reply: (/** @type {MessageRef} */ message, /** @type {string} */ text) => submit('agentMessage', { channel: 'chat', to: [], text, inReplyTo: { author: message.author, operationId: message.operationId } }),
+    receipt: (/** @type {MessageRef} */ message, /** @type {'seen' | 'thinking' | 'done' | 'error'} */ state = 'seen', runId = 'session') => submit('agentReceipt', { messageAuthor: message.author, messageOperationId: message.operationId, runId, state }),
+    say: (/** @type {string} */ text) => submit('agentMessage', { channel: 'chat', to: [], text, expectReply: false }),
   });
 }
 
-export const readAgentFeed = view => readPipeAgentFeed(view, { topic: SESSION_TOPIC });
+export const readAgentFeed = (/** @type {Parameters<typeof readPipeAgentFeed>[0]} */ view) => readPipeAgentFeed(view, { topic: SESSION_TOPIC });

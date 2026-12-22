@@ -15,7 +15,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [base, ceiling, emptyRuns] = values.map(Number);
     console.log(suggestCadence({ base, ceiling, emptyRuns }));
   } catch (error) {
-    console.error(error.message);
+    console.error(/** @type {Error} */ (error).message);
     process.exitCode = 64;
   }
 }

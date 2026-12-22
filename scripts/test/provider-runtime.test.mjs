@@ -14,7 +14,7 @@ test('a device wakes only the shared processes it shows or owns', async () => {
   assert.deepEqual(Object.keys(here).sort(), ['account', 'job', 'mine', 'shown'], 'another person\'s background process is not run here');
   assert.deepEqual(Object.keys(wakeableHere(procs, { publicKeyHex: 'k-guest' })), [], 'a visitor with no window open runs nothing');
   const woken = [];
-  const lane = processScheduler({ dispatch: args => woken.push(args.pid), onError: assert.fail, set: /** @type {any} */ (() => 0), clear: () => {} });
+  const lane = processScheduler({ dispatch: args => woken.push(args.pid), onError: assert.fail, set: () => 0, clear: () => {} });
   lane.update(wakeableHere(procs, { shown: new Set(), publicKeyHex: 'k-guest' }));
   await Promise.resolve();
   await Promise.resolve();
@@ -42,7 +42,7 @@ test('autonomous continuations sleep, fence replacements and resume exactly once
     dispatch: (args) => calls.push(args),
     now: () => now,
     onError: assert.fail,
-    set: /** @type {any} */ ((cb, ms) => {
+    set: ((cb, ms) => {
       timer = { cb, ms };
     }),
     clear: () => {
@@ -122,12 +122,12 @@ test('a refused wake is tried again on the next tick, and a closed scheduler tri
       if (refuse) throw new Error('deadline_not_due');
     },
     onError: (error) => errors.push(error.message),
-    set: /** @type {any} */ ((cb, ms) => {
+    set: ((cb, ms) => {
       const timer = { cb, ms, cleared: false };
       timers.push(timer);
       return timer;
     }),
-    clear: (timer) => {
+    clear: (/** @type {any} one of `set`'s fake timers */ timer) => {
       if (timer) timer.cleared = true;
     },
     retryMs: 250,

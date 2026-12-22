@@ -45,10 +45,10 @@ export async function run(configPath, directory) {
   let lock;
   try { lock = openSync(lockPath, 'wx', 0o600); }
   catch (e) {
-    if (e.code !== 'EEXIST') throw e;
+    if (/** @type {NodeJS.ErrnoException} */ (e).code !== 'EEXIST') throw e;
     const pid = privateJSON(lockPath).pid;
     try { process.kill(pid, 0); throw Error('RUNNER_ALREADY_ACTIVE'); }
-    catch (error) { if (error.code !== 'ESRCH') throw error; }
+    catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ESRCH') throw error; }
     unlinkSync(lockPath); lock = openSync(lockPath, 'wx', 0o600);
   }
   const { writeFileSync } = await import('node:fs'); writeFileSync(lock, JSON.stringify({ pid: process.pid })); closeSync(lock);
@@ -66,7 +66,7 @@ export async function run(configPath, directory) {
     if (record(s, event)) { boundary.activity(); persist(); }
   };
   try {
-    try { s = privateJSON(checkpoint); } catch (e) { if (e.code !== 'ENOENT') throw e; s = newState(c); }
+    try { s = privateJSON(checkpoint); } catch (e) { if (/** @type {NodeJS.ErrnoException} */ (e).code !== 'ENOENT') throw e; s = newState(c); }
     if (s.configHash !== digest(JSON.stringify(c))) throw Error('CONFIG_CHANGED_USE_NEW_RUN_DIRECTORY');
     if (s.status === 'complete') return;
     if (s.segments.some(x => !x.endedAt)) {

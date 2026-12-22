@@ -5,6 +5,7 @@ import { BOOLEAN, parseArgs } from '../lib/args.mjs';
 import { usePortableBuild } from '../lib/sandbox-build.mjs';
 import { importWasmOsModule, resolveWasmArtifact } from '../lib/wasm-os-runtime.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -84,10 +85,16 @@ test('CLI --sandbox flag is a boolean switch and in-log Oxc Wasm build works on 
     await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
     await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
 
-    const countBefore = /** @type {any} */ ((await app.history(/** @type {any} */ ('app')))).length;
+    const committed = async () => {
+      const history = await app.history({ limit: 1000 });
+      assert.equal(history.more, false, 'one page holds every command');
+      return history.commands.length;
+    };
+    const countBefore = await committed();
+    assert.ok(countBefore > 0, 'the setup above committed commands');
 
     // 2. Ephemeral in-log build (preview: true) inside the private page's own Chronolog
-    const built = /** @type {any} */ (await buildPageOnSandbox(app, {
+    const built = (await buildPageOnSandbox(app, {
       topic: 'os/dev',
       domain: 'app',
       pageDir: '/mnt/src',
@@ -102,7 +109,7 @@ test('CLI --sandbox flag is a boolean switch and in-log Oxc Wasm build works on 
     assert.equal(built.lint?.ok, true);
     assert.ok(built.treeRoot.startsWith('cas:sha256-'));
     // Ephemeral preview commits ZERO facts to the private log!
-    assert.equal(/** @type {any} */ ((await app.history(/** @type {any} */ ('app')))).length, countBefore, 'preview: true must commit zero facts');
+    assert.equal(await committed(), countBefore, 'preview: true must commit zero facts');
 
     const byPath = new Map(built.entries.map(e => [e.path, decoder.decode(e.bytes)]));
     assert.ok(byPath.get('page.mjs')?.includes('./helper.mjs'));
@@ -110,7 +117,7 @@ test('CLI --sandbox flag is a boolean switch and in-log Oxc Wasm build works on 
     assert.ok(!byPath.get('page.mjs')?.includes(': string'));
 
     // 3. Package as zero-esbuild two-layer encrypted release
-    const packaged = await packageEncryptedSandboxBuild(/** @type {any} */ (built), {
+    const packaged = await packageEncryptedSandboxBuild(built, {
       configuration: { applicationId: 'app-priv-1', page_url: 'https://priv.example/', params: { secretNote: 'top-secret' } },
       params: { title: 'Private Workspace', secretNote: 'top-secret' },
       pageName: 'Private Workspace',
@@ -199,7 +206,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     }],
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
-  const app = /** @type {any} */ (await LogApplicationSession.open({
+  const app = await LogApplicationSession.open({
     genesis,
     identity: owner,
     host,
@@ -207,7 +214,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: false },
     jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
-  }));
+  });
 
   try {
     app.session.setGroupKey(groupId, 1, epochKey);
@@ -221,14 +228,18 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
 
     // 1. Seed initial private source commit via createSourceRepo (sealed private content).
     const { putSourceObjects } = await import('../../../session/log-source.mjs');
-    app.extensions = {
-      async call(name, args = []) {
+    const owner = Object.assign(app, { extensions: {
+      async call(/** @type {string} */ name, /** @type {unknown[]} */ args = []) {
         if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
-        if (name === 'source.put') return /** @type {any} */ (putSourceObjects)(app, ...args);
+        if (name === 'source.put') {
+          const rest = /** @type {Parameters<typeof putSourceObjects> extends [unknown, ...infer Rest] ? Rest : never} */ (args);
+          return putSourceObjects(app, ...rest);
+        }
         throw new Error(`Unexpected extension call: ${name}`);
       },
-    };
-    const repo = createSourceRepo(/** @type {any} */ (app));
+    } });
+    // A raw application session: its key is bytes, which only the source repo's recovery reads use.
+    const repo = createSourceRepo(/** @type {any} deliberately the raw session, whose key is bytes where the repo types hex */ (owner));
     await repo.commit({
       ref: 'refs/heads/main',
       message: 'Initial private source',
@@ -260,15 +271,21 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     // 4. Verify `chronolog/source` received an encrypted private-content commit with the updated file.
     const { files: afterFiles } = await repo.readAllFiles('refs/heads/main');
     assert.ok(decoder.decode(afterFiles.get('page.tsx').bytes).includes('hello-v2-from-private-os'));
-    const summary = /** @type {any} */ (await app.query('source', { kind: 'summary' }));
-    const commitsRes = /** @type {any} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
+    const summary = /** @type {{ head: string }} */ (await app.query('source', { kind: 'summary' }));
+    const commitsRes = /** @type {{ commits?: { treeRef?: { profile?: string, id?: string } }[] }} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
     const headCommit = commitsRes?.commits?.[0];
     assert.equal(headCommit?.treeRef?.profile, 'authored-content-v1', `Expected sealed authored-content-v1 treeRef, got: ${JSON.stringify(headCommit?.treeRef)}`);
     assert.ok(typeof headCommit?.treeRef?.id === 'string' && headCommit.treeRef.id.length === 64, 'Expected PrivateContentReference id');
 
     // 5. Build directly from `/src` (pageDir: 'auto', ZERO `sourceFiles` staging!) on an ephemeral branch.
-    const countBeforeBuild = /** @type {any} */ ((await app.history(/** @type {any} */ ('app')))).length;
-    const built = /** @type {any} */ (await buildPageOnSandbox(app, {
+    const committed = async () => {
+      const history = await app.history({ limit: 1000 });
+      assert.equal(history.more, false, 'one page holds every command');
+      return history.commands.length;
+    };
+    const countBeforeBuild = await committed();
+    assert.ok(countBeforeBuild > 0, 'the setup above committed commands');
+    const built = (await buildPageOnSandbox(app, {
       topic: 'os/dev',
       domain: 'app',
       pageDir: 'auto',
@@ -278,12 +295,12 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
       lint: true,
     }));
     assert.equal(built.ok, true, `Expected /src auto build ok, got: ${JSON.stringify(built)}`);
-    assert.equal(/** @type {any} */ ((await app.history(/** @type {any} */ ('app')))).length, countBeforeBuild, 'preview: true build must commit zero facts');
+    assert.equal(await committed(), countBeforeBuild, 'preview: true build must commit zero facts');
     const builtPage = decoder.decode(built.entries.find(e => e.path === 'page.mjs')?.bytes ?? new Uint8Array());
     assert.ok(builtPage.includes('hello-v2-from-private-os'), `Built page.mjs should reflect live /src edit: ${builtPage}`);
 
     // 6. Publish sealed encrypted release and verify decrypted bundle serves the live `/src` edit.
-    delete app.extensions;
+    Reflect.deleteProperty(app, 'extensions');
     const pub = await publishSandboxBuild({
       request: async () => ({ ok: true }),
       session: app,
@@ -307,18 +324,18 @@ test('usePortableBuild skips manifests declaring extra compiled modules (e.g. de
   try {
     writeFileSync(join(dir, 'domain.mjs'), 'export const definition = {};\n');
     const base = {
-      mode: 'bundle',
+      mode: /** @type {const} */ ('bundle'),
       source: {
-        kind: 'instance',
+        kind: /** @type {const} */ ('instance'),
         directory: dir,
-        manifest: { entry: 'page.mjs', worker: { derive: 'submitters' } },
+        manifest: { entry: 'page.mjs', worker: { derive: /** @type {const} */ ('submitters') } },
       },
     };
-    assert.equal(usePortableBuild(base), true);
-    assert.equal(usePortableBuild({
+    assert.equal(usePortableBuild(fake(base)), true);
+    assert.equal(usePortableBuild(fake({
       ...base,
       source: { ...base.source, manifest: { ...base.source.manifest, modules: ['sim', 'worker-extensions.mjs'] } },
-    }), false);
+    })), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

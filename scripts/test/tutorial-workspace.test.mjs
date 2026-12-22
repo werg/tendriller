@@ -38,7 +38,7 @@ async function kit(t) {
 }
 
 /** The page context `tendril agent run` hands a page module, over a fixture host. */
-async function pageContext(directory, slug, /** @type {any} */ { signal, requests = [] } = {}) {
+async function pageContext(directory, slug, /** @type {{ signal?: AbortSignal, requests?: unknown[] }} */ { signal, requests = [] } = {}) {
   const { openSharedSigner, savePrivateJson } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/workspace.mjs')).href);
   const privateDir = join(directory, '.tendriller/pages', PAGE), identity = join(directory, '.tendriller/agent/signing-key.json');
   await mkdir(privateDir, { recursive: true, mode: 0o700 });
@@ -54,11 +54,11 @@ async function pageContext(directory, slug, /** @type {any} */ { signal, request
       if (path === '/log/page') return { logId: null, issuerPublicKeyHex: 'ab'.repeat(1952), anchorKeyHex: 'ab'.repeat(1952), finality: 'host', accountId: null, role: null, mayCreate: true };
       return { proposed: 'd'.repeat(64), reviewUrl: 'https://service.test/review', approved: false, applicationId: '74'.repeat(32) };
     },
-    socket() { const /** @type {any} */ socket = new EventTarget(); socket.readyState = 1; socket.close = () => { socket.readyState = 3; socket.dispatchEvent(Object.assign(new Event('close'), { code: 1000 })); }; queueMicrotask(() => socket.dispatchEvent(new Event('open'))); return socket; },
+    socket() { const socket = Object.assign(new EventTarget(), { readyState: 1, close: () => {} }); socket.close = () => { socket.readyState = 3; socket.dispatchEvent(Object.assign(new Event('close'), { code: 1000 })); }; queueMicrotask(() => socket.dispatchEvent(new Event('open'))); return socket; },
   };
   const read = async (name, optional = false) => {
     try { return JSON.parse(await readFile(join(privateDir, name), 'utf8')); }
-    catch (error) { if (optional && error.code === 'ENOENT') return null; throw error; }
+    catch (error) { if (optional && /** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return null; throw error; }
   };
   return { reports, context: { workspace: directory, service: 'https://service.test', agent: { id: AGENT, handle: 'laptop', bio: '' },
     page: { id: PAGE, slug, name: 'Field notes', applicationId: '74'.repeat(32), pageUrl: `https://${PAGE}.pages.test/s/${'e'.repeat(26)}/`,
@@ -185,9 +185,9 @@ test('page:new requires an empty page folder and open readiness, then copies its
   assert.equal(created.agent.id, AGENT);
   const npm = args => run('npm', ['run', '--silent', ...args], { cwd: directory, env: kitEnv });
   await mkdir(join(directory, 'pages/kept'), { recursive: true }); await writeFile(join(directory, 'pages/kept/notes.txt'), 'retained');
-  await assert.rejects(npm(['page:new', '--', 'kept']), (/** @type {any} */ error) => /page_folder_not_empty/.test(error.stderr) && /"notes.txt"/.test(error.stderr) && error.stdout === '');
+  await assert.rejects(npm(['page:new', '--', 'kept']), (/** @type {Error & { stderr?: string, stdout?: string }} */ error) => /page_folder_not_empty/.test(error.stderr) && /"notes.txt"/.test(error.stderr) && error.stdout === '');
   fake.pause();
-  await assert.rejects(npm(['page:new', '--', 'notes']), (/** @type {any} */ error) => /creation_paused/.test(error.stderr));
+  await assert.rejects(npm(['page:new', '--', 'notes']), (/** @type {Error & { stderr?: string }} */ error) => /creation_paused/.test(error.stderr));
   assert(!fake.calls.some(([method, path]) => method === 'POST' && path === '/api/agent/pages'), 'no page before readiness');
   await assert.rejects(access(join(directory, 'pages/notes/domain.mjs')), { code: 'ENOENT' });
   const fresh = await host(t);
@@ -207,5 +207,5 @@ test('page:new requires an empty page folder and open readiness, then copies its
   assert.equal(resumed.resumed, true);
   assert.equal(fresh.calls.filter(([method, path]) => method === 'POST' && path === '/api/agent/pages').length, 1, 'a retry never creates a second page');
   await assert.rejects(run(process.execPath, ['setup.mjs', 'unknown', 'notes'], { cwd: directory, env: kitEnv }),
-    (/** @type {any} */ error) => error.code !== 0 && /Use new, init/.test(error.stderr) && error.stdout === '');
+    (/** @type {Error & { code?: number, stderr?: string, stdout?: string }} */ error) => error.code !== 0 && /Use new, init/.test(error.stderr) && error.stdout === '');
 });

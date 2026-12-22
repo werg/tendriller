@@ -1,7 +1,6 @@
 import { defineApplication, defineCommand, defineQuery, MLDSA65_PUBLIC_KEY_BYTES } from '@chronolog/peer-session/browser';
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { DEFAULT_EMBED_DIMS, HYBRID_MEMORY_REDUCER_SOURCE } from '@tendriller/kit/helpers/hybrid-memory';
-import { PRIVATE_GROUPS_TOPIC, privateGroupsTopic } from '@tendriller/kit/helpers/private-rows';
 
 const idSchema = { type: 'string', minLength: 1, maxLength: 128 };
 const signerKeySchema = { type: 'string', minLength: MLDSA65_PUBLIC_KEY_BYTES * 2, maxLength: MLDSA65_PUBLIC_KEY_BYTES * 2 };
@@ -115,7 +114,6 @@ export const topics = Object.freeze({
   memory: Object.freeze({ module: '@app/memory' }),
   // The declared owner-only key group keeps this topic on the owner's devices.
   personal: Object.freeze({ module: '@app/memory' }),
-  [PRIVATE_GROUPS_TOPIC]: privateGroupsTopic,
 });
 // Its declared key groups, as template.json declares them (the page's Worker creates a browser-first log with them)
 export const groups = Object.freeze({ personal: Object.freeze({ members: ['owner'], agents: false, topics: ['personal'] }) });

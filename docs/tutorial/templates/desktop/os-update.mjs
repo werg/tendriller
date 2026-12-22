@@ -9,9 +9,10 @@ const OS_TOPIC = 'os/desktop';
 /** What starts the device that installs the update. */
 export const OS_UPDATE_COMMAND = 'tendril agent run';
 const LATER = 'chronolog-desktop.os-update-later';
+/** @type {Promise<{ image?: unknown } | null> | undefined} */
 let shipped;
 
-export async function osUpdateAvailable(session) {
+export async function osUpdateAvailable(/** @type {{ readView(): Promise<import('@chronolog/wasm-os/shapes').TopicReader> }} */ session) {
   shipped ??= fetchRelease('./os-image.json', import.meta.url)
     .then(response => response.ok ? response.json() : null).catch(() => null);
   const image = (await shipped)?.image;
@@ -27,9 +28,18 @@ export async function osUpdateAvailable(session) {
  * and after "Later" until this tab reloads. The popover explains the update and copies the command
  * that installs it. Returns `{ set(available) }`.
  */
+/**
+ * @param {{ button?: HTMLElement | null, pop?: HTMLElement | null, doc?: Document, clipboard?: Pick<Clipboard, 'writeText'>, storage?: Pick<Storage, 'getItem' | 'setItem'> }} options
+ */
 export function mountOsUpdate({ button, pop, doc = document, clipboard = globalThis.navigator?.clipboard, storage = globalThis.sessionStorage }) {
-  if (!button || !pop) return { set() {} };
+  if (!button || !pop) return { set(/** @type {unknown} */ _available) {} };
   const later = () => { try { return storage?.getItem(LATER) === '1'; } catch { return false; } };
+  /**
+   * @template {keyof HTMLElementTagNameMap} K
+   * @param {K} tag
+   * @param {Partial<HTMLElementTagNameMap[K]>} [props]
+   * @param {(Node | string)[]} children
+   */
   const make = (tag, props = {}, ...children) => {
     const node = Object.assign(doc.createElement(tag), props);
     node.append(...children);
@@ -60,7 +70,7 @@ export function mountOsUpdate({ button, pop, doc = document, clipboard = globalT
     status,
   );
   return {
-    set(available) {
+    set(/** @type {unknown} */ available) {
       button.hidden = !available || later();
       if (button.hidden) try { pop.hidePopover?.(); } catch { /* Not open */ }
     },

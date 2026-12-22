@@ -4,6 +4,12 @@
  * - `chronolog-view/v1`: declarative native HTML widget tree (metrics, tables, diffs, SVG, forms, buttons)
  */
 
+/**
+ * A widget of a view. Fields other than `type` depend on it; the renderer checks each one it reads.
+ * @typedef {{ readonly type: string, readonly children?: readonly ViewNode[], readonly [field: string]: unknown }} ViewNode
+ */
+/** @typedef {{ readonly format: 'chronolog-view/v1', readonly root: ViewNode, readonly [field: string]: unknown }} ChronologView */
+
 export const VIEW_PROTOCOL_FORMAT = 'chronolog-view/v1';
 
 export const VIEW_NODE_TYPES = Object.freeze(new Set([
@@ -30,32 +36,36 @@ const MAX_VIEW_DEPTH = 16;
 const MAX_VIEW_NODES = 400;
 const MAX_STRING_BYTES = 128 * 1024;
 
+/** Whether `value` is a view with a known root widget (its children are not checked). @param {unknown} value @returns {value is ChronologView} */
 export function isChronologView(value) {
+  if (!value || typeof value !== 'object') return false;
+  const { format, root } = /** @type {{ format?: unknown, root?: { type?: unknown } | null }} */ (value);
   return Boolean(
-    value &&
-    typeof value === 'object' &&
-    value.format === VIEW_PROTOCOL_FORMAT &&
-    value.root &&
-    typeof value.root === 'object' &&
-    VIEW_NODE_TYPES.has(value.root.type),
+    format === VIEW_PROTOCOL_FORMAT &&
+    root &&
+    typeof root === 'object' &&
+    VIEW_NODE_TYPES.has(/** @type {string} */ (root.type)),
   );
 }
 
-/** Validate a `chronolog-view/v1` payload within safe rendering bounds. */
+/** Validate a `chronolog-view/v1` payload within safe rendering bounds. @param {unknown} doc @returns {{ ok: true, nodeCount: number } | { ok: false, error: string }} */
 export function validateChronologView(doc) {
   if (!isChronologView(doc)) {
     return { ok: false, error: `Expected object with format="${VIEW_PROTOCOL_FORMAT}" and valid root node` };
   }
   let count = 0;
-  const checkNode = (node, depth) => {
-    if (!node || typeof node !== 'object') return 'Node must be an object';
+  /** @param {unknown} value @param {number} depth @returns {string | null} */
+  const checkNode = (value, depth) => {
+    if (!value || typeof value !== 'object') return 'Node must be an object';
+    const node = /** @type {{ readonly [field: string]: unknown }} */ (value);
     if (depth > MAX_VIEW_DEPTH) return 'View tree exceeds maximum nesting depth';
     if (++count > MAX_VIEW_NODES) return 'View tree exceeds maximum node count';
     if (typeof node.type !== 'string' || !VIEW_NODE_TYPES.has(node.type)) {
       return `Unsupported view node type: ${String(node.type)}`;
     }
     for (const key of ['text', 'title', 'code', 'markdown', 'svg', 'diff', 'label']) {
-      if (node[key] !== undefined && typeof node[key] === 'string' && node[key].length > MAX_STRING_BYTES) {
+      const text = node[key];
+      if (typeof text === 'string' && text.length > MAX_STRING_BYTES) {
         return `Field "${key}" exceeds maximum string size`;
       }
     }
@@ -71,7 +81,7 @@ export function validateChronologView(doc) {
   return err ? { ok: false, error: err } : { ok: true, nodeCount: count };
 }
 
-/** Extract a `chronolog-view/v1` JSON object from tool stdout or a `proc.frame`. */
+/** Extract a `chronolog-view/v1` JSON object from tool stdout or a `proc.frame`. @param {unknown} raw @returns {ChronologView | null} */
 export function parseChronologViewFromOutput(raw) {
   if (isChronologView(raw)) return raw;
   if (typeof raw !== 'string') return null;

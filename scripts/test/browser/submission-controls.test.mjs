@@ -6,7 +6,7 @@ import { chromium } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
 
 // Globals of the page under test, named only inside page.evaluate callbacks.
-/** @type {any} */
+
 var controls, Example, release;
 
 // The documented multi-control wiring runs against the starter's actual submission state: eligibility follows

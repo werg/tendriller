@@ -11,7 +11,7 @@ function fixture() {
   const version = '1.2.3-rc.4', source = 'a'.repeat(40), tree = 'b'.repeat(40), runtime = 'c'.repeat(64);
   const base = `https://github.com/werg/tendriller/releases/download/source-${source}`;
   const bytes = new Map(), overrides = new Map(), calls = [];
-  const artifact = (role, file, content = `public ${role} bytes`) => {
+  const artifact = (/** @type {string} */ role, /** @type {string} */ file, /** @type {string | Buffer} */ content = `public ${role} bytes`) => {
     const value = Buffer.isBuffer(content) ? content : Buffer.from(content); bytes.set(file, value);
     return { role, file, url: `${base}/${file}`, sha256: hash(value), size: value.length,
       type: file.endsWith('.tgz') ? 'application/gzip' : 'application/json' };
@@ -29,7 +29,7 @@ function fixture() {
   const manifest = { format: 'tendriller-core-release', version, contract: 3, source_commit: source,
     source_tree: tree, runtime, composition: { id: composition.id, file: 'composition.json' },
     first_app: firstApp,
-    artifacts: [...components, artifact('composition', 'composition.json', /** @type {any} */ (json(composition))),
+    artifacts: [...components, artifact('composition', 'composition.json', json(composition)),
       artifact('first-app', `tendriller-first-app-${version}.tgz`),
       artifact('core-provenance', 'provenance.json'), artifact('tools-provenance', 'tools-manifest.json'), artifact('plugin', 'tendriller-chatgpt-plugin.zip')] };
   const expected = { sourceCommit: source, coreRelease: version, runtimeId: runtime,
@@ -102,7 +102,7 @@ test('source, version, runtime and composition must match expected artifact-job 
     ['runtime', manifest => { manifest.runtime = 'e'.repeat(64); }],
     ['composition', manifest => { manifest.composition.id = 'e'.repeat(64); }],
   ])) await t.test(name, async () => {
-    const /** @type {any} */ f = fixture(); change(f.manifest); f.saveManifest();
+    const f = fixture(); change(f.manifest); f.saveManifest();
     await assert.rejects(f.check(), { code: 'release_identity_mismatch' });
   });
 });
@@ -258,7 +258,7 @@ test('numeric browser/Node timeout codes retain a scoped release download error'
   for (const fetcher of [async () => { throw failure(); },
     async () => new Response(new ReadableStream({ start(controller) { controller.error(failure()); } }))]) {
     await assert.rejects(readPublishedManifest('a'.repeat(40), { fetcher }),
-      (/** @type {any} */ error) => error.code === 'release_download_failed' && !error.message.includes('private transport diagnostic'));
+      (/** @type {Error & { code?: string }} */ error) => error.code === 'release_download_failed' && !error.message.includes('private transport diagnostic'));
   }
 });
 

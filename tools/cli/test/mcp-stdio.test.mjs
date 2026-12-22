@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import { TOOLS, findR0vm, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 import { handleMcpAdminTool } from '../lib/mcp-admin-handlers.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
+import { carrying } from '../../../scripts/test/helpers/present.mjs';
 
 const call = (name, args) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
 const pagesOf = owned => ({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], open: async page => { assert.equal(page, 'notes'); return owned; } });
-const stored = operationId => ({ opId:'a'.repeat(64),operationId,stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false });
+const stored = operationId => ({ opId:'a'.repeat(64),operationId,stored:true,pending:'materializer',materialized:null,finalized:false,excluded:false });
 const mcp = (owned, message) => handleStdioMcpMessage(pagesOf(owned), message);
 test('invalid complete batches submit no commands, including malformed later entries', async () => {
   let calls = 0;
@@ -45,9 +47,14 @@ test('a lost command admission response remains inspectable under its original l
 test('default command success acknowledges storage without network, materializer or finality waits',async()=>{
   const state=stored('original');let waits=0;
   const response=await mcp({session:{command:async()=>({id:state.opId,operationId:'original',inspect:()=>state,
-    materialized:async()=>{waits++;throw Error('offline');},retained:async()=>{waits++;throw Error('offline');},finalized:async()=>{waits++;throw Error('unsupported');}})}},
+    materialized:async()=>{waits++;throw Error('offline');},finalized:async()=>{waits++;throw Error('unsupported');}})}},
     call('command_submit',{command:'add',input:{},operationId:'original'}));
   assert.equal(response.result.structuredContent.stored,true);assert.equal(response.result.structuredContent.materialized,null);assert.equal(waits,0);
+});
+test('an unknown wait is refused before anything is submitted, naming the values',async()=>{
+  let calls=0;
+  const response=await mcp({session:{command:async()=>{calls++;}}},call('command_submit',{command:'add',input:{},operationId:'original',wait:'retained'}));
+  assert.match(JSON.stringify(response),/wait must be stored, materialized or finalized/);assert.equal(calls,0);
 });
 test('no-finality explicit waits report unsupported while preserving the stored operation',async()=>{
   const state=stored('original');
@@ -78,8 +85,8 @@ test('every page tool requires a page and global tools need none', async () => {
     else if (tool.name === 'system_broadcasts') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['acknowledgeId', 'acknowledgeAdvisoryId']);
     else if (tool.name === 'platform_changelog') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['since', 'sinceCore', 'category', 'limit']);
     else if (tool.name === 'pages_search') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['search', 'state', 'sort', 'limit', 'cursor']);
-    else if (tool.name === 'report_feedback') assert.deepEqual(/** @type {any} */ (tool.inputSchema).required, ['title', 'description']);
-    else assert(/** @type {any} */ (tool.inputSchema).required.includes('page'), tool.name);
+    else if (tool.name === 'report_feedback') assert.deepEqual(carrying(tool.inputSchema, 'required').required, ['title', 'description']);
+    else assert(carrying(tool.inputSchema, 'required').required.includes('page'), tool.name);
   }
   const listed = await handleStdioMcpMessage(pagesOf({}), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'pages_list', arguments: {} } });
   assert.deepEqual(listed.result.structuredContent.pages, [{ slug: 'notes', id: 'aaaaaaaaaaaa' }]);
@@ -209,7 +216,7 @@ test('proving stops its prover when the call is cancelled or the client goes awa
   writeFileSync(prover, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 1000);\n`);
   const session = { extensions: { call: async () => ({ authenticate: {}, project: {} }) } };
   const lifetime = new AbortController();
-  const proving = handleMcpAdminTool({ name: 'page_observation_prove', args: { name: 'tally', prover }, session, signal: lifetime.signal });
+  const proving = handleMcpAdminTool({ name: 'page_observation_prove', args: { name: 'tally', prover }, session: fake(session), signal: lifetime.signal });
   const outcome = proving.then(() => 'finished', error => error.code);
   for (let waited = 0; !existsSync(pidFile) && waited < 10_000; waited += 25) await new Promise(resolve => setTimeout(resolve, 25));
   const pid = Number(readFileSync(pidFile, 'utf8'));
@@ -217,7 +224,7 @@ test('proving stops its prover when the call is cancelled or the client goes awa
   assert.equal(await outcome, 'page_proof_cancelled');
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the prover is gone');
   // A call already cancelled never starts one
-  await assert.rejects(handleMcpAdminTool({ name: 'page_observation_prove', args: { name: 'tally', prover }, session, signal: AbortSignal.abort(new Error('gone')) }), /gone/);
+  await assert.rejects(handleMcpAdminTool({ name: 'page_observation_prove', args: { name: 'tally', prover }, session: fake(session), signal: AbortSignal.abort(new Error('gone')) }), /gone/);
 });
 
 test('a feedback report is forwarded, with its token, only to the workspace\'s own HTTPS service', async t => {

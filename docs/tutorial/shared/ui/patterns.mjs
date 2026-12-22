@@ -1,13 +1,19 @@
 // Application-owned presentation helpers. They do not create a session or dispatch
 // commands. Feed coherent query values in; confirm mutations in injected callbacks.
 import { useStyle } from './foundation.mjs';
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string} [text]
+ * @param {string} [className]
+ */
 const element = (tag, text, className) => {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
   if (className) node.className = className;
   return node;
 };
-const button = (text, run) => {
+const button = (/** @type {string} */ text, /** @type {() => unknown} */ run) => {
   const node = element('button', text); node.type = 'button';
   node.addEventListener('click', run); return node;
 };
@@ -37,17 +43,23 @@ function styles() {
   useStyle('tp-style', STYLE);
 }
 
+/**
+ * What a view shows instead of its content; `ready` hides the panel.
+ * @typedef {{ phase: 'ready' | 'loading' | 'empty' | 'error' | (string & {}), title?: string, detail?: string, action?: { label: string, run(): unknown } }} ViewState
+ */
+
+/** @param {Element} container */
 export function mountViewState(container) {
   styles(); const panel = element('section', undefined, 'tp-state');
   const title = element('h3'), detail = element('p'), action = button('', () => current?.action?.run());
-  panel.append(title, detail, action); container.append(panel); let current;
+  panel.append(title, detail, action); container.append(panel); let /** @type {ViewState | undefined} */ current;
   return {
     element: panel,
-    render(state) {
+    render(/** @type {ViewState} */ state) {
       current = state; panel.hidden = state.phase === 'ready'; panel.dataset.phase = state.phase;
       panel.setAttribute('role', state.phase === 'error' ? 'alert' : 'status');
       panel.setAttribute('aria-busy', String(state.phase === 'loading'));
-      title.textContent = state.title; detail.textContent = state.detail ?? '';
+      title.textContent = state.title ?? null; detail.textContent = state.detail ?? '';
       action.hidden = !state.action; action.textContent = state.action?.label ?? '';
     },
     close() { panel.remove(); },
@@ -55,8 +67,8 @@ export function mountViewState(container) {
 }
 
 /**
- * @param {any} container
- * @param {{ onClose?: (...args: any[]) => any }} [options]
+ * @param {Element} container
+ * @param {{ onClose?: () => unknown }} [options]
  */
 export function mountInspector(container, { onClose = () => {} } = {}) {
   styles(); const panel = element('section', undefined, 'tp-inspector'), header = element('header');
@@ -67,7 +79,7 @@ export function mountInspector(container, { onClose = () => {} } = {}) {
   panel.append(header, content); container.append(panel); panel.hidden = true;
   return {
     element: panel, content,
-    show(title, { focus = false } = {}) {
+    show(/** @type {string} */ title, { focus = false } = {}) {
       heading.textContent = title; panel.hidden = false;
       if (focus) heading.focus();
     },
@@ -76,10 +88,14 @@ export function mountInspector(container, { onClose = () => {} } = {}) {
   };
 }
 
+/**
+ * @param {Element} container
+ * @param {{ before: string, after: string, label?: string }} options
+ */
 export function mountComparison(container, { before, after, label = 'Review changes' }) {
   styles(); const root = element('div', undefined, 'tp-compare');
   root.setAttribute('role', 'group'); root.setAttribute('aria-label', label);
-  for (const [title, text, tag] of [['Before', before, 'del'], ['After', after, 'ins']]) {
+  for (const [title, text, tag] of /** @type {[string, string, 'del' | 'ins'][]} */ ([['Before', before, 'del'], ['After', after, 'ins']])) {
     const section = element('section'), body = element('p');
     body.append(element(tag, text)); section.append(element('h3', title), body); root.append(section);
   }
@@ -89,6 +105,23 @@ export function mountComparison(container, { before, after, label = 'Review chan
 // Stateful details return { update(record), close() } and keep their instance
 // for the same record ID. A cleanup-only renderer still remounts on replacement
 // objects, so existing static renderers cannot silently display stale values.
+/** @typedef {{ id: string, title: string, subtitle?: string, status?: string, searchText?: string }} ListRecord */
+/**
+ * What a detail renderer keeps: an object, or a cleanup function.
+ * @template {ListRecord} R
+ * @typedef {{ update?(record: R): unknown, close?(): unknown }} DetailHandle
+ */
+/**
+ * @template {ListRecord} R
+ * @param {Element} container
+ * @param {{
+ *   records?: readonly R[],
+ *   filters?: readonly (readonly [value: string, label: string])[],
+ *   renderDetail?: (record: R, content: HTMLDivElement) => void | DetailHandle<R> | ((() => unknown) & DetailHandle<R>),
+ *   routeKey?: string,
+ *   searchLabel?: string,
+ * }} options
+ */
 export function mountListDetail(container, {
   records = [], filters = [], renderDetail, routeKey = 'item', searchLabel = 'Search records',
 }) {
@@ -97,7 +130,7 @@ export function mountListDetail(container, {
   const searchWrap = element('label', searchLabel); searchWrap.append(search);
   const filter = element('select'), filterWrap = element('label', 'Status');
   filter.setAttribute('aria-label', 'Status');
-  for (const [value, label] of [['', 'All statuses'], ...filters]) {
+  for (const [value, label] of [/** @type {const} */ (['', 'All statuses']), ...filters]) {
     const option = element('option', label); option.value = value; filter.append(option);
   }
   filterWrap.append(filter);
@@ -106,7 +139,10 @@ export function mountListDetail(container, {
   const items = element('ul', undefined, 'tp-items'); items.setAttribute('aria-label', 'Records');
   const state = mountViewState(list); state.element.remove();
   list.append(toolbar, count, items, state.element); root.append(list); container.append(root);
-  let current = records, detail, renderedRecord, renderedRoute, closed = false;
+  let current = records, closed = false;
+  /** @type {ReturnType<NonNullable<typeof renderDetail>> | undefined} */ let detail;
+  /** @type {R | undefined} */ let renderedRecord;
+  /** @type {ReturnType<typeof locationState> | undefined} */ let renderedRoute;
   const disposeDetail = () => {
     const previous = detail; detail = undefined;
     if (typeof previous === 'function') previous();
@@ -117,18 +153,19 @@ export function mountListDetail(container, {
     const params = new URL(location.href).searchParams;
     return { id:params.get(keys.item), search:params.get(keys.search) ?? '', filter:params.get(keys.filter) ?? '' };
   };
-  const urlFor = updates => {
+  const urlFor = (/** @type {Partial<Record<keyof typeof keys, string | null>>} */ updates) => {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries(updates)) {
-      if (value) url.searchParams.set(keys[key], value); else url.searchParams.delete(keys[key]);
+      const name = keys[/** @type {keyof typeof keys} */ (key)];
+      if (value) url.searchParams.set(name, value); else url.searchParams.delete(name);
     }
     return url;
   };
-  const navigate = (updates, replace = false, focus = false) => {
+  const navigate = (/** @type {Parameters<typeof urlFor>[0]} */ updates, replace = false, focus = false) => {
     history[replace ? 'replaceState' : 'pushState'](null, '', urlFor(updates));
     render(focus);
   };
-  const focusListRecord = id => {
+  const focusListRecord = (/** @type {string | null | undefined} */ id) => {
     const link = [...items.querySelectorAll('a')].find(node => node.dataset.id === id);
     (link ?? search).focus();
   };
@@ -139,7 +176,7 @@ export function mountListDetail(container, {
     // Capture ownership before replacing nodes. Background snapshots must not
     // steal focus from another control or another list/detail instance.
     const active = document.activeElement;
-    const focusedItem = items.contains(active) ? active.closest('a[data-id]')?.dataset.id : undefined;
+    const focusedItem = items.contains(active) ? active?.closest('a[data-id]')?.dataset.id : undefined;
     const focusedDetail = inspector.element.contains(active);
     const focusedContent = inspector.content.contains(active);
     const previousId = renderedRoute?.id;
@@ -173,7 +210,7 @@ export function mountListDetail(container, {
     if (selected) {
       inspector.show(selected.title, { focus:focus || (replacingDetail && focusedContent) });
       if (replacingDetail) detail = renderDetail?.(selected, inspector.content);
-      else if (canUpdate && recordsPublished) detail.update(selected);
+      else if (canUpdate && recordsPublished) /** @type {Required<DetailHandle<R>>} */ (detail).update(selected);
     } else if (route.id) {
       inspector.show('Record unavailable', { focus:focus || focusedContent });
       inspector.content.append(element('p', 'This record is no longer in the current view. Return to the list.'));
@@ -182,7 +219,7 @@ export function mountListDetail(container, {
     }
     if (!route.id && (focus || focusedDetail)) focusListRecord(previousId);
     else if (!focus && focusedItem !== undefined) focusListRecord(focusedItem);
-    else if (!focus && root.contains(active) && !active.getClientRects().length) search.focus();
+    else if (!focus && root.contains(active) && !active?.getClientRects().length) search.focus();
     renderedRecord = selected; renderedRoute = route;
   }
   const searchChange = () => navigate({ search:search.value }, true);
@@ -192,7 +229,7 @@ export function mountListDetail(container, {
   window.addEventListener('popstate', historyChange); render();
   return {
     element:root,
-    setRecords(value) { current = value; render(false, true); },
+    setRecords(/** @type {readonly R[]} */ value) { current = value; render(false, true); },
     close() {
       if (closed) return;
       closed = true;
@@ -205,6 +242,11 @@ export function mountListDetail(container, {
 // onSave/onUndo must resolve { confirmed:true, value:string } only after an
 // accepted applied result. observe() supplies coherent snapshot values, never
 // operation outcomes. Only explicit reconcile() can unlock uncertain work.
+/** @typedef {(change: { before: string, after: string }) => Promise<{ confirmed?: boolean, value?: string } | null | void>} ConfirmChange */
+/**
+ * @param {Element} container
+ * @param {{ label: string, value: string, onSave: ConfirmChange, onUndo?: ConfirmChange }} options
+ */
 export function mountInlineReview(container, { label, value, onSave, onUndo }) {
   styles(); const root = element('section', undefined, 'tp-editor'), field = element('textarea');
   const fieldLabel = element('label', label); fieldLabel.append(field);
@@ -212,7 +254,9 @@ export function mountInlineReview(container, { label, value, onSave, onUndo }) {
   const conflict = element('p', undefined, 'tp-message');
   message.setAttribute('role', 'status'); conflict.setAttribute('role', 'status');
   const actions = element('div', undefined, 'tp-actions');
-  let baseline = value, observed = value, observation = 0, previous, reviewed;
+  let baseline = value, observed = value, observation = 0;
+  /** @type {string | undefined} */ let previous;
+  /** @type {string | undefined} */ let reviewed;
   let busy = false, blocked = false, disposed = false;
   field.value = value;
   const review = button('Review changes', () => {
@@ -231,12 +275,13 @@ export function mountInlineReview(container, { label, value, onSave, onUndo }) {
   });
   const undo = button('Undo saved change', () => void commit(true));
   actions.append(review, save, cancel, undo); root.append(fieldLabel, comparison, actions, message, conflict); container.append(root);
-  async function commit(revert) {
+  async function commit(/** @type {boolean} */ revert) {
     if (disposed || busy || blocked || observed !== baseline || (revert ? previous === undefined : reviewed === undefined)) return;
-    const before = baseline, after = revert ? previous : reviewed, startedObservation = observation;
+    const before = baseline, after = /** @type {string} */ (revert ? previous : reviewed), startedObservation = observation;
     busy = true; message.textContent = 'Waiting for confirmation…'; update();
     try {
-      const result = await (revert ? onUndo : onSave)({ before, after });
+      // Undo is hidden without `onUndo`.
+      const result = await /** @type {ConfirmChange} */ (revert ? onUndo : onSave)({ before, after });
       if (result?.confirmed !== true || typeof result.value !== 'string') throw Error('The change has not been confirmed.');
       if (disposed) return;
       previous = revert ? undefined : before; baseline = result.value; field.value = baseline;
@@ -268,7 +313,7 @@ export function mountInlineReview(container, { label, value, onSave, onUndo }) {
   update();
   return {
     element:root,
-    observe(currentValue) {
+    observe(/** @type {string} */ currentValue) {
       if (disposed) return;
       if (currentValue === observed) {
         // A coalesced snapshot can restore the old value without observing the
@@ -285,7 +330,7 @@ export function mountInlineReview(container, { label, value, onSave, onUndo }) {
       }
       update();
     },
-    reconcile(confirmedValue) {
+    reconcile(/** @type {string} */ confirmedValue) {
       if (disposed) return;
       if (busy) throw Error('Wait for the outstanding callback before reconciliation.');
       baseline = observed = confirmedValue; field.value = confirmedValue; previous = reviewed = undefined;

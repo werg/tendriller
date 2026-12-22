@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
+/** @param {string} message */
 const invalid = (message) => Object.assign(new Error(message), { code: 'invalid_arguments' });
 
 /**
@@ -21,6 +22,9 @@ export function findR0vm(env = process.env, home = homedir()) {
   return candidates.find(path => existsSync(path)) ?? null;
 }
 
+/** @typedef {import('./agent.mjs').AttachedSession} AttachedSession */
+/** @typedef {import('./mcp-stdio.mjs').ToolArguments} ToolArguments */
+/** @param {AttachedSession} session @param {ToolArguments} args @param {AbortSignal | undefined} signal */
 async function provePageExport(session, args, signal) {
   const prover = args.prover ?? process.env.CHRONOLOG_PAGE_PROVER;
   if (!prover) throw invalid('Proving runs Chronolog\'s tools/prove-page-observation.mjs: pass `prover` (its path in a Chronolog checkout with built proof artifacts) or set CHRONOLOG_PAGE_PROVER, or pass a `bundle` proven elsewhere.');
@@ -34,7 +38,7 @@ async function provePageExport(session, args, signal) {
     await writeFile(input, JSON.stringify(witnesses), { mode: 0o600 });
     const child = spawn(process.execPath, [prover, input, output, join(dir, 'work')], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RISC0_SERVER_PATH: r0vm } });
     let tail = '';
-    const keep = chunk => { process.stderr.write(chunk); tail = (tail + chunk).slice(-4000); };
+    const keep = (/** @type {Buffer} */ chunk) => { process.stderr.write(chunk); tail = (tail + chunk).slice(-4000); };
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
     const timer = setTimeout(() => child.kill('SIGTERM'), (args.timeoutMinutes ?? 720) * 60_000);
@@ -59,11 +63,13 @@ const MCP_ADMIN_TOOL_NAMES = new Set([
   'page_observation_connect', 'reducers_inspect',
 ]);
 
+/** @param {string} name */
 export const isMcpAdminTool = (name) => MCP_ADMIN_TOOL_NAMES.has(name);
 
+/** @param {{ name: string, args: ToolArguments, session: AttachedSession, signal?: AbortSignal }} call */
 export async function handleMcpAdminTool({ name, args, session, signal }) {
   if (name === 'page_devices') {
-    const state = await session.extensions.call('admission.state', []);
+    const state = /** @type {import('@tendriller/core/log-admission').AdmissionState} */ (await session.extensions.call('admission.state', []));
     return {
       page: args.page,
       phase: state.phase,
@@ -76,24 +82,25 @@ export async function handleMcpAdminTool({ name, args, session, signal }) {
     };
   }
   if (name === 'page_access') {
-    const { access, openRole, signedInRole, guests } = await session.extensions.call('admission.access', [args.access ?? null]);
+    const { access, openRole, signedInRole, guests } = /** @type {Record<'access' | 'openRole' | 'signedInRole' | 'guests', unknown>} */ (await session.extensions.call('admission.access', [args.access ?? null]));
     return { page: args.page, access, openRole, signedInRole, ...(guests !== undefined ? { guests } : {}) };
   }
   if (name === 'page_guests') {
     const input = args.topics !== undefined || args.limits !== undefined
       ? { ...(args.topics !== undefined ? { topics: args.topics } : {}), ...(args.limits !== undefined ? { limits: args.limits } : {}) }
       : null;
-    const { guests } = await session.extensions.call('admission.guests', [input]);
+    const { guests } = /** @type {{ guests: unknown }} */ (await session.extensions.call('admission.guests', [input]));
     return { page: args.page, guests };
   }
   if (name === 'page_retention') {
     const input = args.keep === undefined
       ? null
       : { keep: args.keep, ...(args.minAgeDays !== undefined ? { minAgeDays: args.minAgeDays } : {}), ...(args.minEntries !== undefined ? { minEntries: args.minEntries } : {}) };
-    const { history } = await session.extensions.call('admission.history', [input]);
+    const { history } = /** @type {{ history: unknown }} */ (await session.extensions.call('admission.history', [input]));
     return { page: args.page, history };
   }
   if (name === 'page_moderate') {
+    /** @type {Record<string, unknown>} */
     const out = { page: args.page };
     if (args.ban !== undefined) Object.assign(out, await session.extensions.call('admission.ban', [{ subject: args.ban, banned: args.lift !== true }]));
     if (args.withdraw !== undefined) Object.assign(out, await session.extensions.call('admission.withdraw', [args.withdraw]));
@@ -109,8 +116,8 @@ export async function handleMcpAdminTool({ name, args, session, signal }) {
   if (name === 'device_remove') return session.extensions.call('admission.remove', [args.publicKey]);
   if (name === 'account_remove') return session.extensions.call('admission.removeAccount', [args.accountId]);
   if (name === 'page_observations') {
-    const call = (method, list = []) => session.extensions.call(method, list);
-    const connections = await call('observations.connections');
+    const call = (/** @type {string} */ method, /** @type {unknown[]} */ list = []) => session.extensions.call(method, list);
+    const connections = /** @type {{ name: string }[]} */ (await call('observations.connections'));
     return {
       page: args.page,
       exports: await call('observations.exports'),
@@ -133,7 +140,7 @@ export async function handleMcpAdminTool({ name, args, session, signal }) {
     return { page: args.page, export: await session.extensions.call('observations.defineExport', [spec]) };
   }
   if (name === 'page_observation_consent') {
-    if (args.withdraw) return { page: args.page, ...await session.extensions.call('observations.withdrawConsent', [args.name]) };
+    if (args.withdraw) return { page: args.page, .../** @type {object} */ (await session.extensions.call('observations.withdrawConsent', [args.name])) };
     if (args.to === undefined) return { page: args.page, consent: await session.extensions.call('observations.consentOf', [args.name]) };
     return { page: args.page, consent: await session.extensions.call('observations.consent', [args.name, args.to]) };
   }
@@ -144,7 +151,7 @@ export async function handleMcpAdminTool({ name, args, session, signal }) {
     return out;
   }
   if (name === 'page_observation_share') {
-    const shared = await session.extensions.call('observations.share', [args.name, {}]);
+    const shared = /** @type {Record<'name' | 'certificate' | 'source' | 'result' | 'packet', unknown>} */ (await session.extensions.call('observations.share', [args.name, {}]));
     const out = {
       page: args.page,
       name: shared.name,
@@ -181,7 +188,7 @@ export async function handleMcpAdminTool({ name, args, session, signal }) {
   if (name === 'reducers_inspect') {
     const { logBindings } = await import('./reducer-publish.mjs');
     const { sealed, topics } = await logBindings(session);
-    return { page: args.page, sealed, programs: Object.fromEntries(Object.entries(topics).map(([topic, b]) => [topic, b.programHash])) };
+    return { page: args.page, sealed, programs: Object.fromEntries(Object.entries(/** @type {Record<string, { programHash?: unknown }>} */ (topics)).map(([topic, b]) => [topic, b.programHash])) };
   }
   throw Object.assign(new Error(`Unknown admin MCP tool: ${name}`), { code: 'unknown_tool' });
 }

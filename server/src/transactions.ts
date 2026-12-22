@@ -24,7 +24,7 @@ export class Transactions {
     try {
       result = this.storage.transactionSync(() => {
         const value = write();
-        if (value && typeof (value as any).then === "function") {
+        if (value && typeof (value as { then?: unknown }).then === "function") {
           void Promise.resolve(value).catch(() => {});
           throw new TypeError("Transactions must be synchronous; perform I/O before the transaction or after commit");
         }

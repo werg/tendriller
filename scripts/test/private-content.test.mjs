@@ -50,9 +50,11 @@ async function privatePage(t) {
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
+  // Chronolog's port type and the DOM's differ only in the listener's event type
+  const asPort = (/** @type {object} */ port) => /** @type {import('@chronolog/peer-session/log-service').LogOwnerPort} */ (port);
   const source = sourceExtensions(app);
-  const stop = serveLogApplication(app, port1, { access: 'admin', extensions: source });
-  const session = await connectPageOwner(port2, { applicationId: 'private-content' });
+  const stop = serveLogApplication(app, asPort(port1), { access: 'admin', extensions: source });
+  const session = await connectPageOwner(asPort(port2), { applicationId: 'private-content' });
   t.after(async () => { session.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
   return { app, session, store };
 }
@@ -60,15 +62,15 @@ async function privatePage(t) {
 test('a private page\'s source push is accepted and read back, and the host holds none of its files, paths or tree in clear', { timeout: 120_000 }, async t => {
   const { app, session, store } = await privatePage(t);
   const repo = createSourceRepo(session);
-  assert.equal((await session.extensions.call('source.meta')).privateLog, true);
+  assert.equal(/** @type {{ privateLog: boolean }} */ (await session.extensions.call('source.meta')).privateLog, true);
   const files = { 'PRIVATE_PATH_MARKER.md': 'PRIVATE_SOURCE_MARKER first', 'src/app.mjs': 'export const secret = "PRIVATE_SOURCE_MARKER";' };
   const first = await repo.commit({ files, message: 'PRIVATE_MESSAGE_MARKER' });
   assert.equal(first.outcome, 'updated', JSON.stringify(first));
   const second = await repo.commit({ patch: { 'PRIVATE_PATH_MARKER.md': 'PRIVATE_SOURCE_MARKER second' }, message: 'second' });
   assert.equal(second.outcome, 'updated', JSON.stringify(second));
   await app.sync();
-  const /** @type {any} */ read = await repo.read('main', 'PRIVATE_PATH_MARKER.md');
-  assert.equal(new TextDecoder().decode(read.bytes ?? read), 'PRIVATE_SOURCE_MARKER second');
+  const read = await repo.read('main', 'PRIVATE_PATH_MARKER.md');
+  assert.equal(new TextDecoder().decode(read.bytes), 'PRIVATE_SOURCE_MARKER second');
   assert.deepEqual((await repo.tree('main')).files.map(f => f.path).sort(), ['PRIVATE_PATH_MARKER.md', 'src/app.mjs']);
   for (const plain of ['PRIVATE_SOURCE_MARKER', 'PRIVATE_PATH_MARKER', 'PRIVATE_MESSAGE_MARKER', first.treeHash.replace(/^cas:sha256-/u, '')]) {
     assert.equal(await store.holds(plain), false, plain);
@@ -86,7 +88,7 @@ test('an attachment on a private page is the group\'s content: the write naming 
   const op = await app.write('notes', 'add', { text: 'see attached', attachment: ref });
   // Applied on this device: the page never waits for finality
   assert.equal((await op.materialized()).outcome, 'accepted');
-  const [note] = /** @type {any} */ (app.topic('notes'));
+  const [note] = /** @type {{ title: string, body?: string, attachment: string }[]} what the notes reducer holds */ (app.topic('notes'));
   assert.equal(new TextDecoder().decode(await app.content.get(note.attachment)), 'PRIVATE_ATTACHMENT_MARKER');
   // The host holds the sealed write and its content, never their plaintext
   await app.sync();

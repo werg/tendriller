@@ -635,7 +635,7 @@ async function runStage(name, fn) {
     logStage(name, res);
     return res;
   } catch (err) {
-    const res = { error: String(err?.message ?? err).split('\n')[0], pass: false };
+    const res = { error: String(/** @type {Error} */ (err)?.message ?? err).split('\n')[0], pass: false };
     report.actions[name] = res;
     logStage(name, res);
     return res;

@@ -41,6 +41,14 @@ import { pageCost } from './cost-model.mjs';
 import { aggregateRoutes, summarize, table } from './stats.mjs';
 import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
+/** @typedef {ReturnType<typeof summarize>} Summary */
+/** A write phase. @typedef {{ remoteMs: Summary, lastReceiverMs: Summary, hostRequestsPerWrite?: number | null, pullsPerWritePerReceiver?: number | null, missed: number, deliveries: number, [detail: string]: unknown }} WriteReport */
+/** What one mesh size measured, filled in phase by phase.
+ * @typedef {{ members: number, join?: { canAuthorMs: Summary, firstLinkMs: Summary, [detail: string]: unknown },
+ *   formation?: { expectedLinks: number, allExpectedLinksMs: number | null, links: Summary, [detail: string]: unknown },
+ *   write?: WriteReport, writeLinksOnly?: WriteReport, signal?: { ms?: Summary, [detail: string]: unknown }, presence?: { ms?: Summary, [detail: string]: unknown },
+ *   finality?: { ms?: Summary, [detail: string]: unknown }, idle?: ReturnType<typeof pageCost>, active?: ReturnType<typeof pageCost>, [detail: string]: unknown }} SizeReport */
+
 const root = resolve(import.meta.dirname, '../..');
 const { values } = parseArgs({ options: {
   members: { type: 'string', default: '2,6,12' }, root: { type: 'string' }, port: { type: 'string', default: '8796' },
@@ -91,7 +99,7 @@ function meshInstrument({ noLinks }) {
       const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
       descriptor = { ...descriptor, value: Object.freeze(copy) };
     }
-    return define.call(Object, target, key, descriptor);
+    return /** @type {typeof target} */ (define.call(Object, target, key, descriptor));
   };
   const timer = setInterval(() => {
     let status = null; try { status = window.tendril?.transport?.status?.(); } catch {}
@@ -116,8 +124,8 @@ async function listen(page) {
       (async () => {
         try {
           for await (const signal of signals.subscribe({ topics: [topic], signal: mesh.abort.signal }))
-            mesh.signals.push({ at: Date.now(), payload: signal.payload, via: /** @type {any} */ (signal).via });
-        } catch (error) { mesh.signalError = String(error?.message ?? error).slice(0, 200); }
+            mesh.signals.push({ at: Date.now(), payload: signal.payload, via: /** @type {{ via?: unknown }} */ (/** @type {object} */ (signal)).via });
+        } catch (error) { mesh.signalError = String(/** @type {Error} */ (error)?.message ?? error).slice(0, 200); }
       })();
     }
     if (probe.presence) {
@@ -185,7 +193,7 @@ try {
 
   for (const size of sizes) {
     log(`mesh: grow to ${size} members (load ${loadavg()[0].toFixed(1)}, free ${Math.round(freemem() / 2 ** 30)} GiB)`);
-    const entry = result.sizes[size] = /** @type {any} */ ({ members: size });
+    const entry = result.sizes[size] = /** @type {SizeReport} */ ({ members: size });
     const joiners = [];
     while (members.length < size) {
       const batch = [];
@@ -345,7 +353,7 @@ try {
             cursor = found.next;
           }
           return false;
-        } catch (error) { return `error: ${String(error?.message ?? error).slice(0, 160)}`; }
+        } catch (error) { return `error: ${String(/** @type {Error} */ (error)?.message ?? error).slice(0, 160)}`; }
       }, token).catch(error => `error: ${String(error?.message ?? error).slice(0, 160)}`);
       const at = members.map(() => null), errors = new Set();
       log(`mesh ${size}: waiting up to ${finalityMs / 60_000} min for a write to be final on every member`);
@@ -360,7 +368,7 @@ try {
     }
 
     // Server cost per page-minute: idle, then active.
-    const costWindow = async (name, ms, activity) => {
+    const costWindow = async (/** @type {'idle' | 'active'} */ name, ms, activity) => {
       if (!ms) return;
       const seq = await hostLog.seq();
       const start = await hostLog.socketStats(0), startMs = Date.now();
@@ -396,7 +404,7 @@ try {
   printReport(result);
   console.log(`\nmesh: wrote ${outPath}`);
 } catch (error) {
-  result.error = String(error?.stack ?? error).split('\n').slice(0, 8).join('\n');
+  result.error = String(/** @type {Error} */ (error)?.stack ?? error).split('\n').slice(0, 8).join('\n');
   await checkpoint().catch(() => {});
   console.error(result.error);
   process.exitCode = 1;

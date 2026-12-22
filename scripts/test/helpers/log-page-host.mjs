@@ -11,7 +11,7 @@ import { homeSealSlot } from './home-seal.mjs';
 /**
  * A device as the tests read it: its session is `any`, as topic state, query answers and extension
  * results are whatever the page's reducers and extensions return.
- * @typedef {Omit<Opened, 'app'> & { app: any }} TestPage
+ * @typedef {Omit<Opened, 'app'> & { app: any }} TestPage `app: any`: its methods depend on the test's definition
  */
 /** @type {(options: Parameters<typeof openPage>[0]) => Promise<TestPage>} */
 export const openLogPage = options => openPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, ...options });
@@ -67,14 +67,14 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
   // The owner's Home inbox key (set by a test) and the page's Home seal the host keeps
   let homeInbox = null;
   const homeSeal = homeSealSlot();
-  const fetchAs = (account, /** @type {any} */ { role } = {}) => async (input, init = {}) => {
+  const fetchAs = (account, /** @type {{ role?: string }} */ { role } = {}) => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
       // As server/src/log-service.ts: the genesis inline when the service holds the log
       let genesisWire;
       if (logId) try { genesisWire = encodeLogWire(await service.genesisOf(logId)); } catch { /* lost: the device asks */ }
-      return Response.json({ logId, ...(genesisWire ? { genesisWire } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
+      return Response.json({ logId, ...(genesisWire ? { genesisWire } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: /** @type {const} */ ('host'), accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
         ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') {
@@ -103,7 +103,7 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
   // A granted agent asks through its page API: the same answers for account `agent:<id>`
   let claimedBy = null;
   const agentRoutes = agentId => ({
-    pageInfo: async () => ({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: `agent:${agentId}`, role: 'agent',
+    pageInfo: async () => ({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: /** @type {const} */ ('host'), accountId: `agent:${agentId}`, role: 'agent',
       mayCreate: logId === null, ...(claimedBy ? { owner: claimedBy, homeInbox, homeSeal: homeSeal.hint() } : {}) }),
     homeSeal: homeSeal.route,
     attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: `agent:${agentId}`, issuedAtMs: Date.now() }),

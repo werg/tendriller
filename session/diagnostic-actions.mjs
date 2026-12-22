@@ -8,8 +8,9 @@
 //   4. FAMILIES (broad): the subsystem's recovery for codes with no state word.
 // No text here claims a retry is safe: that is decided separately (`retrySafe`) for a few codes only.
 
-const words = value => value.toLowerCase().replaceAll('_', ' ');
+const words = (/** @type {string} */ value) => value.toLowerCase().replaceAll('_', ' ');
 
+/** @type {Readonly<Record<string, string>>} */
 export const EXACT = Object.freeze({
   // Newer Chronolog runtime codes (page observations, outbox, ML-DSA, genesis and submit)
   BEFORE_GENESIS: "The write is dated before the page log was created, so the service will not store it. Check this device's clock, then author the write again; it is dated now.",
@@ -332,6 +333,7 @@ export const EXACT = Object.freeze({
 
 // A narrow family names a subsystem whose recovery is the same whatever the state word; a broad one is only the
 // fallback for a subsystem's codes that carry no state word of their own (see `specificNextAction`).
+/** @param {RegExp} pattern @param {(code: string) => string} text */
 const family = (pattern, text, broad = false) => Object.freeze({ pattern, text, broad });
 export const FAMILIES = Object.freeze([
   family(/^NATIVE_PROTOCOL_/u, code => `The native protocol bridge refused the exchange (${words(code)}). Check the exact bridge format and pinned protocol binary, then reconnect using the retained journal and request context.`),
@@ -382,7 +384,10 @@ export const FAMILIES = Object.freeze([
   family(/^VERIFY_ENGINE_/u, code => `The verification engine rejected its input (${words(code)}). Verify the pinned engine artifact and file hash before retrying.`, true),
 ]);
 
-/** What each state-bearing suffix of a code says happened, and the action it asks for. */
+/**
+ * What each state-bearing suffix of a code says happened, and the action it asks for.
+ * @type {Readonly<Record<string, (subject: string) => string>>}
+ */
 export const SUFFIXES = Object.freeze({
   INVALID: subject => `The ${subject} was rejected as invalid. Correct that value and submit it again; if an operation was already stored, inspect it by its ID first.`,
   REQUIRED: subject => `A required ${subject} was not supplied. Provide it and repeat the action.`,
@@ -434,13 +439,15 @@ export const SUFFIXES = Object.freeze({
   UNAUTHORIZED: subject => `The ${subject} request is not authorized for this signer. Sign the request with an admitted principal that holds the required capability.`,
 });
 
-/**
- * The specific next action for a known code, or `null` when the code is unknown.
- * Never returns the generic "inspect the original error" text.
- */
 /** A sandbox outcome code of the Chronolog runtime (`content:undeclared`, `vm:fuel_exhausted`): answered only by an exact entry. */
 export const OUTCOME_CODE = /^[a-z]{2,24}:[a-z0-9_]{1,64}$/u;
 
+/**
+ * The specific next action for a known code, or `null` when the code is unknown.
+ * Never returns the generic "inspect the original error" text.
+ * @param {unknown} code
+ * @returns {string | null}
+ */
 export function specificNextAction(code) {
   if (typeof code === 'string' && OUTCOME_CODE.test(code)) return Object.hasOwn(EXACT, code) ? EXACT[code] : null;
   if (typeof code !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(code)) return null;

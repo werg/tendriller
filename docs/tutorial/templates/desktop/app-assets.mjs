@@ -4,8 +4,11 @@ import { downloadProgress } from './download-progress.mjs';
 import { EXTERNAL_DESKTOP_ASSETS } from './desktop-assets.mjs';
 import { fetchRelease, releaseUrl } from './release-url.mjs';
 
+/** @typedef {import('./gui-catalog.mjs').CatalogApp} CatalogApp */
+
+/** @type {Map<string, { done: boolean, promise: Promise<BuiltinApp> | null, listeners: Set<(text: string) => unknown> }>} */
 const loading = new Map();
-export const builtinIsReady = id => loading.get(id)?.done === true;
+export const builtinIsReady = (/** @type {string} */ id) => loading.get(id)?.done === true;
 
 /** Resolve the page's scope root (supporting custom subdomains, `/s/<key>/`, `_publications/`, and `_tendril/private/`). */
 export function pageScopeBase(moduleUrl = import.meta.url, pageHref = typeof location !== 'undefined' ? location.href : undefined) {
@@ -23,8 +26,10 @@ export function pageScopeBase(moduleUrl = import.meta.url, pageHref = typeof loc
   return here;
 }
 
+/** @typedef {Readonly<Record<string, { sha256?: unknown } | undefined>>} ExternalAssets */
+
 /** The SHA-256 of an asset the release leaves out (`EXTERNAL_DESKTOP_ASSETS`), or null for one it ships. */
-const externalDigest = (file, externalAssets = EXTERNAL_DESKTOP_ASSETS) => {
+const externalDigest = (/** @type {string} */ file, /** @type {ExternalAssets} */ externalAssets = EXTERNAL_DESKTOP_ASSETS) => {
   const sha256 = externalAssets?.[file]?.sha256;
   return typeof sha256 === 'string' && /^[a-f0-9]{64}$/u.test(sha256) ? sha256 : null;
 };
@@ -34,8 +39,8 @@ const externalDigest = (file, externalAssets = EXTERNAL_DESKTOP_ASSETS) => {
  * puzzles) only in the host's content-addressed store, `_tendril/assets/<sha256>/<name>.json`;
  * every other one beside the release's modules. An external asset is never in the release (build.mjs
  * leaves it out), so there is nothing to fall back on.
- * @param {any} name
- * @param {{ externalAssets?: any, moduleUrl?: any, pageHref?: any }} [options]
+ * @param {string} name
+ * @param {{ externalAssets?: ExternalAssets, moduleUrl?: string, pageHref?: string }} [options]
  */
 export function assetUrl(name, { externalAssets = EXTERNAL_DESKTOP_ASSETS, moduleUrl = import.meta.url, pageHref } = {}) {
   const file = name + '.json';
@@ -43,12 +48,12 @@ export function assetUrl(name, { externalAssets = EXTERNAL_DESKTOP_ASSETS, modul
   return sha256 ? new URL(`_tendril/assets/${sha256}/${file}`, pageScopeBase(moduleUrl, pageHref)).href : releaseUrl(file, moduleUrl).href;
 }
 
-async function readResponseBytes(response, progress) {
+async function readResponseBytes(/** @type {Response} */ response, /** @type {(received: number, total: number) => unknown} */ progress) {
   if (!response.body) return new Uint8Array(await response.arrayBuffer());
   const total = Number(response.headers.get('content-length'));
   let received = 0;
   const stream = response.body.pipeThrough(new TransformStream({
-    transform(chunk, controller) {
+    transform(/** @type {Uint8Array} */ chunk, controller) {
       received += chunk.length;
       progress(received, total);
       controller.enqueue(chunk);
@@ -74,8 +79,9 @@ export async function retryDropped(download, { waits = [300, 1500] } = {}) {
   return download();
 }
 /**
- * @param {any} name
- * @param {(...args: any[]) => any} [progress]
+ * A bundled asset's JSON: a manifest (`parts`, `digest`, and `data` when it has no parts), or one part.
+ * @param {string} name
+ * @param {(received: number, total: number) => unknown} [progress]
  */
 async function asset(name, progress = () => {}) {
   const file = name + '.json';
@@ -94,13 +100,16 @@ async function asset(name, progress = () => {}) {
 // `report(text, progress)`: progress is download-progress.mjs's reading (bytes so far, and of how
 // many once every part's size is known)
 /**
- * @param {any} name
+ * @typedef {(text: string, progress?: ReturnType<ReturnType<typeof downloadProgress>['update']>) => unknown} AssetReport
+ */
+/**
+ * @param {string} name
  * @param {number} [parts] how many numbered parts follow the manifest; a one-file pack (the Doom source) names none
- * @param {(...args: any[]) => any} [report]
+ * @param {AssetReport} [report]
  */
 export async function unpackAsset(name, parts, report = () => {}) {
   const tally = downloadProgress({ files: (parts ?? 0) + 1 });
-  const fetchPart = part => asset(part, (received, total) => {
+  const fetchPart = (/** @type {string} */ part) => asset(part, (received, total) => {
     const progress = tally.update(part, received, total);
     report(progress.text, progress);
   });
@@ -119,11 +128,11 @@ export async function unpackAsset(name, parts, report = () => {}) {
   if ((await fingerprint(bytes)) !== pack.digest) throw Error('The bundled app failed its integrity check.');
   return { bytes, digest: pack.digest };
 }
-async function load(spec,report) {
+async function load(/** @type {CatalogApp} */ spec, /** @type {(text: string) => unknown} */ report) {
   const { id, parts } = spec;
   if (spec.runtime === 'fixed') {
     // Defer fetching the actual assets until a reader explicitly joins.
-    const [{ digest }, { digest: engine }] = await Promise.all([asset(id), asset(spec.engine)]);
+    const [{ digest }, { digest: engine }] = await Promise.all([asset(id), asset(/** @type {string} a fixed simulation names its engine */ (spec.engine))]);
     const build = await fingerprint(new TextEncoder().encode(JSON.stringify([spec, digest, engine])));
     return { ...spec, build, digest, engineDigest: engine };
   }
@@ -133,9 +142,12 @@ async function load(spec,report) {
   const profile = spec.profile ? await asset(spec.profile).catch(() => null) : null;
   return { ...spec, build: digest, document: new TextDecoder().decode(bytes), profile };
 }
+/** A catalog app with its document unpacked (a fixed simulation: with its digests). @typedef {CatalogApp & { build: string, document?: string, digest?: string, engineDigest?: string }} BuiltinApp */
+
 /**
  * @param {string} [id]
- * @param {(...args: any[]) => any} [report]
+ * @param {(text: string) => unknown} [report]
+ * @returns {Promise<BuiltinApp>}
  */
 export async function builtin(id = 'fifteen', report = () => {}) {
   const spec = catalog.find((app) => app.id === id);
@@ -144,12 +156,14 @@ export async function builtin(id = 'fifteen', report = () => {}) {
   if (!job) {
     // Reuse a verified document when the shared window mounts and on reopen.
     // Keep at most three completed documents, irrespective of active downloads.
+    /** @type {Set<(text: string) => unknown>} */
     const listeners = new Set();
-    job = {listeners};
+    job = {listeners, done: false, promise: /** @type {Promise<BuiltinApp> | null} */ (null)};
     loading.set(id,job);
+    const created = job;
     job.promise = load(spec, text => { for (const listener of listeners) listener(text); })
       .then(app => {
-        job.done = true;
+        created.done = true;
         performance.mark('desktop.app-cached', {detail: {id}});
         // Bound unpacked document strings in JS RAM (the compressed bundles remain immutable-cached
         // in the browser HTTP cache). Evict heavy-external bundles first once more than 2 are cached.
@@ -162,13 +176,13 @@ export async function builtin(id = 'fifteen', report = () => {}) {
       }, error => { loading.delete(id); throw error; });
   }
   job.listeners.add(report);
-  try { return await job.promise; }
+  try { return await /** @type {Promise<BuiltinApp>} set as the job was made */ (job.promise); }
   finally { job.listeners.delete(report); }
 }
 
 // A link explicitly requests one app. Overlap its static data with opening
 // the replica. Permissions, the shared window and seats still wait for it.
-export async function warmLinkedApp(link) {
+export async function warmLinkedApp(/** @type {{ kind: string, id?: string } | null | undefined} */ link) {
   if (link?.kind !== 'app') return;
   const spec = catalog.find(item => item.id === link.id);
   if (!spec) return;
@@ -178,26 +192,29 @@ export async function warmLinkedApp(link) {
 
 // Keep only the most recent simulation payload across window mounts and
 // recordings. Each window must match its own manifest before using it.
+/** @typedef {{ id: string, parts?: number, listeners: Set<(text: string) => unknown>, promise: ReturnType<typeof unpackAsset> | null }} SimulationJob */
+/** @type {SimulationJob | null | undefined} */
 let recent;
 /**
- * @param {any} app
- * @param {(...args: any[]) => any} [report]
+ * @param {{ id: string, parts?: number, digest?: string }} app
+ * @param {(text: string) => unknown} [report]
  */
 export async function simulationData(app, report = () => {}) {
   let job = recent;
   if (!job || job.id !== app.id || job.parts !== app.parts) {
-    job = {id:app.id, parts:app.parts, listeners:new Set()};
+    job = {id:app.id, parts:app.parts, listeners:new Set(), promise: null};
     recent = job;
+    const created = job;
     job.promise = unpackAsset(app.id, app.parts, text => {
-      for (const listener of job.listeners) listener(text);
+      for (const listener of created.listeners) listener(text);
     }).catch(error => {
-      if (recent === job) recent = null;
+      if (recent === created) recent = null;
       throw error;
     });
   }
   job.listeners.add(report);
   try {
-    const data = await job.promise;
+    const data = await /** @type {ReturnType<typeof unpackAsset>} set above */ (job.promise);
     if (app.digest != null && data.digest !== app.digest) {
       if (recent === job) recent = null;
       throw Error('Application data changed');

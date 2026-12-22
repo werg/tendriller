@@ -56,7 +56,7 @@ const DEFAULT_CSS = `
 .cview-list { margin: 0; padding-left: 1.15rem; display: grid; gap: .2rem; }
 `;
 
-function ensureStyles(doc) {
+function ensureStyles(/** @type {Document} */ doc) {
   if (!doc?.head) return;
   useStyle(STYLE_ID, `${DEFAULT_CSS}\n${MARKDOWN_STYLE}`, doc);
 }
@@ -65,11 +65,11 @@ const SAFE_SVG_TAGS = new Set([
   'svg', 'g', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path',
   'text', 'tspan', 'title', 'defs', 'lineargradient', 'radialgradient', 'stop', 'clippath',
 ]);
-const svgCache = new Map();
+const svgCache = /** @type {Map<string, Node>} */ (new Map());
 const MAX_SVG_CACHE = 32;
 
 /** Sanitize an SVG string into safe DOM nodes (no scripts, foreignObject, or event handlers). */
-function parseSafeSvg(svgText, doc) {
+function parseSafeSvg(/** @type {unknown} */ svgText, /** @type {Document} */ doc) {
   if (typeof DOMParser === 'undefined') return null;
   const raw = String(svgText);
   const canCache = typeof document !== 'undefined' && doc === document;
@@ -84,7 +84,7 @@ function parseSafeSvg(svgText, doc) {
   const parsed = new DOMParser().parseFromString(raw, 'image/svg+xml');
   const root = parsed.documentElement;
   if (!root || root.tagName.toLowerCase() !== 'svg' || parsed.querySelector('parsererror')) return null;
-  const clean = el => {
+  const clean = (/** @type {Element} */ el) => {
     const tag = el.tagName.toLowerCase();
     if (!SAFE_SVG_TAGS.has(tag)) return null;
     const out = doc.createElementNS('http://www.w3.org/2000/svg', el.tagName);
@@ -98,7 +98,7 @@ function parseSafeSvg(svgText, doc) {
       if (child.nodeType === 3) {
         out.appendChild(doc.createTextNode(child.textContent ?? ''));
       } else if (child.nodeType === 1) {
-        const cleaned = clean(child);
+        const cleaned = clean(/** @type {Element} */ (child));
         if (cleaned) out.appendChild(cleaned);
       }
     }
@@ -106,13 +106,13 @@ function parseSafeSvg(svgText, doc) {
   };
   const cleaned = clean(root);
   if (canCache && cleaned) {
-    if (svgCache.size >= MAX_SVG_CACHE) svgCache.delete(svgCache.keys().next().value);
+    if (svgCache.size >= MAX_SVG_CACHE) svgCache.delete(/** @type {string} the cache is full, so it has a first */ (svgCache.keys().next().value));
     svgCache.set(raw, cleaned.cloneNode(true));
   }
   return cleaned;
 }
 
-function renderSimpleMarkdown(text, doc) {
+function renderSimpleMarkdown(/** @type {unknown} */ text, /** @type {Document} */ doc) {
   const wrap = doc.createElement('div');
   wrap.className = 'cview-stack';
   if (typeof document !== 'undefined' && doc === document) {
@@ -126,6 +126,43 @@ function renderSimpleMarkdown(text, doc) {
   return wrap;
 }
 
+/**
+ * A node of a `chronolog-view/v1` document. A program wrote it, so each field is read as text,
+ * a number or a list whatever it holds.
+ * @typedef {object} ViewNode
+ * @property {string} type
+ * @property {readonly ViewNode[]} [children]
+ * @property {unknown} [title]
+ * @property {unknown} [level]
+ * @property {unknown} [text]
+ * @property {string} [tone]
+ * @property {unknown} [label]
+ * @property {readonly (string | { label?: unknown, value?: unknown, delta?: unknown, text?: unknown })[]} [items]
+ * @property {readonly (string | { key?: string, label?: unknown })[]} [columns]
+ * @property {readonly (readonly unknown[] | Readonly<Record<string, unknown>>)[]} [rows]
+ * @property {unknown} [diff]
+ * @property {unknown} [code]
+ * @property {unknown} [markdown]
+ * @property {unknown} [svg]
+ * @property {string} [variant]
+ * @property {unknown} [action]
+ * @property {Readonly<Record<string, unknown>>} [payload]
+ * @property {boolean} [disabled]
+ * @property {readonly ViewField[]} [fields]
+ * @property {unknown} [submitLabel]
+ * @property {unknown} [value]
+ */
+/** @typedef {{ name?: unknown, label?: unknown, kind?: string, value?: unknown, placeholder?: unknown, options?: readonly (string | { value?: unknown, label?: unknown })[] }} ViewField */
+/** @typedef {{ format: 'chronolog-view/v1', root: ViewNode }} ViewDocument */
+/** A button or a form of the view was used. @typedef {{ action: string, values?: Record<string, string>, payload: Readonly<Record<string, unknown>> }} ViewAction */
+/** @typedef {((action: ViewAction) => unknown) | null} ViewActionHandler */
+/** @typedef {Map<string, { sortCol: number, sortAsc: boolean }>} TableSorts */
+
+/**
+ * @param {ViewNode | null | undefined} node
+ * @param {{ doc: Document, onAction: ViewActionHandler, tableSorts: TableSorts }} options
+ * @returns {Node}
+ */
 function renderNode(node, { doc, onAction, tableSorts }) {
   if (!node || typeof node !== 'object') return doc.createTextNode('');
   const type = node.type;
@@ -167,7 +204,7 @@ function renderNode(node, { doc, onAction, tableSorts }) {
 
   if (type === 'badge') {
     const el = doc.createElement('span');
-    const tone = ['ok', 'warn', 'error', 'info'].includes(node.tone) ? ` ${node.tone}` : '';
+    const tone = ['ok', 'warn', 'error', 'info'].includes(/** @type {string} */ (node.tone)) ? ` ${node.tone}` : '';
     el.className = `cview-badge${tone}`;
     el.textContent = String(node.text ?? node.label ?? '');
     return el;
@@ -176,7 +213,7 @@ function renderNode(node, { doc, onAction, tableSorts }) {
   if (type === 'metrics') {
     const el = doc.createElement('div');
     el.className = 'cview-metrics';
-    for (const item of node.items ?? []) {
+    for (const item of /** @type {readonly { label?: unknown, value?: unknown, delta?: unknown }[]} */ (node.items ?? [])) {
       const box = doc.createElement('div');
       box.className = 'cview-metric';
       const lbl = doc.createElement('span');
@@ -219,8 +256,8 @@ function renderNode(node, { doc, onAction, tableSorts }) {
         const colDef = cols[sortCol];
         const key = typeof colDef === 'string' ? colDef : colDef?.key;
         sorted.sort((ra, rb) => {
-          const va = Array.isArray(ra) ? ra[sortCol] : ra?.[key];
-          const vb = Array.isArray(rb) ? rb[sortCol] : rb?.[key];
+          const va = Array.isArray(ra) ? ra[sortCol] : /** @type {Readonly<Record<string, unknown>>} */ (ra)?.[/** @type {string} */ (key)];
+          const vb = Array.isArray(rb) ? rb[sortCol] : /** @type {Readonly<Record<string, unknown>>} */ (rb)?.[/** @type {string} */ (key)];
           const na = Number(va), nb = Number(vb);
           const cmp = Number.isFinite(na) && Number.isFinite(nb) && String(va).trim() !== '' && String(vb).trim() !== ''
             ? na - nb
@@ -233,7 +270,7 @@ function renderNode(node, { doc, onAction, tableSorts }) {
         cols.forEach((col, idx) => {
           const td = doc.createElement('td');
           const key = typeof col === 'string' ? col : col?.key;
-          const v = Array.isArray(r) ? r[idx] : r?.[key];
+          const v = Array.isArray(r) ? r[idx] : /** @type {Readonly<Record<string, unknown>>} */ (r)?.[/** @type {string} */ (key)];
           td.textContent = v === undefined || v === null ? '' : String(v);
           tr.appendChild(td);
         });
@@ -313,7 +350,7 @@ function renderNode(node, { doc, onAction, tableSorts }) {
   if (type === 'form') {
     const form = doc.createElement('form');
     form.className = 'cview-form';
-    const controls = new Map();
+    const controls = /** @type {Map<string, HTMLInputElement | HTMLSelectElement>} */ (new Map());
     for (const field of node.fields ?? []) {
       const wrap = doc.createElement('div');
       wrap.className = 'cview-field';
@@ -347,7 +384,7 @@ function renderNode(node, { doc, onAction, tableSorts }) {
     form.appendChild(submit);
     form.onsubmit = event => {
       event.preventDefault();
-      const values = {};
+      const values = /** @type {Record<string, string>} */ ({});
       for (const [k, ctrl] of controls.entries()) values[k] = ctrl.value;
       if (onAction && node.action) void onAction({ action: String(node.action), values, payload: { ...(node.payload ?? {}), ...values } });
     };
@@ -388,6 +425,9 @@ function renderNode(node, { doc, onAction, tableSorts }) {
 /**
  * Mount a reactive `chronolog-view/v1` renderer inside `container`.
  * Returns `{ update(viewDoc), destroy() }`.
+ *
+ * @param {HTMLElement} container
+ * @param {{ onAction?: ViewActionHandler }} [options]
  */
 export function createChronologView(container, { onAction = null } = {}) {
   const doc = container.ownerDocument ?? document;
@@ -395,13 +435,14 @@ export function createChronologView(container, { onAction = null } = {}) {
   const rootEl = doc.createElement('div');
   rootEl.className = 'cview';
   container.replaceChildren(rootEl);
-  const tableSorts = new Map();
-  let lastDocRef = null;
-  let lastDocJson = null;
+  const tableSorts = /** @type {TableSorts} */ (new Map());
+  let lastDocRef = /** @type {unknown} */ (null);
+  let lastDocJson = /** @type {string | null} */ (null);
 
   return {
     el: rootEl,
-    update(viewDoc) {
+    update(/** @type {unknown} */ input) {
+      const viewDoc = /** @type {Partial<ViewDocument> | null | undefined} */ (input);
       if (!viewDoc || viewDoc.format !== 'chronolog-view/v1' || !viewDoc.root) {
         if (lastDocJson !== '') {
           lastDocRef = null;
@@ -421,18 +462,19 @@ export function createChronologView(container, { onAction = null } = {}) {
       lastDocJson = serialized;
       const prevScrollTop = container.scrollTop;
       const active = doc.activeElement;
-      const activeName = active && rootEl.contains(active) && active.getAttribute?.('name')
+      const focused = /** @type {Partial<HTMLInputElement> & Element | null} */ (active);
+      const activeName = focused && rootEl.contains(focused) && focused.getAttribute?.('name')
         ? {
-            name: active.getAttribute('name'),
-            value: 'value' in active ? active.value : null,
-            selStart: active.selectionStart ?? null,
-            selEnd: active.selectionEnd ?? null,
+            name: /** @type {string} */ (focused.getAttribute('name')),
+            value: 'value' in focused ? focused.value ?? null : null,
+            selStart: focused.selectionStart ?? null,
+            selEnd: focused.selectionEnd ?? null,
           }
         : null;
       const rendered = renderNode(viewDoc.root, { doc, onAction, tableSorts });
       rootEl.replaceChildren(rendered);
       if (activeName) {
-        const target = rootEl.querySelector(`[name="${CSS?.escape ? CSS.escape(activeName.name) : activeName.name}"]`);
+        const target = /** @type {HTMLInputElement | null} */ (rootEl.querySelector(`[name="${CSS?.escape ? CSS.escape(activeName.name) : activeName.name}"]`));
         if (target && typeof target.focus === 'function') {
           if (activeName.value !== null && 'value' in target && !target.value) target.value = activeName.value;
           target.focus({ preventScroll: true });

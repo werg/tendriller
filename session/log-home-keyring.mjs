@@ -15,6 +15,33 @@ import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity } from '../contract/keyring.mjs';
 import { delegateToHome, delegateToRoster } from './log-home-delegation.mjs';
 
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
+/** @typedef {import('./log-home-delegation.mjs').LogServiceApi} LogServiceApi */
+/** @typedef {import('./log-home-delegation.mjs').DelegationOutcome} DelegationOutcome */
+/** @typedef {{ readonly keyring: string, readonly inbox: string }} HomeSealRef A page's Home seal as the host names it: its keyring and the id of the inbox key it is sealed to. */
+/** @typedef {HomeSealRef & { readonly box: import('../contract/key-envelope.mjs').KeyEnvelope }} HomeSeal */
+/** @typedef {{ readonly stored: boolean, readonly seal: HomeSealRef | null }} HomeSealAnswer Whether the host took a replacement, and the seal it holds after the call. */
+/** @typedef {{ (): Promise<HomeSealRef | null>, (replacement: HomeSeal & { readonly replaces: string | null }): Promise<HomeSealAnswer> }} HomeSealRoute Reads (no argument) or replaces the page's Home seal. */
+/** @typedef {{ readonly logId?: string | null, readonly source: LogServiceApi }} FollowedLog A log whose list the page follows, and the page's route to it. */
+/**
+ * @typedef {object} HomeLinkOptions
+ * @property {string | null} [homeInbox] Home's inbox key (hex), if it published one.
+ * @property {HomeSealRoute} [seal]
+ * @property {HomeSealRef | null} [sealHint] What the host's `log/page` said of the seal.
+ * @property {FollowedLog | null} [home]
+ * @property {FollowedLog | null} [roster]
+ * @property {boolean} [expectAdmin] Wait for this device's administrator role instead of giving up.
+ */
+/**
+ * @typedef {object} HomeLinkResult
+ * @property {true} [linked]
+ * @property {string[]} [removed] The keyrings retired.
+ * @property {true} [pending]
+ * @property {DelegationOutcome} [delegation]
+ * @property {DelegationOutcome} [roster]
+ */
+
 /** The scope Home's keyring is admitted under (`keyring:home` names Home's keyrings on a page). */
 export const HOME_KEYRING_SCOPE = 'home';
 /** Home manages the page's access through its keyring: it is one of the page's owners. */
@@ -22,19 +49,25 @@ export const HOME_KEYRING_ROLE = 'owner';
 export const HOME_SEAL_DOMAIN = 'tendriller/home-keyring/v1';
 const WRAP_KEY = /^[0-9a-f]{2368}$/u;
 
-/** The id of an inbox key: SHA-256 of its bytes, in hex. */
+/**
+ * The id of an inbox key: SHA-256 of its bytes, in hex.
+ * @param {string} wrapKeyHex
+ */
 export async function homeInboxId(wrapKeyHex) {
-  const bytes = Uint8Array.from(wrapKeyHex.match(/../gu), byte => parseInt(byte, 16));
+  const bytes = Uint8Array.from(wrapKeyHex.match(/../gu) ?? [], byte => parseInt(byte, 16));
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 }
 
-const sealContext = (logId, keyringHex) => JSON.stringify([logId, keyringHex]);
+const sealContext = (/** @type {string} */ logId, /** @type {string} */ keyringHex) => JSON.stringify([logId, keyringHex]);
 
-/** A keyring's log identity from its secret on this log; the caller wipes it. */
+/**
+ * A keyring's log identity from its secret on this log; the caller wipes it.
+ * @param {Uint8Array} secret @param {string} logId
+ */
 export async function homeKeyringIdentity(secret, logId) {
   return keyringIdentity(secret, logId);
 }
-const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
+const wipe = (/** @type {LogPrincipalIdentity} */ keyring) => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
 
 /**
  * Link a private page to its owner's Home, if this device administers it and Home has an inbox
@@ -68,6 +101,8 @@ const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fil
  * route to it) a team's page, or a team's Home itself, follows the team's roster the same way.
  * The result carries `delegation` (`delegateToHome`'s) and `roster` (`delegateToRoster`'s) when
  * those were given.
+ * @param {LogApplicationSession} app @param {HomeLinkOptions} options
+ * @returns {Promise<HomeLinkResult | null>}
  */
 export function linkPageToHome(app, options) {
   // One at a time per session: open, `refreshRoles` and the retry loop each link
@@ -76,8 +111,13 @@ export function linkPageToHome(app, options) {
   void run.catch(() => {}).finally(() => { if (linking.get(app) === run) linking.delete(app); });
   return run;
 }
+/** @type {WeakMap<LogApplicationSession, Promise<HomeLinkResult | null>>} */
 const linking = new WeakMap();
 
+/**
+ * @param {LogApplicationSession} app @param {HomeLinkOptions} options
+ * @returns {Promise<HomeLinkResult | null>}
+ */
 async function linkOnce(app, { homeInbox, seal, sealHint, home = null, roster = null, expectAdmin = false }) {
   const delegation = home ? await delegateToHome(app, { homeLogId: home.logId, source: home.source }).catch(() => null) : null;
   const followsRoster = roster ? await delegateToRoster(app, { rosterLogId: roster.logId, source: roster.source }).catch(() => null) : null;
@@ -88,11 +128,19 @@ async function linkOnce(app, { homeInbox, seal, sealHint, home = null, roster = 
 
 /** How long a link waits for a keyring another device sealed to appear on the log before replacing it. */
 export const HOME_SEAL_ADMIT_GRACE_MS = 30_000;
-/** The page's Home keyrings on the log (one, once linking settled). */
+/**
+ * The page's Home keyrings on the log (one, once linking settled).
+ * @param {LogApplicationSession} app
+ */
 export const homeKeyrings = app => app.keyrings({ scope: HOME_KEYRING_SCOPE });
 // Per session: the sealed keyring this device waits to see admitted, and since when
+/** @type {WeakMap<LogApplicationSession, { readonly keyring: string, readonly sinceMs: number }>} */
 const awaitedKeyring = new WeakMap();
 
+/**
+ * @param {LogApplicationSession} app @param {Pick<HomeLinkOptions, 'homeInbox' | 'seal' | 'sealHint' | 'expectAdmin'>} options
+ * @returns {Promise<Pick<HomeLinkResult, 'linked' | 'removed' | 'pending'> | null>}
+ */
 async function linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin = false }) {
   if (typeof homeInbox !== 'string' || !WRAP_KEY.test(homeInbox) || typeof seal !== 'function') return null;
   const groups = app.session.authority?.latest().registers.groups;
@@ -101,7 +149,7 @@ async function linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin = false
   const holding = [...groups].filter(([group]) => app.holdsGroup(group));
   if (!holding.length || app.status.awaitingKeys || holding.some(([group, g]) => app.session.getGroupKey(group, g.currentEpoch) === null)) return { pending: true };
   const inbox = await homeInboxId(homeInbox);
-  const sealedMember = stored => stored?.inbox === inbox ? homeKeyrings(app).find(m => m.principalHex === stored.keyring) : undefined;
+  const sealedMember = (/** @type {HomeSealRef | null | undefined} */ stored) => stored?.inbox === inbox ? homeKeyrings(app).find(m => m.principalHex === stored.keyring) : undefined;
   // The host's hint names this Home's keyring, and it is the only one: nothing to do
   if (sealHint && homeKeyrings(app).length === 1 && sealedMember(sealHint)?.role === HOME_KEYRING_ROLE) return null;
   let stored = await seal().catch(() => undefined);
@@ -123,27 +171,33 @@ async function linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin = false
     if (stored?.inbox === inbox && !sealed && awaitingAdmission(app, stored.keyring)) return { pending: true };
     // None sealed, sealed to an earlier inbox, an older (reader) link, removed, or never admitted: replace it
     const answer = await replaceKeyring(app, { homeInbox, inbox, seal, replaces: stored?.keyring ?? null });
-    if (answer.linked) return answer;
+    if ('linked' in answer) return answer;
     stored = answer.seal; // another device's replacement got there first: adopt it
   }
   return { pending: true };
 }
 
 /** Whether the log removed this member (a keyring that was linked, then removed). */
-const removedFromLog = (app, principalHex) => app.session.authority?.latest().registers.revoked?.has(principalHex) === true;
+const removedFromLog = (/** @type {LogApplicationSession} */ app, /** @type {string} */ principalHex) => app.session.authority?.latest().registers.revoked?.has(principalHex) === true;
 
-/** Whether to keep waiting for a keyring the seal names to appear on the log. */
+/**
+ * Whether to keep waiting for a keyring the seal names to appear on the log.
+ * @param {LogApplicationSession} app @param {string} keyring
+ */
 function awaitingAdmission(app, keyring) {
   if (removedFromLog(app, keyring)) return false;
   const seen = awaitedKeyring.get(app);
-  if (seen?.keyring !== keyring) {
+  if (!seen || seen.keyring !== keyring) {
     awaitedKeyring.set(app, { keyring, sinceMs: Date.now() });
     return true;
   }
   return Date.now() - seen.sinceMs < HOME_SEAL_ADMIT_GRACE_MS;
 }
 
-/** Remove every Home keyring but `keep` (each removal rotates the page keys). */
+/**
+ * Remove every Home keyring but `keep` (each removal rotates the page keys).
+ * @param {LogApplicationSession} app @param {string} keep
+ */
 async function retireOtherKeyrings(app, keep) {
   const removed = [];
   for (const m of homeKeyrings(app)) {
@@ -158,6 +212,9 @@ async function retireOtherKeyrings(app, keep) {
  * Mint a keyring and seal its secret to Home in place of `replaces`. When the host still held that
  * seal, admit the keyring and retire the others: `{ linked: true, removed }`. Else `{ seal }`: the
  * seal the host holds instead.
+ * @param {LogApplicationSession} app
+ * @param {{ homeInbox: string, inbox: string, seal: HomeSealRoute, replaces: string | null }} options
+ * @returns {Promise<{ linked: true, removed: string[] } | { seal: HomeSealRef | null }>}
  */
 async function replaceKeyring(app, { homeInbox, inbox, seal, replaces }) {
   const secret = crypto.getRandomValues(new Uint8Array(32));
@@ -181,6 +238,7 @@ async function replaceKeyring(app, { homeInbox, inbox, seal, replaces }) {
 /**
  * Home's side: open a page's Home seal with Home's inbox key pair and check it names the keyring
  * the secret derives on that log. Returns the secret (32 bytes; the caller zeroes it).
+ * @param {{ logId: string, seal: HomeSeal | null | undefined, inbox: import('@chronolog/peer-session').WrapKeyPair }} options
  */
 export async function openHomeSeal({ logId, seal, inbox }) {
   if (!seal || typeof seal.keyring !== 'string' || seal.inbox !== await homeInboxId(inbox.publicKey)) {

@@ -35,7 +35,7 @@ async function registerServiceWorker(
   getPublication: () => import("../../contract/index.mjs").PublicationManifest | null | undefined = () => cfg.publication,
 ): Promise<ServiceWorkerRegistration | null> {
   if (!("serviceWorker" in navigator) || !getPublication()) return null;
-  if ((window as any).__TENDRIL_NO_SW__) return null;
+  if (window.__TENDRIL_NO_SW__) return null;
   try {
     const registration = await navigator.serviceWorker.register(cfg.base + "_tendril/sw.js", { scope: cfg.base, updateViaCache: "all" });
     // Blocked or unavailable support must not leave callbacks holding no registration.
@@ -121,7 +121,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   // If the user already opted into offline caching, mirror hot-swapped publications
   // into the existing Service Worker cache in the background (never registers a new SW).
   const syncHotSwappedOfflineCache = (publication: import("../../contract/index.mjs").PublicationManifest | null | undefined) => {
-    if (!publication || typeof navigator === "undefined" || !("serviceWorker" in navigator) || (window as any).__TENDRIL_NO_SW__) return;
+    if (!publication || typeof navigator === "undefined" || !("serviceWorker" in navigator) || window.__TENDRIL_NO_SW__) return;
     const expectedScope = new URL(cfg.base, location.href).href;
     void navigator.serviceWorker.getRegistration(expectedScope).then(existing => {
       if (existing?.active && existing.scope === expectedScope) {
@@ -161,7 +161,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   // session; the page still renders its first data and links its peers after it, all
   // through the same host), then for an idle period. Honors `__TENDRIL_NO_SW__` for
   // tests/isolation.
-  if (options.watchPublication === true && cfg.publication && typeof navigator !== "undefined" && "serviceWorker" in navigator && !(window as any).__TENDRIL_NO_SW__) {
+  if (options.watchPublication === true && cfg.publication && typeof navigator !== "undefined" && "serviceWorker" in navigator && !window.__TENDRIL_NO_SW__) {
     const BOOT_GRACE_MS = 10_000, AFTER_READY_MS = 3_000;
     // A failed registration (a 5xx or a dropped connection for sw.js) retries later in this
     // session: 5 s doubling to 5 min, at most 8 times, and at once when the device comes online.
@@ -179,7 +179,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       });
     };
     const whenIdle = () => {
-      if (typeof (window as any).requestIdleCallback === "function") (window as any).requestIdleCallback(autoWarmSw, { timeout: 3000 });
+      if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(autoWarmSw, { timeout: 3000 });
       else setTimeout(autoWarmSw, 500);
     };
     let grace: ReturnType<typeof setTimeout> | undefined;

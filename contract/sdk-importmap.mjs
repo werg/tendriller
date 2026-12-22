@@ -5,7 +5,9 @@
 /**
  * Each tuple is `[bundleName, specifier, pkgKind, subpath, extraSpecifiers?]`.
  * `pkgKind` is `'core' | 'kit' | 'peer-session' | 'wasm-os'`.
+ * @typedef {readonly [bundleName: string, specifier: string, pkgKind: 'core' | 'kit' | 'peer-session' | 'wasm-os', subpath: string, extraSpecifiers?: readonly string[]]} SdkEntry
  */
+/** @type {readonly SdkEntry[]} */
 export const SHARED_SDK_ENTRIES = Object.freeze([
   ['core', '@tendriller/core', 'core', ''],
   ['core-browser-owner', '@tendriller/core/browser-owner', 'core', 'browser-owner'],
@@ -42,7 +44,6 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-hosted-mcp', '@tendriller/kit/helpers/hosted-mcp', 'kit', 'helpers/hosted-mcp'],
   ['kit-hub-tools', '@tendriller/kit/helpers/hub-tools', 'kit', 'helpers/hub-tools'],
   ['kit-hybrid-memory', '@tendriller/kit/helpers/hybrid-memory', 'kit', 'helpers/hybrid-memory'],
-  ['kit-private-rows', '@tendriller/kit/helpers/private-rows', 'kit', 'helpers/private-rows'],
   ['kit-project-hub', '@tendriller/kit/helpers/project-hub', 'kit', 'helpers/project-hub'],
   ['kit-proposals', '@tendriller/kit/helpers/proposals', 'kit', 'helpers/proposals'],
   ['kit-retained-feed', '@tendriller/kit/helpers/retained-feed', 'kit', 'helpers/retained-feed'],
@@ -164,14 +165,15 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['wasm-os-zk-verifier', '@chronolog/wasm-os/zk-verifier', 'wasm-os', 'zk-verifier'],
 ]);
 
-/** Static synthetic modules generated alongside the bundled SDK chunks. */
+/** Static synthetic modules generated alongside the bundled SDK chunks. @type {Readonly<Record<string, string>>} */
 export const SHARED_SDK_STATIC_IMPORTS = Object.freeze({
   '@chronolog/peer-session/sequence-verifier.wasm': 'chronolog-sequence-verifier.mjs',
 });
 
-/** Build the `{ [specifier]: url }` import map for a given SDK base URL. */
+/** Build the `{ [specifier]: url }` import map for a given SDK base URL. @returns {Record<string, string>} */
 export function buildSdkImportmap(baseUrl = '/_tendril/sdk') {
   const b = String(baseUrl).replace(/\/+$/u, '');
+  /** @type {Record<string, string>} */
   const imports = {};
   for (const [bundleName, specifier, , , aliases] of SHARED_SDK_ENTRIES) {
     if (aliases) {

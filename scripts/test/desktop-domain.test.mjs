@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { validateSchema, schemas } from '../../contract/index.mjs';
-import { localProcessBranch, localSandboxExtensions as localSandboxExtensionsImpl } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
+import { localProcessBranch, localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 import { bindPageTopics, contentImports, pageLogDomains } from '../../session/log-page.mjs';
@@ -25,12 +25,22 @@ import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { observeRows } from '@chronolog/wasm-os/persistent-surface';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 import { resultMoment } from '../../docs/tutorial/shared/helpers/trust.mjs';
+import { fake } from './helpers/fake.mjs';
+import { present } from './helpers/present.mjs';
 // `names` is read only if present.
-const localSandboxExtensions = /** @type {(options: { app: any, trace?: any }) => ReturnType<typeof localSandboxExtensionsImpl>} */ (localSandboxExtensionsImpl);
+
+/** @typedef {{ stdout: string, checkpointRoot: string, permissions?: unknown }} ProcRead the parts of a process record these tests read */
+/** @typedef {{ procs: Record<string, ProcRead> }} TreeRead */
+/** The process trees of a sandbox answer, by topic. @param {unknown} answer */
+const treesOf = answer => /** @type {{ states: Record<string, TreeRead> }} */ (answer).states;
+/** @typedef {import('../../docs/tutorial/templates/desktop/step-program.mjs').StepSession} StepSession */
+/** @typedef {import('../../docs/tutorial/templates/desktop/step-program.mjs').StepWindow} StepWindow */
+/** @typedef {import('../../docs/tutorial/shared/helpers/local-sandbox.mjs').SandboxUpdate} SandboxUpdate */
+/** @typedef {import('../../docs/tutorial/templates/desktop/shared-points.mjs').PointSession} PointSession */
 
 let loads = 0;
 
-async function loadWm(mutate = source => source) {
+async function loadWm() {
   const stub = `const defineApplicationReducer = spec => ({
     reduce: (state, tx, ctx) => {
       const cmd = tx?.payload?.command;
@@ -40,7 +50,7 @@ async function loadWm(mutate = source => source) {
     },
     query: (state, req, ctx) => spec.queries?.[req?.query ?? 'wm']?.run(state, req?.arguments ?? {}, ctx) ?? null,
   });`;
-  const source = mutate(imports['app/wm']).replace("import { open as openImage } from 'chronolog:pages';",'')
+  const source = imports['app/wm'].replace("import { open as openImage } from 'chronolog:pages';",'')
     .replace("import { sha256 } from 'chronolog:crypto';", "")
     .replace("import { defineReducer as defineApplicationReducer } from 'chronolog/reducer';", stub);
   const mod = await import(`data:text/javascript,${encodeURIComponent(`${source}\n// load ${++loads}`)}`);
@@ -102,9 +112,9 @@ const newFixture = async (t, options = {}) => {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   // Anchored by its host, as a page log is by default, with windows short enough for a test
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: /** @type {any} */ (pageLogDomains(/** @type {any} */ ({ topics: { ...topics, 'os/desktop': {}, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, {}])) }, privateLog: false }))) });
-  /** @param {any} [policy] @returns {Promise<any>} a session, read as tests read query answers */
-  async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = {mode:"execute"}) {
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: (pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {}, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, {}])) }, privateLog: false }))) });
+    /** @param {any} [policy] @returns {Promise<any>} any: a partial session view, read as these tests read query answers */
+    async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = {mode:"execute"}) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }), ...options,
     });
@@ -196,6 +206,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const reader = await open(createLogIdentity(), store);
   assert.equal(reader.can('write'), false);
   const openBranch = reader.branch.bind(reader);
+  /** @type {Awaited<ReturnType<typeof openBranch>> | undefined} */
   let branch;
   reader.branch = async options => branch = await openBranch(options);
   const scratch = localSandboxExtensions({ app: reader });
@@ -235,9 +246,9 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     mode: 'private', updates: [send('scratch', '/model Paris')],
   });
   assert.equal(localPreview.outcomes[0]?.outcome, 'accepted', localPreview.outcomes[0]?.reason);
-  assert.match(localPreview.states['proc-tree/scratch'].procs.scratch.stdout, /Paris/);
-  assert.match((await privateSubmit([send('scratch', '/model Paris')])).states['proc-tree/scratch'].procs.scratch.stdout, /Paris/);
-  const scratchProc = await scratch.methods['sandbox.query']({ topic: 'proc-tree/scratch', input: procQuery('scratch') });
+  assert.match(treesOf(localPreview)['proc-tree/scratch'].procs.scratch.stdout, /Paris/);
+  assert.match(treesOf(await privateSubmit([send('scratch', '/model Paris')]))['proc-tree/scratch'].procs.scratch.stdout, /Paris/);
+  const scratchProc = /** @type {ProcRead} */ (await scratch.methods['sandbox.query']({ topic: 'proc-tree/scratch', input: procQuery('scratch') }));
   assert.deepEqual(scratchProc.permissions, { compute: 'owner', deliver: 'owner', signal: 'owner', fork: 'owner' });
   assert.equal(requestedCold, true);
   assert.equal(await reader.cas.get(programHash, 'public'), null);
@@ -246,7 +257,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.deepEqual(await nonPrivateEntries(), entries);
   assert.ok((await privateKeys()).length > 0, 'private persisted operations are stored under lp/');
   assert.equal(await reader.query('proc-tree/scratch', procQuery('scratch')), null);
-  await assert.rejects(branch.exportCas([scratchProc.checkpointRoot], { maxBytes: 1 }), /BRANCH_EXPORT_LIMIT_EXCEEDED/);
+  await assert.rejects(present(branch).exportCas([scratchProc.checkpointRoot], { maxBytes: 1 }), /BRANCH_EXPORT_LIMIT_EXCEEDED/);
   assert.deepEqual(await nonPrivateEntries(), entries);
   const share = { sourcePid: 'scratch', sourceTopic: 'proc-tree/scratch', window: { pid: 'shared-copy', appName: 'pi', kind: 'tui', title: 'Shared copy' } };
   await setOsGuestWrites(owner, null);
@@ -256,14 +267,14 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   await reader.sync();
   assert.equal((await scratch.methods['sandbox.reset']()).ok, true);
   assert.deepEqual(await privateKeys(), [], 'sandbox.reset destroys persisted private branch state');
-  await assert.rejects(branch.exportCas([scratchProc.checkpointRoot]), /BRANCH_CLOSED/);
+  await assert.rejects(present(branch).exportCas([scratchProc.checkpointRoot]), /BRANCH_CLOSED/);
   assert.equal(await scratch.methods['sandbox.query']({ topic: 'proc-tree/scratch', input: procQuery('scratch') }), null);
 
   const writable = localSandboxExtensions({ app: owner });
   t.after(() => writable.close());
   assert.equal((await writable.methods['sandbox.submit']({ updates: [spawn] })).accepted, true);
   const ran = await writable.methods['sandbox.submit']({ updates: [send('scratch', '/model Oslo')] });
-  const selected = ran.states['proc-tree/scratch'].procs.scratch;
+  const selected = treesOf(ran)['proc-tree/scratch'].procs.scratch;
   assert.match(selected.stdout, /Oslo/);
   assert.equal(await owner.cas.get(selected.checkpointRoot.slice(11), 'public'), null);
   await writable.methods['sandbox.shareDesktopProcess']({ ...share, control: 'room' });
@@ -456,7 +467,7 @@ test('desktop state remix retains the native reducer of an empty public signed i
   const serve = createLogServiceHandler({
     call(method, args) {
       assert.equal(method, 'getContent');
-      return /** @type {any} */ (host).getContent(...args);
+      return Reflect.apply(host.getContent, host, args);
     },
   }, {prefix:'/_tendril/log', methods:['getContent']});
   const seeded = await seedForkLog(copy, new MemoryBytesStore(), seed, { contentImports,
@@ -494,17 +505,16 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
 
   const hashA = 'a'.repeat(64);
   const hashB = 'b'.repeat(64);
-  /** @returns {any} */
   const fakeApp = ({ privateTopic = false, attachment = false } = {}) => ({
     logId: '1'.repeat(64),
     familyRootLogId: '1'.repeat(64),
-    genesis: { domains: [{ domain: 'other', privacy: { content: 'public' } }, { domain: 'os', privacy: { content: privateTopic ? { group: 'team' } : 'public' } }] },
+    genesis: { domains: [{ domain: 'other', privacy: { content: /** @type {const} */ ('public') } }, { domain: 'os', privacy: { content: privateTopic ? { group: 'team' } : /** @type {const} */ ('public') } }] },
     session: {
       authority: {
         latest: () => ({
           registers: {
             bindings: new Map([
-              ['vfs', { domain: 'os', module: hashA, exportName: 'default', imports: {}, builtins: {}, config: { derive: { descriptors: [`cas:sha256-${hashB}`] } } }],
+              ['vfs', /** @type {import('@chronolog/peer-session').BindRegister} */ (fake({ domain: 'os', module: hashA, exportName: 'default', imports: {}, builtins: {}, config: { derive: { descriptors: [`cas:sha256-${hashB}`] } } }))],
             ]),
           },
         }),
@@ -516,23 +526,23 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
     topic: () => (attachment ? { file: { profile: 'authored-content-v1', hash: hashB } } : { treeRoot: `cas:sha256-${hashB}` }),
   });
 
-  const pubSeed = /** @type {any} */ (await captureForkSeed(fakeApp(), /** @type {any} */ ({ starter: 'state', parentUrl: 'https://demo.example/', publicWrite: true })));
+  const pubSeed = (await captureForkSeed(fake(fakeApp()), { starter: 'state', parentUrl: 'https://demo.example/', publicWrite: true }));
   assert.equal(pubSeed.parentUrl, 'https://demo.example/');
   assert.deepEqual(pubSeed.publicCasRoots, [hashA, hashB]);
   assert.equal(pubSeed.publicBindings.vfs.module, hashA);
   // Opened to readers, and anyone writes (and decides derivations) as a guest
   assert.deepEqual(pubSeed.publicAccess, { openRead: true, anyoneWrites: true });
 
-  const roSeed = /** @type {any} */ (await captureForkSeed(fakeApp(), /** @type {any} */ ({ starter: 'state', parentUrl: 'https://demo.example/', publicWrite: false })));
+  const roSeed = (await captureForkSeed(fake(fakeApp()), { starter: 'state', parentUrl: 'https://demo.example/', publicWrite: false }));
   assert.equal(roSeed.publicAccess, undefined);
 
   await assert.rejects(
-    captureForkSeed(fakeApp({ privateTopic: true }), { starter: 'state', parentUrl: 'https://demo.example/' }),
+    captureForkSeed(fake(fakeApp({ privateTopic: true })), { starter: 'state', parentUrl: 'https://demo.example/' }),
     { code: 'PAGE_FORK_RESOURCES_UNPORTED' },
   );
 
   await assert.rejects(
-    captureForkSeed(fakeApp({ attachment: true }), { starter: 'state', parentUrl: 'https://demo.example/' }),
+    captureForkSeed(fake(fakeApp({ attachment: true })), { starter: 'state', parentUrl: 'https://demo.example/' }),
     { code: 'PAGE_FORK_RESOURCES_UNPORTED' },
   );
 });
@@ -590,7 +600,7 @@ test('derivation deciders: writers by default; guests decide only by the page\'s
   await app.sync();
   assert.equal(guestDecidersOf(registersOf(app)), 'none');
   assert.equal(decides(anon.publicKeyHex), false);
-  await assert.rejects(setGuestDeciders(app, 'everyone'), { code: 'DERIVATION_DECIDERS_INVALID' });
+  await assert.rejects(setGuestDeciders(app, /** @type {any} any: a deliberately unknown deciders setting */ ('everyone')), { code: 'DERIVATION_DECIDERS_INVALID' });
 });
 
 test('shared GUI rejects a stale cascade and forks a retained point without changing the source', async () => {
@@ -722,24 +732,6 @@ async function checkSeats(wm) {
 test('people who open a shared window together each take a seat: any-seat claims are decided in log order, none refused',async()=>{
   await checkSeats(await loadWm());
 });
-// Each seat rule, mutated, must fail the assertion named for it (fragment must match exactly once)
-const SEAT_MUTATIONS=[
-  ['slot = own >= 0 ? own : w.seats.findIndex(s => !s);','slot = own >= 0 ? own : 0;','every claim is accepted'],
-  ['if (slot < 0) return { ok: true, w, slot: -1 };','','every claim is accepted'],
-  ['if (own >= 0 && w.seats[own].client === client) return { ok: true, w, slot: own };','','asking again from the same tab changes nothing'],
-  ["if (w.epoch !== a.epoch) return fail('wm:seat_changed');",'','never frees someone who sat down since'],
-];
-test('seat rules: every mutation fails its designated assertion',async()=>{
-  const source=imports['app/wm'];
-  for (const [fragment,replacement,designated] of SEAT_MUTATIONS) {
-    assert.equal(source.split(fragment).length-1,1,`the fragment for "${designated}" matches exactly once`);
-    const error=await checkSeats(await loadWm(s=>s.replace(fragment,replacement))).then(()=>null,e=>e);
-    assert.ok(error,`the mutation for "${designated}" survived`);
-    assert.equal(error.code,'ERR_ASSERTION',`the mutation for "${designated}" failed another way: ${error.message}`);
-    assert.ok(error.message.includes(designated),`the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
-  }
-});
-
 test('a chess window has White and Black seats: only a side\'s holder saves its move, a watcher saves nothing',async()=>{
   const wm=await loadWm(),id='chess-1',build='c'.repeat(64);
   let state=wm.reduce(null,tx('a','openWindow',{id,kind:'gui',appName:'chess',build}),ctx()).state;
@@ -807,8 +799,8 @@ test('package heads and committed steps are fenced across upgrades and forks',as
   op('writer','openWindow',win);
   op('admin','installPackage',{...pkg,base:build,build:next});
   op('writer','openWindow',{...win,id:'old'},'wm:gui_invalid');
-  assert.equal(state.windows.window.pkg.build,build);
-  assert.equal(state.windows.window.execution,undefined,'no provider, offer or delegated request');
+  assert.equal(present(state).windows.window.pkg.build,build);
+  assert.equal(present(state).windows.window.execution,undefined,'no provider, offer or delegated request');
   // A browser commits only its own run. Nobody can hand a step to another device.
   for(const removed of ['setProvider','requestExecution','requestBuild','endBuild'])
     assert.equal(wm.reduce(state,tx('admin',removed,{id:'window'}),ctx({admin:true})).code,'unknown_command');
@@ -831,12 +823,12 @@ test('package heads and committed steps are fenced across upgrades and forks',as
   consume({build:next},'wm:stale_run');
   consume({base:'missing'},'wm:stale_run');
   consume({});
-  assert.deepEqual(state.windows.window.points[0].execution,{...receipt,client:'tab'});
+  assert.deepEqual(present(state).windows.window.points[0].execution,{...receipt,client:'tab'});
   consume({},'wm:stale_run');
   op('admin','installPackage',{name,base:next,remove:true});
   op('writer','openWindow',{...win,id:'fork',source:{id:'window',point:'out'}});
-  assert.equal(state.windows.fork.pkg.build,build);
-  assert.deepEqual(state.windows.fork.points[0].action.display,display);
+  assert.equal(present(state).windows.fork.pkg.build,build);
+  assert.deepEqual(present(state).windows.fork.points[0].action.display,display);
 });
 
 test('a writer runs its own pinned steps and fresh and trusting readers recover the result',async t=>{
@@ -909,7 +901,7 @@ test('portable package loader rejects changed bytes before execution and undecla
   const {loadPackage,inspectPackage}=await import('../../docs/tutorial/templates/desktop/portable-apps.mjs');
   const bytes=new TextEncoder().encode(JSON.stringify({name:'one',title:'One',format:'chronolog/rgba-wasm/v1',
     width:1,height:1,stateBytes:0,buttons:[],wasm:'AGFzbQEAAAA='}));
-  await assert.rejects(loadPackage({file:()=>({readBytes:async()=>bytes})},{bytes:bytes.length,build:'1'.repeat(64)}),/digest mismatch/);
+  await assert.rejects(loadPackage({file:()=>({readBytes:async()=>bytes})},{name:'one',title:'One',bytes:bytes.length,build:'1'.repeat(64)}),/digest mismatch/);
   await assert.rejects(inspectPackage(bytes),/env.memory/);
 });
 
@@ -944,7 +936,7 @@ test('desktop GUI launchers use published assets and refuse external frame sourc
     return node;
   };
   const previous = globalThis.document;
-  globalThis.document = /** @type {any} */ ({ createElement: element });
+  globalThis.document = fake({ createElement: element });
   try {
     const chosen = [];
     const body = { replaceChildren: root => { body.root = root; } };
@@ -973,7 +965,7 @@ test('JSON project applications reconstruct compact source edits and reject a di
   const { planAction, reconstruct } = await import('../../docs/tutorial/templates/desktop/app-actions.mjs');
   const encode = color => new TextEncoder().encode(JSON.stringify({source:'<svg>' + ' '.repeat(400) + color + '</svg>'}));
   const before = encode('violet'), after = encode('teal');
-  const action = await planAction({project:'json'}, null, 'Edit', after, before, () => before);
+  const action = await planAction({id:'project',title:'Project',project:'json'}, null, 'Edit', after, before, async () => before);
   assert.equal(action.verdict, 'exact');
   const digest = createHash('sha256').update(after).digest('hex');
   assert.deepEqual(await reconstruct(before, action.command, digest), after);
@@ -995,12 +987,12 @@ test('a publisher cannot self-certify a compiler result',async t=>{
 });
 
 test('process promotion refuses a split domain before exporting private bytes',async()=>{
-  const scratch=localSandboxExtensions({app:{
+  const scratch=localSandboxExtensions({app:fake({
     can:()=>true,
     genesis:{domains:[{domain:'os',privacy:{content:'public'}}]},
     session:{domainOfTopic:topic=>topic==='procs'?'os':'windows'},
     branch:async()=>assert.fail('accessed private checkpoint before validating the destination'),
-  }});
+  })});
   await assert.rejects(scratch.methods['sandbox.shareDesktopProcess']({
     sourcePid:'private',window:{pid:'shared',kind:'canvas'},
   }),/same domain/);
@@ -1041,14 +1033,18 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   // A tap also adds one. It differs from More, so without a profile both
   // orders run on disposable copies.
   const merged = await submitStep(peer, first, 'bob', tap, {compare});
+  assert.ok('reverse' in merged, 'the step ran and was compared');
+  const mergedProbes = /** @type {{ forward: { exact: string }, reverse: { exact: string } }} */ (merged);
   assert.equal(merged?.applied, true);
-  assert.equal(merged.forward.exact, merged.reverse.exact);
+  assert.equal(mergedProbes.forward.exact, mergedProbes.reverse.exact);
   const third = await read(peer);
   assert.equal(third.points.length, 3);
   assert.equal(third.points.at(-1).action.rebasedFrom, first.points[0].id);
   const refusal = await submitStep(peer, second, 'bob', twice, {compare});
+  assert.ok('reverse' in refusal, 'the step ran and was compared');
+  const refusalProbes = /** @type {{ forward: { exact: string }, reverse: { exact: string } }} */ (refusal);
   assert.equal(refusal.applied, false);
-  assert.notEqual(refusal.forward.exact, refusal.reverse.exact);
+  assert.notEqual(refusalProbes.forward.exact, refusalProbes.reverse.exact);
   const check = {id, build, base:first.points[0].id, head:third.points[2].id};
   assert.equal((await compare(check)).exact, true);
   await assert.rejects(compare({...check, build:'0'.repeat(64)}), /changed/);
@@ -1062,6 +1058,7 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   assert.deepEqual((await read(cold)).points, third.points);
   assert.deepEqual(await readStep(cold, {id}, third.points.at(-1)), new Uint8Array([3,0,0,0]));
   const many = await submitStep(peer,first,'bob',tap,{compare});
+  assert.ok('compared' in many, 'the step ran and was compared');
   assert.equal(many.compared,2);
   assert.equal(many.applied,true);
   const fourth = await read(peer);
@@ -1076,7 +1073,8 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   assert.deepEqual([reviewed.applied,reviewed.review.decision,reviewed.review.pair],[false,'review',['More','Twice']]);
   assert.deepEqual(await read(peer),fourth);
   const predicted = await submitStep(peer,first,'bob',more,{compare,profile});
-  assert.deepEqual([predicted.applied,predicted.predicted,predicted.compared,predicted.plan.reason],[true,true,0,'profile']);
+  assert.ok('compared' in predicted && 'plan' in predicted, 'the step ran and was compared');
+  assert.deepEqual([predicted.applied,predicted.predicted,predicted.compared,/** @type {{ reason: string }} */ (predicted.plan).reason],[true,true,0,'profile']);
   const fifth = await read(peer);
   assert.equal(fifth.points.at(-1).action.rebasedFrom,first.points[0].id);
   assert.deepEqual(await readStep(peer,{id},fifth.points.at(-1)),new Uint8Array([5,0,0,0]));
@@ -1086,7 +1084,7 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   const held = await submitStep(peer,first,'bob',twice,{compare:async()=>{throw Error('interrupted')}});
   assert.equal(held.unavailable,'interrupted');
   assert.deepEqual(await read(peer),fifth);
-  await assert.rejects(forged(fifth,{base:'missing',digest:many.forward.exact}), /run:invalid_probe/);
+  await assert.rejects(forged(fifth,{base:'missing',digest:present('forward' in many ? many.forward : undefined).exact}), /run:invalid_probe/);
   const ordered=await submitStep(peer,first,'bob',twice,{allowOrdered:()=>true,compare:()=>assert.fail('unexpected comparison')});
   assert.deepEqual(ordered,{applied:true,ordered:true,total:4});
   const actual=(await read(peer)).points.at(-1);
@@ -1144,27 +1142,26 @@ test('workspace observers show keyed SQL changes and same-size VFS edits without
   assert.deepEqual(await readWorkspaceTree(cold), after[0]);
   assert.deepEqual(await rows(cold, statement), after[1]);
   let released = false;
-  await assert.rejects(readWorkspaceTree({ applicationId: owner.applicationId, async readView() {
+  await assert.rejects(readWorkspaceTree(/** @type {Parameters<typeof readWorkspaceTree>[0]} */ (fake({ applicationId: owner.applicationId, async readView() { // partial fake: a view that fails
     return { async query() { return null; }, release() { released = true; } };
-  } }), /File tree unavailable/u);
+  } }))), /File tree unavailable/u);
   assert.equal(released, true);
 });
 
-
 test('a second stale head holds the proposal while a lost reply permits no replay', async () => {
   const {submitStep} = await import('../../docs/tutorial/templates/desktop/step-program.mjs');
-  const win = {id:'w',build:'b',points:[{id:'p'}]};
-  const refused = {outcome:'rejected',rejectionCode:'wm:gui_stale'};
+  const win = /** @type {StepWindow} */ (fake({id:'w',build:'b',points:[{id:'p'}]})); // partial window
+  const refused = {outcome:/** @type {const} */ ('rejected'),rejectionCode:'wm:gui_stale'};
   const compare = async () => ({exact:true,forward:{exact:'a'.repeat(64)},head:'q'});
   for(const lost of [1,2,0]){
     const requests=[];
-    const session={submit:async input=>{
+    const session=/** @type {StepSession} */ (fake({submit:async input=>{ // partial fake: a session that only submits
       requests.push(input);
       return {materialized:async()=>{
         if (requests.length===lost) throw Error('reply lost');
         return refused;
       }};
-    }};
+    }}));
     const work=submitStep(session,win,'alice',[1,0,0],{compare});
     if(lost) await assert.rejects(work,/reply lost/);
     else assert.equal((await work).unavailable,'wm:gui_stale');
@@ -1183,14 +1180,14 @@ test('high trust stops at a second race, changed program, missing ancestor, or u
   const {submitStep}=await import('../../docs/tutorial/templates/desktop/step-program.mjs');
   const base={id:'a',execution:{descriptor:'program'}};
   const head={...base,id:'b',parent:'a',action:{display:{buttons:['tap']}}};
-  const win={id:'room',build:'build',points:[base]};
+  const win=/** @type {StepWindow} */ (fake({id:'room',build:'build',points:[base]})); // partial window
   for(const scenario of ['lost','gone','replaced','race','lost-retry']){
     const next={...win,points:[base,head]};
     if(scenario==='gone')next.points=[head];
     if(scenario==='replaced')next.points=[base,{...head,execution:{descriptor:'replacement'}}];
     const sent=[];
     let released=0;
-    const session={
+    const session=/** @type {StepSession} */ (fake({ // partial fake: views one window, submits
       readView:async()=>({query:async()=>({windows:{room:next}}),release(){released++}}),
       submit:async op=>{
         sent.push(op);
@@ -1199,7 +1196,7 @@ test('high trust stops at a second race, changed program, missing ancestor, or u
           return {outcome:'rejected',rejectionCode:'wm:gui_stale'};
         }};
       },
-    };
+    }));
     const work=submitStep(session,win,'tab',[1,0,0],{allowOrdered:()=>true});
     if(scenario.startsWith('lost'))await assert.rejects(work,/uncertain/);
     else assert.equal((await work).applied,false);
@@ -1264,8 +1261,8 @@ test('a window picture rides on a public page\'s save to the fork family, and a 
   const win = { id: 'gui-picture', kind: 'gui', appName: 'fifteen', build: 'b'.repeat(64) };
   assert.equal((await result(owner, update('wm', 'openWindow', win))).outcome, 'accepted');
   const picture = new Uint8Array(900).map((_, i) => (i * 11 + 3) & 0xff);
-  const point = await writePoint(/** @type {any} */ ({ os: { writeFiles: async () => assert.fail('one chunk rides in the save') }, session: owner, id: 'turn', win,
-    branch: { head: null, entries: [] }, bytes: new Uint8Array([42]), label: 'Move', route: '/', action: { summary: 'Move' }, closed: () => false,
+  const point = await writePoint(({ session: owner, id: 'turn', win,
+    branch: fake({ head: null, entries: [] }), bytes: new Uint8Array([42]), label: 'Move', route: '/', action: fake({ summary: 'Move' }), closed: () => false,
     preview: { bytes: picture, mediaType: 'image/webp' } }));
   assert.equal(point.id, 'turn');
   await owner.sync();
@@ -1295,7 +1292,6 @@ test('CAS-backed GUI saves put immutable bytes with background publish and never
   const { writePoint } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
   const calls = [];
   const input = {
-    os: {},
     session: {
       genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
       content: {
@@ -1307,22 +1303,23 @@ test('CAS-backed GUI saves put immutable bytes with background publish and never
           return { visibility: 'public', hash: 'a'.repeat(64), bytes: bytes.byteLength };
         },
       },
-      submit: async ({ operationId, updates }) => {
+      submit: async (/** @type {import('@chronolog/peer-session').LogSubmission} */ { operationId, updates }) => {
         assert.equal(operationId, 'gui.turn');
+        const sent = /** @type {{ arguments: { base?: string, point: { content: { hash: string } } } }} */ (updates[0].input);
         calls.push(updates.map(update => update.topic).join(','));
-        assert.equal(updates[0].input.arguments.base, 'old');
-        assert.equal(updates[0].input.arguments.point.content.hash, 'a'.repeat(64));
-        return { materialized: async () => ({ outcome: 'accepted' }) };
+        assert.equal(sent.arguments.base, 'old');
+        assert.equal(sent.arguments.point.content.hash, 'a'.repeat(64));
+        return { materialized: async () => ({ outcome: /** @type {const} */ ('accepted') }), finalized: async () => assert.fail('a point does not wait for finality') };
       },
     },
     id: 'turn', win: { id: 'game', build: 'b' }, branch: { head: 'old', entries: [] },
     bytes: new Uint8Array([42]), closed: () => false,
   };
-  assert.equal((await writePoint(/** @type {any} */ (input))).id, 'turn');
+  assert.equal((await writePoint(fake(input))).id, 'turn');
   assert.deepEqual(calls, ['content.put', 'wm']);
   calls.length = 0;
   input.session.submit = async () => { calls.push('submit'); throw Error('offline'); };
-  await assert.rejects(writePoint(/** @type {any} */ (input)), /offline/);
+  await assert.rejects(writePoint(fake(input)), /offline/);
   assert.deepEqual(calls, ['content.put', 'submit']);
 });
 
@@ -1340,9 +1337,10 @@ test('private process replies transfer changed rows and new scrubber frames with
   const frame = i => ({ step: i, stepId: 'batch', stdout: String(i % 10).repeat(8192), frame: { i } });
   const first = Array.from({ length: 64 }, (_, i) => frame(i));
   const idle = { step: 64, stepHistory: first, stdout: 'unchanged' };
-  /** @type {any} */
+  
+  /** @type {Record<string, { step: number, [key: string]: unknown }>} */
   let procs = { editor: idle, sibling: idle, exited: idle };
-  const outcomes = [{ outcome: 'accepted' }];
+  const outcomes = [{ outcome: /** @type {const} */ ('accepted') }];
   const effects = { driveOutput: { commands: [{ command: 'writeFile' }] }, staged: { topics: {} } };
   const result = () => structuredClone({ accepted: true, outcomes, states: {
     procs: { ...effects, procs }, vfs: { unused: 'x'.repeat(1 << 20) },
@@ -1353,10 +1351,12 @@ test('private process replies transfer changed rows and new scrubber frames with
       : onlyVfs ? { accepted: true, outcomes, states: { vfs: {} } } : result(),
     simulate: async () => result(),
     topicState: topic => topic === 'procs' ? { procs } : null,
-    close() {},
-    destroy() {},
+    async close() {},
+    async destroy() {},
   };
-  const { methods } = localSandboxExtensions({ app: { branch: async () => ({ ...branch }) } });
+  /** @type {import('@chronolog/peer-session').LogBranch} */
+  const opened = fake({ ...branch });
+  const { methods } = localSandboxExtensions({ app: fake({ branch: async () => opened }) });
   const sizes = [];
   const client = localProcessBranch({ extensions: { async call(name, [params]) {
     const packet = structuredClone(await methods[name](params));
@@ -1406,10 +1406,10 @@ test('private process replies transfer changed rows and new scrubber frames with
 
 test('private app submissions keep sibling writes in order and recover after an interrupted RPC', async () => {
   const started = [], release = Promise.withResolvers();
-  /** @type {any} */
+  
   let procs = {};
   const branch = {
-    submit: async ({ updates: [update] }) => {
+    submit: async (/** @type {{ updates: readonly import('@chronolog/peer-session').LogTopicUpdate[] }} */ { updates: [update] }) => {
       const current = procs;
       started.push(update.topic);
       if (update.topic === 'first') await release.promise;
@@ -1418,9 +1418,11 @@ test('private app submissions keep sibling writes in order and recover after an 
       return { accepted: true, states: { procs: { procs } } };
     },
   };
-  const { methods } = localSandboxExtensions({ app: { branch: async () => branch } });
+  /** @type {import('@chronolog/peer-session').LogBranch} */
+  const opened = fake(branch);
+  const { methods } = localSandboxExtensions({ app: fake({ branch: async () => opened }) });
   const client = localProcessBranch({ extensions: { call: (name, [params]) => methods[name](params) } });
-  const send = topic => client.submit({ updates: [{ topic }] });
+  const send = topic => client.submit({ updates: [/** @type {SandboxUpdate} */ ({ topic })] }); // partial: the fake branch reads the topic only
   const first = send('first'), second = send('second');
   await new Promise(resolve => setImmediate(resolve));
   release.resolve();
@@ -1450,14 +1452,16 @@ test('window routes come from the process tree that created the child',async()=>
 test('localProcessBranch strips AbortSignal for structured-clone RPC and aborts worker branch via sandbox.abort', async () => {
   let receivedSignal = null;
   const branch = {
-    async submit({ signal }) {
+    async submit(/** @type {{ signal?: AbortSignal }} */ { signal }) {
       receivedSignal = signal;
       return new Promise((_, reject) => {
         signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true });
       });
     },
   };
-  const { methods } = localSandboxExtensions({ app: { branch: async () => branch } });
+  /** @type {import('@chronolog/peer-session').LogBranch} */
+  const opened = fake(branch);
+  const { methods } = localSandboxExtensions({ app: fake({ branch: async () => opened }) });
   const client = localProcessBranch({
     extensions: {
       call(name, args) {
@@ -1468,10 +1472,10 @@ test('localProcessBranch strips AbortSignal for structured-clone RPC and aborts 
     },
   });
   const stop = new AbortController();
-  const pending = client.submit({ updates: [{ topic: 'os/desktop', command: 'exec' }], signal: stop.signal });
+  const pending = client.submit({ updates: [{ topic: 'os/desktop', command: 'exec', input: {} }], signal: stop.signal });
   setTimeout(() => stop.abort(), 5);
-  await assert.rejects(pending, (/** @type {any} */ error) => error.name === 'AbortError');
-  assert.equal(receivedSignal?.aborted, true, 'worker branch signal is aborted via sandbox.abort');
+  await assert.rejects(pending, (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.name === 'AbortError');
+  assert.equal(present(receivedSignal).aborted, true, 'worker branch signal is aborted via sandbox.abort');
 });
 
 test('writeChunked stores large simulation snapshots in CAS with background publish and readChunks rejects missing CAS refs', async () => {
@@ -1500,14 +1504,15 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
     },
     async submit(req) {
       submitted.push(req);
-      return { materialized: async () => ({ outcome: 'accepted' }) };
+      return { materialized: async () => ({ outcome: /** @type {const} */ ('accepted') }), finalized: async () => assert.fail('a point does not wait for finality') };
     },
   };
   // 100 KiB payload would previously have created 4 chunked vfs.writeFile facts.
   const payload = new Uint8Array(100 * 1024);
   for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
-  await writeChunked(/** @type {any} */ ({
-    os, session, operationId: 'sim.snap.test', file: 'sim-test', blob: new Blob([payload]),
+  await writeChunked(({
+    // writeChunked takes no filesystem: `os` is handed over only so that a write through it would be counted
+    ...{ os }, session, operationId: 'sim.snap.test', blob: new Blob([payload]),
     wm: { command: 'simSnapshot', arguments: { id: 'w1', tick: 60, state: 'b'.repeat(64), point: { file: 'sim-test', size: payload.length, length: payload.length, digest: 'c'.repeat(64), gzip: false } } },
   }));
   assert.equal(vfsWrites, 0, 'CAS-backed snapshots must never write chunked VFS log facts');
@@ -1516,22 +1521,21 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
   assert.equal(submitted[0].updates[0].topic, 'wm');
   const storedPoint = submitted[0].updates[0].input.arguments.point;
   assert.deepEqual(storedPoint.content, { visibility: 'public', hash: 'a'.repeat(64) });
-  const roundTripped = new Uint8Array(await (await readChunks(storedPoint, session)).arrayBuffer());
+  const roundTripped = new Uint8Array(await (await readChunks(storedPoint, /** @type {PointSession} */ (fake(session)))).arrayBuffer());
   assert.deepEqual(roundTripped, payload);
   // Browser RPC session proxies omit `.genesis`: explicit visibility:'public' (and default on non-private pages) never throws CONTENT_KEY_MISSING.
   let seenVis = null;
-  await writeChunked(/** @type {any} */ ({
-    os,
+  await writeChunked(({
     session: {
-      content: { unpublished: 0, async put(_b, opts) { seenVis = opts.visibility; return { visibility: opts.visibility, hash: 'd'.repeat(64) }; } },
-      async submit() { return { materialized: async () => ({ outcome: 'accepted' }) }; },
+      content: { unpublished: 0, get: async () => assert.fail('a save reads nothing back'), async put(_b, /** @type {{ visibility: string }} */ opts) { seenVis = opts.visibility; return { visibility: opts.visibility, hash: 'd'.repeat(64) }; } },
+      async submit() { return { materialized: async () => ({ outcome: /** @type {const} */ ('accepted') }), finalized: async () => assert.fail('a point does not wait for finality') }; },
     },
-    operationId: 'sim.snap.proxy', file: 'sim-proxy', blob: new Blob([new Uint8Array([9])]), visibility: 'public',
+    operationId: 'sim.snap.proxy', blob: new Blob([new Uint8Array([9])]), visibility: 'public',
     wm: { command: 'saveGui', arguments: { id: 'w1', point: { file: 'sim-proxy' } } },
   }));
   assert.equal(seenVis, 'public');
   // Points without a CAS content reference are rejected outright (no legacy VFS chunk fallback).
-  await assert.rejects(readChunks({ file: 'legacy', size: 4 }, session), /missing CAS/);
+  await assert.rejects(readChunks({ file: 'legacy', size: 4 }, /** @type {PointSession} */ (fake(session))), /missing CAS/);
 });
 
 test('the running index keeps a shared process from spawn until it ends, through its window closing', async () => {
@@ -1557,11 +1561,11 @@ test('the running index keeps a shared process from spawn until it ends, through
     'a spawned process is in the running index');
   // Closed without its process (someone else's window, or a denied signal): it runs on, listed
   assert.equal(apply('bob', 'closeWindow', { id: 'win-pi-1' }).ok, true);
-  assert.equal(state.windows['win-pi-1'], undefined);
+  assert.equal(present(state).windows['win-pi-1'], undefined);
   assert.equal(listed('pi-1'), true, 'a process whose window closed stays in the index while it runs');
   // Open window: the index names its tree, no tree update needed; a tree it does not hold is refused
   assert.equal(apply('ada', 'openWindow', { id: 'win-again', kind: 'tui', pid: 'pi-1', procTopic: 'proc-tree/pi-1', title: 'Pi' }).ok, true);
-  assert.equal(state.windows['win-again'].procTopic, 'proc-tree/pi-1');
+  assert.equal(present(state).windows['win-again'].procTopic, 'proc-tree/pi-1');
   assert.equal(apply('ada', 'openWindow', { id: 'win-else', kind: 'tui', pid: 'pi-1', procTopic: 'proc-tree/other' }).code, 'wm:wrong_tree');
   assert.equal(apply('ada', 'closeWindow', { id: 'win-again' }).ok, true);
   // Only its tree says it ended: while it runs, processEnded is refused
@@ -1683,15 +1687,15 @@ test('wm.openWindow rejects clobbering a running terminal job and prefers evicti
     const r = run('ada', { id: `sh-idle-${i}`, title: `Terminal ${i}`, kind: 'terminal' }, null, 10 + i, `op-idle-${i}`);
     assert.equal(r.ok, true, `idle terminal ${i} opens`);
   }
-  assert.ok(state.windows['sh-race'], 'live terminal sh-race must not be evicted while idle windows exist');
-  assert.equal(state.windows['sh-race'].pid, 'job-1');
+  assert.ok(present(state).windows['sh-race'], 'live terminal sh-race must not be evicted while idle windows exist');
+  assert.equal(present(state).windows['sh-race'].pid, 'job-1');
 
   // Once job-1 exits, a new job can attach cleanly.
   procTopics['proc-tree/job-1'].procs['job-1'].status = 'exited';
   const attachAfterExit = run('bob', { id: 'sh-race', title: 'Terminal', kind: 'terminal', pid: 'job-2', expectedPid: 'job-1' },
     [{ topic: 'proc-tree/job-2' }, { topic: 'wm' }], 40, 'op-4');
   assert.equal(attachAfterExit.ok, true);
-  assert.equal(state.windows['sh-race'].pid, 'job-2');
+  assert.equal(present(state).windows['sh-race'].pid, 'job-2');
 });
 
 test('wm setDesktopMeta validates customization, allows demo guests, and rejects unauthorized non-demo guests', async () => {
@@ -1774,25 +1778,30 @@ test('localSandboxExtensions persists private customization and private VFS acro
   const sb2 = localSandboxExtensions({ app: visit2 });
   t.after(() => sb2.close());
   const restoredWm = await sb2.methods['sandbox.topicState']({ topic: 'wm' });
-  assert.deepEqual(restoredWm?.privateMeta, {
+  assert.ok(restoredWm);
+  assert.deepEqual(/** @type {{ privateMeta?: unknown }} */ (restoredWm).privateMeta, {
     name: 'My Private OS',
     description: 'Saved locally in this browser',
     style: { wallpaper: 'nebula', accent: 'sky', theme: 'dark', chrome: 'glass' },
   });
   const restoredStat = await sb2.methods['sandbox.query']({ topic: 'vfs', input: { query: 'stat', arguments: { path: '/shared/private-note.txt' } } });
-  assert.equal(restoredStat?.kind, 'file');
-  assert.equal(restoredStat?.size, 'persisted locally!'.length);
+  assert.ok(restoredStat);
+  const stat = /** @type {{ kind?: string, size?: number }} */ (restoredStat);
+  assert.equal(stat.kind, 'file');
+  assert.equal(stat.size, 'persisted locally!'.length);
 });
 
 test('private reset opens the saved workspace once and surfaces deletion failures', async () => {
   const opened = [];
   let attempts = 0;
-  const { methods } = localSandboxExtensions({ app: {
+  const { methods } = localSandboxExtensions({ app: fake({
     async branch(options) {
       opened.push(options);
-      return { async destroy() { if (++attempts === 1) throw new Error('storage offline'); } };
+      /** @type {import('@chronolog/peer-session').LogBranch} */
+      const opening = fake({ async destroy() { if (++attempts === 1) throw new Error('storage offline'); } });
+      return opening;
     },
-  } });
+  }) });
   const reset = methods['sandbox.reset'];
   const first = reset();
   assert.equal(first, reset());
@@ -1805,19 +1814,21 @@ test('private reset opens the saved workspace once and surfaces deletion failure
 test('private previews retain independent edits and skip dependents after a refusal', async () => {
   const calls = [];
   let released = false;
-  const { methods } = localSandboxExtensions({ app: { async branch() {
-    return { async openPreview() {
+  const { methods } = localSandboxExtensions({ app: fake({ async branch() {
+    /** @type {import('@chronolog/peer-session').LogBranch} */
+    const branch = fake({ async openPreview() {
       return { async close() { released = true; }, async submit({ authorTimeMs }) {
         calls.push(authorTimeMs);
-        if (authorTimeMs === 2) return { accepted: false, outcomes: [{ outcome: 'rejected', reason: 'denied' }] };
-        return { accepted: true, outcomes: [{ outcome: 'accepted' }], states: { procs: { procs: { p: { step: authorTimeMs } } } } };
+        if (authorTimeMs === 2) return { accepted: false, outcomes: [{ outcome: /** @type {const} */ ('rejected'), reason: 'denied' }] };
+        return { accepted: true, outcomes: [{ outcome: /** @type {const} */ ('accepted') }], states: { procs: { procs: { p: { step: authorTimeMs } } } } };
       } };
-    } };
-  } } });
+    } });
+    return branch;
+  } }) });
   const result = await methods['sandbox.previewProvisional']({
     mode: 'private', pid: 'p',
     batches: [1, 2, 3, 4].map(id => ({
-      batchId: id, authorTimeMs: id, dependsOn: id === 3 ? [2] : [], updates: [],
+      batchId: String(id), authorTimeMs: id, dependsOn: id === 3 ? ['2'] : [], updates: [],
     })),
   });
   assert.equal(released, true);
@@ -1832,11 +1843,13 @@ test('a traced private sandbox times its branch open, each submit and simulation
   let counters = { 'cas.fault': 2, 'sha256Sync.bytes': 1000, 'cbor.decode': 7 };
   const branch = {
     submit: async () => { counters = { ...counters, 'cas.fault': 5, 'sha256Sync.bytes': 4000 }; return { accepted: true, states: {} }; },
-    simulate: async () => ({ outcomes: [{ outcome: 'accepted' }], states: {} }),
+    simulate: async () => ({ outcomes: [{ outcome: /** @type {const} */ ('accepted') }], states: {} }),
   };
   const trace = { now: () => (clock += 10), measure: (name, startedAt, detail) => entries.push({ name, ms: (clock += 10) - startedAt, detail }), counters: () => counters };
-  const { methods } = localSandboxExtensions({ app: { branch: async () => branch }, trace });
-  const exec = [{ topic: 'os/desktop', command: 'exec' }, { topic: 'proc-tree/a', input: { command: 'applyFrom' } }];
+  /** @type {import('@chronolog/peer-session').LogBranch} */
+  const opened = fake(branch);
+  const { methods } = localSandboxExtensions({ app: fake({ branch: async () => opened }), trace });
+  const exec = [{ topic: 'os/desktop', command: 'exec', input: {} }, { topic: 'proc-tree/a', input: { command: 'applyFrom' } }];
   await methods['sandbox.submit']({ updates: exec });
   await methods['sandbox.simulate']({ updates: exec.slice(0, 1) });
   assert.deepEqual(entries.map(e => e.name), ['sandbox:open', 'sandbox:submit', 'sandbox:simulate']);

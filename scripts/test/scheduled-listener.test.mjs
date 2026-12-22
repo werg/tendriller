@@ -7,6 +7,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { suggestCadence } from '../../docs/tutorial/consumers/listener-cadence.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
+
+/** @typedef {import('@tendriller/tools/workspace').Workspace} Workspace */
 
 const listener = fileURLToPath(new URL('../../docs/tutorial/consumers/scheduled-listener.sh', import.meta.url));
 const slot = offset => new Date(Date.now() - offset * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -112,28 +115,30 @@ function ownerFixture(t) {
   const chat = operationId => ({ channel: 'chat', author: 'key', operationId, text: 'not sent' });
   let messages = [chat('old')], id = 'page', nextChange = null, opens = 0, closes = 0, queries = 0, contextOptions;
   let sync = async () => {};
+  /** @type {(path: string, signal?: AbortSignal) => Promise<unknown>} */
+  let host = async () => ({ id, owner_account_id: 'owner' });
   const session = {
     sync: () => sync(),
     caughtUp: () => sync(),
     async query(topic) { queries++; assert.equal(topic, 'agentFeed'); return { value: { messages } }; },
-    async members() { return members; },
-    async *changes({ signal }) {
+    members() { return members; },
+    async *changes({ signal = undefined } = {}) {
       if (nextChange) { const advance = nextChange; nextChange = null; if (advance()) yield {}; return; }
       await delay(50, null, { signal });
     },
   };
-  const workspace = {
+  const workspace = /** @type {typeof fake<Pick<Workspace, 'page' | 'pageContext' | 'pageModule'>>} */ (fake)({
     async page(ref) { return { id: ref === 'example' ? id : ref }; },
     async pageContext(ref, options) {
       assert(ref === 'example' || ref === 'page');
       contextOptions = Object.keys(options).sort();
-      return { host: { async info() { return { id, owner_account_id: 'owner' }; } },
+      return { host: { async request(path, { signal }) { return host(path, signal); } },
         page: { id, applicationId: 'app', slug: ref } };
     },
     async pageModule() {
       return { async openPage() { opens++; return { session, async close() { closes++; } }; } };
     },
-  };
+  });
   return {
     checkpoint, workspace, run: (mode, extra={}) => readOwnerInbox({ workspace, page: 'example', mode,
       checkpoint, ...extra }),
@@ -141,6 +146,7 @@ function ownerFixture(t) {
     onChange(fn) { nextChange = fn; },
     changeIdentity() { id = 'replacement'; },
     onSync(fn) { sync = fn; },
+    onHost(fn) { host = fn; },
     queries: () => queries,
     opened: () => opens, closed: () => closes, contextOptions: () => contextOptions,
   };
@@ -227,6 +233,14 @@ test('slow host catch-up is bounded, cleans up, and never creates a baseline', a
   await assert.rejects(f.run('init', { deadline: Date.now() + 1520 }), { code: 'INBOX_TIMEOUT' });
   assert.equal(f.queries(), 0);
   assert.equal(f.opened(), f.closed());
+  assert(!existsSync(join(f.checkpoint, 'checkpoint.json')));
+});
+
+test('a host that never describes the page is bounded by the deadline', async t => {
+  const f = ownerFixture(t);
+  f.onHost((_path, signal) => new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason))));
+  await assert.rejects(f.run('init', { deadline: Date.now() + 1520 }), { code: 'INBOX_TIMEOUT' });
+  assert.equal(f.opened(), 0);
   assert(!existsSync(join(f.checkpoint, 'checkpoint.json')));
 });
 

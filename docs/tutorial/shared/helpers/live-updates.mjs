@@ -6,8 +6,14 @@
  * Chronolog writes so live updates never discard unsaved work.
  */
 
+/**
+ * The reload guards of a page's publication (`window.tendril.publication`).
+ * @typedef {{ hold?: (reason: string) => () => void, onBeforeReload?: (listener: (update: unknown) => Promise<false | void>) => () => void }} ReloadGuards
+ */
+
+/** @param {ReloadGuards | null | undefined} publication */
 function resolvePublication(publication) {
-  return publication ?? globalThis.tendril?.publication ?? null;
+  return publication ?? /** @type {{ tendril?: { publication?: ReloadGuards } }} */ (/** @type {unknown} */ (globalThis)).tendril?.publication ?? null;
 }
 
 /**
@@ -18,7 +24,7 @@ function resolvePublication(publication) {
  * - Wrap async saves/submits with `holdWhile(() => ...)` so reloads never cut them short.
  * - Registers `onBeforeReload` to flush pending debounced work before an automatic reload
  *   and vetoes the reload if unsaved state still remains.
- * @param {{ publication?: any, isDirty?: (...args: any[]) => any, flush?: any, reason?: string }} [options]
+ * @param {{ publication?: ReloadGuards | null, isDirty?: () => unknown, flush?: ((update: unknown) => unknown) | null, reason?: string }} [options]
  */
 export function createDraftGuard({
   publication,
@@ -27,10 +33,10 @@ export function createDraftGuard({
   reason = 'Unsaved local draft',
 } = {}) {
   const pub = resolvePublication(publication);
-  let releaseDirtyHold = null;
+  let releaseDirtyHold = /** @type {(() => void) | null} */ (null);
   let closed = false;
   let activeAsyncCount = 0;
-  let releaseAsyncHold = null;
+  let releaseAsyncHold = /** @type {(() => void) | null} */ (null);
 
   const updateAsyncHold = () => {
     if (closed || !pub || typeof pub.hold !== 'function') return;
@@ -57,7 +63,7 @@ export function createDraftGuard({
   };
 
   const offBeforeReload = pub && typeof pub.onBeforeReload === 'function'
-    ? pub.onBeforeReload(async (update) => {
+    ? pub.onBeforeReload(async (/** @type {unknown} */ update) => {
         if (closed) return;
         if (typeof flush === 'function') {
           await flush(update);
@@ -70,7 +76,7 @@ export function createDraftGuard({
       })
     : () => {};
 
-  const holdWhile = async (fn) => {
+  const holdWhile = /** @type {<T>(fn: () => T | Promise<T>) => Promise<T>} */ (async (fn) => {
     if (closed) return fn();
     activeAsyncCount += 1;
     updateAsyncHold();
@@ -81,7 +87,7 @@ export function createDraftGuard({
       updateAsyncHold();
       sync();
     }
-  };
+  });
 
   const close = () => {
     if (closed) return;
@@ -106,8 +112,9 @@ export function createDraftGuard({
  *
  * Use `runCommand(name, input, options)` or `track(operationPromise)` around writes;
  * live reloads resume the instant all tracked writes settle.
- * @param {any} session
- * @param {{ publication?: any, reason?: string }} [options]
+ * @param {{ command?: (name: string, input: unknown, options?: object) => unknown, submit?: (payload: unknown, options?: object) => unknown } | null | undefined} session
+ *   a session or a page's attachment; only its writes are called
+ * @param {{ publication?: ReloadGuards | null, reason?: string }} [options]
  */
 export function holdWhilePendingOperations(session, {
   publication,
@@ -115,7 +122,7 @@ export function holdWhilePendingOperations(session, {
 } = {}) {
   const pub = resolvePublication(publication);
   let pending = 0;
-  let release = null;
+  let release = /** @type {(() => void) | null} */ (null);
   let closed = false;
 
   const updateHold = () => {
@@ -129,29 +136,30 @@ export function holdWhilePendingOperations(session, {
     }
   };
 
-  const track = async (work) => {
+  const track = /** @type {<T>(work: T) => Promise<Awaited<T>>} */ (async (work) => {
     pending += 1;
     updateHold();
     try {
       const op = await work;
-      if (op && typeof op.materialized === 'function') {
-        await op.materialized().catch(() => {});
+      const written = /** @type {{ materialized?: unknown } | null | undefined} a write's answer, or other work */ (op);
+      if (written && typeof written.materialized === 'function') {
+        await written.materialized().catch(() => {});
       }
       return op;
     } finally {
       pending = Math.max(0, pending - 1);
       updateHold();
     }
-  };
+  });
 
-  const runCommand = (name, input, options) => {
+  const runCommand = (/** @type {string} */ name, /** @type {unknown} */ input, /** @type {object | undefined} */ options = undefined) => {
     if (!session || typeof session.command !== 'function') {
       return Promise.reject(new TypeError('Session does not expose command()'));
     }
     return track(session.command(name, input, options));
   };
 
-  const runSubmit = (payload, options) => {
+  const runSubmit = (/** @type {unknown} */ payload, /** @type {object | undefined} */ options = undefined) => {
     if (!session || typeof session.submit !== 'function') {
       return Promise.reject(new TypeError('Session does not expose submit()'));
     }

@@ -1,10 +1,8 @@
 import {
   evaluateBroadcastMatch,
   validateBroadcastKey,
-  type BroadcastPublicKey,
-  type SignedBroadcast,
 } from "../../contract/broadcast-codec.mjs";
-import type { verifyBroadcastSignature } from "../../contract/broadcasts.mjs";
+import type { BroadcastPublicKey, SignedBroadcast, verifyBroadcastSignature } from "../../contract/broadcasts.mjs";
 import type { RuntimeBroadcastEntry, RuntimeBroadcasts } from "../../contract/index.mjs";
 import { runtimeAsset } from "./assets";
 import type { TendrilConfig } from "./types";

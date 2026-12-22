@@ -10,9 +10,8 @@ const compiled = await build({
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
 function environment() {
-  const window = /** @type {any} */ (new EventTarget()), timers = new Map(), queries = [], changed = [];
+  const window = Object.assign(new EventTarget(), { isSecureContext: true }), timers = new Map(), queries = [], changed = [];
   let blockQueries = false, nextTimer = 0;
-  window.isSecureContext = true;
   const status = state => ({ state, addEventListener() {}, removeEventListener() {} });
   const navigator = {
     geolocation: {}, userAgent: "fixture", maxTouchPoints: 0,

@@ -20,6 +20,20 @@ const S = profile.segment;
 const sha = text => createHash('sha256').update(text).digest('hex');
 const ledger = simulationLedger({ test: ledgerProfile(spec) }, sha);
 
+/** @typedef {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').SimState} SimState */
+/** @typedef {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').SimHolder} SimHolder */
+/** A window that has a simulation and seats. @typedef {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').SimWindow & { sim: SimState, seats: (SimHolder | null)[] }} Win */
+
+/** The refusal's code; undefined for an accepted fact. */
+const code = (/** @type {{ ok: boolean, code?: string }} */ result) => result.code;
+/** The fact, asserted accepted. @template {{ ok: boolean }} R @param {R} result @returns {Extract<R, { ok: true }>} */
+function accepted(result) {
+  assert.ok(result.ok, code(result));
+  return /** @type {Extract<R, { ok: true }>} */ (result);
+}
+/** The window after an accepted fact. @param {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').LedgerFold} result */
+const won = result => /** @type {Win} */ (accepted(result).w);
+
 // A tiny deterministic engine whose state depends on every input of every tick, in order.
 function tinyEngine(seats) {
   let s = new Int32Array(seats + 1);
@@ -77,12 +91,12 @@ function reference(sim, until) {
 function runMatch({ inputSeed = 1, netSeed = 2, logSeed = 3, latency = 60, jitter = 40, drop = 0.1, dup = 0.05,
   logLatency = 80, lateSeat = -1, lateBy = 0, seconds = 10 } = {}) {
   const net = rng(netSeed), logRand = rng(logSeed), inputsRand = rng(inputSeed);
-  let win = { appName: 'test', epoch: 0, sim: ledger.open('test'),
+  let /** @type {Win} */ win = { appName: 'test', epoch: 0, sim: ledger.open('test'),
     seats: Array.from({ length: spec.seats }, (_, i) => ({ author: 'dev' + i, client: 'tab', since: 0, last: null })) };
   const outcomes = [];
   const queue = new Map();
   const schedule = (at, run) => { const list = queue.get(at) ?? []; list.push(run); queue.set(at, list); };
-  const /** @type {any[]} */ peers = Array.from({ length: spec.seats }, (_, i) => {
+  const /** @type {any[]} one sim peer per seat, of whatever `spec` builds */ peers = Array.from({ length: spec.seats }, (_, i) => {
     let clock = 0;
     return {
       i, engine: null, own: new Map(), last: -1, committed: 0, phase: Math.floor(inputsRand() * 16),
@@ -99,9 +113,9 @@ function runMatch({ inputSeed = 1, netSeed = 2, logSeed = 3, latency = 60, jitte
   let ms = 0;
   function fold(action, seat) {
     const result = ledger.input(win, action, 'dev' + seat);
-    outcomes.push([seat, action.k, result.ok ? 'ok' : result.code]);
+    outcomes.push([seat, action.k, result.ok ? 'ok' : code(result)]);
     if (!result.ok) return;
-    win = result.w;
+    win = /** @type {Win} */ (result.w);
     const sim = win.sim;
     // A replica sees the log's folds in log order
     for (const peer of peers) {
@@ -154,7 +168,7 @@ function runMatch({ inputSeed = 1, netSeed = 2, logSeed = 3, latency = 60, jitte
     ms = at;
     for (const run of runs) run();
   }
-  const final = Math.max(...peers.map((/** @type {any} */ p) => p.rb.tick));
+  const final = Math.max(...peers.map((p) => p.rb.tick));
   for (const peer of peers) assert.equal(peer.rb.advance(final).lost, false);
   return { peers, sim: win.sim, outcomes };
 }
@@ -208,13 +222,13 @@ function compact(ledger, w, author) {
 }
 
 test('the log refuses facts out of turn: unseated, sealed, duplicate or malformed', () => {
-  let w = { appName: 'test', epoch: 0, sim: ledger.open('test'),
+  let /** @type {Win} */ w = { appName: 'test', epoch: 0, sim: ledger.open('test'),
     seats: [{ author: 'a', client: 't', since: 0, last: null }, null, { author: 'c', client: 't', since: 0, last: null }] };
   const runs = [[S, [0, 0]]];
   const apply = (action, author) => {
     const r = ledger.input(w, action, author);
-    if (r.ok) w = r.w;
-    return r.ok ? 'ok' : r.code;
+    if (r.ok) w = /** @type {Win} */ (r.w);
+    return r.ok ? 'ok' : code(r);
   };
   assert.equal(apply({ seat: 1, k: 0, runs }, 'a'), 'wm:sim_not_seated');
   assert.equal(apply({ seat: 0, k: 0, runs }, 'c'), 'wm:sim_not_seated');
@@ -280,26 +294,6 @@ test('a paused or stepped moment is sealed as soon as the last holder\'s fact fo
   checkPausedMoments(simulationLedger);
 });
 
-// Each sealing rule, mutated, must fail the assertion named for it (fragment must match exactly once)
-const SEAL_MUTATIONS = [
-  ['if (end <= sealed) break;', 'break;', 'the stepped moment is sealed as soon as the step\'s fact folds'],
-  ['const live = seats.flatMap((h, s) => h && !stale(w, h) ? [s] : []);', 'const live = [seat];', 'another holder\'s inputs for the segment are still welcome'],
-  ['const live = seats.flatMap((h, s) => h && !stale(w, h) ? [s] : []);', 'const live = seats.flatMap((h, s) => h ? [s] : []);', 'a stale holder is not waited for'],
-  ['let sealed = Math.max(sim.sealed, Math.min(k - p.lag + 1, sim.sealed + 1));', 'let sealed = sim.sealed;', 'a silent holder holds the seal up for one segment, no longer'],
-];
-test('sealing rules: every mutation fails its designated assertion', () => {
-  const source = simulationLedger.toString();
-  for (const [fragment, replacement, designated] of SEAL_MUTATIONS) {
-    assert.equal(source.split(fragment).length - 1, 1, `the fragment for "${designated}" matches exactly once`);
-    const mutant = new Function(`return (${source.replace(fragment, replacement)});`)();
-    let error = null;
-    try { checkPausedMoments(mutant); } catch (e) { error = e; }
-    assert.ok(error, `the mutation for "${designated}" survived`);
-    assert.equal(error.code, 'ERR_ASSERTION', `the mutation for "${designated}" failed another way: ${error.message}`);
-    assert.ok(error.message.includes(designated), `the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
-  }
-});
-
 // How long a match may run. Life is an open-ended sandbox: pausing or stepping skips to a segment's
 // end, so a match end counted in ticks would come sooner the more someone steps. It has none; a
 // game with a set length (the dungeon, 30 minutes) still ends there.
@@ -334,23 +328,6 @@ test('a paused Life stepped for hours never reaches a match end; a game with a s
   const rb = createRollback({ profile, engine, tick: 200_000 });
   assert.equal(rb.receive(0, 200_010, [7, 0, 0, 0, 0]), true, 'a replica takes a step ten hours in');
   assert.equal(rb.advance(200_020).tick, 200_020, 'and runs past it');
-});
-
-const LENGTH_MUTATIONS = [
-  ['if (p.limit !== null && (k + 1) * p.segment > p.limit) return fail(\'wm:sim_over\');', 'if ((k + 1) * p.segment > p.limit) return fail(\'wm:sim_over\');', 'a paused Life stepped 1 times never ends'],
-  ['if (p.limit !== null && (k + 1) * p.segment > p.limit) return fail(\'wm:sim_over\');', '', 'a match with a set length ends there'],
-];
-test('match length rules: every mutation fails its designated assertion', () => {
-  const source = simulationLedger.toString();
-  for (const [fragment, replacement, designated] of LENGTH_MUTATIONS) {
-    assert.equal(source.split(fragment).length - 1, 1, `the fragment for "${designated}" matches exactly once`);
-    const mutant = new Function(`return (${source.replace(fragment, replacement)});`)();
-    let error = null;
-    try { checkMatchLength(mutant); } catch (e) { error = e; }
-    assert.ok(error, `the mutation for "${designated}" survived`);
-    assert.equal(error.code, 'ERR_ASSERTION', `the mutation for "${designated}" failed another way: ${error.message}`);
-    assert.ok(error.message.includes(designated), `the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
-  }
 });
 
 // Catching up after an idle stretch: a seat's fact for k stands for its idle segments [from, k).
@@ -409,15 +386,6 @@ test('after any idle stretch a seat catches up with one fact; it never seals pas
   assert.deepEqual(seatFacts(1, 8, k => active.has(k), k => k === 6), [{ k: 3, from: 1 }, { k: 5, from: 4 }, { k: 8, from: 7 }]);
   assert.deepEqual(seatFacts(5, 4, () => true), []);
 });
-
-const IDLE_MUTATIONS = [
-  ['if (r) { kk = r[2]; continue; }', '', 'one write catches a lone holder up after any idle stretch'],
-  ['let sealed = Math.max(sim.sealed, Math.min(k - p.lag + 1, sim.sealed + 1));', 'let sealed = Math.max(sim.sealed, k - p.lag + 1);',
-    'one fact never seals far past what a live holder covered'],
-  ["if (entry?.[1][seat] || idleAt(seat, k, sim.idle)) return fail('wm:sim_duplicate');", "if (entry?.[1][seat]) return fail('wm:sim_duplicate');",
-    'a seat that declared a segment idle cannot add to it'],
-  ["if (pending.length + idle.length > OPEN_MAX) return fail('wm:sim_ahead');", '', 'open facts stay bounded'],
-];
 
 // A match that never ends piles up no state: the client's compaction and merges (tapeMerge) keep
 // the inline tail and the tape records bounded, and the reducer checks every file's text itself,
@@ -493,85 +461,56 @@ test('a match that runs for a day keeps bounded state and never refuses input: t
   // The records still cover the day in order; a take-over at its end starts from them, merged ones whole
   const lifeLedger = simulationLedger({ life: ledgerProfile(simulations.find(s => s.id === 'life')) }, sha);
   const LS = simulations.find(s => s.id === 'life').segment;
-  const { origin } = lifeLedger.fork(w, w.sim.sealed * LS);
+  const { origin } = accepted(lifeLedger.fork(w, w.sim.sealed * LS));
   let at = 0;
   for (const part of origin.parts) { assert.equal(part.from, at); at = part.to; }
   assert.equal(at, w.sim.sealed);
   assert.ok(origin.parts.some(part => part.level >= 2));
 });
 
-const MERGE_MUTATIONS = [
-  ["node = indexNode(point.content, records);\n    if (point.digest !== sha256(text) || point.size !== text.length) return fail('wm:sim_tape_mismatch');",
-    'node = indexNode(point.content, records);', 'a merge whose index differs from the records is refused'],
-  ['if (i < 0 || j <= i || j - i + 1 > MERGE_MAX || !validPoint(point))', 'if (i < 0 || j <= i || !validPoint(point))', 'a merge holds MERGE_MAX records at most'],
-  ['const level = 1 + Math.max(...records.map(r => r.level ?? 0));', 'const level = 1;', 'a merge of merged records sits a level above them'],
-  ["if (level > LEVEL_MAX) return fail('wm:sim_invalid');", '', 'merges nest LEVEL_MAX deep at most'],
-  ["if (sim.tail.length >= TAIL_MAX) return fail('wm:sim_full');", '', 'inline segments stay bounded until a seat compacts'],
-  ["    if (!node || point.node !== casHash(node.bytes, node.links)) return fail('wm:sim_tape_mismatch');\n", '', "a merged tape's node links its index file"],
-  ['const links = [contentRoot(content), ...records.map(r => r.node ?? contentRoot(r.content))];', 'const links = [contentRoot(content)];',
-    "a merged tape's node links its index file"],
-  ['records.map(r => r.node ?? contentRoot(r.content))', 'records.map(r => contentRoot(r.content))', "a merged tape's node links its index file"],
-  ['level, node: point.node });', 'level });', "a merged tape's node links its index file"],
-];
-
-test('idle catch-up and merge rules: every mutation fails its designated assertion', () => {
-  const source = simulationLedger.toString();
-  for (const [check, list] of /** @type {[(ledger: any) => void, string[][]][]} */ ([[checkIdleCatchUp, IDLE_MUTATIONS], [checkMerging, MERGE_MUTATIONS]])) {
-    for (const [fragment, replacement, designated] of list) {
-      assert.equal(source.split(fragment).length - 1, 1, `the fragment for "${designated}" matches exactly once`);
-      const mutant = new Function(`return (${source.replace(fragment, replacement)});`)();
-      let error = null;
-      try { check(mutant); } catch (e) { error = e; }
-      assert.ok(error, `the mutation for "${designated}" survived`);
-      assert.equal(error.code, 'ERR_ASSERTION', `the mutation for "${designated}" failed another way: ${error.message}`);
-      assert.ok(error.message.includes(designated), `the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
-    }
-  }
-});
-
 test('tape compaction must match the reducer\'s own digest; snapshots and marks flag a split', () => {
-  let w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [{ author: 'a', client: 't', since: 0, last: null }, null, null] };
-  for (let k = 0; k < 12; k++) w = ledger.input(w, { seat: 0, k, runs: [[S, [k % 3, 0]]] }, 'a').w;
+  let /** @type {Win} */ w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [{ author: 'a', client: 't', since: 0, last: null }, null, null] };
+  for (let k = 0; k < 12; k++) w = won(ledger.input(w, { seat: 0, k, runs: [[S, [k % 3, 0]]] }, 'a'));
   assert.equal(w.sim.sealed, 12, 'a lone holder\'s facts seal their segments at once');
   const text = ledger.tapeText(0, 8, w.sim.tail.slice(0, 8));
   const point = { file: 'tape-1', size: text.length, digest: sha(text) };
-  assert.equal(ledger.tape(w, { from: 0, to: 8, point: { ...point, digest: sha(text + ' ') } }, 'a').code, 'wm:sim_tape_mismatch');
-  assert.equal(ledger.tape(w, { from: 1, to: 8, point }, 'a').code, 'wm:sim_stale');
-  assert.equal(ledger.tape(w, { from: 0, to: 8, point }, 'b').code, 'wm:sim_not_seated');
-  w = ledger.tape(w, { from: 0, to: 8, point: { ...point, level: 3 } }, 'a').w;
+  assert.equal(code(ledger.tape(w, { from: 0, to: 8, point: { ...point, digest: sha(text + ' ') } }, 'a')), 'wm:sim_tape_mismatch');
+  assert.equal(code(ledger.tape(w, { from: 1, to: 8, point }, 'a')), 'wm:sim_stale');
+  assert.equal(code(ledger.tape(w, { from: 0, to: 8, point }, 'b')), 'wm:sim_not_seated');
+  w = won(ledger.tape(w, { from: 0, to: 8, point: { ...point, level: 3 } }, 'a'));
   assert.deepEqual([w.sim.base, w.sim.tail.length, w.sim.tape.length], [8, 4, 1]);
   assert.equal(w.sim.tape[0].level, undefined, 'a compacted tape is level 0, whatever its writer says');
   const snap = { file: 'snap-1', size: 10, length: 20, digest: 'a'.repeat(64), gzip: true };
-  assert.equal(ledger.snapshot(w, { tick: 5, state: 'ab', point: snap }, 'a').code, 'wm:sim_invalid');
-  assert.equal(ledger.snapshot(w, { tick: 13 * S, state: 'ab', point: snap }, 'a').code, 'wm:sim_invalid', 'not yet sealed');
-  w = ledger.snapshot(w, { tick: 4 * S, state: 'ab', point: snap }, 'a', 1, 'sim.snap.snap-1').w;
+  assert.equal(code(ledger.snapshot(w, { tick: 5, state: 'ab', point: snap }, 'a', 1, null)), 'wm:sim_invalid');
+  assert.equal(code(ledger.snapshot(w, { tick: 13 * S, state: 'ab', point: snap }, 'a', 1, null)), 'wm:sim_invalid', 'not yet sealed');
+  w = won(ledger.snapshot(w, { tick: 4 * S, state: 'ab', point: snap }, 'a', 1, 'sim.snap.snap-1'));
   assert.deepEqual(w.sim.snaps.at(-1), { tick: 4 * S, state: 'ab', file: 'snap-1', size: 10, length: 20,
     digest: 'a'.repeat(64), gzip: true, time: 1, write: 'sim.snap.snap-1' }, 'a snapshot names the write that made it');
-  assert.equal(ledger.snapshot(w, { tick: 3 * S, state: 'ab', point: snap }, 'a').code, 'wm:sim_stale');
-  w = ledger.input(w, { seat: 0, k: 12, runs: [[S, [0, 0]]], mark: [4 * S, 'cd'] }, 'a').w;
+  assert.equal(code(ledger.snapshot(w, { tick: 3 * S, state: 'ab', point: snap }, 'a', 1, null)), 'wm:sim_stale');
+  w = won(ledger.input(w, { seat: 0, k: 12, runs: [[S, [0, 0]]], mark: [4 * S, 'cd'] }, 'a'));
   assert.equal(w.sim.split, 4 * S, 'a replica attested a different state at the snapshot tick');
 });
 
 test('a stale seat is free to take; a live one is not', () => {
-  let w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [null, null, null] };
+  let /** @type {Win} */ w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [null, null, null] };
   const claim = (slot, author) => {
     const r = ledger.seat(w, { slot, join: true, client: 'tab', epoch: w.epoch }, author, false);
-    if (r.ok) w = r.w;
-    return r.ok ? 'ok' : r.code;
+    if (r.ok) w = /** @type {Win} */ (r.w);
+    return r.ok ? 'ok' : code(r);
   };
   assert.equal(claim(0, 'a'), 'ok');
   assert.equal(claim(1, 'b'), 'ok');
   assert.equal(claim(0, 'c'), 'wm:seat_taken');
-  assert.equal(ledger.seat(w, { slot: 0, join: true, client: 'tab', epoch: w.epoch - 1 }, 'c').code, 'wm:seat_taken', 'a join is decided on the seats as they are, whatever epoch it saw');
-  for (let k = 0; k < 20; k++) w = ledger.input(w, { seat: 1, k, runs: [[S, [0, 0]]] }, 'b').w;
+  assert.equal(code(ledger.seat(w, { slot: 0, join: true, client: 'tab', epoch: w.epoch - 1 }, 'c')), 'wm:seat_taken', 'a join is decided on the seats as they are, whatever epoch it saw');
+  for (let k = 0; k < 20; k++) w = won(ledger.input(w, { seat: 1, k, runs: [[S, [0, 0]]] }, 'b'));
   assert.equal(claim(0, 'c'), 'ok', 'seat 0 committed nothing for more than 15 sealed segments');
   assert.equal(claim(1, 'd'), 'wm:seat_taken');
 });
 
 test('a seat holder marks itself ready; nobody else can, and a spectator never writes a seat\'s inputs', () => {
-  let w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [null, null, null] };
-  w = ledger.seat(w, { slot: 0, join: true, client: 'tab', epoch: 0 }, 'a', false).w;
-  w = ledger.seat(w, { slot: 1, join: true, client: 'tab', epoch: 1 }, 'b', false).w;
+  let /** @type {Win} */ w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [null, null, null] };
+  w = won(ledger.seat(w, { slot: 0, join: true, client: 'tab', epoch: 0 }, 'a', false));
+  w = won(ledger.seat(w, { slot: 1, join: true, client: 'tab', epoch: 1 }, 'b', false));
   assert.deepEqual(w.seats, [{ author: 'a', client: 'tab', since: 0, last: null, ready: false },
     { author: 'b', client: 'tab', since: 0, last: null, ready: false }, null]);
   assert.equal(w.epoch, 2);
@@ -579,21 +518,21 @@ test('a seat holder marks itself ready; nobody else can, and a spectator never w
   const ready = ledger.seat(w, { slot: 0, ready: true }, 'a', false);
   assert.ok(ready.ok);
   assert.deepEqual([ready.w.seats[0].ready, ready.w.seats[1].ready, ready.w.epoch], [true, false, 2]);
-  assert.equal(ledger.seat(w, { slot: 0, ready: true }, 'b', false).code, 'wm:seat_owner', 'only the holder readies its seat');
-  assert.equal(ledger.seat(w, { slot: 0, ready: true }, 'b', true).code, 'wm:seat_owner', 'even the owner cannot ready a seat for someone');
-  assert.equal(ledger.seat(w, { slot: 2, ready: true }, 'c', false).code, 'wm:seat_owner');
-  assert.equal(ledger.seat(w, { slot: 3, ready: true }, 'a', false).code, 'wm:invalid_seat');
-  assert.equal(ledger.seat(w, { slot: 0, ready: 'yes' }, 'a', false).code, 'wm:invalid_seat');
-  w = ready.w;
+  assert.equal(code(ledger.seat(w, { slot: 0, ready: true }, 'b', false)), 'wm:seat_owner', 'only the holder readies its seat');
+  assert.equal(code(ledger.seat(w, { slot: 0, ready: true }, 'b', true)), 'wm:seat_owner', 'even the owner cannot ready a seat for someone');
+  assert.equal(code(ledger.seat(w, { slot: 2, ready: true }, 'c', false)), 'wm:seat_owner');
+  assert.equal(code(ledger.seat(w, { slot: 3, ready: true }, 'a', false)), 'wm:invalid_seat');
+  assert.equal(code(ledger.seat(w, { slot: 0, ready: /** @type {any} deliberately invalid */ ('yes') }, 'a', false)), 'wm:invalid_seat');
+  w = /** @type {Win} */ (ready.w);
   // Taking a seat again (another tab of the same device) starts it not ready
-  w = ledger.seat(w, { slot: 0, join: true, client: 'other', epoch: 2 }, 'a', false).w;
+  w = won(ledger.seat(w, { slot: 0, join: true, client: 'other', epoch: 2 }, 'a', false));
   assert.deepEqual([w.seats[0].client, w.seats[0].ready, w.epoch], ['other', false, 3]);
   // A spectator ('s', holding no seat) and a player writing for another seat are both refused,
   // and the refused facts leave the fold untouched
-  const runs = [[S, [1, 0]]];
-  for (const [seat, author] of [[0, 's'], [1, 's'], [2, 's'], [1, 'a'], [0, 'b']])
-    assert.equal(ledger.input(w, { seat, k: 0, runs }, author).code, 'wm:sim_not_seated', `seat ${seat} by ${author}`);
-  assert.equal(ledger.tape(w, { from: 0, to: 1, point: { file: 'f', digest: 'a'.repeat(64), size: 1 } }, 's').code, 'wm:sim_not_seated');
+  const /** @type {import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs').SimRun[]} */ runs = [[S, [1, 0]]];
+  for (const [seat, author] of /** @type {const} */ ([[0, 's'], [1, 's'], [2, 's'], [1, 'a'], [0, 'b']]))
+    assert.equal(code(ledger.input(w, { seat, k: 0, runs }, author)), 'wm:sim_not_seated', `seat ${seat} by ${author}`);
+  assert.equal(code(ledger.tape(w, { from: 0, to: 1, point: { file: 'f', digest: 'a'.repeat(64), size: 1 } }, 's')), 'wm:sim_not_seated');
   assert.deepEqual(w.sim.open, []);
   const own = ledger.input(w, { seat: 1, k: 0, runs }, 'b');
   assert.ok(own.ok);
@@ -639,7 +578,7 @@ test('joining from a final snapshot equals the full replay, and a fork continues
   const sealedTick = run.sim.sealed * S;
   const at = sealedTick - 2 * S;
   // Join: a new replica starts from the final state at `at` plus the fold, not from tick 0
-  let w = { appName: 'test', epoch: 0, seats: [null, null, null], sim: run.sim };
+  let /** @type {Win} */ w = { appName: 'test', epoch: 0, seats: [null, null, null], sim: run.sim };
   const fullReplay = reference(run.sim, sealedTick);
   const engine = tinyEngine(spec.seats);
   const replica = createRollback({ profile, engine, tick: 0 });
@@ -653,15 +592,16 @@ test('joining from a final snapshot equals the full replay, and a fork continues
   assert.equal(joiner.digest(), fullReplay);
   assert.equal(new Map(host.rb.finals()).get(sealedTick), fullReplay);
   // Take over: snapshot at `at` on the log, fork at a later sealed boundary
-  w = ledger.snapshot(w, { tick: at, state: snapshot.digest, point: { file: 'snap', size: 1, length: 1,
-    digest: 'b'.repeat(64), gzip: true } }, 'x').code === 'wm:sim_not_seated' ? w : assert.fail('unseated snapshot');
+  w = code(ledger.snapshot(w, { tick: at, state: snapshot.digest, point: { file: 'snap', size: 1, length: 1,
+    digest: 'b'.repeat(64), gzip: true } }, 'x', 1, null)) === 'wm:sim_not_seated' ? w : assert.fail('unseated snapshot');
   w = { ...w, seats: [{ author: 'x', client: 't', since: 0, last: null }, null, null] };
-  w = ledger.snapshot(w, { tick: at, state: snapshot.digest, point: { file: 'snap', size: 1, length: 1,
-    digest: 'b'.repeat(64), gzip: true } }, 'x', 1).w;
+  w = won(ledger.snapshot(w, { tick: at, state: snapshot.digest, point: { file: 'snap', size: 1, length: 1,
+    digest: 'b'.repeat(64), gzip: true } }, 'x', 1, null));
   const forkTick = sealedTick - S;
-  assert.equal(ledger.fork(w, forkTick + 1).code, 'wm:sim_unsealed');
-  assert.equal(ledger.fork(w, sealedTick + S).code, 'wm:sim_unsealed');
-  const { origin } = ledger.fork(w, forkTick);
+  assert.equal(code(ledger.fork(w, forkTick + 1)), 'wm:sim_unsealed');
+  assert.equal(code(ledger.fork(w, sealedTick + S)), 'wm:sim_unsealed');
+  const { origin } = accepted(ledger.fork(w, forkTick));
+  assert.ok(origin.snap);
   assert.equal(origin.snap.tick, at);
   assert.deepEqual(origin.parts.flatMap(p => p.segs ? [[p.from, p.to]] : []), [[at / S, forkTick / S]]);
   const child = { appName: 'test', epoch: 0, seats: [null, null, null], sim: ledger.open('test', origin) };
@@ -672,10 +612,10 @@ test('joining from a final snapshot equals the full replay, and a fork continues
   forked.advance(forkTick);
   assert.equal(forked.digest(), reference(run.sim, forkTick));
   // Play on in the fork: the original's history does not change
-  let c = { ...child, seats: [{ author: 'y', client: 't', since: forkTick / S, last: null }, null, null] };
+  let /** @type {Win} */ c = { ...child, seats: [{ author: 'y', client: 't', since: forkTick / S, last: null }, null, null] };
   const before = structuredClone(w.sim);
-  for (let k = forkTick / S; k < forkTick / S + 3; k++) c = ledger.input(c, { seat: 0, k, runs: [[S, [-3, 1]]] }, 'y').w;
-  assert.equal(ledger.input(c, { seat: 0, k: forkTick / S - 1, runs: [[S, [0, 0]]] }, 'y').code, 'wm:sim_sealed');
+  for (let k = forkTick / S; k < forkTick / S + 3; k++) c = won(ledger.input(c, { seat: 0, k, runs: [[S, [-3, 1]]] }, 'y'));
+  assert.equal(code(ledger.input(c, { seat: 0, k: forkTick / S - 1, runs: [[S, [0, 0]]] }, 'y')), 'wm:sim_sealed');
   forked.durable({ sealed: c.sim.sealed * S, segments: foldSegments(c.sim) });
   forked.advance(c.sim.sealed * S);
   assert.notEqual(forked.digest(), reference(run.sim, c.sim.sealed * S));

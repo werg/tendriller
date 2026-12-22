@@ -1,4 +1,4 @@
-// "Who can see this": a read-only label for a topic, a key group or a sealed row cell.
+// "Who can see this": a read-only label for a topic or a key group.
 //
 //   import { mountVisibilityLabel } from '@tendriller/kit/helpers/visibility';
 //   mountVisibilityLabel(document.querySelector('#journal-scope'), session, 'journal');
@@ -10,28 +10,34 @@
 // `names` option (account id -> display name, e.g. from the page's own member list) first, then
 // the member's device label; this viewer's own account (and its devices) is "you".
 
-const GROUP_BOX = 'chronolog-group-box/v1';
-
-/** A visibility target from a topic name, a `{ group }`, or a sealed row cell (`chronolog-group-box/v1`). */
+/**
+ * A visibility target from a topic name or a `{ group }`.
+ * @param {unknown} value
+ * @returns {string | { group: string } | null}
+ */
 export function visibilityTarget(value) {
-  if (typeof value === 'string') {
-    const text = value.trim();
-    if (text.startsWith('{') && text.includes(GROUP_BOX)) { try { return visibilityTarget(JSON.parse(text)); } catch { return value; } }
-    return value;
-  }
-  if (value && typeof value === 'object') {
-    if (value.format === GROUP_BOX && typeof value.group === 'string') return value.registry === '$keys' || value.registry === undefined ? { group: value.group } : null;
-    if (typeof value.group === 'string') return { group: value.group };
-  }
-  return null;
+  if (typeof value === 'string') return value;
+  const group = value && typeof value === 'object' ? /** @type {{ group?: unknown }} */ (value).group : null;
+  return typeof group === 'string' ? { group } : null;
 }
 
-const listOf = items => items.length <= 1 ? (items[0] ?? '')
+const listOf = (/** @type {readonly string[]} */ items) => items.length <= 1 ? (items[0] ?? '')
   : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 
 /**
+ * A holder of a key group, as `groups.visibility` names it (session/log-admission.mjs).
+ * @typedef {{ readonly publicKey?: string, readonly accountId?: string | null, readonly self?: boolean, readonly agent?: boolean, readonly owner?: boolean, readonly label?: string | null }} GroupHolder
+ */
+/**
+ * What `session.groups.visibility(target)` answers. `members` is empty for a viewer outside the group.
+ * @typedef {{ readonly everyone?: boolean, readonly canRead: boolean, readonly group?: string, readonly label?: string | null, readonly members: readonly GroupHolder[] }} Visibility
+ */
+/** @typedef {Readonly<Record<string, string>>} AccountNames Display names by account id. */
+/**
  * The words for a `visibility()` answer. `names`: `{ [accountId]: displayName }`. `maxNames`
  * caps the people named before "and N others".
+ * @param {Visibility | null | undefined} visibility
+ * @param {{ names?: AccountNames, maxNames?: number }} [options]
  */
 export function visibilityLabel(visibility, { names = {}, maxNames = 3 } = {}) {
   if (!visibility) return '';
@@ -39,6 +45,7 @@ export function visibilityLabel(visibility, { names = {}, maxNames = 3 } = {}) {
   if (!visibility.canRead) return 'Not shared with you';
   const self = visibility.members.find(member => member.self);
   const selfAccount = self?.accountId ?? null;
+  /** @type {Map<string, string>} */
   const people = new Map();
   for (const member of visibility.members) {
     if (member.self || (selfAccount && member.accountId === selfAccount && !member.agent)) continue;
@@ -61,8 +68,13 @@ export function visibilityLabel(visibility, { names = {}, maxNames = 3 } = {}) {
 }
 
 /**
- * Render the label into `element` (text plus a `title` naming the group's declared policy for its
+ * Render the label into `element` (text plus a `title` naming the declared group, for its
  * holders) and keep it current while the page changes. Returns `stop()`.
+ * @param {HTMLElement} element
+ * @param {Pick<import('@tendriller/core/page-session').PageSession, 'groups'> & { readonly onChange?: (listener: () => void) => unknown }} session
+ * @param {unknown} target A topic name or a `{ group }`.
+ * @param {{ names?: AccountNames | (() => AccountNames | Promise<AccountNames>), maxNames?: number, refreshMs?: number }} [options]
+ * @returns {() => void}
  */
 export function mountVisibilityLabel(element, session, target, { names = {}, maxNames = 3, refreshMs = 0 } = {}) {
   let stopped = false;
@@ -71,11 +83,11 @@ export function mountVisibilityLabel(element, session, target, { names = {}, max
   const render = async () => {
     if (stopped || resolved === null) return;
     try {
-      const value = await session.groups.visibility(resolved);
+      const value = /** @type {Visibility} */ (await /** @type {NonNullable<typeof session.groups>} */ (session.groups).visibility(resolved));
       const text = visibilityLabel(value, { names: typeof names === 'function' ? await names() : names, maxNames });
       element.textContent = text;
       element.dataset.visibility = value.everyone ? 'everyone' : value.canRead ? 'group' : 'hidden';
-      if (value.policy?.label) element.title = `Key group ${value.policy.label}`;
+      if (value.canRead && !value.everyone && value.label) element.title = `Key group ${value.label}`;
     } catch { /* keep the last label */ }
   };
   void render();

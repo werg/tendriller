@@ -4,6 +4,8 @@
 // session's operation view) gives the state; `inspection.finalized` turns "synced" into "settled".
 import { useStyle } from './foundation.mjs';
 
+/** @typedef {import('@chronolog/peer-session').LogOperation} LogOperation */
+
 /** The states, their words and what they promise. */
 export const FINALITY = Object.freeze({
   saving: Object.freeze({ label: 'Saving…', tone: 'pending', detail: 'Writing this change on this device.' }),
@@ -20,6 +22,9 @@ export const FINALITY = Object.freeze({
  * The finality state of an operation from its status (`operationStatus`) and inspection.
  * `pending` → saving, `provisional` → local, `accepted` → synced (settled once finalized),
  * `excluded` → superseded, `conflicted`, `rejected`, else unknown.
+ * @param {string | null | undefined} status
+ * @param {{ readonly finalized?: unknown } | null} [inspection]
+ * @returns {keyof typeof FINALITY}
  */
 export function finalityOf(status, inspection = null) {
   switch (status) {
@@ -51,17 +56,17 @@ const STYLE = `
  * A small status mark for one change: `mark.update(state, { reason })` re-renders it in place.
  * A rejected change can carry its reason. The mark's CSS installs itself; rows can take
  * `finality-provisional` / `finality-superseded` to fade with it.
- * @param {any} container
- * @param {string} [state]
- * @param {{ reason?: any }} [options]
+ * @param {Element} container
+ * @param {string} [state] A key of `FINALITY`; anything else reads as `unknown`.
+ * @param {{ reason?: string }} [options]
  */
 export function mountFinality(container, state = 'unknown', { reason } = {}) {
   useStyle('finality-style', STYLE);
   const mark = document.createElement('span');
   mark.className = 'finality';
   mark.setAttribute('role', 'status');
-  const update = (next, extra = {}) => {
-    const info = FINALITY[next] ?? FINALITY.unknown;
+  const update = (/** @type {string} */ next, /** @type {{ reason?: string }} */ extra = {}) => {
+    const info = FINALITY[/** @type {keyof typeof FINALITY} */ (next)] ?? FINALITY.unknown;
     mark.dataset.state = next in FINALITY ? next : 'unknown';
     mark.dataset.tone = info.tone;
     mark.textContent = info.label;
@@ -80,8 +85,8 @@ export function mountFinality(container, state = 'unknown', { reason } = {}) {
  * `onPending(local)` gets the local outcome at once, to show as pending; the promise resolves
  * with the final outcome once the page log's signer has anchored the write (minutes, by default),
  * or rejects on `signal`. `final.outcome` may differ from the local one: an earlier claim won.
- * @param {any} op
- * @param {{ onPending?: any, signal?: AbortSignal }} [options]
+ * @param {Pick<LogOperation, 'materialized' | 'finalized'>} op
+ * @param {{ onPending?: (local: Awaited<ReturnType<LogOperation['materialized']>>) => unknown, signal?: AbortSignal }} [options]
  */
 export async function confirmTransaction(op, { onPending, signal } = {}) {
   const local = await op.materialized();
@@ -90,13 +95,21 @@ export async function confirmTransaction(op, { onPending, signal } = {}) {
   return { local, final, confirmed: final.outcome === 'accepted' };
 }
 
-/** List unresolved assumption/precondition conflicts recorded in a `chronolog/sql` topic. */
+/**
+ * List unresolved assumption/precondition conflicts recorded in a `chronolog/sql` topic.
+ * @param {{ query(topic: string, input: unknown): unknown }} session
+ * @returns {Promise<unknown[]>}
+ */
 export async function listUnresolvedConflicts(session, sqlTopic = 'db') {
-  const res = await session.query(sqlTopic, { query: 'conflicts', arguments: { unresolvedOnly: true } });
+  const res = /** @type {{ conflicts?: unknown } | null | undefined} */ (await session.query(sqlTopic, { query: 'conflicts', arguments: { unresolvedOnly: true } }));
   return Array.isArray(res?.conflicts) ? res.conflicts : [];
 }
 
-/** Mark a conflict resolved after a person or agent keeps an alternative or dismisses it. */
+/**
+ * Mark a conflict resolved after a person or agent keeps an alternative or dismisses it.
+ * @param {{ write(topic: string, command: string, payload: { command: string, arguments: { opId: string, resolution: string } }): Promise<Pick<LogOperation, 'materialized'>> }} session
+ * @param {{ sqlTopic?: string, opId: string, resolution?: string }} options
+ */
 export async function resolveConflictEntry(session, { sqlTopic = 'db', opId, resolution = 'resolved' }) {
   const op = await session.write(sqlTopic, 'resolveConflict', { command: 'resolveConflict', arguments: { opId, resolution } });
   const mat = await op.materialized();

@@ -10,16 +10,76 @@ import { policyPicks, verifyPolicy } from '@tendriller/kit/helpers/demand';
 import { validPreview } from '@tendriller/kit/helpers/previews';
 import { guiCheckpointFormat, guiSameCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 
+/** @typedef {import('./app-saves.mjs').SaveBranch} SaveBranch */
+/** @typedef {import('./app-saves.mjs').SaveEntry} SaveEntry */
+/** @typedef {import('./app-saves.mjs').SaveAction} SaveAction */
+/** @typedef {import('./app-frame.mjs').AppFrame} AppFrame */
+/** @typedef {import('./gui-catalog.mjs').CatalogApp & import('./app-frame.mjs').FrameApp & { id: string }} TimelineApp */
+/**
+ * What a save answers: the branch itself, a preview held back (`staged`), or the branch with what
+ * the frame should reopen.
+ * @typedef {Partial<SaveBranch> & { saved?: SaveBranch, staged?: boolean, reopen?: Uint8Array, notice?: string }} SaveResult
+ */
+/**
+ * Where a window keeps its points: this device (app-saves.mjs) or the Shared VM (shared-gui.mjs).
+ * @typedef {object} TimelineSaves
+ * @property {(branch: SaveBranch, entry: SaveEntry, app: TimelineApp) => Promise<Uint8Array>} load
+ * @property {(branch: SaveBranch, bytes: Uint8Array, label: string, parent: string | undefined, path: string, action: SaveAction, inverse?: boolean, options?: { preview: ReturnType<typeof validPreview>, stage: boolean, done: boolean, beforeRecovery: (() => Promise<Snapshot | undefined>) | null }) => Promise<SaveResult>} save
+ * @property {(branch: SaveBranch, entry: SaveEntry, verdict: string, evidence?: unknown) => Promise<unknown>} verdict
+ * @property {(recovered: SaveBranch) => Promise<SaveResult>} [mergeRecovered]
+ * @property {(branch: SaveBranch) => Promise<SaveResult>} [undo]
+ * @property {(branch: SaveBranch) => unknown} [undoTarget]
+ */
+/** What a frame's `save` answers. @typedef {{ bytes: Uint8Array<ArrayBuffer>, label: string, action?: import('./app-actions.mjs').ActionInfo & { observed?: string }, preview?: unknown }} Snapshot */
+/**
+ * What `mountLocalApp` mounts.
+ * @typedef {object} TimelineWindow
+ * @property {TimelineApp} app
+ * @property {SaveBranch} branch
+ * @property {TimelineSaves} saves
+ * @property {() => unknown} refresh
+ * @property {(branch: SaveBranch, index: number) => unknown} fork
+ * @property {{ branch: SaveBranch, index: number } | null} [source]
+ * @property {unknown} [previewUntilDone]
+ * @property {(() => unknown) | null} [onReady]
+ * @property {unknown} [tour] the Fifteen replay's moves (`number[]`), or false
+ * @property {unknown} [seed] commands to perform and save on open
+ * @property {boolean} [shared]
+ * @property {() => unknown} [canWrite] a shared window's
+ * @property {Pick<import('@tendriller/kit/helpers/demand').DemandView, 'executes' | 'verify'> | null} [demand]
+ * @property {() => { text: string, open: () => unknown } | null | undefined} [recovery]
+ * @property {(action: { label: string, title: string, enabled: boolean, highlight: boolean, run: () => unknown }) => unknown} [setFork]
+ * @property {(cell: number | string) => unknown} [link]
+ * @property {(slot: number, join: boolean) => unknown} [takeSeat]
+ * @property {() => unknown} [seats]
+ * @property {import('./app-frame.mjs').FrameCallbacks['kernel']} [kernel]
+ * @property {(pid: string) => unknown} [onKernelPid]
+ * @property {string | null} [windowId]
+ * @property {string | null} [id]
+ */
+
+/**
+ * @param {HTMLElement} body
+ * @param {TimelineWindow} win
+ * @param {() => unknown} focus
+ */
 export function mountLocalApp(body, win, focus) {
   const { app, saves, refresh, fork, source } = win;
   const previewMode = win.previewUntilDone === true;
   let staged = false, staging = false, background = false;
   let branch = win.branch;
   let onReady = win.onReady;
-  let current = null, candidate = null, selected = branch.entries.length - 1;
+  /** @type {AppFrame | null} */
+  let current = null;
+  /** @type {AppFrame | null} */
+  let candidate = null;
+  let selected = branch.entries.length - 1;
   let busy = false, disposed = false, waiting = false, unsaved = false;
-  let ready = false, manual = false, warning = '', advice = '', timeout, version = 0, interacted = false;
+  let ready = false, manual = false, warning = '', advice = '', version = 0, interacted = false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timeout;
   // A cell link that arrived before the app was ready: revealed in the first frame that is
+  /** @type {{ cell: number | string, resolve: (found: unknown) => unknown } | null} */
   let wantCell = null;
   const panel = document.createElement('div');
   panel.className = 'local-surface';
@@ -44,23 +104,25 @@ export function mountLocalApp(body, win, focus) {
     </div>
     <div class="local-detail" role="status"></div>`;
   body.replaceChildren(panel);
-  const el = selector => panel.querySelector(selector);
+  const el = (/** @type {string} in the markup above */ selector) => /** @type {HTMLElement} */ (panel.querySelector(selector));
   const forkBanner = el('.fork-magic-banner');
-  const forkBannerPill = forkBanner.querySelector('.fork-magic-pill');
-  const forkBannerText = forkBanner.querySelector('span:nth-child(2)');
+  const forkBannerPill = /** @type {HTMLElement} */ (forkBanner.querySelector('.fork-magic-pill'));
+  const forkBannerText = /** @type {HTMLElement} */ (forkBanner.querySelector('span:nth-child(2)'));
   let forkBannerDismissed = false;
   const forkedFromStep = source ? (source.index + 1) : null;
-  forkBanner.querySelector('button').onclick = () => { forkBannerDismissed = true; forkBanner.hidden = true; };
+  /** @type {HTMLButtonElement} */ (forkBanner.querySelector('button')).onclick = () => { forkBannerDismissed = true; forkBanner.hidden = true; };
   const stage = el('.local-viewport'), notice = el('.local-notice');
   const bar = el('.local-history'), detail = el('.local-detail');
-  const range = el('input'), counter = el('output');
-  const action = name => el('[data-step="' + name + '"]');
+  const range = /** @type {HTMLInputElement} */ (el('input')), counter = el('output');
+  const action = (/** @type {string} */ name) => /** @type {HTMLButtonElement} */ (el('[data-step="' + name + '"]'));
   if (win.shared) {
     if (previewMode) action('save').textContent = 'Done';
     action('save').title = previewMode ? 'Share this preview as one checkpoint' : 'Commit to the shared workspace';
     range.setAttribute('aria-label','Shared history');
   }
-  let playing = false, tour = !!win.tour, sequence = 0, checking;
+  let playing = false, tour = !!win.tour, sequence = 0;
+  /** @type {(() => void) | null | undefined} the running check's cancel */
+  let checking;
   // Steps recorded on open (desktop-scenes.mjs `seed`): performed and saved one by one after the
   // first point, while the frame takes no input
   let seed = Array.isArray(win.seed) && win.seed.length ? win.seed : null, seeding = false;
@@ -69,23 +131,27 @@ export function mountLocalApp(body, win, focus) {
   // copy, or a save only a click makes (a local preview's Done, a private app that saves by hand).
   // Fifteen and recorded demos are about rewinding, so they open with it.
   let historyOpen = app.id === 'fifteen' || tour || !!seed;
+  /** @type {{ record: SaveBranch, entry: SaveEntry }[]} */
   const queue = [];
+  /** @type {Set<() => void>} */
   const validations = new Set();
   const journal = mountJournal(panel, app, index => seek(branch, index), play, index => verifyAt(index));
+  /** @typedef {Parameters<typeof policyPicks>[0]} PolicyPoint */
   // Whether this device runs someone else's step again: when its user acts on the window, or when
   // the verification policy picks the step (the window's demand view decides; else the policy).
-  const executes = point => win.demand?.executes(point) ?? policyPicks(point, verifyPolicy());
-  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const executes = (/** @type {SaveEntry} */ point) => win.demand?.executes(point) ?? policyPicks(/** @type {PolicyPoint} */ (point), verifyPolicy());
+  const delay = (/** @type {number} */ ms) => new Promise(resolve => setTimeout(resolve, ms));
   function verifyNext() {
     if (disposed || checking || !queue.length) return;
-    const {record, entry} = queue.shift();
+    const {record, entry} = /** @type {(typeof queue)[number]} not empty */ (queue.shift());
     checking = verifyAction(stage, app, record, entry, saves, async (verdict, evidence) => {
       try {
         await saves.verdict(record,entry,verdict,evidence);
         const target = branch.entries.find(e => e.id === entry.id);
         if (target) {
-          target.action.verdict = verdict;
-          if (evidence) target.action.evidence = evidence;
+          const made = /** @type {SaveAction} only a point with one is queued */ (target.action);
+          made.verdict = verdict;
+          if (evidence) made.evidence = evidence;
         }
       } catch { warning = 'The replay result could not be stored.'; }
       checking = null;
@@ -93,7 +159,7 @@ export function mountLocalApp(body, win, focus) {
     });
   }
   // Verify, on demand: replay a point this device took from its signed checkpoint.
-  function verifyAt(index) {
+  function verifyAt(/** @type {number} */ index) {
     const entry = branch.entries[index];
     if (disposed || entry?.action?.verdict !== 'attested') return;
     entry.action.verdict = 'pending';
@@ -102,19 +168,21 @@ export function mountLocalApp(body, win, focus) {
     // The session checks the claimed steps the window's state rests on, beside this replay
     void win.demand?.verify().catch(() => {});
   }
-  function check(record, entry) {
+  function check(/** @type {SaveBranch} */ record, /** @type {SaveEntry | undefined} */ entry) {
     if (entry?.action?.verdict !== 'pending') return;
     // Bound the backlog on devices where a fresh app instance takes seconds.
     if (queue.length >= 3) {
-      const dropped = queue.shift();
+      const dropped = /** @type {(typeof queue)[number]} */ (queue.shift());
       const point = record.entries.find(e => e.id === dropped.entry.id);
-      if (point) point.action.verdict = 'saved';
+      if (point) /** @type {SaveAction} */ (point.action).verdict = 'saved';
       void saves.verdict(dropped.record, dropped.entry, 'saved').catch(() => {});
     }
     queue.push({record, entry});
     verifyNext();
   }
-  let mode = '', frameMode = '';
+  let mode = '';
+  /** @type {unknown} */
+  let frameMode = '';
   function render() {
     const count = branch.entries.length;
     const position = previewIndex < 0 ? selected : previewIndex;
@@ -125,7 +193,7 @@ export function mountLocalApp(body, win, focus) {
     // A shared app hears who signed each step up to the point it shows (frame-history.mjs)
     if (win.shared) current?.history?.(frameHistory(branch.entries.slice(0, position + 1), keyName));
     tellSeats();
-    const readOnly = win.shared && !win.canWrite();
+    const readOnly = !!win.shared && !(/** @type {() => unknown} a shared window has it */ (win.canWrite))();
     if (current && !candidate && !playing && win.shared) current.frame.inert = readOnly || (busy && !staging && !background);
     const past = position < count - 1;
     const historyShown = historyOpen || past || playing;
@@ -189,8 +257,8 @@ export function mountLocalApp(body, win, focus) {
     detail.hidden = !activeDetail;
     detail.title = activeDetail;
   }
-  async function applySave(result) {
-    const next = result.saved ?? result;
+  async function applySave(/** @type {SaveResult} */ result) {
+    const next = result.saved ?? /** @type {SaveBranch} unless held back, the branch */ (result);
     if (next.head !== branch.head && !disposed) {
       check(next,next.entries.at(-1));
     }
@@ -199,7 +267,7 @@ export function mountLocalApp(body, win, focus) {
     unsaved = false;
     refresh();
     if (result.reopen && !disposed) {
-      advice = result.notice;
+      advice = result.notice ?? '';
       const headEntry = next.entries.at(-1);
       if (current && ready && !candidate && frameMode === 'project' && headEntry && current.path === headEntry.path) {
         try {
@@ -218,8 +286,8 @@ export function mountLocalApp(body, win, focus) {
     }
     if (!disposed) render();
   }
-  async function capture(explicit = false, snapshot, publish = false, coalesced = false) {
-    if ((win.shared && !win.canWrite()) || disposed || !ready || candidate || (manual && !explicit)) return;
+  async function capture(explicit = false, /** @type {Snapshot | undefined} */ snapshot = undefined, publish = false, coalesced = false) {
+    if ((win.shared && !(/** @type {() => unknown} */ (win.canWrite))()) || disposed || !ready || candidate || (manual && !explicit)) return;
     if (busy) {
       if (!waiting) {
         waiting = true;
@@ -231,17 +299,17 @@ export function mountLocalApp(body, win, focus) {
     warning = '';
     advice = '';
     const epoch = version;
-    const view = current;
+    const view = /** @type {AppFrame} ready only with a frame */ (current);
     const previous = branch.entries[selected];
     const local = previewMode && !!previous && !seeding && !playing;
     staging = local && !publish;
     // Keep auto-saving editors interactive while the previous write settles.
     // History and explicit operations still lock against the in-flight head.
-    const editable = win.shared && !!previous && !explicit && !local && !win.seats && !seeding && !playing;
+    const editable = !!win.shared && !!previous && !explicit && !local && !win.seats && !seeding && !playing;
     background = editable;
     render();
     try {
-      const {bytes, label, action: info, preview} = snapshot ?? await view.request('save');
+      const {bytes, label, action: info, preview} = snapshot ?? /** @type {Snapshot} */ (await view.request('save'));
       if (disposed || epoch !== version || view !== current) return;
       if (manual && win.shared && !staged && info?.observed && info.observed === previous?.action?.observed && !info.command) {
         unsaved = false;
@@ -250,12 +318,13 @@ export function mountLocalApp(body, win, focus) {
       const samePage = previous?.path === view.path;
       // A sequence of local edits is one complete snapshot. Its last input
       // alone would be incorrect to replay against the original shared head.
+      /** @type {SaveAction} */
       const plan = local || coalesced
         ? { kind:'snapshot', summary:label, scope:info?.scope, observed:info?.observed, verdict:'saved', command:null }
-        : await planAction(app, info, label, bytes, samePage && previous, () => saves.load(branch, previous, app));
+        : await planAction(app, info, label, bytes, samePage && previous || null, () => saves.load(branch, previous, app));
       if (disposed || epoch !== version || view !== current) return;
       // An app may hand back a small picture of itself, which others see before they open it
-      const result = await saves.save(branch, bytes, label, previous?.id, view.path, plan, false, {
+      const result = await saves.save(branch, bytes, label, previous?.id, /** @type {string} a ready frame has its route */ (view.path), plan, false, {
         preview: validPreview(preview), stage:staging, done:local && publish,
         // A conflict may replace this frame. Include even the changes whose
         // debounced notification has not arrived before permitting a restore.
@@ -263,7 +332,7 @@ export function mountLocalApp(body, win, focus) {
           background = false;
           if (disposed) return;
           render();
-          const latest = await view.request('save');
+          const latest = /** @type {Snapshot} */ (await view.request('save'));
           if (epoch !== version || view !== current) throw Error('The open page changed.');
           if (latest.action?.observed && info?.observed
             ? latest.action.observed === info.observed
@@ -277,7 +346,7 @@ export function mountLocalApp(body, win, focus) {
       else await applySave(result);
     } catch (error) {
       if (!disposed && epoch === version) {
-        warning = error.message;
+        warning = /** @type {Error} */ (error).message;
         unsaved = true;
       }
     } finally {
@@ -291,7 +360,7 @@ export function mountLocalApp(body, win, focus) {
       else if (seed && !playing && !disposed && selected === 0 && !warning) void applySeed();
     }
   }
-  function failed(view, error) {
+  function failed(/** @type {AppFrame} */ view, /** @type {unknown} */ error) {
     if (disposed || candidate !== view) return;
     clearTimeout(timeout);
     view.destroy();
@@ -299,27 +368,28 @@ export function mountLocalApp(body, win, focus) {
     if (current) current.frame.inert = false;
     notice.hidden = !!current;
     notice.textContent = 'Could not open this checkpoint.';
-    warning = error.message;
+    warning = /** @type {Error} */ (error).message;
     render();
   }
-  function start(record, entry, bytes) {
+  function start(/** @type {SaveBranch | null} */ record, /** @type {SaveEntry | null | undefined} */ entry, /** @type {Uint8Array | null} */ bytes) {
     const restoring = !!entry;
     if (current) current.frame.inert = true;
     notice.hidden = false;
     notice.textContent = restoring ? 'Restoring ' + app.title + '…' : 'Opening ' + app.title + '…';
+    /** @type {AppFrame} */
     const view = createAppFrame(stage, app, branch.id, entry?.path, {
       focus: () => { if (!disposed && view === current) { interacted = true; focus(); } },
       // The live frame may take or leave a seat of a turn-based window (turn-seats.mjs)
       seat: win.takeSeat ? (slot, join) => {
         if (disposed || view !== current) throw Error('This window changed.');
-        return win.takeSeat(slot, join);
+        return /** @type {NonNullable<typeof win.takeSeat>} */ (win.takeSeat)(slot, join);
       } : undefined,
       // The app asks for a link to one of its cells: the Desktop copies one (win.link)
       link: cell => { if (!disposed && view === current) win.link?.(cell); },
       // Only the live frame runs kernel requests; replay and check frames have none.
       kernel: win.kernel ? (request, options) => {
         if (disposed || (view !== current && view !== candidate)) throw Error('This window changed.');
-        return win.kernel(request, options);
+        return /** @type {NonNullable<typeof win.kernel>} */ (win.kernel)(request, options);
       } : undefined,
       onKernelPid: win.onKernelPid,
       navigate() {
@@ -339,16 +409,19 @@ export function mountLocalApp(body, win, focus) {
         try {
           const resuming = candidate === view;
           if (resuming) {
-            if (view.path !== entry.path) throw Error('The saved application route is unavailable.');
-            await view.request('restore', bytes, entry.action?.observed);
+            // A candidate restores a point of a branch
+            const point = /** @type {SaveEntry} */ (entry), from = /** @type {SaveBranch} */ (record);
+            if (view.path !== point.path) throw Error('The saved application route is unavailable.');
+            await view.request('restore', bytes, point.action?.observed);
             if (disposed || candidate !== view) return;
-            if (record.id !== branch.id) {
+            if (from.id !== branch.id) {
               // Give the fork its own independent retained bytes.
-              const original = await saves.load(record, entry, app);
-              branch = await saves.save(branch, original, entry.label, entry.id, entry.path, {summary:'Forked · ' + (entry.action?.summary || entry.label), scope:entry.action?.scope, observed:entry.action?.observed, start:app.id === 'fifteen' ? tilePath(record.entries,record.entries.indexOf(entry)) || entry.action?.start : null, verdict:'saved'});
+              const original = await saves.load(from, point, app);
+              // Only a device copy forks this way, and its save answers the branch
+              branch = /** @type {SaveBranch} */ (await saves.save(branch, original, point.label, point.id, point.path, {summary:'Forked · ' + (point.action?.summary || point.label), scope:point.action?.scope, observed:point.action?.observed, start:app.id === 'fifteen' ? /** @type {number[]} */ (tilePath(from.entries,from.entries.indexOf(point))) || point.action?.start : null, verdict:'saved'}));
               selected = 0;
               refresh();
-            } else selected = branch.entries.findIndex(point => point.id === entry.id);
+            } else selected = branch.entries.findIndex(other => other.id === point.id);
             if (disposed || candidate !== view) return;
             unsaved = false;
             current?.destroy();
@@ -372,11 +445,12 @@ export function mountLocalApp(body, win, focus) {
           onReady = null;
           if (wantCell) { const want = wantCell; wantCell = null; void view.reveal(want.cell).then(want.resolve); }
           if (!resuming && !manual) void capture();
-          if (resuming && !playing && record.id === branch.id && !checking) {
+          if (resuming && !playing && /** @type {SaveBranch} a restored window names its point */ (record).id === branch.id && !checking) {
             // Checkpoint-first: a restored window shows the points their authors signed. Running
             // them again is Verify's work, or the policy's; the journal offers Verify on each.
-            if (entry.action?.verdict === 'pending' && !executes(entry)) { entry.action.verdict = 'attested'; render(); }
-            else check(branch,entry);
+            const restored = /** @type {SaveEntry} */ (entry);
+            if (restored.action?.verdict === 'pending' && !executes(restored)) { restored.action.verdict = 'attested'; render(); }
+            else check(branch,restored);
           }
         } catch (error) { failed(view, error); }
       },
@@ -392,7 +466,7 @@ export function mountLocalApp(body, win, focus) {
     }
     render();
   }
-  async function seek(record, index) {
+  async function seek(/** @type {SaveBranch} */ record, /** @type {number} */ index) {
     if (playing || candidate || busy || disposed) return;
     const entry = record.entries[index];
     if (!entry || (current && index === selected && ready)) return;
@@ -415,35 +489,40 @@ export function mountLocalApp(body, win, focus) {
       }
       if (!disposed) start(record, entry, bytes);
     } catch (error) {
-      warning = error.message;
+      warning = /** @type {Error} */ (error).message;
       if (!current) notice.textContent = 'Could not restore this copy.';
     } finally { busy = false; render(); }
   }
   async function applySeed() {
-    const commands = seed;
+    // Applied once, after the first point of the live frame
+    const commands = /** @type {unknown[]} */ (seed), live = () => /** @type {AppFrame} */ (current);
     seed = null;
     seeding = true;
-    current.frame.inert = true;
+    live().frame.inert = true;
     render();
     try {
       for (const command of commands) {
         if (disposed) return;
-        await current.request('perform', null, null, command);
+        await live().request('perform', null, null, command);
         if (disposed) return;
         await capture(true);
         if (warning) break;
       }
     } catch (error) {
-      if (!disposed) warning = error.message;
+      if (!disposed) warning = /** @type {Error} */ (error).message;
     } finally {
       seeding = false;
-      if (!disposed) { current.frame.inert = false; render(); }
+      if (!disposed) { live().frame.inert = false; render(); }
     }
   }
   // Playback runs in a disposable copy. The live app stays mounted throughout.
-  let preview, abortOpen, previewIndex = -1;
-  function openPreview(point, bytes, token) {
-    return new Promise(/** @param {(value?: any) => void} resolve */ (resolve,reject) => {
+  /** @type {AppFrame | null | undefined} */
+  let preview;
+  /** @type {(() => void) | null | undefined} */
+  let abortOpen;
+  let previewIndex = -1;
+  function openPreview(/** @type {SaveEntry} */ point, /** @type {Uint8Array} */ bytes, /** @type {number} */ token) {
+    return new Promise(/** @param {(value?: void) => void} resolve */ (resolve,reject) => {
       const timer = setTimeout(() => abortOpen?.(), 35000);
       abortOpen = () => { clearTimeout(timer); reject(Error('Playback interrupted.')); };
       const view = createAppFrame(stage, app, crypto.randomUUID(), point.path, {
@@ -470,25 +549,28 @@ export function mountLocalApp(body, win, focus) {
     if (busy || candidate || !current || disposed) return;
     const token = ++sequence;
     const active = () => token === sequence && !disposed;
-    current.frame.inert = true;
+    // Play starts from a live frame, which stays mounted throughout
+    const live = () => /** @type {AppFrame} */ (current);
+    live().frame.inert = true;
     playing = true;
     warning = '';
     render();
     try {
       if (tour) {
-        for (const tile of win.tour) {
+        for (const tile of /** @type {number[]} */ (win.tour)) {
           await delay(850);
           if (!active()) break;
-          await current.request('perform', null, null, ['slide',tile]);
+          await live().request('perform', null, null, ['slide',tile]);
           if (disposed) return;
           await capture(true);
           if (warning || !active()) break;
         }
         return;
       }
+      /** @type {number[]} */
       const path = [];
       const entries = branch.entries;
-      for (let i = selected; i >= 0 && !path.includes(i); i = entries.findIndex(e => e.id === entries[i].parent)) {
+      for (let i = selected; i >= 0 && !path.includes(i); i = entries.findIndex((/** @type {SaveEntry} */ e) => e.id === entries[i].parent)) {
         path.unshift(i);
       }
       for (const i of path) {
@@ -498,7 +580,7 @@ export function mountLocalApp(body, win, focus) {
         const replay = preview && a?.verdict === 'matched' && guiReplayPlan(entries[previewIndex], point);
         if (replay) {
           try {
-            await replayGuiCommand(preview, replay);
+            await replayGuiCommand(/** @type {AppFrame} */ (preview), replay);
             advanced = true;
           } catch { /* Reopen the retained point instead of showing divergent state. */ }
         }
@@ -508,7 +590,7 @@ export function mountLocalApp(body, win, focus) {
           if (preview && a?.kind === 'edit') {
             try {
               const base = await saves.load(branch, entries[previewIndex], app);
-              bytes = await reconstruct(base,a.command,point.digest);
+              bytes = await reconstruct(base,/** @type {unknown[]} an edit keeps its command */ (a.command),point.digest);
             } catch { /* Retained bytes are independent of the edit. */ }
           }
           bytes ||= await saves.load(branch, point, app);
@@ -522,13 +604,13 @@ export function mountLocalApp(body, win, focus) {
         await delay(950);
       }
     } catch (error) {
-      if (active()) warning = error.message;
+      if (active()) warning = /** @type {Error} */ (error).message;
     } finally {
       preview?.destroy();
       preview = abortOpen = null;
       previewIndex = -1;
       playing = tour = false;
-      if (!disposed) { current.frame.inert = false; render(); }
+      if (!disposed) { live().frame.inert = false; render(); }
     }
   }
   range.oninput = () => {
@@ -542,8 +624,8 @@ export function mountLocalApp(body, win, focus) {
   action('back').onclick = () => playing ? void play() : void seek(branch, selected - 1);
   action('latest').onclick = () => void seek(branch, branch.entries.length - 1);
   action('save').onclick = () => void capture(true, undefined, true);
-  action('recover').onclick = () => win.recovery?.()?.open().catch(error => { warning = error.message; render(); });
-  function setHistory(open) {
+  action('recover').onclick = () => /** @type {Promise<unknown> | undefined} resuming is asynchronous */ (win.recovery?.()?.open())?.catch(error => { warning = error.message; render(); });
+  function setHistory(/** @type {boolean} */ open) {
     historyOpen = open;
     render();
     // The step list (Steps) closes with the bar
@@ -558,15 +640,15 @@ export function mountLocalApp(body, win, focus) {
   };
   // Undo my edit: in the window's ⋯ menu, and Ctrl/⌘+Z while focus is on the window's own chrome.
   // Inside the app's frame (an editor, CodeMirror, a canvas) the app keeps Ctrl/⌘+Z for itself.
-  const canUndo = () => Boolean(saves.undo && saves.undoTarget?.(branch)) && !(win.shared && !win.canWrite())
+  const canUndo = () => Boolean(saves.undo && saves.undoTarget?.(branch)) && !(win.shared && !(/** @type {() => unknown} */ (win.canWrite))())
     && ready && selected === branch.entries.length - 1;
   async function undoMyEdit() {
-    if (!saves.undo || busy || !ready || !win.canWrite() || selected !== branch.entries.length - 1) return;
+    if (!saves.undo || busy || !ready || !(/** @type {() => unknown} only shared saves undo */ (win.canWrite))() || selected !== branch.entries.length - 1) return;
     busy = true;
     warning = advice = '';
     render();
     try { await applySave(await saves.undo(branch)); }
-    catch (error) { warning = error.message; }
+    catch (error) { warning = /** @type {Error} */ (error).message; }
     finally { busy = false; if (!disposed) render(); }
   }
   const windowId = win.windowId ?? win.id ?? null;
@@ -578,9 +660,10 @@ export function mountLocalApp(body, win, focus) {
       shortcut: { label: keyLabel('Mod+z'), aria: 'Control+Z Meta+Z' } }),
   ] : [];
   const keyHost = body.closest?.('.wm-window') ?? panel;
-  const onUndoKey = event => {
+  const onUndoKey = (/** @type {Event} */ raw) => {
+    const event = /** @type {KeyboardEvent} */ (raw);
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key?.toLowerCase() !== 'z') return;
-    if (event.target?.closest?.('input, textarea, select, [contenteditable], .cm-editor, .xterm') || !canUndo()) return;
+    if (/** @type {Element | null} */ (event.target)?.closest?.('input, textarea, select, [contenteditable], .cm-editor, .xterm') || !canUndo()) return;
     event.preventDefault();
     void undoMyEdit();
   };
@@ -588,7 +671,7 @@ export function mountLocalApp(body, win, focus) {
   if (source) void seek(source.branch, source.index);
   else if (selected >= 0) void seek(branch, selected);
   else start(null, null, null);
-  async function validateCheckpoint(bytes, path, expectedObservation) {
+  async function validateCheckpoint(/** @type {Uint8Array} */ bytes, /** @type {string} */ path, /** @type {string | undefined} */ expectedObservation = undefined) {
       if (disposed) throw Error('The shared window closed.');
       // Canonical format-lens documents (Excalidraw, Notebook, etc.) are already parsed, merged,
       // and validated structurally by reconcileGuiCheckpoint; verifying them directly avoids
@@ -604,11 +687,13 @@ export function mountLocalApp(body, win, focus) {
       proxy.style.width = Math.max(640,stage.clientWidth) + 'px';
       proxy.style.height = Math.max(400,stage.clientHeight) + 'px';
       document.body.append(proxy);
-      return new Promise((resolve,reject) => {
-        let view, closed = false;
+      return new Promise(/** @param {(observed: string | undefined) => void} resolve */ (resolve,reject) => {
+        /** @type {AppFrame | undefined} */
+        let view;
+        let closed = false;
         const cancel = () => finish(Error('Checkpoint validation interrupted.'));
         const timer = setTimeout(() => finish(Error('The application did not finish checking the merged checkpoint.')),35000);
-        function finish(error, observed) {
+        function finish(/** @type {unknown} */ error, /** @type {string | undefined} */ observed = undefined) {
           if (closed) return;
           closed = true;
           clearTimeout(timer);
@@ -622,10 +707,12 @@ export function mountLocalApp(body, win, focus) {
         try {
           view = createAppFrame(proxy,app,crypto.randomUUID(),path,{
             focus() {}, navigate() {}, changed() {}, async ready() {
+              // The frame answers after `createAppFrame` returned it
+              const checked = /** @type {AppFrame} */ (view);
               try {
-                if (view.path !== path) throw Error('The merged checkpoint uses a different application route.');
-                const restored = await view.request('restore',new Uint8Array(bytes),expectedObservation);
-                const saved = await view.request('save');
+                if (checked.path !== path) throw Error('The merged checkpoint uses a different application route.');
+                const restored = await checked.request('restore',new Uint8Array(bytes),expectedObservation);
+                const saved = /** @type {Snapshot} */ (await checked.request('save'));
                 // Command snapshots may include allocator layout or native save metadata.
                 // For an ordered replay require the same observation on restore AND resave.
                 // Document merges still require complete structural and pixel equality.
@@ -651,20 +738,21 @@ export function mountLocalApp(body, win, focus) {
     seatsChanged: tellSeats,
     settling: () => busy || playing || !!candidate,
     validateCheckpoint,
-    async mergeRecovery(recovered) {
+    async mergeRecovery(/** @type {SaveBranch} */ recovered) {
       if (staged || !saves.mergeRecovered) throw Error('This window cannot take a recovered copy.');
       const settled = () => ready && current && !busy && !playing && !candidate;
       // The shared app may still be opening behind the recovered copy
-      for (let tries = 80; tries && !disposed && !settled(); tries--) await new Promise(resolve => setTimeout(resolve, 250));
+      for (let tries = 80; tries && !disposed && !settled(); tries--) await delay(250);
       if (disposed || !settled()) throw Error('The shared app is still opening. Try merging again in a moment.');
       if (selected !== branch.entries.length - 1) throw Error('Go to the latest step of the shared window before merging.');
-      const active = interacted || document.activeElement === current.frame;
+      const live = /** @type {AppFrame} */ (current); // settled
+      const active = interacted || document.activeElement === live.frame;
       const epoch = version;
       busy = true;
       render();
       try {
         if (manual && unsaved) return null;
-      if (unsaved || (active && await frameChanged(await current.request('save'))))
+      if (unsaved || (active && await frameChanged(/** @type {Snapshot} */ (await live.request('save')))))
           throw Error('Save the open shared edit before merging this recovered copy.');
         if (disposed || version !== epoch) throw Error('The shared window changed while checking the recovered copy.');
         await applySave(await saves.mergeRecovered(recovered));
@@ -672,22 +760,25 @@ export function mountLocalApp(body, win, focus) {
     },
     // Advance a caught-up replica in its existing Wasm instance. If the
     // observed result differs, the caller replaces it from the durable save.
-    async advance(next) {
-      const point = next.entries.at(-1), action = point?.action;
+    async advance(/** @type {SaveBranch} */ next) {
+      // A shared window moved: it has a newest point
+      const point = /** @type {SaveEntry} */ (next.entries.at(-1)), action = point?.action;
       if (busy || playing || candidate) return null;
       if (!current || !ready || disposed) return false;
-      if ((interacted || document.activeElement === current.frame) && !manual && win.canWrite()) {
+      if ((interacted || document.activeElement === current.frame) && !manual && /** @type {() => unknown} only a shared window advances */ (win.canWrite)()) {
         // The child's change message is debounced. Read the actual settled
         // state before replacing a frame that could already hold a new stroke.
         // For in-place format-lens apps (`frameMode === 'project'`), avoid
         // toggling `frame.inert` during the read check so focus and pointer
         // strokes inside the iframe are never dropped.
-        let snapshot, edited;
+        /** @type {Snapshot} */
+        let snapshot;
+        let edited;
         const epoch = version;
         busy = true;
         if (frameMode !== 'project') render();
         try {
-          snapshot = await current.request('save');
+          snapshot = /** @type {Snapshot} */ (await current.request('save'));
           edited = await frameChanged(snapshot);
         } catch { return null; }
         finally { busy = false; if (!disposed && frameMode !== 'project') render(); }
@@ -730,15 +821,15 @@ export function mountLocalApp(body, win, focus) {
         // Checkpoint-first: show the point its author saved and signed. Replaying the step (an
         // engine's search, say) here is Verify's work, or a sampled audit's.
         const here = executes(point);
-        if (here) await replayGuiCommand(current, replay);
-        else guiRestoreReply(await current.request('restore', await saves.load(next, point, app), action.observed), action.observed);
+        if (here) await replayGuiCommand(current, /** @type {NonNullable<typeof replay>} only an in-place restore has none */ (replay));
+        else guiRestoreReply(await current.request('restore', await saves.load(next, point, app), /** @type {SaveAction} */ (action).observed), /** @type {SaveAction} */ (action).observed);
         if (disposed) return false;
         for (const entry of next.entries) {
           const prior = branch.entries.find(p=>p.id===entry.id);
           if (prior) entry.action = prior.action;
         }
         const probe = here && probesAvailable(app);
-        action.verdict = !here ? 'attested' : probe ? 'pending' : 'matched';
+        /** @type {SaveAction} a replayed or restored point says how it came about */ (action).verdict = !here ? 'attested' : probe ? 'pending' : 'matched';
         branch = next;
         selected = next.entries.length-1;
         if (probe) check(branch,point);
@@ -750,13 +841,13 @@ export function mountLocalApp(body, win, focus) {
       }
     },
     /** Scroll the app to `cell` and mark it (a cell link): resolves whether the app found it. */
-    reveal(cell) {
+    reveal(/** @type {number | string} */ cell) {
       if (disposed) return Promise.resolve(false);
       if (current && ready && !candidate) return current.reveal(cell);
       wantCell?.resolve(false);
       return new Promise(resolve => { wantCell = { cell, resolve }; });
     },
-    kernelStatus(status) {
+    kernelStatus(/** @type {unknown} */ status) {
       if (!disposed) current?.kernelStatus?.(status);
     },
     applySave,
@@ -764,7 +855,7 @@ export function mountLocalApp(body, win, focus) {
       if (!disposed) render();
     },
     async flush({ requireSaved = false } = {}) {
-      if (!win.shared || !win.canWrite()) return;
+      if (!win.shared || !(/** @type {() => unknown} */ (win.canWrite))()) return;
       while (busy && !disposed) await delay(20);
       if (!manual && ready && !candidate && !playing && !disposed) {
         // Closing can beat the app's debounced change notice.
@@ -792,7 +883,7 @@ export function mountLocalApp(body, win, focus) {
     },
   };
 
-  async function frameChanged(snapshot) {
+  async function frameChanged(/** @type {Snapshot} */ snapshot) {
     const previous = branch.entries[selected];
     const observed = snapshot.action?.observed;
     if (observed && previous?.action?.observed) return observed !== previous.action.observed;

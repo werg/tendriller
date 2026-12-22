@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runNativeBootstrap, bootstrapOptions, disposeStoppedBootstrap as disposeStoppedBootstrapImpl, readSoakWorkspace } from '../idle-soak/native-bootstrap.mjs';
+import { runNativeBootstrap, bootstrapOptions, disposeStoppedBootstrap, readSoakWorkspace } from '../idle-soak/native-bootstrap.mjs';
 import { newState, report } from '../idle-soak/state.mjs';
 import { nativeCoverage, nativeStopped } from '../idle-soak/run.mjs';
+import { fake } from './helpers/fake.mjs';
 // Each case passes only the process hooks it expects to be reached.
-const disposeStoppedBootstrap = /** @type {(receipt: any, io?: any) => ReturnType<typeof disposeStoppedBootstrapImpl>} */ (disposeStoppedBootstrapImpl);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const readiness=f=>f.messages.filter(x=>x.idleSoakReady===1||x.idleSoakCoverage===1);
 const PAGE='abcdefghijkl';
@@ -87,6 +87,6 @@ test('dedicated process disposal requires completed owned shutdown and flushes i
  const sent=Promise.withResolvers(),calls=[];const disposal=disposeStoppedBootstrap(receipt,{send:async m=>{calls.push(m);await sent.promise;},disconnect:()=>calls.push('disconnect'),exit:code=>calls.push(code)});
  await flush();assert.equal(calls.length,1);sent.resolve();await disposal;assert.deepEqual(calls.slice(1),['disconnect',0]);
  const s=newState({hours:48});assert(nativeStopped(s,calls[0],123));assert.equal(s.events.at(-1).processDisposal,true);assert.equal(report(s).counts.modelTurns,null);
- let exited=false;await assert.rejects(disposeStoppedBootstrap({...receipt,ownerClosed:false},{exit:()=>exited=true}),/SHUTDOWN_REQUIRED/);assert.equal(exited,false);
- await assert.rejects(disposeStoppedBootstrap(receipt,{send:async()=>{throw Error('IPC failed');},exit:()=>exited=true}),/IPC failed/);assert.equal(exited,false);
+ let exited=false;await assert.rejects(disposeStoppedBootstrap({...receipt,ownerClosed:false},fake({exit:()=>exited=true})),/SHUTDOWN_REQUIRED/);assert.equal(exited,false);
+ await assert.rejects(disposeStoppedBootstrap(receipt,fake({send:async()=>{throw Error('IPC failed');},exit:()=>exited=true})),/IPC failed/);assert.equal(exited,false);
 });

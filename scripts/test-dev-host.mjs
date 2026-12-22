@@ -146,9 +146,9 @@ try {
 } catch (error) {
   // Browser errors and child diagnostics may contain private page or login URLs.
   // Print the message with URLs and credentials redacted so CI shows which check failed.
-  const message = String(error?.message ?? error).replace(/https?:\/\/\S+/g, '<url>')
+  const message = String(/** @type {Error} */ (error)?.message ?? error).replace(/https?:\/\/\S+/g, '<url>')
     .replace(/\b(t[a-z]|tok|key|token)[_=][A-Za-z0-9_-]+/gi, '<secret>').slice(0, 600);
-  console.error(`Local release host smoke failed at ${stage} (${error?.name ?? 'Error'}): ${message}`);
+  console.error(`Local release host smoke failed at ${stage} (${/** @type {Error} */ (error)?.name ?? 'Error'}): ${message}`);
   process.exitCode = 1;
 } finally {
   try { await running?.close(); }

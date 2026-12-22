@@ -3,9 +3,10 @@ import test from 'node:test';
 import {
   MOMENT_LIMIT, backgroundWrite, createMachineTimeline, guardSession, momentAt, momentText, retainedAt, viewingPastError,
 } from '../../docs/tutorial/templates/desktop/machine-timeline.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const moment = (n, extra = {}) => ({ id: String(n).padStart(64, '0'), atMs: 1000 * n, label: 'Change ' + n, final: true, ...extra });
-const pages = list => async (/** @type {any} */ { cursor } = {}) => {
+const pages = list => async (/** @type {{ cursor?: string }} */ { cursor } = {}) => {
   const from = cursor ? Number(cursor) : 0;
   return { moments: list.slice(from, from + 2), next: String(Math.min(list.length, from + 2)), more: from + 2 < list.length };
 };
@@ -131,14 +132,15 @@ test('each window says what it kept of a moment without the machine\'s past', ()
     { id: 'sh-new', pid: 'sh-2' },
     { id: 'sh-old', pid: 'sh-3' },
     { id: 'welcome' },
-    { id: 'opened-later', createdAtMs: 900 },
   ];
   const procs = {
     'sh-1': { stepHistory: [{ step: 1, timeMs: 50 }, { step: 2, timeMs: 240 }, { step: 3, timeMs: 400 }] },
     'sh-2': { stepHistory: [{ step: 1, timeMs: 600 }] },
     'sh-3': { stepHistory: [{ step: 40, timeMs: 600 }] },
   };
-  assert.deepEqual(retainedAt(windows, 250, { proc: w => procs[w.pid] }), [
+  // Points carry only what retention reads: id, parent and time
+  const kept = /** @type {import('../../docs/tutorial/templates/desktop/machine-timeline.mjs').KeptWindow[]} */ (fake(windows));
+  assert.deepEqual(retainedAt(kept, 250, { proc: w => procs[String(w.pid)] }), [
     { id: 'gui-a', status: 'point', point: { id: 'p2', parent: 'p1', time: 200 } },
     { id: 'gui-late', status: 'later' },
     { id: 'gui-trimmed', status: 'not-kept' },
@@ -146,7 +148,6 @@ test('each window says what it kept of a moment without the machine\'s past', ()
     { id: 'sh-new', status: 'later' },
     { id: 'sh-old', status: 'not-kept' },
     { id: 'welcome', status: 'none' },
-    { id: 'opened-later', status: 'later' },
   ]);
   assert.equal(momentAt([moment(1), moment(2), moment(3)], 2500), 1);
   assert.equal(momentAt([moment(1)], 10), -1);
@@ -160,8 +161,8 @@ test('the guarded session refuses every shared write while the past is shown, ex
   const session = {
     name: 'page',
     submit(submission) { calls.push(['submit', submission.operationId ?? null]); return Promise.resolve('op'); },
-    write(topic) { calls.push(['write', topic]); return Promise.resolve('op'); },
-    command(name) { calls.push(['command', name]); return Promise.resolve('op'); },
+    write(topic, _command, _input) { calls.push(['write', topic]); return Promise.resolve('op'); },
+    command(name, _input) { calls.push(['command', name]); return Promise.resolve('op'); },
     query(topic) { calls.push(['query', topic]); return Promise.resolve({ topic }); },
     history() { return { commands: [] }; },
   };

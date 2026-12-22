@@ -3,8 +3,8 @@
 // for pandas and matplotlib in our CPython and says so until they are there.
 export const EXPLORE_NOTEBOOK_PATH = '/shared/demo/explore.ipynb';
 
-const md = (id, source) => ({ id, cell_type: 'markdown', metadata: {}, source });
-const code = (id, source) => ({ id, cell_type: 'code', metadata: {}, execution_count: null, outputs: [], source });
+const md = (/** @type {string} */ id, /** @type {string} */ source) => ({ id, cell_type: 'markdown', metadata: {}, source });
+const code = (/** @type {string} */ id, /** @type {string} */ source) => ({ id, cell_type: 'code', metadata: {}, execution_count: null, outputs: [], source });
 
 export const EXPLORE_NOTEBOOK = Object.freeze({
   nbformat: 4,

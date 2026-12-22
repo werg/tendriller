@@ -16,6 +16,10 @@ const plainOf = (hash, bytes) => {
   return plain;
 };
 
+/** A deliberately partial session: `sharedOsImage` reads its CAS, and `session` to fetch.
+ * @returns {import('@chronolog/peer-session').LogApplicationSession} */
+const partialApp = (/** @type {object} */ fake) => /** @type {import('@chronolog/peer-session').LogApplicationSession} */ (fake);
+
 /** An image: a root over packages over chunks, in a device's store. */
 async function image(cas) {
   const chunks = await Promise.all(Array.from({ length: 70 }, (_, i) => cas.put(utf8(`chunk ${i}`), [], 'public')));
@@ -44,7 +48,8 @@ function fakeHost({ admitted, held = new Map(), answerNodes = 64 }) {
   return {
     requests,
     held,
-    async request(path, /** @type {any} */ { method = 'GET', body } = {}) {
+    async request(path, /** @type {{ method?: string, body?: unknown }} */ { method = 'GET', body: posted } = {}) {
+      const body = /** @type {{ nodes: { hash: string, bytes: string }[] }} what this request posts */ (posted);
       requests.push({ path, method, nodes: body?.nodes?.length ?? 0 });
       // The host refuses more than 1024 nodes a call (server/src/shared-content.ts SHARED_BATCH_NODES)
       assert.ok((body?.nodes?.length ?? 0) <= 1024, `a call of ${body?.nodes?.length} nodes`);
@@ -71,7 +76,7 @@ test('a device with the image fills a host that admits and lacks it, once, and n
   const { root, nodes } = await image(cas);
   const ref = `cas:sha256-${root}`;
   const host = fakeHost({ admitted: [root] });
-  const app = { cas };
+  const app = partialApp({ cas });
 
   assert.equal(await sharedOsImage(app, osOf(cas, ref), host), ref, 'the OS names the shared image');
   for (const hash of [root, ...nodes]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
@@ -84,21 +89,21 @@ test('a device with the image fills a host that admits and lacks it, once, and n
   assert.deepEqual(host.requests.map(r => r.path), ['/shared-images'], 'one probe, no upload');
 
   // A device without the image package names what the host holds
-  assert.equal(await sharedOsImage({ cas: new ContentAddressedStore({ store: new MemoryBytesStore() }) }, osOf(null, null), host), ref);
+  assert.equal(await sharedOsImage(partialApp({ cas: new ContentAddressedStore({ store: new MemoryBytesStore() }) }), osOf(null, null), host), ref);
 });
 
 test('no shared image: no host, an older wasm-os, an image the host does not admit, or nothing anywhere', async () => {
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const { root } = await image(cas);
   const ref = `cas:sha256-${root}`;
-  assert.equal(await sharedOsImage({ cas }, osOf(cas, ref), null), null);
-  assert.equal(await sharedOsImage({ cas }, {}, fakeHost({ admitted: [root] })), null);
+  assert.equal(await sharedOsImage(partialApp({ cas }), osOf(cas, ref), null), null);
+  assert.equal(await sharedOsImage(partialApp({ cas }), {}, fakeHost({ admitted: [root] })), null);
   const other = fakeHost({ admitted: ['ab'.repeat(32)] });
-  assert.equal(await sharedOsImage({ cas }, osOf(cas, ref), other), null, 'an image the release does not admit stays on the page');
+  assert.equal(await sharedOsImage(partialApp({ cas }), osOf(cas, ref), other), null, 'an image the release does not admit stays on the page');
   assert.deepEqual(other.requests.map(r => r.path), ['/shared-images']);
   // An older host without the route: the page pins its image as before
-  assert.equal(await sharedOsImage({ cas }, osOf(cas, ref), { request: async () => { throw new Error('HTTP 404'); } }), null);
-  await assert.rejects(sharedOsImage({ cas }, osOf(null, null), fakeHost({ admitted: [root] })), /OS_IMAGE_UNAVAILABLE/);
+  assert.equal(await sharedOsImage(partialApp({ cas }), osOf(cas, ref), { request: async () => { throw new Error('HTTP 404'); } }), null);
+  await assert.rejects(sharedOsImage(partialApp({ cas }), osOf(null, null), fakeHost({ admitted: [root] })), /OS_IMAGE_UNAVAILABLE/);
 });
 
 test('an upload stops when the device lacks a node the host asks for', async () => {
@@ -114,7 +119,8 @@ test('the deploy fill sends a host each node it lacks once, in frames the host r
   const host = fakeHost({ admitted: [root] });
   const posts = [];
   // The host's route (server/src/shared-content-http.ts): frames of hash (32), length (u32 BE), node
-  const fetch = async (url, { body }) => {
+  const fetch = async (url, /** @type {RequestInit} */ { body: posted }) => {
+    const body = /** @type {Uint8Array<ArrayBuffer>} what this request posts */ (posted);
     const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
     const frames = [];
     for (let at = 0; at < body.byteLength;) {
@@ -123,7 +129,7 @@ test('the deploy fill sends a host each node it lacks once, in frames the host r
       at += 36 + length;
     }
     posts.push(frames.length);
-    return Response.json(await host.request(new URL(url).pathname.replace('/_tendril/shared/roots/', '/shared-images/'), /** @type {any} */ ({ method: 'POST', body: { nodes: frames } })));
+    return Response.json(await host.request(new URL(url).pathname.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
   };
   assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), nodes.size + 1);
   for (const hash of [root, ...nodes]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
@@ -159,7 +165,8 @@ test('a host whose release admits this checkout\'s kit content is filled with it
   const root = kit.ref.slice('cas:sha256-'.length);
   // A host lacking only the kit root, which takes what it is sent and asks for its children
   const host = fakeHost({ admitted: [root], answerNodes: 1024 });
-  const fetch = async (url, /** @type {any} */ { method = 'GET', body } = {}) => {
+  const fetch = async (url, /** @type {RequestInit} */ { method = 'GET', body: posted } = {}) => {
+    const body = /** @type {Uint8Array<ArrayBuffer>} what this request posts */ (posted);
     const path = new URL(url).pathname;
     if (path === '/_tendril/shared/roots') return Response.json({ images: [root] });
     if (method === 'GET') return Response.json((await host.request('/shared-images')).images[0]);
@@ -170,7 +177,7 @@ test('a host whose release admits this checkout\'s kit content is filled with it
       frames.push({ hash: Buffer.from(body.subarray(at, at + 32)).toString('hex'), bytes: Buffer.from(body.subarray(at + 36, at + 36 + length)).toString('base64') });
       at += 36 + length;
     }
-    return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), /** @type {any} */ ({ method: 'POST', body: { nodes: frames } })));
+    return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
   };
   const result = await fillHostImages('https://host.test', { fetch });
   assert.deepEqual(result.filled.map(f => f.root), [root]);
@@ -200,7 +207,8 @@ test('the fill sends the builds an OS image pins as roots of their own and the w
   }
   for (const build of [...builds, ...buildNodes]) assert.ok(!nodes.has(build));
   /** The host's routes over `fakeHost`. */
-  const routes = (host, admitted) => async (url, /** @type {any} */ { method = 'GET', body } = {}) => {
+  const routes = (host, admitted) => async (url, /** @type {RequestInit} */ { method = 'GET', body: posted } = {}) => {
+    const body = /** @type {Uint8Array<ArrayBuffer> & { nodes: string[] }} what this request posts */ (posted);
     const path = new URL(url).pathname;
     if (path === '/_tendril/shared/roots') return Response.json({ images: admitted });
     if (method === 'GET') {
@@ -216,7 +224,7 @@ test('the fill sends the builds an OS image pins as roots of their own and the w
     }
     return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
   };
-  const profile = extra => async ({ exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, ...extra } : null;
+  const profile = extra => async ({ exceptions = undefined } = {}) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, ...extra } : null;
   const admitted = [root, ...builds];
   const timing = { now: () => 0, sleep: async () => {}, boundMs: 0 };
 
@@ -236,7 +244,7 @@ test('the fill sends the builds an OS image pins as roots of their own and the w
   assert.deepEqual(before.missing, builds);
   for (const hash of builds) assert.ok(!(older.held.get(hash) instanceof Uint8Array));
   await assert.rejects(waitForHostImages('https://host.test', { fetch: routes(older, admitted), ...timing }),
-    (/** @type {any} */ error) => error.code === 'SHARED_IMAGES_INCOMPLETE' && builds.every(build => build in error.last));
+    (/** @type {Error & { code?: string, last: object }} */ error) => error.code === 'SHARED_IMAGES_INCOMPLETE' && builds.every(build => build in error.last));
 
   // A release that admits no builds: an image naming builds fills only what the host admits
   const plain = fakeHost({ admitted: [root], answerNodes: 1024 });
@@ -262,7 +270,8 @@ test('the builds an image pins go out several at a time, each root whole within 
   // Calls take a while, so the fill overlaps those it can; count the roots being sent at once
   const active = new Map();
   let most = 0;
-  const fetch = async (url, /** @type {any} */ { method = 'GET', body } = {}) => {
+  const fetch = async (url, /** @type {RequestInit} */ { method = 'GET', body: posted } = {}) => {
+    const body = /** @type {Uint8Array<ArrayBuffer>} what this request posts */ (posted);
     const path = new URL(url).pathname;
     if (path === '/_tendril/shared/roots') return Response.json({ images: admitted });
     if (method === 'GET') return Response.json({ state: (await host.request('/shared-images')).images.find(e => path.endsWith(e.root))?.state ?? 'filling' });
@@ -278,14 +287,14 @@ test('the builds an image pins go out several at a time, each root whole within 
       offset += 36 + length;
     }
     try {
-      return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), /** @type {any} */ ({ method: 'POST', body: { nodes: frames } })));
+      return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
     } finally {
       if (active.get(at) === 1) active.delete(at); else active.set(at, active.get(at) - 1);
     }
   };
   const logged = [];
-  const result = await fillHostImages('https://host.test', { fetch, log: line => /** @type {any} */ (logged.push(line)),
-    osImage: async (/** @type {any} */ { exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, builds } : null });
+  const result = await fillHostImages('https://host.test', { fetch, log: line => (logged.push(line)),
+    osImage: async ({ exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, builds } : null });
   assert.equal(most, BUILD_FILL_CONCURRENCY, 'builds go out several at a time');
   assert.deepEqual(result.missing, []);
   for (const build of builds) {
@@ -306,7 +315,8 @@ test('a build root whose calls fail is retried alone and logged by root and atte
   const host = fakeHost({ admitted, answerNodes: 1024 });
   // `flaky` is refused busy twice and then taken; `broken` is refused busy on every call
   const refusals = new Map();
-  const fetch = async (url, /** @type {any} */ { method = 'GET', body } = {}) => {
+  const fetch = async (url, /** @type {RequestInit} */ { method = 'GET', body: posted } = {}) => {
+    const body = /** @type {Uint8Array<ArrayBuffer>} what this request posts */ (posted);
     const path = new URL(url).pathname;
     if (path === '/_tendril/shared/roots') return Response.json({ images: admitted });
     if (method === 'GET') return Response.json({ state: (await host.request('/shared-images')).images.find(e => path.endsWith(e.root))?.state ?? 'filling' });
@@ -323,11 +333,11 @@ test('a build root whose calls fail is retried alone and logged by root and atte
       frames.push({ hash: Buffer.from(body.subarray(offset, offset + 32)).toString('hex'), bytes: Buffer.from(body.subarray(offset + 36, offset + 36 + length)).toString('base64') });
       offset += 36 + length;
     }
-    return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), /** @type {any} */ ({ method: 'POST', body: { nodes: frames } })));
+    return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
   };
   const logged = [];
-  const result = await fillHostImages('https://host.test', { fetch, log: line => /** @type {any} */ (logged.push(line)),
-    osImage: async (/** @type {any} */ { exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, builds } : null });
+  const result = await fillHostImages('https://host.test', { fetch, log: line => (logged.push(line)),
+    osImage: async ({ exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, builds } : null });
   // The flaky root is filled after two retries, each logged with its root and attempt
   assert.ok(result.filled.some(f => f.root === flaky), 'a root that fails twice is filled');
   assert.deepEqual(logged.filter(line => line.startsWith(flaky)), [`${flaky}: HTTP 503; retrying (1/${FILL_ATTEMPTS})`, `${flaky}: HTTP 503; retrying (2/${FILL_ATTEMPTS})`]);
@@ -348,7 +358,7 @@ test('a fill call the host answers busy or restarting is sent again after the ho
   const answers = [new Response('busy', { status: 429, headers: { 'Retry-After': '1' } }), new Response('restarting', { status: 503, headers: { 'Retry-After': '1' } }),
     Response.json({ state: 'complete', missing: [] })];
   const logged = [];
-  assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch: async () => answers.shift(), log: line => /** @type {any} */ (logged.push(line)) }), 0);
+  assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch: async () => answers.shift(), log: line => (logged.push(line)) }), 0);
   assert.equal(answers.length, 0, 'asked three times');
   assert.deepEqual(logged.map(line => line.replace(/^\w+: /, '')), ['HTTP 429; retrying (1/8)', 'HTTP 503; retrying (2/8)']);
   await assert.rejects(fillSharedImage('https://host.test', cas, root, { fetch: async () => Response.json({ error: { code: 'shared_root_unknown' } }, { status: 404 }) }),
@@ -367,7 +377,7 @@ test('acceptance waits until the host holds every admitted image root whole, and
   };
   const timing = { now: () => clock, sleep: async ms => { clock += ms; }, intervalMs: 15_000 };
   const logged = [];
-  const done = await waitForHostImages('https://host.test/', { fetch: host(3), log: line => /** @type {any} */ (logged.push(line)), boundMs: 60_000, ...timing });
+  const done = await waitForHostImages('https://host.test/', { fetch: host(3), log: line => (logged.push(line)), boundMs: 60_000, ...timing });
   assert.deepEqual(done, { images: roots, waitedMs: 30_000 });
   assert.match(logged[0], /"(?:cd){32}":"partial"/);
   assert.match(logged[1], /SHARED_IMAGES_UNLISTED:503/);
@@ -375,11 +385,11 @@ test('acceptance waits until the host holds every admitted image root whole, and
   // A root that never completes: the wait stops at its bound and names the root and its state
   round = 0; clock = 0;
   await assert.rejects(waitForHostImages('https://host.test', { fetch: host(Infinity), boundMs: 40_000, ...timing }),
-    (/** @type {any} */ error) => error.code === 'SHARED_IMAGES_INCOMPLETE' && error.last[roots[1]] === 'partial' && clock === 40_000);
+    (/** @type {Error & { code?: string, last?: unknown }} */ error) => error.code === 'SHARED_IMAGES_INCOMPLETE' && error.last[roots[1]] === 'partial' && clock === 40_000);
   // A host that lists no images is asked again until the bound, and then fails with what it answered
   round = 0; clock = 0;
   await assert.rejects(waitForHostImages('https://host.test', { fetch: async () => Response.json({ images: [] }), boundMs: 30_000, ...timing }),
-    (/** @type {any} */ error) => error.code === 'SHARED_IMAGES_INCOMPLETE' && /SHARED_IMAGES_EMPTY/.test(error.last.error) && clock === 30_000);
+    (/** @type {Error & { code?: string, last: { error: string } }} */ error) => error.code === 'SHARED_IMAGES_INCOMPLETE' && /SHARED_IMAGES_EMPTY/.test(error.last.error) && clock === 30_000);
   // The duration goes to the log and, in CI, to the step summary
   const { readFileSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');
@@ -405,7 +415,7 @@ test('an image of large nodes goes up in calls the host takes: the setup under i
   const setupHost = fakeHost({ admitted: [root] });
   const request = setupHost.request;
   const bodies = [];
-  setupHost.request = async (path, /** @type {any} */ options = {}) => {
+  setupHost.request = async (path, options = {}) => {
     if (options.body) { const size = JSON.stringify(options.body).length; bodies.push(size); assert.ok(size <= 12_000_000, `a setup call of ${size} bytes`); }
     return request(path, options);
   };
@@ -417,7 +427,8 @@ test('an image of large nodes goes up in calls the host takes: the setup under i
   // Fill: every call's body stays under the shared route's 32 MiB (server/src/shared-content-http.ts)
   const host = fakeHost({ admitted: [root] });
   const posts = [];
-  const fetch = async (url, { body }) => {
+  const fetch = async (url, /** @type {RequestInit} */ { body: posted }) => {
+    const body = /** @type {Uint8Array<ArrayBuffer>} what this request posts */ (posted);
     assert.ok(body.byteLength <= 32 * 1024 * 1024, `a fill call of ${body.byteLength} bytes`);
     const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
     const frames = [];
@@ -432,7 +443,7 @@ test('an image of large nodes goes up in calls the host takes: the setup under i
     // The host inflates at most 32 MiB a call (SHARED_CALL_PLAIN_BYTES)
     assert.ok(plain <= 32 * 1024 * 1024, `a fill call inflating to ${plain} bytes`);
     posts.push(body.byteLength);
-    return Response.json(await host.request(new URL(url).pathname.replace('/_tendril/shared/roots/', '/shared-images/'), /** @type {any} */ ({ method: 'POST', body: { nodes: frames } })));
+    return Response.json(await host.request(new URL(url).pathname.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
   };
   assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), chunks.length + 1);
   for (const hash of [root, ...chunks]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
@@ -448,7 +459,8 @@ test('a host that answers more than 1024 missing nodes at once still gets at mos
   const root = await cas.put(utf8('wide image'), chunks, 'public');
   // The real host names up to 4096 missing nodes (SHARED_MISSING_NODES), more than it takes a call
   const host = fakeHost({ admitted: [root], answerNodes: 1500 });
-  const fetch = async (url, { body }) => {
+  const fetch = async (url, /** @type {RequestInit} */ { body: posted }) => {
+    const body = /** @type {Uint8Array<ArrayBuffer>} what this request posts */ (posted);
     const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
     const frames = [];
     for (let at = 0; at < body.byteLength;) {
@@ -456,7 +468,7 @@ test('a host that answers more than 1024 missing nodes at once still gets at mos
       frames.push({ hash: Buffer.from(body.subarray(at, at + 32)).toString('hex'), bytes: Buffer.from(body.subarray(at + 36, at + 36 + length)).toString('base64') });
       at += 36 + length;
     }
-    return Response.json(await host.request(new URL(url).pathname.replace('/_tendril/shared/roots/', '/shared-images/'), /** @type {any} */ ({ method: 'POST', body: { nodes: frames } })));
+    return Response.json(await host.request(new URL(url).pathname.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
   };
   assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), chunks.length + 1);
   for (const hash of [root, ...chunks]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
@@ -516,7 +528,7 @@ function bareDevice(store) {
     await cas.put(node.bytes, node.links, 'public');
     return 1;
   } };
-  return { app: { cas, session }, fetched };
+  return { app: partialApp({ cas, session }), fetched };
 }
 
 const noImage = { osImageRoot: async () => { throw new Error('PREINSTALLED_IMAGE_MISSING: no image'); }, readOsImageRoot };
@@ -561,7 +573,8 @@ test('the fill sends what the host names missing, several calls at once, each no
   // walk names at most 4096 missing nodes
   const pending = new Set([root]), held = new Set(), sent = [];
   let inFlight = 0, most = 0, walks = 0;
-  const fetch = async (url, { body }) => {
+  const fetch = async (url, /** @type {RequestInit} */ { body: posted }) => {
+    const body = /** @type {Uint8Array<ArrayBuffer>} what this request posts */ (posted);
     inFlight++; most = Math.max(most, inFlight);
     await new Promise(resolve => setTimeout(resolve, 2));
     const view = new DataView(body.buffer, body.byteOffset, body.byteLength);

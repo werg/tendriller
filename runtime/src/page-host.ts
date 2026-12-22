@@ -23,19 +23,20 @@ export function createPageHost(cfg: TendrilConfig): HostServices {
     if (response.type === "opaqueredirect") throw Object.assign(new Error("Your sign-in expired. Sign in to sync this page."), { code: "session_expired", status: 401 });
     // Error bodies may be proxy HTML or plain text; never let them surface as a JSON SyntaxError.
     const text = await response.text().catch(() => "");
-    let result: any = null;
+    let result: unknown = null; // the host's JSON, in the shape the caller asked for
     try { result = text ? JSON.parse(text) : null; } catch { /* Not JSON. */ }
     if (!response.ok) {
+      const refusal = (result as { error?: { code?: string; message?: string } } | null)?.error;
       const classified = classifyLimitError(result, { status: response.status, headers: response.headers });
       if (classified?.kind === "hard-quota") reportPlatformLimit(classified);
-      throw Object.assign(new Error(classified?.message || result?.error?.message || `Service operation failed (${response.status})`), {
-        code: classified?.code || result?.error?.code || "service_error",
+      throw Object.assign(new Error(classified?.message || refusal?.message || `Service operation failed (${response.status})`), {
+        code: classified?.code || refusal?.code || "service_error",
         status: response.status,
         ...(classified ? { limit: classified, transient: classified.transient, ...(classified.retryAfterMs ? { retryAfterMs: classified.retryAfterMs } : {}) } : {}),
       });
     }
     if (result === null && text) throw Object.assign(new Error("The host answered with a non-JSON body"), { code: "invalid_host_response", status: response.status });
-    return result;
+    return result as never;
   };
   return Object.freeze({ request });
 }

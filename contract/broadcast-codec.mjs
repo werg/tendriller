@@ -4,15 +4,20 @@
  * broadcasts.mjs (Chronolog's ML-DSA-65); the browser runtime imports only this module and loads
  * verification when a broadcast arrives.
  */
+/** @import { BroadcastActionKind, BroadcastAudience, BroadcastKind, BroadcastMatchContext, BroadcastMatchResult, BroadcastPayload, BroadcastPublicKey, BroadcastSeverity, ChangelogResponse, ClientVersions } from './broadcasts-types.mjs' */
 export const SIGNING_ALGORITHM = 'ML-DSA-65';
 export const SIGNING_PUBLIC_KEY_BYTES = 1952;
 
 export const BROADCAST_SCHEMA_VERSION = 1;
 export const BROADCAST_SIGNING_DOMAIN = 'tendriller.broadcast.v1';
 
+/** @type {readonly BroadcastKind[]} */
 export const BROADCAST_KINDS = Object.freeze(['upgrade', 'security', 'maintenance', 'deprecation', 'announcement']);
+/** @type {readonly BroadcastSeverity[]} */
 export const BROADCAST_SEVERITIES = Object.freeze(['info', 'recommended', 'urgent', 'critical']);
+/** @type {readonly BroadcastAudience[]} */
 export const BROADCAST_AUDIENCES = Object.freeze(['agents', 'mcp', 'page_owners', 'page_all', 'dashboard']);
+/** @type {readonly BroadcastActionKind[]} */
 export const BROADCAST_ACTION_KINDS = Object.freeze(['upgrade_dependencies', 'republish_page', 'reload_tabs', 'read_advisory']);
 
 export const BROADCAST_ID_RE = /^bc_[a-z2-7]{26}$/;
@@ -36,19 +41,27 @@ export const BROADCAST_LIMITS = Object.freeze({
   clientVersionsBytes: 2048,
 });
 
+/** @type {TextEncoder | undefined} */
 let cachedEncoder;
+/** @param {string} value */
 const utf8Encode = value => (cachedEncoder ??= new TextEncoder()).encode(value);
 
+/** @template T @param {T} value @returns {value is T & Record<string, unknown>} */
 export function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** @template {string} T @param {readonly T[]} list @param {unknown} value @returns {value is T} */
+const isOneOf = (list, value) => list.includes(/** @type {T} */ (value));
+
+/** @param {Uint8Array} bytes */
 export function toBase64Url(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+/** @param {string} value */
 export function fromBase64Url(value) {
   if (typeof value !== 'string' || !value || !B64URL_RE.test(value)) {
     throw new TypeError('Invalid base64url value');
@@ -60,24 +73,32 @@ export function fromBase64Url(value) {
   return out;
 }
 
-/** Deterministic sorted-key JSON serialization for cryptographic signing. */
+/**
+ * Deterministic sorted-key JSON serialization for cryptographic signing.
+ * @param {unknown} value
+ * @returns {string}
+ */
 export function canonicalizeBroadcastPayload(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return '[' + value.map(item => canonicalizeBroadcastPayload(item)).join(',') + ']';
-  const keys = Object.keys(value).filter(key => value[key] !== undefined).sort();
-  return '{' + keys.map(key => JSON.stringify(key) + ':' + canonicalizeBroadcastPayload(value[key])).join(',') + '}';
+  const fields = /** @type {Record<string, unknown>} */ (value);
+  const keys = Object.keys(fields).filter(key => fields[key] !== undefined).sort();
+  return '{' + keys.map(key => JSON.stringify(key) + ':' + canonicalizeBroadcastPayload(fields[key])).join(',') + '}';
 }
 
+/** @param {BroadcastPayload | Record<string, unknown>} payload */
 export function broadcastSigningBytes(payload) {
   return utf8Encode(`${BROADCAST_SIGNING_DOMAIN}\n${canonicalizeBroadcastPayload(payload)}`);
 }
 
+/** @param {unknown} key @returns {key is BroadcastPublicKey} */
 export function validateBroadcastKey(key) {
   return isPlainObject(key) && key.alg === SIGNING_ALGORITHM &&
     typeof key.kid === 'string' && BROADCAST_KEY_ID_RE.test(key.kid) &&
     typeof key.publicKey === 'string' && new RegExp(`^[0-9a-f]{${SIGNING_PUBLIC_KEY_BYTES * 2}}$`, 'u').test(key.publicKey);
 }
 
+/** @param {unknown} value @param {string} field @param {number} [maxLen] */
 function validHttpsUrl(value, field, maxLen = BROADCAST_LIMITS.docsUrl) {
   if (value === undefined || value === null || value === '') return null;
   if (typeof value !== 'string' || value.length > maxLen) throw new TypeError(`${field} must be a URL up to ${maxLen} characters`);
@@ -90,11 +111,13 @@ function validHttpsUrl(value, field, maxLen = BROADCAST_LIMITS.docsUrl) {
   return parsed.href;
 }
 
+/** @param {unknown} value @param {string} field @param {boolean} allowConstraints @returns {Record<string, string> | undefined} */
 function validatePackagesMap(value, field, allowConstraints) {
   if (value === undefined || value === null) return undefined;
   if (!isPlainObject(value)) throw new TypeError(`${field} must be a JSON object`);
   const entries = Object.entries(value);
   if (entries.length > BROADCAST_LIMITS.packages) throw new TypeError(`${field} supports at most ${BROADCAST_LIMITS.packages} packages`);
+  /** @type {Record<string, string>} */
   const out = Object.create(null);
   for (const [name, raw] of entries) {
     if (name === '__proto__' || name === 'constructor' || name === 'prototype' || !PACKAGE_NAME_RE.test(name)) {
@@ -110,18 +133,23 @@ function validatePackagesMap(value, field, allowConstraints) {
   return Object.keys(out).length ? { ...out } : undefined;
 }
 
+/**
+ * @param {unknown} input
+ * @returns {Omit<BroadcastPayload, 'schema_version' | 'id' | 'seq' | 'issuer' | 'created_at'>}
+ */
 export function validateBroadcastInput(input) {
   if (!isPlainObject(input)) throw new TypeError('Broadcast input must be an object');
   const kind = input.kind;
-  if (typeof kind !== 'string' || !BROADCAST_KINDS.includes(kind)) {
+  if (!isOneOf(BROADCAST_KINDS, kind)) {
     throw new TypeError(`kind must be one of ${BROADCAST_KINDS.join(', ')}`);
   }
   const severity = input.severity;
-  if (typeof severity !== 'string' || !BROADCAST_SEVERITIES.includes(severity)) {
+  if (!isOneOf(BROADCAST_SEVERITIES, severity)) {
     throw new TypeError(`severity must be one of ${BROADCAST_SEVERITIES.join(', ')}`);
   }
+  /** @type {unknown[]} */
   const rawAudiences = Array.isArray(input.audiences) ? input.audiences : [];
-  const audiences = [...new Set(rawAudiences)].filter(a => typeof a === 'string' && BROADCAST_AUDIENCES.includes(a));
+  const audiences = [...new Set(rawAudiences)].filter(a => isOneOf(BROADCAST_AUDIENCES, a));
   if (!audiences.length || audiences.length !== new Set(rawAudiences).size) {
     throw new TypeError(`audiences must be a non-empty subset of ${BROADCAST_AUDIENCES.join(', ')}`);
   }
@@ -142,7 +170,7 @@ export function validateBroadcastInput(input) {
   let action = null;
   if (input.action !== undefined && input.action !== null) {
     if (!isPlainObject(input.action)) throw new TypeError('action must be an object');
-    if (typeof input.action.kind !== 'string' || !BROADCAST_ACTION_KINDS.includes(input.action.kind)) {
+    if (!isOneOf(BROADCAST_ACTION_KINDS, input.action.kind)) {
       throw new TypeError(`action.kind must be one of ${BROADCAST_ACTION_KINDS.join(', ')}`);
     }
     const packages = validatePackagesMap(input.action.packages, 'action.packages', true);
@@ -186,7 +214,7 @@ export function validateBroadcastInput(input) {
     }
     let published_before;
     if (input.match.published_before !== undefined && input.match.published_before !== null) {
-      if (!Number.isSafeInteger(input.match.published_before) || input.match.published_before <= 0) {
+      if (typeof input.match.published_before !== 'number' || !Number.isSafeInteger(input.match.published_before) || input.match.published_before <= 0) {
         throw new TypeError('match.published_before must be a positive epoch ms integer');
       }
       published_before = input.match.published_before;
@@ -219,8 +247,10 @@ export function validateBroadcastInput(input) {
   return { kind, severity, audiences, title, summary, body, docs_url, action, match, dismissible, expires_at, superseded_by };
 }
 
+/** @param {unknown} input @returns {ClientVersions} */
 export function validateClientVersions(input) {
   if (!isPlainObject(input)) throw new TypeError('Client versions must be a JSON object');
+  /** @param {unknown} val @param {string} field */
   const checkStr = (val, field) => {
     if (val === undefined || val === null || val === '') return null;
     if (typeof val !== 'string' || !VERSION_VALUE_RE.test(val.trim())) throw new TypeError(`Invalid ${field} version`);
@@ -246,6 +276,7 @@ export function validateClientVersions(input) {
   return result;
 }
 
+/** @param {string} value */
 function parseSemver(value) {
   const m = typeof value === 'string' ? SEMVER_RE.exec(value.trim()) : null;
   if (!m) return null;
@@ -257,11 +288,15 @@ function parseSemver(value) {
   };
 }
 
-/** Compare two semver strings (supports prereleases like 0.3.0-rc.17). Returns -1, 0, 1, or null if non-semver. */
+/**
+ * Compare two semver strings (supports prereleases like 0.3.0-rc.17). Returns -1, 0, 1, or null if non-semver.
+ * @param {string} a @param {string} b
+ * @returns {-1 | 0 | 1 | null}
+ */
 export function compareSemver(a, b) {
   const pa = parseSemver(a), pb = parseSemver(b);
   if (!pa || !pb) return null;
-  for (const key of ['major', 'minor', 'patch']) {
+  for (const key of /** @type {const} */ (['major', 'minor', 'patch'])) {
     if (pa[key] !== pb[key]) return pa[key] < pb[key] ? -1 : 1;
   }
   if (!pa.prerelease.length && !pb.prerelease.length) return 0;
@@ -281,7 +316,10 @@ export function compareSemver(a, b) {
   return 0;
 }
 
-/** Evaluate a constraint string like "<0.5.0", ">=0.3.0 <0.4.0", "=0.3.0-rc.17", or "!=0.3.0". */
+/**
+ * Evaluate a constraint string like "<0.5.0", ">=0.3.0 <0.4.0", "=0.3.0-rc.17", or "!=0.3.0".
+ * @param {string} version @param {string} constraint
+ */
 export function satisfiesVersionConstraint(version, constraint) {
   if (typeof version !== 'string' || typeof constraint !== 'string') return false;
   const clauses = constraint.trim().split(/[\s,]+/).filter(Boolean);
@@ -309,7 +347,9 @@ export function satisfiesVersionConstraint(version, constraint) {
 
 /**
  * Evaluate whether a broadcast payload applies to the given local client/page context.
- * Returns { matched: boolean, reasons: string[] }.
+ * @param {BroadcastPayload} payload
+ * @param {BroadcastMatchContext} [context]
+ * @returns {BroadcastMatchResult}
  */
 export function evaluateBroadcastMatch(payload, context = {}) {
   const now = context.now ?? Date.now();
@@ -363,6 +403,7 @@ export function evaluateBroadcastMatch(payload, context = {}) {
     reasons.push(`core_release:${currentCore}`);
   }
   if (match.packages && isPlainObject(match.packages)) {
+    /** @type {Record<string, string | undefined>} */
     const installed = {
       ...(isPlainObject(context.versions?.packages) ? context.versions.packages : {}),
       ...(context.versions?.core ? { '@tendriller/core': context.versions.core } : {}),
@@ -383,11 +424,17 @@ export function evaluateBroadcastMatch(payload, context = {}) {
   return { matched: true, reasons: reasons.length ? reasons : ['matched'] };
 }
 
+/** @param {BroadcastPayload} payload @param {BroadcastMatchContext} [context] */
 export function matchesBroadcast(payload, context = {}) {
   return evaluateBroadcastMatch(payload, context).matched;
 }
 
-export async function fetchBroadcastKeys(serviceOrigin, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: fetcher = globalThis.fetch, signal } = {}) {
+/**
+ * @param {string} serviceOrigin
+ * @param {{ fetch?: typeof globalThis.fetch, signal?: AbortSignal }} [options]
+ * @returns {Promise<{ issuer: string, keys: BroadcastPublicKey[] }>}
+ */
+export async function fetchBroadcastKeys(serviceOrigin, { fetch: fetcher = globalThis.fetch, signal } = {}) {
   const origin = new URL(serviceOrigin).origin;
   const response = await fetcher(`${origin}/.well-known/tendriller-broadcast-keys.json`, {
     signal, redirect: 'error', cache: 'no-cache',
@@ -403,11 +450,16 @@ export async function fetchBroadcastKeys(serviceOrigin, /** @type {{ fetch?: typ
       status: response.status, code: 'broadcast_keys_invalid',
     });
   }
-  return { issuer: data.issuer, keys: data.keys.filter(validateBroadcastKey) };
+  return { issuer: origin, keys: data.keys.filter(validateBroadcastKey) };
 }
 
-/** Fetch notable release changelog entries from `/api/changelog`, optionally filtered for fallow-workspace catch-up. */
-export async function fetchChangelog(serviceOrigin, /** @type {{ since?: any, sinceCore?: any, category?: any, limit?: any, fetch?: typeof fetch, signal?: AbortSignal }} */ {
+/**
+ * Fetch notable release changelog entries from `/api/changelog`, optionally filtered for fallow-workspace catch-up.
+ * @param {string} serviceOrigin
+ * @param {{ since?: string, sinceCore?: string, category?: 'feature' | 'deprecation' | 'breaking' | 'security', limit?: number, fetch?: typeof globalThis.fetch, signal?: AbortSignal }} [options]
+ * @returns {Promise<ChangelogResponse>}
+ */
+export async function fetchChangelog(serviceOrigin, {
   since,
   sinceCore,
   category,
@@ -433,5 +485,5 @@ export async function fetchChangelog(serviceOrigin, /** @type {{ since?: any, si
       status: response.status, code: 'changelog_invalid',
     });
   }
-  return data;
+  return /** @type {ChangelogResponse} */ (/** @type {unknown} */ (data));
 }

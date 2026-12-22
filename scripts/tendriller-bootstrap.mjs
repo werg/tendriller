@@ -40,7 +40,8 @@ function unpackTarGz(compressedBytes, { maxTotalBytes = 128 * 1024 * 1024, maxEn
   const files = /* @__PURE__ */ new Map();
   let offset = 0;
   let totalBytes = 0;
-  let paxPath = null, headers = 0, ended = false;
+  let paxPath = null;
+  let headers = 0, ended = false;
   while (offset + BLOCK <= tar.byteLength) {
     const header = tar.subarray(offset, offset + BLOCK);
     if (header.every((byte) => byte === 0)) {
@@ -206,7 +207,11 @@ function createReleaseDownloader(baseUrl, {
         }
       }
     } catch (error) {
-      if (typeof error?.code === "string" && error.code.startsWith("release_")) throw error;
+      const code = (
+        /** @type {{ readonly code?: unknown } | null | undefined} */
+        error?.code
+      );
+      if (typeof code === "string" && code.startsWith("release_")) throw error;
       throw fail2("release_download_failed", `Public release asset ${file} could not be read completely.`);
     }
     const actualHash = digest.digest("hex");
@@ -214,7 +219,7 @@ function createReleaseDownloader(baseUrl, {
       throw fail2("release_bytes_mismatch", `Public release asset ${file} failed SHA-256 or byte-length verification.`);
     }
     const content = retain || onVerified ? Buffer.concat(chunks) : void 0;
-    if (onVerified) await onVerified(file, content);
+    if (onVerified && content) await onVerified(file, content);
     return retain ? content : void 0;
   }
   return Object.freeze({
@@ -232,7 +237,10 @@ function ensureSafeDirectory(path) {
     try {
       mkdirSync(current);
     } catch (error) {
-      if (error.code !== "EEXIST") throw error;
+      if (
+        /** @type {NodeJS.ErrnoException} */
+        error.code !== "EEXIST"
+      ) throw error;
     }
     const stat = lstatSync(current);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw fail2("ARCHIVE_PATH_UNSAFE", "Extraction requires real directories, without symbolic links.");
@@ -244,7 +252,10 @@ function writeVerifiedFileAtomic(targetPath, bytes) {
   try {
     if (lstatSync(full).isSymbolicLink()) throw fail2("ARCHIVE_PATH_UNSAFE", "Refusing a symbolic link destination.");
   } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+    if (
+      /** @type {NodeJS.ErrnoException} */
+      error.code !== "ENOENT"
+    ) throw error;
   }
   const temp = `${full}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const fd = openSync(temp, "wx", 420);

@@ -15,7 +15,11 @@ export const agentRequestTopics = Object.freeze(['agent/message']);
 export const agentEventTopics = Object.freeze(['agent/message', 'agent/receipt']);
 export const agentBusTopics = agentRequestTopics;
 
-/** Normalize a 3904-char hex or 1952-byte base64url/base64 ML-DSA-65 public key to lowercase hex. */
+/**
+ * Normalize a 3904-char hex or 1952-byte base64url/base64 ML-DSA-65 public key to lowercase hex.
+ * @param {unknown} value
+ * @returns {string | null}
+ */
 export function normalizePublicKeyHex(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -163,11 +167,96 @@ export const agentRequestCommands = Object.freeze({
 
 export const agentBusCommands = agentRequestCommands;
 
+/**
+ * Which message: its signer's key and the operation id it was submitted under.
+ * @typedef {{ author: string, operationId: string }} MessageRef
+ */
+/**
+ * A question or approval for people, as the feed states it.
+ * @typedef {{ kind: 'approval' | 'question', id?: string, title?: string, options: string[] }} ChatAsk
+ */
+/**
+ * The first decision on an ask.
+ * @typedef {{ messageAuthor: string, messageOperationId: string, decision: string, note?: string, askId?: string, author: string, atMs: number | null }} AskDecision
+ */
+/**
+ * One message of the feed (`projectAgentFeed` in programs/agent-pipe-source.mjs).
+ * @typedef {object} AgentMessage
+ * @property {string} author The signer's key.
+ * @property {string} operationId
+ * @property {string} eventId
+ * @property {number | null} atMs
+ * @property {'chat' | 'agents'} channel
+ * @property {string} room
+ * @property {string} [fromHandle]
+ * @property {string[]} to
+ * @property {string[]} [toHandles]
+ * @property {string} text
+ * @property {string} [data]
+ * @property {{ contentId: string, name: string, mime: string, size?: number }[]} [attachments]
+ * @property {MessageRef} [inReplyTo]
+ * @property {ChatAsk} [ask]
+ * @property {{ handle: string, label?: string }} [relay]
+ * @property {{ name: string, content: string, language?: string }} [file]
+ * @property {number} hopCount
+ * @property {boolean} expectReply
+ * @property {boolean} replyToUser
+ * @property {{ emoji: string, authors: string[] }[]} [reactions]
+ * @property {AskDecision} [decision] The first decision on `ask`.
+ */
+/** @typedef {{ author: string, runId: string, state: 'seen' | 'thinking' | 'done' | 'error', atMs: number | null }} AgentReceipt */
+/** @typedef {{ hushed: boolean, author: string, atMs: number | null, note?: string }} RoomControl */
+/**
+ * The `agentFeed` query's result; `receipts` is keyed `author:operationId`, `controls` by room (`*` is every room).
+ * @typedef {object} AgentFeed
+ * @property {AgentMessage[]} messages
+ * @property {AgentMessage[]} activity
+ * @property {Record<string, AgentMessage[]>} rooms
+ * @property {Record<string, AgentReceipt[]>} receipts
+ * @property {(AgentMessage & { ask: ChatAsk })[]} asks
+ * @property {Record<string, RoomControl>} controls
+ */
+/**
+ * One agent of a page roster.
+ * @typedef {object} RosterAgent
+ * @property {string} handle
+ * @property {string} [id]
+ * @property {string} [kind] `hosted-mcp` for an agent the host answers for.
+ * @property {string} [public_key]
+ * @property {string} [publicKey]
+ * @property {boolean} [is_primary]
+ * @property {boolean} [isPrimary]
+ */
+/** @typedef {{ agents?: readonly RosterAgent[], primary_agent_id?: string | null, primaryId?: string | null }} AgentRoster */
+/**
+ * What `watchAgentsPresence` knows of one signer. An enrolled signer that never announced is `unknown`, with only the first two fields.
+ * @typedef {object} AgentLiveState
+ * @property {boolean} enrolled
+ * @property {'online' | 'busy' | 'stopped' | 'offline' | 'unknown'} state
+ * @property {boolean} [chatReceiverActive]
+ * @property {string} [handle]
+ * @property {string} [bio]
+ * @property {string[]} [capabilities]
+ * @property {boolean} [isPrimary]
+ * @property {'live' | 'turn' | 'inbox'} [wake]
+ * @property {string} [route]
+ * @property {boolean} [routeReachable]
+ * @property {boolean} [idleWakeVerified]
+ * @property {string} [detail]
+ * @property {{ consumerId: string, role: string, topics: string[], state: 'listening' | 'busy' | 'stopped' }[]} [consumers]
+ * @property {number} [lastSeenAt]
+ * @property {number | null} [stoppedAt]
+ */
+/** @param {string} author @param {string} operationId */
 const refKey = (author, operationId) => `${author}:${operationId}`;
 
-/** One coherent materialized snapshot of chat messages, rooms, agent backchannel activity, and receipts. */
+/**
+ * One coherent materialized snapshot of chat messages, rooms, agent backchannel activity, and receipts.
+ * @param {{ query: (topic: string, request: { query: 'agentFeed', arguments: null }) => unknown }} view A captured view or the session.
+ * @param {{ topic?: string }} [options]
+ */
 export function readAgentFeed(view, { topic = 'agent/message' } = {}) {
-  return view.query(topic, { query: 'agentFeed', arguments: null });
+  return /** @type {Promise<AgentFeed>} */ (view.query(topic, { query: 'agentFeed', arguments: null }));
 }
 
 export const agentRequestQueries = Object.freeze({
@@ -188,22 +277,31 @@ export const AGENT_PIPE_REDUCER_SOURCE = pinApplicationInterface(agentPipeProgra
   topic: 'agent/message', commands: agentRequestCommands, queries: agentProgramQueries,
 });
 
-/** Parse @handle, @all, and spoken prefixes ("Hey <handle>, ...") against the page roster and active session handles. */
+/**
+ * Parse @handle, @all, and spoken prefixes ("Hey <handle>, ...") against the page roster and active session handles.
+ * @param {string | null | undefined} text
+ * @param {AgentRoster | readonly RosterAgent[] | null | undefined} roster
+ * @param {{ extraAgents?: readonly RosterAgent[], allowUnknownHandles?: boolean }} [options]
+ */
 export function parseAddressing(text, roster, { extraAgents = [], allowUnknownHandles = false } = {}) {
   const source = String(text ?? '');
-  const baseAgents = Array.isArray(roster) ? roster : (roster?.agents ?? []);
+  const baseAgents = rosterAgents(roster);
   const agents = [...baseAgents, ...(Array.isArray(extraAgents) ? extraAgents : [])];
+  /** @type {Map<string, RosterAgent>} */
   const byHandle = new Map();
   for (const a of agents) {
     const h = String(a?.handle ?? '').toLowerCase();
     if (h && !byHandle.has(h)) byHandle.set(h, a);
   }
+  /** @type {string[]} */
   const to = [];
+  /** @type {string[]} */
   const toHandles = [];
+  /** @type {string[]} */
   const handles = [];
   let broadcast = false;
 
-  const addHandle = raw => {
+  const addHandle = (/** @type {string | undefined} */ raw) => {
     const h = String(raw ?? '').toLowerCase();
     if (!h) return;
     if (h === 'all' || h === 'everyone') {
@@ -241,16 +339,22 @@ export function parseAddressing(text, roster, { extraAgents = [], allowUnknownHa
 }
 
 /**
+ * @param {AgentRoster | readonly RosterAgent[] | null | undefined} roster
+ * @returns {readonly RosterAgent[]}
+ */
+const rosterAgents = roster => Array.isArray(roster) ? roster : (/** @type {AgentRoster | null | undefined} */ (roster)?.agents ?? []);
+
+/**
  * Resolve an asserted handle against bindings owned by the signed message author.
- * @param {any} message
- * @param {readonly any[]} [agents]
- * @param {readonly any[]} [aliases]
+ * @param {{ fromHandle?: unknown, author?: unknown } | null | undefined} message
+ * @param {readonly RosterAgent[]} [agents]
+ * @param {readonly RosterAgent[]} [aliases]
  */
 export function verifiedAgentHandle(message, agents = [], aliases = []) {
   const claimed = typeof message?.fromHandle === 'string' ? message.fromHandle.toLowerCase() : null;
   const author = normalizePublicKeyHex(message?.author);
   if (!claimed || !author) return null;
-  const matches = agent => String(agent.handle ?? '').toLowerCase() === claimed;
+  const matches = (/** @type {RosterAgent} */ agent) => String(agent.handle ?? '').toLowerCase() === claimed;
   const roster = agents.filter(matches);
   const candidates = roster.length ? roster : aliases.filter(matches);
   if (!candidates.length || !candidates.every(agent => normalizePublicKeyHex(agent.public_key ?? agent.publicKey) === author)) return null;
@@ -266,8 +370,8 @@ export function verifiedAgentHandle(message, agents = [], aliases = []) {
  * - Explicit `to` key list (when `toHandles` is absent) triggers ONLY listed keys (primary steps back).
  * - General `chat` message (`to.length === 0 && toHandles.length === 0`) triggers ONLY the primary agent in subscribed rooms.
  * - Unaddressed `agents` backchannel message does not trigger automatic replies.
- * @param {any} message
- * @param {{ selfPublicKey?: any, selfHandle?: any, roster?: any, rooms?: any, maxHops?: number, controls?: any }} [options]
+ * @param {Partial<AgentMessage> | null | undefined} message
+ * @param {{ selfPublicKey?: unknown, selfHandle?: string | null, roster?: AgentRoster | readonly RosterAgent[] | null, rooms?: readonly string[] | null, maxHops?: number, controls?: Readonly<Record<string, RoomControl>> | null }} [options]
  */
 export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster, rooms = null, maxHops = 5, controls = null } = {}) {
   const selfHex = normalizePublicKeyHex(selfPublicKey);
@@ -278,7 +382,7 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   if (message.channel !== 'agents' && roomHushed(controls, message.room ?? 'main')) return false;
   const authorHex = normalizePublicKeyHex(message.author) ?? message.author;
   const cleanSelfHandle = selfHandle ? String(selfHandle).toLowerCase() : null;
-  const agents = Array.isArray(roster) ? roster : (roster?.agents ?? []);
+  const agents = rosterAgents(roster);
   const msgFromHandle = verifiedAgentHandle(message, agents);
   if (authorHex === selfHex && (!msgFromHandle || !cleanSelfHandle || msgFromHandle === cleanSelfHandle)) return false;
   if (message.expectReply === false) return false;
@@ -301,7 +405,8 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
     const msgRoom = message.room ?? 'main';
     if (!rooms.includes(msgRoom)) return false;
   }
-  const primaryId = Array.isArray(roster) ? null : (roster?.primary_agent_id ?? roster?.primaryId ?? null);
+  const listed = Array.isArray(roster) ? null : /** @type {AgentRoster | null | undefined} */ (roster);
+  const primaryId = listed?.primary_agent_id ?? listed?.primaryId ?? null;
   const selfEntry = agents.find(a => {
     const entryHex = normalizePublicKeyHex(a.public_key ?? a.publicKey);
     return (entryHex !== null && entryHex === selfHex)
@@ -312,7 +417,10 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   return Boolean(selfEntry.is_primary ?? selfEntry.isPrimary);
 }
 
-/** Whether people hushed agents in `room` (the feed's `controls`; `*` covers every room). */
+/**
+ * Whether people hushed agents in `room` (the feed's `controls`; `*` covers every room).
+ * @param {Readonly<Record<string, Partial<RoomControl>>> | null | undefined} controls
+ */
 export function roomHushed(controls, room = 'main') {
   if (!controls || typeof controls !== 'object') return false;
   const own = controls[room], all = controls['*'];
@@ -320,15 +428,19 @@ export function roomHushed(controls, room = 'main') {
   return (own ?? all)?.hushed === true;
 }
 
-/** Open asks (questions and approvals for people) in a feed, oldest first. */
+/**
+ * Open asks (questions and approvals for people) in a feed, oldest first.
+ * @param {Partial<AgentFeed> | null | undefined} feed
+ */
 export const openAsks = feed => (feed?.asks ?? []).filter(ask => !ask.decision);
 
 /**
  * An ask is a conversation message for people: the title is its question, the detail its text.
- * @param {any} submit
- * @param {any} kind
- * @param {any} title
- * @param {{ id?: any, options?: any, detail?: any, room?: any, fromHandle?: any }} [options]
+ * @template T
+ * @param {(command: 'agentMessage', args: Record<string, unknown>) => Promise<T>} submit
+ * @param {ChatAsk['kind']} kind
+ * @param {string} title
+ * @param {{ id?: string, options?: readonly string[], detail?: string, room?: string, fromHandle?: string }} [options]
  */
 export const askPeople = (submit, kind, title, { id, options, detail, room, fromHandle } = {}) => submit('agentMessage', {
   channel: 'chat', to: [], text: String(detail || title).slice(0, 8000),
@@ -339,10 +451,12 @@ export const askPeople = (submit, kind, title, { id, options, detail, room, from
 /**
  * Stored is not received: whether a person's sent chat message still has no confirmed listener
  * after a 10 s grace (no addressed live worker with an active chat receiver, no receipt, no reply).
+ * @param {(Partial<AgentMessage> & { author: string, operationId: string }) | null | undefined} message
+ * @param {{ roster?: AgentRoster | null, liveMap?: Readonly<Record<string, AgentLiveState>> | null, feed?: Partial<AgentFeed> | null, firstObservedAt?: number, now?: number }} options
  */
 export function unconfirmedChatDelivery(message, { roster, liveMap, feed, firstObservedAt, now = Date.now() }) {
-  const ageAnchor = Number.isSafeInteger(message?.atMs) ? message.atMs : firstObservedAt;
-  if (!message || message.expectReply === false || !Number.isSafeInteger(ageAnchor)
+  const ageAnchor = Number.isSafeInteger(message?.atMs) ? message?.atMs : firstObservedAt;
+  if (!message || message.expectReply === false || typeof ageAnchor !== 'number' || !Number.isSafeInteger(ageAnchor)
     || now - ageAnchor < 10_000 || messageDelivery(message, feed) !== 'delivered') return false;
   return !(roster?.agents ?? []).some(agent => {
     const key = normalizePublicKeyHex(agent.public_key);
@@ -355,6 +469,7 @@ export function unconfirmedChatDelivery(message, { roster, liveMap, feed, firstO
 /**
  * Every ask in a feed as one item a page renders (Needs you): its question, options, who asked and
  * when, and its decision once a person answered. `ref` is what `agentDecide` takes.
+ * @param {Partial<AgentFeed> | null | undefined} feed
  */
 export function askItems(feed) {
   return (feed?.asks ?? []).map(ask => {
@@ -373,7 +488,12 @@ export function askItems(feed) {
   });
 }
 
-/** Labels for a sent message's progress, from receipts and replies (`messageDelivery`). */
+/** @typedef {'sending' | 'delivered' | 'seen' | 'thinking' | 'answered' | 'error'} DeliveryState */
+
+/**
+ * Labels for a sent message's progress, from receipts and replies (`messageDelivery`).
+ * @type {Readonly<Record<DeliveryState, string>>}
+ */
 export const DELIVERY_LABELS = Object.freeze({ sending: 'Sending…', delivered: 'Sent', seen: 'Seen', thinking: 'Working…', answered: 'Answered', error: 'Not sent' });
 
 /**
@@ -382,6 +502,7 @@ export const DELIVERY_LABELS = Object.freeze({ sending: 'Sending…', delivered:
  * current turn ends), `inbox` (read when someone asks it to check), `offline` (nothing is
  * listening; the message waits) or `unknown`. `wake: 'live'` without verified idle wake evidence
  * is shown as `turn`: the agent declares how it can be reached, evidence decides what is promised.
+ * @param {Partial<AgentLiveState> | null | undefined} live
  */
 export function deliveryPromise(live) {
   if (!live || live.state === 'unknown') return Object.freeze({ mode: 'unknown', label: 'Status unknown', detail: 'This agent has not reported how it receives messages.' });
@@ -392,14 +513,19 @@ export function deliveryPromise(live) {
   return Object.freeze({ mode: 'inbox', label: 'When asked', detail: 'The agent reads messages when someone asks it to check its inbox.' });
 }
 
-/** Determine delivery status of a user message from receipts and replies. */
+/**
+ * Determine delivery status of a user message from receipts and replies.
+ * @param {{ author?: string, operationId?: string } | null | undefined} message
+ * @param {Partial<AgentFeed> | null | undefined} feed
+ * @returns {DeliveryState}
+ */
 export function messageDelivery(message, feed) {
   if (!message) return 'delivered';
   // A signer cannot acknowledge or answer its own message on someone else's behalf.
   const replies = [...(feed?.messages ?? []), ...(feed?.activity ?? [])].filter(m => m.author !== message.author
     && m.inReplyTo?.author === message.author && m.inReplyTo?.operationId === message.operationId);
   if (replies.length > 0) return 'answered';
-  const list = (feed?.receipts?.[refKey(message.author, message.operationId)] ?? []).filter(r => r.author !== message.author);
+  const list = (feed?.receipts?.[refKey(String(message.author), String(message.operationId))] ?? []).filter(r => r.author !== message.author);
   if (list.some(r => r.state === 'done')) return 'answered';
   if (list.some(r => r.state === 'thinking')) return 'thinking';
   if (list.some(r => r.state === 'seen')) return 'seen';
@@ -413,6 +539,20 @@ export function messageDelivery(message, feed) {
 
 const STREAM_TOPIC = 'agent/stream';
 
+/**
+ * The parts of a page session these helpers use.
+ * @typedef {import('./presence.mjs').PresenceHolder & {
+ *   signal?: AbortSignal,
+ *   members?: () => unknown,
+ *   signals?: Pick<import('@chronolog/peer-session/log-service').LogApplicationSession['signals'], 'send' | 'subscribe'>,
+ * }} AgentPresenceSession
+ */
+/**
+ * A reply being written, as its author streams it.
+ * @typedef {{ id: string, author: string, senderHandle?: string, messageAuthor: string, messageOperationId: string, text: string, atMs: number }} AgentReplyPreview
+ */
+
+/** @param {unknown} value @returns {value is string} */
 const presenceText = (value, limit = 128) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
 const presenceStates = new Set(['listening', 'busy', 'stopped']);
 // `routeReachable` only says the worker's delivery route answered a read-only status probe;
@@ -422,22 +562,28 @@ const presenceStates = new Set(['listening', 'busy', 'stopped']);
 const CARD_FIELDS = ['handle', 'bio', 'capabilities', 'isPrimary', 'wake', 'route', 'routeReachable', 'idleWakeVerified', 'detail'];
 const MAX_WORKERS = 8;
 // One registry of workers per page presence: the `agent` section lists them all
+/** @typedef {import('./presence.mjs').AgentCard} AgentCard */
+/** @typedef {import('./presence.mjs').AgentWorker} AgentWorker */
+/** @typedef {Omit<AgentCard, 'workers'>} CardFields */
+/** @typedef {{ workers: Map<string, AgentWorker>, active: Set<string>, card: Partial<CardFields> }} AgentRegistry */
+/** @type {WeakMap<import('@tendriller/core/presence').PagePresence, AgentRegistry>} */
 const announcers = new WeakMap();
 
+/** @param {import('@tendriller/core/presence').PagePresence} presence */
 function agentSection(presence) {
   let entry = announcers.get(presence);
   if (!entry) announcers.set(presence, entry = { workers: new Map(), active: new Set(), card: {} });
   return entry;
 }
-const sectionOf = registry => ({ ...registry.card, workers: [...registry.workers.values()].map(worker => ({ ...worker })) });
+const sectionOf = (/** @type {AgentRegistry} */ registry) => ({ ...registry.card, workers: [...registry.workers.values()].map(worker => ({ ...worker })) });
 
 /**
  * Announce an Agent Card only from the actual message worker, after its first successful read.
  * Bind `signal` to that worker's lifetime, not the shared native page owner: a connected owner
  * alone does not mean anyone is handling messages. The card is part of this device's presence,
  * which Chronolog republishes and withdraws with the session: there is no announcement interval.
- * @param {any} session
- * @param {{ consumerId?: string, role?: string, topics?: any[], state?: string, handle?: string, bio?: string, capabilities?: any[], isPrimary?: boolean, wake?: any, route?: any, routeReachable?: any, idleWakeVerified?: any, detail?: any, signal?: AbortSignal }} [options]
+ * @param {AgentPresenceSession} session
+ * @param {{ consumerId?: string, role?: string, topics?: readonly string[], state?: AgentWorker['state'], handle?: string, bio?: string, capabilities?: readonly string[], isPrimary?: boolean, wake?: AgentCard['wake'], route?: string, routeReachable?: boolean, idleWakeVerified?: boolean, detail?: string, signal?: AbortSignal }} [options]
  */
 export function announceAgentPresence(session, {
   consumerId = 'agent',
@@ -457,13 +603,13 @@ export function announceAgentPresence(session, {
 } = {}) {
   const presence = presenceOf(session);
   if (!presence) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
-  const cardFrom = value => Object.fromEntries(CARD_FIELDS.filter(field => value[field] !== undefined && !(field === 'detail' && value[field] === ''))
-    .map(field => [field, field === 'capabilities' ? [...value[field]] : value[field]]));
+  const cardFrom = (/** @type {Partial<Record<string, unknown>>} */ value) => /** @type {Partial<CardFields>} */ (Object.fromEntries(CARD_FIELDS.filter(field => value[field] !== undefined && !(field === 'detail' && value[field] === ''))
+    .map(field => [field, field === 'capabilities' ? [.../** @type {string[]} */ (value[field])] : value[field]])));
   let card = cardFrom({ handle, bio, capabilities, isPrimary, wake, route, routeReachable, idleWakeVerified, detail });
-  const selectedTopics = Array.isArray(topics) ? [...new Set(topics)] : topics;
+  const selectedTopics = /** @type {string[]} */ (Array.isArray(topics) ? [...new Set(topics)] : topics);
   const worker = { consumerId, role, topics: selectedTopics, state, startedAtMs: Date.now() };
   const registry = agentSection(presence);
-  const check = (nextCard, nextWorker) => {
+  const check = (/** @type {Partial<CardFields>} */ nextCard, /** @type {AgentWorker} */ nextWorker) => {
     const workers = new Map(registry.workers).set(consumerId, nextWorker);
     if (workers.size > MAX_WORKERS) throw Error('AGENT_PRESENCE_WORKERS_FULL');
     const section = { ...registry.card, ...nextCard, workers: [...workers.values()] };
@@ -476,8 +622,10 @@ export function announceAgentPresence(session, {
   // A worker restarted under its consumer id takes over its stopped entry
   if (registry.active.has(consumerId)) throw Error('AGENT_PRESENCE_WORKER_DUPLICATE');
   check(card, worker);
-  const lifetime = AbortSignal.any([signal, session.signal].filter(Boolean));
-  let active = !lifetime.aborted, closing;
+  const lifetime = AbortSignal.any([signal, session.signal].filter(value => value !== undefined));
+  let active = !lifetime.aborted;
+  /** @type {Promise<void> | undefined} */
+  let closing;
   const publish = () => presence.set('agent', sectionOf(registry)).catch(() => { /* Offline: Chronolog republishes */ });
   if (active) {
     registry.active.add(consumerId);
@@ -496,18 +644,17 @@ export function announceAgentPresence(session, {
   };
   const onAbort = () => { void close(); };
   lifetime.addEventListener('abort', onAbort, { once: true });
-  const done = new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
-    if (lifetime.aborted) resolve();
-    else lifetime.addEventListener('abort', () => resolve(), { once: true });
-  });
+  const done = ended(lifetime);
 
   return Object.freeze({
+    /** @param {AgentWorker['state']} next */
     setState(next) {
       if (!presenceStates.has(next)) throw Error('AGENT_PRESENCE_STATE_INVALID');
       if (!active) return;
       worker.state = next;
       void publish();
     },
+    /** @param {Partial<CardFields>} patch */
     updateCard(patch) {
       const next = cardFrom({ ...card, ...patch });
       check(next, worker);
@@ -521,14 +668,17 @@ export function announceAgentPresence(session, {
   });
 }
 
-const lifetimeOf = (session, signal) => {
+const lifetimeOf = (/** @type {{ signal?: AbortSignal }} */ session, /** @type {AbortSignal | undefined} */ signal) => {
   const stop = new AbortController();
-  return { stop, lifetime: AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean)) };
+  return { stop, lifetime: AbortSignal.any([stop.signal, signal, session.signal].filter(value => value !== undefined)) };
 };
-const ended = lifetime => new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
-  if (lifetime.aborted) resolve();
-  else lifetime.addEventListener('abort', () => resolve(), { once: true });
-});
+/** @param {AbortSignal} lifetime @returns {Promise<void>} */
+function ended(lifetime) {
+  return new Promise(resolve => {
+    if (lifetime.aborted) resolve();
+    else lifetime.addEventListener('abort', () => resolve(), { once: true });
+  });
+}
 
 /**
  * Watch every agent's card on the page, from its presence. Each agent may run several workers;
@@ -536,14 +686,16 @@ const ended = lifetime => new Promise(/** @param {(value?: any) => void} resolve
  * stopped, and offline once its device went offline or its presence lapsed. Enrolled-but-silent
  * signers are reported `unknown` when authority is inspectable. This device's own workers are
  * included (from what it set itself).
- * @param {any} session
- * @param {{ onChange?: any, signal?: AbortSignal }} [options]
+ * @param {AgentPresenceSession} session
+ * @param {{ onChange?: (agents: Record<string, AgentLiveState>) => void, signal?: AbortSignal }} [options]
  */
 export function watchAgentsPresence(session, { onChange, signal } = {}) {
   const presence = presenceOf(session);
   if (!presence) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
   const { stop, lifetime } = lifetimeOf(session, signal);
-  const seen = new Map(); // device -> { card, lastSeenAt, stoppedAt }
+  /** @type {Map<string, { card: AgentCard, lastSeenAt: number }>} by device */
+  const seen = new Map();
+  /** @type {Set<string>} */
   let enrolledKeys = new Set();
   const refreshAuthority = async () => {
     try {
@@ -553,13 +705,14 @@ export function watchAgentsPresence(session, { onChange, signal } = {}) {
     } catch { /* Optional authority inspection */ }
   };
   const current = () => {
-    const agents = presenceAgents(presence.entries());
+    const agents = [...presenceAgents(presence.entries())];
     const own = presence.section('agent');
     const ownCard = own ? agentCardOf(own) : null;
     if (ownCard) agents.push({ device: presence.self, online: true, card: ownCard, issuedAtMs: Date.now() });
     return agents;
   };
   const snapshot = () => {
+    /** @type {Record<string, AgentLiveState>} */
     const out = {};
     for (const key of enrolledKeys) out[key] = { enrolled: true, state: 'unknown' };
     const live = new Map(lifetime.aborted ? [] : current().map(agent => [agent.device, agent]));
@@ -609,8 +762,8 @@ export function watchAgentsPresence(session, { onChange, signal } = {}) {
 
 /**
  * Native side: send an ephemeral streaming preview for an in-progress reply.
- * @param {any} session
- * @param {{ messageAuthor?: any, messageOperationId?: any, handle?: string, text?: any, done?: boolean, topic?: any, signal?: AbortSignal }} options
+ * @param {AgentPresenceSession} session
+ * @param {{ messageAuthor: string, messageOperationId: string, handle?: string, text?: string, done?: boolean, topic?: string, signal?: AbortSignal }} options
  */
 export async function streamAgentReply(session, {
   messageAuthor,
@@ -645,8 +798,8 @@ export async function streamAgentReply(session, {
  * Browser side: concurrent ephemeral reply previews, one per authenticated
  * author (optionally only `peer`). The frame author is authoritative; payload
  * fields never name who is speaking.
- * @param {any} session
- * @param {{ peer?: any, topic?: any, onChange?: any, signal?: AbortSignal }} [options]
+ * @param {AgentPresenceSession} session
+ * @param {{ peer?: string, topic?: string, onChange?: (previews: AgentReplyPreview[]) => void, signal?: AbortSignal }} [options]
  */
 export function watchAgentStreams(session, {
   peer,
@@ -656,25 +809,28 @@ export function watchAgentStreams(session, {
 } = {}) {
   if (!session?.signals) throw Error('AGENT_STREAM_SESSION_REQUIRED');
   const stop = new AbortController();
-  const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
+  const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(value => value !== undefined));
+  /** @type {Map<string, AgentReplyPreview>} */
   const streams = new Map();
   const emitChange = () => { try { onChange?.([...streams.values()]); } catch { /* UI callback */ } };
   const loop = (async () => {
     try {
-      for await (const frame of session.signals.subscribe({ topics: [topic], mode: 'all', signal: lifetime })) {
+      // `signals` was checked above
+      for await (const frame of /** @type {NonNullable<AgentPresenceSession['signals']>} */ (session.signals).subscribe({ topics: [topic], signal: lifetime })) {
         if (peer && frame.authorId !== peer) continue;
-        const value = frame.payload;
-        if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+        if (!frame.payload || typeof frame.payload !== 'object' || Array.isArray(frame.payload)) continue;
+        // Another device's words: each field is checked or coerced as it is read
+        const value = /** @type {Record<string, unknown>} */ (frame.payload);
         if (value.done || !String(value.text ?? '').trim()) streams.delete(frame.authorId);
         else {
           streams.set(frame.authorId, {
             id: frame.authorId,
             author: frame.authorId,
             senderHandle: typeof value.handle === 'string' && value.handle ? value.handle : undefined,
-            messageAuthor: value.messageAuthor,
-            messageOperationId: value.messageOperationId,
+            messageAuthor: /** @type {string} */ (value.messageAuthor),
+            messageOperationId: /** @type {string} */ (value.messageOperationId),
             text: String(value.text).slice(0, 8000),
-            atMs: Number.isSafeInteger(value.atMs) ? value.atMs : Date.now(),
+            atMs: Number.isSafeInteger(value.atMs) ? /** @type {number} */ (value.atMs) : Date.now(),
           });
         }
         emitChange();
@@ -687,7 +843,8 @@ export function watchAgentStreams(session, {
 /**
  * Pure failover detector for primary agent unavailability.
  * Returns null when suppressed (offline, no primary, healthy primary, or no healthy backup).
- * @param {{ roster?: any, liveMap?: Record<string, any>, online?: boolean, lastPendingUserMessage?: any, primaryOfflineSinceMs?: any, now?: any, offlineThresholdMs?: number, unackThresholdMs?: number }} [options]
+ * @template {{ sentAtMs?: number }} M
+ * @param {{ roster?: AgentRoster | null, liveMap?: Readonly<Record<string, Partial<AgentLiveState>>>, online?: boolean, lastPendingUserMessage?: M | null, primaryOfflineSinceMs?: number | null, now?: number, offlineThresholdMs?: number, unackThresholdMs?: number }} [options]
  */
 export function evaluateFailover({
   roster,
@@ -705,7 +862,7 @@ export function evaluateFailover({
   if (!primary || primary.kind === 'hosted-mcp') return null;
 
   const primaryKey = primary.public_key ?? primary.publicKey;
-  const primaryLive = liveMap[primaryKey] ?? liveMap[primary.id];
+  const primaryLive = liveMap[String(primaryKey)] ?? liveMap[String(primary.id)];
   const primaryHealthy = primaryLive?.state === 'online' || primaryLive?.state === 'busy';
   if (primaryHealthy) return null;
 
@@ -713,7 +870,7 @@ export function evaluateFailover({
     if (a.id === primary.id) return false;
     if (a.kind === 'hosted-mcp') return true;
     const key = a.public_key ?? a.publicKey;
-    const st = liveMap[key] ?? liveMap[a.id];
+    const st = liveMap[String(key)] ?? liveMap[String(a.id)];
     return st?.state === 'online' || st?.state === 'busy';
   });
   if (backups.length === 0) return null;

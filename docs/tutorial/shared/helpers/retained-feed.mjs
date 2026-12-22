@@ -94,12 +94,30 @@ const applicationProgram = {
 
 export const RETAINED_FEED_IMPORTS = Object.freeze({ [RETAINED_FEED_MODULE]: RETAINED_FEED_REDUCER_SOURCE });
 
-/** Read a topic's complete feed from one immutable captured view. */
+/**
+ * One event as the feed keeps it.
+ * @typedef {object} RetainedEvent
+ * @property {string} id
+ * @property {string} opId
+ * @property {string} author
+ * @property {string} operationId
+ * @property {string} authorTimestampMs
+ * @property {string} topic
+ * @property {unknown} payload
+ */
+
+/**
+ * Read a topic's complete feed from one immutable captured view.
+ * @param {{ query: (topic: string, request: { query: 'feed', arguments: { cursor: string, limit: number } }) => unknown }} view
+ * @param {string} topic
+ * @returns {Promise<RetainedEvent[]>}
+ */
 export async function readRetainedTopicEvents(view, topic) {
+  /** @type {RetainedEvent[]} */
   const events = [];
   let cursor = '0';
   for (;;) {
-    const batch = await view.query(topic, { query: 'feed', arguments: { cursor, limit: 256 } });
+    const batch = /** @type {{ events: RetainedEvent[], cursor: string, hasMore: boolean }} */ (await view.query(topic, { query: 'feed', arguments: { cursor, limit: 256 } }));
     if (!Array.isArray(batch?.events)) throw Error('RETAINED_FEED_INVALID');
     events.push(...batch.events);
     if (!batch.hasMore) return events;
@@ -109,9 +127,12 @@ export async function readRetainedTopicEvents(view, topic) {
 }
 
 /** Host tooling can collect typed resource references without creating application authority. */
+/** @param {Iterable<unknown>} values */
 export function contentResourceRoots(values) {
+  /** @type {Set<string>} */
   const roots = new Set();
-  for (const value of values) {
+  for (const item of values) {
+    const value = /** @type {{ profile?: unknown, id?: unknown, hash?: unknown } | null | undefined} */ (item);
     const hash = value?.profile === 'authored-content-v1' ? value.id
       : value?.profile === 'chronolog-blob-v2' ? value.hash : null;
     if (typeof hash === 'string' && /^[0-9a-f]{64}$/u.test(hash)) roots.add(`cas:sha256-${hash}`);
@@ -119,5 +140,6 @@ export function contentResourceRoots(values) {
   return [...roots].sort();
 }
 
+/** @param {{ query: (topic: string, request: { query: 'forkResources', arguments: { topics: readonly string[] | undefined } }) => unknown }} view @param {readonly string[]} [topics] */
 export const feedResourceRoots = (view, topics) => view.query('agent/message', { query: 'forkResources', arguments: { topics } });
 export const forkResourcesInput = /** @type {const} */ ({ type: 'object', properties: { topics: { type: 'array', items: { type: 'string' } } }, required: ['topics'], additionalProperties: false });

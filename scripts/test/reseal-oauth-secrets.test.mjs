@@ -54,7 +54,7 @@ test('re-seals every plaintext secret once, refuses a wrong key, verifies none r
     INSERT INTO outbound_connections VALUES ('oc_1', 'hmac:webhook-one'), ('oc_2', 'hmac:webhook-two'), ('oc_3', '${'ab'.repeat(32)}');`);
   const f = files(t);
   const env = { CLOUDFLARE_API_TOKEN: 'token' };
-  const run = async (...argv) => { const lines = []; const code = await main([argv[0], '--config', f.config, ...argv.slice(1)], /** @type {any} */ ({ env, fetch, log: line => lines.push(JSON.parse(line)), reseal })); return { code, out: lines.at(-1) }; };
+  const run = async (...argv) => { const lines = []; const code = await main([argv[0], '--config', f.config, ...argv.slice(1)], ({ env, fetch, log: line => lines.push(JSON.parse(line)), reseal })); return { code, out: lines.at(-1) }; };
 
   assert.deepEqual((await run('verify')).out.plaintext, { customProviderClientSecrets: 3, webhookHmacSecrets: 2 });
   assert.equal((await run('verify')).code, 1);

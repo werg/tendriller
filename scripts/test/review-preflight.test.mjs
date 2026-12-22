@@ -132,7 +132,7 @@ test('paused staging and production never authorize credential renewal, a fixtur
     let mutations = 0;
     await assert.rejects((async () => {
       await preflightReviewDeployment(origin, qualified, service); mutations++;
-    })(), (/** @type {any} */ error) => error.code === 'creation_paused');
+    })(), (/** @type {Error & { code?: string }} */ error) => error.code === 'creation_paused');
     assert.equal(mutations, 0);
     assert.deepEqual(service.calls.map(call => call.url), [origin + '/api/readiness']);
   }

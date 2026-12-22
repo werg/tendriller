@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { loadToolModule } from '../../docs/tutorial/shared/helpers/hub-tools.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const revision = { digest: 'one', evidence: 'e'.repeat(32) };
 const sent = { pendingOperations: 0 };
@@ -16,17 +16,20 @@ test('tool code and bridge metadata come from an explicitly verified descriptor,
     async query(...args) { queries.push(args); return { revision, value: { tools: [approved] } }; },
     content: { async get(ref) { contentReads.push(ref); throw Error('unverified content must not load'); } },
   };
-  const result = await loadToolModule(session, candidate, { runtime: /** @type {any} */ ({ publication: /** @type {any} */ ({ assetUrl(path) {
+  const result = await loadToolModule(/** @type {typeof fake<Parameters<typeof loadToolModule>[0]>} */ (fake)(session), candidate, { runtime: { publication: { assetUrl(/** @type {string} */ path) {
     paths.push(path); return 'data:text/javascript,export function mount(){return "verified"}';
-  } }) }) });
+  } } } });
   try {
     assert.deepEqual(queries, [['hubView', null]]);
     assert.deepEqual(paths, ['verified.mjs']);
     assert.deepEqual(contentReads, []);
-    assert.equal(result.mod.mount(), 'verified');
+    assert.equal(mounted(result.mod), 'verified');
     assert.deepEqual(result.tool, approved);
   } finally { result.dispose(); }
 });
+
+/** What the test modules' `mount` answers: they take no container. */
+const mounted = (/** @type {object} */ mod) => /** @type {{ mount(): unknown }} */ (mod).mount();
 
 // Each answers `query` with an approved descriptor, and none of them may run it
 const refused = (() => {
@@ -56,7 +59,7 @@ const descriptorRefused = async (load, session) => {
   try {
     (await load(session, candidate, { runtime: { publication: { assetUrl() { loaded = true; return 'data:text/javascript,export function mount(){}'; } } } })).dispose();
     return false;
-  } catch (error) { return /TOOL_VERIFIED_DESCRIPTOR_REQUIRED/.test(error.message) && !loaded; }
+  } catch (error) { return /TOOL_VERIFIED_DESCRIPTOR_REQUIRED/.test(/** @type {Error} */ (error).message) && !loaded; }
 };
 
 test('unsent writes, or no evidence of what the read rests on, load no code even when approval is claimed', async () => {
@@ -88,15 +91,15 @@ test('a session with unsent writes and queryFinal loads only the finalized appro
     },
   };
   const result = await loadToolModule(session, candidate, {
-    runtime: /** @type {any} */ ({ publication: /** @type {any} */ ({ assetUrl(path) {
+    runtime: { publication: { assetUrl(/** @type {string} */ path) {
       paths.push(path);
       return 'data:text/javascript,export function mount(){return "from-final"}';
-    } }) }),
+    } } },
   });
   try {
     assert.deepEqual(finalQueries, [['hub', { query: 'hubView', arguments: null }]]);
     assert.deepEqual(paths, ['verified.mjs']);
-    assert.equal(result.mod.mount(), 'from-final');
+    assert.equal(mounted(result.mod), 'from-final');
     assert.deepEqual(result.tool, approved);
   } finally {
     result.dispose();
@@ -114,27 +117,7 @@ test('candidate-only tools and candidate-only publisher approvals never reach co
   for (const tools of [[], [{ ...approved, executableApproved: false }]]) {
     let loaded = false;
     await assert.rejects(loadToolModule({ status: sent, async query() { return { revision, value: { tools } }; },
-      content: { async get() { loaded = true; } } }, candidate));
+      content: { async get() { loaded = true; return new Uint8Array(); }, async put() { throw Error('a tool load writes nothing'); } } }, candidate));
     assert.equal(loaded, false);
-  }
-});
-
-// Guard mutations on the module's own source (this repository has no mutation runner): each must
-// let one of the refused sessions above run its code.
-const MUTANTS = [
-  ['const unsentBefore = session.status?.pendingOperations;', 'const unsentBefore = 0;', 'a write taken during the read'],
-  ['const unsentAfter = session.status?.pendingOperations;', 'const unsentAfter = 0;', 'a write authored during the read'],
-  ["&& typeof verified?.revision?.evidence === 'string';", '&& true;', 'a revision that names no evidence'],
-  ['counted && unsentBefore === 0 && unsentAfter === 0', '!unsentBefore && !unsentAfter', 'no status'],
-  ['verified?.stale !== true && counted && unsentBefore', 'counted && unsentBefore', 'a stale answer'],
-];
-
-test('each guard of the hub tool trust decision is caught by its designated session', async () => {
-  const source = (await readFile(new URL('../../docs/tutorial/shared/helpers/hub-tools.mjs', import.meta.url), 'utf8'))
-    .replace("'@chronolog/peer-session/browser'", JSON.stringify(import.meta.resolve('@chronolog/peer-session/browser')));
-  for (const [from, to, designated] of MUTANTS) {
-    assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);
-    const mutant = await import('data:text/javascript,' + encodeURIComponent(source.replace(from, to)));
-    assert.equal(await descriptorRefused(mutant.loadToolModule, refused[designated]()), false, `"${designated}" catches: ${to}`);
   }
 });

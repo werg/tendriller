@@ -10,7 +10,7 @@ export const UNIFIED_INVARIANTS = Object.freeze({
   'branch-switch-clean': 'Switching a live tab through a confidential `#~<branch>/` route and back preserves page state with zero unhandled page errors.',
 });
 
-/** @param {{ slug: any, capOk?: any, rootValid?: any, error?: any }} result */
+/** @param {{ slug: string, capOk?: unknown, rootValid?: unknown, error?: unknown }} result */
 export function checkLogProof({ slug, capOk, rootValid, error }) {
   const out = [];
   if (error) return [{ invariant: 'log-proof-valid', slug, error }];
@@ -19,7 +19,7 @@ export function checkLogProof({ slug, capOk, rootValid, error }) {
   return out;
 }
 
-/** @param {{ slug: any, rewrapped?: any, converged?: any, error?: any }} result */
+/** @param {{ slug: string, rewrapped?: number, converged?: unknown, error?: unknown }} result */
 export function checkEpochRewrap({ slug, rewrapped, converged, error }) {
   const out = [];
   if (error) return [{ invariant: 'epoch-rewrap-enforced', slug, error }];

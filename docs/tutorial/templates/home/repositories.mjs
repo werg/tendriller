@@ -1,6 +1,15 @@
 import { createSourceRepo } from '@tendriller/core/source';
 
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string} text
+ * @param {Partial<HTMLElementTagNameMap[K]> & { role?: string, autocomplete?: string }} [props]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 const node = (tag, text, props = {}) => Object.assign(document.createElement(tag), { textContent: text, ...props });
+/** @typedef {Awaited<ReturnType<ReturnType<typeof createSourceRepo>['mergeReview']>>} MergeReview */
+/** @param {string} origin @param {MergeReview} review @returns {Promise<Parameters<ReturnType<typeof createSourceRepo>['mergeMain']>[1]>} */
 function confirmation(origin, review) {
   const url = new URL(origin);
   if (origin !== url.origin || origin === location.origin ||
@@ -13,6 +22,7 @@ function confirmation(origin, review) {
   return new Promise((resolve, reject) => {
     const stop = () => { clearTimeout(timer); window.removeEventListener('message', receive); };
     const timer = setTimeout(() => { stop(); reject(Error('Approval expired. Review the current heads again.')); }, 120000);
+    /** @param {MessageEvent} event */
     function receive(event) {
       if (event.origin !== origin || event.source !== child || event.data?.type !== 'tendril.merge' || event.data.message !== review.message) return;
       stop();
@@ -22,25 +32,26 @@ function confirmation(origin, review) {
   });
 }
 
+/** @param {HTMLElement} root @param {Parameters<typeof createSourceRepo>[0]} session */
 export async function renderRepositories(root, session) {
   const card = node('section', '', { className: 'ds-card' });
   const result = node('p', '', { role: 'status' });
   const select = node('select', '');
   const actions = node('div', '');
-  const input = (label, placeholder, container = actions) => {
+  const input = (/** @type {string} */ label, /** @type {string} */ placeholder, /** @type {HTMLElement} */ container = actions) => {
     const field = node('input', '', { placeholder, autocomplete: 'off' });
     const row = node('label', label + ' ');
     row.append(field);
     container.append(row, node('br', ''));
     return field;
   };
-  const button = (text, run, container = actions) => {
+  const button = (/** @type {string} */ text, /** @type {() => Promise<unknown>} */ run, /** @type {HTMLElement} */ container = actions) => {
     const btn = node('button', text, { type: 'button', className: 'ds-btn' });
     btn.onclick = async () => {
       btn.disabled = true;
       select.disabled = true;
       result.textContent = 'Working…';
-      try { await run(); } catch (e) { result.textContent = e.message; }
+      try { await run(); } catch (e) { result.textContent = /** @type {Error} */ (e).message; }
       finally { btn.disabled = false; select.disabled = false; }
     };
     container.append(btn);
@@ -94,7 +105,7 @@ export async function renderRepositories(root, session) {
     requestDetails.style.whiteSpace = 'pre-wrap';
     requestDetails.style.overflowWrap = 'anywhere';
     recoveryPanel.append(requestDetails);
-    let digest;
+    let digest = /** @type {string | undefined} */ (undefined);
     button('Download recovery request', async () => {
       const request = await repo.recoveryReview(proposed());
       digest = request.message;
@@ -118,22 +129,23 @@ export async function renderRepositories(root, session) {
     const row = node('label', ' Proposal ');
     row.append(from);
     actions.append(row);
-    let cursor;
+    let cursor = /** @type {string | undefined} */ (undefined);
     do {
       const page = await repo.refs({ prefix: 'refs/heads/', cursor });
       for (const { name } of page.refs) if (name !== 'refs/heads/main') from.append(node('option', name.slice(11), { value: name }));
-      cursor = page.cursor;
+      cursor = page.cursor ?? undefined;
     } while (cursor);
     if (!from.value) { result.textContent = 'Push a proposal branch with Git, then refresh.'; return; }
     const origin = input('Approval origin', 'https://approve.example.org');
     const details = node('pre', '');
     details.style.whiteSpace = 'pre-wrap';
     details.style.overflowWrap = 'anywhere';
-    let review;
+    let review = /** @type {MergeReview | undefined} */ (undefined);
     button('Review changes', async () => {
       approve.disabled = true;
       const proposal = await repo.mergeReview(from.value);
       const commit = await repo.getCommit(proposal.head);
+      if (!commit) throw Error('The proposed commit is not on this device yet. Review again.');
       const files = proposal.base ? await repo.diff(proposal.base, proposal.head, { limit: 100 })
         : await repo.tree(proposal.head, { limit: 100 });
       const paths = ('changes' in files ? files.changes : files.files).map(f => (('status' in f && f.status) || 'added') + '  ' + f.path);
@@ -147,17 +159,17 @@ export async function renderRepositories(root, session) {
     });
     actions.append(details);
     const approve = button('Confirm merge', async () => {
-      const receipt = await confirmation(origin.value.trim(), review);
-      await repo.mergeMain(review, receipt);
+      const receipt = await confirmation(origin.value.trim(), /** @type {MergeReview} */ (review));
+      await repo.mergeMain(/** @type {MergeReview} */ (review), receipt);
       await load();
-      result.textContent = 'Merge accepted for ' + review.head + '. Publication is separate.';
+      result.textContent = 'Merge accepted for ' + review?.head + '. Publication is separate.';
     });
     from.onchange = () => { approve.disabled = true; details.textContent = ''; };
     approve.disabled = true;
   }
   try {
     for (const topic of await createSourceRepo(session).repositories()) select.append(node('option', topic));
-    select.onchange = () => load().catch(e => { result.textContent = e.message; });
+    select.onchange = () => load().catch((/** @type {Error} */ e) => { result.textContent = e.message; });
     await load();
-  } catch (e) { result.textContent = e.message; }
+  } catch (e) { result.textContent = /** @type {Error} */ (e).message; }
 }

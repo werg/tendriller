@@ -7,9 +7,27 @@ import { minimizeWelcome } from './desktop-shell.mjs';
 import { copyWithFeedback, toast } from './desktop-design.mjs';
 import { clearSavedPrivateWindows } from './private-windows.mjs';
 
+/** @typedef {import('./page.mjs').DesktopContext} DesktopContext */
+/** What the host answers about a Shared VM (`_tendril/room-meta`). @typedef {{ visibility?: string, inviteUrl?: string, bareUrl?: string, parentOrigin?: string, participantCap?: number | null }} RoomMeta */
+/** @typedef {ReturnType<typeof import('@tendriller/core/browser-forks').createBrowserPageForkProvider>} ForkProvider */
+/** @typedef {Parameters<ForkProvider>[0]['style']} ForkStyle */
+/** A Shared VM in the directory. @typedef {{ publicRead?: boolean, visibility?: string, participants?: unknown }} DirectoryFork */
+/** Elements of the Desktop's markup, which may be absent. @typedef {(id: string) => PageElement | null} Find */
+/** @typedef {Pick<DesktopContext, 'activity' | 'configuration' | 'reportError' | 'syncWindows' | 'wmCommand' | 'localWindows'> & {
+ *   $: (id: string) => PageElement, appearance: ReturnType<typeof import('./appearance.mjs').mountAppearance>,
+ *   ensureLocalSandboxBranch: () => ReturnType<typeof import('@tendriller/kit/helpers/local-sandbox').localProcessBranch>,
+ *   getAdministrator: () => boolean, getRoomMeta: () => RoomMeta | null, getSignInUrl: () => string | null | undefined,
+ *   getWorkspaceReady: () => boolean, hasAccount: () => boolean, isPrivateMode: () => boolean, isTransitoryRoom: () => boolean,
+ *   loadSharedRooms: () => Promise<typeof import('./shared-rooms.mjs')>, localTrees: Map<string, unknown>,
+ *   onCustomPageTitle: (title: string) => unknown, onDirectoryStats: (stats: { openVms: number, totalOnline: number }) => unknown,
+ *   renderSharedVmStats: () => unknown, session: import('./page.mjs').DesktopSession, setRoomMeta: (meta: RoomMeta) => unknown,
+ *   syncScopeButtons: () => unknown, updateRoomPills: () => unknown, warnOn: (operation: string) => (error: unknown) => void,
+ * }} VmHubContext */
+
 /**
  * Mount the Desktop VM customization, Shared VM hub, directory stats polling, and
  * Private -> Shared / Permanent VM promotion flows.
+ * @param {VmHubContext} ctx
  */
 export function createVmHubController(ctx) {
   const {
@@ -44,15 +62,16 @@ export function createVmHubController(ctx) {
   const linkPrefixMatch = /^\/s\/([A-Za-z0-9_-]+)\//u.exec(window.location.pathname);
   const tendrilBase = linkPrefixMatch ? `/s/${linkPrefixMatch[1]}/_tendril/` : '/_tendril/';
   let metaFormDirty = false;
+  /** @type {ReturnType<typeof import('./shared-rooms.mjs').mountSharedRooms> | null} */
   let sharedRoomsHub = null;
 
   for (const fieldId of ['instance-name', 'instance-description']) {
     $(fieldId)?.addEventListener('input', () => { metaFormDirty = true; });
   }
 
-  const applyDesktopMeta = meta => {
+  const applyDesktopMeta = (/** @type {{ name?: unknown, description?: unknown, style?: unknown } | null | undefined} */ meta) => {
     if (!meta || typeof meta !== 'object') return;
-    appearance.applyMeta(meta);
+    appearance.applyMeta(/** @type {import('./appearance.mjs').DesktopMeta} */ (meta));
     const name = typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : '';
     const desc = typeof meta.description === 'string' ? meta.description.trim() : '';
     if (name) {
@@ -109,8 +128,9 @@ export function createVmHubController(ctx) {
   };
 
   // The customization form's status line says a save worked, and clears itself a moment later
-  let statusTimer = null;
-  const saved = text => {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let statusTimer;
+  const saved = (/** @type {string} */ text) => {
     const statusEl = $('instance-meta-status');
     if (!statusEl) return;
     statusEl.textContent = text;
@@ -118,7 +138,7 @@ export function createVmHubController(ctx) {
     statusTimer = setTimeout(() => { if (statusEl.textContent === text) statusEl.textContent = ''; }, 2000);
   };
 
-  const persistDesktopMeta = async partial => {
+  const persistDesktopMeta = async (/** @type {{ name?: string, description?: string, style?: object }} */ partial) => {
     const cur = appearance.currentMeta();
     const draftName = metaFormDirty ? $('instance-name')?.value : undefined;
     const draftDesc = metaFormDirty ? $('instance-description')?.value : undefined;
@@ -156,7 +176,7 @@ export function createVmHubController(ctx) {
     } catch (err) {
       clearTimeout(statusTimer);
       const statusEl = $('instance-meta-status');
-      if (statusEl) statusEl.textContent = err?.message ?? 'Could not save VM details';
+      if (statusEl) statusEl.textContent = /** @type {Error | undefined} */ (err)?.message ?? 'Could not save VM details';
     }
   };
 
@@ -192,7 +212,7 @@ export function createVmHubController(ctx) {
         updateRoomMetaControls();
         toast(nextVis === 'open' ? 'Shared VM is now open and listed publicly' : 'Shared VM is now invite-only (private link)', { tone: 'ok' });
       } catch (err) {
-        toast(err?.message ?? 'Could not change Shared VM visibility', { tone: 'warn' });
+        toast(/** @type {Error | undefined} */ (err)?.message ?? 'Could not change Shared VM visibility', { tone: 'warn' });
       } finally {
         visToggleBtn.disabled = false;
       }
@@ -219,7 +239,7 @@ export function createVmHubController(ctx) {
         syncWindows();
         toast('Private VM reset to a fresh state', { tone: 'ok' });
       } catch (err) {
-        toast(err?.message ?? 'Reset failed', { tone: 'warn' });
+        toast(/** @type {Error | undefined} */ (err)?.message ?? 'Reset failed', { tone: 'warn' });
       } finally {
         resetPrivateBtn.disabled = false;
       }
@@ -232,8 +252,8 @@ export function createVmHubController(ctx) {
     return `${tendrilBase}forks`;
   };
 
-  const applyDirectoryForks = forks => {
-    const list = Array.isArray(forks) ? forks.filter(f => f && f.publicRead !== false && f.visibility !== 'closed') : [];
+  const applyDirectoryForks = (/** @type {unknown} */ forks) => {
+    const list = Array.isArray(forks) ? /** @type {DirectoryFork[]} */ (forks).filter(f => f && f.publicRead !== false && f.visibility !== 'closed') : [];
     const totalOnline = list.reduce((sum, f) => sum + Math.max(0, Number(f.participants) || 0), 0);
     onDirectoryStats({ openVms: list.length, totalOnline });
     renderSharedVmStats();
@@ -261,10 +281,11 @@ export function createVmHubController(ctx) {
     if (!document.hidden) void refreshSharedVmStats();
   });
 
+  /** @type {Promise<ForkProvider> | null} */
   let forkProviderPromise = null;
   const getForkProvider = async () => {
     forkProviderPromise ??= import('@tendriller/core/browser-forks')
-      .then(({ createBrowserPageForkProvider }) => createBrowserPageForkProvider({ session, configuration }))
+      .then(({ createBrowserPageForkProvider }) => createBrowserPageForkProvider(/** @type {Parameters<typeof createBrowserPageForkProvider>[0]} the page session and its configuration */ (/** @type {unknown} */ ({ session, configuration }))))
       .catch(err => { forkProviderPromise = null; throw err; });
     return forkProviderPromise;
   };
@@ -289,7 +310,7 @@ export function createVmHubController(ctx) {
       cleanWindows: true,
       visibility: 'closed',
       participantCap: 10,
-      ...(style ? { style } : {}),
+      ...(style ? { style: /** @type {ForkStyle} normalized by appearance.mjs */ (style) } : {}),
     }), { detail: 'Launching invite-only VM with your Private files…' });
   };
 
@@ -309,7 +330,7 @@ export function createVmHubController(ctx) {
       lifetime: 'ad_hoc',
       carryPrivateState: isPrivateMode(),
       cleanWindows: true,
-      ...(style ? { style } : {}),
+      ...(style ? { style: /** @type {ForkStyle} */ (style) } : {}),
     }), { detail: 'Allocating permanent owned VM & carrying over files…' });
   };
 
@@ -339,7 +360,7 @@ export function createVmHubController(ctx) {
         await claimPermanentVm();
         toast('Your permanent VM is ready', { tone: 'ok' });
       } catch (err) {
-        toast(err?.message || 'Could not keep this VM', { tone: 'warn' });
+        toast(/** @type {Error | undefined} */ (err)?.message || 'Could not keep this VM', { tone: 'warn' });
       } finally {
         claimVmBtn.disabled = false;
       }
@@ -355,7 +376,7 @@ export function createVmHubController(ctx) {
       ]), { detail: 'Opening Shared VMs…' });
       sharedRoomsHub = mountSharedRooms({
         getDirectoryUrl: directoryUrlForVms,
-        createSharedFork: request => forkProvider(request),
+        createSharedFork: (/** @type {import('./shared-rooms.mjs').RoomRequest} */ request) => forkProvider(/** @type {Parameters<ForkProvider>[0]} the dialog builds a valid request */ (request)),
         currentStyle: () => appearance.currentStyle(),
         currentName: () => $('title')?.textContent ?? configuration?.params?.title ?? 'Chronolog OS',
         isInSharedRoom: () => isTransitoryRoom(),
@@ -403,6 +424,6 @@ export function createVmHubController(ctx) {
   };
 }
 
-export const widgetScopeText = scope => scope === 'private'
+export const widgetScopeText = (/** @type {string} */ scope) => scope === 'private'
   ? 'Your private browser VM — files, terminals & theme persist locally.'
   : 'Live multiplayer Shared VM — collaborate in real time with everyone here.';

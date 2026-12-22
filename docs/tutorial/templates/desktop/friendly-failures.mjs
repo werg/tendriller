@@ -49,26 +49,32 @@ const EXTRA_CODES = Object.freeze({
 });
 
 // Messages the Desktop itself throws (os-bridge, page.mjs), with the OS's words where one applies.
+/** @typedef {NonNullable<Parameters<import('@tendriller/kit/helpers/xterm-terminal').TerminalWidget['appendBlock']>[0]>} TerminalBlock */
+/** What the OS can suggest from. @typedef {{ commands?: () => string[] | undefined, wheels?: () => string[] | Promise<string[]>, installable?: () => Record<string, string> | undefined, canInstall?: () => boolean }} SuggestionContext */
+/** A thrown error or a refusal, as far as it is read here. @typedef {{ code?: string, rejectionCode?: string, message?: string }} Failure */
+/** A failure in plain words. @typedef {{ title: string, next: string, code?: string, kind?: string }} FriendlyError */
+
 /** @type {Array<[RegExp, (match: RegExpExecArray) => string]>} */
 const PAGE_CODES = [
   [/^vfs_write_rejected:(.+)$/u, match => match[1]],
   [/^wm_refused$/u, () => 'wm:refused'],
 ];
 
-const strip = text => String(text ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/gu, '');
+const strip = (/** @type {unknown} */ text) => String(text ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/gu, '');
 const MISSING_RE = /(?:^|\n)sh: ([^\n:]+): command not found/u;
 
 /**
  * Whether a session's `syncError` is a transient pending state, not a failure: the page is updating
  * its access keys and the queued write goes out once it has (Chronolog keeps it and retries).
  */
-export function pendingSync(syncError) {
+export function pendingSync(/** @type {unknown} */ syncError) {
   return typeof syncError === 'string' && /^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u.test(syncError);
 }
 
 /** Plain words for a thrown error, a refusal or a rejection code; null when there is nothing to add. */
-export function friendlyError(error) {
-  let text = typeof error === 'string' ? error : error?.code ?? error?.rejectionCode ?? error?.message ?? '';
+export function friendlyError(/** @type {unknown} */ error) {
+  const failure = /** @type {Failure | null | undefined} */ (typeof error === 'string' ? null : error);
+  let text = typeof error === 'string' ? error : failure?.code ?? failure?.rejectionCode ?? failure?.message ?? '';
   for (const [pattern, map] of PAGE_CODES) { const m = pattern.exec(String(text)); if (m) text = map(m); }
   if (text === 'wm:already_seated') return { title: "You're already playing in another tab.", next: 'Choose Resume to play here.', code: text, kind: 'conflict' };
   if (text === 'wm:seat_changed' || text === 'wm:seat_taken') return {
@@ -82,7 +88,7 @@ export function friendlyError(error) {
   const explained = explainFailure(typeof error === 'object' && error ? { ...error, code: text } : text);
   if (explained) return { title: explained.title, next: explained.next, code: explained.details, kind: explained.kind };
   // Extract known authority/host/session codes even inside multi-word error messages.
-  const fullText = [text, typeof error === 'object' && error?.message ? error.message : ''].filter(Boolean).join(' ');
+  const fullText = [text, typeof error === 'object' && failure?.message ? failure.message : ''].filter(Boolean).join(' ');
   if (/handle_cross_request_promise_resolution|promise was created by a request that has since ended/iu.test(fullText)) {
     return {
       title: 'Workspace sync hiccuped.',
@@ -97,28 +103,28 @@ export function friendlyError(error) {
     }
   }
   // If `error.code` wasn't matched directly, also inspect `error.message` for embedded OS codes.
-  if (typeof error === 'object' && error && typeof error.message === 'string' && error.message !== text) {
-    const fromMsg = explainFailure(error.message);
+  if (typeof error === 'object' && error && typeof failure?.message === 'string' && failure.message !== text) {
+    const fromMsg = explainFailure(failure.message);
     if (fromMsg) return { title: fromMsg.title, next: fromMsg.next, code: fromMsg.code, kind: fromMsg.kind };
   }
   return null;
 }
 
 // A rejected exec can roll back its sibling updates. Show the cause even when it came last.
-export function procFailureReason(outcomes = []) {
+export function procFailureReason(/** @type {readonly { outcome?: string, reason?: string | null }[]} */ outcomes = []) {
   const reasons = outcomes.filter(o => o.outcome !== 'accepted' && o.reason).map(o => o.reason);
   return reasons.find(reason => !String(reason).startsWith('ATOMIC_FACT_')) ?? reasons[0] ?? 'local_proc_refused';
 }
 
 // A thrown job failure goes straight to the terminal widget. Preserve both the explanation
 // in the transcript and the original code for the progress indicator.
-export function jobFailure(code) {
+export function jobFailure(/** @type {string} */ code) {
   const explanation = friendlyError(code);
   const message = explanation ? `${explanation.title} ${explanation.next}\n${code}` : code;
   return Object.assign(new Error(message), { code, outcome: 'rejected' });
 }
 
-function syncMissingSuggestions(text, context = {}) {
+function syncMissingSuggestions(/** @type {string} */ text, /** @type {SuggestionContext} */ context = {}) {
   const commands = context.commands?.() ?? [];
   const installable = context.installable?.() ?? {};
   const canInstall = context.canInstall?.() ?? true;
@@ -127,7 +133,7 @@ function syncMissingSuggestions(text, context = {}) {
   return { command: found.command, suggestions: found.suggestions ?? [], fallback: found.fallback ?? MISSING_COMMAND_FALLBACK };
 }
 
-function formatCodeReplacement(block, text) {
+function formatCodeReplacement(/** @type {TerminalBlock} */ block, /** @type {string} */ text) {
   if (!block.error) return null;
   // Keep multi-line program stdout/stderr intact unless the block itself is a runtime/refusal error.
   const isErrorMeta = block.meta === 'error' || block.meta === 'refused';
@@ -144,7 +150,7 @@ function formatCodeReplacement(block, text) {
  * names, `wheels()` the wheelhouse's distribution names (may be async), `installable()` name ->
  * install command, `canInstall()`. Returns the same block when there is nothing to add.
  */
-export async function friendlyBlock(block, context = {}) {
+export async function friendlyBlock(/** @type {TerminalBlock} */ block, /** @type {SuggestionContext} */ context = {}) {
   if (!block || typeof block.text !== 'string') return block;
   const text = strip(block.text);
   const lines = [];
@@ -176,9 +182,9 @@ export async function friendlyBlock(block, context = {}) {
 }
 
 /** Show a failure as a toast and on the status line, in plain words when the OS has them. */
-export async function showFailure(error, { status = null, design = null } = {}) {
+export async function showFailure(/** @type {unknown} */ error, /** @type {{ status?: HTMLElement | null, design?: Pick<typeof import('./desktop-design.mjs'), 'toast'> | null }} */ { status = null, design = null } = {}) {
   const friendly = friendlyError(error);
-  const message = friendly ? `${friendly.title} ${friendly.next}` : (error?.message ?? String(error));
+  const message = friendly ? `${friendly.title} ${friendly.next}` : (/** @type {Failure | null | undefined} */ (error)?.message ?? String(error));
   if (status) {
     status.textContent = friendly ? friendly.title : message;
     status.title = friendly?.code ?? '';
@@ -189,6 +195,10 @@ export async function showFailure(error, { status = null, design = null } = {}) 
 }
 
 /** Whether a terminal block may need words added (a cheap check before the async work). */
+/**
+ * @param {TerminalBlock | null | undefined} block
+ * @returns {block is TerminalBlock & { text: string }}
+ */
 export const needsFriendly = block => typeof block?.text === 'string' && (Boolean(block.error) ||
   /command not found|ModuleNotFoundError|CPU time limit exceeded|exited with status 152/u.test(block.text));
 
@@ -199,6 +209,9 @@ export const needsFriendly = block => typeof block?.text === 'string' && (Boolea
  * - Only when a missing command has no synchronous suggestion (or on `ModuleNotFoundError`) does
  *   it check `wheelhouse.json` asynchronously, appending a `pip install` suggestion or a clean
  *   discovery fallback (`Run help or ls /pkg to see available commands.`).
+ * @param {TerminalBlock} block
+ * @param {(block: TerminalBlock) => unknown} append
+ * @param {SuggestionContext} [context]
  */
 export function friendlyTerminal(block, append, context) {
   if (!needsFriendly(block)) return append(block);
@@ -247,7 +260,8 @@ export function friendlyTerminal(block, append, context) {
  * `() => os.file('/pkg/wheels/wheelhouse.json').readText()` (zero Wasm spawn) or a legacy
  * shell runner `(cmd) => os.run(cmd)` returning `{ ok, stdout }`. Returns `[]` when unavailable.
  */
-export function wheelhouseReader(read) {
+export function wheelhouseReader(/** @type {(command: string) => string | { ok?: boolean, stdout?: unknown } | null | undefined | Promise<string | { ok?: boolean, stdout?: unknown } | null | undefined>} */ read) {
+  /** @type {Promise<string[]> | null} */
   let names = null;
   return () => (names ??= Promise.resolve()
     .then(() => read('cat /pkg/wheels/wheelhouse.json'))
@@ -259,17 +273,18 @@ export function wheelhouseReader(read) {
 }
 
 /** A byte count in plain words: 512 B, 340 KB, 2.1 MB. */
-export const formatBytes = n => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`);
+export const formatBytes = (/** @type {number} */ n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`);
 
 /**
  * Real progress for cold content: what this device received since the start (content from peers
  * and the log service, and checkpoints), read from the page Worker's `lazy.counters`. Each call of
  * the returned function resolves to the bytes received so far, or null when none (or unknown).
  */
-export function receivedSince(read) {
+export function receivedSince(/** @type {() => unknown} */ read) {
+  /** @type {number | null} */
   let base = null;
   return async () => {
-    const counts = await Promise.resolve().then(read).catch(() => null);
+    const counts = /** @type {{ nodeBytes?: unknown, checkpointBytes?: unknown } | null | undefined} */ (await Promise.resolve().then(read).catch(() => null));
     if (!counts) return null;
     const total = (Number(counts.nodeBytes) || 0) + (Number(counts.checkpointBytes) || 0);
     base ??= total;

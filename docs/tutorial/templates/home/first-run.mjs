@@ -2,20 +2,23 @@ import {adoptDesign, copyButton, el, icon} from '@tendriller/kit/ui/design';
 import {observeAdmission} from '@tendriller/kit/connection';
 import {accountGet, accountPost} from './account-api.mjs';
 
+/** @param {unknown} value */
 function parseMethod(value) {
   return value === 'hosted' || value === 'private' || value === 'contacts' ? value : null;
 }
 
+/** @param {string} flow @param {string} destination @param {string | null} [resume] @param {string | null} [requestedMethod] */
 export async function startSetup(flow, destination, resume = null, requestedMethod = null) {
   adoptDesign(document);
   const initialMethod = parseMethod(requestedMethod);
   const continueLabel = flow === 'home' ? 'Skip for now' : `Skip and open ${destination}`;
-  const finish = new URL('/dashboard/access/finish', document.querySelector('meta[name="tendriller-service-origin"]').getAttribute('content'));
+  const finish = new URL('/dashboard/access/finish', /** @type {string} */ (document.querySelector('meta[name="tendriller-service-origin"]')?.getAttribute('content')));
   finish.searchParams.set('flow', flow);
   if (flow !== 'home' && resume?.startsWith('enc:v1:') && resume.length <= 6000) finish.searchParams.set('resume', resume);
   const homeUrl = new URL(location.href);
   homeUrl.hash = '';
-  let left = false, setupFailed = false, stopAdmission;
+  let left = false, setupFailed = false;
+  let stopAdmission = /** @type {(() => void) | undefined} */ (undefined);
 
   const leaveLink = el('a.home-first-run-skip', {href: flow === 'home' ? homeUrl.href : finish.href}, continueLabel);
   leaveLink.onclick = event => { event.preventDefault(); void leave().catch(failed); };
@@ -33,7 +36,7 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
       alt: '',
       width: 36,
       height: 36,
-      onerror: event => event.currentTarget.replaceWith(icon('home')),
+      onerror: event => /** @type {HTMLElement} */ (event.currentTarget).replaceWith(icon('home')),
     })
     : icon('home');
   const brand = el('div.home-setup-brand', brandMark, el('span', 'Tendriller'));
@@ -45,7 +48,7 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
   if (flow === 'home' && initialMethod === 'hosted') {
     void accountGet('./_tendril/account/access/recent').then(({pages, starterPrompt}) => {
       if (left || !stage.isConnected) return;
-      const links = pages.map(page => {
+      const links = pages.map((/** @type {{ id: string, name: string }} */ page) => {
         const url = new URL('/auth/page', finish.origin);
         url.searchParams.set('tendril', page.id);
         url.searchParams.set('bare', '1');
@@ -73,13 +76,14 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
     catch (error) { left = false; throw error; }
     stage.remove();
   }
+  /** @param {unknown} error */
   function failed(error) {
     if (left || setupFailed) return;
     setupFailed = true;
     stopAdmission?.();
     progress.remove();
     heading.textContent = 'Could not finish setup';
-    status.textContent = error.message || 'Home could not open on this device.';
+    status.textContent = /** @type {{ message?: string }} */ (error).message || 'Home could not open on this device.';
     controls.replaceChildren(el('button.ds-btn', {type:'button', onclick:() => location.reload()}, 'Try again'));
     card.replaceChildren(heading, status, controls, leaveLink);
   }
@@ -124,7 +128,7 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
         mode:'setup', container:card, initialMethod, destination, methods, continueLabel, ...current,
         getDevice:() => device,
         configuration:current.configuration || {serviceOrigin:finish.origin},
-        onComplete(method) {
+        onComplete(/** @type {string} */ method) {
           // Prepare linking while the service records the chosen method.
           if (flow !== 'home') inbox ??= device.then(admitted =>
             admitted?.session.extensions.call('homeInbox.ensure', [])).catch(() => {});

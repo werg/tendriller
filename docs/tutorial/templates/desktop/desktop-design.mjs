@@ -7,10 +7,10 @@
 // scripts/test/desktop-design.test.mjs fails when the two differ and prints the block to paste.
 // Vanilla DOM: text is always set as text, never parsed as HTML.
 
-const hex = v => '#' + v.map(c => Math.round(Math.max(0, Math.min(255, c))).toString(16).padStart(2, '0')).join('');
-const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const hex = (/** @type {number[]} */ v) => '#' + v.map(c => Math.round(Math.max(0, Math.min(255, c))).toString(16).padStart(2, '0')).join('');
+const rgb = (/** @type {string} */ h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 /** `a` moved toward `b` by `t` (0..1), as an opaque hex colour. */
-export const mixHex = (a, b, t) => hex(rgb(a).map((v, i) => v + (rgb(b)[i] - v) * t));
+export const mixHex = (/** @type {string} */ a, /** @type {string} */ b, /** @type {number} */ t) => hex(rgb(a).map((v, i) => v + (rgb(b)[i] - v) * t));
 
 // Base colours. Every text colour here reaches 4.5:1 on every surface of its theme
 // (scripts/test/desktop-design.test.mjs checks TEXT_PAIRS).
@@ -34,7 +34,11 @@ const base = {
 };
 export const TONES = Object.freeze(['accent', 'shared', 'ok', 'warn', 'danger', 'info', 'violet']);
 
+/** Colours by token name. @typedef {Record<string, string>} Colours */
+
+/** @param {Colours} c @param {boolean} dark */
 function derive(c, dark) {
+  /** @type {Colours} */
   const out = { ...c };
   // Tinted backgrounds for badges and banners: opaque, so their contrast is computable.
   for (const tone of TONES) out[tone + '-soft'] = c[tone + '-soft'] ?? mixHex(c.surface, c[tone], dark ? .16 : .12);
@@ -112,17 +116,18 @@ export const KIT_SHAPE = Object.freeze({
   '--ds-shadow-sm': 'shadow-sm', '--ds-shadow': 'shadow-md', '--ds-shadow-lg': 'shadow-lg', '--ds-glass': 'glass-strong',
 });
 
-const decl = (vars, indent) => Object.entries(vars).map(([k, v]) => `${indent}${k}: ${v};`).join('\n');
-const colours = palette => Object.fromEntries(Object.entries(palette).map(([k, v]) => ['--os-' + k, v]));
+const decl = (/** @type {Record<string, string>} */ vars, /** @type {string} */ indent) => Object.entries(vars).map(([k, v]) => `${indent}${k}: ${v};`).join('\n');
+const colours = (/** @type {Colours} */ palette) => Object.fromEntries(Object.entries(palette).map(([k, v]) => ['--os-' + k, v]));
 const scale = () => {
+  /** @type {Record<string, string>} */
   const out = {};
   for (const [group, values] of Object.entries(SCALE)) {
-    const prefix = { space: 'space', radius: 'r', text: 'text', weight: 'weight', font: 'font', motion: 'motion', z: 'z' }[group];
+    const prefix = /** @type {Record<string, string>} */ ({ space: 'space', radius: 'r', text: 'text', weight: 'weight', font: 'font', motion: 'motion', z: 'z' })[group];
     for (const [k, v] of Object.entries(values)) out[`--os-${prefix}-${k}`] = v;
   }
   return out;
 };
-const shadows = theme => Object.fromEntries(Object.entries(SHADOWS[theme]).map(([k, v]) => ['--os-shadow-' + k, v]));
+const shadows = (/** @type {'light' | 'dark'} */ theme) => Object.fromEntries(Object.entries(SHADOWS[theme]).map(([k, v]) => ['--os-shadow-' + k, v]));
 const glass = {
   '--os-glass': 'color-mix(in srgb, var(--os-surface) 70%, transparent)',
   '--os-glass-strong': 'color-mix(in srgb, var(--os-surface) 88%, transparent)',
@@ -254,7 +259,7 @@ ${TONES.map(t => `.os-badge[data-tone=${t}] { color: var(--os-${t}); background:
 export function tokenCss() {
   const light = { ...scale(), ...colours(PALETTE.light), ...shadows('light'), ...glass, ...legacy() };
   const dark = { ...colours(PALETTE.dark), ...shadows('dark'), ...legacy() };
-  const more = theme => ({ ...colours(MORE_CONTRAST[theme]), ...opaqueGlass });
+  const more = (/** @type {'light' | 'dark'} */ theme) => ({ ...colours(MORE_CONTRAST[theme]), ...opaqueGlass });
   return [
     `:root, :root[data-theme=light] {\n${decl(light, '  ')}\n}`,
     `:root[data-theme=dark] {\n  color-scheme: dark;\n${decl(dark, '  ')}\n}`,
@@ -277,6 +282,13 @@ export function installDesign(doc = document) {
 }
 
 // ───────────────────────────────────────────────────────────── primitives
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {Document} doc
+ * @param {K} tag
+ * @param {string | null} [className]
+ * @param {unknown} [text]
+ */
 const make = (doc, tag, className, text) => {
   const node = doc.createElement(tag);
   if (className) node.className = className;
@@ -287,15 +299,15 @@ const make = (doc, tag, className, text) => {
 /**
  * A button. `variant`: 'secondary' (default) | 'primary' | 'shared' | 'ghost' | 'danger'.
  * An icon-only button needs `label` (its accessible name); `text` is what shows.
- * @param {any} text
- * @param {{ variant?: string, size?: any, icon?: any, label?: any, title?: any, onClick?: any, type?: string, disabled?: boolean, doc?: Document }} [options]
+ * @param {string | number | null | undefined} text
+ * @param {{ variant?: string, size?: string, icon?: Node | string, label?: string, title?: string, onClick?: (event: MouseEvent) => unknown, type?: 'button' | 'submit' | 'reset', disabled?: boolean, doc?: Document }} [options]
  */
 export function button(text, { variant = 'secondary', size, icon, label, title, onClick, type = 'button', disabled = false, doc = document } = {}) {
   const node = make(doc, 'button', ['os-btn', variant !== 'secondary' && variant, size, icon && !text && 'icon'].filter(Boolean).join(' '));
   node.type = type;
   if (icon) node.append(icon);
   if (text) node.append(String(text));
-  if (label || (!text && title)) node.setAttribute('aria-label', label ?? title);
+  if (label || (!text && title)) node.setAttribute('aria-label', /** @type {string} one of them, by the test above */ (label ?? title));
   if (title) node.title = title;
   if (disabled) node.disabled = true;
   if (onClick) node.addEventListener('click', onClick);
@@ -304,9 +316,9 @@ export function button(text, { variant = 'secondary', size, icon, label, title, 
 
 /**
  * A status badge. `tone`: one of TONES or 'neutral'. `title` explains it on hover and to screen readers.
- * @param {any} text
+ * @param {string | number} text
  * @param {string} [tone]
- * @param {{ title?: any, dot?: boolean, doc?: Document }} [options]
+ * @param {{ title?: string, dot?: boolean, doc?: Document }} [options]
  */
 export function badge(text, tone = 'neutral', { title, dot = true, doc = document } = {}) {
   const node = make(doc, 'span', 'os-badge' + (dot ? '' : ' plain'), text);
@@ -319,7 +331,7 @@ let panelSeq = 0;
 /**
  * A titled region: `{ title, body, actions, foot }` → `<section class="os-panel">` labelled by its
  * heading. `actions` sit in the header (e.g. a close button); `foot` holds buttons at the bottom.
- * @param {{ title?: any, body?: any[], actions?: any[], foot?: any[], label?: any, doc?: Document }} [options]
+ * @param {{ title?: string, body?: (Node | string)[], actions?: (Node | string)[], foot?: (Node | string)[], label?: string, doc?: Document }} [options]
  */
 export function panel({ title, body = [], actions = [], foot = [], label, doc = document } = {}) {
   const node = make(doc, 'section', 'os-panel');
@@ -343,16 +355,14 @@ export function panel({ title, body = [], actions = [], foot = [], label, doc = 
 }
 
 /**
- * A modal dialog (native `<dialog>`: focus moves in, Escape closes, the page behind is inert).
- * `actions`: `[{ text, variant, value, onClick }]`; clicking one closes with its `value`
- * unless `onClick` returns false. Focus returns to whatever had it before. Returns
- * `{ dialog, closed: Promise<value>, close(value) }`.
- * @param {{ title?: any, body?: any[], actions?: any[], label?: any, doc?: Document }} [options]
+ * A modal dialog (native `<dialog>`: focus moves in, Escape closes, the page behind is inert). An action whose `onClick` answers `false` keeps it open. `closed` resolves to the
+ * chosen action's value (or its text), `'close'` or `'dismiss'`; focus returns to whatever had it before.
+ * @param {{ title?: string, body?: (Node | string)[], actions?: { text: string, variant?: string, value?: string, onClick?: (event: MouseEvent) => unknown }[], label?: string, doc?: Document }} [options]
  */
 export function openDialog({ title, body = [], actions = [{ text: 'Close', value: 'close' }], label, doc = document } = {}) {
   const dialog = make(doc, 'dialog', 'os-dialog');
   const opener = doc.activeElement;
-  const close = value => { if (dialog.open) dialog.close(String(value ?? '')); };
+  const close = (/** @type {unknown} */ value) => { if (dialog.open) dialog.close(String(value ?? '')); };
   const foot = actions.map(({ text, variant, value, onClick }) => button(text, { variant, doc, onClick: event => {
     if (onClick?.(event) === false) return;
     close(value ?? text);
@@ -364,7 +374,7 @@ export function openDialog({ title, body = [], actions = [{ text: 'Close', value
   if (labelledBy) dialog.setAttribute('aria-labelledby', labelledBy); else if (label) dialog.setAttribute('aria-label', label);
   dialog.append(p);
   dialog.addEventListener('click', event => { if (event.target === dialog) close('dismiss'); });
-  const closed = new Promise(resolve => dialog.addEventListener('close', () => {
+  const closed = /** @type {Promise<string>} */ (new Promise(resolve => dialog.addEventListener('close', () => {
     // close() gave focus back already, and this event comes later: by now the person may have moved on
     // (a shortcut to the taskbar). Only focus that went nowhere is put back on the opener.
     const active = doc.activeElement;
@@ -372,13 +382,14 @@ export function openDialog({ title, body = [], actions = [{ text: 'Close', value
     dialog.remove();
     if (nowhere && opener?.isConnected) /** @type {HTMLElement} */ (opener).focus?.({ preventScroll: true });
     resolve(dialog.returnValue);
-  }, { once: true }));
+  }, { once: true })));
   (doc.fullscreenElement ?? doc.body).append(dialog);
   dialog.showModal();
   sound('open');
   return { dialog, closed, close };
 }
 
+/** @param {Document} doc @param {string} id @param {{ className: string, [attribute: string]: string }} attrs */
 function region(doc, id, attrs) {
   let node = doc.getElementById(id);
   if (!node) {
@@ -394,7 +405,7 @@ function region(doc, id, attrs) {
  * Say `text` to screen readers without moving focus. Polite by default (waits for the user
  * to finish); `assertive` interrupts, for errors only.
  */
-export function announce(text, { assertive = false, doc = document } = {}) {
+export function announce(/** @type {string} */ text, { assertive = false, doc = document } = {}) {
   const node = region(doc, assertive ? 'os-announce-assertive' : 'os-announce-polite',
     { className: 'os-sr-only', role: assertive ? 'alert' : 'status', 'aria-live': assertive ? 'assertive' : 'polite', 'aria-atomic': 'true' });
   // Clearing first makes a repeated message speak again.
@@ -407,7 +418,7 @@ const copyTimers = new WeakMap();
  * Copy `text` and let `button` say "Copied ✓" for a moment. A second click while it says so still
  * goes back to the button's own words, never to "Copied ✓". Resolves true once copied.
  */
-export function copyWithFeedback(button, text, { clipboard = globalThis.navigator?.clipboard, ms = 1800 } = {}) {
+export function copyWithFeedback(/** @type {HTMLElement} */ button, /** @type {string} */ text, { clipboard = globalThis.navigator?.clipboard, ms = 1800 } = {}) {
   if (!clipboard?.writeText) return Promise.resolve(false);
   const label = button.dataset.copyLabel ??= button.textContent;
   return clipboard.writeText(text).then(() => {
@@ -420,7 +431,7 @@ export function copyWithFeedback(button, text, { clipboard = globalThis.navigato
 
 // Only one ambient notice can be visible, even during a wave of reconnects.
 // Keep it out of the action stack and never add controls to the tab order.
-export function joinNotice(labels, doc = document) {
+export function joinNotice(/** @type {(string | null | undefined)[]} */ labels, doc = document) {
   if (!labels.length) return;
   const previous = doc.querySelector('.os-join');
   const count = Number(previous?.dataset.count ?? 0) + labels.length;
@@ -440,18 +451,21 @@ export function joinNotice(labels, doc = document) {
   setTimeout(() => chip.remove(), 2600);
 }
 
+/** A button on a toast; `id` becomes its `data-action`. @typedef {{ text: string, onClick?: (event: MouseEvent) => unknown, id?: string }} ToastAction */
+
 /**
  * A short message at the bottom of the screen. `tone`: 'neutral' | 'ok' | 'danger'.
  * `action: { text, onClick }` adds a button; `actions: [{ text, onClick, id? }]` adds several. Announced politely (danger: assertively).
  * Plays the notification or error sound when sounds are on. Returns `{ element, dismiss() }`.
- * @param {any} message
- * @param {{ tone?: string, action?: any, actions?: any, duration?: any, doc?: Document }} [options]
+ * @param {string} message
+ * @param {{ tone?: string, action?: ToastAction, actions?: ToastAction[], duration?: number, doc?: Document }} [options]
  */
 export function toast(message, { tone = 'neutral', action, actions = action ? [action] : [], duration = actions.length ? 8000 : 4500, doc = document } = {}) {
   const stack = region(doc, 'os-toasts', { className: 'os-toasts' });
   const node = make(doc, 'div', 'os-toast');
   node.dataset.tone = tone;
   node.append(make(doc, 'span', null, message));
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   const dismiss = () => { clearTimeout(timer); node.remove(); };
   // `action` is one button; `actions` several ("Review", "Rewind"), each closing the toast.
@@ -475,11 +489,12 @@ export function toast(message, { tone = 'neutral', action, actions = action ? [a
 }
 
 // Sounds are optional: desktop-sounds.mjs registers its player here when it loads.
+/** @type {((name: string) => unknown) | null} */
 let player = null;
 /** Register `play(name)` for 'open' | 'notify' | 'error' (desktop-sounds.mjs does). */
-export function setSoundPlayer(fn) { player = typeof fn === 'function' ? fn : null; }
+export function setSoundPlayer(/** @type {((name: string) => unknown) | null | undefined} */ fn) { player = typeof fn === 'function' ? fn : null; }
 /** Play a named sound if sounds are on; silent otherwise. */
-export function sound(name) { try { player?.(name); } catch {} }
+export function sound(/** @type {string} */ name) { try { player?.(name); } catch {} }
 
 /** True when motion should be reduced: the system asks for it or the Desktop setting does. */
 export function reducedMotion(doc = document) {

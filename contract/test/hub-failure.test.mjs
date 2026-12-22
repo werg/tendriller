@@ -9,6 +9,7 @@ test('a socket whose close() re-fires error synchronously is handled once and re
   // connection. Handling each error by closing again recursed until the stack overflowed.
   const sockets = [];
   class FailingSocket extends EventTarget {
+    readyState = 3;
     constructor() { super(); this.closes = 0; sockets.push(this); queueMicrotask(() => this.dispatchEvent(new Event('error'))); }
     close() { this.closes++; if (this.closes < 1000) this.dispatchEvent(new Event('error')); }
     send() {}

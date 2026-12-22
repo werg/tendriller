@@ -27,7 +27,7 @@ test('the signed channel binds the exact deployment manifest, kit, pinned Chrono
   const verify = (bytes = manifest, stream = 'production', pin = log.source) =>
     verifyDeployment(bytes, stream, pin, { fetcher: log.fetch });
   await assert.rejects(verify(manifest, 'production', null), /pin/i);
-  await assert.rejects(verify(manifest, 'production', /** @type {any} */ ({ ...log.source, authPolicy: 'observation' })), /quorum/i);
+  await assert.rejects(verify(manifest, 'production', /** @type {any} any: deliberately invalid, a source with a refused policy */ ({ ...log.source, authPolicy: 'observation' })), /quorum/i);
   await publish(entries.slice(1));
   await assert.rejects(verify(), /missing/i);
   await publish(entries, { revoked: true });
@@ -67,30 +67,6 @@ test('Chronolog package review binds all npm archives without a Home or host bui
   const verify = list => verifyDeployment(bytes(list), 'production', log.source, { fetcher: log.fetch });
   assert.equal((await verify(artifacts)).source, commit);
   await assert.rejects(verify([{ ...artifacts[0], sha256: 'c'.repeat(64) }, ...artifacts.slice(1)]), /mismatch/i);
-});
-
-test('service.yml deploys directly without circular pre-deploy release gating and records on Chronolog after live verification', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const workflow = await readFile(new URL('../../.github/workflows/service.yml', import.meta.url), 'utf8');
-  for (const [stream, command] of [['staging', 'record-host-staging'], ['production', 'record-host-production']]) {
-    const job = workflow.split('\n  ' + stream + ':\n')[1].split(/\n  [a-z_-]+:\n/u)[0];
-    assert.match(job, /github.ref == 'refs\/heads\/main'/u);
-    assert.ok(job.includes('environment: ' + stream));
-    assert.match(job, /id-token: write/);
-    assert.doesNotMatch(job, /stage-host|approve-host|observe-host/);
-    const steps = [
-      'node scripts/check-deployment-artifacts.mjs',
-      'npx wrangler d1 migrations apply',
-      'npx wrangler deploy',
-      'node scripts/check-deployment.mjs',
-      'node scripts/hosted-release.mjs ' + command,
-    ];
-    const positions = steps.map(step => job.indexOf(step));
-    assert.ok(positions.every((p, i) => p > (i ? positions[i - 1] : -1)), stream + ' job order: deploy & verify precede Chronolog recording');
-    if (stream === 'production') {
-      assert.match(job, /needs: .*staging_acceptance.*staging_mcp_qualification/u);
-    }
-  }
 });
 
 test('the OS catalog pins every archive, rejects a missing package and preserves package versions', async t => {

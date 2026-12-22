@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contentExtensions } from '../../session/log-admission.mjs';
 import { putMedia, mediaStatus, retryMedia, releaseMedia, getMediaBytes, whenNearScreen } from '../../docs/tutorial/shared/helpers/lazy-media.mjs';
+import { fake } from './helpers/fake.mjs';
 
 function fakeApp() {
   const held = new Map(), pinned = new Set();
@@ -24,8 +25,11 @@ function fakeApp() {
 /** A page session as the page sees it: content plus the owner's extensions. */
 function pageSession(app) {
   const { methods } = contentExtensions(app);
-  return { genesis: { privateLog: true }, content: app.content, extensions: { call: (name, args = []) => methods[name](...args) } };
+  return { content: app.content, extensions: { call: (name, args = []) => methods[name](...args) } };
 }
+
+// Stand-ins holding only what the helper reads
+const partial = (/** @type {unknown} */ value) => /** @type {any} any: a deliberately partial fake */ (value);
 
 test('a put is saved here until the log service has it; retry syncs; release unpins here', async () => {
   const app = fakeApp(), session = pageSession(app);
@@ -48,18 +52,18 @@ test('a refused sync reports storage or access; content this device lacks is unc
   assert.equal(await retryMedia(session, media), 'storage-full');
   app.status.syncError = 'forbidden'; app.status.canAuthor = false;
   assert.equal(await mediaStatus(session, media), 'access-required');
-  assert.equal(await mediaStatus(session, { v: 1, ref: { hash: 'f'.repeat(64) } }), 'unconfirmed');
+  assert.equal(await mediaStatus(session, partial({ v: 1, ref: { hash: 'f'.repeat(64) } })), 'unconfirmed');
   // A session without the owner's extensions cannot say, rather than guess
   assert.equal(await mediaStatus({ extensions: { call: async () => { throw Error('unknown method'); } } }, media), 'unconfirmed');
 });
 
 test('a card fetches its media only when it nears the screen, once, and not after it is gone', async () => {
   const observers = [];
-  globalThis.IntersectionObserver = /** @type {any} */ (class { constructor(callback, options) { this.callback = callback; this.options = options; this.on = true; observers.push(this); } observe() {} disconnect() { this.on = false; } });
+  globalThis.IntersectionObserver = fake(class { constructor(callback, options) { this.callback = callback; this.options = options; this.on = true; observers.push(this); } observe() {} disconnect() { this.on = false; } });
   try {
     const loads = [];
-    whenNearScreen({ id: 'card-1' }, () => loads.push('card-1'));
-    const stop = whenNearScreen({ id: 'card-2' }, () => loads.push('card-2'));
+    whenNearScreen(partial({ id: 'card-1' }), () => loads.push('card-1'));
+    const stop = whenNearScreen(partial({ id: 'card-2' }), () => loads.push('card-2'));
     assert.equal(observers[0].options.rootMargin, '200px');
     await Promise.resolve();
     assert.deepEqual(loads, [], 'a rendered card far down the list fetches nothing');

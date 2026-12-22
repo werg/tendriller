@@ -103,7 +103,7 @@ export const groups = Object.freeze({ ballots: Object.freeze({ members: ['role:w
  * each voter key's last, counted per choice. The receipts prove exactly this program over exactly
  * the covered ballots; the certificate shows their ids' commitment and count, never a ballot.
  */
-export const TALLY_PROGRAM = Object.freeze({
+export const TALLY_PROGRAM = Object.freeze(/** @type {const} */ ({
   profile: { kind: 'signed-updates' },
   filter: { op: 'and', args: [
     { op: 'eq', left: { op: 'field', path: ['topic'] }, right: { op: 'literal', value: 'ballots' } },
@@ -111,8 +111,8 @@ export const TALLY_PROGRAM = Object.freeze({
   ] },
   distinct: { op: 'field', path: ['author'] },
   output: { kind: 'tally', key: { op: 'field', path: ['input', 'arguments', 'choice'] } },
-});
-export const TALLY_PROJECTION = Object.freeze({ kind: 'page-sequence', program: TALLY_PROGRAM });
+}));
+export const TALLY_PROJECTION = Object.freeze({ kind: /** @type {const} */ ('page-sequence'), program: TALLY_PROGRAM });
 
 /** How many members of the ballots group attest a tally before it is delivered (declared in the log's signed consent). */
 export const TALLY_QUORUM = 2;

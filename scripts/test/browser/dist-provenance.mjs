@@ -49,7 +49,7 @@ export function staleDist(root, { built = (libs => path => !notBuilt(path, libs)
   try {
     provenance = JSON.parse(readFileSync(join(root, 'dist', 'provenance.json'), 'utf8'));
   } catch (error) {
-    return `dist/provenance.json is unreadable (${error.code ?? error.message}): build dist at this checkout first`;
+    return `dist/provenance.json is unreadable (${/** @type {NodeJS.ErrnoException} */ (error).code ?? /** @type {Error} */ (error).message}): build dist at this checkout first`;
   }
   const source = typeof provenance?.source === 'string' ? provenance.source : '';
   if (provenance?.dirty !== false) return `dist was built from ${source.slice(0, 8) || 'an unnamed commit'} with uncommitted changes: rebuild it from a clean checkout`;

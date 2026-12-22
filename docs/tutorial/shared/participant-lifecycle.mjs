@@ -1,24 +1,51 @@
+/** What the setup channel says of the assistant. @typedef {{ readonly assistant?: { readonly approved?: boolean, readonly proposalId?: string, readonly revision?: unknown } }} SetupNotice */
+/** @typedef {{ readonly state: string, readonly next?: string }} SetupStatus */
+/** @typedef {{ readonly closed?: unknown, close(): unknown }} SetupChannel */
+/** @typedef {{ readonly reason?: string }} AdapterStatus */
+/** An assistant's transport. @typedef {{ readonly closed?: unknown, waitUntilOnline(options: { signal: AbortSignal }): unknown, close(): unknown }} Adapter */
+
 /**
  * Own one application lifetime. Optional integration failures never close its signing store.
- * @param {{ owned?: any, signal?: AbortSignal, watch?: any, startAdapter?: any, prepareAdapter?: any, proposalId?: any, onOnline?: any, report?: (...args: any[]) => any, retryMs?: number, maxRetryMs?: number }} options
+ * @param {{
+ *   owned: { readonly session: { readonly signal: AbortSignal } },
+ *   signal?: AbortSignal,
+ *   watch: (options: { signal: AbortSignal, onChange: (notice?: SetupNotice | null) => void, onStatus: (status: SetupStatus) => void }) => SetupChannel | null | undefined,
+ *   startAdapter?: (options: { signal: AbortSignal, onStatus: (status: AdapterStatus) => void }) => A,
+ *   prepareAdapter?: (options: { signal: AbortSignal }) => string | Promise<string>,
+ *   proposalId?: string,
+ *   onOnline?: (adapter: A, signal: AbortSignal) => unknown,
+ *   report?: (event: Record<string, unknown>) => unknown,
+ *   retryMs?: number,
+ *   maxRetryMs?: number,
+ * }} options
+ * @template {Adapter} A
  */
 export function superviseParticipant({ owned, signal, watch, startAdapter, prepareAdapter, proposalId, onOnline, report = () => {},
   retryMs = 1000, maxRetryMs = 60000 }) {
-  const stop = new AbortController(), lifetime = AbortSignal.any([owned.session.signal, stop.signal, signal].filter(Boolean));
-  let notice, setupFailure, adapter, adapterAbort, waitingConsentFor;
-  let adapterTask, adapterKey, blockedKey;
-  let optionalTimer, optionalFailures = 0, preparing, optionalStopped = false;
+  const stop = new AbortController(), lifetime = AbortSignal.any(/** @type {AbortSignal[]} */ ([owned.session.signal, stop.signal, signal].filter(Boolean)));
+  /** @type {SetupNotice | undefined} */ let notice;
+  /** @type {SetupStatus | undefined} */ let setupFailure;
+  /** @type {A | undefined} */ let adapter;
+  /** @type {AbortController | undefined} */ let adapterAbort;
+  /** @type {string | null | undefined} */ let waitingConsentFor;
+  /** @type {Promise<unknown> | undefined} */ let adapterTask;
+  /** @type {string | undefined} */ let adapterKey;
+  /** @type {string | undefined} */ let blockedKey;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */ let optionalTimer;
+  /** @type {Promise<unknown> | undefined} */ let preparing;
+  let optionalFailures = 0, optionalStopped = false;
   const optionalStop = new AbortController(), optionalLifetime = AbortSignal.any([lifetime, optionalStop.signal]);
-  const tasks = new Set();
-  const track = task => { tasks.add(task); task.finally(() => tasks.delete(task)).catch(() => {}); return task; };
-  const safeCode = error => /^[A-Za-z0-9_]{1,96}$/.test(error?.code ?? '') ? error.code : 'participant_component_unavailable';
+  /** @type {Set<Promise<unknown>>} */ const tasks = new Set();
+  const track = (/** @type {Promise<unknown>} */ task) => { tasks.add(task); task.finally(() => tasks.delete(task)).catch(() => {}); return task; };
+  const codeOf = (/** @type {unknown} */ error) => /** @type {{ code?: string } | null | undefined} */ (error)?.code;
+  const safeCode = (/** @type {unknown} */ error) => /^[A-Za-z0-9_]{1,96}$/.test(codeOf(error) ?? '') ? /** @type {string} */ (codeOf(error)) : 'participant_component_unavailable';
   function stopAdapter() {
     const previous = adapter; adapter = undefined;
     adapterAbort?.abort(); adapterAbort = undefined;
     return previous ? Promise.resolve().then(() => previous.close()).catch(error => report({ state: 'adapter_cleanup_failed', code: safeCode(error) })) : Promise.resolve();
   }
-  const terminal = error => ['forbidden', 'unauthorized', 'agent_binding_revoked', 'access_revoked'].includes(error?.code);
-  function stopOptional(reason) {
+  const terminal = (/** @type {unknown} */ error) => ['forbidden', 'unauthorized', 'agent_binding_revoked', 'access_revoked'].includes(/** @type {string} */ (codeOf(error)));
+  function stopOptional(/** @type {string} */ reason) {
     if (optionalStopped) return;
     optionalStopped = true; optionalStop.abort(); clearTimeout(optionalTimer); optionalTimer = undefined;
     track(stopAdapter());
@@ -32,6 +59,12 @@ export function superviseParticipant({ owned, signal, watch, startAdapter, prepa
   }
   // A cancelled optional request cannot retain ownership of native shutdown,
   // even when an injected provider ignores its abort signal. Late results are fenced.
+  /**
+   * @template T
+   * @param {T} task
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<Awaited<T>>}
+   */
   function cancellable(task, signal = optionalLifetime) {
     return new Promise((resolve, reject) => {
       const abort = () => reject(signal.reason);
@@ -80,12 +113,12 @@ export function superviseParticipant({ owned, signal, watch, startAdapter, prepa
       await stopAdapter();
       if (optionalLifetime.aborted || approvedKey() !== key || blockedKey === key) return;
       const controller = adapterAbort = new AbortController(), componentSignal = AbortSignal.any([controller.signal, optionalLifetime]);
-      let current;
+      /** @type {A | undefined} */ let current;
       try {
         current = adapter = startAdapter({ signal: componentSignal, onStatus: status => {
           if (componentSignal.aborted || approvedKey() !== key) return;
           report({ assistant: status, participantRunning: true });
-          if (['approval_changed', 'participant_replaced'].includes(status.reason)) {
+          if (['approval_changed', 'participant_replaced'].includes(/** @type {string} */ (status.reason))) {
             blockedKey = key; track(stopAdapter());
           }
           if (status.reason === 'access_revoked') stopOptional('access_revoked');
@@ -100,7 +133,7 @@ export function superviseParticipant({ owned, signal, watch, startAdapter, prepa
         // cannot turn a healthy provider into a transport retry or idle heartbeat.
         if (onOnline) void Promise.resolve().then(() => {
           componentSignal.throwIfAborted();
-          return onOnline(current, componentSignal);
+          return onOnline(/** @type {A} */ (current), componentSignal);
         }).catch(() => {
           if (componentSignal.aborted || approvedKey() !== key || blockedKey === key) return;
           report({ state: 'adapter_activity_failed', code: 'adapter_activity_failed', participantRunning: true });
@@ -121,12 +154,12 @@ export function superviseParticipant({ owned, signal, watch, startAdapter, prepa
       if (approvedKey() !== key) updateAdapter(); else retryOptional();
     }).catch(() => {});
   }
-  function reconcile(value) {
+  function reconcile(/** @type {SetupNotice | null | undefined} */ value = undefined) {
     if (lifetime.aborted) return;
     if (value) notice = value;
     updateAdapter();
   }
-  let channel;
+  /** @type {SetupChannel | null | undefined} */ let channel;
   try { channel = watch({ signal: lifetime, onChange: reconcile, onStatus: status => {
     if (['access_revoked', 'application_not_found'].includes(status.state)) setupFailure = status;
     else if (status.state === 'connected') setupFailure = undefined;

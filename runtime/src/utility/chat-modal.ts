@@ -8,7 +8,7 @@ import type {
 } from "../../../contract/index.mjs";
 import { createChatFeed } from "../../../session/chat-feed.mjs";
 import { chatView } from "../chat";
-import { admissionMember } from "../transport";
+import { admissionMember, openToRead } from "../transport";
 import { relayedAnswer, directedRequest, RELAY_LABELS } from "../../../session/chat-relay.mjs";
 import type { ChatFeed, ChatFeedSnapshot, ChatReadiness } from "../../../session/chat-feed.mjs";
 import { btn, clearChildren, el, handleColor, iconEl, setData } from "./dom";
@@ -164,12 +164,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const status = api.application.backend.status;
     if (!status) return null;
     if (status.phase === "closed") return { message: "This page connection closed. Reopen the page before sending. Your draft stays here." };
-    const keyState = "keyState" in status ? status.keyState : undefined;
-    if (status.phase === "awaiting-keys" || keyState === "pending-unseal" || keyState === "missing-keys") return { message: waitingForKeys };
-    if (keyState === "missing-lockbox") {
-      const progress = status.connectedPeers === 0 ? " No page device or agent is connected to this browser yet." : "";
-      return { message: `Waiting for this browser to join. Keep an admitted device or the page’s agent online to approve it and share the key.${progress} You can keep typing while you wait.` };
-    }
+    if (status.awaitingKeys) return { message: waitingForKeys };
     const canAuthorData = "canAuthorData" in status ? status.canAuthorData : status.canAuthor;
     if (canAuthorData === false) {
       const viewerRole = rosterSnap().viewer?.role;
@@ -177,6 +172,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       const signInUrl = api.local?.signInUrl;
       if (isAnonymousGuest && typeof signInUrl === "string" && /^(?:https?:\/\/|\/)/i.test(signInUrl)) {
         return { message: "Sign in to send messages on this page. Your draft stays here.", signInUrl };
+      }
+      if ((status as { extensions?: { history?: unknown } }).extensions?.history === "awaiting-admission") {
+        const progress = status.connectedPeers === 0 ? " No page device or agent is connected to this browser yet." : "";
+        return { message: `Waiting for this browser to join. Keep an admitted device or the page’s agent online to approve it and share the key.${progress} You can keep typing while you wait.` };
       }
       return { message: "This browser cannot send messages with its current page access. Check Devices & access. Your draft stays here." };
     }
@@ -1373,8 +1372,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           ...roster.agents.map(a => String(a.handle ?? "").toLowerCase()).filter(Boolean),
         ]);
         const presenceAgentByKey = new Map<string, { handle: string; label?: string }>();
-        const backendPresence = (backend as any)?.presence;
-        const rawPresenceEntries: readonly any[] = typeof backendPresence?.entries === "function"
+        // What other devices signed about themselves: every member is checked before use
+        type Entry = { device?: string; state?: { agent?: { handle?: unknown }; who?: { kind?: unknown; label?: unknown } } };
+        const backendPresence = (backend as { presence?: { entries?: () => readonly Entry[]; list?: () => readonly Entry[] } } | undefined)?.presence;
+        const rawPresenceEntries: readonly Entry[] = typeof backendPresence?.entries === "function"
           ? backendPresence.entries()
           : typeof backendPresence?.list === "function"
             ? backendPresence.list()
@@ -1394,7 +1395,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
             presenceAgentByKey.set(key, { handle: chosen, ...(typeof st.who?.label === "string" ? { label: st.who.label } : {}) });
           }
         }
-        const personOf = (author: string, claimedHandle?: string): { handle: string; role: "owner" | "guest"; self: boolean } => {
+        const personOf = (author: string, claimedHandle?: unknown): { handle: string; role: "owner" | "guest"; self: boolean } => {
           const authorHex = normalizeKeyHex(author) ?? author;
           const member = admissionMember(api.transport, author);
           const person = member?.accountId ? people.find(p => p.id === member.accountId) : undefined;
@@ -1420,7 +1421,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           const guestAgent = !agent ? presenceAgentByKey.get(authorHex) : undefined;
           const toHandles = formatToHandles(Array.isArray(item.to) ? item.to : []);
           const id = item.operationId || `${item.author}:${item.eventId ?? ""}`;
-          const person = (agent || guestAgent) ? null : personOf(item.author, (item as any).fromHandle);
+          const person = (agent || guestAgent) ? null : personOf(item.author, (item as { fromHandle?: unknown }).fromHandle);
           const isOwn = optimistic.has(id) || ownOperationIds.has(id) || Boolean(person?.self);
           // A relayed answer is the agent's words posted by a person: shown as the agent's, labeled with who posted it
           const isAgent = Boolean(agent) || Boolean(guestAgent) || Boolean(item.relay);
@@ -1442,7 +1443,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
               pumpSpeech();
             }
           }
-          const itemAttachments = parseAttachments((item as any).attachments, (item as any).data);
+          const itemAttachments = parseAttachments((item as { attachments?: unknown }).attachments, (item as { data?: unknown }).data);
           const handleOfKey = (key: string) => {
             const hex = normalizeKeyHex(key) ?? key;
             return byKey.get(hex)?.handle ?? presenceAgentByKey.get(hex)?.handle ?? personOf(key).handle;
@@ -2568,7 +2569,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     audienceLine.dataset.tone = "";
     if (!routeNotice.hidden || !api.application?.available) { audienceLine.hidden = true; return; }
     const roster = rosterSnap();
-    const isPublic = api.application.backend?.genesis?.privateLog === false;
+    const isPublic = openToRead(api.transport);
     const peopleCount = Math.max(1, currentPeople().length);
     const room = chatRoom();
     const where = room === "main" ? "" : ` in #${room}`;

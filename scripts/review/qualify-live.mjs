@@ -159,7 +159,7 @@ try {
       report.fixtureSources = fixtureSources;
       if (failures.length) { report.passed = false; report.cleanupErrors = failures; }
       writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    } catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error; }
   }
   if (failures.length) throw Error(failures.join('; ') + '. Private recovery files retained at ' + project);
   rmSync(project, { recursive: true, force: true });

@@ -99,14 +99,27 @@ export const unifiedBuildTools = [...buildTools.map(tool => {
 ];
 
 const MCP_BUILD_TOOL_NAMES = new Set(['page_build', 'page_preview', 'page_os_preview', 'page_verify_build', 'page_propose_ui']);
+/** @param {string} name */
 export const isMcpBuildTool = (name) => MCP_BUILD_TOOL_NAMES.has(name);
 
+/** @typedef {import('./mcp-stdio.mjs').ToolArguments} ToolArguments */
+/** @typedef {NonNullable<Parameters<typeof import('@tendriller/core/sandbox-build').buildPageOnSandbox>[0]>} PageBuildSession */
+/** The daemon's session serves the build's surface, typed loosely. @param {unknown} session */
+const buildSession = session => /** @type {PageBuildSession} */ (session);
+/** @param {unknown} session */
+const sourceSession = session => /** @type {import('../../../contract/source.mjs').SourceSession} */ (session);
+/** A build in this process needs the workspace's page context and toolchain. @param {import('./mcp-stdio.mjs').McpPages} pages */
+const requireBuildContext = pages => {
+  if (!pages.buildContext) throw Object.assign(Error('This tool needs a Tendriller workspace: a public URL room cannot be built here.'), { code: 'workspace_required' });
+  return pages.buildContext;
+};
+/** @param {{ name: string, args: ToolArguments, session: import('./agent.mjs').AttachedSession, pages: import('./mcp-stdio.mjs').McpPages, signal?: AbortSignal }} call */
 export async function handleMcpBuildTool({ name, args, session, pages, signal }) {
   if (name === 'page_verify_build') {
     const { verifyReleaseBuild } = await import('@tendriller/core/sandbox-build');
     return {
       page: args.page,
-      ...await verifyReleaseBuild(session, {
+      ...await verifyReleaseBuild(buildSession(session), {
         ...(args.branch !== undefined ? { branch: args.branch } : {}),
         ...(args.group !== undefined ? { group: args.group } : {}),
         ...(args.ref !== undefined ? { ref: args.ref } : {}),
@@ -118,12 +131,12 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
 
   if (name === 'page_propose_ui') {
     const { proposeUiBranch } = await import('@tendriller/core/sandbox-build');
-    const context = typeof pages.buildContext === 'function' ? await pages.buildContext(args.page, signal).catch(() => null) : null;
+    const context = typeof pages.buildContext === 'function' ? await pages.buildContext(/** @type {string} */ (args.page), signal).catch(() => null) : null;
     return {
       page: args.page,
-      ...await proposeUiBranch(session, {
+      ...await proposeUiBranch(buildSession(session), {
         ...(args.branch !== undefined ? { branch: args.branch } : {}),
-        ...(args.edits !== undefined ? { edits: args.edits } : {}),
+        ...(args.edits !== undefined ? { edits: /** @type {NonNullable<Parameters<typeof proposeUiBranch>[1]>['edits']} as the tool schema declares it */ (args.edits) } : {}),
         ...(args.sourceFiles !== undefined ? { sourceFiles: args.sourceFiles } : {}),
         ...(args.message !== undefined ? { message: args.message } : {}),
         commitSource: args.commitSource === true,
@@ -143,25 +156,26 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
     || explicitIsolatedBuild
     || (name === 'page_build' && args.ref !== undefined && args.pageDir === undefined && args.sourceFiles === undefined && typeof pages.buildContext === 'function' && await (async () => {
       const { createSourceRepo } = await import('@tendriller/core/source');
-      const repo = createSourceRepo(session);
+      const repo = createSourceRepo(sourceSession(session));
       if (await repo.isPrivateLog().catch(() => null) !== false) return false;
-      const bindings = session?.session?.authority?.latest?.()?.registers?.bindings;
-      return !(bindings && [...bindings.keys()].some(t => t.startsWith('os/')));
+      const { logBindings } = await import('./reducer-publish.mjs');
+      const bound = await logBindings(session).catch(() => null);
+      return !Object.keys(bound?.topics ?? {}).some(t => t.startsWith('os/'));
     })());
 
   if (useIsolatedBuildTool) {
     const { page, engine: rawEngine, ...rest } = args;
     const input = { ...rest, ...(rawEngine === 'sdk' ? { engine: 'sdk' } : {}) };
     const [context, source, publication] = await Promise.all([
-      pages.buildContext(page, signal), import('@tendriller/core/source'), import('@tendriller/core/publication'),
+      requireBuildContext(pages)(/** @type {string} */ (page), signal), import('@tendriller/core/source'), import('@tendriller/core/publication'),
     ]);
     return {
       page,
       ...await runBuildTool(name, input, {
         context,
         runtime: pages.runtime,
-        wasm: pages.wasm,
-        repo: name === 'page_os_preview' ? null : source.createSourceRepo(session),
+        wasm: /** @type {import('./runtime-bundle.mjs').WasmPageExecutor | undefined} a build context comes with the executor */ (pages.wasm),
+        repo: name === 'page_os_preview' ? null : source.createSourceRepo(sourceSession(session)),
         session,
         signal,
         source,
@@ -173,9 +187,9 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
   if (name === 'page_preview') {
     const { page, group, topic, domain, ...input } = args;
     const [context, source, publication] = await Promise.all([
-      pages.buildContext(page, signal), import('@tendriller/core/source'), import('@tendriller/core/publication'),
+      requireBuildContext(pages)(/** @type {string} */ (page), signal), import('@tendriller/core/source'), import('@tendriller/core/publication'),
     ]);
-    const repo = source.createSourceRepo(session);
+    const repo = source.createSourceRepo(sourceSession(session));
     if (await repo.isPrivateLog().catch(() => null) === true) {
       const { buildPageOnSandbox, publishSandboxBuild } = await import('@tendriller/core/sandbox-build');
       const branches = await repo.branches();
@@ -185,8 +199,8 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
       const { files: commitFiles, commit } = await repo.readAllFiles(input.commitSha);
       if (commit.sha !== input.commitSha) throw Object.assign(Error('Commit changed.'), { code: 'preview_commit_mismatch' });
       const dec = new TextDecoder();
-      const sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(/** @type {any} */ (v).bytes ?? v)]));
-      const built = await buildPageOnSandbox(session, {
+      const sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(/** @type {{ bytes?: Uint8Array }} */ (v).bytes ?? /** @type {Uint8Array} */ (/** @type {unknown} */ (v)))]));
+      const built = await buildPageOnSandbox(buildSession(session), {
         ...(topic !== undefined ? { topic } : {}),
         ...(domain !== undefined ? { domain } : {}),
         sourceFiles,
@@ -197,7 +211,7 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
       }
       const published = await publishSandboxBuild({
         request: context?.host ? (path, init) => context.host.request(path, { ...init, signal }) : undefined,
-        session,
+        session: buildSession(session),
         built,
         branch: input.branch,
         ...(group !== undefined ? { group } : {}),
@@ -212,13 +226,13 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
         encrypted: true,
         published: true,
         url: new URL(`#~${input.branch}`, context.page.pageUrl).href,
-        ...published,
+        ...(/** @type {Record<string, unknown>} */ (published)),
       };
     }
     return {
       page,
       ...await runBuildTool(name, input, {
-        context, runtime: pages.runtime, wasm: pages.wasm, repo, session, signal, source, publication,
+        context, runtime: pages.runtime, wasm: /** @type {import('./runtime-bundle.mjs').WasmPageExecutor | undefined} a build context comes with the executor */ (pages.wasm), repo, session, signal, source, publication,
       }),
     };
   }
@@ -226,7 +240,7 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
   // In-log Chronolog OS `page_build` (public & private encrypted).
   const { buildPageOnSandbox, inspectPageAst, publishSandboxBuild } = await import('@tendriller/core/sandbox-build');
   if (typeof args.astPath === 'string' && args.astPath.trim()) {
-    const astOut = await inspectPageAst(session, {
+    const astOut = await inspectPageAst(buildSession(session), {
       ...(args.topic !== undefined ? { topic: args.topic } : {}),
       ...(args.domain !== undefined ? { domain: args.domain } : {}),
       path: args.astPath,
@@ -237,12 +251,12 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
   let commitSha = null;
   if (sourceFiles === undefined && typeof args.ref === 'string' && args.ref.trim()) {
     const { createSourceRepo } = await import('@tendriller/core/source');
-    const { files: commitFiles, commit } = await createSourceRepo(session).readAllFiles(args.ref.trim());
+    const { files: commitFiles, commit } = await createSourceRepo(sourceSession(session)).readAllFiles(args.ref.trim());
     commitSha = commit.sha;
     const dec = new TextDecoder();
-    sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(/** @type {any} */ (v).bytes ?? v)]));
+    sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(/** @type {{ bytes?: Uint8Array }} */ (v).bytes ?? /** @type {Uint8Array} */ (/** @type {unknown} */ (v)))]));
   }
-  const built = await buildPageOnSandbox(session, {
+  const built = await buildPageOnSandbox(buildSession(session), {
     ...(args.topic !== undefined ? { topic: args.topic } : {}),
     ...(args.domain !== undefined ? { domain: args.domain } : {}),
     ...(args.pageDir !== undefined ? { pageDir: args.pageDir } : {}),
@@ -256,10 +270,10 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
   });
   let published = null;
   if (typeof args.publishBranch === 'string' && args.publishBranch.trim() && built.ok) {
-    const context = typeof pages.buildContext === 'function' ? await pages.buildContext(args.page, signal) : null;
+    const context = typeof pages.buildContext === 'function' ? await pages.buildContext(/** @type {string} */ (args.page), signal) : null;
     published = await publishSandboxBuild({
       request: context?.host ? (path, init) => context.host.request(path, { ...init, signal }) : undefined,
-      session,
+      session: buildSession(session),
       built,
       branch: args.publishBranch.trim(),
       ...(args.group !== undefined ? { group: args.group } : {}),

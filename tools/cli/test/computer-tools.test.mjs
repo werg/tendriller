@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runComputerTool } from '../lib/computer-tools.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
+import { carrying } from '../../../scripts/test/helpers/present.mjs';
 
 function fixture() {
   const calls = [], pending = [];
@@ -20,8 +22,11 @@ function fixture() {
     async submit(payload) { calls.push(['write', payload]); return { materialized: async () => ({ outcome: 'accepted' }) }; },
     async sync() { calls.push(['sync']); },
   };
-  /** @type {(key: string, args?: any) => Promise<any>} */
-  const call = (key, args = {}) => runComputerTool(session, 'page_' + key, args);
+  // What these tests read of the tools' answers, which are untyped.
+  /** @typedef {{ branchId: string, factIds: string[], discarded: unknown, accepted: boolean,
+   *   operations: { operationId: string }[], materialized: { outcome: string }, lock: { format: string, packages: unknown } }} ToolResult */
+  /** @type {(key: string, args?: Record<string, unknown>) => Promise<ToolResult>} */
+  const call = (key, args = {}) => /** @type {Promise<ToolResult>} */ (runComputerTool(fake(session), 'page_' + key, args));
   return { calls, call, branch };
 }
 
@@ -31,13 +36,13 @@ test('fork handles are attachment scoped and publication requires exact ordered 
   assert.deepEqual(calls[0], ['open', { domain: 'os', shared: false, follow: false }]);
   await assert.rejects(fixture().call('branch_diff', { branchId }), { code: 'branch_missing' });
   await call('branch_run', { branchId, cmd: 'echo hi > hello' });
-  const first = /** @type {any} */ (await call('branch_diff', { branchId }));
+  const first = (await call('branch_diff', { branchId }));
   await call('proc_spawn', { branchId, pid: 'watcher' });
   await assert.rejects(call('branch_publish', { branchId, factIds: first.factIds }), { code: 'branch_changed' });
   await assert.rejects(call('branch_publish', { branchId, factIds: ['1', '0'] }), { code: 'branch_changed' });
   assert.equal(calls.length, 3);
   const { factIds } = await call('branch_diff', { branchId });
-  const receipt = /** @type {any} */ (await call('branch_publish', { branchId, factIds }));
+  const receipt = (await call('branch_publish', { branchId, factIds }));
   assert.deepEqual(receipt.operations.map(item => item.operationId), ['op-0', 'op-1']);
   assert.deepEqual(calls.slice(3), [['promote'], ['close'], ['sync']]);
   await assert.rejects(call('branch_publish', { branchId, factIds }), { code: 'branch_missing' });
@@ -52,22 +57,22 @@ test('serialize fork use and discard even after a command failed', async () => {
   await assert.rejects(call('branch_discard', { branchId }), { code: 'branch_busy' });
   deferred.reject(Error('lost'));
   await assert.rejects(pending, /lost/);
-  assert.ok(/** @type {any} */ ((await call('branch_discard', { branchId }))).discarded);
+  assert.ok(((await call('branch_discard', { branchId }))).discarded);
   assert.deepEqual(calls.slice(1), [['close']]);
 });
 
 test('process operations simulate by default and keep stable IDs on live writes', async () => {
   const { call, calls } = fixture();
   const args = { pid: 'watcher', kind: 'stdin', data: 'test' };
-  assert.equal(/** @type {any} */ ((await call('proc_deliver', args))).accepted, true);
+  assert.equal(((await call('proc_deliver', args))).accepted, true);
   assert.deepEqual(calls, [['simulate', { updates: [{ topic: 'procs', command: 'deliver', input: { command: 'deliver', arguments: args } }] }]]);
   await assert.rejects(call('proc_deliver', { ...args, preview: false }), { code: 'invalid_arguments' });
   await assert.rejects(call('proc_signal', { pid: 'watcher', signal: 'unknown' }), { code: 'invalid_arguments' });
   await assert.rejects(call('proc_signal', { pid: 'watcher', signal: 'SIGKILL', preview: 'false' }), { code: 'invalid_arguments' });
-  const result = /** @type {any} */ (await call('proc_deliver', { ...args, operationId: 'my.op', preview: false, drive: 'vfs' }));
+  const result = (await call('proc_deliver', { ...args, operationId: 'my.op', preview: false, drive: 'vfs' }));
   assert.equal(result.materialized.outcome, 'accepted');
-  assert.equal(/** @type {any} */ (calls[1][1]).operationId, 'my.op');
-  assert.equal(/** @type {any} */ (calls[1][1]).updates[1].command, 'applyFrom');
+  assert.equal(carrying(calls[1][1], 'operationId').operationId, 'my.op');
+  assert.equal(carrying(calls[1][1], 'updates').updates[1].command, 'applyFrom');
   assert.equal(calls.length, 3);
 });
 

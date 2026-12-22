@@ -8,7 +8,36 @@ export const CUSTOMIZE_REQUEST_KIND = 'customize_request';
 
 const BRANCH_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
 
-/** Derive a clean, unique proposal branch slug from a user prompt. */
+/** @param {unknown} error @returns {string | undefined} */
+const messageOf = error => /** @type {{ message?: string } | null | undefined} */ (error)?.message;
+
+/**
+ * The page owner's session, as this module uses it.
+ * @typedef {object} OwnerSession
+ * @property {{ call: (method: string, args?: readonly unknown[]) => Promise<unknown> } | null} [extensions]
+ * @property {(name: string, input: unknown, options?: { operationId?: string }) => Promise<{ materialized?: () => Promise<unknown> } | null | undefined>} [command]
+ * @property {(listener: () => void) => (() => void) | undefined} [onChange]
+ */
+/** @typedef {{ sourceCommit?: string }} BuildAttestation */
+/** A published encrypted release. @typedef {{ entry?: string, css?: string[], params?: Record<string, unknown>, treeRoot?: string, timestampMs?: number, buildAttestation?: BuildAttestation }} ReleaseRecord */
+/** What `privatePub.list` answers. @typedef {{ publicationsByGroup?: Record<string, { branches?: Record<string, { revision?: number, current?: ReleaseRecord } | undefined> } | undefined> }} Publications */
+/** What `privatePub.open` answers. @typedef {{ files?: readonly { path: string, bytes: Uint8Array | ArrayLike<number>, type?: string }[], entry?: string, css?: string[], params?: Record<string, unknown> }} OpenedRelease */
+/**
+ * A `proposal-*` branch. A public one states no revision, tree, time or attestation.
+ * @typedef {object} Proposal
+ * @property {'private' | 'public'} kind
+ * @property {string} group
+ * @property {string} branch
+ * @property {number | null} revision
+ * @property {string | null} treeRoot
+ * @property {number | null} timestampMs
+ * @property {BuildAttestation | null} buildAttestation
+ * @property {string} previewUrl
+ */
+/** An encrypted promotion also carries what `privatePub.publish` answered. @typedef {{ promoted: true, encrypted: boolean, from: string, to: string, group?: string, [published: string]: unknown }} Promotion */
+/** @typedef {{ kind: string, branch: string, baseBranch: string, prompt: string, requestedAtMs: number }} CustomizeRequest */
+
+/** Derive a clean, unique proposal branch slug from a user prompt. @param {string | null | undefined} [prompt] */
 export function proposalBranchId(prompt = '') {
   const words = String(prompt ?? '')
     .toLowerCase()
@@ -26,12 +55,15 @@ export function proposalBranchId(prompt = '') {
 /**
  * List active `proposal-*` branches across both encrypted private releases (`privatePub.list`)
  * and public published branches (`sessionBranch()`).
+ * @param {{ session?: OwnerSession | null, runtime?: Window['tendril'] | null, prefix?: string }} [options]
+ * @returns {Promise<Proposal[]>}
  */
 export async function listProposalBranches({ session = null, runtime = typeof window !== 'undefined' ? window.tendril : null, prefix = 'proposal-' } = {}) {
+  /** @type {Proposal[]} */
   const proposals = [];
   const seen = new Set();
   if (typeof session?.extensions?.call === 'function') {
-    const listed = await session.extensions.call('privatePub.list', []).catch(() => null);
+    const listed = /** @type {Publications | null} */ (await session.extensions.call('privatePub.list', []).catch(() => null));
     for (const [group, state] of Object.entries(listed?.publicationsByGroup ?? {})) {
       for (const [branch, entry] of Object.entries(state?.branches ?? {})) {
         if (!branch.startsWith(prefix) || !entry?.current) continue;
@@ -74,8 +106,9 @@ export async function listProposalBranches({ session = null, runtime = typeof wi
  * Promote a reviewed proposal branch (`proposal-*`) onto `targetBranch` (default `'main'`).
  * On encrypted pages, opens the proposal's decrypted files and republishes them on `targetBranch`
  * preserving its `buildAttestation`.
- * @param {any} session
- * @param {{ branch?: any, targetBranch?: string, group?: string }} [options]
+ * @param {OwnerSession | null | undefined} session
+ * @param {{ branch?: string, targetBranch?: string, group?: string }} [options]
+ * @returns {Promise<Promotion>}
  */
 export async function promoteProposalBranch(session, { branch, targetBranch = 'main', group = 'default' } = {}) {
   if (!branch || !BRANCH_RE.test(branch)) {
@@ -84,16 +117,16 @@ export async function promoteProposalBranch(session, { branch, targetBranch = 'm
   if (typeof session?.extensions?.call !== 'function') {
     throw Object.assign(new Error('Promoting a proposal branch requires an attached page owner session.'), { code: 'owner_required' });
   }
-  const listed = await session.extensions.call('privatePub.list', []).catch(() => null);
+  const listed = /** @type {Publications | null} */ (await session.extensions.call('privatePub.list', []).catch(() => null));
   const entry = listed?.publicationsByGroup?.[group]?.branches?.[branch]?.current ?? null;
   if (entry) {
-    const opened = await session.extensions.call('privatePub.open', [{ release: entry }]);
+    const opened = /** @type {OpenedRelease} */ (await session.extensions.call('privatePub.open', [{ release: entry }]));
     const files = (opened.files ?? []).map(f => ({
       path: f.path,
       bytes: f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(f.bytes),
       type: f.type,
     }));
-    const promoted = await session.extensions.call('privatePub.publish', [{
+    const promoted = /** @type {Record<string, unknown> | null | undefined} */ (await session.extensions.call('privatePub.publish', [{
       files,
       entry: opened.entry ?? entry.entry,
       css: opened.css ?? entry.css ?? [],
@@ -101,7 +134,7 @@ export async function promoteProposalBranch(session, { branch, targetBranch = 'm
       ...(entry.buildAttestation ? { buildAttestation: { ...entry.buildAttestation, promotedFrom: branch } } : {}),
       group,
       branch: targetBranch,
-    }]);
+    }]));
     await session.extensions.call('privatePub.unpublish', [{ group, branch }]).catch(() => {});
     return { promoted: true, encrypted: true, from: branch, to: targetBranch, group, ...promoted };
   }
@@ -112,8 +145,9 @@ export async function promoteProposalBranch(session, { branch, targetBranch = 'm
 
 /**
  * Discard / unpublish a proposal branch.
- * @param {any} session
- * @param {{ branch?: any, group?: string }} [options]
+ * @param {OwnerSession | null | undefined} session
+ * @param {{ branch?: string, group?: string }} [options]
+ * @returns {Promise<unknown>}
  */
 export async function discardProposalBranch(session, { branch, group = 'default' } = {}) {
   if (!branch || !BRANCH_RE.test(branch)) {
@@ -128,6 +162,20 @@ export async function discardProposalBranch(session, { branch, group = 'default'
 /**
  * Mount a reusable "Customize with AI" panel into `container`.
  * Works on both public and encrypted Tendrils with zero external dependencies.
+ * @param {Element | null | undefined} container
+ * @param {object} [options]
+ * @param {OwnerSession | null} [options.session]
+ * @param {Window['tendril'] | null} [options.runtime]
+ * @param {string | null} [options.targetHandle] The agent a request is addressed to.
+ * @param {((request: CustomizeRequest) => unknown) | null} [options.onSendRequest] Default: an `agentMessage`.
+ * @param {((proposal: Proposal) => unknown) | null} [options.onPreviewBranch] Default: navigate to it.
+ * @param {((proposal: Proposal) => unknown) | null} [options.onCompareBranch] Adds a Diff button.
+ * @param {((promotion: Promotion, proposal: Proposal) => unknown) | null} [options.onApproved]
+ * @param {((proposal: Proposal) => unknown) | null} [options.onDiscarded]
+ * @param {string} [options.title]
+ * @param {string} [options.placeholder]
+ * @param {boolean} [options.collapsed]
+ * @returns {{ refresh: () => Promise<Proposal[]>, unmount: () => void }}
  */
 export function mountCustomizePanel(container, {
   session = null,
@@ -142,7 +190,7 @@ export function mountCustomizePanel(container, {
   placeholder = 'Describe a UI or workflow change (e.g. "Add a Kanban board tab and CSV export")…',
   collapsed = false,
 } = {}) {
-  if (!container) return { refresh: async () => [], unmount() {} };
+  if (!container) return { refresh: async () => /** @type {Proposal[]} */ ([]), unmount() {} };
 
   const section = document.createElement('section');
   section.className = 'tendril-customize-panel';
@@ -193,7 +241,7 @@ export function mountCustomizePanel(container, {
     toggleBtn.textContent = body.hidden ? 'Expand' : 'Hide';
   });
 
-  const renderProposals = (proposals) => {
+  const renderProposals = (/** @type {Proposal[]} */ proposals) => {
     listWrap.innerHTML = '';
     if (!proposals.length) return;
     const label = document.createElement('div');
@@ -219,7 +267,7 @@ export function mountCustomizePanel(container, {
 
       const actions = document.createElement('div');
       actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
-      const mkBtn = (text, primary = false) => {
+      const mkBtn = (/** @type {string} */ text, primary = false) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.textContent = text;
@@ -260,7 +308,7 @@ export function mountCustomizePanel(container, {
           onApproved?.(res, item);
           await refresh();
         } catch (err) {
-          statusEl.textContent = `Promote failed: ${err?.message ?? err}`;
+          statusEl.textContent = `Promote failed: ${messageOf(err) ?? err}`;
         } finally {
           approveBtn.disabled = false;
         }
@@ -275,7 +323,7 @@ export function mountCustomizePanel(container, {
           onDiscarded?.(item);
           await refresh();
         } catch (err) {
-          statusEl.textContent = `Discard failed: ${err?.message ?? err}`;
+          statusEl.textContent = `Discard failed: ${messageOf(err) ?? err}`;
         } finally {
           discardBtn.disabled = false;
         }
@@ -289,8 +337,8 @@ export function mountCustomizePanel(container, {
 
   let stopped = false;
   const refresh = async () => {
-    if (stopped) return [];
-    const proposals = await listProposalBranches({ session, runtime }).catch(() => []);
+    if (stopped) return /** @type {Proposal[]} */ ([]);
+    const proposals = await listProposalBranches({ session, runtime }).catch(() => /** @type {Proposal[]} */ ([]));
     if (!stopped) renderProposals(proposals);
     return proposals;
   };
@@ -329,7 +377,7 @@ export function mountCustomizePanel(container, {
       textarea.value = '';
       statusEl.textContent = `Requested on ${branch}. Waiting for agent preview…`;
     } catch (err) {
-      statusEl.textContent = `Could not send request: ${err?.message ?? err}`;
+      statusEl.textContent = `Could not send request: ${messageOf(err) ?? err}`;
     } finally {
       submitBtn.disabled = false;
     }

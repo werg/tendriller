@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { mountReviewedMedia } from '../../docs/tutorial/shared/media/panel.mjs';
+import { fake } from './helpers/fake.mjs';
 
 function deferred() {
   let resolve, reject;
@@ -15,9 +16,10 @@ async function until(predicate) {
     await setImmediate();
   }
 }
-function panel(t, { prepareCommit, commit, capabilities = async () => ({ capabilities: {
-  camera: { available: true, permission: 'prompt' }, microphone: { available: true, permission: 'prompt' },
-} }) }) {
+/** @typedef {(filter?: readonly string[]) => Promise<{ capabilities: Record<string, { available: boolean, permission: 'granted' | 'prompt' | 'denied' | 'unknown' }> }>} Capabilities */
+function panel(t, { prepareCommit, commit, capabilities = /** @type {Capabilities} */ (async () => ({ capabilities: {
+  camera: { available: true, permission: /** @type {const} */ ('prompt') }, microphone: { available: true, permission: /** @type {const} */ ('prompt') },
+} })) }) {
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   const window = new EventTarget();
   const previousGlobals = new Map();
@@ -40,13 +42,13 @@ function panel(t, { prepareCommit, commit, capabilities = async () => ({ capabil
   };
   const callbacks = new Map();
   const runtime = { capabilities, on(name, callback) { callbacks.set(name, callback); return () => callbacks.delete(name); }, sensors: {
-    status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {},
+    status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll: () => 0,
   } };
   const container = Object.assign(new Element(), { querySelector: $, dataset: {} });
-  const controls = mountReviewedMedia({ container, runtime, session: { identity: { publicKey: 'a'.repeat(3902) + '01' } },
+  const controls = mountReviewedMedia(/** @type {Parameters<typeof mountReviewedMedia>[0]} partial DOM, runtime and session */ (fake({ container, runtime, session: { identity: { publicKey: 'a'.repeat(3902) + '01' } },
     inferenceParticipantKey: 'a'.repeat(3902) + '02', getContext: () => ({ revision: { sequence: 1 } }),
     prepareCommit, commit, onVoiceDraft() {},
-  });
+  })));
   t.after(() => {
     try { controls.close(); }
     finally {
@@ -132,8 +134,8 @@ test('an uncertain review accepts only its original durable acknowledgment, not 
 test('capability gating inspects only camera and microphone and preserves file and typed fallbacks', async t => {
   const filters = [];
   const ui = panel(t, { prepareCommit: async () => {}, commit: async () => ({}),
-    capabilities: /** @type {any} */ (async filter => { filters.push(filter); return { capabilities: {
-      camera: { available: false, permission: 'unknown' }, microphone: { available: true, permission: 'denied' },
+    capabilities: (async filter => { filters.push(filter); return { capabilities: {
+      camera: { available: false, permission: /** @type {const} */ ('unknown') }, microphone: { available: true, permission: /** @type {const} */ ('denied') },
     } }; }),
   });
   await until(() => ui.$('#media-camera').hidden);
@@ -151,7 +153,7 @@ test('failed or late capability inspection cannot enable closed controls', async
   const ui = panel(t, { prepareCommit: async () => {}, commit: async () => ({}), capabilities: () => inspected.promise });
   assert.equal(ui.$('#media-camera').disabled, true); assert.equal(ui.$('#media-file').disabled, false);
   ui.controls.close();
-  inspected.resolve({ capabilities: { camera: { available: true, permission: 'granted' }, microphone: { available: true, permission: 'granted' } } });
+  inspected.resolve({ capabilities: { camera: { available: true, permission: /** @type {const} */ ('granted') }, microphone: { available: true, permission: /** @type {const} */ ('granted') } } });
   await setImmediate(); assert.equal(ui.$('#media-camera').disabled, true);
 });
 
@@ -159,13 +161,13 @@ test('failed or late capability inspection cannot enable closed controls', async
 test('permission refresh updates task-relevant routes and late capability responses cannot reopen closed controls', async t => {
   const late = deferred(); let call = 0;
   const ui = panel(t, { prepareCommit: async () => {}, commit: async () => {}, capabilities: async () => {
-    if (++call === 1) return { capabilities: { camera: { available: true, permission: 'denied' }, microphone: { available: false } } };
+    if (++call === 1) return { capabilities: { camera: { available: true, permission: /** @type {const} */ ('denied') }, microphone: { available: false } } };
     return late.promise;
   } });
   await until(() => ui.$('#voice-start').hidden);
   assert.equal(ui.$('#media-camera').disabled, true);
   ui.emit('capabilities'); ui.controls.close();
-  late.resolve({ capabilities: { camera: { available: true, permission: 'granted' }, microphone: { available: true } } });
+  late.resolve({ capabilities: { camera: { available: true, permission: /** @type {const} */ ('granted') }, microphone: { available: true } } });
   await setImmediate();
   assert.equal(ui.$('#media-camera').disabled, true);
   assert.equal(ui.$('#voice-start').hidden, true);
@@ -176,8 +178,8 @@ test('voice status recovers from checking text once microphone capability is ava
   const ui = panel(t, { prepareCommit: async () => {}, commit: async () => ({}), capabilities: () => pending.promise });
   assert.match(ui.$('#voice-status').textContent, /Checking for a microphone/);
   pending.resolve({ capabilities: {
-    camera: { available: true, permission: 'prompt' },
-    microphone: { available: true, permission: 'prompt' },
+    camera: { available: true, permission: /** @type {const} */ ('prompt') },
+    microphone: { available: true, permission: /** @type {const} */ ('prompt') },
   } });
   await until(() => !ui.$('#voice-start').disabled);
   assert.doesNotMatch(ui.$('#voice-status').textContent, /Checking for a microphone/);
@@ -185,7 +187,7 @@ test('voice status recovers from checking text once microphone capability is ava
 
 
 test('inference diagnostics expose only a phase and detach when the panel closes', t => {
-  const { container, controls } = panel(t, /** @type {any} */ ({ async commit() {} }));
+  const { container, controls } = panel(t, fake({ async commit() {} }));
   const samplePhase = () => container.dispatchEvent(new Event('tendril:inference-phase'));
   assert.deepEqual(container.dataset, {});
   samplePhase();

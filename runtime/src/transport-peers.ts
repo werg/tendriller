@@ -3,6 +3,8 @@ import type { TransportPeerDescription } from '../../contract/transport-diagnost
 /** The subset of the owner's signed admission state (`@tendriller/core/admission`) used to name links. */
 export interface AdmissionMembers {
   readonly accounts?: readonly string[];
+  /** Who opens the page without an invite: `private`, or a level that lets anyone read. */
+  readonly access?: string;
   readonly members: readonly {
     readonly publicKey: string; readonly self?: boolean; readonly via?: string; readonly subject?: string;
     readonly label?: string; readonly accountId?: string; readonly administrator?: boolean; readonly email?: string | null; readonly activation?: bigint | number | string;

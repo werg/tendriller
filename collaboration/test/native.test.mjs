@@ -2,6 +2,7 @@
 // process owns the signer and the page's store; authenticated terminals attach to it, each in its
 // own operation namespace; crashes release the fence to a successor that resumes the same signer
 // and stored writes; bindings are revoked and rotated independently.
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { lstat, readFile, chmod, mkdir, writeFile } from 'node:fs/promises';
@@ -16,10 +17,20 @@ import { openLogOwner, preparePage } from './native-fixture.mjs';
 import { tempDir } from '../../scripts/test/helpers/temp-dir.mjs';
 
 // native.d.mts does not declare the module's own connector
-const { connectPageOwner } = /** @type {any} */ (await import('../../session/native.mjs'));
+const { connectPageOwner } = (await import('../../session/native.mjs'));
 
 const nativeModule = new URL('../../session/native.mjs', import.meta.url).href;
 const fixtureModule = new URL('./native-fixture.mjs', import.meta.url).href;
+
+/** The session as the fixture's definition binds it.
+ * @typedef {import('@chronolog/peer-session').BoundApplicationSession<import('../../session/native.mjs').PageOwnerSession, typeof import('./native-fixture.mjs').definition>} Bound */
+/** The attachment, its session asserted to have the page definition bound: the session type also covers a page without one.
+ * @template {{ session: object }} A @param {A} attached */
+const bound = attached => {
+  // The binding is a proxy, which answers reads but not `in`.
+  for (const key of ['command', 'query']) assert.equal(typeof Reflect.get(attached.session, key), 'function', `the session is bound: ${key}`);
+  return /** @type {A & { session: Bound }} */ (attached);
+};
 
 async function fixture(t) {
   const root = tempDir(t, 'native-owner-');
@@ -28,11 +39,11 @@ async function fixture(t) {
   const { applicationId, publicKeyHex } = await preparePage(pageDir);
   let opened = 0;
   const openOwner = async () => { opened++; return openLogOwner(pageDir); };
-  const attach = /** @type {(token: string, options?: {}) => Promise<any>} */ ((token, options = {}) => attachNativeSession({ directory: ownerDirectory, token, applicationId, connect: connectPageOwner, timeoutMs: 3000, ...options }));
+  const attach = async (/** @type {string} */ token, options = {}) => bound(await attachNativeSession({ directory: ownerDirectory, token, applicationId, connect: connectPageOwner, timeoutMs: 3000, ...options }));
   return { root, pageDir, ownerDirectory, deviceId: publicKeyHex, applicationId, openOwner, attach, opened: () => opened };
 }
 
-const notes = async session => (await session.query('notes', null)).value;
+const notes = async (/** @type {{ query(name: string, input: null): PromiseLike<unknown> }} */ session) => /** @type {{ value: { text: string }[] }} */ (await session.query('notes', null)).value;
 
 test('two authenticated native clients share one signer, isolate identical local operation IDs, detach and reopen', { timeout: 30_000 }, async t => {
   const f = await fixture(t), firstKey = createNativeAttachmentKey(), secondKey = createNativeAttachmentKey();
@@ -42,7 +53,7 @@ test('two authenticated native clients share one signer, isolate identical local
   assert.equal((await lstat(f.ownerDirectory)).mode & 0o777, 0o700);
   assert.equal((await lstat(supervisor.socketPath)).mode & 0o777, 0o600);
   await assert.rejects(createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner }),
-    (/** @type {any} */ error) => error.code === 'OWNER_BUSY');
+    (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'OWNER_BUSY');
   assert.equal(f.opened(), 1, 'the profile fence precedes signer/store opening');
   assert.equal(supervisor.profile.publicKey, f.deviceId);
   const [first, second] = await Promise.all([f.attach(firstKey), f.attach(secondKey)]);
@@ -114,7 +125,7 @@ process.stdout.write(JSON.stringify({deviceId:supervisor.profile.publicKey})+'\\
   });
   assert.equal(previous.deviceId, f.deviceId);
   await assert.rejects(createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner }),
-    (/** @type {any} */ error) => error.code === 'OWNER_BUSY');
+    (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'OWNER_BUSY');
   assert.equal(f.opened(), 0);
   const first = await f.attach(token); t.after(() => first.detach().catch(() => {}));
   const operation = await first.session.command('add', 'before process loss', { operationId: 'retained-across-crash' });
@@ -166,20 +177,19 @@ test('revocation and key rotation persist independently; malformed clients do no
 test('private directory and immutable profile identity are enforced before exposing a socket', async t => {
   const f = await fixture(t); await mkdir(f.ownerDirectory); await chmod(f.ownerDirectory, 0o755);
   await assert.rejects(createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner }),
-    (/** @type {any} */ error) => error.code === 'SUPERVISOR_PRIVATE_PATH_REQUIRED');
+    (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'SUPERVISOR_PRIVATE_PATH_REQUIRED');
   assert.equal(f.opened(), 0);
   await chmod(f.ownerDirectory, 0o700);
   await writeFile(join(f.ownerDirectory, 'profile.json'), JSON.stringify({ version: 1, profileId: 'retained-main', applicationId: f.applicationId, publicKey: 'ab'.repeat(32) }), { mode: 0o600 });
   await assert.rejects(createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner }),
-    (/** @type {any} */ error) => error.code === 'SUPERVISOR_PROFILE_CHANGED');
+    (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'SUPERVISOR_PROFILE_CHANGED');
 });
 
-/** @type {(id: string, calls?: any[]) => any} */
-const fakePageOwner = (id, calls = []) => {
+const fakePageOwner = (/** @type {string} */ id, calls = /** @type {string[]} */ ([])) => {
   const stop = new AbortController();
-  return { attach() {},
+  return /** @type {import('../../session/native.mjs').NativeSessionOwner} */ (fake({ attach() { return () => {}; },
     session: { applicationId: id.repeat(64).slice(0, 64), identity: { publicKey: 'b'.repeat(64) }, signal: stop.signal },
-    async close() { calls.push('closed'); } };
+    async close() { calls.push('closed'); } }));
 };
 
 test('concurrent admissions of the same page admit exactly one owner and reserve the page before profile IO', async t => {
@@ -228,7 +238,7 @@ test('one workspace socket attaches to pages that share one agent signer but kee
     assert.equal(profile.publicKey, identity.publicKeyHex);
   }
   assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']);
-  const attach = /** @type {(page: string) => Promise<any>} */ (page => attachNativeSession({ directory, token, page, applicationId: pages[page].applicationId, connect: connectPageOwner, timeoutMs: 3000 }));
+  const attach = async (/** @type {string} */ page) => bound(await attachNativeSession({ directory, token, page, applicationId: pages[page].applicationId, connect: connectPageOwner, timeoutMs: 3000 }));
   const first = await attach('aaaaaaaaaaaa'), second = await attach('bbbbbbbbbbbb');
   await (await first.session.command('add', 'first page', { operationId: 'same' })).materialized();
   assert.equal((await notes(second.session)).length, 0, 'pages never share application history');
@@ -252,11 +262,12 @@ test('an attached read larger than one frame streams under flow control instead 
   const attached = await f.attach(token); t.after(() => attached.detach());
   // 130 notes of 16,000 characters: the allNotes reply (the last 128) is ~2 MB, past one 1.1 MB frame.
   for (let i = 0; i < 130; i++) await (await attached.session.command('add', String(i % 10).repeat(16_000), { operationId: `big-${i}` })).materialized();
-  const result = await attached.session.query('allNotes', null);
+  const all = async () => /** @type {{ value: unknown[] }} */ (await attached.session.query('allNotes', null));
+  const result = await all();
   assert.equal(result.value.length, 128);
   assert.ok(JSON.stringify(result.value).length > 2_000_000, 'the reply is larger than one frame');
   // The connection is still healthy: a second large read works, and a small read interleaves behind it
-  const [again, small] = await Promise.all([attached.session.query('allNotes', null), attached.session.describe()]);
+  const [again, small] = await Promise.all([all(), attached.session.describe()]);
   assert.equal(again.value.length, 128); assert.ok(small);
 });
 

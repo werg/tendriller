@@ -3,6 +3,13 @@ import test from 'node:test';
 import { approveSqlProposal, proposeSqlBranch, sqlProposals } from '../../docs/tutorial/shared/helpers/proposals.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
+/** The proposal of a branch that changed something.
+ * @param {Awaited<ReturnType<typeof proposeSqlBranch>>} result */
+function made(result) {
+  assert.ok(result.empty === false, 'the branch changed nothing');
+  return result;
+}
+
 /**
  * A page session that writes and reads `topic:name` commands and queries, as the review helper
  * names them, through the page log's topic writes and queries.
@@ -36,8 +43,8 @@ async function fixture(t, requiredApprovals = 1) {
   const migrated = await migration.materialized();
   assert.equal(migrated.outcome, 'accepted', migrated.rejectionCode);
   await (await first.command('db:exec', { sql: "INSERT INTO stock(id,qty) VALUES ('one',1)" })).materialized();
-  const proposal = () => proposeSqlBranch(first, { sqlTopic: 'db', title: 'Update reviewed stock',
-    mutate(branch) { branch.exec("UPDATE stock SET qty = 2 WHERE id = 'one'"); } });
+  const proposal = async () => made(await proposeSqlBranch(first, { sqlTopic: 'db', title: 'Update reviewed stock',
+    mutate(branch) { branch.exec("UPDATE stock SET qty = 2 WHERE id = 'one'"); } }));
   const quantity = async session => (await session.query('db:sql', { sql: "SELECT qty FROM stock WHERE id='one'" })).value.rows[0][0];
   const item = async (session, id) => (await session.query('proposals:item', { id })).value;
   return { first, second, proposal, quantity, item, sync: () => host.syncAll() };
@@ -121,8 +128,8 @@ test('the inventory starter composes reviewed SQL with its pinned domain and RLS
   const command = async (name, input) => (await session.command(`inventory:${name}`, input)).materialized();
   assert.equal((await command('initialize', null)).outcome, 'accepted');
   assert.equal((await command('addBin', { id: 'reviewed', units: 5 })).outcome, 'accepted');
-  const proposed = await proposeSqlBranch(session, { sqlTopic: 'inventory', title: 'Review stock',
-    mutate(branch) { branch.exec("UPDATE inventory SET units = 6 WHERE id = 'reviewed'"); } });
+  const proposed = made(await proposeSqlBranch(session, { sqlTopic: 'inventory', title: 'Review stock',
+    mutate(branch) { branch.exec("UPDATE inventory SET units = 6 WHERE id = 'reviewed'"); } }));
   const applied = await approveSqlProposal(session, { id: proposed.id });
   assert.equal(applied.applied, true);
   const inventory = await session.query('inventory', { query: 'inventory', arguments: null });
@@ -139,8 +146,8 @@ test('an approval lands though another proposal entered the queue after the revi
   const proposal = await f.proposal();
   await f.sync();
   // The other device posts a proposal of its own; the reviewer's device has not seen it
-  const other = await proposeSqlBranch(f.second, { sqlTopic: 'db', title: 'Another change',
-    mutate(branch) { branch.exec("INSERT INTO stock(id,qty) VALUES ('two',1)"); } });
+  const other = made(await proposeSqlBranch(f.second, { sqlTopic: 'db', title: 'Another change',
+    mutate(branch) { branch.exec("INSERT INTO stock(id,qty) VALUES ('two',1)"); } }));
   await f.second.sync();
   assert.equal(await f.item(f.first, other.id), null, 'the reviewer has not seen the other proposal');
   const applied = await approveSqlProposal(f.first, { id: proposal.id });

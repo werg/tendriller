@@ -1,0 +1,206 @@
+// The types of session/tunnel.mjs, which exports each of them under the same name.
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
+import type { KeyEnvelope } from '../contract/key-envelope.mjs';
+import type { LogSignal } from './page-session.mjs';
+
+/** A signal as the tunnel reads it. Chronolog names no expiry on a received one: an announcement then lives 25 s. */
+export type TunnelSignal = Pick<LogSignal, 'payload' | 'authorId'> & { readonly expiresAtMs?: number; readonly ttlMs?: number };
+/** What a tunnel needs of a session: a page session, or the log session itself. */
+export interface TunnelSession {
+  readonly signals: {
+    send(topic: string, payload: unknown, options?: { readonly ttlMs?: number; readonly signal?: AbortSignal }): Promise<unknown>;
+    subscribe(options: { readonly topics: readonly string[]; readonly signal?: AbortSignal }): AsyncIterable<TunnelSignal>;
+  };
+  readonly signal?: AbortSignal;
+  readonly applicationId?: string;
+  readonly identity?: { readonly publicKey?: string };
+  readonly publicKeyHex?: string;
+  can?(...query: Parameters<LogApplicationSession['can']>): boolean | Promise<boolean>;
+}
+
+export interface LoopbackTarget {
+  readonly host: string;
+  readonly port: number;
+  readonly protocol: 'http' | 'https';
+  readonly httpOrigin: string;
+  readonly wsOrigin: string;
+}
+
+/** Headers in any form `fetch` takes them. */
+export type TunnelHeaders = Headers | readonly (readonly [string, string])[] | Readonly<Record<string, string>>;
+
+/** What a tunnel's host announces of it. */
+export interface TunnelAnnouncement {
+  readonly relayKey: string;
+  readonly tunnelId: string;
+  readonly title: string;
+  readonly port: number;
+  readonly protocol: 'http' | 'https';
+  readonly basePath: string;
+  readonly wsSupported: boolean;
+  readonly allowReaders: boolean;
+  readonly machineId?: string;
+  readonly hostname?: string;
+  readonly handle?: string;
+  readonly sessionId?: string;
+  readonly startedAt: number;
+  readonly status: 'online' | 'offline';
+  readonly updatedAt: number;
+}
+export interface TunnelDescriptor {
+  readonly key: string;
+  readonly relayKey: string | null;
+  readonly tunnelId: string;
+  readonly peer: string;
+  readonly title: string;
+  readonly port: number | null;
+  readonly protocol: 'http' | 'https';
+  readonly basePath: string;
+  readonly wsSupported: boolean;
+  readonly allowReaders: boolean;
+  readonly machineId: string | null;
+  readonly hostname: string | null;
+  readonly handle: string | null;
+  readonly sessionId: string | null;
+  readonly startedAt: number;
+  readonly updatedAt: number;
+  readonly expiresAt: number;
+}
+
+/** A served request, for `onRequest`. */
+export interface TunnelRequestInfo {
+  readonly method: string;
+  readonly path: string;
+  readonly status: number;
+  readonly bytes?: number;
+  readonly error?: string;
+  readonly durationMs: number;
+  readonly authorId: string;
+}
+export interface ServeLocalTunnelOptions {
+  readonly tunnelId?: string;
+  readonly port: number;
+  readonly host?: string;
+  readonly protocol?: 'http' | 'https';
+  readonly title?: string;
+  readonly basePath?: string;
+  readonly allowReaders?: boolean;
+  /**
+   * Name a lowercase `x-…` request header the tunnel sets to the authenticated requester's author id
+   * on every proxied HTTP request and WebSocket open, replacing any value the client sent. The local
+   * server can then serve each participant their own view. WebSocket opens use the init form
+   * `new WebSocketImpl(url, { protocols, headers })`, which Node's WebSocket accepts.
+   */
+  readonly authorHeader?: string | null;
+  readonly handle?: string | null;
+  readonly sessionId?: string | null;
+  readonly machineId?: string | null;
+  readonly hostname?: string | null;
+  readonly maxRequestBytes?: number;
+  readonly maxResponseBytes?: number;
+  readonly requestTimeoutMs?: number;
+  readonly announceIntervalMs?: number;
+  readonly announceTtlMs?: number;
+  readonly fetchImpl?: typeof fetch;
+  readonly WebSocketImpl?: typeof WebSocket;
+  readonly signal?: AbortSignal;
+  readonly onRequest?: (info: TunnelRequestInfo) => void;
+}
+export interface ServedLocalTunnel {
+  readonly tunnelId: string;
+  readonly target: LoopbackTarget;
+  close(): Promise<void>;
+  readonly done: Promise<unknown>;
+}
+
+export interface TunneledRequest {
+  readonly method?: string;
+  readonly path?: string;
+  readonly headers?: TunnelHeaders;
+  readonly body?: Uint8Array | ArrayBuffer | string | null;
+  readonly signal?: AbortSignal;
+}
+export interface TunneledResponse {
+  readonly status: number;
+  readonly headers: readonly (readonly [string, string])[];
+  readonly body: Uint8Array;
+  readonly error?: string;
+  readonly transport: 'signals';
+  readonly latencyMs: number;
+}
+export interface TunnelWebSocketHandlers {
+  readonly onOpen?: (info: { protocol: string }) => void;
+  readonly onMessage?: (message: { data: string | Uint8Array; binary: boolean }) => void;
+  readonly onClose?: (info: { code: number; reason: string }) => void;
+  readonly onError?: (message: string) => void;
+}
+export interface TunnelWebSocketHandle {
+  readonly id: string;
+  send(data: string | Uint8Array | ArrayBuffer): Promise<void>;
+  close(code?: number, reason?: string): Promise<void>;
+}
+export interface TunnelClientOptions {
+  readonly tunnelId?: string;
+  readonly peer?: string | null;
+  readonly relayKey?: string | null;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+export interface TunnelClient {
+  readonly tunnelId: string;
+  readonly peer: string | null;
+  fetch(request?: TunneledRequest): Promise<TunneledResponse>;
+  openWebSocket(path: string, protocols?: readonly string[], handlers?: TunnelWebSocketHandlers): TunnelWebSocketHandle;
+  stats(): { transport: 'signals'; latencyMs: number | null; openWebSockets: number; inFlightHttp: number };
+  close(): void;
+  readonly done: Promise<unknown>;
+}
+export interface WatchTunnelsOptions {
+  readonly onChange?: (tunnels: TunnelDescriptor[]) => void;
+  readonly signal?: AbortSignal;
+  readonly tunnelId?: string | null;
+  readonly peer?: string | null;
+}
+export interface TunnelWatcher {
+  list(): TunnelDescriptor[];
+  get(tunnelId: string): TunnelDescriptor | null;
+  close(): void;
+  readonly done: Promise<unknown>;
+}
+
+/**
+ * The header of a tunnel frame, its body beside it: a slice (`i` of `n`) of a request or a
+ * response, or a WebSocket event (`t`) one way (`dir`).
+ */
+export interface TunnelFrameHeader {
+  readonly id?: string;
+  readonly tid?: string;
+  readonly i?: number;
+  readonly n?: number;
+  readonly method?: string;
+  readonly path?: string;
+  readonly headers?: Exclude<TunnelHeaders, Headers>;
+  readonly status?: number;
+  readonly error?: string;
+  readonly dir?: 'c2h' | 'h2c';
+  readonly t?: 'open' | 'opened' | 'msg' | 'error' | 'close';
+  readonly protocols?: readonly string[];
+  readonly protocol?: string;
+  /** A message: `bin` bytes, `textBin` text as UTF-8 bytes, or the text itself; `b` is base64. */
+  readonly bin?: boolean;
+  readonly textBin?: boolean;
+  readonly text?: string;
+  readonly b?: string;
+  readonly message?: string;
+  readonly code?: number;
+  readonly reason?: string;
+}
+/** A sealed frame on a signal: `to` and `toKey` are fingerprints, `fromKey` the sender's endpoint key. */
+export interface TunnelPacket {
+  readonly v: 1;
+  readonly tid: string;
+  readonly to: string;
+  readonly fromKey: string;
+  readonly toKey: string;
+  readonly envelope: KeyEnvelope;
+}

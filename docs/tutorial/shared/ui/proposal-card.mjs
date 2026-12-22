@@ -3,6 +3,11 @@ import { approveSqlProposal, dismissSqlProposal } from '../helpers/proposals.mjs
 import { adoptDesign, el, icon, badge, toast, timeAgo } from './design.mjs';
 import { useStyle } from './foundation.mjs';
 
+/** @typedef {{ table: string, inserted?: readonly unknown[], updated?: readonly { key?: unknown, after?: unknown }[], deleted?: readonly unknown[] }} TableDiff */
+/** @typedef {{ totalChanges: number, inserted: number, updated: number, deleted: number, tables?: readonly (string | { table: string })[] }} ChangeSummary */
+/** A queued proposal, as the workflow's `list` query gives it. @typedef {{ id: string, title?: string, author?: string, proposer?: string, createdAtMs?: number, at?: number, payload?: { summary?: ChangeSummary, diff?: { tables?: readonly TableDiff[] }, author?: string, createdAtMs?: number } }} ProposalItem */
+/** What approving or dismissing answered. @typedef {{ applied?: boolean, approvalPending?: boolean, conflictRecorded?: boolean, dismissed?: boolean, reason?: string | null }} ProposalResult */
+
 const STYLE = `
 .tendril-proposal-card [hidden],.tendril-proposal-card[hidden]{display:none!important}
 .tendril-proposal-card,.tendril-proposal-card *{box-sizing:border-box}
@@ -22,18 +27,19 @@ const STYLE = `
 .tendril-proposal-actions [role=status]{font-size:.86rem;color:var(--ds-muted)}
 `;
 
-const humanKey = key => String(key).replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+const humanKey = (/** @type {unknown} */ key) => String(key).replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+/** @type {(value: unknown) => string} */
 const humanValue = value => value === null || value === undefined ? '—' : typeof value === 'object' ? (Array.isArray(value) ? value.map(humanValue).join(', ') : Object.entries(value).map(([k, v]) => `${humanKey(k)} ${humanValue(v)}`).join(', ')) : String(value);
 /** One row as "Name: value · Name: value", leading with its most identifying field. */
-const describeRow = row => !row || typeof row !== 'object' ? humanValue(row)
+const describeRow = (/** @type {unknown} */ row) => !row || typeof row !== 'object' ? humanValue(row)
   : Object.entries(row).slice(0, 6).map(([k, v]) => `${humanKey(k)}: ${humanValue(v)}`).join(' · ') + (Object.keys(row).length > 6 ? ' · …' : '');
 
 /**
  * Render a reviewable proposal card showing plain-English change counts, an expandable
  * readable list of what would change, and one-tap Approve / Dismiss.
- * @param {any} session
- * @param {any} item
- * @param {{ workflowTopic?: string, onResolved?: any }} [options]
+ * @param {import('@tendriller/core/page-session').PageSession} session
+ * @param {ProposalItem} item
+ * @param {{ workflowTopic?: string, onResolved?: (result: ProposalResult) => unknown }} [options]
  */
 export function renderProposalCard(session, item, { workflowTopic = 'proposals', onResolved } = {}) {
   adoptDesign(document, { page: false });
@@ -52,7 +58,7 @@ export function renderProposalCard(session, item, { workflowTopic = 'proposals',
     summary.deleted ? badge(`${summary.deleted} removed`, 'danger') : null);
 
   const list = el('ul');
-  const line = (change, mark, table, text) => list.append(el('li', { dataset: { change } }, el('span.mark', mark), el('span', el('small', `${humanKey(table)} · `), text)));
+  const line = (/** @type {'add' | 'update' | 'remove'} */ change, /** @type {string} */ mark, /** @type {string} */ table, /** @type {string} */ text) => list.append(el('li', { dataset: { change } }, el('span.mark', mark), el('span', el('small', `${humanKey(table)} · `), text)));
   for (const tbl of item?.payload?.diff?.tables ?? []) {
     for (const row of tbl.inserted ?? []) line('add', '+', tbl.table, describeRow(row));
     for (const upd of tbl.updated ?? []) line('update', '~', tbl.table, upd.after ? describeRow(upd.after) : `${describeRow(upd.key)} updated`);
@@ -63,7 +69,7 @@ export function renderProposalCard(session, item, { workflowTopic = 'proposals',
   const status = el('span', { role: 'status' });
   const approveBtn = el('button.ds-btn.sm', { type: 'button' }, icon('check'), 'Approve & apply');
   const dismissBtn = el('button.ds-btn.ghost.sm', { type: 'button' }, 'Dismiss');
-  const busy = value => { approveBtn.disabled = value; dismissBtn.disabled = value; };
+  const busy = (/** @type {boolean} */ value) => { approveBtn.disabled = value; dismissBtn.disabled = value; };
   approveBtn.addEventListener('click', async () => {
     busy(true); status.textContent = 'Applying…';
     try {

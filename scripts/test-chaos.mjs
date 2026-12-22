@@ -100,8 +100,8 @@ if (config.network) {
   const candidate = createFaults();
   try { await candidate.restoreUdp(); faults = candidate; }
   catch (error) {
-    console.log(`chaos: --network requested but the Docker network lab is unavailable (${error.message}); packet-fault actions are disabled.`);
-    limits.push(`Network faults requested but unavailable: ${error.message}`);
+    console.log(`chaos: --network requested but the Docker network lab is unavailable (${/** @type {Error} */ (error).message}); packet-fault actions are disabled.`);
+    limits.push(`Network faults requested but unavailable: ${/** @type {Error} */ (error).message}`);
     config.network = false;
   }
 }
@@ -240,7 +240,7 @@ try {
         }
         return false;
       } catch (error) {
-        console.log(`chaos shrink trial ${trial} errored: ${error.message}`);
+        console.log(`chaos shrink trial ${trial} errored: ${/** @type {Error} */ (error).message}`);
         return false;
       } finally { Object.assign(config, savedConfig); }
     }, { budget: positive('shrink-budget', values['shrink-budget']),

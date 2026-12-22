@@ -62,6 +62,7 @@ const STYLES = `
 @media(max-width:720px){.tp-seg{display:none}.tp-frame{height:440px}}
 `;
 
+/** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [cls] @param {string | null} [text] */
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -69,12 +70,40 @@ const el = (tag, cls, text) => {
   return n;
 };
 
+/** @typedef {import('@tendriller/core/tunnel').TunnelSession} TunnelSession */
+/** @typedef {import('@tendriller/core/tunnel').TunnelDescriptor} TunnelDescriptor */
+/** A tunnel as `watchTunnels` lists it, or one a page names itself. @typedef {Partial<TunnelDescriptor> & Pick<TunnelDescriptor, 'tunnelId'>} PreviewTunnel */
+/** A runtime or console error the preview captured. @typedef {{ kind?: string, path?: string, message?: string, detail?: string }} PreviewError */
+/** What "Send to agent" passes on. @typedef {{ tunnel: PreviewTunnel | null, path: string, errors: PreviewError[], markdown: string }} PreviewReport */
+/**
+ * @typedef {object} PreviewOptions
+ * @property {PreviewTunnel | null} [tunnel]
+ * @property {readonly PreviewTunnel[] | null} [tunnels]
+ * @property {string | null} [previewOrigin]
+ * @property {string} [initialPath]
+ * @property {'bridge' | 'direct'} [mode]
+ * @property {string} [emptyCommand]
+ * @property {string | null} [targetHandle]
+ * @property {((report: PreviewReport) => unknown) | null} [onSendToAgent]
+ * @property {((tunnel: PreviewTunnel) => unknown) | null} [onSelectTunnel]
+ * @property {((path: string) => unknown) | null} [onNavigate]
+ * @property {(() => unknown) | null} [onSnapshotFallback]
+ */
+/**
+ * What the preview origin's bridge page sends; the fields beside `t` depend on it.
+ * @typedef {PreviewError & { t: string, id: string, method?: string, headers?: readonly (readonly [string, string])[], body?: Uint8Array | ArrayBuffer | null, protocols?: readonly string[], data?: string | Uint8Array | ArrayBuffer, code?: number, reason?: string, path: string }} BridgeMessage
+ */
+
 /**
  * Mount a responsive, E2EE live local webapp preview inside any Tendril page.
  *
  * Uses an isolated `preview-<id>.<domain>` sandbox origin + Service Worker bridge by default
  * (zero cookie/IndexedDB sharing, full `/` root paths, and live WebSocket/HMR tunneling).
  * Set `mode: 'direct'` for single-origin / test fixtures without a separate preview origin.
+ *
+ * @param {HTMLElement} container
+ * @param {TunnelSession} session
+ * @param {PreviewOptions} [options]
  */
 export function mountTunnelPreview(container, session, {
   tunnel = null,
@@ -93,13 +122,13 @@ export function mountTunnelPreview(container, session, {
   let currentTunnel = tunnel ?? activeTunnels[0] ?? null;
   let currentPath = sanitizeTunnelPath(initialPath || currentTunnel?.basePath || '/');
   let viewport = 'full';
-  let consoleErrors = [];
+  let consoleErrors = /** @type {PreviewError[]} */ ([]);
   let errorsOpen = false;
-  let client = null;
-  let bridgePort = null;
-  let bridgeNonce = null;
-  let bridgeOrigin = null;
-  let openWsMap = new Map();
+  let client = /** @type {ReturnType<typeof createTunnelClient> | null} */ (null);
+  let bridgePort = /** @type {MessagePort | null} */ (null);
+  let bridgeNonce = /** @type {string | null} */ (null);
+  let bridgeOrigin = /** @type {string | null} */ (null);
+  let openWsMap = /** @type {Map<string, ReturnType<ReturnType<typeof createTunnelClient>['openWebSocket']>>} */ (new Map());
   let destroyed = false;
 
   const styleEl = document.createElement('style');
@@ -196,7 +225,7 @@ export function mountTunnelPreview(container, session, {
     }
   }
 
-  function recordError(err) {
+  function recordError(/** @type {PreviewError} */ err) {
     consoleErrors.push(err);
     if (consoleErrors.length > 50) consoleErrors.splice(0, consoleErrors.length - 50);
     renderErrors();
@@ -225,7 +254,7 @@ export function mountTunnelPreview(container, session, {
     bridgeOrigin = null;
   }
 
-  const tunnelKey = tunnel => tunnel.key ?? JSON.stringify([tunnel.peer, tunnel.tunnelId, tunnel.relayKey]);
+  const tunnelKey = (/** @type {PreviewTunnel} */ tunnel) => tunnel.key ?? JSON.stringify([tunnel.peer, tunnel.tunnelId, tunnel.relayKey]);
   function renderTunnelSelect() {
     tunnelSelect.replaceChildren();
     if (!activeTunnels.length) {
@@ -266,14 +295,16 @@ export function mountTunnelPreview(container, session, {
 
   // Direct single-origin / test mode: fetches HTML over E2EE `client.fetch()` and renders
   // inside a sandboxed `srcdoc` frame (no separate preview domain required).
-  async function loadDirectPath(path) {
-    if (!client) return;
+  async function loadDirectPath(/** @type {string} */ path) {
+    const from = client;
+    if (!from) return;
     currentPath = sanitizeTunnelPath(path);
     urlInput.value = currentPath;
     statusPill.textContent = 'Loading…';
     statusPill.dataset.tone = 'warn';
     try {
-      const res = await client.fetch({ method: 'GET', path: currentPath, headers: [['accept', 'text/html,*/*']] });
+      const res = await from.fetch({ method: 'GET', path: currentPath, headers: [['accept', 'text/html,*/*']] });
+      if (client !== from) return;
       updateStatusPill();
       const html = new TextDecoder().decode(res.body);
       // Inject lightweight console/nav tap into srcdoc frame (isolated opaque origin: allow-scripts only).
@@ -294,13 +325,15 @@ export function mountTunnelPreview(container, session, {
       iframe.srcdoc = injected;
       onNavigate?.(currentPath);
     } catch (err) {
+      // Closing a connection refuses its requests: that says nothing of the one shown now
+      if (client !== from) return;
       statusPill.textContent = 'Error';
       statusPill.dataset.tone = 'err';
-      recordError({ kind: 'tunnel', message: err.message || 'Tunnel request failed', path: currentPath });
+      recordError({ kind: 'tunnel', message: /** @type {Error} */ (err).message || 'Tunnel request failed', path: currentPath });
     }
   }
 
-  function handleWindowMessage(ev) {
+  function handleWindowMessage(/** @type {MessageEvent} */ ev) {
     if (destroyed) return;
     const d = ev.data;
     if (!d || ev.source !== iframe.contentWindow) return;
@@ -313,13 +346,13 @@ export function mountTunnelPreview(container, session, {
     }
 
     // Isolated preview origin bridge handshake (strict origin + nonce check!).
-    if (d.t === 'tendril_tunnel_ready' && bridgeOrigin && ev.origin === bridgeOrigin && d.nonce === bridgeNonce && client && !bridgePort) {
+    if (d.t === 'tendril_tunnel_ready' && bridgeOrigin && ev.origin === bridgeOrigin && d.nonce === bridgeNonce && client && currentTunnel && !bridgePort) {
       const ch = new MessageChannel();
       const port = bridgePort = ch.port1;
       const connected = client;
-      const post = (message, transfer) => { if (bridgePort === port) port.postMessage(message, transfer ?? []); };
+      const post = (/** @type {Record<string, unknown>} */ message, /** @type {Transferable[]} */ transfer = []) => { if (bridgePort === port) port.postMessage(message, transfer); };
       port.onmessage = async msgEv => {
-        const m = msgEv.data;
+        const m = /** @type {BridgeMessage | null | undefined} */ (msgEv.data);
         if (!m || bridgePort !== port) return;
         if (m.t === 'http_req') {
           try {
@@ -336,7 +369,7 @@ export function mountTunnelPreview(container, session, {
             const bodyCopy = res.body instanceof Uint8Array ? res.body.slice() : new Uint8Array(0);
             post({ t: 'http_res', id: m.id, status: res.status, headers: res.headers, body: bodyCopy }, [bodyCopy.buffer]);
           } catch (err) {
-            const errBytes = new TextEncoder().encode(err.message || 'Tunnel request failed');
+            const errBytes = new TextEncoder().encode(/** @type {Error} */ (err).message || 'Tunnel request failed');
             post({ t: 'http_res', id: m.id, status: 504, headers: [['content-type', 'text/plain; charset=utf-8']], body: errBytes }, [errBytes.buffer]);
           }
         } else if (m.t === 'ws_open') {
@@ -351,7 +384,7 @@ export function mountTunnelPreview(container, session, {
           });
           openWsMap.set(m.id, handle);
         } else if (m.t === 'ws_send') {
-          openWsMap.get(m.id)?.send(m.data);
+          openWsMap.get(m.id)?.send(/** @type {string | Uint8Array | ArrayBuffer} a `ws_send` carries it */ (m.data));
         } else if (m.t === 'ws_close') {
           const h = openWsMap.get(m.id);
           openWsMap.delete(m.id);
@@ -380,7 +413,7 @@ export function mountTunnelPreview(container, session, {
   }
   window.addEventListener('message', handleWindowMessage);
 
-  function connectTunnel(nextTunnel, nextPath = null) {
+  function connectTunnel(/** @type {PreviewTunnel | null} */ nextTunnel, /** @type {string | null} */ nextPath = null) {
     teardownConnection();
     currentTunnel = nextTunnel;
     renderTunnelSelect();
@@ -467,7 +500,7 @@ export function mountTunnelPreview(container, session, {
 
   return Object.freeze({
     /**
-     * @param {{ tunnels?: any, tunnel?: any, targetHandle?: any }} [options]
+     * @param {{ tunnels?: readonly PreviewTunnel[] | null, tunnel?: PreviewTunnel | null, targetHandle?: string | null }} [options]
      */
     update({ tunnels: nextTunnels, tunnel: nextTunnel, targetHandle: nextHandle } = {}) {
       if (nextHandle !== undefined) targetHandle = nextHandle;
@@ -479,6 +512,8 @@ export function mountTunnelPreview(container, session, {
       renderTunnelSelect();
       renderErrors();
       if (!preferred && currentTunnel) {
+        // Forget it, so the pill reads offline and the same tunnel reconnects when it is back
+        currentTunnel = null;
         renderOffline();
       } else if (preferred && (!currentTunnel || tunnelKey(preferred) !== tunnelKey(currentTunnel))) {
         connectTunnel(preferred);
@@ -486,7 +521,7 @@ export function mountTunnelPreview(container, session, {
         updateStatusPill();
       }
     },
-    navigate(path) {
+    navigate(/** @type {string} */ path) {
       const clean = sanitizeTunnelPath(path);
       currentPath = clean;
       urlInput.value = clean;

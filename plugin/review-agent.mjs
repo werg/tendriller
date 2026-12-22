@@ -8,4 +8,5 @@ export { definition, imports, topics };
 
 // The page owner never creates this browser-first page's root, membership or data key. `tendril agent run` opens it
 // once `init` writes its initialization record and waits until an online member admits it from its signed host grant.
+/** @param {Parameters<typeof openNativePage>[0]} context */
 export const openPage = context => openNativePage(context, { definition, imports, topics });

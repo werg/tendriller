@@ -28,6 +28,27 @@ import { connectLogService, delegationViewRoot, parseDelegationViewEntries } fro
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, registersOf, setGrant, signedInRoleOf } from './log-grants.mjs';
 
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').Caught} Caught */
+/** @typedef {import('@chronolog/peer-session/log-service').LogServiceApi} LogServiceApi */
+/** @typedef {import('@chronolog/peer-session/log-service').DelegationGrant} DelegationGrant */
+/** @typedef {Awaited<ReturnType<LogServiceApi['readExportedView']>>} ExportedViewPage */
+/** @typedef {Pick<LogServiceApi, 'readExportedView'>} DelegationReader What reading a published cut needs of a log service. */
+/** @typedef {'home' | 'roster'} FollowedAlias The imports a page follows: Home's list and its team's roster. */
+/** @typedef {{ readonly cutTimeMs: number, readonly grants: DelegationGrant[] }} DelegationCut */
+/** @typedef {{ readonly published: boolean, readonly cutTimeMs: number | null }} DelegationPublication */
+/**
+ * What setting a page to follow a source did: `pending` before the source published its view, `off`
+ * when the page's owner turned following off.
+ * @typedef {{ readonly following?: boolean, readonly cutTimeMs?: number, readonly pending?: true, readonly off?: true }} DelegationOutcome
+ */
+/**
+ * @typedef {object} DelegateOptions
+ * @property {LogServiceApi | null} [source] The route to the source's log.
+ * @property {string} [maxRole] The highest role its list may give here.
+ * @property {boolean} [force] Follow again though the page's owner turned following off.
+ */
+
 /** The alias a page log imports Home's delegation view under. */
 export const HOME_DELEGATION_ALIAS = 'home';
 /** The view Home publishes its people's page roles as. */
@@ -40,7 +61,10 @@ export const ROSTER_DELEGATION_VIEW = 'roster';
 export const ROSTER_DELEGATION_MAX_ROLE = 'admin';
 /** The highest role a page lets Home give, unless the owner caps it lower. */
 export const HOME_DELEGATION_MAX_ROLE = 'admin';
-/** The two sources a page follows: Home's own list and its team's roster. */
+/**
+ * The two sources a page follows: Home's own list and its team's roster.
+ * @type {Readonly<Record<FollowedAlias, { readonly view: string, readonly max: string }>>}
+ */
 const FOLLOWED = Object.freeze({
   [HOME_DELEGATION_ALIAS]: { view: HOME_DELEGATION_VIEW, max: HOME_DELEGATION_MAX_ROLE },
   [ROSTER_DELEGATION_ALIAS]: { view: ROSTER_DELEGATION_VIEW, max: ROSTER_DELEGATION_MAX_ROLE },
@@ -49,13 +73,17 @@ const FOLLOWED = Object.freeze({
  * The role a person holds on each linked page, from their role on Home. A delegation never gives
  * `owner`: the owner's account is an administrator on its pages through Home (its page devices that
  * created the page stay owners there).
+ * @type {Readonly<Record<string, string>>}
  */
 export const PAGE_ROLE_OF = Object.freeze({ owner: 'admin', admin: 'admin', writer: 'writer', reader: 'reader' });
+/** @type {FollowedAlias[]} */
+const FOLLOWED_ALIASES = [HOME_DELEGATION_ALIAS, ROSTER_DELEGATION_ALIAS];
 /** Entries one delegation view holds at most (Chronolog's `MAX_DELEGATION_GRANTS`). */
 export const MAX_HOME_GRANTS = 100_000;
+/** @type {Record<string, number>} */
 const ROLE_RANK = { admin: 3, 'courier': 2, writer: 1, reader: 0 };
 const DELEGABLE = new Set(Object.keys(ROLE_RANK));
-const refused = (code, message) => Object.assign(new Error(message), { code });
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(new Error(message), { code });
 
 /**
  * The grants of Home's view, from Home's roster (`homeRoster`): one per person's account that
@@ -63,34 +91,41 @@ const refused = (code, message) => Object.assign(new Error(message), { code });
  * maps to on pages. Keyrings, agents and devices without an account are left out (a page device
  * has its own key on each page origin, so an account is what a page can recognize). Beyond
  * `MAX_HOME_GRANTS` the strongest roles are kept.
+ * @param {{ readonly accounts?: readonly import('./log-home.mjs').HomeRosterAccount[] } | null | undefined} roster
  */
 export function homeDelegationGrants(roster) {
-  const grants = (roster?.accounts ?? []).flatMap(a => (a.accountId && a.source === 'home' && DELEGABLE.has(a.pageRole) ? [{ accountId: a.accountId, role: a.pageRole }] : []));
+  const grants = (roster?.accounts ?? []).flatMap(a => (a.accountId && a.source === 'home' && a.pageRole !== null && DELEGABLE.has(a.pageRole) ? [{ accountId: a.accountId, role: a.pageRole }] : []));
   grants.sort((a, b) => (ROLE_RANK[b.role] - ROLE_RANK[a.role]) || (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0));
   return grants.slice(0, MAX_HOME_GRANTS).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
 }
 
 // --- Reading a published cut (Chronolog's `parseDelegationViewEntries` checks each entry is canonical) ---
 
-/** The grants of an exported cut (`readExportedView`), in key order: `{ accountId | deviceHex, role, expiresAtMs? }`. */
+/**
+ * The grants of an exported cut (`readExportedView`), in key order: `{ accountId | deviceHex, role, expiresAtMs? }`.
+ * @param {Partial<Pick<ExportedViewPage, 'entries'>> | null | undefined} cut
+ */
 export function cutGrants(cut) {
   try {
-    return parseDelegationViewEntries(cut?.entries ?? []);
-  } catch (error) {
+    // A removal (`value` null) is refused with everything else that is not a grant
+    return parseDelegationViewEntries(/** @type {Parameters<typeof parseDelegationViewEntries>[0]} */ (cut?.entries ?? []));
+  } catch (caught) {
+    const error = /** @type {Caught} */ (caught);
     throw refused('HOME_DELEGATION_VIEW_INVALID', `A delegation view holds an entry that is not a delegation grant (${String(error?.message ?? error).slice(0, 120)}).`);
   }
 }
 
-const grantKey = g => (g.accountId !== undefined ? `account:${g.accountId}` : g.deviceHex);
-const sameGrant = (a, b) => a.role === b.role && (a.expiresAtMs ?? null) === (b.expiresAtMs ?? null);
-const notFound = error => /EXPORT_VIEW_NOT_FOUND/u.test(String(error?.message ?? error));
+const grantKey = (/** @type {DelegationGrant} */ g) => (g.accountId !== undefined ? `account:${g.accountId}` : g.deviceHex);
+const sameGrant = (/** @type {DelegationGrant} */ a, /** @type {DelegationGrant} */ b) => a.role === b.role && (a.expiresAtMs ?? null) === (b.expiresAtMs ?? null);
+const messageOf = (/** @type {unknown} */ error) => String(/** @type {Caught} */ (error)?.message ?? error);
+const notFound = (/** @type {unknown} */ error) => /EXPORT_VIEW_NOT_FOUND/u.test(messageOf(error));
 
 /**
  * Every page of a view's cut (the latest, or with `since` what changed since that cutTimeMs: `value` null is a removal).
- * @param {any} host
- * @param {any} logId
- * @param {any} view
- * @param {{ since?: any }} [options]
+ * @param {DelegationReader} host
+ * @param {string} logId
+ * @param {string} view
+ * @param {{ since?: number }} [options]
  */
 async function readPages(host, logId, view, { since } = {}) {
   const extra = since !== undefined ? { since } : {};
@@ -103,7 +138,11 @@ async function readPages(host, logId, view, { since } = {}) {
   }
 }
 
-/** The latest published cut (`{ cutTimeMs, grants }`) of a log's delegation view, read whole; null before its first. */
+/**
+ * The latest published cut (`{ cutTimeMs, grants }`) of a log's delegation view, read whole; null before its first.
+ * @param {DelegationReader} host @param {string} logId @param {string} view
+ * @returns {Promise<DelegationCut | null>}
+ */
 async function readCut(host, logId, view) {
   try {
     const { cut, entries } = await readPages(host, logId, view);
@@ -114,7 +153,10 @@ async function readCut(host, logId, view) {
   }
 }
 
-/** The cutTimeMs of a log's latest cut of its delegation view (one entry read), or null before its first. */
+/**
+ * The cutTimeMs of a log's latest cut of its delegation view (one entry read), or null before its first.
+ * @param {DelegationReader} host @param {string} logId @param {string} view
+ */
 async function cutTime(host, logId, view) {
   try {
     return (await host.readExportedView(logId, view, { limit: 1 })).cutTimeMs;
@@ -124,24 +166,36 @@ async function cutTime(host, logId, view) {
   }
 }
 
-/** Home's latest published cut of its view (`{ cutTimeMs, grants }`), or null before its first. */
+/**
+ * Home's latest published cut of its view (`{ cutTimeMs, grants }`), or null before its first.
+ * @param {DelegationReader} host @param {string} homeLogId
+ */
 export function readHomeDelegation(host, homeLogId) {
   return readCut(host, homeLogId, HOME_DELEGATION_VIEW);
 }
 
-/** The cutTimeMs of Home's latest cut, or null before its first. */
+/**
+ * The cutTimeMs of Home's latest cut, or null before its first.
+ * @param {DelegationReader} host @param {string} homeLogId
+ */
 export function homeDelegationCutTime(host, homeLogId) {
   return cutTime(host, homeLogId, HOME_DELEGATION_VIEW);
 }
 
 // --- Home's side ---
 
-/** Home's view as this device last published or read it, per session: `{ cutTimeMs, grants: Map<key, grant> }`. */
+/** @typedef {{ readonly cutTimeMs: number, readonly grants: Map<string, DelegationGrant> }} KnownCut */
+/**
+ * Home's view as this device last published or read it, per session: `{ cutTimeMs, grants: Map<key, grant> }`.
+ * @type {WeakMap<LogApplicationSession, KnownCut>}
+ */
 const known = new WeakMap();
 
 /**
  * Home's latest cut as `{ cutTimeMs, grants }` (a map by grant key): what this device knew, brought up
  * to date with what changed since (another Home device may have published), else read whole.
+ * @param {LogApplicationSession} app @param {DelegationReader} host
+ * @returns {Promise<KnownCut | null>}
  */
 async function latestCut(app, host) {
   const held = known.get(app);
@@ -156,7 +210,7 @@ async function latestCut(app, host) {
       return { cutTimeMs: cut.cutTimeMs, grants };
     } catch (error) {
       // The held cut is no longer served: read the latest whole
-      if (!/EXPORT_VIEW_TIME_NOT_FOUND/u.test(String(error?.message ?? error))) throw error;
+      if (!/EXPORT_VIEW_TIME_NOT_FOUND/u.test(messageOf(error))) throw error;
     }
   }
   const cut = await readCut(host, app.logId, HOME_DELEGATION_VIEW);
@@ -168,10 +222,12 @@ async function latestCut(app, host) {
  * administrator's device): only what changed (`{ set, removed }`), so Home and every page that
  * follows it do work in proportion to the change, not to Home's list. Returns `{ published, cutTimeMs }`;
  * `cutTimeMs` is null before the first cut.
+ * @param {LogApplicationSession} app @param {readonly DelegationGrant[]} grants
+ * @returns {Promise<DelegationPublication>}
  */
 export async function publishHomeDelegation(app, grants) {
-  if (!app.can('bind')) return { published: false, cutTimeMs: null };
   const host = app.session.host;
+  if (!host || !app.can('bind')) return { published: false, cutTimeMs: null };
   const current = await latestCut(app, host);
   const wanted = new Map(grants.map(g => [grantKey(g), g]));
   const set = grants.filter(g => { const had = current?.grants.get(grantKey(g)); return !had || !sameGrant(had, g); });
@@ -191,12 +247,13 @@ export async function publishHomeDelegation(app, grants) {
  * Keep Home's view in step with its roster while Home runs: after each change of Home's log, the
  * grants `grantsOf()` computes are published if they changed (a short delay folds a burst of
  * changes into one cut). Returns `{ flush, stop }`; `flush()` publishes now.
- * @param {any} app
- * @param {any} grantsOf
- * @param {{ delayMs?: number, onError?: (...args: any[]) => any }} [options]
+ * @param {LogApplicationSession} app
+ * @param {() => DelegationGrant[]} grantsOf
+ * @param {{ delayMs?: number, onError?: (error: unknown) => void }} [options]
  */
 export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = () => {} } = {}) {
-  let timer = null, last = null, running = Promise.resolve(), stopped = false;
+  let /** @type {ReturnType<typeof setTimeout> | undefined} */ timer, /** @type {string | null} */ last = null, stopped = false;
+  let /** @type {Promise<DelegationPublication | null>} */ running = Promise.resolve(null);
   const flush = () => {
     running = running.then(async () => {
       if (stopped || !app.can('bind')) return null;
@@ -211,7 +268,7 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = ()
   };
   const schedule = () => {
     if (stopped || timer) return;
-    timer = setTimeout(() => { timer = null; void flush(); }, delayMs);
+    timer = setTimeout(() => { timer = undefined; void flush(); }, delayMs);
     timer.unref?.();
   };
   const stopChange = app.onChange(schedule);
@@ -224,37 +281,55 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = ()
 
 // --- The page's side ---
 
-/** A page's route to a log it follows through its host: `_tendril/log/home/*` (its Home) or `_tendril/log/roster/*` (its team's roster). */
+/**
+ * A page's route to a log it follows through its host: `_tendril/log/home/*` (its Home) or `_tendril/log/roster/*` (its team's roster).
+ * @param {string | URL} base @param {FollowedAlias} route @param {typeof fetch} fetcher
+ */
 function delegationSource(base, route, fetcher) {
   return connectLogService(new URL(`_tendril/log/${route}`, base).href, { fetch: (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init }), signals: false });
 }
-/** A page's route to its owner's Home log (`_tendril/log/home/*` on the page origin): `genesisOf`, `readExportedView`. */
+/**
+ * A page's route to its owner's Home log (`_tendril/log/home/*` on the page origin): `genesisOf`, `readExportedView`.
+ * @param {string | URL} base
+ */
 export function homeDelegationSource(base, fetcher = globalThis.fetch) {
   return delegationSource(base, 'home', fetcher);
 }
-/** A page's (or a team Home's) route to its team's roster log (`_tendril/log/roster/*`): the same three methods. */
+/**
+ * A page's (or a team Home's) route to its team's roster log (`_tendril/log/roster/*`): the same three methods.
+ * @param {string | URL} base
+ */
 export function rosterDelegationSource(base, fetcher = globalThis.fetch) {
   return delegationSource(base, 'roster', fetcher);
 }
 
 /** The page's delegation under `alias`, as `app.delegations()` lists it, or null. */
-const delegationOf = (app, alias, sourceLogId = null) => {
+const delegationOf = (/** @type {LogApplicationSession} */ app, /** @type {FollowedAlias} */ alias, /** @type {string | null} */ sourceLogId = null) => {
   const d = app.delegations?.().find(x => x.alias === alias) ?? null;
   return d && (sourceLogId === null || d.sourceLogId === sourceLogId) ? d : null;
 };
-/** The page's delegation to Home, or null. */
+/**
+ * The page's delegation to Home, or null.
+ * @param {LogApplicationSession} app @param {string | null} [homeLogId]
+ */
 export function homeDelegationOf(app, homeLogId = null) {
   return delegationOf(app, HOME_DELEGATION_ALIAS, homeLogId);
 }
-/** The log's delegation to its team's roster, or null. */
+/**
+ * The log's delegation to its team's roster, or null.
+ * @param {LogApplicationSession} app @param {string | null} [rosterLogId]
+ */
 export function rosterDelegationOf(app, rosterLogId = null) {
   return delegationOf(app, ROSTER_DELEGATION_ALIAS, rosterLogId);
 }
 
 /** The import the page declared under `alias` (followed or not), or null. */
-const declaredImport = (app, alias) => app.session.authority?.latest().registers.imports.get(alias) ?? null;
+const declaredImport = (/** @type {LogApplicationSession} */ app, /** @type {FollowedAlias} */ alias) => app.session.authority?.latest().registers.imports.get(alias) ?? null;
 
-/** Whether the page follows Home (and its team's roster), and as of which cut: what Home's access sheet shows. */
+/**
+ * Whether the page follows Home (and its team's roster), and as of which cut: what Home's access sheet shows.
+ * @param {LogApplicationSession} app
+ */
 export function homeFollowing(app) {
   const d = homeDelegationOf(app);
   const r = rosterDelegationOf(app);
@@ -270,9 +345,10 @@ export function homeFollowing(app) {
  * to `maxRole`. A log whose owner turned following off (the import declared, no delegation) stays
  * off unless `force`. Returns `{ following, cutTimeMs }`, `{ pending: true }` before the source
  * published its view, or null when this device cannot act.
- * @param {any} app
- * @param {any} alias
- * @param {{ sourceLogId?: any, source?: any, maxRole?: any, force?: boolean }} options
+ * @param {LogApplicationSession} app
+ * @param {FollowedAlias} alias
+ * @param {DelegateOptions & { sourceLogId?: string | null }} options
+ * @returns {Promise<DelegationOutcome | null>}
  */
 async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[alias].max, force = false }) {
   if (typeof sourceLogId !== 'string' || !/^[0-9a-f]{64}$/u.test(sourceLogId) || !source || sourceLogId === app.logId) return null;
@@ -306,23 +382,37 @@ async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[
 
 // Source roles from strongest to weakest, as a delegation maps them
 const CAPPED_ORDER = ['owner', 'admin', 'writer', 'reader'];
-/** Each source role mapped to itself, or to `max` when stronger. */
+/**
+ * Each source role mapped to itself, or to `max` when stronger.
+ * @param {string} max
+ */
 function cappedRoles(max) {
   const cap = CAPPED_ORDER.indexOf(max);
   return Object.fromEntries(CAPPED_ORDER.map((role, i) => [role, cap >= 0 && i < cap ? max : role]));
 }
 
-/** Follow Home's list (`home`): `delegateTo` Home's log (`homeLogId`), read through `source` (`homeDelegationSource`). */
+/**
+ * Follow Home's list (`home`): `delegateTo` Home's log (`homeLogId`), read through `source` (`homeDelegationSource`).
+ * @param {LogApplicationSession} app
+ * @param {DelegateOptions & { homeLogId?: string | null }} options
+ */
 export function delegateToHome(app, { homeLogId, ...options }) {
   return delegateTo(app, HOME_DELEGATION_ALIAS, { sourceLogId: homeLogId, ...options });
 }
 
-/** Follow the team's roster (`roster`): `delegateTo` the roster log (`rosterLogId`), read through `source` (`rosterDelegationSource`). */
+/**
+ * Follow the team's roster (`roster`): `delegateTo` the roster log (`rosterLogId`), read through `source` (`rosterDelegationSource`).
+ * @param {LogApplicationSession} app
+ * @param {DelegateOptions & { rosterLogId?: string | null }} options
+ */
 export function delegateToRoster(app, { rosterLogId, ...options }) {
   return delegateTo(app, ROSTER_DELEGATION_ALIAS, { sourceLogId: rosterLogId, ...options });
 }
 
-/** A person's account (not a keyring, an agent or a hosted MCP connection). */
+/**
+ * A person's account (not a keyring, an agent or a hosted MCP connection).
+ * @param {string | null | undefined} accountId
+ */
 export const PERSON_ACCOUNT = accountId => typeof accountId === 'string' && accountId !== '' && !/^(keyring|agent|mcp):/u.test(accountId);
 
 /**
@@ -330,6 +420,7 @@ export const PERSON_ACCOUNT = accountId => typeof accountId === 'string' && acco
  * device of an account the page names no other way (no account grant, not listed by a delegation,
  * no organization group, no grant of its own). Keyrings, agents and hosted accounts have grants of
  * their own.
+ * @param {LogApplicationSession} app
  */
 function signedInMembers(app) {
   const regs = registersOf(app);
@@ -342,7 +433,10 @@ function signedInMembers(app) {
     .map(m => ({ principalHex: m.principalHex, accountId: m.accountId, role }));
 }
 
-/** Take the page's `@signed-in` grant away, first granting `keep`'s devices that held their role through it that role. */
+/**
+ * Take the page's `@signed-in` grant away, first granting `keep`'s devices that held their role through it that role.
+ * @param {LogApplicationSession} app @param {{ readonly keep: boolean }} options
+ */
 async function dropSignedInGrant(app, { keep }) {
   if (signedInRoleOf(registersOf(app)) === null || !app.can('admin')) return;
   if (keep) for (const m of signedInMembers(app)) await app.grant({ subject: m.principalHex, role: m.role, target: PAGE });
@@ -356,16 +450,17 @@ async function dropSignedInGrant(app, { keep }) {
  * page names no other way hold a role again; devices of accounts the lists took out while the page
  * followed them are removed first, so what they took away stays away (their accounts may ask to
  * join again). Then signed-in devices the lists gave a role keep one through that grant.
+ * @param {LogApplicationSession} app
  */
 export async function stopFollowingHome(app) {
-  const followed = Object.keys(FOLLOWED).filter(alias => delegationOf(app, alias));
+  const followed = FOLLOWED_ALIASES.filter(alias => delegationOf(app, alias));
   if (!followed.length) return { following: false };
   const genesisRole = app.genesis.grants.find(g => g.subject === SIGNED_IN && g.target === PAGE)?.role ?? null;
   if (signedInRoleOf(registersOf(app)) === null && genesisRole !== null) {
     const regs = registersOf(app);
     const members = new Set(app.members().map(m => m.principalHex));
     for (const [principalHex, accountId] of regs?.settledJoins ?? []) {
-      if (members.has(principalHex) || regs.revoked.has(principalHex) || !PERSON_ACCOUNT(accountId) || principalHex === app.genesis.creatorPublicKeyHex) continue;
+      if (members.has(principalHex) || regs?.revoked.has(principalHex) || !PERSON_ACCOUNT(accountId) || principalHex === app.genesis.creatorPublicKeyHex) continue;
       await app.removeMember(principalHex);
     }
     await setGrant(app, SIGNED_IN, genesisRole);
@@ -374,9 +469,12 @@ export async function stopFollowingHome(app) {
   return { following: false };
 }
 
-/** Whether the page follows Home or its team's roster and a current cut lists `accountId`. */
+/**
+ * Whether the page follows Home or its team's roster and a current cut lists `accountId`.
+ * @param {LogApplicationSession} app @param {string | null | undefined} accountId
+ */
 export function homeListsAccount(app, accountId) {
-  return typeof accountId === 'string' && Object.keys(FOLLOWED).some(alias => delegationOf(app, alias)?.grants.some(g => g.accountId === accountId));
+  return typeof accountId === 'string' && FOLLOWED_ALIASES.some(alias => delegationOf(app, alias)?.grants.some(g => g.accountId === accountId));
 }
 
 /**
@@ -384,6 +482,9 @@ export function homeListsAccount(app, accountId) {
  * its team's roster), a device of an account a list names inherits (`'inherit'`: its role keeps
  * following the list); otherwise the role its request names (its invite's or its account's), else
  * `fallback` (a device nothing names would otherwise hold no role at all).
+ * @param {LogApplicationSession} app
+ * @param {{ readonly accountId?: string | null, readonly role?: string | null } | null | undefined} request
+ * @param {string} [fallback]
  */
 export function approvalRole(app, request, fallback = 'writer') {
   // A device of an account Home lists, or the page grants a role: it holds what its account holds
@@ -397,6 +498,7 @@ export function approvalRole(app, request, fallback = 'writer') {
  * nothing is written while the log is already at that cut; a move reads and writes only what
  * changed since the cut the log holds. Returns `{ cutTimeMs, moved }`, or null when the log does not
  * follow that source.
+ * @param {LogApplicationSession} app @param {FollowedAlias} alias @param {LogServiceApi} source
  */
 async function followDelegation(app, alias, source) {
   const d = delegationOf(app, alias);
@@ -407,12 +509,18 @@ async function followDelegation(app, alias, source) {
   return { cutTimeMs: moved.cutTimeMs, moved: true };
 }
 
-/** Move this page's Home delegation to Home's latest cut (`source`: `homeDelegationSource`). */
+/**
+ * Move this page's Home delegation to Home's latest cut (`source`: `homeDelegationSource`).
+ * @param {LogApplicationSession} app @param {LogServiceApi} source
+ */
 export function followHomeDelegation(app, source) {
   return followDelegation(app, HOME_DELEGATION_ALIAS, source);
 }
 
-/** Move this log's roster delegation to the roster's latest cut (`source`: `rosterDelegationSource`). */
+/**
+ * Move this log's roster delegation to the roster's latest cut (`source`: `rosterDelegationSource`).
+ * @param {LogApplicationSession} app @param {LogServiceApi} source
+ */
 export function followRosterDelegation(app, source) {
   return followDelegation(app, ROSTER_DELEGATION_ALIAS, source);
 }

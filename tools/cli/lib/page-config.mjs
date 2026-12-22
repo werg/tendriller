@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { dirname, join, posix } from 'node:path';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
-const failure = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+const failure = (/** @type {string} */ code, /** @type {string} */ message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 
 export const BOOT_HINTS_FILE = 'tendriller-boot.json';
 export const BUNDLE_RECEIPT_PATH = 'tendriller-build.json';
 
+/** @param {{ path: string, bytes: Uint8Array }[]} files @param {{ engine: unknown, version: unknown, source?: unknown }} about */
 export async function bundleReceipt(files, { engine, version, source = null }) {
   const seen = new Set([BUNDLE_RECEIPT_PATH]);
   const outputs = files.map(({ path, bytes }) => {
@@ -27,6 +28,10 @@ export async function bundleReceipt(files, { engine, version, source = null }) {
 
 // The host and the browser consume the same publication-relative boot graph.
 // Keep key order stable for pinned builds. Lazy imports stay out of both lists.
+/**
+ * @param {string[]} modules
+ * @param {{ wasm?: string[], builtins?: Record<string, string>, modules?: string[] }} [options]
+ */
 export function pageBootHints(modules, { wasm = [], builtins = {}, modules: workerModules = ['worker.mjs'] } = {}) {
   return {
     format: 'tendriller-boot/v1', document: 'index.html', configuration: 'configuration.json', modules,
@@ -41,10 +46,15 @@ const KEYED_PAGE_LINK = /\/s\/[A-Za-z0-9_-]{8,}(?:\/|$)/u;
  * Refuse a public artifact that names a keyed page link (`/s/<key>/`) or the page's own link key:
  * the published release is readable by anyone the page serves, so only the page's bare address
  * may appear. `secrets` are further strings (the page key) that may never appear anywhere.
+ *
+ * @template T
+ * @param {T} value
+ * @param {{ secrets?: unknown[], where?: string }} [options]
+ * @returns {T}
  */
 export function assertNoOwnerLinks(value, { secrets = [], where = 'configuration.json' } = {}) {
-  const keys = secrets.filter(secret => typeof secret === 'string' && secret.length >= 8);
-  const visit = (item, path) => {
+  const keys = secrets.filter(secret => typeof secret === 'string').filter(secret => secret.length >= 8);
+  const visit = (/** @type {unknown} */ item, /** @type {string} */ path) => {
     if (typeof item === 'string') {
       if (KEYED_PAGE_LINK.test(item) || keys.some(key => item.includes(key))) {
         throw failure('public_owner_link', `${where} ${path || 'value'} names a keyed page link; a public artifact may name only the page's bare address.`);
@@ -57,34 +67,34 @@ export function assertNoOwnerLinks(value, { secrets = [], where = 'configuration
 }
 
 /** The page's public address: its origin, without the `/s/<key>/` link the agent holds. */
-function barePageAddress(pageUrl) {
+function barePageAddress(/** @type {string | null | undefined} */ pageUrl) {
   return typeof pageUrl === 'string' && pageUrl ? `${new URL(pageUrl).origin}/` : pageUrl;
 }
 
 /** The page link key in `pageUrl`, if it is a keyed link. */
-function pageLinkKey(pageUrl) {
-  try { return /^\/s\/([A-Za-z0-9_-]+)\//u.exec(new URL(pageUrl).pathname)?.[1] ?? null; } catch { return null; }
+function pageLinkKey(/** @type {string | null | undefined} */ pageUrl) {
+  try { return /^\/s\/([A-Za-z0-9_-]+)\//u.exec(new URL(/** @type {string} no URL throws into the catch */ (pageUrl)).pathname)?.[1] ?? null; } catch { return null; }
 }
 
 /**
  * The page's public `configuration.json`: its identity (the bare address, never the agent's keyed
  * link), passkey offer, template and params (after `prepared.json` proves this agent prepared this
  * exact page). Refuses a configuration that names a keyed page link.
- * @param {any} context
- * @param {{ configuration?: Record<string, any>, template?: any, params?: Record<string, any> }} [options]
+ * @param {import('./workspace.mjs').PageContext} context
+ * @param {{ configuration?: Record<string, unknown>, template?: { name: string, version: unknown }, params?: Record<string, unknown> }} [options]
  */
 export async function pageConfiguration(context, { configuration = {}, template, params = {} } = {}) {
-  const prepared = await context.readPrivate('prepared.json');
+  const prepared = /** @type {{ applicationId?: string, publisherKey?: string }} */ (await context.readPrivate('prepared.json'));
   if (prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
     throw failure('page_not_prepared', 'Resume preparation for this exact workspace page first.');
   }
-  const passkey = (await context.readPrivate('passkey.json', true).catch(() => null))?.scope;
+  const passkey = /** @type {{ scope?: string } | null} */ (await context.readPrivate('passkey.json', true).catch(() => null))?.scope;
   return assertNoOwnerLinks({
     applicationId: context.page.applicationId,
     page_url: barePageAddress(context.page.pageUrl),
     serviceOrigin: context.service,
     pageId: context.page.id,
-    ...(['page', 'off'].includes(passkey) ? { passkey } : {}),
+    ...(['page', 'off'].includes(/** @type {string} */ (passkey)) ? { passkey } : {}),
     ...configuration,
     ...(template ? { template: { name: template.name, version: template.version } } : {}),
     ...(Object.keys(params).length ? { params } : {}),
@@ -93,20 +103,21 @@ export async function pageConfiguration(context, { configuration = {}, template,
 
 // Diagnostic only. Do not write measurements into a reproducible publication.
 // Count each local path once, even if the document and Worker both import it.
-export function pageStartupReport(files) {
+export function pageStartupReport(/** @type {Map<string, Uint8Array>} */ files) {
   const hints = files.get(BOOT_HINTS_FILE);
   if (!hints) return files.has('worker.mjs') ? { warnings: ['No boot hints. Check worker startup in a cold browser.'] } : undefined;
   let boot;
   try { boot = JSON.parse(decoder.decode(hints)); } catch {}
   if (boot?.format !== 'tendriller-boot/v1') return { warnings: ['Invalid boot hints. The runtime cannot start the worker early.'] };
-  const list = value => Array.isArray(value) ? value : [];
+  const list = (/** @type {unknown} */ value) => Array.isArray(value) ? value : [];
   const portable = boot.protocol === 'tendriller-page-build/v3-wasm';
   const configuration = boot.configuration ?? (portable ? 'configuration.json' : undefined);
   const paths = new Set([boot.document ?? 'index.html', configuration, portable ? boot.entry : undefined,
     ...list(boot.modules), boot.worker, ...list(boot.workerModules), ...list(boot.wasm)].filter(path => typeof path === 'string'));
   const missing = [...paths].filter(path => !files.has(path));
-  const assets = [...paths].filter(path => files.has(path)).map(path => ({ path, bytes: files.get(path).byteLength }));
+  const assets = [...paths].filter(path => files.has(path)).map(path => ({ path, bytes: /** @type {Uint8Array} */ (files.get(path)).byteLength }));
   assets.sort((a, b) => b.bytes - a.bytes);
+  /** @type {string[]} */
   const warnings = [];
   if (missing.length) warnings.push('Missing startup files: ' + missing.join(', '));
   if (!boot.worker && files.has('worker.mjs')) warnings.push('The worker can only start after the page opens it.');
@@ -119,7 +130,7 @@ export function pageStartupReport(files) {
 }
 
 /** Write built files to `output` (replacing it). */
-export async function writePageOutput(output, files) {
+export async function writePageOutput(/** @type {string} */ output, /** @type {Map<string, Uint8Array>} */ files) {
   const { mkdir, rm, writeFile } = await import('node:fs/promises');
   await rm(output, { recursive: true, force: true });
   for (const [path, bytes] of files) {
@@ -128,9 +139,9 @@ export async function writePageOutput(output, files) {
   }
 }
 
-export function guessAssetType(path) {
+export function guessAssetType(/** @type {string} */ path) {
   const ext = posix.extname(path).toLowerCase();
-  return ({
+  return /** @type {Record<string, string>} */ ({
     '.mjs': 'text/javascript; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8',
     '.css': 'text/css; charset=utf-8',

@@ -12,19 +12,30 @@
 import { bytesToHex } from './log-primitives.mjs';
 import { keyringIdentity } from '../contract/keyring.mjs';
 
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
+
 /** The scope of an invite's keyring is `invite:<inviteId>` (`keyring:invite:<inviteId>` names it). */
 export const INVITE_KEYRING_PREFIX = 'invite:';
 const HEX64 = /^[0-9a-f]{64}$/u;
-const hexBytes = hex => Uint8Array.from(hex.match(/../gu), byte => parseInt(byte, 16));
+const hexBytes = (/** @type {string} */ hex) => Uint8Array.from(hex.match(/../gu) ?? [], byte => parseInt(byte, 16));
 
-/** The invite id a keyring's scope names (`invite:<inviteId>`), else null. */
+/**
+ * The invite id a keyring's scope names (`invite:<inviteId>`), else null.
+ * @param {unknown} scope
+ */
 export function inviteOfKeyring(scope) {
   if (typeof scope !== 'string' || !scope.startsWith(INVITE_KEYRING_PREFIX)) return null;
   const id = scope.slice(INVITE_KEYRING_PREFIX.length);
   return HEX64.test(id) ? id : null;
 }
 
-/** The invite keyring's log identity, from the invite token and the page's log id; the caller wipes it. */
+/**
+ * The invite keyring's log identity, from the invite token and the page's log id; the caller wipes it.
+ * @param {string} token
+ * @param {string} logId
+ * @returns {Promise<LogPrincipalIdentity>}
+ */
 export async function inviteKeyringIdentity(token, logId) {
   if (!HEX64.test(token ?? '') || !HEX64.test(logId ?? '')) throw Object.assign(Error('This invite link is not valid'), { code: 'ADMISSION_INVITE_MALFORMED' });
   const ikm = hexBytes(token);
@@ -34,9 +45,12 @@ export async function inviteKeyringIdentity(token, logId) {
   const secret = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: hexBytes(logId), info: new TextEncoder().encode('tendriller/invite-keyring/v1') }, key, 256));
   try { return keyringIdentity(secret, logId); } finally { secret.fill(0); }
 }
-const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
+const wipe = (/** @type {LogPrincipalIdentity} */ keyring) => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
 
-/** Whether this device holds the current key of every group it belongs to (and belongs to one). */
+/**
+ * Whether this device holds the current key of every group it belongs to (and belongs to one).
+ * @param {LogApplicationSession} app
+ */
 function holdsCurrentKeys(app) {
   const groups = app.session.authority?.latest().registers.groups;
   if (!groups?.size || app.status.awaitingKeys) return false;
@@ -48,6 +62,8 @@ function holdsCurrentKeys(app) {
  * Let a new invite carry the page keys: admit its keyring (a reader, its wrap key in the same fact)
  * and seal it every epoch this device holds. Returns whether the invite carries keys: not on a
  * public page, a paranoid page, or from a device that may not admit or lacks keys.
+ * @param {LogApplicationSession} app
+ * @param {{ readonly token: string, readonly inviteId: string }} invite
  */
 export async function attachInviteKeys(app, invite) {
   if (app.admissionMode === 'approval' || !app.can('admit') || !holdsCurrentKeys(app)) return false;
@@ -58,7 +74,11 @@ export async function attachInviteKeys(app, invite) {
   } finally { wipe(keyring); }
 }
 
-/** As the invitee's device (a member now): adopt the keys sealed to the invite's keyring. Returns the keys gained. */
+/**
+ * As the invitee's device (a member now): adopt the keys sealed to the invite's keyring. Returns the keys gained.
+ * @param {LogApplicationSession} app
+ * @param {string} token
+ */
 export async function openWithInvite(app, token) {
   const keyring = await inviteKeyringIdentity(token, app.logId);
   try {
@@ -67,7 +87,11 @@ export async function openWithInvite(app, token) {
   } finally { wipe(keyring); }
 }
 
-/** The keyring members of an invite (all invite keyrings when `inviteId` is null). */
+/**
+ * The keyring members of an invite (all invite keyrings when `inviteId` is null).
+ * @param {LogApplicationSession} app
+ * @param {string | null} [inviteId]
+ */
 export async function inviteKeyrings(app, inviteId = null) {
   return (await app.members()).filter(m => {
     const of = inviteOfKeyring(m.keyringScope);
@@ -77,21 +101,30 @@ export async function inviteKeyrings(app, inviteId = null) {
 
 // A warm reopen can run housekeeping alongside an explicit revocation. Each removal
 // advances a group epoch, so read the remaining members only after the prior rotation.
+/** @type {WeakMap<LogApplicationSession, Promise<string[]>>} */
 const retirements = new WeakMap();
 
 /**
  * As an administrator device: retire the keyrings of invites that were withdrawn, expired or used
  * up (each removal rotates the page keys). Returns the keyrings removed.
+ * @param {LogApplicationSession} app
+ * @param {{ readonly now?: number }} [options]
  */
 export async function retireInviteKeyrings(app, { now = app.session.nowMs?.() ?? Date.now() } = {}) {
   return queueRetirement(app, null, now);
 }
 
+/**
+ * @param {LogApplicationSession} app
+ * @param {string} inviteId
+ */
 export function retireRevokedInvite(app, inviteId) {
   return queueRetirement(app, inviteId);
 }
 
+/** @param {LogApplicationSession} app @param {string | null} inviteId @param {number} [now] */
 async function queueRetirement(app, inviteId, now) {
+  /** @type {Promise<unknown>} */
   const prior = retirements.get(app) ?? Promise.resolve();
   const task = prior.catch(() => {}).then(() => removeKeyrings(app, inviteId, now));
   retirements.set(app, task);
@@ -99,12 +132,16 @@ async function queueRetirement(app, inviteId, now) {
   finally { if (retirements.get(app) === task) retirements.delete(app); }
 }
 
-async function removeKeyrings(app, inviteId, now) {
+/**
+ * @param {LogApplicationSession} app @param {string | null} inviteId @param {number} [now]
+ * @returns {Promise<string[]>}
+ */
+async function removeKeyrings(app, inviteId, now = Date.now()) {
   if (inviteId === null && !app.can('admit')) return [];
   const invites = new Map(app.invites().map(i => [i.inviteId, i]));
   const removed = [];
   for (const m of await inviteKeyrings(app, inviteId)) {
-    const invite = invites.get(inviteOfKeyring(m.keyringScope));
+    const invite = invites.get(inviteOfKeyring(m.keyringScope) ?? '');
     if (inviteId === null && invite && !invite.revoked && invite.expiresAtMs > now && invite.uses < invite.maxUses) continue;
     await app.removeMember(m.principalHex);
     removed.push(m.principalHex);

@@ -242,7 +242,7 @@ export default {
         '--cache', join(directory, 'npm-cache'), resolve(root, sessionSource.slice(5))]);
       break;
     } catch (error) {
-      if (attempt >= 2 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN/i.test(String(error?.code ?? error?.message ?? ''))) throw error;
+      if (attempt >= 2 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN/i.test(String(/** @type {NodeJS.ErrnoException} */ (error)?.code ?? /** @type {Error} */ (error)?.message ?? ''))) throw error;
     }
   }
   writeFileSync(join(directory, 'session.mjs'), `
@@ -313,7 +313,7 @@ void report; void serving; void supervisor;
   run(process.execPath, [join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--target','es2022','--module','nodenext','--moduleResolution','nodenext','--lib','es2023,esnext.disposable,dom','session.mts']);
   console.log('Independent SDK/runtime/engine/tools and owned page session consumer passed runtime imports and strict declarations using only public artifacts.');
 } catch(error) {
-  if(error.stdout) process.stderr.write(error.stdout);
-  if(error.stderr) process.stderr.write(error.stderr);
+  if(/** @type {import('node:child_process').ExecException} */ (error).stdout) process.stderr.write(/** @type {import('node:child_process').ExecException} */ (error).stdout);
+  if(/** @type {import('node:child_process').ExecException} */ (error).stderr) process.stderr.write(/** @type {import('node:child_process').ExecException} */ (error).stderr);
   throw error;
 } finally {rmSync(directory,{recursive:true,force:true});}

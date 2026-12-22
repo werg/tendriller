@@ -42,7 +42,7 @@ if (mode === 'setup') {
 }
 
 const context = await local.pageContext();
-const print = value => console.log(JSON.stringify(value));
+const print = (/** @type {unknown} */ value) => console.log(JSON.stringify(value));
 
 if (mode === 'init') {
   const prepared = await prepareHost(context, { definition });

@@ -1,6 +1,13 @@
 /**
+ * What an encrypted page's loader serves of its opened release (`__TENDRIL_PRIVATE__`).
+ * @typedef {{ __TENDRIL_PRIVATE__?: { readAsset?(path: string): Promise<Uint8Array<ArrayBuffer> | null>, workerUrl?(path: string): string | null | Promise<string | null> } }} OpenedReleaseScope
+ */
+
+/**
  * Resolve a copied release asset relative to the release root, whether the caller
  * lives at the root (`page.mjs`, `worker.mjs`) or inside a code-split `chunks/` module.
+ * @param {string | URL} relPath
+ * @param {string | URL} [moduleUrl]
  */
 export function releaseUrl(relPath, moduleUrl = import.meta.url) {
   const root = String(moduleUrl).replace(/\/chunks\/[^/]+$/u, '/');
@@ -15,7 +22,7 @@ export function releaseUrl(relPath, moduleUrl = import.meta.url) {
  * @returns {Promise<Response>}
  */
 export async function fetchRelease(relPath, moduleUrl = import.meta.url) {
-  const bytes = await /** @type {any} */ (globalThis).__TENDRIL_PRIVATE__?.readAsset?.(relPath);
+  const bytes = await /** @type {OpenedReleaseScope} */ (globalThis).__TENDRIL_PRIVATE__?.readAsset?.(relPath);
   return bytes ? new Response(bytes) : fetch(releaseUrl(relPath, moduleUrl));
 }
 
@@ -28,5 +35,5 @@ export async function fetchRelease(relPath, moduleUrl = import.meta.url) {
  * @returns {Promise<string>}
  */
 export async function releaseWorkerUrl(relPath, moduleUrl = import.meta.url) {
-  return await /** @type {any} */ (globalThis).__TENDRIL_PRIVATE__?.workerUrl?.(relPath) ?? releaseUrl(relPath, moduleUrl).href;
+  return await /** @type {OpenedReleaseScope} */ (globalThis).__TENDRIL_PRIVATE__?.workerUrl?.(relPath) ?? releaseUrl(relPath, moduleUrl).href;
 }

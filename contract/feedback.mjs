@@ -6,13 +6,38 @@
  */
 
 export const FEEDBACK_FORMAT = 'chronolog-feedback/v1';
-export const FEEDBACK_KINDS = Object.freeze(['bug', 'ux', 'dx', 'performance', 'feature']);
-export const FEEDBACK_SEVERITIES = Object.freeze(['low', 'medium', 'high', 'blocker']);
-export const FEEDBACK_STATUSES = Object.freeze(['open', 'triaged', 'resolved', 'wontfix']);
+export const FEEDBACK_KINDS = Object.freeze(/** @type {const} */ (['bug', 'ux', 'dx', 'performance', 'feature']));
+export const FEEDBACK_SEVERITIES = Object.freeze(/** @type {const} */ (['low', 'medium', 'high', 'blocker']));
+export const FEEDBACK_STATUSES = Object.freeze(/** @type {const} */ (['open', 'triaged', 'resolved', 'wontfix']));
 export const FEEDBACK_ID_RE = /^fb_[a-f0-9]{20}$/u;
 
+/** @typedef {(typeof FEEDBACK_KINDS)[number]} FeedbackKind */
+/** @typedef {(typeof FEEDBACK_SEVERITIES)[number]} FeedbackSeverity */
+/**
+ * @typedef {{
+ *   format: typeof FEEDBACK_FORMAT,
+ *   id: string,
+ *   status: (typeof FEEDBACK_STATUSES)[number],
+ *   kind: FeedbackKind,
+ *   severity: FeedbackSeverity,
+ *   title: string,
+ *   description: string,
+ *   tool: string | null,
+ *   command: string | null,
+ *   page: string | null,
+ *   errorCode: string | null,
+ *   repro: string | null,
+ *   tags: string[],
+ *   surface: string,
+ *   author: string | null,
+ *   context: Record<string, unknown>,
+ *   createdAt: number,
+ *   createdAtIso: string,
+ * }} FeedbackRecord
+ */
+
 export const FEEDBACK_TOOL_SCHEMA = Object.freeze({
-  type: 'object',
+  type: /** @type {const} */ ('object'),
   properties: {
     kind: { type: 'string', enum: [...FEEDBACK_KINDS], description: 'Category of feedback (default: bug).' },
     severity: { type: 'string', enum: [...FEEDBACK_SEVERITIES], description: 'Impact severity (default: medium).' },
@@ -26,9 +51,10 @@ export const FEEDBACK_TOOL_SCHEMA = Object.freeze({
     tags: { type: 'array', items: { type: 'string', maxLength: 40 }, maxItems: 10 },
   },
   required: ['title', 'description'],
-  additionalProperties: false,
+  additionalProperties: /** @type {const} */ (false),
 });
 
+/** @param {unknown} value @param {number} maxLen */
 function cleanOptional(value, maxLen) {
   if (value === undefined || value === null) return null;
   const text = String(value).trim();
@@ -44,16 +70,20 @@ export function newFeedbackId() {
 
 /**
  * Validate and normalize an incoming feedback report into a canonical `chronolog-feedback/v1` record.
+ * @param {unknown} report
+ * @param {{ readonly surface?: string, readonly author?: string | null, readonly context?: Record<string, unknown>, readonly now?: number }} [options]
+ * @returns {FeedbackRecord}
  */
-export function normalizeFeedbackReport(raw, {
+export function normalizeFeedbackReport(report, {
   surface = 'api',
   author = null,
   context = {},
   now = Date.now(),
 } = {}) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!report || typeof report !== 'object' || Array.isArray(report)) {
     throw Object.assign(new Error('Feedback payload must be a JSON object.'), { code: 'invalid_feedback' });
   }
+  const raw = /** @type {Record<string, unknown>} */ (report);
   const title = cleanOptional(raw.title, 160);
   if (!title || title.length < 3) {
     throw Object.assign(new Error('Feedback title must be at least 3 characters.'), { code: 'invalid_feedback' });
@@ -62,11 +92,11 @@ export function normalizeFeedbackReport(raw, {
   if (!description || description.length < 5) {
     throw Object.assign(new Error('Feedback description must be at least 5 characters.'), { code: 'invalid_feedback' });
   }
-  const kind = raw.kind === undefined ? 'bug' : String(raw.kind).trim().toLowerCase();
+  const kind = /** @type {FeedbackKind} */ (raw.kind === undefined ? 'bug' : String(raw.kind).trim().toLowerCase());
   if (!FEEDBACK_KINDS.includes(kind)) {
     throw Object.assign(new Error(`Invalid feedback kind: ${kind}. Use one of: ${FEEDBACK_KINDS.join(', ')}`), { code: 'invalid_feedback' });
   }
-  const severity = raw.severity === undefined ? 'medium' : String(raw.severity).trim().toLowerCase();
+  const severity = /** @type {FeedbackSeverity} */ (raw.severity === undefined ? 'medium' : String(raw.severity).trim().toLowerCase());
   if (!FEEDBACK_SEVERITIES.includes(severity)) {
     throw Object.assign(new Error(`Invalid feedback severity: ${severity}. Use one of: ${FEEDBACK_SEVERITIES.join(', ')}`), { code: 'invalid_feedback' });
   }

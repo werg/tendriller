@@ -9,6 +9,7 @@ import { localHubRunner, reserveHostAction, resolveHubCheckout } from '../lib/hu
 import { harnessHook, readSessionRecord, writeSessionRecord } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
 import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 test('scanRepoWorktrees detects primary checkout, owned worktrees, and dirty orphaned worktrees', async t => {
   const base = ownedTempDir('tendril-hub-wt-');
@@ -52,14 +53,15 @@ test('scanRepoWorktrees detects primary checkout, owned worktrees, and dirty orp
   await mkdir(join(repo, '.tendriller'));
   await writeFile(join(repo, '.tendriller', 'hub.json'), JSON.stringify({ slug: 'original-alias', pageId: 'abcdef234567', repos: [{ id: 'repo', path: '.' }] }));
   assert.equal((await findHubConfig(wtOwned)).root, repo);
-  const workspace = { async page(ref) {
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const workspace = fake({ async page(ref) {
     assert.equal(ref, 'abcdef234567', 'the stable page ID survives different local aliases');
     return { id: ref, slug: 'local-alias', page_url: 'https://test.localhost/hub/' };
-  } };
+  } });
   const reopened = await hubCommand(workspace, ['init'], { repo: wtOwned, 'no-auto-agent': true });
   assert.equal(reopened.resumed, true);
   assert.equal(reopened.slug, 'local-alias');
-  await assert.rejects(hubCommand({ async page() { throw Object.assign(Error('unknown'), { code: 'page_unknown' }); } },
+  await assert.rejects(hubCommand(fake({ async page() { throw Object.assign(Error('unknown'), { code: 'page_unknown' }); } }),
     ['init'], { repo: wtOwned, 'no-auto-agent': true }), { code: 'hub_page_unregistered', message: /tendril page grant original-alias abcdef234567/ });
 });
 
@@ -99,8 +101,9 @@ test('worktreesDigest and machineTopologyDigest gate unchanged runner ticks', ()
   assert.equal(worktreesDigest(a), worktreesDigest(b), 'order-independent digest');
   assert.notEqual(worktreesDigest(a), worktreesDigest([a[1], { ...a[0], dirty: false }]), 'dirty flip changes digest');
 
-  const m1 = { id: 'box-1', hostname: 'box-1', os: 'linux 6.8', arch: 'x64', memTotalMb: 32768, cpuPct: 12.1, memUsedMb: 8000, harnesses: ['codex', 'claude-code'], processes: [{ pid: 1 }] };
-  const m2 = { ...m1, cpuPct: 87.9, memUsedMb: 24000, harnesses: ['claude-code', 'codex'], processes: [{ pid: 2 }] };
+  /** @type {import('../lib/hub.mjs').MachineMetrics} */
+  const m1 = fake({ id: 'box-1', hostname: 'box-1', os: 'linux 6.8', arch: 'x64', memTotalMb: 32768, cpuPct: 12.1, memUsedMb: 8000, harnesses: ['codex', 'claude-code'], processes: [{ pid: 1 }] });
+  const m2 = { ...m1, cpuPct: 87.9, memUsedMb: 24000, harnesses: ['claude-code', 'codex'], processes: /** @type {typeof m1.processes} */ (fake([{ pid: 2 }])) };
   assert.equal(machineTopologyDigest(m1, true), machineTopologyDigest(m2, true), 'CPU/RAM/process jitter keeps topology digest identical');
   assert.notEqual(machineTopologyDigest(m1, true), machineTopologyDigest({ ...m1, harnesses: ['codex'] }, true), 'harness change triggers durable update');
 });
@@ -111,11 +114,12 @@ test('session-end hook cleans up hub-only sessions (marks ended and releases hub
   await mkdir(secret, { recursive: true });
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const workspace = {
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const workspace = fake({
     root,
     paths: { secret },
     config: { agent: { handle: 'test-steward' } },
-  };
+  });
   const sid = 'claude-sess-hub-only-42';
   await writeSessionRecord(workspace, sid, {
     id: sid,
@@ -144,7 +148,8 @@ test('hub connect writes git-excluded .tendriller/hub.local.json with highest pr
   await writeFile(join(repo, '.tendriller', 'hub.json'), JSON.stringify({ slug: 'team-hub', pageId: 'team11111111' }));
 
   const registered = [];
-  const workspace = {
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const workspace = fake({
     async page(ref) {
       const hit = registered.find(p => p.id === ref || p.slug === ref);
       if (hit) return hit;
@@ -165,7 +170,7 @@ test('hub connect writes git-excluded .tendriller/hub.local.json with highest pr
       registered.push(rec);
       return rec;
     },
-  };
+  });
 
   const res = await hubCommand(workspace, ['connect'], { repo, 'no-auto-agent': true });
   assert.equal(res.connected, true);
@@ -189,22 +194,23 @@ test('createWorkspacePage sends the page handle once and retains it in the works
     async claim(k, v) { if (saved.has(k)) return false; saved.set(k, v); return true; },
   };
   const attempts = [];
+  /** @type {import('../lib/workspace.mjs').RegisteredPageInput | null} */
   let registered = null;
   const appId = 'a'.repeat(64);
   const res = await createWorkspacePage({
-    workspace: {
+    workspace: fake({
       config: { service: 'https://tendriller.dev', agent: { id: 'ag_1' }, pages: {} },
-      async registerPage(slug, payload) { registered = { slug, ...payload }; return registered; },
-    },
-    client: {
+      async registerPage(slug, payload) { registered = payload; return { slug, id: payload.id }; },
+    }),
+    client: fake({
       pages: {
         async *all() {},
-        async create(body) {
+        async create(body = {}) {
           attempts.push(body);
           return { id: 'abc123456789', application: { id: appId }, api: 'https://tendriller.dev/api/agent/pages/abc123456789' };
         },
       },
-    },
+    }),
     store,
     slug: 'demo-hub',
     agent_handle: 'demo-hub',
@@ -212,7 +218,9 @@ test('createWorkspacePage sends the page handle once and retains it in the works
   });
   assert.equal(attempts.length, 1);
   assert.equal(attempts[0].agent_handle, 'demo-hub');
-  assert.equal(res.agent_handle, 'demo-hub', 'retained distinct handle locally in workspace');
+  assert.equal(res.id, 'abc123456789');
+  assert.ok(registered);
+  assert.equal(registered.agent_handle, 'demo-hub', 'the workspace is given the distinct handle to retain');
 });
 
 test('Hub auto-discovery requires an exact project match and a Git-excluded pointer', async t => {
@@ -220,9 +228,10 @@ test('Hub auto-discovery requires an exact project match and a Git-excluded poin
   const repo = join(base, 'api');
   await mkdir(repo);
   const related = { slug: 'payments-api-hub', name: 'Payments API Command Center', id: 'priv22222222' };
-  const workspace = { async pages() { return [related]; }, async client() {
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const workspace = fake({ async pages() { return [related]; }, async client() {
     return { pages: { async *all() { yield related; } } };
-  } };
+  } });
   const connect = () => hubCommand(workspace, ['connect'], { repo, 'no-auto-agent': true });
   await assert.rejects(connect, { code: 'hub_exclude_failed' });
   execFileSync('git', ['init', '-q'], { cwd: repo });

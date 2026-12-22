@@ -15,9 +15,27 @@ function assertWork(proof) {
 // The maintained first-app adapter owns the real application assertions. No
 // synthetic protocol, test command handler or copied application implementation
 // is supplied here. All asynchronous adapter methods must honor their signal.
+/** @typedef {{ signal: AbortSignal }} Step */
+/** The application under a network profile. Its own assertions live behind these methods.
+ * @typedef {object} NetworkAdapter
+ * @property {{ impair(): unknown, restoreImpairment(): unknown }} faults
+ * @property {(step: Step) => PromiseLike<import('./evidence.mjs').Counters>} snapshot
+ * @property {(step: Step) => unknown} exercise
+ * @property {(offline: boolean, step: Step) => unknown} setOffline
+ * @property {(step: Step) => unknown} authorOffline
+ * @property {(step: Step) => unknown} verifyOfflineWork
+ * @property {(step: Step) => unknown} waitForSynced
+ * @property {(step: Step) => unknown} reloadAndVerify
+ * @property {(step: Step) => unknown} settle
+ * @property {(frozen: boolean, step: Step) => unknown} setFrozen
+ * @property {(options: Step & { pauseMs: number }) => unknown} background
+ * @property {(before: import('./evidence.mjs').Counters, after: import('./evidence.mjs').Counters, options: { startedAt?: string }) => unknown} [requestsBetween]
+ * @property {() => unknown} cleanup
+ */
 /**
- * @param {any} adapter
- * @param {{ profile?: string, idleMs?: number, pauseMs?: number, signal?: AbortSignal, phaseMs?: number, timeline?: any, onProgress?: (value: any) => any }} [options]
+ * @param {NetworkAdapter} adapter
+ * @param {{ profile?: string, idleMs?: number, pauseMs?: number, signal?: AbortSignal, phaseMs?: number, timeline?: ReturnType<typeof activityTimeline>,
+ *   onProgress?: (value: { state: string, profile?: string, [detail: string]: unknown }) => unknown }} [options]
  */
 export async function runNetworkScenario(adapter, {
   profile, idleMs = 15_000, pauseMs = 2000, signal,

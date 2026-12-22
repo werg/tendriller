@@ -2,9 +2,34 @@
 // or global daemon. A branch is an in-memory log fork, distinct from a published UI branch.
 import { importWasmOsModule } from './wasm-os-runtime.mjs';
 
-const invalid = message => Object.assign(Error(message), { code: 'invalid_arguments' });
-const fail = (code, message) => Object.assign(Error(message), { code });
-const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** The JSON Schema the tool arguments are declared in (the parts `matches` reads).
+ * @typedef {{ type: string, pattern?: string, minimum?: number, maximum?: number, maxLength?: number, maxItems?: number, items?: Schema, enum?: string[],
+ *   properties?: Record<string, Schema>, required?: string[], additionalProperties?: boolean }} Schema */
+/** A tool call's arguments once `validate` has held them to the tool's schema (which fields a tool has depends on its name).
+ * @typedef {{ branchId?: string, domain?: string, operationId?: string, preview?: boolean, drive?: string, topic?: string, cwd?: string, cmd?: string,
+ *   argv?: string[], factIds: string[], manifest: EnvManifest, lock: EnvLock, prune?: boolean, stageStarters?: boolean, challenge?: string,
+ *   action: string, input: Record<string, unknown>, [key: string]: unknown }} ToolArgs */
+/** `chronolog.env.json`. @typedef {{ format?: unknown, channels?: unknown, libraries?: unknown, presets?: unknown, packages?: Record<string, unknown> }} EnvManifest */
+/** @typedef {{ packages: Record<string, { source?: string, ref: string }> }} EnvLock */
+/** @typedef {{ topic: string, command: string, input: unknown }} Update */
+/** A topic's state after a submit: what the command wrote and answered.
+ * @typedef {{ driveOutput?: { commands?: { command?: string, action?: string, path?: string, arguments?: { path?: string } }[] }, results?: { result?: unknown }[] }} TopicState */
+/** @typedef {{ outcomes: readonly { outcome: string, reason?: string | null }[], accepted?: boolean, factId?: string, states?: Readonly<Record<string, unknown>> }} StagedResult */
+/** An in-memory fork of one log domain.
+ * @typedef {{ pending: readonly { factId: string }[], publish(options: { attest: boolean }): Promise<readonly { operationId?: string, id?: string }[]>, close(): Promise<unknown>,
+ *   query(topic: string, input: object): Promise<unknown>, submit(request: { updates: Update[] }): Promise<StagedResult> }} Fork query answers in the shape of its question */
+/** The attached page session, as far as these tools use it.
+ * @typedef {{ branch(options: { domain: string, shared: boolean, follow: boolean }): Promise<Fork>, sync(): Promise<unknown>,
+ *   query(topic: string, input: object): Promise<unknown>, simulate(request: { updates: Update[] }): Promise<StagedResult>,
+ *   submit(request: { updates: Update[], operationId?: string, attest?: boolean, content?: string[], target?: 'log' }): Promise<{ materialized(): Promise<unknown> }>,
+ *   extensions: { call(name: string, args: unknown[]): Promise<unknown> } }} ComputerSession */
+/** @typedef {{ factId?: string, topic: string, command: string, writes: { command?: string, path?: string }[], writeCount: number }} Change */
+/** @typedef {{ changes: Change[], busy: boolean, log?: Fork, timer?: NodeJS.Timeout }} ForkEntry */
+/** @typedef {Map<string, ForkEntry>} Forks by branch id */
+
+const invalid = (/** @type {string} */ message) => Object.assign(Error(message), { code: 'invalid_arguments' });
+const fail = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
+const plain = (/** @type {unknown} */ value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const word = { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' };
 const name = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$' };
 const os = { type: 'string', pattern: '^os/[A-Za-z0-9._-]{1,64}$' };
@@ -12,15 +37,15 @@ const ref = { type: 'string', pattern: '^cas:sha256-[a-f0-9]{64}$' };
 const handle = { type: 'string', pattern: '^[a-f0-9-]{36}$' };
 const flag = { type: 'boolean' };
 const wakeAtMs = { type: 'integer', minimum: 0, maximum: 8_640_000_000_000_000 };
-const list = (items, maxItems = 128) => ({ type: 'array', items, maxItems });
-const str = maxLength => ({ type: 'string', maxLength });
-const oneOf = (...values) => ({ type: 'string', enum: values });
+const list = (/** @type {Schema} */ items, maxItems = 128) => ({ type: 'array', items, maxItems });
+const str = (/** @type {number} */ maxLength) => ({ type: 'string', maxLength });
+const oneOf = (/** @type {string[]} */ ...values) => ({ type: 'string', enum: values });
 const record = { type: 'object' };
 const argv = list(str(8192));
 const branch = { branchId: handle };
 const write = { preview: flag, operationId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,95}$' } };
 const proc = { ...write, ...branch, topic: name, pid: word, drive: name };
-const tool = (name, description, properties, required = []) => ({
+const tool = (/** @type {string} */ name, /** @type {string} */ description, /** @type {Record<string, Schema>} */ properties, /** @type {string[]} */ required = []) => ({
   name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 });
 const mode = ' Preview by default. Pass preview:false and operationId for a live write, or branchId to stage on a fork.';
@@ -52,20 +77,27 @@ export const computerTools = [
   tool('page_proc_fork', 'Fork a process at its current checkpoint.' + mode, { ...proc, childPid: word }, ['pid', 'childPid']),
 ];
 const schemas = new Map(computerTools.map(t => [t.name, t.inputSchema]));
-export const isComputerTool = key => schemas.has(key);
+export const isComputerTool = (/** @type {string} */ key) => schemas.has(key);
 
-function matches(value, schema) {
-  if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= schema.minimum && value <= schema.maximum;
+/** @returns {boolean} */
+function matches(/** @type {unknown} */ value, /** @type {Schema} */ schema) {
+  if (schema.type === 'integer') return Number.isSafeInteger(value) && /** @type {number} */ (value) >= /** @type {number} */ (schema.minimum) && /** @type {number} */ (value) <= /** @type {number} */ (schema.maximum);
   if (schema.type === 'object') return plain(value);
-  if (schema.type === 'array') return Array.isArray(value) && value.length <= schema.maxItems && value.every(v => matches(v, schema.items));
-  return typeof value === schema.type && (!schema.pattern || new RegExp(schema.pattern, 'u').test(value)) &&
-    (!schema.maxLength || value.length <= schema.maxLength) && (!schema.enum || schema.enum.includes(value));
+  if (schema.type === 'array') return Array.isArray(value) && value.length <= /** @type {number} */ (schema.maxItems) && value.every(v => matches(v, /** @type {Schema} */ (schema.items)));
+  const text = /** @type {string} a pattern, length or enum is only declared on strings */ (value);
+  return typeof value === schema.type && (!schema.pattern || new RegExp(schema.pattern, 'u').test(text)) &&
+    (!schema.maxLength || text.length <= schema.maxLength) && (!schema.enum || schema.enum.includes(text));
 }
 
-function validate(key, args) {
+/**
+ * @param {string} key @param {unknown} given
+ * @returns {asserts given is ToolArgs}
+ */
+function validate(key, given) {
   const schema = schemas.get(key);
-  if (!schema || !plain(args) || schema.required.some(field => !Object.hasOwn(args, field)) ||
-      Object.entries(args).some(([field, value]) => !Object.hasOwn(schema.properties, field) || !matches(value, schema.properties[field]))) {
+  const args = /** @type {Record<string, unknown> & { cwd?: string }} */ (given);
+  if (!schema || !plain(given) || schema.required.some(field => !Object.hasOwn(args, field)) ||
+      Object.entries(args).some(([field, value]) => !Object.hasOwn(schema.properties, field) || !matches(value, /** @type {Record<string, Schema>} */ (schema.properties)[field]))) {
     throw invalid('Invalid ' + key + ' arguments.');
   }
   if (args.branchId && (args.preview !== undefined || args.operationId !== undefined)) throw invalid('Use branchId alone for a staged operation.');
@@ -73,27 +105,29 @@ function validate(key, args) {
   if (args.cwd !== undefined && !args.cwd.startsWith('/')) throw invalid('cwd must be absolute.');
 }
 
+/** @type {WeakMap<ComputerSession, Forks>} */
 const sessions = new WeakMap();
 const MAX_FACTS = 64;
 const MAX_BRANCHES = 8;
 const IDLE_MS = 15 * 60_000;
 
-async function closeFork(forks, id, entry) {
+async function closeFork(/** @type {Forks} */ forks, /** @type {string} */ id, /** @type {ForkEntry} */ entry) {
   clearTimeout(entry.timer);
   forks.delete(id);
-  await entry.log.close();
+  await /** @type {Fork} set once the entry is idle */ (entry.log).close();
 }
-function armExpiry(forks, id, entry) {
+function armExpiry(/** @type {Forks} */ forks, /** @type {string} */ id, /** @type {ForkEntry} */ entry) {
   clearTimeout(entry.timer);
   entry.timer = setTimeout(() => { void closeFork(forks, id, entry).catch(() => {}); }, IDLE_MS);
   entry.timer.unref?.();
 }
 
-async function openFork(session, domain) {
+async function openFork(/** @type {ComputerSession} */ session, /** @type {string} */ domain) {
   if (!sessions.has(session)) sessions.set(session, new Map());
-  const forks = sessions.get(session);
+  const forks = /** @type {Forks} */ (sessions.get(session));
   if (forks.size >= MAX_BRANCHES) throw fail('branch_limit', 'Discard an inactive computer fork first.');
   const branchId = crypto.randomUUID();
+  /** @type {ForkEntry} */
   const entry = { changes: [], busy: true };
   forks.set(branchId, entry);
   try {
@@ -107,13 +141,15 @@ async function openFork(session, domain) {
   }
 }
 
-function review(id, entry) {
+function review(/** @type {string} */ id, /** @type {ForkEntry} */ entry) {
   const factIds = entry.changes.map(c => c.factId);
   return { branchId: id, factIds, changes: entry.changes };
 }
 
+/** @param {ComputerSession} session @param {Forks} forks @param {string} id @param {ForkEntry} entry @param {string[]} factIds */
 async function promote(session, forks, id, entry, factIds) {
-  const current = entry.log.pending.map(item => item.factId);
+  const log = /** @type {Fork} */ (entry.log);
+  const current = log.pending.map(item => item.factId);
   if (!current.length || current.length !== factIds.length || current.some((v, i) => v !== factIds[i])) {
     throw fail('branch_changed', 'Review page_branch_diff and supply all current factIds in order.');
   }
@@ -121,9 +157,9 @@ async function promote(session, forks, id, entry, factIds) {
   // Retiring the handle prevents a blind second publish of the same command sequence.
   let operations;
   try {
-    operations = await entry.log.publish({ attest: true });
+    operations = await log.publish({ attest: true });
   } catch (error) {
-    throw fail('branch_publish_uncertain', 'Some writes may have landed. Inspect parent state before retrying. ' + error.message);
+    throw fail('branch_publish_uncertain', 'Some writes may have landed. Inspect parent state before retrying. ' + /** @type {Error} */ (error).message);
   } finally {
     await closeFork(forks, id, entry).catch(() => {});
   }
@@ -132,13 +168,13 @@ async function promote(session, forks, id, entry, factIds) {
 }
 
 // Resolve @chronolog/wasm-os from TENDRIL_SANDBOX_ROOT, an installed package, or bundled wasm-os.
-function osModule(file) {
+function osModule(/** @type {string} */ file) {
   return importWasmOsModule(file);
 }
 
-async function offlineLock(manifest) {
+async function offlineLock(/** @type {EnvManifest} */ manifest) {
   if (manifest.format !== 'chronolog-env/v1' || manifest.channels || manifest.libraries ||
-      (manifest.presets !== undefined && (!Array.isArray(manifest.presets) || !manifest.presets.every(k => typeof k === 'string'))) ||
+      (manifest.presets !== undefined && (!Array.isArray(manifest.presets) || !manifest.presets.every((/** @type {unknown} */ k) => typeof k === 'string'))) ||
       !plain(manifest.packages ?? {}) || Object.values(manifest.packages ?? {}).some(v =>
         typeof v !== 'string' || !/^(?:starter:[a-zA-Z0-9._-]{1,64}|cas:sha256-[a-f0-9]{64})$/u.test(v))) {
     throw invalid('Use an offline manifest with starter: packages or CAS pins. Resolve channels and libraries separately.');
@@ -147,13 +183,13 @@ async function offlineLock(manifest) {
     osModule('env.mjs'), import('@chronolog/peer-session/log-service'),
   ]);
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const lock = await lockEnv(manifest, { cas, fetchFn: () => { throw invalid('Network package resolution disabled.'); } });
+  const lock = /** @type {EnvLock} */ (await lockEnv(manifest, { cas, fetchFn: () => { throw invalid('Network package resolution disabled.'); } }));
   return { lock, cas };
 }
 
 // Reconstruct starters from the local checkout. Only approved hashes can reach the owner.
 // log.bind with empty topics stores public package bytes under can(bind) without changing a binding.
-async function starters(lock, names) {
+async function starters(/** @type {EnvLock} */ lock, /** @type {string[]} */ names) {
   const packages = Object.fromEntries(names.map(name => [name, lock.packages[name].source]));
   const { lock: local, cas } = await offlineLock({ format: 'chronolog-env/v1', packages });
   for (const name of names) {
@@ -161,16 +197,19 @@ async function starters(lock, names) {
       throw fail('starter_pin_mismatch', 'Local package differs from the reviewed lock at ' + name);
     }
   }
-  return async (session, signal) => {
-    const seen = new Set(), staged = [];
+  return async (/** @type {ComputerSession} */ session, /** @type {AbortSignal | undefined} */ signal) => {
+    /** @type {Set<string>} */
+    const seen = new Set();
+    const staged = [];
     let total = 0;
     for (const name of names) {
       const ref = lock.packages[name].ref;
       const hash = ref.slice('cas:sha256-'.length);
+      /** @type {{ hash: string, bytes: Uint8Array }[]} */
       const nodes = [];
       for (const queue = [hash]; queue.length;) {
         signal?.throwIfAborted();
-        const next = queue.pop();
+        const next = /** @type {string} */ (queue.pop());
         if (seen.has(next)) continue;
         seen.add(next);
         const node = await cas.get(next, 'public');
@@ -189,9 +228,10 @@ async function starters(lock, names) {
 }
 
 // Use Chronolog OS's diff planner so SQL, seed files, daemons and expected revisions stay in sync.
+/** @param {ComputerSession | Fork} target @param {string} topic @param {{ lock: EnvLock, prune?: boolean, stageStarters?: boolean }} request */
 async function environment(target, topic, { lock, prune, stageStarters }) {
   const { diffEnv } = await osModule('converge.mjs');
-  const diff = await diffEnv(target, { lock, osName: topic.slice(3), prune });
+  const diff = /** @type {{ packages: Record<string, { ref: string }>, remove: unknown, updates: Update[] }} */ (await diffEnv(target, { lock, osName: topic.slice(3), prune }));
   const content = [...new Set(Object.values(diff.packages).map(item => item.ref.slice('cas:sha256-'.length)))];
   const installs = Object.keys(diff.packages);
   const transfer = stageStarters ? installs.filter(name => {
@@ -200,44 +240,50 @@ async function environment(target, topic, { lock, prune, stageStarters }) {
   }) : [];
   const stage = transfer.length ? await starters(lock, transfer) : null;
   const plan = { installs, remove: diff.remove, transfer,
-    updates: diff.updates.map(({ topic, command }) => ({ topic, command })) };
+    updates: diff.updates.map((/** @type {Update} */ { topic, command }) => ({ topic, command })) };
   return { plan, content, updates: diff.updates, stage };
 }
 
-function withDrive(topic, command, input, drive) {
+function withDrive(/** @type {string} */ topic, /** @type {string} */ command, /** @type {unknown} */ input, /** @type {string | undefined} */ drive) {
   return [{ topic, command, input }, ...(drive ? [
     { topic: drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
   ] : [])];
 }
 
+/**
+ * @param {ComputerSession} session @param {string} key @param {ToolArgs} args
+ * @param {ForkEntry | null} entry the fork to stage on @param {AbortSignal | undefined} signal
+ */
 async function run(session, key, args, entry, signal) {
   const { branchId, operationId, preview, drive, topic = key.startsWith('page_proc_') ? 'procs' : 'os/dev', ...input } = args;
   const target = entry?.log ?? session;
-  if (key === 'page_env_lock') return { lock: (await offlineLock(input.manifest)).lock };
+  if (key === 'page_env_lock') return { lock: (await offlineLock(/** @type {EnvManifest} page_env_lock requires it */ (input.manifest))).lock };
   if (key === 'page_env_inspect') {
-    const state = await target.query(topic, { query: 'environment' });
+    const state = /** @type {{ envRevision?: number, packages?: unknown, policy?: unknown }} */ (await target.query(topic, { query: 'environment' }));
     if (!Number.isSafeInteger(state?.envRevision)) throw fail('os_unavailable', 'Upgrade the Wasm OS environment binding at ' + topic);
     return { topic, revision: state.envRevision, packages: state.packages ?? {}, policy: state.policy ?? null };
   }
   if (key === 'page_builders') {
     const topic = '$builders';
     if (input.challenge) return { topic, challenge: await session.query(topic, { kind: 'challenge', id: input.challenge }) };
-    const { builders, auditors, verifiers, threshold, quorum, sanctions, distrusted, challenges } = await session.query(topic, {});
+    const { builders, auditors, verifiers, threshold, quorum, sanctions, distrusted, challenges } = /** @type {Record<'builders' | 'auditors' | 'verifiers' | 'threshold' | 'quorum' | 'sanctions', unknown> & { distrusted: object, challenges: Record<string, { status?: string }> }} */ (await session.query(topic, {}));
     return { topic, builders, auditors, verifiers, threshold, quorum, sanctions, distrusted: Object.keys(distrusted),
       openChallenges: Object.keys(challenges).filter(id => challenges[id].status === 'open') };
   }
   if (key === 'page_builder_decide') {
     const topic = '$builders';
-    const payload = { ...input.input, action: input.action };
-    const updates = [{ topic, command: input.action, input: payload }];
+    const payload = { .../** @type {object} */ (input.input), action: input.action };
+    const updates = [{ topic, command: /** @type {string} page_builder_decide requires it */ (input.action), input: payload }];
     if (preview !== false) return { topic, preview: true, outcomes: (await session.simulate({ updates })).outcomes };
     const op = await session.submit({ updates, operationId, target: 'log' });
     return { topic, operationId, preview: false, materialized: await op.materialized() };
   }
   if (key === 'page_proc_list') return { topic, processes: await target.query(topic, { query: 'tree', arguments: {} }) };
-  let updates, plan, content;
+  /** @type {Update[]} */
+  let updates;
+  let plan, content;
   if (key === 'page_env_apply') {
-    const env = await environment(target, topic, input);
+    const env = await environment(target, topic, /** @type {{ lock: EnvLock, prune?: boolean, stageStarters?: boolean }} page_env_apply requires `lock` */ (input));
     plan = env.plan;
     if (!env.updates.length) return { changed: false, plan };
     // Branch submissions cannot declare extra CAS content roots. A live, single-fact apply can.
@@ -246,7 +292,7 @@ async function run(session, key, args, entry, signal) {
     content = env.content;
     updates = env.updates;
   } else if (key === 'page_branch_run') {
-    if ((input.cmd === undefined) === (input.argv === undefined) || input.argv?.length === 0) throw invalid('Supply either cmd or a nonempty argv.');
+    if ((input.cmd === undefined) === (input.argv === undefined) || /** @type {string[] | undefined} */ (input.argv)?.length === 0) throw invalid('Supply either cmd or a nonempty argv.');
     updates = withDrive(topic, 'run', { command: input }, drive ?? 'vfs');
   } else {
     const command = key.slice('page_proc_'.length);
@@ -260,9 +306,9 @@ async function run(session, key, args, entry, signal) {
     return { topic, operationId, preview: false, synced, materialized: observed, ...(plan ? { plan } : {}) };
   }
   if (entry && entry.changes.length >= MAX_FACTS) throw fail('branch_full', 'Review and publish or discard the fork.');
-  const result = entry ? await target.submit({ updates }) : await target.simulate({ updates });
-  const accepted = result.accepted ?? (result.outcomes.length > 0 && result.outcomes.every(o => o.outcome === 'accepted'));
-  const state = result.states?.[topic];
+  const result = entry ? await /** @type {Fork} */ (target).submit({ updates }) : await /** @type {ComputerSession} */ (target).simulate({ updates });
+  const accepted = result.accepted ?? (result.outcomes.length > 0 && result.outcomes.every((/** @type {{ outcome: string }} */ o) => o.outcome === 'accepted'));
+  const state = /** @type {TopicState | undefined} */ (result.states?.[topic]);
   const out = { topic, preview: true, accepted, outcomes: result.outcomes, ...(plan ? { plan } : {}) };
   if (entry && accepted) {
     const writes = state?.driveOutput?.commands ?? [];
@@ -275,13 +321,14 @@ async function run(session, key, args, entry, signal) {
   return out;
 }
 
+/** @param {ComputerSession} session @param {string} key @param {unknown} args @returns {Promise<unknown>} */
 export async function runComputerTool(session, key, args, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   validate(key, args);
   signal?.throwIfAborted();
   if (key === 'page_branch_fork') return openFork(session, args.domain ?? 'os');
   const id = args.branchId;
   if (!id) return run(session, key, args, null, signal);
-  const forks = sessions.get(session);
+  const forks = /** @type {Forks} an entry below implies its map */ (sessions.get(session));
   const entry = forks?.get(id);
   if (!entry) throw fail('branch_missing', 'Fork expired or belongs to another attachment.');
   if (entry.busy) throw fail('branch_busy', 'Wait for the current fork operation.');

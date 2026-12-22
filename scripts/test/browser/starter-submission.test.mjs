@@ -9,8 +9,10 @@ import { closeAppSheet, measureDetailNavigation } from '../../harness/detail-nav
 import { createRuntime, EXECUTORS } from '../../../test/chaos/driver.mjs';
 import { waitFor } from '../../harness/wait-for.mjs';
 
+/** The page runtime's stand-in: any member left out, each one given typed as the runtime's.
+ * @typedef {import('../helpers/fake.mjs').Fake<NonNullable<Window['tendril']>>} FakeRuntime */
+
 // Globals of the page under test, named only inside page.evaluate callbacks.
-/** @type {any} */
 var FixtureTransport, tendril;
 
 // The actual docs/tutorial page, helpers and DOM in Chromium. Deterministic session boundary: the browser owner is a
@@ -63,7 +65,7 @@ async function bundles() {
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
-            retained: (op.retained ?? []).map(signer => ({ signer })), finalized: op.finalized === true, excluded: op.excluded === true,
+            finalized: op.finalized === true, excluded: op.excluded === true,
             // Where the write stands, as Chronolog's LogOperationInspection reports it
             status: op.excluded === true ? 'refused' : op.finalized === true ? 'final' : op.status ?? 'provisional' });
           const handle = op => ({ id: op.opId, operationId: op.operationId, stored: true, inspect: () => inspection(op) });
@@ -111,7 +113,7 @@ async function bundles() {
               calls.push({ name, input, options });
               if (mode.beforeSave) throw Error('Intent retained but no saved acknowledgment');
               const op = { operationId: options.operationId, opId: 'p'.repeat(60) + String(store.ops.length).padStart(4, '0'), name, input,
-                topic: name === 'putNote' ? 'note.put' : 'note.deleted', materialized: { outcome: 'accepted', rejectionCode: null }, retained: [], finalized: false, excluded: false };
+                topic: name === 'putNote' ? 'note.put' : 'note.deleted', materialized: { outcome: 'accepted', rejectionCode: null }, finalized: false, excluded: false };
               store.ops.push(op); apply(op);
               if (mode.loseReply) throw Error('Reply lost');
               return handle(op);
@@ -171,7 +173,7 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, /** @type {{ failOpen?: boolean, viewport?: any, history?: any, configurationFaults?: string[], local?: boolean, base?: string, context?: any, prepare?: any }} */ { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [], local = false, base = '/', context: shared, prepare } = {}) {
+async function open(t, /** @type {{ failOpen?: boolean, viewport?: { width: number, height: number }, history?: string, configurationFaults?: string[], local?: boolean, base?: string, context?: import('@playwright/test').BrowserContext, prepare?: (page: import('@playwright/test').Page) => unknown }} */ { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [], local = false, base = '/', context: shared, prepare } = {}) {
   const context = shared ?? await browser.newContext({ viewport });
   if (!shared) t.after(() => context.close());
   const page = await context.newPage(), errors = [];
@@ -188,14 +190,15 @@ async function open(t, /** @type {{ failOpen?: boolean, viewport?: any, history?
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   const runtimeFixture = () => {
-    window.tendril = /** @type {any} */ ({ transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
-      host: { peers: { application: async () => ({ authority: null }), challenge: async () => { throw Error('not used'); } } },
+    /** @type {FakeRuntime} */
+    const runtime = { transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
       publication: { saveOffline: async () => ({ id: 'fixture-publication' }) }, ready() { window.tendrilReady = true; },
-      sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } });
+      sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll: () => 0 } };
+    window.tendril = /** @type {NonNullable<Window['tendril']>} */ (runtime);
   };
   await page.addInitScript({ content: built.transport + ';(' + runtimeFixture.toString() + ')();' });
   if (local) await page.addInitScript({ content: built.device + `;window.tendrilDevice = FixtureDevice.createDevice({ base: ${JSON.stringify(base)} }, {
-    bus: { on: () => () => {}, emit() {} }, installation: { status: () => ({ state: 'manual' }), on: () => () => {} } });
+    bus: { on: () => () => {}, emit: () => 0 }, installation: { status: () => ({ state: 'manual' }), on: () => () => {} } });
     window.tendril.local = window.tendrilDevice.api;` });
   if (failOpen) await page.addInitScript(() => sessionStorage.setItem('fixture-fail-open', '1'));
   if (history) await page.addInitScript(value => sessionStorage.setItem('fixture-history', value), history);
@@ -350,7 +353,7 @@ test('a later rejection of the original operation surfaces in Needs attention an
   assert.deepEqual(errors, []);
 });
 
-test('a note’s receipt shows stored, reached others, settled and excluded independently, without another click', { timeout: 30000 }, async t => {
+test('a note’s receipt shows stored, accepted, settled and excluded independently, without another click', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await settled(page);
   await page.waitForFunction(() => !document.querySelector('#submit').disabled);
@@ -362,17 +365,14 @@ test('a note’s receipt shows stored, reached others, settled and excluded inde
   await step('stored', true).waitFor();
   await step('shared', false).waitFor();
   assert.equal(await page.locator('#receipt [data-step="final"]').count(), 0);
-  await page.evaluate(([id, peer]) => fixture.fact(id, { retained: [peer] }), [id, 'd'.repeat(3904)]);
-  await step('shared', true).waitFor();
-  assert.match(await step('shared', true).textContent(), /Reached 1 other device/);
-  await page.evaluate(id => fixture.fact(id, { finalized: true }), id);
-  await step('final', true).waitFor();
-  assert.equal(await step('shared', true).count(), 1, 'finality keeps the reached-others step');
-  // On a page log nothing reports peer retention: the page's signers accepting a note counts it for every device
-  await page.evaluate(id => fixture.fact(id, { retained: [], finalized: false, status: 'accepted' }), id);
+  // The page's signers accepting a note counts it for every device
+  await page.evaluate(id => fixture.fact(id, { status: 'accepted' }), id);
   await step('shared', true).waitFor();
   assert.match(await step('shared', true).textContent(), /Accepted for everyone on this page/);
   assert.equal(await page.locator('#receipt [data-step="final"]').count(), 0);
+  await page.evaluate(id => fixture.fact(id, { finalized: true }), id);
+  await step('final', true).waitFor();
+  assert.equal(await step('shared', true).count(), 1, 'finality keeps the accepted step');
   await page.evaluate(id => fixture.fact(id, { finalized: false, excluded: true, materialized: null }), id);
   await page.locator('#receipt [data-step="excluded"]').waitFor();
   await page.locator(`#outbox li[data-operation-id="${id}"][data-state="late"]`).waitFor();
@@ -446,7 +446,7 @@ test('an unreachable local owner keeps the draft editable, explains itself and r
   assert.deepEqual(errors, []);
 });
 
-for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]]) {
+for (const [label, viewport] of /** @type {const} */ ([['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]])) {
   test(`${label}: zero notes show the empty state only once history is current, and Save never waits for it`, { timeout: 30000 }, async t => {
     const { page, errors } = await open(t, { viewport, history: 'awaiting-admission' });
     await settled(page);
@@ -554,7 +554,7 @@ test('two tabs of one profile, entered through different bases: only one confirm
   // The second tab, still open, can neither recreate a database nor write a key.
   const late = await second.page.evaluate(() => {
     let threw = false;
-    try { indexedDB.open('chronolog-views:late'); } catch (error) { threw = error.name === 'InvalidStateError'; }
+    try { indexedDB.open('chronolog-views:late'); } catch (error) { threw = /** @type {Error} */ (error).name === 'InvalidStateError'; }
     localStorage.setItem('tendril-page:late', '1');
     window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
     return threw;
@@ -567,7 +567,7 @@ test('two tabs of one profile, entered through different bases: only one confirm
 // Each tab records, on the shared performance clock, when its local data closed and when its
 // first registered wipe (the first deletion) started.
 const timeRemoval = page => page.evaluate(() => {
-  const now = () => performance.timeOrigin + performance.now(), record = /** @type {any} */ (window.removalTimes = {});
+  const now = () => performance.timeOrigin + performance.now(), record = /** @type {{ closed?: number, wipe?: number }} */ (window.removalTimes = {});
   tendril.local.onClose(() => { record.closed = now(); });
   tendril.local.registerWipe(async () => { record.wipe ??= now(); });
 });
@@ -714,7 +714,7 @@ test('chaos composition closes the Devices sheet before entering a draft that su
   assert.deepEqual(errors, []);
 });
 
-for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]]) {
+for (const [label, viewport] of /** @type {const} */ ([['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]])) {
   for (const action of ['browser.addNote', 'browser.draftReload']) {
     test(`chaos ${action} returns from Devices to the composer on ${label}`, { timeout: 60000 }, async t => {
       const { page, context, errors } = await open(t, { viewport }); await settled(page);
@@ -726,7 +726,7 @@ for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['deskt
       // Membership actions can leave this routed native modal open. Its background textarea
       // remains in the DOM but is inert; a successful locator.fill alone does not mean it typed.
       await page.evaluate(() => {
-        /** @type {any} */ (window.tendril.application).backend = fixture.session;
+        /** @type {{ backend?: unknown }} the fixture's session */ (window.tendril.application).backend = fixture.session;
         location.hash = '#/system/devices';
       });
       await page.locator('dialog[open] #devices').waitFor();

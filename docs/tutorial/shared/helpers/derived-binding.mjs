@@ -1,3 +1,12 @@
+/** What a compute topic's binding keeps per build. @typedef {Record<string, { descriptor: string, metadata?: unknown } | undefined>} Grants */
+
+/** A page's app keeps an authority view. @param {import('@chronolog/peer-session').LogApplicationSession} app */
+const authorityOf = app => /** @type {NonNullable<typeof app.session.authority>} */ (app.session.authority);
+
+/** @param {import('@chronolog/peer-session').LogApplicationSession} app @param {string} topic @param {string} key */
+const grantOf = (app, topic, key) =>
+  /** @type {{ grants?: Grants } | undefined} */ (authorityOf(app).latest().registers.bindings.get(topic)?.config)?.grants?.[key];
+
 // Owner-side provisioning for a dedicated compute topic. Append-only grants
 // allow old windows to keep executing after upgrades. No ambient log reads.
 import {
@@ -6,6 +15,13 @@ import {
   WASI_PROC_V3_DESCRIPTOR_FORMAT,
   putBlobDag,
 } from '@chronolog/peer-session/kernel';
+/**
+ * Bind `topic` to the derived-command reducer `source` and grant it the program under `key`;
+ * earlier grants stay. Answers the program's descriptor.
+ * @param {import('@chronolog/peer-session').LogApplicationSession} app
+ * @param {{ topic: string, domain: string, source: string, key: string, program: Uint8Array, metadata?: unknown, maxFuel: number, maxMemoryBytes: number }} options `key` is the build's sha256.
+ * @returns {Promise<string>}
+ */
 export async function grantWasiProgram(
   app,
   { topic, domain, source, key, program, metadata, maxFuel, maxMemoryBytes }
@@ -14,8 +30,8 @@ export async function grantWasiProgram(
   if (app.genesis.domains.find((d) => d.domain === domain)?.privacy.content !== 'public')
     throw Error('Attested commands need a public log domain.');
   if (!/^[a-f0-9]{64}$/.test(key)) throw Error('Invalid build.');
-  const current = app.session.authority.latest().registers.bindings.get(topic);
-  const grants = current?.config?.grants ?? {};
+  const current = authorityOf(app).latest().registers.bindings.get(topic);
+  const grants = /** @type {Grants} */ (/** @type {{ grants?: Grants } | undefined} */ (current?.config)?.grants ?? {});
   const { hash } = await putBlobDag(app.cas, program, 'public');
   const descriptor = await putWasiProcV3Descriptor(app.cas, {
     format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
@@ -27,10 +43,10 @@ export async function grantWasiProgram(
   const module = 'cas:sha256-' + (await app.cas.put(new TextEncoder().encode(source), [], 'public'));
   if (grants[key] && grants[key].descriptor !== descriptor)
     throw Error('This build is pinned to another program.');
-  if (grants[key] && current.module === module) return descriptor;
+  if (grants[key] && current?.module === module) return descriptor;
   if (!grants[key] && Object.keys(grants).length >= 128) throw Error('Program grant limit reached.');
   const next = { ...grants, [key]: { descriptor, metadata } };
-  const descriptors = [...new Set(Object.values(next).map((x) => x.descriptor))].sort();
+  const descriptors = [...new Set(Object.values(next).map((x) => /** @type {NonNullable<typeof x>} */ (x).descriptor))].sort();
   const result = await app.session.bindTopic({
     domain,
     topic,
@@ -45,10 +61,17 @@ export async function grantWasiProgram(
 
 // Explicit local audit, without adopting claims or consulting the derivation
 // memo. The caller must obtain receipt and input from committed app state.
+/**
+ * @param {import('@chronolog/peer-session').LogApplicationSession} app
+ * @param {string} topic
+ * @param {string} key
+ * @param {{ descriptor: string, inputDigest: string, usage: Record<string, number>, digest: string }} receipt
+ * @param {string} stdinBase64
+ */
 export async function auditWasiCommand(app, topic, key, receipt, stdinBase64) {
-  const grant = app.session.authority.latest().registers.bindings.get(topic)?.config?.grants?.[key];
+  const grant = grantOf(app, topic, key);
   if (!grant || grant.descriptor !== receipt.descriptor) throw Error('No matching execution grant.');
-  const digest = async (bytes) =>
+  const digest = async (/** @type {Uint8Array<ArrayBuffer>} */ bytes) =>
     Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (c) =>
       c.toString(16).padStart(2, '0')
     ).join('');
@@ -73,8 +96,16 @@ export async function auditWasiCommand(app, topic, key, receipt, stdinBase64) {
 
 // Only pinned programs with no ambient inputs, drive writes or emitted
 // commands are eligible for experiments. Each invocation gets a fresh VM.
+/**
+ * A runner of the program granted under `key`, checked to stay isolated.
+ * @param {import('@chronolog/peer-session').LogApplicationSession} app
+ * @param {string} topic
+ * @param {string} key
+ * @param {string} expected The descriptor the grant must name.
+ * @returns {Promise<(stdinBase64: string) => Promise<WasiOutput>>}
+ */
 export async function isolatedWasiCommand(app, topic, key, expected) {
-  const grant = app.session.authority.latest().registers.bindings.get(topic)?.config?.grants?.[key];
+  const grant = grantOf(app, topic, key);
   if (!grant || grant.descriptor !== expected) throw Error('No matching execution grant.');
   const { readWasiProcV3Descriptor, executeWasiProcV3 } = await import('@chronolog/peer-session/kernel');
   await app.session.fetchContent([expected.slice(11)]);

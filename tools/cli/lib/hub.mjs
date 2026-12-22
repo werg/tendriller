@@ -22,10 +22,49 @@ import { createPageFromTemplate, detectRepoRoot } from './page-publish.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentBio, agentHandle } from './workspace.mjs';
 
-const fail = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
-const sha = text => createHash('sha256').update(text).digest('hex');
+/** @typedef {import('./workspace.mjs').HostPage} HostPage */
 
-const kitModule = (workspace, path) => {
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** @typedef {import('./args.mjs').Flags} Flags */
+/** @typedef {import('./agent.mjs').AttachedSession} AttachedSession */
+/** @typedef {{ id: string, handle: string, harness?: string, channel?: string, state?: string }} HubSession */
+/** @typedef {{ slug: string, title?: string, status?: string, repoId?: string, filePath?: string, authorHandle?: string }} HubPlan */
+/**
+ * The parts of the `hubView` query the CLI reads.
+ * @typedef {{ project?: unknown, repos: { id: string, path?: string }[], machines: { id: string, hostname?: string, runnerOnline?: boolean }[],
+ *   sessions: HubSession[], activeSessions: HubSession[], worktrees: unknown[], orphanedWorktrees: unknown[], goals: unknown[], plans: HubPlan[],
+ *   tools?: { id: string, topic?: string }[],
+ *   hostActions: { id: string, status: string, kind: string, targetMachine?: string, payload: HubActionPayload }[] }} HubView
+ */
+/** What a queued host action carries, by its kind. @typedef {{ tool?: string, action?: string, prompt?: string } & Record<string, unknown>} HubActionPayload */
+/** @typedef {ReturnType<typeof import('@tendriller/kit/helpers/project-hub').createProjectHub<HubOperation>>} KitHub */
+/** The kit's hub, with the view's shape and every field `machines.report` passes on.
+ * @typedef {Omit<KitHub, 'view' | 'machines'> & { view(): Promise<HubView>,
+ *   machines: Omit<KitHub['machines'], 'report'> & { report(id: string, fields: object): ReturnType<KitHub['machines']['report']> } }} ProjectHub */
+/** @typedef {{ id: string, path: string, role?: string }} HubRepo one repository of a Hub config, `path` relative to its root */
+/**
+ * `.tendriller/hub.json` or `hub.local.json`.
+ * @typedef {{ format?: string, slug?: string, pageId?: string, name?: string, repoFingerprint?: string, repos?: HubRepo[], actionsModule?: string }} HubConfig
+ */
+/** @typedef {HubConfig & { repos: HubRepo[] }} LinkedHubConfig */
+/** @typedef {{ root: string, configPath: string, config: HubConfig, local: boolean }} FoundHubConfig */
+/** @typedef {{ path: string, branch: string | null, headSha: string | null, bare: boolean }} GitWorktree */
+/**
+ * One checkout as the runner reports it.
+ * @typedef {{ id?: string, path: string, branch?: string | null, headSha?: string | null, dirty?: boolean, ahead?: number, behind?: number,
+ *   ownerSessionId?: string, ownerHandle?: string, orphaned?: boolean }} WorktreeReport
+ */
+/** @typedef {{ id: string, handle: string, worktreePath?: string, gitBranch?: string | null }} WorktreeOwner */
+/** @typedef {ReturnType<typeof collectMachineMetrics>} MachineMetrics */
+/** @typedef {{ inspect(): Promise<{ operationId: string, stored?: unknown }>,
+ *   materialized(options: { signal?: AbortSignal }): Promise<{ outcome: string, rejectionCode?: string | null }> }} HubOperation */
+/** A handler a repository's `hub-actions.mjs` exports for one host action kind. @typedef {(payload: unknown, context: Record<string, unknown>) => unknown} HubActionHandler */
+
+/** @param {string} code @param {string} message */
+const fail = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
+const sha = (/** @type {string} */ text) => createHash('sha256').update(text).digest('hex');
+
+const kitModule = (/** @type {Pick<Workspace, 'root'>} */ workspace, /** @type {string} */ path) => {
   const local = join(workspace.root, path);
   if (existsSync(local)) return pathToFileURL(local).href;
   const pkgPath = join(workspace.root, 'node_modules', '@tendriller', 'kit', path.replace(/^shared\//, ''));
@@ -33,6 +72,7 @@ const kitModule = (workspace, path) => {
   return `@tendriller/kit/${path.replace(/^shared\//, '').replace(/\.mjs$/, '')}`;
 };
 
+/** @param {string} path @returns {Promise<HubConfig | null>} */
 async function readHubConfigFile(path) {
   try {
     const raw = (await readFile(path, 'utf8')).trim();
@@ -40,14 +80,15 @@ async function readHubConfigFile(path) {
     if (!raw.startsWith('{')) return { slug: raw };
     const data = JSON.parse(raw);
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Expected an object.');
-    if (data.repos !== undefined && (!Array.isArray(data.repos) || data.repos.some(repo =>
+    if (data.repos !== undefined && (!Array.isArray(data.repos) || data.repos.some((/** @type {Partial<HubRepo> | null} */ repo) =>
       typeof repo?.id !== 'string' || typeof repo.path !== 'string'))) throw Error('Each repo needs an ID and path.');
     return data;
   } catch (error) {
-    throw fail('hub_config_invalid', `Could not read ${path}. ${error.message}`);
+    throw fail('hub_config_invalid', `Could not read ${path}. ${/** @type {Error} */ (error).message}`);
   }
 }
 
+/** @param {string} cwd @returns {Promise<FoundHubConfig | null>} */
 async function findHubConfigInParents(cwd) {
   let current = resolve(cwd);
   for (;;) {
@@ -67,7 +108,7 @@ async function findHubConfigInParents(cwd) {
 }
 
 /** Add local-private Hub pointer patterns to `.git/info/exclude` without touching tracked `.gitignore`. */
-async function ensureGitExclude(repoDir, patterns = ['.tendriller/hub.local.json', '.tendriller/hub.local.json.*.tmp']) {
+async function ensureGitExclude(/** @type {string} */ repoDir, patterns = ['.tendriller/hub.local.json', '.tendriller/hub.local.json.*.tmp']) {
   const commonDir = gitRun(repoDir, ['rev-parse', '--git-common-dir']);
   if (!commonDir) return false;
   const excludePath = join(resolve(repoDir, commonDir), 'info', 'exclude');
@@ -87,7 +128,7 @@ async function ensureGitExclude(repoDir, patterns = ['.tendriller/hub.local.json
   }
 }
 
-function normalizeRemoteFingerprint(remoteUrl) {
+function normalizeRemoteFingerprint(/** @type {string | null | undefined} */ remoteUrl) {
   if (!remoteUrl || typeof remoteUrl !== 'string') return null;
   const cleaned = remoteUrl
     .trim()
@@ -105,16 +146,18 @@ export async function findHubConfig(cwd = process.cwd()) {
   return primary ? findHubConfigInParents(primary) : null;
 }
 
+/** @param {Workspace} workspace @param {HubConfig} config */
 async function configuredHubPage(workspace, config) {
   const ref = config.pageId || config.slug;
   if (!ref) throw fail('hub_config_invalid', 'Project Hub config needs a pageId or slug.');
   try { return await workspace.page(ref); }
   catch (error) {
-    if (error.code !== 'page_unknown' || !config.pageId) throw error;
+    if (/** @type {{ code?: string }} */ (error).code !== 'page_unknown' || !config.pageId) throw error;
     throw fail('hub_page_unregistered', `This workspace has not registered Project Hub ${config.pageId}. Ask the owner for a page grant, then run tendril page grant ${config.slug || 'project-hub'} ${config.pageId} in this workspace.`);
   }
 }
 
+/** @param {Workspace} workspace @param {Flags} flags */
 async function resolveHubSlug(workspace, flags = {}) {
   if (flags.page) return (await workspace.page(flags.page)).slug;
   if (process.env.TENDRIL_HUB_PAGE) return (await workspace.page(process.env.TENDRIL_HUB_PAGE)).slug;
@@ -123,8 +166,9 @@ async function resolveHubSlug(workspace, flags = {}) {
   throw fail('hub_not_configured', 'No Project Hub configured for this repository. Run `tendril hub init --handle <name>` (or pass --page SLUG / set TENDRIL_HUB_PAGE).');
 }
 
-const repoIdFor = path => basename(path).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 128) || 'project';
+const repoIdFor = (/** @type {string} */ path) => basename(path).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 128) || 'project';
 
+/** @param {string} cwd @param {string[]} args */
 function gitRun(cwd, args) {
   try {
     return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -139,10 +183,13 @@ function currentGitInfo(cwd = process.cwd()) {
   return { root: top, name: top ? basename(top) : basename(resolve(cwd)), branch, sha: shaVal, remoteUrl };
 }
 
+/** @param {string} repoDir @returns {GitWorktree[]} */
 export function listGitWorktrees(repoDir) {
   const raw = gitRun(repoDir, ['worktree', 'list', '--porcelain', '-z']);
   if (!raw) return [];
+  /** @type {GitWorktree[]} */
   const entries = [];
+  /** @type {GitWorktree | null} */
   let cur = null;
   for (const line of raw.split('\0')) {
     if (line.startsWith('worktree ')) {
@@ -161,6 +208,7 @@ export function listGitWorktrees(repoDir) {
 }
 
 /** Collision-free deterministic worktree ID (fits under the 128-char Hub limit even with 104-char runner IDs). */
+/** @param {string} repoId @param {string | null | undefined} machineId @param {string} wtPath */
 export function worktreeIdFor(repoId, machineId, wtPath) {
   const m = machineId ? sha(String(machineId)).slice(0, 12) : 'local';
   const h = sha(`${repoId}\0${machineId ?? 'local'}\0${wtPath}`).slice(0, 16);
@@ -168,8 +216,13 @@ export function worktreeIdFor(repoId, machineId, wtPath) {
 }
 
 /** Scan worktrees and report dirty and ahead/behind status for one repository. */
+/**
+ * @param {string} repoDir
+ * @param {{ activeSessions?: WorktreeOwner[], repoId?: string | null, machineId?: string | null }} [options]
+ */
 export function scanRepoWorktrees(repoDir, { activeSessions = [], repoId = null, machineId = null } = {}) {
   const resolved = resolve(repoDir);
+  /** @type {WorktreeReport[]} */
   const out = [];
   for (const wt of listGitWorktrees(resolved)) {
     if (wt.bare || !existsSync(wt.path)) continue;
@@ -206,17 +259,18 @@ export function scanRepoWorktrees(repoDir, { activeSessions = [], repoId = null,
 }
 
 /** Collect live host machine telemetry (CPU, RAM, loadavg, installed harnesses, top processes). */
-export function collectMachineMetrics(runnerId) {
+export function collectMachineMetrics(/** @type {string=} */ runnerId = undefined) {
   const host = osHostname();
   const totalMb = Math.round(totalmem() / (1024 * 1024));
   const usedMb = Math.max(0, totalMb - Math.round(freemem() / (1024 * 1024)));
   const loads = loadavg();
   const coreCount = Math.max(1, cpus().length);
   const cpuPct = Math.min(100, Math.round((loads[0] / coreCount) * 1000) / 10);
-  const hasBin = name => {
+  const hasBin = (/** @type {string} */ name) => {
     try { execFileSync('sh', ['-c', `command -v ${name}`], { stdio: 'ignore', timeout: 1000 }); return true; }
     catch { return false; }
   };
+  /** @type {string[]} */
   const harnesses = [];
   if (hasBin('claude')) harnesses.push('claude-code');
   if (hasBin('codex')) harnesses.push('codex');
@@ -227,6 +281,7 @@ export function collectMachineMetrics(runnerId) {
     const m = /(\d+)%/u.exec(df.split('\n')[1] ?? '');
     if (m) diskPct = Number(m[1]);
   } catch { /* optional */ }
+  /** @type {{ pid: number, name: string, cpu: number, memMb: number }[]} */
   const processes = [];
   try {
     const ps = execFileSync('ps', ['-eo', 'pid=,comm=,%cpu=,rss=', '--sort=-%cpu'], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -250,54 +305,69 @@ export function collectMachineMetrics(runnerId) {
   };
 }
 
+/**
+ * @template T
+ * @param {Workspace} workspace @param {string} slug
+ * @param {(hub: ProjectHub, session: AttachedSession) => T | Promise<T>} run
+ */
 async function withHub(workspace, slug, run, /** @type {{ signal?: AbortSignal, timeoutMs?: number, autoStart?: boolean }} */ { signal, timeoutMs, autoStart } = {}) {
   const { createProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs'));
   const attachSignal = timeoutMs !== undefined
     ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])])
     : (signal ?? AbortSignal.timeout(120_000));
   const owned = await attachPage(workspace, slug, { signal: attachSignal, ...(autoStart !== undefined ? { autoStart } : {}) });
-  try { return await run(createProjectHub(owned.session), owned.session); }
+  try { return await run(/** @type {ProjectHub} */ (createProjectHub(owned.session)), owned.session); }
   finally { await owned.detach().catch(() => {}); }
 }
 
+/**
+ * @template T
+ * @param {Workspace} workspace @param {string} slug
+ * @param {(hub: ProjectHub, session: AttachedSession) => T | Promise<T>} run
+ * @returns {Promise<T>}
+ */
 async function attachHubSoon(workspace, slug, run, /** @type {{ signal?: AbortSignal, waitMs?: number, autoStart?: boolean }} */ { signal, waitMs = 20_000, autoStart } = {}) {
   const deadline = Date.now() + waitMs;
   for (;;) {
     try { return await withHub(workspace, slug, run, { signal, autoStart }); }
     catch (error) {
-      if (error.code !== 'OWNER_UNREACHABLE' || Date.now() > deadline) throw error;
+      if (/** @type {{ code?: string }} */ (error).code !== 'OWNER_UNREACHABLE' || Date.now() > deadline) throw error;
       await new Promise(r => setTimeout(r, 400));
     }
   }
 }
 
-const stored = async op => {
+const stored = async (/** @type {Pick<HubOperation, 'inspect'>} */ op) => {
   const ins = await op.inspect();
   return { operationId: ins.operationId, stored: ins.stored };
 };
 
+/** @param {Pick<HubOperation, 'materialized'>} op @param {AbortSignal=} signal */
 async function materialize(op, signal) {
   return op.materialized({ signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]) });
 }
 
+/** @param {Pick<HubOperation, 'materialized'>} op @param {string} label @param {AbortSignal=} signal */
 async function requireAccepted(op, label, signal) {
   const result = await materialize(op, signal);
   if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'hub_operation_unconfirmed', `${label}: ${result.rejectionCode ?? result.outcome}.`, 1);
 }
 
-const runnerFor = async workspace => localHubRunner((await workspace.credential()).publicKey);
-const hubSetupLease = slug => `hub-setup:${slug}`;
+const runnerFor = async (/** @type {Workspace} */ workspace) => localHubRunner((await workspace.credential()).publicKey);
+const hubSetupLease = (/** @type {string} */ slug) => `hub-setup:${slug}`;
 
+/** @param {Workspace} workspace @param {string} slug @param {Flags} flags @param {AbortSignal=} signal */
 async function prepareHubClient(workspace, slug, flags, signal) {
   if (flags['no-auto-agent']) return null;
   await acquireLease(workspace, { sessionId: hubSetupLease(slug), slug, ttlMs: 15 * 60_000 });
   try { return await ensureAgentRunning(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), signal }); }
   catch (error) {
     signal?.throwIfAborted();
-    return { running: false, error: error.message };
+    return { running: false, error: /** @type {Error} */ (error).message };
   }
 }
 
+/** @param {string} targetRepoDir @param {LinkedHubConfig & { baseDir: string }} baseConfig */
 async function writeLocalHubPointer(targetRepoDir, baseConfig) {
   if (!existsSync(targetRepoDir)) return { linked: false, reason: 'missing' };
   if (!await ensureGitExclude(targetRepoDir)) return { linked: false, reason: 'git_exclude_failed' };
@@ -324,8 +394,11 @@ async function writeLocalHubPointer(targetRepoDir, baseConfig) {
   return { linked: true, hubConfig: pointerPath };
 }
 
+/** @param {string} repoDir @param {LinkedHubConfig} hubConfig */
 async function linkConfiguredSiblingRepos(repoDir, hubConfig) {
+  /** @type {{ id: string, path: string, hubConfig?: string }[]} */
   const linked = [];
+  /** @type {{ id: string, path: string, reason?: string }[]} */
   const skipped = [];
   for (const r of hubConfig.repos ?? []) {
     const abs = resolve(repoDir, r.path);
@@ -337,7 +410,8 @@ async function linkConfiguredSiblingRepos(repoDir, hubConfig) {
   return { linked, skipped };
 }
 
-async function seedHubBootstrap(workspace, hub, session, /** @type {{ repoDir?: string, title?: string, description?: string, hubConfig?: any, onlyMissingProject?: boolean, signal?: AbortSignal }} */ { repoDir, title, description, hubConfig, onlyMissingProject = false, signal } = {}) {
+/** @param {Workspace} workspace @param {ProjectHub} hub @param {AttachedSession} session */
+async function seedHubBootstrap(workspace, hub, session, /** @type {{ repoDir: string, title?: string, description?: string, hubConfig: LinkedHubConfig, onlyMissingProject?: boolean, signal?: AbortSignal }} */ { repoDir, title, description, hubConfig, onlyMissingProject = false, signal }) {
   const view = await hub.view();
   if (!onlyMissingProject || !view.project) {
     await hub.project({ name: title, description, primaryRepo: hubConfig.repos[0]?.id });
@@ -355,6 +429,7 @@ async function seedHubBootstrap(workspace, hub, session, /** @type {{ repoDir?: 
     const wts = scanRepoWorktrees(abs, { activeSessions: view.activeSessions, repoId: r.id, machineId: machine.id });
     if (wts.length) await hub.worktrees.sync(r.id, wts, { machineId: machine.id, prune: true });
   }
+  /** @type {{ id: string }[]} */
   let syncedTools = [];
   try {
     const localTools = await discoverRepoTools(repoDir);
@@ -365,7 +440,7 @@ async function seedHubBootstrap(workspace, hub, session, /** @type {{ repoDir?: 
   } catch { /* best-effort tool sync during init/connect */ }
   return { syncedTools: syncedTools.map(t => t.id) };
 }
-const mimeFromPath = file => {
+const mimeFromPath = (/** @type {string} */ file) => {
   const ext = extname(file).toLowerCase();
   if (ext === '.png') return 'image/png';
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
@@ -375,6 +450,7 @@ const mimeFromPath = file => {
   return 'application/octet-stream';
 };
 
+/** @param {Workspace} workspace @param {Flags} flags @param {AbortSignal=} signal */
 async function initHub(workspace, flags, signal) {
   const repoDir = resolve(flags.repo ?? currentGitInfo().root ?? process.cwd());
   const found = await findHubConfig(repoDir);
@@ -439,7 +515,9 @@ async function initHub(workspace, flags, signal) {
 
   const daemon = await prepareHubClient(workspace, created.slug, flags, signal);
   let seeded = false;
+  /** @type {string[]} */
   let syncedTools = [];
+  /** @type {string | undefined} */
   let seedWarning;
   try {
     await attachHubSoon(workspace, created.slug, async (hub, session) => {
@@ -449,9 +527,9 @@ async function initHub(workspace, flags, signal) {
     }, { signal, waitMs: daemon?.running ? 8000 : 0, autoStart: !flags['no-auto-agent'] });
   } catch (error) {
     signal?.throwIfAborted();
-    seedWarning = error.code === 'OWNER_UNREACHABLE'
+    seedWarning = /** @type {{ code?: string }} */ (error).code === 'OWNER_UNREACHABLE'
       ? 'Repository and worktree details will appear when a coding session joins or a runner starts.'
-      : `Project details could not be saved yet: ${error.message}`;
+      : `Project details could not be saved yet: ${/** @type {Error} */ (error).message}`;
   }
   const linkedSiblings = flags['link-repos'] ? await linkConfiguredSiblingRepos(repoDir, hubConfig) : null;
 
@@ -472,6 +550,7 @@ async function initHub(workspace, flags, signal) {
  * Connect this repo checkout (for example on a second machine after `git clone`) to an existing
  * shared Project Hub without committing personal `pageId` pointers into public Git.
  */
+/** @param {Workspace} workspace @param {string | undefined} targetRef @param {Flags} flags @param {AbortSignal=} signal */
 async function connectHub(workspace, targetRef, flags, signal) {
   const repoDir = resolve(flags.repo ?? currentGitInfo().root ?? process.cwd());
   const git = currentGitInfo(repoDir);
@@ -481,13 +560,15 @@ async function connectHub(workspace, targetRef, flags, signal) {
   const repos = allRepoPaths.map((path, idx) => ({ id: repoIdFor(path), path: relative(repoDir, path) || '.', role: idx === 0 ? 'primary' : 'linked' }));
 
   if (!await ensureGitExclude(repoDir)) throw fail('hub_exclude_failed', 'Could not exclude the local Hub pointer in this Git checkout.');
+  /** @type {Awaited<ReturnType<Workspace['page']>> | Awaited<ReturnType<Workspace['registerPage']>> | null} */
   let page = null;
   if (targetRef) {
     try {
       page = await workspace.page(targetRef);
     } catch (err) {
-      if (err.code !== 'page_unknown') throw err;
+      if (/** @type {{ code?: string }} */ (err).code !== 'page_unknown') throw err;
       const client = await workspace.client();
+      /** @type {HostPage | null} */
       let granted = null;
       for await (const item of client.pages.all({ signal })) {
         if (item.id === targetRef || item.slug === targetRef) { granted = item; break; }
@@ -496,7 +577,7 @@ async function connectHub(workspace, targetRef, flags, signal) {
         throw fail('hub_page_not_granted', `Project Hub "${targetRef}" is not granted to this workspace's agent yet. Grant it from Dashboard → Agents, then rerun \`tendril hub connect ${targetRef}\`.`);
       }
       const regSlug = flags.slug ?? granted.slug ?? defaultSlug;
-      page = await workspace.registerPage(regSlug, {
+      page = await workspace.registerPage(/** @type {string} */ (regSlug), {
         ...granted,
         ...(flags.handle ? { agent_handle: agentHandle(flags.handle) } : {}),
       });
@@ -509,7 +590,9 @@ async function connectHub(workspace, targetRef, flags, signal) {
       page = await workspace.page(candidates[0].id);
     } else {
       const client = await workspace.client();
+      /** @type {HostPage[]} */
       const remoteMatches = [];
+      /** @type {HostPage[]} */
       const allHubLike = [];
       for await (const item of client.pages.all({ signal })) {
         const lowerName = String(item.name ?? '').toLowerCase();
@@ -523,7 +606,7 @@ async function connectHub(workspace, targetRef, flags, signal) {
         const existing = localPages.find(p => p.id === chosen.id);
         page = existing
           ? await workspace.page(existing.id)
-          : await workspace.registerPage(flags.slug ?? chosen.slug ?? defaultSlug, {
+          : await workspace.registerPage(/** @type {string} */ (flags.slug ?? chosen.slug ?? defaultSlug), {
             ...chosen,
             ...(flags.handle ? { agent_handle: agentHandle(flags.handle) } : {}),
           });
@@ -556,7 +639,9 @@ async function connectHub(workspace, targetRef, flags, signal) {
   await rename(tmp, hubConfigPath);
   const daemon = await prepareHubClient(workspace, page.slug, flags, signal);
   let synced = false;
+  /** @type {string[]} */
   let syncedTools = [];
+  /** @type {string | undefined} */
   let syncWarning;
   try {
     await attachHubSoon(workspace, page.slug, async (hub, session) => {
@@ -573,9 +658,9 @@ async function connectHub(workspace, targetRef, flags, signal) {
     }, { signal, waitMs: daemon?.running ? 6000 : 0, autoStart: !flags['no-auto-agent'] });
   } catch (error) {
     signal?.throwIfAborted();
-    syncWarning = error.code === 'OWNER_UNREACHABLE'
+    syncWarning = /** @type {{ code?: string }} */ (error).code === 'OWNER_UNREACHABLE'
       ? 'Repository and worktree details will sync once tendril agent run is active.'
-      : `Could not sync hub metadata yet: ${error.message}`;
+      : `Could not sync hub metadata yet: ${/** @type {Error} */ (error).message}`;
   }
   const linkedSiblings = flags['link-repos'] ? await linkConfiguredSiblingRepos(repoDir, hubConfig) : null;
   return {
@@ -595,6 +680,7 @@ async function connectHub(workspace, targetRef, flags, signal) {
   };
 }
 
+/** @param {string} path @param {{ id: string, role?: string }} repo */
 function describeHubRepo(path, repo) {
   const git = currentGitInfo(path);
   let remoteUrl;
@@ -610,10 +696,12 @@ function describeHubRepo(path, repo) {
   };
 }
 
+/** @param {FoundHubConfig | null} found @param {string} checkout */
 function findLocalRepo(found, checkout) {
   return found?.config.repos?.find(repo => resolve(found.root, repo.path) === resolve(checkout));
 }
 
+/** @param {Workspace} workspace @param {Flags} flags @param {AbortSignal=} signal */
 async function joinHub(workspace, flags, signal) {
   const slug = await resolveHubSlug(workspace, flags);
   const requestedHandle = flags['agent-handle'] ?? flags.handle ?? process.env.TENDRIL_HUB_HANDLE;
@@ -702,16 +790,17 @@ async function joinHub(workspace, flags, signal) {
 }
 
 /** Fetch pending hub chat messages addressed to `handle` (used by universal harness hooks). */
-export async function pendingHubMessages(workspace, /** @type {{ slug?: string, handle?: string, channel?: string, signal?: AbortSignal }} */ { slug, handle, channel, signal } = {}) {
+export async function pendingHubMessages(/** @type {Workspace} */ workspace, /** @type {{ slug?: string, handle?: string, channel?: string, signal?: AbortSignal }} */ { slug, handle, channel, signal } = {}) {
   const rooms = ['main', 'agents', ...(channel && channel !== 'main' && channel !== 'agents' ? [channel] : [])];
-  return withHub(workspace, slug, hub => hub.chat.inbox({ ...(handle ? { selfHandle: handle } : {}), rooms }), { signal, timeoutMs: 4000 });
+  return withHub(workspace, /** @type {string} */ (slug), hub => hub.chat.inbox({ ...(handle ? { selfHandle: handle } : {}), rooms }), { signal, timeoutMs: 4000 });
 }
 
 /** Mark a hub-only session ended, mark its local session record ended, and release leases. */
-export async function endHubSessionRecord(workspace, /** @type {{ slug?: string, sessionId?: string, handle?: string, recordId?: string, summary?: string, signal?: AbortSignal }} */ { slug, sessionId, handle, recordId, summary = 'Session ended', signal } = {}) {
+export async function endHubSessionRecord(/** @type {Workspace} */ workspace, /** @type {{ slug?: string, sessionId?: string | null, handle?: string, recordId?: string | null, summary?: string, signal?: AbortSignal }} */ { slug, sessionId, handle, recordId, summary = 'Session ended', signal } = {}) {
+  /** @type {{ ended: boolean, reason?: string, sessionId?: string, handle?: string }} */
   let result = { ended: false, reason: 'session_not_found' };
   try {
-    result = await withHub(workspace, slug, async hub => {
+    result = await withHub(workspace, /** @type {string} */ (slug), async hub => {
       const view = await hub.view();
       const target = (sessionId && view.sessions.find(s => s.id === sessionId))
         || (handle && view.activeSessions.find(s => s.handle === String(handle).toLowerCase()));
@@ -721,7 +810,7 @@ export async function endHubSessionRecord(workspace, /** @type {{ slug?: string,
       return { ended: true, sessionId: target.id, handle: target.handle };
     }, { signal, timeoutMs: 8000 });
   } catch (error) {
-    result = { ended: false, reason: error.code ?? 'end_failed' };
+    result = { ended: false, reason: /** @type {{ code?: string }} */ (error).code ?? 'end_failed' };
   }
   const resolvedId = result.sessionId ?? sessionId;
   const localId = recordId ?? sessionId;
@@ -736,7 +825,7 @@ export async function endHubSessionRecord(workspace, /** @type {{ slug?: string,
 }
 
 /** Deterministic digest of scanned worktrees used by the runner to skip unchanged durable syncs. */
-export function worktreesDigest(worktrees) {
+export function worktreesDigest(/** @type {WorktreeReport[] | null | undefined} */ worktrees) {
   const normalized = [...(worktrees ?? [])]
     .map(w => ({
       path: w.path ?? '',
@@ -754,7 +843,7 @@ export function worktreesDigest(worktrees) {
 }
 
 /** Deterministic digest of slowly-changing machine topology (excludes live CPU/load/process jitter). */
-export function machineTopologyDigest(metrics, runnerOnline = true) {
+export function machineTopologyDigest(/** @type {Partial<MachineMetrics> | null | undefined} */ metrics, runnerOnline = true) {
   return sha(JSON.stringify({
     id: metrics?.id ?? '',
     hostname: metrics?.hostname ?? '',
@@ -767,6 +856,7 @@ export function machineTopologyDigest(metrics, runnerOnline = true) {
 }
 
 /** Programmable per-repo host-machine runner (streams live telemetry via ephemeral signals, diff-gates worktrees, executes human-authorized host_actions). */
+/** @param {Workspace} workspace @param {string} slug @param {Flags} flags @param {AbortSignal | undefined} signal @param {string} leaseId */
 async function runHubRunner(workspace, slug, flags, signal, leaseId) {
   const found = await findHubConfig(flags.repo ? resolve(flags.repo) : process.cwd());
   const baseDir = found?.root ?? resolve(flags.repo ?? process.cwd());
@@ -775,6 +865,7 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
   const intervalMs = Math.max(5, Number(flags['scan-interval'] ?? 30)) * 1000;
   const durableIntervalMs = Math.max(60, Number(flags['durable-interval'] ?? 900)) * 1000;
 
+  /** @type {Record<string, unknown>} */
   let customActions = {};
   const actionsPath = flags.actions
     ? resolve(flags.actions)
@@ -784,15 +875,16 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
       const mod = await import(pathToFileURL(actionsPath).href);
       customActions = mod.actions ?? mod.default ?? {};
     } catch (error) {
-      throw fail('hub_actions_load_failed', `Could not load ${actionsPath}: ${error.message}`, 1);
+      throw fail('hub_actions_load_failed', `Could not load ${actionsPath}: ${/** @type {Error} */ (error).message}`, 1);
     }
   }
 
+  /** @type {string | null} */
   let lastTopologyDigest = null;
   let lastDurableMachineAt = 0;
   const lastWorktreeDigest = new Map();
 
-  const processCycle = async (hub, session, { forceWorktrees = false, forceDurableMachine = false } = {}) => {
+  const processCycle = async (/** @type {ProjectHub} */ hub, /** @type {AttachedSession} */ session, { forceWorktrees = false, forceDurableMachine = false } = {}) => {
     await touchLease(workspace, leaseId);
     const m = collectMachineMetrics(runner.id);
     const now = Date.now();
@@ -852,7 +944,7 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
         if (action.kind === 'spawn_session' || action.kind === 'start_review') {
           const checkout = await resolveHubCheckout(action.payload, repoPaths, listGitWorktrees);
           let launched;
-          const launchHarness = async (options = {}) => {
+          const launchHarness = async (/** @type {{ prompt?: string }} */ options = {}) => {
             launched ??= launchHubHarness({ ...action.payload, prompt: options.prompt ?? action.payload.prompt }, {
               cwd: checkout.cwd, workspaceRoot: workspace.root, slug, actionId: action.id, claim,
             });
@@ -893,7 +985,8 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
           else throw Error(`No handler registered for host action "${action.kind}" in ${actionsPath}`);
           await requireAccepted(await hub.actions.update(action.id, 'done', result ?? { ok: true }, { claim }), 'Could not record host action completion', signal);
         }
-      } catch (err) {
+      } catch (thrown) {
+        const err = /** @type {Error & { code?: string }} */ (thrown);
         if (signal?.aborted) throw err;
         const failure = await materialize(await hub.actions.update(action.id, 'failed',
           { code: err.code ?? 'host_action_failed', error: String(err.message).slice(0, 1000) }, { claim }), signal);
@@ -910,7 +1003,7 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
   const { createProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs'));
   const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
   const owned = await attachPage(workspace, slug, { ...(signal ? { signal } : {}) });
-  const hub = createProjectHub(owned.session);
+  const hub = /** @type {ProjectHub} */ (createProjectHub(owned.session));
   const watcherController = new AbortController();
   const watchSignal = signal ? AbortSignal.any([signal, watcherController.signal]) : watcherController.signal;
   const toolWatchers = await startRepoToolWatchers(baseDir, {
@@ -945,12 +1038,13 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
     const shutdownMetrics = collectMachineMetrics(runner.id);
     await hub.machines.stream(runner.id, { ...shutdownMetrics, runnerOnline: false }, { ttlMs: 5000 }).catch(() => {});
     await hub.machines.report(runner.id, { ...shutdownMetrics, runnerOnline: false })
-      .then(op => op.materialized({ signal: AbortSignal.timeout(2500) }))
+      .then((/** @type {HubOperation} */ op) => op.materialized({ signal: AbortSignal.timeout(2500) }))
       .catch(() => {});
     await owned.detach().catch(() => {});
   }
 }
 
+/** @param {Workspace} workspace @param {string[]} args @param {Flags} flags */
 export async function hubCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const [action, ...rest] = args;
   if (action === 'init') return initHub(workspace, flags, signal);
@@ -971,6 +1065,7 @@ export async function hubCommand(workspace, args, flags, /** @type {{ signal?: A
   if (!flags['no-auto-agent']) {
     await ensureAgentRunning(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), signal }).catch(() => {});
   }
+  /** @template T @param {(hub: ProjectHub, session: AttachedSession) => T | Promise<T>} fn */
   const run = fn => withHub(workspace, slug, fn, { signal, autoStart: !flags['no-auto-agent'] });
   const text = (index = 0, label = 'text') => { const v = rest.slice(index).join(' ').trim(); if (!v) throw fail('text_required', `Supply the ${label}.`); return v; };
 
@@ -1037,6 +1132,7 @@ export async function hubCommand(workspace, args, flags, /** @type {{ signal?: A
             for (const r of view.repos) if (r.path && existsSync(r.path)) targets.set(r.id, r.path);
             if (!targets.size) targets.set(basename(baseDir), baseDir);
           }
+          /** @type {Record<string, { count: number, orphaned: number }>} */
           const synced = {};
           for (const [repoId, repoPath] of targets) {
             const wts = scanRepoWorktrees(repoPath, { activeSessions: view.activeSessions, repoId, machineId: machine.id });
@@ -1113,6 +1209,7 @@ export async function hubCommand(workspace, args, flags, /** @type {{ signal?: A
       const [sub, wid, fileArg] = rest;
       if (sub === 'publish') {
         if (!wid) throw fail('widget_id_required', 'Use tendril hub widget publish <id> --title T --kind chart|metrics|table|markdown --spec JSON.');
+        /** @type {Record<string, unknown>} */
         let spec = {};
         if (flags.spec) { try { spec = JSON.parse(flags.spec); } catch { throw fail('spec_invalid', '--spec must be valid JSON.'); } }
         return run(async hub => ({
@@ -1127,8 +1224,7 @@ export async function hubCommand(workspace, args, flags, /** @type {{ signal?: A
         const bytes = new Uint8Array(await readFile(resolve(fileArg)));
         const mime = mimeFromPath(fileArg);
         return run(async (hub, session) => {
-          const visibility = session.genesis?.privateLog === false ? 'public' : 'private';
-          const ref = await session.content.put(bytes, { visibility, mediaType: mime, deduplicate: true });
+          const ref = await session.content.put(bytes, { mediaType: mime, deduplicate: true });
           return {
             id: wid,
             deepLink: `#/widgets/${wid}`,
@@ -1144,6 +1240,7 @@ export async function hubCommand(workspace, args, flags, /** @type {{ signal?: A
       const room = flags.room ?? flags.channel ?? 'main';
       const fromHandle = flags.handle ?? process.env.TENDRIL_HUB_HANDLE;
       const toHandles = flags.to ? String(flags.to).split(',').map(s => s.trim().replace(/^@/, '').toLowerCase()).filter(Boolean) : [];
+      /** @type {unknown} */
       let data;
       if (flags.data !== undefined) { try { data = JSON.parse(flags.data); } catch { throw fail('data_invalid', '--data must be valid JSON.'); } }
       return run(async hub => stored(await hub.chat.post(text(0, 'message text'), { room, ...(fromHandle ? { fromHandle } : {}), toHandles, ...(data !== undefined ? { data } : {}) })));
@@ -1171,7 +1268,7 @@ export async function hubCommand(workspace, args, flags, /** @type {{ signal?: A
       await acquireLease(workspace, { sessionId: leaseId, host: detectHost(), slug, pid: process.pid, ttlMs: Math.max(timeoutMs + 60_000, 120_000) }).catch(() => {});
       const owned = await attachPage(workspace, slug, { signal: lifetime });
       const { createProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs'));
-      const hub = createProjectHub(owned.session);
+      const hub = /** @type {ProjectHub} */ (createProjectHub(owned.session));
       try {
         for (;;) {
           const fresh = await hub.chat.inbox({ ...(selfHandle ? { selfHandle } : {}), rooms });
@@ -1350,7 +1447,7 @@ export async function hubCommand(workspace, args, flags, /** @type {{ signal?: A
         machineId: runner.id,
         noAutoAgent: Boolean(flags['no-auto-agent']),
         signal,
-        onEvent: ev => { process.stdout.write(JSON.stringify(ev) + '\n'); },
+        onEvent: (/** @type {unknown} */ ev) => { process.stdout.write(JSON.stringify(ev) + '\n'); },
       });
     }
     default:

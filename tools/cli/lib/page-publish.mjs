@@ -37,22 +37,69 @@ import {
 const SOURCE_SEED_IGNORE = new Set(['dist', 'node_modules', '.git', '.DS_Store', 'origin.json', 'instance.json', 'template.json']);
 const SOURCE_SEED_MAX_BYTES = 8 * 1024 * 1024;
 
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** @typedef {import('./workspace.mjs').PageContext} PageContext */
+/** @typedef {import('./template-registry.mjs').PageSource} PageSource */
+/** @typedef {import('./template-registry.mjs').PageManifest} PageManifest */
+/** @typedef {import('./template-registry.mjs').PublicationOptions} PublicationOptions */
+/** @typedef {import('@tendriller/core/source').SourceRepo} SourceRepo */
+/**
+ * The members publication calls on an open page log session, attached or native. Each answer's shape
+ * depends on the question, so the caller names it.
+ * @typedef {Omit<Partial<import('@tendriller/core/sandbox-build').PageBuildSession>, 'content' | 'sync'> & Partial<import('@tendriller/core/source').SourceSession> & {
+ *   content?: import('@tendriller/core/source').SourceSession['content'] & Partial<import('@tendriller/core/sandbox-build').PageBuildSession['content']>,
+ *   query(topic: string, input?: unknown): Promise<unknown>,
+ *   extensions?: { call(name: string, args?: readonly unknown[]): Promise<unknown> },
+ *   sync?(): Promise<unknown>,
+ *   groups?: object,
+ *   releases?: () => { main?: { files?: Record<string, unknown> } | null } | null | Promise<{ main?: { files?: Record<string, unknown> } | null } | null>,
+ *   branch?: (...args: never[]) => unknown,
+ *   publishRelease?: unknown,
+ *   cas?: import('@chronolog/peer-session/kernel').ContentAddressedStore,
+ * }} PublishSession
+ */
+/** @typedef {{ session: PublishSession, detach(): Promise<unknown> }} OwnedSession */
+/** Opens (or lends) the session of the page `slug`. @typedef {(slug: string, options?: { signal?: AbortSignal }) => Promise<OwnedSession>} Attach */
+/**
+ * What a new page's log and host are told at genesis.
+ * @typedef {{ access?: import('./template-registry.mjs').TemplateAccess, ownerGrant?: string, paranoid?: boolean, browserFirst?: boolean,
+ *   finality?: 'owners' | 'host', sandbox?: boolean }} GenesisOptions
+ */
+/**
+ * The pinned build's inputs.
+ * @typedef {{ entry: string, workerEntry: string | null, sharedRuntime?: boolean, runtimeGroups?: number, compactWorker?: boolean, compactPage?: boolean,
+ *   configuration: Record<string, unknown>, html: { params: Record<string, unknown>, pageName: string }, modules?: string[], copy?: string[], worker?: unknown }} BundleParams
+ */
+/** @typedef {import('./page-derivation.mjs').CollectInputs} CollectInputs */
+/**
+ * How a page builds (see `pageBuildPlan`).
+ * @typedef {{ mode: 'external', reason: string, source: PageSource, publication: PublicationOptions,
+ *     buildPage: (page: PageContext, options: Record<string, unknown>) => unknown, label?: undefined, params?: undefined, pageDir?: undefined, collect?: undefined }
+ *   | { mode: 'copy', label: string, params: { root: string, entry?: undefined, workerEntry?: undefined, modules?: undefined, copy?: undefined, worker?: undefined, configuration?: undefined, html?: undefined }, source: PageSource, pageDir: string, publication?: undefined, collect?: undefined, reason?: undefined }
+ *   | { mode: 'bundle', source: PageSource, pageDir: string, label: string, publication: PublicationOptions, params: BundleParams, collect: CollectInputs, reason?: undefined }} BuildPlan
+ */
+/** The agent session a companion page is made for. @typedef {{ id: string, host?: string, cwd?: string, repo?: string, title?: string, startedAt?: Date }} NewSession */
+/** @typedef {Extract<BuildPlan, { mode: 'bundle' }>} BundlePlan */
+/** Where one publication goes. @typedef {{ branch: string, group: string, mode: string, encrypted: boolean }} PublicationTarget */
+/** What the page log says about its visibility; nulls when it cannot say. @typedef {{ privateLog: boolean | null, paranoid: boolean, hasPublicShell: boolean | null }} PrivacyMeta */
+
 /**
  * Seed a page's `source` topic (`/src` inside Chronolog OS) from its local source directory
  * when `source` is bound and has no commits yet. Idempotent and best-effort.
  */
-export async function seedInitialSourceRepo(session, sourceDir, { ref = 'refs/heads/main', message = 'Initial page source' } = {}) {
+export async function seedInitialSourceRepo(/** @type {PublishSession} */ session, /** @type {string | null | undefined} */ sourceDir, { ref = 'refs/heads/main', message = 'Initial page source' } = {}) {
   if (!session || !sourceDir || !existsSync(sourceDir)) return { seeded: false, reason: 'missing_inputs' };
   const { createSourceRepo } = await import('@tendriller/core/source');
   let repo;
-  try { repo = createSourceRepo(session); } catch { return { seeded: false, reason: 'source_session_invalid' }; }
+  try { repo = createSourceRepo(/** @type {Parameters<typeof createSourceRepo>[0]} */ (session)); } catch { return { seeded: false, reason: 'source_session_invalid' }; }
   const initialized = await repo.isInitialized().catch(() => false);
   if (!initialized) return { seeded: false, reason: 'source_unbound' };
   const existing = await repo.resolve(ref, { peel: true }).catch(() => null);
   if (existing) return { seeded: false, reason: 'already_seeded', commitSha: existing };
+  /** @type {Record<string, Uint8Array>} */
   const files = {};
   let totalBytes = 0;
-  const walk = async (dir, prefix = '') => {
+  const walk = async (/** @type {string} */ dir, prefix = '') => {
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (SOURCE_SEED_IGNORE.has(entry.name) || (entry.name.startsWith('.') && entry.name !== '.tendriller')) continue;
@@ -70,10 +117,11 @@ export async function seedInitialSourceRepo(session, sourceDir, { ref = 'refs/he
   await walk(sourceDir);
   if (Object.keys(files).length === 0) return { seeded: false, reason: 'empty_source' };
   const committed = await repo.commit({ files, ref, message, skipIfUnchanged: true });
-  return { seeded: true, files: Object.keys(files).length, commitSha: committed.commitSha ?? committed.sha ?? null };
+  const sha = /** @type {{ commitSha?: string, sha?: string }} */ (committed);
+  return { seeded: true, files: Object.keys(files).length, commitSha: sha.commitSha ?? sha.sha ?? null };
 }
 
-async function importEsbuild(root) {
+async function importEsbuild(/** @type {string} */ root) {
   const require = createRequire(join(root, 'package.json'));
   try {
     return await import(pathToFileURL(require.resolve('esbuild')).href);
@@ -88,16 +136,17 @@ async function importEsbuild(root) {
 
 // A template instance stores only its inputs. Its build declaration lives with
 // the template code, including when a Git commit supplies the instance.
+/** @param {string} root @param {string} slug @param {string} dir @returns {Promise<PageSource>} */
 async function pageSourceForDir(root, slug, dir) {
   const defaultDir = join(root, 'pages', slug);
   if (resolve(dir) === resolve(defaultDir)) return pageSource(root, slug);
-  const instance = await readJson(join(dir, INSTANCE_FILE), true);
+  const instance = /** @type {import('./template-registry.mjs').PageInstance | null} */ (await readJson(join(dir, INSTANCE_FILE), true));
   if (instance?.format === INSTANCE_FORMAT) {
     const template = await loadTemplate(root, instance.template);
     return instanceSource(template, instance, join(defaultDir, 'dist'));
   }
-  const manifest = await readJson(join(dir, PAGE_MANIFEST_FILE), true);
-  const origin = await readJson(join(dir, 'origin.json'), true);
+  const manifest = /** @type {import('./template-registry.mjs').PageManifest | null} */ (await readJson(join(dir, PAGE_MANIFEST_FILE), true));
+  const origin = /** @type {import('./template-registry.mjs').PageInstance | null} */ (await readJson(join(dir, 'origin.json'), true));
   return {
     kind: manifest?.format === PAGE_MANIFEST_FORMAT ? 'declarative' : 'source',
     directory: dir,
@@ -114,6 +163,10 @@ async function pageSourceForDir(root, slug, dir) {
  * `/pkg/tendril-build` or via the esbuild fallback for custom npm dependencies); `copy`: no build
  * step (the page's files, with index.html at the root); `external`: a custom `build.mjs` exporting
  * `buildPage` (trust-only when published). `pageDir` is the folder the commit holds.
+ */
+/**
+ * @param {Workspace} workspace @param {string} slug @param {PageContext} context
+ * @returns {Promise<BuildPlan>}
  */
 async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.root, 'pages', slug)) {
   const source = await pageSourceForDir(workspace.root, slug, pageDir);
@@ -134,7 +187,7 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
   const rawParams = (source.instance ? source.instance.params : source.params) ?? {};
   const manifestUpstream = source.manifest?.upstream ?? source.template?.manifest?.upstream ?? null;
   const params = manifestUpstream && !rawParams.upstream ? { ...rawParams, upstream: manifestUpstream } : rawParams;
-  const template = source.instance ? { name: source.template.name, version: source.template.version } : source.origin;
+  const template = source.instance && source.template ? { name: source.template.name, version: source.template.version } : source.origin;
   const manifestWorkerConfig = source.manifest?.worker && typeof source.manifest.worker === 'object' && !Array.isArray(source.manifest.worker)
     ? { ...source.manifest.worker }
     : null;
@@ -145,8 +198,9 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
         ...(hasWorkerExtensions && !manifestWorkerConfig?.extensions ? { extensions: './worker-extensions.mjs' } : {}),
       }
     : null;
-  const resolveConfigTokens = obj => {
+  const resolveConfigTokens = (/** @type {unknown} */ obj) => {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+    /** @type {Record<string, unknown>} */
     const out = {};
     for (const [k, v] of Object.entries(obj)) {
       out[k] = v === '$signer.publicKey' ? context.signer?.publicKey ?? null : v;
@@ -203,6 +257,7 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
   };
 }
 
+/** @param {PageManifest['publication'] | null} value @returns {PublicationOptions} */
 function pagePublication(value) {
   if (typeof value === 'string') return { mode: value };
   if (value == null) return { mode: 'auto' };
@@ -212,11 +267,12 @@ function pagePublication(value) {
   return value;
 }
 
+/** @param {Workspace} workspace @param {PageContext} page @param {Extract<BuildPlan, { mode: 'external' }>} plan */
 async function buildExternalPage(workspace, page, plan) {
   const { build } = await importEsbuild(workspace.root);
   const { directory, output, instance, template, params, origin } = plan.source;
   const options = { bundle: build, root: pathToFileURL(directory + '/'), output: pathToFileURL(output + '/') };
-  if (instance) Object.assign(options, { params: instance.params ?? {}, template: { name: template.name, version: template.version, digest: template.digest } });
+  if (instance && template) Object.assign(options, { params: instance.params ?? {}, template: { name: template.name, version: template.version, digest: template.digest } });
   else if (params) Object.assign(options, { params, template: origin });
   return String(await plan.buildPage(page, options));
 }
@@ -225,15 +281,16 @@ async function buildExternalPage(workspace, page, plan) {
  * Build pages/<slug> into its dist/. A standard or static page runs the one pinned page build
  * over the files a commit of the page folder would hold, so dist/ is byte-identical to what
  * `tendril source publish` derives; a custom build.mjs runs as written.
- * @param {any} workspace
- * @param {any} slug
- * @param {{ context?: any, plan?: any, branch?: any, group?: any, mode?: any, sandbox?: any, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ context?: PageContext, plan?: BuildPlan, branch?: string, group?: string, mode?: string, sandbox?: boolean, signal?: AbortSignal }} [options]
  */
 export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, branch, group, mode, sandbox, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   let plan;
   try { plan = suppliedPlan ?? await traceSpan('build:plan', () => pageBuildPlan(workspace, slug, page)); }
-  catch (cause) {
+  catch (thrown) {
+    const cause = /** @type {Error & { code?: string }} */ (thrown);
     // Fails closed like the build itself: an unprepared page leaves no publishable dist/.
     await rm((await pageSource(workspace.root, slug)).output, { recursive: true, force: true });
     throw Object.assign(new Error(`pages/${slug} build failed; no publishable dist/ remains. ${cause.message}`, { cause }), { code: cause.code ?? 'page_build_failed' });
@@ -247,7 +304,7 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
   if (sandbox !== false && usePortableBuild(plan)) {
     if (target.encrypted) {
       const { writePageOutput, pageStartupReport } = await import('./page-config.mjs');
-      const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan, context: page, paranoid: false, signal }));
+      const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan: /** @type {BundlePlan} portable builds are bundles */ (plan), context: page, paranoid: false, signal }));
       await writePageOutput(plan.source.output, built.publicFiles);
       return {
         built: plan.source.output,
@@ -257,15 +314,15 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
       };
     }
     try {
-      const build = await traceSpan('build:portable', () => buildPortablePage({ workspaceRoot: workspace.root, plan, context: page, signal }));
+      const build = await traceSpan('build:portable', () => buildPortablePage({ workspaceRoot: workspace.root, plan: /** @type {BundlePlan} */ (plan), context: page, signal }));
       return { built: plan.source.output, source: plan.source, context: page, build };
     } catch (err) {
-      if (sandbox === true || !['sandbox_runtime_missing', 'sandbox_wasm_artifacts_missing'].includes(err?.code)) throw err;
+      if (sandbox === true || !['sandbox_runtime_missing', 'sandbox_wasm_artifacts_missing'].includes(/** @type {string} */ (/** @type {{ code?: string }} */ (err)?.code))) throw err;
     }
   }
   if (target.encrypted) {
     const { writePageOutput, pageStartupReport } = await import('./page-config.mjs');
-    const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan, context: page, paranoid: false, signal }));
+    const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan: /** @type {BundlePlan} portable builds are bundles */ (plan), context: page, paranoid: false, signal }));
     await writePageOutput(plan.source.output, built.publicFiles);
     return {
       built: plan.source.output,
@@ -283,21 +340,27 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
  * Initialize a page's host definition and Chronolog genesis data. Uses `setup.mjs` when present
  * for custom initialization, or falls back directly to `domain.mjs` + `@tendriller/kit` helpers
  * so declarative pages need no boilerplate `setup.mjs` shim.
- * @param {any} workspace
- * @param {any} slug
- * @param {{ context?: any, source?: any, genesis?: Record<string, any>, signal?: AbortSignal, resume?: boolean, publication?: any }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ context?: PageContext, source?: PageSource, genesis?: GenesisOptions, signal?: AbortSignal, resume?: boolean, publication?: SetupPublication }} [options]
  */
 export async function initializeWorkspacePage(workspace, slug, { context, source, genesis = {}, signal, resume = false, publication } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
   try {
     return await initializePageSource(workspace, slug, { context, resolved, genesis, signal, publication });
   } catch (error) {
-    if (!['APPLICATION_SCHEMA_INVALID', 'APPLICATION_SCHEMA_UNSUPPORTED'].includes(error?.code ?? error?.message)) throw error;
+    const { code, message } = /** @type {{ code?: string, message?: string }} */ (error) ?? {};
+    if (!['APPLICATION_SCHEMA_INVALID', 'APPLICATION_SCHEMA_UNSUPPORTED'].includes(/** @type {string} */ (code ?? message))) throw error;
     const { pageSchemaError } = await import('./schema-diagnostic.mjs');
     throw await pageSchemaError(error, { directory: resolved.directory, slug, resume });
   }
 }
 
+/** What a template's setup may call to publish with its own open session. @typedef {{ prepare(): void, publish(session: PublishSession): Promise<void> }} SetupPublication */
+/**
+ * @param {Workspace} workspace @param {string} slug
+ * @param {{ context?: PageContext, resolved: PageSource, genesis: GenesisOptions, signal?: AbortSignal, publication?: SetupPublication }} options
+ */
 async function initializePageSource(workspace, slug, { context, resolved, genesis, signal, publication }) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   // Who anchors the page's log is fixed by its genesis: set it on the host before the log exists
@@ -373,6 +436,12 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
  * opened by the supervisor (`SUPERVISOR_PAGE_UNAVAILABLE`, e.g., agent-less / publish-only pages
  * living in a shared workspace alongside active agent pages).
  */
+/**
+ * @param {Workspace} workspace @param {string} slug @param {PageContext} page
+ * @param {{ waitMs?: number, pollMs?: number, signal?: AbortSignal, onWait?: (note: string) => void, attachPage?: Function,
+ *   openNativePage?: (page: PageContext, options: object) => Promise<{ session: PublishSession, close(): Promise<unknown> }> }} [options] the two openers replace the real ones
+ * @returns {Promise<OwnedSession>}
+ */
 export async function attachOrOpenPageSession(workspace, slug, page, options = {}) {
   const { attachPage } = await import('./agent.mjs');
   const waitMs = typeof options.waitMs === 'number' && options.waitMs >= 0 ? options.waitMs : 60_000;
@@ -383,15 +452,16 @@ export async function attachOrOpenPageSession(workspace, slug, page, options = {
     try {
       // Never auto-start a background on-demand daemon from deploy/publish paths; when no agent
       // daemon is running, fall through to the clean transient openNativePage session below.
-      return await (options.attachPage ?? attachPage)(workspace, slug, { autoStart: false, ...options });
+      return await /** @type {typeof attachPage} */ (options.attachPage ?? attachPage)(workspace, slug, { autoStart: false, ...options });
     } catch (error) {
-      if (error?.code !== 'OWNER_UNREACHABLE' && error?.code !== 'SUPERVISOR_PAGE_UNAVAILABLE') throw error;
+      const { code } = /** @type {{ code?: string }} */ (error) ?? {};
+      if (code !== 'OWNER_UNREACHABLE' && code !== 'SUPERVISOR_PAGE_UNAVAILABLE') throw error;
       try {
         const openNative = options.openNativePage ?? (await importSharedKitModule(workspace.root, 'native-page.mjs')).openNativePage;
         const opened = await openNative(page, {});
         return { session: opened.session, detach: () => opened.close() };
       } catch (openErr) {
-        if (openErr?.code !== 'BYTES_STORE_IN_USE' || Date.now() >= deadline) throw openErr;
+        if (/** @type {{ code?: string }} */ (openErr)?.code !== 'BYTES_STORE_IN_USE' || Date.now() >= deadline) throw openErr;
         if (!noted) {
           noted = true;
           const note = `Waiting for agent service to finish opening "${slug}" (up to ${Math.max(1, Math.round(waitMs / 1000))}s)…\n`;
@@ -407,12 +477,13 @@ export async function attachOrOpenPageSession(workspace, slug, page, options = {
 }
 
 /** Best-effort auto-checkpoint of domains past `minDelta` settled entries since their last checkpoint. */
+/** @param {PublishSession} session @param {{ domain?: string | null, minDelta?: number }} [options] @returns {Promise<unknown[]>} */
 async function checkpointSessionIfDue(session, { domain = null, minDelta = 64 } = {}) {
   if (typeof session?.extensions?.call !== 'function') return [];
   if (minDelta > 0) {
     const status = await session.extensions.call('log.checkpointStatus', []).catch(() => null);
     if (!Array.isArray(status)) return [];
-    const due = status.filter(s => (!domain || s.domain === domain) && ((s.tip ?? 0) - (s.checkpointed ?? 0)) >= minDelta);
+    const due = status.filter((/** @type {{ domain: string, tip?: number, checkpointed?: number }} */ s) => (!domain || s.domain === domain) && ((s.tip ?? 0) - (s.checkpointed ?? 0)) >= minDelta);
     if (due.length === 0) return [];
     const out = [];
     for (const item of due) {
@@ -421,14 +492,14 @@ async function checkpointSessionIfDue(session, { domain = null, minDelta = 64 } 
     }
     return out;
   }
-  return await session.extensions.call('log.checkpoint', domain ? [domain] : []);
+  return /** @type {unknown[]} */ (await session.extensions.call('log.checkpoint', domain ? [domain] : []));
 }
 
 /**
  * Publish fresh domain checkpoint(s) for a workspace page so cold opens stay fast.
- * @param {any} workspace
- * @param {any} slug
- * @param {{ context?: any, domain?: any, minDelta?: number, attach?: any, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ context?: PageContext, domain?: string | null, minDelta?: number, attach?: ((slug: string, page: PageContext) => Promise<OwnedSession>) | null, signal?: AbortSignal }} [options]
  */
 export async function checkpointWorkspacePage(workspace, slug, { context, domain = null, minDelta = 0, attach = null, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
@@ -437,7 +508,7 @@ export async function checkpointWorkspacePage(workspace, slug, { context, domain
     : await attachOrOpenPageSession(workspace, slug, page, { signal });
   try {
     const checkpoints = await checkpointSessionIfDue(owned.session, { domain, minDelta });
-    return { slug, id: page.id, checkpoints };
+    return { slug, id: page.page.id, checkpoints };
   } finally {
     await owned.detach();
   }
@@ -447,9 +518,10 @@ export async function checkpointWorkspacePage(workspace, slug, { context, domain
  * Sign and upload the built pages/<slug>/dist/ as the page's next `release`. A
  * release built from the page's source passes its `derivation` (and the live `session` that
  * carries the derivation node to peers and the host mirror).
- * @param {any} workspace
- * @param {any} slug
- * @param {{ context?: any, plan?: any, source?: any, session?: any, derivation?: any, branch?: any, runtime?: any, publicationMode?: any, group?: any, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ context?: PageContext, plan?: BuildPlan, source?: PageSource, session?: PublishSession, derivation?: string | null, branch?: string, runtime?: string, publicationMode?: string, group?: string, signal?: AbortSignal }} [options]
+ * @returns {Promise<Published>}
  */
 export async function publishWorkspacePage(workspace, slug, { context, plan, source, session, derivation, branch, runtime, publicationMode, group, signal } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
@@ -478,7 +550,7 @@ export async function publishWorkspacePage(workspace, slug, { context, plan, sou
     : await importSharedKitModule(workspace.root, 'publish.mjs');
   // A page with a log takes its release as a fact on the log: through the running agent program
   // when there is one, else through a transient native log session opened here.
-  const hasLog = !session && typeof page.host?.request === 'function' && typeof (await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal })))?.logId === 'string';
+  const hasLog = !session && typeof page.host?.request === 'function' && typeof /** @type {{ logId?: unknown } | null} */ (await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal })))?.logId === 'string';
   const published = !hasLog ? await traceSpan('publish:page', () => publishPage(page, options)) : await (async () => {
     const owned = await traceSpan('session:attach', () => attachOrOpenPageSession(workspace, slug, page, { signal }));
     try {
@@ -496,9 +568,9 @@ export async function publishWorkspacePage(workspace, slug, { context, plan, sou
 
 /**
  * Exported read-only view of a page's build plan (`mode`, `publication`, etc.).
- * @param {any} workspace
- * @param {any} slug
- * @param {{ context?: any, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ context?: PageContext, signal?: AbortSignal }} [options]
  */
 export async function inspectPageBuildPlan(workspace, slug, { context, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
@@ -506,10 +578,11 @@ export async function inspectPageBuildPlan(workspace, slug, { context, signal } 
 }
 
 /** Whether the page log is private, paranoid, and already has a public boot shell (`privatePub.meta`). */
+/** @param {PublishSession | null | undefined} session @returns {Promise<PrivacyMeta>} */
 async function readSessionPrivacyMeta(session) {
   if (typeof session?.extensions?.call === 'function') {
     try {
-      const meta = await session.extensions.call('privatePub.meta', []);
+      const meta = /** @type {Partial<Record<keyof PrivacyMeta, unknown>> | null} */ (await session.extensions.call('privatePub.meta', []));
       if (meta && typeof meta === 'object') {
         if (typeof meta.privateLog === 'boolean') {
           return {
@@ -525,6 +598,7 @@ async function readSessionPrivacyMeta(session) {
 }
 
 // A connected auto build must know its log visibility before writing public files.
+/** @param {BuildPlan} plan @param {PublicationTarget} target @param {PrivacyMeta} privacy */
 function needsPrivateRelease(plan, target, privacy) {
   if (target.encrypted) return true;
   if (plan.mode !== 'bundle' || target.mode !== 'auto') return false;
@@ -533,27 +607,35 @@ function needsPrivateRelease(plan, target, privacy) {
   return privacy.privateLog;
 }
 
+/** A log session in this process lists its groups; an owner's client answers `groups.status` instead.
+ * @typedef {{ list?(): readonly string[] | Promise<readonly string[]>, policy?(id: string): { label?: string | null } | null | Promise<{ label?: string | null } | null> }} GroupKeys */
+const groupKeys = (/** @type {PublishSession} */ session) => /** @type {GroupKeys | undefined} */ (session?.groups);
+
 /** Resolve a group id or declared group label (`default`, 64-hex id, or label from `groups.status`), failing closed on unknown labels. */
+/** @param {PublishSession} session @param {string | null | undefined} rawGroup @returns {Promise<string>} */
 export async function resolvePublicationGroup(session, rawGroup) {
   if (!rawGroup || rawGroup === 'default' || /^[0-9a-f]{64}$/u.test(rawGroup)) return rawGroup || 'default';
+  /** @type {({ id?: string, label?: string | null } | null)[]} */
   let entries = [];
   if (typeof session?.extensions?.call === 'function') {
-    entries = (await session.extensions.call('groups.status', []).catch(() => [])) ?? [];
-  } else if (typeof session?.groups?.list === 'function') {
-    const ids = await Promise.resolve(session.groups.list()).catch(() => []);
-    entries = await Promise.all((ids ?? []).map(async id => ({
+    entries = /** @type {typeof entries | null} */ (await session.extensions.call('groups.status', []).catch(() => [])) ?? [];
+  } else if (typeof groupKeys(session)?.list === 'function') {
+    const groups = /** @type {GroupKeys} */ (groupKeys(session));
+    const ids = await Promise.resolve(groups.list?.()).catch(() => []);
+    entries = await Promise.all((ids ?? []).map(async (/** @type {string} */ id) => ({
       id,
-      label: (await Promise.resolve(session.groups.policy?.(id)).catch(() => null))?.label ?? null,
+      label: (await Promise.resolve(groups.policy?.(id)).catch(() => null))?.label ?? null,
     })));
   }
   const match = entries.find(item => item?.label === rawGroup && /^[0-9a-f]{64}$/u.test(item?.id ?? ''));
-  if (match) return match.id;
+  if (match) return /** @type {string} */ (match.id);
   throw failure('group_unknown', `Key group "${rawGroup}" is not a known declared group on this page (expected "default", a 64-hex group id, or a declared group label).`);
 }
 
 /**
- * @param {any} plan
- * @param {{ branch?: string, group?: any, mode?: any }} [options]
+ * @param {BuildPlan} plan
+ * @param {{ branch?: string, group?: string, mode?: string }} [options]
+ * @returns {PublicationTarget}
  */
 function publicationTarget(plan, { branch = 'main', group, mode } = {}) {
   if (typeof branch !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/u.test(branch)) {
@@ -579,9 +661,9 @@ function publicationTarget(plan, { branch = 'main', group, mode } = {}) {
 
 /**
  * Build and publish a workspace page directly as a two-layer encrypted release.
- * @param {any} workspace
- * @param {any} slug
- * @param {{ context?: any, plan?: any, session?: any, branch?: any, group?: any, derivation?: any, skipPublicShell?: boolean, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ context?: PageContext, plan?: BuildPlan, session?: PublishSession, branch?: string, group?: string, derivation?: string | null, skipPublicShell?: boolean, signal?: AbortSignal }} [options]
  */
 export async function publishEncryptedWorkspacePage(workspace, slug, { context, plan, session, branch, group, derivation, skipPublicShell = false, signal } = {}) {
   if (!session) throw failure('encrypted_publish_session_required', `Publishing ${slug} as an encrypted two-layer release requires an open Chronolog session.`);
@@ -598,6 +680,8 @@ export async function publishEncryptedWorkspacePage(workspace, slug, { context, 
  * (unless `requireSandbox` is true, in which case it throws) or when the page uses custom
  * non-SDK bundler features (`sharedDependencies`, `encryptedBlobs`, custom non-declarative worker).
  */
+/** @typedef {Map<string, Uint8Array | { bytes: Uint8Array }>} CommitFiles a commit's regular files by path */
+/** @param {{ session: PublishSession, plan: BuildPlan, commitFiles?: CommitFiles | null, requireSandbox?: boolean }} options */
 async function tryInLogSandboxBuild({ session, plan, commitFiles = null, requireSandbox = false }) {
   if (!session || typeof session.branch !== 'function' || typeof session.query !== 'function') {
     if (requireSandbox) throw failure('sandbox_session_required', 'An in-log sandbox build requires an open Chronolog session with an os/* sandbox.');
@@ -612,20 +696,20 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
     return null;
   }
   const { findOsTopic } = await import('@tendriller/core/tool-discovery');
-  const osTopic = await findOsTopic(session);
+  const osTopic = await findOsTopic(/** @type {Parameters<typeof findOsTopic>[0]} */ (session));
   if (!osTopic) {
     if (requireSandbox) throw failure('sandbox_os_missing', 'This page has no os/* Chronolog OS sandbox bound.');
     return null;
   }
-  const osEnv = await session.query(osTopic, { query: 'environment' }).catch(() => null);
+  const osEnv = /** @type {{ packages?: Record<string, unknown> } | null} */ (await session.query(osTopic, { query: 'environment' }).catch(() => null));
   if (!osEnv?.packages?.['tendril-build']) {
     if (requireSandbox) throw failure('sandbox_builder_missing', `Package "tendril-build" is not installed on ${osTopic}.`);
     return null;
   }
-  const rootDir = plan.collect?.rootDir ?? plan.pageDir;
+  const rootDir = /** @type {string} a bundle's */ (plan.collect?.rootDir ?? plan.pageDir);
   const copySet = new Set(plan.params?.copy ?? []);
   const BINARY_ASSET_RE = /\.(?:png|webp|jpe?g|gif|ico|wasm|woff2?|ttf|otf|mp3|ogg|mp4|bin|wad)$/iu;
-  const shouldStageFile = (relPath, bytes) => {
+  const shouldStageFile = (/** @type {string} */ relPath, /** @type {Uint8Array | string} */ bytes) => {
     if (!copySet.has(relPath)) return true;
     // Pure static `copy` assets (images/binaries or large standalone files copied verbatim into
     // the output, e.g. 600 KiB doom-engine.mjs or 348 KiB notebook.json) do not need Oxc bundling
@@ -634,11 +718,12 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
     if (bytes instanceof Uint8Array && bytes.byteLength > 200 * 1024) return false;
     return true;
   };
+  /** @type {Record<string, Uint8Array>} */
   let sourceFiles;
-  if (commitFiles instanceof Map) {
+  if (commitFiles) {
     sourceFiles = Object.fromEntries(
       [...commitFiles.entries()]
-        .map(([p, v]) => [p, v instanceof Uint8Array ? v : v.bytes])
+        .map(([p, v]) => /** @type {[string, Uint8Array]} */ ([p, v instanceof Uint8Array ? v : v.bytes]))
         .filter(([p, b]) => shouldStageFile(p, b)),
     );
   } else {
@@ -651,7 +736,7 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
   const { buildPageOnSandbox } = await import('@tendriller/core/sandbox-build');
   let built;
   try {
-    built = await buildPageOnSandbox(session, {
+    built = await buildPageOnSandbox(/** @type {Parameters<typeof buildPageOnSandbox>[0]} */ (session), {
       topic: osTopic,
       pageDir: '/mnt/src',
       outDir: '/mnt/dist',
@@ -661,7 +746,8 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
       sourceFiles,
     });
   } catch (err) {
-    if ((err?.code === 'sandbox_stage_failed' || err?.code === 'sandbox_stage_refused') && !requireSandbox) return null;
+    const { code } = /** @type {{ code?: string }} */ (err) ?? {};
+    if ((code === 'sandbox_stage_failed' || code === 'sandbox_stage_refused') && !requireSandbox) return null;
     throw err;
   }
   if (!built?.ok) {
@@ -680,10 +766,10 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
 }
 
 /**
- * @param {any} workspace
- * @param {any} page
- * @param {any} plan
- * @param {{ session?: any, target?: any, privacy?: any, skipPublicShell?: any, derivation?: any, sandbox?: any, commitFiles?: any }} options
+ * @param {Workspace} workspace
+ * @param {PageContext} page
+ * @param {BuildPlan} plan
+ * @param {{ session?: PublishSession, target: PublicationTarget, privacy: PrivacyMeta, skipPublicShell?: boolean, derivation?: string | null, sandbox?: boolean, commitFiles?: CommitFiles }} options
  */
 async function publishEncryptedPlan(workspace, page, plan, { session, target, privacy, skipPublicShell, derivation, sandbox, commitFiles }) {
   if (!session || !privacy.privateLog) {
@@ -698,7 +784,7 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
     const sandboxed = await tryInLogSandboxBuild({ session, plan, commitFiles, requireSandbox: sandbox === true });
     if (sandboxed) {
       const { packageEncryptedPlanBuild } = await import('./sandbox-build.mjs');
-      built = await packageEncryptedPlanBuild(plan, sandboxed.built, { commitFiles, paranoid, sourceDerivation: derivation });
+      built = await packageEncryptedPlanBuild(/** @type {BundlePlan} encrypted publication requires a bundle */ (plan), sandboxed.built, { commitFiles, paranoid, sourceDerivation: derivation });
       inLog = true;
     }
   }
@@ -708,7 +794,7 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
     const { buildPortableEncryptedPage } = await import('./sandbox-build.mjs');
     built = await buildPortableEncryptedPage({
       workspaceRoot: workspace.root,
-      plan,
+      plan: /** @type {BundlePlan} */ (plan),
       context: page,
       commitFiles: commitFiles instanceof Map
         ? new Map([...commitFiles].map(([p, v]) => [p, v instanceof Uint8Array ? v : v.bytes]))
@@ -717,7 +803,7 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
       sourceDerivation: derivation,
     });
   }
-  const existingReleases = typeof session.releases === 'function' ? await Promise.resolve().then(() => session.releases()).catch(() => null) : null;
+  const existingReleases = typeof session.releases === 'function' ? /** @type {{ main?: { files?: Record<string, unknown> } } | null} */ (await Promise.resolve().then(() => session.releases?.()).catch(() => null)) : null;
   const hasPublicShell = privacy.hasPublicShell ?? Boolean(existingReleases?.main?.files?.['shell.mjs']);
   // Confidential branch names stay in the encrypted log. The public shell is always on main.
   const publishPublicShell = !skipPublicShell && (branch === 'main' || !hasPublicShell);
@@ -739,6 +825,9 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
   return { ...published, build: { mode: 'encrypted-two-layer', engine: built.receipt.engine, inLog, authority: built.receipt.authority, group, branch, paranoid, publicShellUpdated: publishPublicShell } };
 }
 
+/** A publication's receipt, as far as the CLI reads it. @typedef {{ publicationId?: string, publicPublicationId?: string, version?: number, publicVersion?: number, treeRoot?: string, [key: string]: unknown }} Published */
+/** Files built ahead of setup, with their publisher when the standard kit can prepare one. @typedef {{ files: Map<string, Uint8Array>, publish?: (session: PublishSession, branch?: string) => Promise<Published> }} PreparedBuild */
+
 /** A throwaway CAS: a page log's release names no derivation, so its build inputs are kept nowhere. */
 async function scratchCas() {
   const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/log-service');
@@ -753,11 +842,11 @@ async function scratchCas() {
  * `tendriller.releases` topic, the ciphertext kept as private content on the log).
  * Pass `publicationMode: 'public'` (or `"publication": "public"` in `tendril.json`) to publish
  * a classic single-layer public `release` instead.
- * @param {any} workspace
- * @param {any} slug
- * @param {{ session?: any, repo?: any, pageDir?: any, commitSha?: any, commitFiles?: any, branch?: any, group?: any, publicationMode?: any, skipPublicShell?: boolean, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ session?: PublishSession, repo: SourceRepo, pageDir?: string, commitSha?: string, commitFiles?: CommitFiles, branch?: string, group?: string, publicationMode?: string, skipPublicShell?: boolean, signal?: AbortSignal }} options
  */
-export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal } = {}) {
+export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal }) {
   const context = await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, context, pageDir);
   const target = publicationTarget(plan, { branch, group, mode: publicationMode });
@@ -773,7 +862,8 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
     }
     const { usePortableBuild, buildPortablePage } = await import('./sandbox-build.mjs');
     if (privacy.privateLog === false && usePortableBuild(plan)) {
-      const build = await buildPortablePage({ workspaceRoot: workspace.root, plan, context, commitFiles, signal });
+      const build = await buildPortablePage({ workspaceRoot: workspace.root, plan: /** @type {BundlePlan} */ (plan), context,
+        commitFiles: /** @type {Map<string, Uint8Array> | undefined} publication hands over raw bytes */ (commitFiles), signal });
       const { derivation } = await repo.derivation({ ref: commitSha });
       const published = await publishWorkspacePage(workspace, slug, { context, plan, source: plan.source, session, derivation,
         branch, runtime: build.protocol, publicationMode, group, signal });
@@ -783,8 +873,11 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
     const { pinnedPageBuild, writePageOutput, PAGE_BUILD_PROTOCOL } = await import('./page-derivation.mjs');
     // On a page log a release names no derivation: the build is recorded in a scratch store only
     const buildCas = session?.cas ?? await repo.buildCas() ?? await scratchCas();
-    const build = await pinnedPageBuild({ cas: buildCas, commitFiles, mode: plan.mode, collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }, params: plan.params });
-    const { derivation } = await repo.derivation({ ref: commitSha, fn: build.fn, params: build.params, inputs: build.inputs });
+    const build = await pinnedPageBuild({ cas: buildCas,
+      commitFiles: /** @type {import('./page-derivation.mjs').BuildFiles} a pinned build's publishers pass the commit's raw bytes */ (commitFiles), mode: plan.mode, collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }, params: plan.params });
+    // A page log's repo reads only `ref`; the pinned inputs ride along
+    const pinned = { ref: commitSha, fn: build.fn, params: build.params, inputs: build.inputs };
+    const { derivation } = await repo.derivation(pinned);
     await writePageOutput(plan.source.output, build.files);
     const published = await publishWorkspacePage(workspace, slug, { context, plan, source: plan.source, session, derivation, branch, runtime: PAGE_BUILD_PROTOCOL, publicationMode, group, signal });
     if (published.treeRoot !== build.treeRoot) {
@@ -803,11 +896,11 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
  * without synthesizing a new commit. Materializes the commit's files into a scratch directory under
  * `<workspace>/.tendriller/` (same depth as `pages/<slug>/`) so relative `../../shared/` imports
  * and workspace `node_modules/` resolve identically.
- * @param {any} workspace
- * @param {any} slug
- * @param {{ session?: any, repo?: any, branch?: any, ref?: any, commitSha?: any, group?: any, publicationMode?: any, skipPublicShell?: any, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ session?: PublishSession, repo: SourceRepo, branch?: string, ref?: string, commitSha?: string, group?: string, publicationMode?: string, skipPublicShell?: boolean, signal?: AbortSignal }} options
  */
-export async function publishFromCommit(workspace, slug, { session, repo, branch, ref, commitSha, group, publicationMode, skipPublicShell, signal } = {}) {
+export async function publishFromCommit(workspace, slug, { session, repo, branch, ref, commitSha, group, publicationMode, skipPublicShell, signal }) {
   const { mkdtemp, writeFile } = await import('node:fs/promises');
   const summary = await repo.summary();
   const targetBranch = branch ?? (ref && ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref && !/^[0-9a-f]{40}$/u.test(ref) && !ref.startsWith('refs/') ? ref : summary.defaultBranch || 'main');
@@ -817,6 +910,7 @@ export async function publishFromCommit(workspace, slug, { session, repo, branch
   await mkdir(scratchBase, { recursive: true });
   const scratch = await mkdtemp(join(scratchBase, `commit-${slug}-`));
   try {
+    /** @type {CommitFiles} */
     const commitFiles = new Map();
     for (const [path, { bytes }] of files) {
       const full = join(scratch, path);
@@ -831,6 +925,11 @@ export async function publishFromCommit(workspace, slug, { session, repo, branch
   }
 }
 
+/**
+ * @template T
+ * @param {Record<string, number>} timings @param {string} label @param {() => T | Promise<T>} run
+ * @returns {Promise<T>}
+ */
 const timed = async (timings, label, run) => {
   const started = performance.now();
   reportProgress({ step: label });
@@ -838,9 +937,10 @@ const timed = async (timings, label, run) => {
 };
 
 /**
- * @param {any} workspace
- * @param {any} slug
- * @param {{ context?: any, branch?: any, group?: any, mode?: any, bootstrap?: boolean, derivation?: any, skipPublicShell?: boolean, sandbox?: any, attach?: any, signal?: AbortSignal, timings?: Record<string, any> }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ context?: PageContext, branch?: string, group?: string, mode?: string, bootstrap?: boolean, derivation?: string | null, skipPublicShell?: boolean, sandbox?: boolean, attach?: Attach, signal?: AbortSignal, timings?: Record<string, number> }} [options]
+ * @returns {Promise<Published>}
  */
 export async function buildAndPublishWorkspacePage(workspace, slug, {
   context, branch, group, mode, bootstrap = false, derivation, skipPublicShell = false, sandbox, attach, signal, timings = {},
@@ -850,6 +950,7 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
   return publishBuildPlan(workspace, slug, page, plan, { branch, group, mode, bootstrap, derivation, skipPublicShell, sandbox, attach, signal, timings });
 }
 
+/** @param {BuildPlan} plan @param {PublicationTarget} target */
 function usesAutomaticPrivateRelease(plan, target) {
   // The generic encrypted shell cannot replace a custom Worker with app-specific extensions.
   return plan.mode === 'bundle' && target.mode === 'auto' &&
@@ -857,20 +958,22 @@ function usesAutomaticPrivateRelease(plan, target) {
 }
 
 /**
- * @param {any} workspace
- * @param {any} slug
- * @param {any} page
- * @param {any} plan
- * @param {{ branch?: any, group?: any, mode?: any, bootstrap?: boolean, derivation?: any, skipPublicShell?: any, sandbox?: any, attach?: any, signal?: AbortSignal, timings?: any, built?: any }} options
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {PageContext} page
+ * @param {BuildPlan} plan
+ * @param {{ branch?: string, group?: string, mode?: string, bootstrap?: boolean, derivation?: string | null, skipPublicShell?: boolean, sandbox?: boolean, attach?: Attach,
+ *   signal?: AbortSignal, timings: Record<string, number>, built?: PreparedBuild }} options
+ * @returns {Promise<Published>}
  */
 async function publishBuildPlan(workspace, slug, page, plan, {
   branch, group, mode, bootstrap = false, derivation, skipPublicShell, sandbox, attach, signal, timings, built: preparedBuild,
 }) {
   const target = publicationTarget(plan, { branch, group, mode });
   const probeLogId = async () => (typeof page.host?.request === 'function'
-    ? (await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal })))?.logId ?? null
+    ? /** @type {{ logId?: unknown } | null} */ (await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal })))?.logId ?? null
     : null);
-  const publishStandard = async (session, overrides = {}) => {
+  const publishStandard = /** @returns {Promise<Published>} */ async (/** @type {PublishSession=} */ session = undefined, /** @type {{ branch?: string, group?: string, mode?: string, forceRebuild?: boolean }} */ overrides = {}) => {
     const outBranch = overrides.branch ?? branch;
     const outGroup = overrides.group ?? group;
     const outMode = overrides.mode ?? mode;
@@ -878,14 +981,14 @@ async function publishBuildPlan(workspace, slug, page, plan, {
       const { writePageOutput } = await import('./page-derivation.mjs');
       await writePageOutput(plan.source.output, preparedBuild.files);
       if (session && preparedBuild.publish) {
-        return timed(timings, 'publish', () => traceSpan('publish:page', () => preparedBuild.publish(session, outBranch)));
+        return timed(timings, 'publish', () => traceSpan('publish:page', () => /** @type {NonNullable<PreparedBuild['publish']>} checked above */ (preparedBuild.publish)(session, outBranch)));
       }
     } else if (session && sandbox !== false && plan.mode === 'bundle' && (sandbox === true || (await import('./sandbox-build.mjs')).usePortableBuild(plan))) {
       const sandboxed = await timed(timings, 'build:in-log', () => tryInLogSandboxBuild({ session, plan, requireSandbox: sandbox === true }));
       if (sandboxed) {
         const { BOOT_HINTS_FILE, pageBootHints, writePageOutput } = await import('./page-config.mjs');
         const { interpolateHtml } = await import('@tendriller/core/sandbox-build');
-        const outMap = new Map(sandboxed.built.entries.map(e => [e.path, e.bytes]));
+        const outMap = new Map(/** @type {NonNullable<typeof sandboxed.built.entries>} a successful build lists its outputs */ (sandboxed.built.entries).map((/** @type {{ path: string, bytes: Uint8Array }} */ e) => [e.path, e.bytes]));
         if (outMap.has('index.html') && plan.params?.html) {
           const rawHtml = new TextDecoder().decode(outMap.get('index.html'));
           const filled = interpolateHtml(rawHtml, plan.params.html.params ?? {}, plan.params.html.pageName ?? '');
@@ -943,7 +1046,7 @@ async function publishBuildPlan(workspace, slug, page, plan, {
     return {
       ...published,
       bootstrap: true,
-      next: `Open ${page.page_url || slug} in the owner’s browser to create the page log and keys, then run \`tendril page publish ${slug}\` to switch to the encrypted release.`,
+      next: `Open ${page.page.pageUrl || slug} in the owner’s browser to create the page log and keys, then run \`tendril page publish ${slug}\` to switch to the encrypted release.`,
     };
   }
   const automatic = usesAutomaticPrivateRelease(plan, target);
@@ -965,33 +1068,36 @@ async function publishBuildPlan(workspace, slug, page, plan, {
   }
   const { withSession } = await import('./session.mjs');
   const attachOwner = attach ?? ((ref, options) => traceSpan('session:attach', () => attachOrOpenPageSession(workspace, ref, page, options)));
-  return withSession(options => attachOwner(slug, options), async ({ session }) => {
+  return withSession((/** @type {{ signal?: AbortSignal }} */ options) => attachOwner(slug, options), async ({ session }) => {
     const privacy = standard ? null : await readSessionPrivacyMeta(session);
     // Auto-seed `/src` into the page's `source` topic on first publish (when `source` has 0 commits)
     // so Chronolog OS `/src` immediately mirrors the live page files out of the box.
     if (plan.source?.directory && existsSync(plan.source.directory)) {
       await traceSpan('source:seed', () => seedInitialSourceRepo(session, plan.source.directory)).catch(() => {});
     }
-    if (standard || !needsPrivateRelease(plan, target, privacy)) {
+    if (standard || !needsPrivateRelease(plan, target, /** @type {PrivacyMeta} read unless standard */ (privacy))) {
       const result = await publishStandard(session);
       await traceSpan('checkpoint', () => checkpointSessionIfDue(session)).catch(() => {});
       return result;
     }
     return timed(timings, 'publish', () => publishEncryptedPlan(workspace, page, plan, {
-      session, target, privacy, skipPublicShell, derivation, sandbox,
+      session, target, privacy: /** @type {PrivacyMeta} */ (privacy), skipPublicShell, derivation, sandbox,
     }));
   }, { signal });
 }
 
 /**
  * Initialize and publish with the same owner when the template exposes its setup session.
- * @param {any} workspace
- * @param {any} slug
- * @param {{ context?: any, genesis?: Record<string, any>, signal?: AbortSignal, resume?: boolean, publish?: boolean, timings?: Record<string, any> }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ context?: PageContext, genesis?: GenesisOptions, signal?: AbortSignal, resume?: boolean, publish?: boolean, timings?: Record<string, number> }} [options]
  */
 export async function initializeAndPublishWorkspacePage(workspace, slug, { context, genesis = {}, signal, resume = false, publish = true, timings = {} } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
-  let preparation, published;
+  /** @type {Promise<{ plan: BuildPlan, built?: PreparedBuild }> | undefined} */
+  let preparation;
+  /** @type {Published | undefined} */
+  let published;
   const publication = publish ? {
     prepare() {
       preparation ??= (async () => {
@@ -1015,11 +1121,11 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
       })();
       void preparation.catch(() => {});
     },
-    async publish(session) {
+    async publish(/** @type {PublishSession} */ session) {
       await publishPrepared(async () => ({ session, detach: async () => {} }));
     },
   } : undefined;
-  async function publishPrepared(attach, { bootstrap = false } = {}) {
+  async function publishPrepared(/** @type {Attach | undefined} */ attach, { bootstrap = false } = {}) {
     if (!preparation) {
       published = await buildAndPublishWorkspacePage(workspace, slug, { context: page, attach, bootstrap, signal, timings });
       return;
@@ -1034,7 +1140,7 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
     }
     return { initialized, published };
   } finally {
-    await preparation?.catch(() => {});
+    await /** @type {Promise<unknown> | undefined} */ (preparation)?.catch(() => {});
   }
 }
 
@@ -1044,9 +1150,11 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
  * the same page (page creation keeps its intent; init, build and publish are idempotent).
  * A session page (`session`) gets its slug and title from the session and is reused when the
  * same session asks again.
- * @param {any} workspace
- * @param {{ template?: any, preset?: any, slug?: any, params?: Record<string, any>, session?: any, name?: any, icon?: any, themeColor?: any, subdomain?: any, agentHandle?: any, agentBio?: any, publishOnly?: boolean, repoRoot?: any, genesis?: Record<string, any>, publish?: boolean, signal?: AbortSignal }} [options]
- * @returns {Promise<{ slug: any, id: any, page_url: any, template: any, session?: any, open_url?: string, bare_url?: string, resumed?: boolean, params?: Record<string, any>, [key: string]: any }>}
+ * @param {Workspace} workspace
+ * @param {{ template?: string, preset?: string, slug?: string, params?: Record<string, unknown>, session?: NewSession, name?: string, icon?: string, themeColor?: string,
+ *   subdomain?: string, agentHandle?: string, agentBio?: string, publishOnly?: boolean, repoRoot?: string, genesis?: GenesisOptions, publish?: boolean, signal?: AbortSignal }} [options]
+ * @returns {Promise<{ slug: string, id: string, page_url: string | null | undefined, template: string, session?: import('./template-registry.mjs').InstanceSession, open_url?: string,
+ *   bare_url?: string, resumed?: boolean, params?: Record<string, unknown>, [key: string]: unknown }>}
  */
 export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, publishOnly = false, repoRoot: givenRepoRoot, genesis = {}, publish = true, signal } = {}) {
   if (name === 'home') throw Object.assign(new Error('Home requires an account reservation. Run `tendril home init` for the owner setup link.'), {code:'home_setup_required', exit:64});
@@ -1065,6 +1173,7 @@ export async function createPageFromTemplate(workspace, { template: name, preset
     }
   }
   let params = resolveParams(template, raw);
+  /** @type {import('./template-registry.mjs').InstanceSession | undefined} */
   let sessionRecord;
   if (session) {
     // The session names its page; a template's default title does not.
@@ -1078,7 +1187,7 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   const prior = await readInstance(workspace.root, slug);
   if (prior && prior.template !== template.name) throw failure('page_instance_mismatch', `pages/${slug} is an instance of ${prior.template}, not ${template.name}.`);
   if (!prior) {
-    const present = await readdir(folder).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+    const present = await readdir(folder).catch((/** @type {NodeJS.ErrnoException} */ error) => { if (error.code === 'ENOENT') return []; throw error; });
     if (present.length) throw failure('page_folder_not_empty', `pages/${slug}/ already holds page source; choose another slug or continue that page.`);
   }
   const title = pageName ?? (template.manifest.page.name ? fillPattern(template.manifest.page.name, params) : '') ?? '';
@@ -1117,7 +1226,8 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   const declared = await readPreparedConversationDeclaration(workspace.paths?.pages, { id: page.id, initialized: true });
   await recordConversationDeclaration(workspace.root, slug, { pageId: page.id, declared }).catch(() => {});
   const conversationDelivery = await readConversationReport(workspace.root, slug, { pageId: page.id, declared });
-  return { ...result, ...accessField, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings, conversationDelivery,
+  const sent = /** @type {Published} set whenever `publish` ran */ (published);
+  return { ...result, ...accessField, creator: initialized.creator, publicationId: sent.publicationId ?? sent.publicPublicationId, version: sent.version ?? sent.publicVersion, timings, conversationDelivery,
     next: publicAccess
       ? `${publicUrlGuidance({ access: effectiveAccess, bareUrl, hasOpenUrl: Boolean(page.open_url) })} Keep tendril agent run running: it admits the owner's browser and serves this page; it picks up the new page by itself.`
       : `Give the person ${page.open_url ? 'open_url (the owner-only first-open link; it lands on keyed page_url, the private address to bookmark)' : 'page_url (the keyed link for this private page)'} now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.` };
@@ -1127,13 +1237,15 @@ export async function createPageFromTemplate(workspace, { template: name, preset
  * Bring instances up to date with their templates: rebuild and republish the UI when the
  * template digest or the workspace's runtime changed (or `force`), and rebind the page log's topics to changed reducer
  * modules through the running agent program (`attach`) when the template's domain changed.
- * @param {any} workspace
- * @param {{ slug?: any, template?: any, force?: boolean, stdModules?: boolean, attach?: any, dryRun?: boolean, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {{ slug?: string, template?: string, force?: boolean, stdModules?: boolean, attach?: Attach, dryRun?: boolean, signal?: AbortSignal }} [options]
  */
 export async function syncTemplateInstances(workspace, { slug, template: only, force = false, stdModules = false, attach, dryRun = false, signal } = {}) {
   const instances = (await listInstances(workspace.root)).filter(item => (!slug || item.slug === slug) && (!only || item.template === only));
   if (slug && !instances.length) throw failure('page_instance_unknown', `pages/${slug} is not a template instance.`);
-  const results = [], runtime = await workspaceRuntime(workspace.root);
+  /** @type {Record<string, unknown>[]} */
+  const results = [];
+  const runtime = await workspaceRuntime(workspace.root);
   for (const instance of instances) {
     const template = await loadTemplate(workspace.root, instance.template, { repoRoot: instance.templateRepo ?? instance.session?.repo ?? undefined });
     const outdated = instanceOutdated(instance, template, runtime);
@@ -1145,7 +1257,7 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
     const declared = await pageGroups.pageGroupDeclarations(workspace.root, instance.slug);
     const reducers = attach ? await syncReducers(instance.slug, template, { attach, declared, stdModules, signal }) : { action: 'skipped', reason: 'agent_program_required' };
     const groups = attach && Object.keys(declared.groups).length
-      ? (await pageGroups.pageGroupsCommand(workspace, instance.slug, { attach, declared, signal })).groups : [];
+      ? (await pageGroups.pageGroupsCommand(workspace, instance.slug, { attach: /** @type {Parameters<typeof pageGroups.pageGroupsCommand>[2]['attach']} */ (attach), declared, signal })).groups : [];
     const published = await buildAndPublishWorkspacePage(workspace, instance.slug, { attach, signal });
     await writeJson(instancePath(workspace.root, instance.slug), { ...instance, slug: undefined, templateVersion: template.version, templateDigest: template.digest, runtime, syncedAt: new Date().toISOString() });
     results.push({ ...entry, action: 'synced', reducers, ...(groups.length ? { groups } : {}), publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion });
@@ -1160,13 +1272,18 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
  * Every binding pins the owner's standard modules (`chronolog/*`), so `stdModules` rebinds the
  * page's topics to them where the log still pins older ones.
  */
+/**
+ * @param {string} slug @param {import('./template-registry.mjs').Template} template
+ * @param {{ attach: Attach, declared: Awaited<ReturnType<typeof import('./page-groups.mjs').pageGroupDeclarations>>, stdModules?: boolean, signal?: AbortSignal }} options
+ */
 async function syncReducers(slug, template, { attach, declared, stdModules = false, signal }) {
   const domain = await import(pathToFileURL(join(template.codeDirectory, 'domain.mjs')).href);
-  const imports = Object.fromEntries(Object.entries(domain.imports ?? {}).filter(([, source]) => typeof source === 'string'));
+  const imports = /** @type {Record<string, string>} */ (Object.fromEntries(Object.entries(domain.imports ?? {}).filter(([, source]) => typeof source === 'string')));
   const { ContentAddressedStore, MemoryBytesStore, seedStandardModules } = await import('@chronolog/peer-session/log-service');
   // What each import is by content address, as the log names it
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const standard = await seedStandardModules(cas);
+  /** @type {Record<string, string>} */
   const local = {};
   for (const [specifier, source] of Object.entries(imports)) local[specifier] = `cas:sha256-${await cas.put(new TextEncoder().encode(source), [], 'public')}`;
   const owned = await attach(slug, { signal });
@@ -1176,14 +1293,15 @@ async function syncReducers(slug, template, { attach, declared, stdModules = fal
     // Control topics (names that start with `$`) are not topics of a page log
     // A null module reserves a slot for a runtime-owned binding, including
     // derivation grants. Template sync must never replace it with a null module.
+    /** @type {[string, { module: string | null, export?: string, config?: unknown }][]} */
     const declarations = Object.entries(declared.defaultTopics ?? domain.topics ?? {});
     const reserved = new Set(declarations.filter(([,b]) => b.module === null).map(([name])=>name));
     const declaredTopics = Object.fromEntries(declarations
-      .filter(([topic]) => !topic.startsWith('$') && !reserved.has(topic)).map(([topic, b]) => [topic, { module: b.module, ...(b.config === undefined ? {} : { config:b.config }), ...(b.export && b.export !== 'default' ? { export: b.export } : {}) }]));
+      .filter(([topic]) => !topic.startsWith('$') && !reserved.has(topic)).map(([topic, b]) => [topic, { module: /** @type {string} reserved (null) modules are filtered above */ (b.module), ...(b.config === undefined ? {} : { config:b.config }), ...(b.export && b.export !== 'default' ? { export: b.export } : {}) }]));
     const changedImports = Object.keys(local).filter(specifier => live.imports[specifier] !== local[specifier]).sort();
-    const sameTopic = (a, b) => a?.module === b?.module && (a?.export ?? 'default') === (b?.export ?? 'default');
+    const sameTopic = (/** @type {{ module?: string, export?: string } | undefined} */ a, /** @type {{ module?: string, export?: string } | undefined} */ b) => a?.module === b?.module && (a?.export ?? 'default') === (b?.export ?? 'default');
     const changedTopics = Object.keys(declaredTopics).filter(topic => changedImports.length > 0 || !sameTopic(live.topics[topic], declaredTopics[topic])).sort();
-    const staleStandard = stdModules ? Object.keys(standard).filter(specifier => specifier in live.imports && live.imports[specifier] !== standard[specifier]).sort() : [];
+    const staleStandard = stdModules ? Object.keys(standard).filter(specifier => specifier in live.imports && live.imports[specifier] !== /** @type {Record<string, string>} */ (standard)[specifier]).sort() : [];
     const extra = staleStandard.length ? { standardModules: staleStandard } : {};
     // Topics the template does not declare keep their module; rebinding them only refreshes the standard modules they pin
     const topics = staleStandard.length ? { ...live.topics, ...declaredTopics } : Object.fromEntries(changedTopics.map(topic => [topic, declaredTopics[topic]]));

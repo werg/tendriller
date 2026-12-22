@@ -50,7 +50,7 @@ test('intent warms at once; a page that saves data, is hidden or cannot run the 
 test('the click waits for a warm in flight, at most waitMs, and a failed warm is not retried', async () => {
   const gate = Promise.withResolvers();
   const errors = [];
-  const warm = createSceneWarm({ warm: () => gate.promise, waitMs: 20, onError: error => errors.push(error.message) });
+  const warm = createSceneWarm({ warm: () => gate.promise, waitMs: 20, onError: error => errors.push(/** @type {Error} */ (error).message) });
   warm.now();
   const started = Date.now();
   await warm.settled();
@@ -153,7 +153,7 @@ test('the fork scene\'s warm is the click\'s operation: the program\'s copy and 
   assert.deepEqual(updates[0], { topic: 'vfs', command: 'writeFile',
     input: { command: 'writeFile', arguments: { path: REPORT_PATH, text: REPORT_SCRIPT, mediaType: 'text/x-python' } } });
   // What a private terminal submits for REPORT_COMMAND typed at its first prompt (shell-window.mjs startJob)
-  const click = terminalJobUpdates(/** @type {any} */ ({ topic: 'os/desktop', procTopic: processTreeTopic(pid), pid, argv: foregroundArgv(REPORT_COMMAND), cwd: '/mnt/shared', tty }));
+  const click = terminalJobUpdates(({ topic: 'os/desktop', procTopic: processTreeTopic(pid), pid, argv: foregroundArgv(REPORT_COMMAND), cwd: '/mnt/shared', tty }));
   assert.deepEqual(updates.slice(1), click);
   assert.deepEqual(foregroundArgv(REPORT_COMMAND), ['python', '/mnt/shared/demo/session.py']);
 });

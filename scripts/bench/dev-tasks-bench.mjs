@@ -40,18 +40,18 @@ const {
   WASI_PROC_V3_PROFILE,
 } = await import('@chronolog/peer-session/kernel');
 
-async function putDriveFileList(cas, entries, visibility = 'public') {
+async function putDriveFileList(cas, entries, /** @type {import('@chronolog/peer-session').CasPartition} */ visibility = 'public') {
   const enc = new TextEncoder();
   const blobHashes = [];
   const files = await Promise.all(entries.map(async ([rel, content]) => {
     const bytes = content instanceof Uint8Array ? content : enc.encode(String(content));
-    const blob = await putBlobDag(cas, bytes, /** @type {any} */ (visibility));
+    const blob = await putBlobDag(cas, bytes, visibility);
     blobHashes.push(blob.hash);
     return [rel, casRef(blob.hash), bytes.byteLength];
   }));
   files.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const listBytes = enc.encode(JSON.stringify({ format: 'chronolog-file-list/v1', files }));
-  const listBlob = await putBlobDag(cas, listBytes, /** @type {any} */ (visibility));
+  const listBlob = await putBlobDag(cas, listBytes, visibility);
   blobHashes.push(listBlob.hash);
   return { ref: casRef(listBlob.hash), hashes: blobHashes, count: files.length };
 }
@@ -85,7 +85,7 @@ async function measure(name, fn, { silentDetail = false } = {}) {
     return row;
   } catch (err) {
     const ms = Math.round((performance.now() - t0) * 10) / 10;
-    const row = { name, ok: false, ms, rssMiB: rssMiB(), error: String(err?.message ?? err).slice(0, 200) };
+    const row = { name, ok: false, ms, rssMiB: rssMiB(), error: String(/** @type {Error} */ (err)?.message ?? err).slice(0, 200) };
     results.push(row);
     console.log(`  [FAIL ${String(ms).padStart(8)} ms | RSS ${String(row.rssMiB).padStart(6)} MiB]  ${name}  ERROR: ${row.error}`);
     return row;
@@ -226,7 +226,7 @@ async function runWasiNpm(app, toolsDesc, _identity, pkgSpec, { maxQuanta = 200,
         httpBytes += Math.floor(receipt.base64.length * 0.75);
       }
       const c = proc.pendingContinuation;
-      const updates = /** @type {any[]} */ ([{
+      const updates = /** @type {{ topic: string, command: string, input: { command: string, arguments: Record<string, unknown> } }[]} */ ([{
         topic: 'procs', command: 'deliver',
         input: {
           command: 'deliver',
@@ -251,7 +251,7 @@ async function runWasiNpm(app, toolsDesc, _identity, pkgSpec, { maxQuanta = 200,
       continue;
     }
     if (proc.status === 'yielded') {
-      const updates = /** @type {any[]} */ ([{
+      const updates = /** @type {{ topic: string, command: string, input: { command: string, arguments: Record<string, unknown> } }[]} */ ([{
         topic: 'procs', command: 'step',
         input: { command: 'step', arguments: { pid } },
       }]);

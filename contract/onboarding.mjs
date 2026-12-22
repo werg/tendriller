@@ -18,7 +18,7 @@ export { CLI_PLATFORMS, cliAssetFile, cliInstallCommands, cliRelease };
 /** The GitHub release this build's binaries and kit come from. */
 export const releaseAssetBase = () => `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}`;
 
-/** The install script this service serves for the standalone binary: `sh` (Linux, macOS) or `ps1` (Windows). */
+/** The install script this service serves for the standalone binary: `sh` (Linux, macOS) or `ps1` (Windows). @param {string} base @param {'sh' | 'ps1'} kind */
 export function cliInstallScript(base, kind) {
   const options = { releaseBase: releaseAssetBase(), version: CORE_RELEASE, origin: new URL(base).origin };
   if (kind === 'sh') return cliInstallShell(options);
@@ -28,9 +28,18 @@ export function cliInstallScript(base, kind) {
 
 export const DEFAULT_GLOBAL_TEMPLATE_CATALOG = 'https://cookbooks.tendriller.dev/templates/index.json';
 
-/** Public navigation only. This document grants no account or device authority. */
+/**
+ * The document, with the broadcast keys a host adds.
+ * @typedef {ReturnType<typeof onboardingDescriptor> & { broadcast_keys?: import('./broadcasts.mjs').BroadcastPublicKey[] }} OnboardingDescriptor
+ */
+
+/**
+ * Public navigation only. This document grants no account or device authority.
+ * @param {string} base @param {{ readonly templateCatalogUrl?: string }} [options]
+ */
 export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL_TEMPLATE_CATALOG } = {}) {
   const origin = new URL(base).origin;
+  /** @param {string} path */
   const url = (path) => new URL(path, origin).href;
   const releaseAssets = releaseAssetBase();
   const starterArchive = `${releaseAssets}/tendriller-first-app-${CORE_RELEASE}.tgz`;
@@ -113,7 +122,7 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
     delivery: {
       primary: 'A signed live browser-first application with offline durable authoring and verified convergence with an admitted peer.',
       start: 'Initiate provisioning early, prepare and publish the first signed UI before asking for sign-in, without requiring a native participant. Do not stop to ask for a claimed reply.',
-      evidence: ['page_url', 'application_id', 'publication_receipt', 'independent_offline_authoring', 'peer_convergence_and_retention', 'revisable_materialization_and_optional_finality', 'same-device_reopen', 'running_process_and_resume_instructions', 'agent_receive_route_and_verification'],
+      evidence: ['page_url', 'application_id', 'publication_receipt', 'independent_offline_authoring', 'peer_convergence', 'revisable_materialization_and_optional_finality', 'same-device_reopen', 'running_process_and_resume_instructions', 'agent_receive_route_and_verification'],
       blocked: 'Name the exact missing authorization, artifact or execution capability and finish the available setup. A ZIP, static preview or parallel backend is not the requested connected app.',
     },
     authorization: {
@@ -137,7 +146,7 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
   };
 }
 
-/** Discovery stays outside the strict, existing service-descriptor JSON schema. */
+/** Discovery stays outside the strict, existing service-descriptor JSON schema. @param {string} base */
 export function onboardingLinks(base) {
   const origin = new URL(base).origin;
   return `<${new URL('/agent.md', origin).href}>; rel="describedby"; type="text/markdown", ` +

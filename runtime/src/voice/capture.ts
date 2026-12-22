@@ -5,6 +5,7 @@ import type { RuntimeArtifactFeatures } from "../../../contract/index.mjs";
 import { mediaRequestSettled } from "../sensors";
 import { SPEECH_LANGUAGES } from "./resources";
 import { decodeAudioToPcm16k, type SharedSpeechWorker, type SpeechStreamHandle, type SpeechStreamPartial } from "./shared-worker";
+import type { SpeechReply } from "./resources";
 
 export type CaptureMode = "local" | null;
 export type CaptureStage = "model" | "microphone_permission" | "recorder" | "transcription";
@@ -87,7 +88,7 @@ export class SpeechCapture {
   private prepared = false;
   private loadingGeneration = 0;
   private nextId = 0;
-  private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+  private pending = new Map<number, { resolve: (value: SpeechReply) => void; reject: (error: Error) => void }>();
   private cancelled = false;
   private starting = false;
   private requesting = false;
@@ -142,7 +143,7 @@ export class SpeechCapture {
     return missing;
   }
 
-  private call(action: string, payload: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<any> {
+  private call(action: string, payload: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<SpeechReply> {
     if (!this.worker) return Promise.reject(new Error("Speech worker unavailable"));
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {

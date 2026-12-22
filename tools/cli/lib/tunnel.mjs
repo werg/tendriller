@@ -9,9 +9,15 @@ import { assertLoopbackTarget, normalizeTunnelId, sanitizeTunnelPath, serveLocal
 import { attachPage } from './agent.mjs';
 import { acquireLease, ensureAgentRunning, releaseLease, touchLease } from './session-leases.mjs';
 
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+
+/** @param {string} code @param {string} message */
 const fail = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
 
-function spawnManagedCommand(cmd, /** @type {{ cwd?: string, signal?: AbortSignal }} */ { cwd, signal } = {}) {
+/** A page's owner session serves the tunnel's signals. @param {unknown} session */
+const tunnelSession = session => /** @type {Parameters<typeof serveLocalTunnel>[0]} */ (session);
+
+function spawnManagedCommand(/** @type {string} */ cmd, /** @type {{ cwd?: string, signal?: AbortSignal }} */ { cwd, signal } = {}) {
   const useGroup = process.platform !== 'win32';
   const child = spawn(cmd, {
     cwd: cwd || process.cwd(),
@@ -19,7 +25,7 @@ function spawnManagedCommand(cmd, /** @type {{ cwd?: string, signal?: AbortSigna
     detached: useGroup,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const killTree = sig => {
+  const killTree = (/** @type {NodeJS.Signals} */ sig) => {
     if (useGroup && child.pid) {
       try { process.kill(-child.pid, sig); return; } catch {}
     }
@@ -35,13 +41,14 @@ function spawnManagedCommand(cmd, /** @type {{ cwd?: string, signal?: AbortSigna
   return { child, stop: stopChild };
 }
 
+/** @param {Workspace} workspace @param {string} slug @param {AbortSignal=} signal */
 async function attachTunnelPage(workspace, slug, signal) {
   const deadline = Date.now() + 15_000;
   for (;;) {
     signal?.throwIfAborted();
     try { return await attachPage(workspace, slug, { signal }); }
     catch (error) {
-      if (error.code !== 'OWNER_UNREACHABLE' || Date.now() >= deadline) throw error;
+      if (/** @type {{ code?: string }} */ (error).code !== 'OWNER_UNREACHABLE' || Date.now() >= deadline) throw error;
       await pause(250, undefined, { signal });
     }
   }
@@ -51,7 +58,7 @@ async function attachTunnelPage(workspace, slug, signal) {
  * Start a live E2EE local tunnel attached to ANY Tendril page (`slug`).
  * Optionally spawns a local dev server (`cmd`) and tears it down cleanly on abort.
  */
-export async function startLocalTunnelForPage(workspace, slug, /** @type {{ tunnelId?: string, port?: number, host?: string, title?: string, basePath?: string, allowReaders?: boolean, cmd?: string | null, cwd?: string, handle?: string | null, sessionId?: string | null, machineId?: string | null, noAutoAgent?: boolean, signal?: AbortSignal, onEvent?: (event: any) => void }} */ {
+export async function startLocalTunnelForPage(/** @type {Workspace} */ workspace, /** @type {string} */ slug, /** @type {{ tunnelId?: string, port?: number, host?: string, title?: string, basePath?: string, allowReaders?: boolean, cmd?: string | null, cwd?: string, handle?: string | null, sessionId?: string | null, machineId?: string | null, noAutoAgent?: boolean, signal?: AbortSignal, onEvent?: (event: Record<string, unknown>) => void }} */ {
   tunnelId = 'dev',
   port,
   host = '127.0.0.1',
@@ -80,19 +87,24 @@ export async function startLocalTunnelForPage(workspace, slug, /** @type {{ tunn
       .catch(error => onEvent?.({ tunnel: 'lease_error', tunnelId: id, error: error.message }));
   }, 15_000);
   heartbeat.unref();
-  let owned, managed, served;
+  /** @type {Awaited<ReturnType<typeof attachPage>> | undefined} */
+  let owned;
+  /** @type {ReturnType<typeof spawnManagedCommand> | null | undefined} */
+  let managed;
+  /** @type {ReturnType<typeof serveLocalTunnel> | undefined} */
+  let served;
   try {
     if (!noAutoAgent) await ensureAgentRunning(workspace, { signal });
     owned = await attachTunnelPage(workspace, slug, signal);
     managed = cmd ? spawnManagedCommand(cmd, { cwd, signal }) : null;
-    managed?.child.stderr.on('data', chunk => {
+    managed?.child.stderr.on('data', (/** @type {Buffer} */ chunk) => {
       onEvent?.({ tunnel: 'cmd_stderr', tunnelId: id, text: chunk.toString('utf8').trim().slice(0, 500) });
     });
     managed?.child.on('error', error => onEvent?.({ tunnel: 'cmd_error', tunnelId: id, error: error.message }));
     managed?.child.on('exit', (code, sig) => {
       onEvent?.({ tunnel: 'cmd_exit', tunnelId: id, code, signal: sig });
     });
-    served = serveLocalTunnel(owned.session, {
+    served = serveLocalTunnel(tunnelSession(owned.session), {
       tunnelId: id,
       port: target.port,
       host: target.host,
@@ -130,11 +142,11 @@ export async function startLocalTunnelForPage(workspace, slug, /** @type {{ tunn
 }
 
 /** List currently online tunnels announced via ephemeral signals on a Tendril page. */
-export async function listTunnelsForPage(workspace, slug, /** @type {{ waitMs?: number, noAutoAgent?: boolean, signal?: AbortSignal }} */ { waitMs = 3000, noAutoAgent = false, signal } = {}) {
+export async function listTunnelsForPage(/** @type {Workspace} */ workspace, /** @type {string} */ slug, /** @type {{ waitMs?: number, noAutoAgent?: boolean, signal?: AbortSignal }} */ { waitMs = 3000, noAutoAgent = false, signal } = {}) {
   if (!noAutoAgent) await ensureAgentRunning(workspace, { signal });
   const owned = await attachTunnelPage(workspace, slug, signal);
   try {
-    const watcher = watchTunnels(owned.session, { signal });
+    const watcher = watchTunnels(tunnelSession(owned.session), { signal });
     try {
       await pause(waitMs, undefined, { signal });
       return { page: slug, tunnels: watcher.list() };
@@ -147,7 +159,7 @@ export async function listTunnelsForPage(workspace, slug, /** @type {{ waitMs?: 
 }
 
 /** Top-level `tendril tunnel start|list` CLI command handler. */
-export async function tunnelCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal, emit?: (event: any) => any }} */ { signal, emit } = {}) {
+export async function tunnelCommand(/** @type {Workspace} */ workspace, /** @type {string[]} */ args, /** @type {import('./args.mjs').Flags} */ flags, /** @type {{ signal?: AbortSignal, emit?: (event: unknown) => Promise<unknown> | void }} */ { signal, emit } = {}) {
   const [sub, slugArg] = args;
   const slug = slugArg ?? flags.page;
   if (sub === 'list') {
@@ -168,7 +180,7 @@ export async function tunnelCommand(workspace, args, flags, /** @type {{ signal?
       handle: flags.handle ?? null,
       noAutoAgent: Boolean(flags['no-auto-agent']),
       signal,
-      onEvent: ev => { void emit?.(ev)?.catch?.(() => {}); },
+      onEvent: ev => { void /** @type {Promise<unknown> | undefined} */ (emit?.(ev))?.catch?.(() => {}); },
     });
   }
   throw fail('tunnel_action_unknown', 'Use: tendril tunnel start <slug> --port <port> [--name ID] [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--allow-readers] | list <slug>');

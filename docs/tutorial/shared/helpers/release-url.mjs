@@ -1,11 +1,15 @@
 /**
  * Resolve a copied release asset relative to the release root, whether the caller
  * lives at the root (`page.mjs`, `worker.mjs`) or inside a code-split `chunks/` module.
+ * @param {string} relPath
  */
 export function releaseUrl(relPath, moduleUrl = import.meta.url) {
   const root = String(moduleUrl).replace(/\/chunks\/[^/]+$/u, '/');
   return new URL(relPath, root);
 }
+
+/** The opened private release, when the loader mounted one (`__TENDRIL_PRIVATE__`). */
+const openedRelease = () => /** @type {{ __TENDRIL_PRIVATE__?: { readAsset?: (path: string) => Promise<Uint8Array<ArrayBuffer> | null>, workerUrl?: (path: string) => Promise<string | null> } }} */ (/** @type {unknown} */ (globalThis)).__TENDRIL_PRIVATE__;
 
 /**
  * Fetch a data file of this release. An encrypted page's files are published nowhere: there it
@@ -15,7 +19,7 @@ export function releaseUrl(relPath, moduleUrl = import.meta.url) {
  * @returns {Promise<Response>}
  */
 export async function fetchRelease(relPath, moduleUrl = import.meta.url) {
-  const bytes = await /** @type {any} */ (globalThis).__TENDRIL_PRIVATE__?.readAsset?.(relPath);
+  const bytes = await openedRelease()?.readAsset?.(relPath);
   return bytes ? new Response(bytes) : fetch(releaseUrl(relPath, moduleUrl));
 }
 
@@ -28,5 +32,5 @@ export async function fetchRelease(relPath, moduleUrl = import.meta.url) {
  * @returns {Promise<string>}
  */
 export async function releaseWorkerUrl(relPath, moduleUrl = import.meta.url) {
-  return await /** @type {any} */ (globalThis).__TENDRIL_PRIVATE__?.workerUrl?.(relPath) ?? releaseUrl(relPath, moduleUrl).href;
+  return await openedRelease()?.workerUrl?.(relPath) ?? releaseUrl(relPath, moduleUrl).href;
 }

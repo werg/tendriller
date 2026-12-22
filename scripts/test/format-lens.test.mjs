@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { present } from './helpers/present.mjs';
 import test from 'node:test';
 import {
   canonicalText, commutation, connectLens, describeChange, keyedDelta, mergeKeyedDocument, orderKeyBetween, validOrderKey,
 } from '../../docs/tutorial/shared/helpers/format-lens.mjs';
 import { excalidrawLens as lens } from '../../docs/tutorial/shared/helpers/excalidraw-lens.mjs';
 import { reconcileGuiCheckpoint } from '../../docs/tutorial/shared/helpers/gui-reconcile.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // Elements as Excalidraw 0.18 writes them (getSceneElements / .excalidraw files).
 function shape(type, id, index, extra = {}) {
@@ -29,7 +31,12 @@ function arrow(id, index, from, to) {
     elbowed: false, roundness: { type: 2 }, height: 0, width: 200,
   });
 }
-const base = () => lens.document({
+/** @typedef {{ id: string, x: number, y: number, index: string, version: number, versionNonce: number,
+ *   backgroundColor: string, strokeColor: string, strokeWidth: number, boundElements: { id: string, type: string }[] }} Element an element's fields these tests read */
+/** @typedef {Record<string, unknown> & { elements: Element[], appState: Record<string, unknown> }} Drawing */
+/** The canonical document of a scene, typed as a drawing. @param {unknown} scene a scene, with or without per-window state */
+const drawing = scene => /** @type {Drawing} */ (lens.document(/** @type {Parameters<typeof lens.document>[0]} */ (scene)));
+const base = () => drawing({
   elements: [
     shape('rectangle', 'web', 'a0', { boundElements: [{ id: 'web-label', type: 'text' }, { id: 'web-api', type: 'arrow' }] }),
     label('web-label', 'a1', 'web', 'Browser'),
@@ -43,11 +50,11 @@ const base = () => lens.document({
     scrollX: 40, zoom: { value: 1.5 }, openMenu: 'canvas' },
   files: {},
 });
-const edit = (doc, id, change) => lens.document({ ...doc, elements: doc.elements.map(element => element.id === id
+const edit = (/** @type {Drawing} */ doc, /** @type {string} */ id, /** @type {object} */ change) => drawing({ ...doc, elements: doc.elements.map(element => element.id === id
   ? { ...element, ...change, version: element.version + 1, versionNonce: element.versionNonce + 7 } : element) });
-const add = (doc, ...elements) => lens.document({ ...doc, elements: [...doc.elements, ...elements] });
-const remove = (doc, ...ids) => lens.document({ ...doc, elements: doc.elements.filter(element => !ids.includes(element.id)) });
-const byId = (doc, id) => doc.elements.find(element => element.id === id);
+const add = (/** @type {Drawing} */ doc, /** @type {object[]} */ ...elements) => drawing({ ...doc, elements: [...doc.elements, ...elements] });
+const remove = (/** @type {Drawing} */ doc, /** @type {string[]} */ ...ids) => drawing({ ...doc, elements: doc.elements.filter(element => !ids.includes(element.id)) });
+const byId = (/** @type {Drawing} */ doc, /** @type {string} */ id) => doc.elements.find(element => element.id === id);
 const bytes = doc => new TextEncoder().encode(canonicalText(doc));
 const parse = data => JSON.parse(new TextDecoder().decode(data));
 
@@ -56,8 +63,8 @@ test('a scene has one canonical spelling without per-window state', () => {
   assert.deepEqual(Object.keys(doc), ['appState', 'elements', 'files', 'keyed', 'type', 'version']);
   assert.deepEqual(doc.appState, { gridModeEnabled: false, viewBackgroundColor: '#ffffff' });
   assert.deepEqual(Object.keys(doc.elements[0]).slice(0, 4), ['angle', 'backgroundColor', 'boundElements', 'fillStyle']);
-  const shuffled = lens.document({
-    elements: [...base().elements].reverse().map(element => Object.fromEntries(Object.entries(element).reverse()))
+  const shuffled = drawing({
+    elements: [...base().elements].reverse().map(element => /** @type {Record<string, unknown>} */ (Object.fromEntries(Object.entries(element).reverse())))
       .concat({ ...shape('ellipse', 'gone', 'a9'), isDeleted: true }),
     appState: { zoom: { value: 3 }, viewBackgroundColor: '#ffffff', gridModeEnabled: false },
     files: { orphan: { id: 'orphan', mimeType: 'image/png', dataURL: 'data:image/png;base64,AA', created: 1, lastRetrieved: 9 } },
@@ -68,7 +75,7 @@ test('a scene has one canonical spelling without per-window state', () => {
   assert.throws(() => lens.parse(JSON.stringify({ ...doc, keyed: { elements: { key: 'name' } } })), /not a drawing/);
   assert.throws(() => lens.parse(JSON.stringify({ ...doc, elements: [doc.elements[0], doc.elements[0]] })), /Invalid elements/);
   const image = shape('image', 'photo', 'a7', { fileId: 'f1', status: 'saved', scale: [1, 1], crop: null });
-  const pictured = lens.document({ ...doc, elements: [...doc.elements, image],
+  const pictured = drawing({ ...doc, elements: [...doc.elements, image],
     files: { f1: { id: 'f1', mimeType: 'image/png', dataURL: 'data:image/png;base64,AA', created: 5, lastRetrieved: 6 } } });
   assert.deepEqual(pictured.files, [{ created: 5, dataURL: 'data:image/png;base64,AA', id: 'f1', mimeType: 'image/png' }]);
 });
@@ -95,14 +102,14 @@ test('two peers adding different shapes at the same place both land, in a valid 
   const merged = mergeKeyedDocument(original, mine, theirs);
   assert.deepEqual(merged.conflicts, []);
   assert.equal(merged.decision, 'disjoint');
-  const ids = merged.value.elements.map(element => element.id);
+  const ids = /** @type {Drawing} */ (merged.value).elements.map(element => element.id);
   assert.deepEqual(ids, ['web', 'web-label', 'api', 'api-label', 'db', 'db-label', 'web-api', 'queue', 'cache', 'cache-label']);
-  const keys = merged.value.elements.map(element => element.index);
+  const keys = /** @type {Drawing} */ (merged.value).elements.map(element => element.index);
   assert.ok(keys.every((key, i) => !i || keys[i - 1] < key), keys.join(' '));
-  assert.deepEqual(byId(merged.value, 'queue'), byId(theirs, 'queue'), 'the shared copy keeps its exact element');
-  assert.equal(byId(merged.value, 'cache').index, 'a7V');
-  assert.equal(byId(merged.value, 'cache').version, 4, 'a moved element gets a new version');
-  assert.equal(byId(merged.value, 'cache-label').index, 'a8');
+  assert.deepEqual(byId(/** @type {Drawing} */ (merged.value), 'queue'), byId(theirs, 'queue'), 'the shared copy keeps its exact element');
+  assert.equal(present(byId(/** @type {Drawing} */ (merged.value), 'cache')).index, 'a7V');
+  assert.equal(present(byId(/** @type {Drawing} */ (merged.value), 'cache')).version, 4, 'a moved element gets a new version');
+  assert.equal(present(byId(/** @type {Drawing} */ (merged.value), 'cache-label')).index, 'a8');
   assert.deepEqual(commutation(original, mine, theirs).decision, 'disjoint');
 
   const result = await reconcileGuiCheckpoint(bytes(original), bytes(mine), bytes(theirs));
@@ -111,7 +118,7 @@ test('two peers adding different shapes at the same place both land, in a valid 
   assert.deepEqual(parse(result.bytes), merged.value);
   // Either order of the same two edits gives the same items.
   const other = mergeKeyedDocument(original, theirs, mine);
-  assert.deepEqual(other.value.elements.map(element => element.id).sort(), [...ids].sort());
+  assert.deepEqual(/** @type {Drawing} */ (other.value).elements.map(element => element.id).sort(), [...ids].sort());
 });
 
 test('edits to one shape merge by field and keep a same-field edit for review', async () => {
@@ -121,9 +128,9 @@ test('edits to one shape merge by field and keep a same-field edit for review', 
   const merged = mergeKeyedDocument(original, moved, painted);
   assert.deepEqual(merged.conflicts, []);
   assert.equal(merged.decision, 'fields');
-  const db = byId(merged.value, 'db');
+  const db = byId(/** @type {Drawing} */ (merged.value), 'db');
   assert.deepEqual([db.x, db.y, db.backgroundColor, db.version], [140, 340, '#a5d8ff', 5]);
-  assert.notEqual(db.versionNonce, byId(painted, 'db').versionNonce);
+  assert.notEqual(db.versionNonce, present(byId(painted, 'db')).versionNonce);
   assert.deepEqual(commutation(original, moved, painted), {
     decision: 'commute', overlap: ['elements db'], reason: 'Different fields of the same items' });
 
@@ -138,7 +145,7 @@ test('edits to one shape merge by field and keep a same-field edit for review', 
   assert.deepEqual(result.conflicts, ['elements db · both changed strokeColor']);
   // High trust applies the later edit after the shared one.
   const later = await reconcileGuiCheckpoint(bytes(original), bytes(red), bytes(blue), { ordered: true });
-  assert.equal(byId(parse(later.bytes), 'db').strokeColor, '#e03131');
+  assert.equal(present(byId(parse(later.bytes), 'db')).strokeColor, '#e03131');
   // The same value on both sides is not a conflict.
   assert.deepEqual(mergeKeyedDocument(original, red, edit(original, 'db', { strokeColor: '#e03131' })).conflicts, []);
 });
@@ -149,9 +156,9 @@ test('a deletion merges with unrelated edits and refuses an edit of the deleted 
   const unrelated = edit(original, 'web', { x: 20 });
   const merged = mergeKeyedDocument(original, deleted, unrelated);
   assert.deepEqual(merged.conflicts, []);
-  assert.equal(byId(merged.value, 'db'), undefined);
-  assert.equal(byId(merged.value, 'db-label'), undefined);
-  assert.equal(byId(merged.value, 'web').x, 20);
+  assert.equal(byId(/** @type {Drawing} */ (merged.value), 'db'), undefined);
+  assert.equal(byId(/** @type {Drawing} */ (merged.value), 'db-label'), undefined);
+  assert.equal(present(byId(/** @type {Drawing} */ (merged.value), 'web')).x, 20);
 
   const renamed = edit(original, 'db-label', { text: 'Postgres', originalText: 'Postgres' });
   assert.deepEqual(mergeKeyedDocument(original, deleted, renamed).conflicts,
@@ -159,7 +166,7 @@ test('a deletion merges with unrelated edits and refuses an edit of the deleted 
   assert.deepEqual(mergeKeyedDocument(original, renamed, deleted).conflicts,
     ['elements db-label · edited here, deleted in the shared copy']);
   assert.equal(commutation(original, deleted, renamed).decision, 'conflict');
-  assert.equal(byId(mergeKeyedDocument(original, deleted, renamed, { ordered: true }).value, 'db-label'), undefined);
+  assert.equal(byId(/** @type {Drawing} */ (mergeKeyedDocument(original, deleted, renamed, { ordered: true }).value), 'db-label'), undefined);
   // Both deleting is one deletion.
   assert.deepEqual(mergeKeyedDocument(original, deleted, deleted).value, deleted);
 });
@@ -170,8 +177,8 @@ test('a reorder merges with an edit of the same shape and refuses two different 
   const renamed = edit(original, 'db', { strokeWidth: 4 });
   const merged = mergeKeyedDocument(original, front, renamed);
   assert.deepEqual(merged.conflicts, []);
-  assert.equal(merged.value.elements[0].id, 'db');
-  assert.equal(merged.value.elements[0].strokeWidth, 4);
+  assert.equal(/** @type {Drawing} */ (merged.value).elements[0].id, 'db');
+  assert.equal(/** @type {Drawing} */ (merged.value).elements[0].strokeWidth, 4);
   const back = edit(original, 'db', { index: 'a9' });
   assert.deepEqual(mergeKeyedDocument(original, front, back).conflicts, ['elements db · both changed index']);
 });
@@ -180,19 +187,19 @@ test('two arrows bound to one box merge its bound elements as a set', () => {
   const original = base();
   const bind = (doc, id, index) => {
     const next = add(doc, arrow(id, index, 'api', 'db'));
-    return edit(next, 'db', { boundElements: [...byId(doc, 'db').boundElements, { id, type: 'arrow' }] });
+    return edit(next, 'db', { boundElements: [...present(byId(doc, 'db')).boundElements, { id, type: 'arrow' }] });
   };
   const mine = bind(original, 'api-db', 'a7'), theirs = bind(original, 'web-db', 'a7');
   const merged = mergeKeyedDocument(original, mine, theirs);
   assert.deepEqual(merged.conflicts, []);
-  assert.deepEqual(byId(merged.value, 'db').boundElements.map(item => item.id), ['db-label', 'web-db', 'api-db']);
+  assert.deepEqual(present(byId(/** @type {Drawing} */ (merged.value), 'db')).boundElements.map(item => item.id), ['db-label', 'web-db', 'api-db']);
   assert.equal(commutation(original, mine, theirs).decision, 'commute');
   // Undo of the first edit, after the second one landed, keeps the second arrow.
   const undone = mergeKeyedDocument(mine, original, merged.value);
   assert.deepEqual(undone.conflicts, []);
-  assert.equal(byId(undone.value, 'api-db'), undefined);
-  assert.deepEqual(byId(undone.value, 'db').boundElements.map(item => item.id), ['db-label', 'web-db']);
-  assert.ok(byId(undone.value, 'web-db'));
+  assert.equal(byId(/** @type {Drawing} */ (undone.value), 'api-db'), undefined);
+  assert.deepEqual(present(byId(/** @type {Drawing} */ (undone.value), 'db')).boundElements.map(item => item.id), ['db-label', 'web-db']);
+  assert.ok(byId(/** @type {Drawing} */ (undone.value), 'web-db'));
 });
 
 test('undo of my edit through gui-reconcile removes only my shape', async () => {
@@ -206,8 +213,8 @@ test('undo of my edit through gui-reconcile removes only my shape', async () => 
 
 test('document fields outside collections merge per field', () => {
   const original = base();
-  const dark = lens.document({ ...original, appState: { ...original.appState, viewBackgroundColor: '#1e1e1e' } });
-  const grid = lens.document({ ...original, appState: { ...original.appState, gridModeEnabled: true } });
+  const dark = drawing({ ...original, appState: { ...original.appState, viewBackgroundColor: '#1e1e1e' } });
+  const grid = drawing({ ...original, appState: { ...original.appState, gridModeEnabled: true } });
   assert.deepEqual(mergeKeyedDocument(original, dark, grid).conflicts, ['appState · both changed']);
   assert.deepEqual(mergeKeyedDocument(original, dark, edit(original, 'web', { x: 1 })).conflicts, []);
   const description = keyedDelta(lens.keyed, original, dark);
@@ -235,7 +242,7 @@ test('each save is labeled with what changed', () => {
     'Added 2 elements');
   assert.equal(describeChange(lens, original, edit(add(original, shape('ellipse', 'e2', 'a7')), 'web', { y: 9 })),
     "Added ellipse, moved rectangle 'Browser'");
-  assert.equal(describeChange(lens, original, lens.document({ ...original, appState: { viewBackgroundColor: '#fff9db' } })),
+  assert.equal(describeChange(lens, original, drawing({ ...original, appState: { viewBackgroundColor: '#fff9db' } })),
     'Changed the canvas background');
   // Only version stamps changed: not an edit.
   assert.equal(describeChange(lens, original, edit(original, 'web', {})), 'No changes');
@@ -246,7 +253,7 @@ test('the app adapter saves canonical bytes with a label and ignores the echo of
   const bridge = { changed: () => notified++, register: api => { registered = api; } };
   let scene = { elements: base().elements, appState: { viewBackgroundColor: '#ffffff', zoom: { value: 2 } }, files: {} };
   const app = {
-    serialize: () => scene,
+    serialize: () => /** @type {Parameters<typeof lens.document>[0]} */ (fake(scene)),
     load(doc) { scene = { elements: doc.elements, appState: doc.appState, files: {} }; listener('after-load'); },
     subscribe(on) { listener = on; },
   };
@@ -284,16 +291,16 @@ test('a collection without order keys keeps positions and inserts after the near
 
 test('a restore waits for the finished gesture and reports pending local changes', async () => {
   let api, flush, listener, changes = 0;
-  const original = lens.document({ elements: [shape('rectangle', 'a', 'a0'), shape('ellipse', 'b', 'a1')] });
+  const original = drawing({ elements: [shape('rectangle', 'a', 'a0'), shape('ellipse', 'b', 'a1')] });
   let scene = original;
   connectLens(lens, {
-    serialize: () => scene,
+    serialize: () => /** @type {Parameters<typeof lens.document>[0]} */ (fake(scene)),
     subscribe(fn) { listener = fn; },
     waitForGesture() { return new Promise(resolve => { flush = resolve; }); },
-    load(doc) { scene = doc; listener('loaded'); },
+    load(doc) { scene = /** @type {Drawing} */ (doc); listener('loaded'); },
   }, { register(fn) { api = fn; }, changed() { changes++; } });
   api.save();
-  const remote = lens.document({ elements: [shape('rectangle', 'a', 'a0', { y: 80 })] });
+  const remote = drawing({ elements: [shape('rectangle', 'a', 'a0', { y: 80 })] });
   const restored = api.restore(new TextEncoder().encode(canonicalText(remote)));
   assert.equal(scene, original);
   scene = edit(original, 'a', { x: 55 });

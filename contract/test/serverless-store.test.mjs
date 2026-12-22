@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createServerlessHostAdapter,createTransactionalBytesStore} from '../serverless.mjs';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 
 const deferred=()=>{let resolve;const promise=new Promise(done=>resolve=done);return{promise,resolve};};
 const bytes=value=>Uint8Array.of(value);
@@ -13,19 +14,18 @@ class SqlBytesBackend {
   lostReply;
   onBatch;
   constructor(){this.db.exec("CREATE TABLE bytes (key TEXT PRIMARY KEY CHECK(key != 'reject'), value BLOB NOT NULL)");}
-  /** @returns {Promise<any>} */
-  async get(key){return this.db.prepare('SELECT value FROM bytes WHERE key=?').get(key)?.value??null;}
+  value(key){return /** @type {Uint8Array<ArrayBuffer> | null} */ (this.db.prepare('SELECT value FROM bytes WHERE key=?').get(key)?.value??null);} // the column is BLOB
+  async get(key){return this.value(key);}
   async put(key,value){this.db.prepare('INSERT OR REPLACE INTO bytes VALUES (?,?)').run(key,value);}
-  /** @returns {Promise<Map<string, any>>} */
-  async list(){return new Map(this.db.prepare('SELECT key,value FROM bytes ORDER BY key').all().map((/** @type {any} */ row)=>[row.key,row.value]));}
-  async keys(prefix=''){return this.db.prepare('SELECT key FROM bytes ORDER BY key').all().map((/** @type {any} */ row)=>row.key).filter(key=>key.startsWith(prefix));}
+  async list(){return new Map(this.db.prepare('SELECT key,value FROM bytes ORDER BY key').all().map(row=>[String(row.key),/** @type {Uint8Array<ArrayBuffer>} */ (row.value)]));}
+  async keys(prefix=''){return this.db.prepare('SELECT key FROM bytes ORDER BY key').all().map(row=>String(row.key)).filter(key=>key.startsWith(prefix));}
   async delete(key){this.db.prepare('DELETE FROM bytes WHERE key=?').run(key);}
   async deleteMany(keys){for(const key of keys)await this.delete(key);}
   async conditionalBatch(condition,changes,options){
     this.calls.push({condition,changes,options});this.onBatch?.();
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const current=/** @type {any} */ (this.db.prepare('SELECT value FROM bytes WHERE key=?').get(condition.key)?.value??null);
+      const current=this.value(condition.key);
       if(!((current===null&&condition.expected===null)||(current!==null&&condition.expected!==null&&Buffer.from(current).equals(Buffer.from(condition.expected))))){
         this.db.exec('ROLLBACK');return false;
       }
@@ -42,10 +42,10 @@ class SqlBytesBackend {
 }
 
 function adapter(backend,extra={}){
-  let tail=Promise.resolve();
+  let tail=/** @type {Promise<unknown>} */ (Promise.resolve());
   return createServerlessHostAdapter({applicationId:'a'.repeat(64),storage:backend,authorize:()=>true,retainTask:()=>{},
-    withLock:/** @type {any} */ ((_id,work)=>{const next=tail.then(work,work);tail=next.catch(()=>{});return next;}),
-    openSession:/** @type {any} */ (async()=>({session:{}})),...extra});
+    withLock:/** @type {import('../serverless.mjs').ServerlessOwnerLock} */ ((_id,work)=>{const next=tail.then(work,work);tail=next.catch(()=>{});return next;}),
+    openSession:fake(async()=>({session:{}})),...extra});
 }
 
 test('serverless store preserves one real conditional transaction across competing wrappers',async t=>{
@@ -74,7 +74,7 @@ test('queued public conditional writes capture all byte inputs before acquiring 
   backend.onBatch=()=>assert.equal(locked,true);
   const holding=host.withActiveSession(undefined,async()=>{entered.resolve();await release.promise;});
   await entered.promise;
-  const expected=bytes(1),value=bytes(2),condition={key:'revision',expected},changes=[{key:'revision',value}],options=/** @type {any} */ ({durability:'strict'});
+  const expected=bytes(1),value=bytes(2),condition={key:'revision',expected},changes=[{key:'revision',value}],options={durability:/** @type {'strict'|'relaxed'} */ ('strict')};
   let committing;
   try {
     committing=host.store.conditionalBatch(condition,changes,options);

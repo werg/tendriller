@@ -269,7 +269,7 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
       await enterLink.waitFor({ state: 'visible', timeout: 90_000 });
     } catch (err) {
       const statusText = await pageA.locator('#shared-rooms-dialog [role="status"]').first().innerText().catch(() => '');
-      throw new Error(`Shared VM creation did not finish (status: "${statusText}", popupUrl: "${popupA.url()}"): ${err.message}`);
+      throw new Error(`Shared VM creation did not finish (status: "${statusText}", popupUrl: "${popupA.url()}"): ${/** @type {Error} */ (err).message}`);
     }
     const sharedVmUrl = new URL(await enterLink.getAttribute('href'), pageA.url()).href;
     // Popup tab IS Peer A's live Shared VM tab; wait for its session-ready directly (0 redundant reload!)
@@ -317,7 +317,7 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
       await outBoxA.waitFor({ state: 'visible', timeout: 25_000 });
     } catch (err) {
       const p2pStatus = await p2pA.locator('[role="status"]').innerText().catch(() => '');
-      throw new Error(`Manual P2P offer failed (status: "${p2pStatus}"): ${err.message}`);
+      throw new Error(`Manual P2P offer failed (status: "${p2pStatus}"): ${/** @type {Error} */ (err).message}`);
     }
     const offerToken = (await outBoxA.inputValue()).trim();
     assert.ok(offerToken.startsWith('clrtc1.'), `Expected clrtc1.* offer token, got: ${offerToken.slice(0, 32)}`);

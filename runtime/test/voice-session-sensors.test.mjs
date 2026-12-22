@@ -4,6 +4,8 @@ import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.mjs';
 import { RUNTIME_FEATURES } from '../resources.mjs';
 
+/** The handlers the code under test sets on these fakes. @typedef {{ onmessage?: (event: { data: unknown }) => void, onstop?: () => void }} Handlers */
+
 // Bundle independently, like tendril.js and the lazily imported voice.mjs. The
 // native-acquisition barrier must survive that boundary without a shared module.
 const voiceCode = await build({ entryPoints: [new URL('../src/voice/index.ts', import.meta.url).pathname],
@@ -28,7 +30,7 @@ function locks() {
     },
   };
 }
-function environment(manager, pendingNative = null, /** @type {any} */ { holdMetadata = false, consent = () => true } = {}) {
+function environment(manager, pendingNative = null, /** @type {{ holdMetadata?: boolean, consent?: () => boolean | Promise<boolean> }} */ { holdMetadata = false, consent = () => true } = {}) {
   const events = new Map(), storage = new Map(), transcripts = [], states = [], tracks = [], workers = [];
   const resourceRequests = [];
   let nativeCalls = 0, recorderStarts = 0;
@@ -47,11 +49,11 @@ function environment(manager, pendingNative = null, /** @type {any} */ { holdMet
     state = 'inactive'; mimeType = 'audio/webm';
     constructor(stream) { this.stream = stream; }
     start() { this.state = 'recording'; recorderStarts++; }
-    stop() { this.state = 'inactive'; queueMicrotask(() => /** @type {any} */ (this).onstop?.()); }
+    stop() { this.state = 'inactive'; queueMicrotask(() => /** @type {Handlers} */ (this).onstop?.()); }
   }
   class Worker {
     constructor() { workers.push(this); }
-    postMessage(message) { if (message.action === 'init') queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, ready: true } })); }
+    postMessage(message) { if (message.action === 'init') queueMicrotask(() => /** @type {Handlers} */ (this).onmessage?.({ data: { id: message.id, ready: true } })); }
     terminate() { this.terminated = true; }
   }
   class OfflineAudioContext {}

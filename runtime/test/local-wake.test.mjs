@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.mjs';
 
+/** The handlers the code under test sets on these fakes. @typedef {{ onmessage?: (event: { data: unknown }) => void }} Handlers */
+
 const compiled = await build({ entryPoints: [new URL('../src/voice/local-wake.ts', import.meta.url).pathname], bundle: true, format: 'iife', globalName: 'Local', platform: 'browser', write: false });
 const tick = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
-function environment(/** @type {any} */ { microphone, resume, addModule } = {}) {
+function environment(/** @type {{ microphone?: (stream: () => { getTracks(): { stop(): void }[] }) => Promise<unknown>, resume?: () => Promise<void>, addModule?: () => Promise<void> }} */ { microphone, resume, addModule } = {}) {
   const contexts = [], workers = [], worklets = [], tracks = [], states = [], commands = [], wakes = [], timers = new Map();
   let serial = 0, requests = 0, speaking = false, timestamp = Date.now();
   class ClockDate extends Date { static now() { return timestamp; } }
@@ -23,7 +25,7 @@ function environment(/** @type {any} */ { microphone, resume, addModule } = {}) 
     constructor() { workers.push(this); }
     postMessage(message) { this.messages.push(message); }
     terminate() { this.terminated = true; }
-    respond(action, result) { const request = this.messages.findLast(item => item.action === action); assert.ok(request, `No ${action} message`); /** @type {any} */ (this).onmessage?.({ data: { id: request.id, ...result } }); }
+    respond(action, result) { const request = this.messages.findLast(item => item.action === action); assert.ok(request, `No ${action} message`); /** @type {Handlers} */ (this).onmessage?.({ data: { id: request.id, ...result } }); }
   }
   class AudioWorkletNode {
     port = { messages: [], postMessage(message) { this.messages.push(message); }, close() {} };
@@ -39,12 +41,13 @@ function environment(/** @type {any} */ { microphone, resume, addModule } = {}) 
   };
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   const window = Object.assign(new EventTarget(), { AudioContext, speechSynthesis: { speaking: false } });
-  const context = /** @type {any} */ ({ window, document, AudioWorkletNode, Worker, WebAssembly, navigator: { mediaDevices: { getUserMedia: () => { requests++; return microphone ? microphone(stream) : Promise.resolve(stream()); } } },
+  const context = ({ window, document, AudioWorkletNode, Worker, WebAssembly, navigator: { mediaDevices: { getUserMedia: () => { requests++; return microphone ? microphone(stream) : Promise.resolve(stream()); } } },
     DOMException, Event, ArrayBuffer, Float32Array, Uint8Array, URL, Date: ClockDate, ...clock });
   runInNewContext(compiled.outputFiles[0].text, context);
-  const capture = new context.Local.LocalWakeCapture({ onState: (state, detail) => states.push({ state, detail }), onWake: () => wakes.push(true), onCommand: text => commands.push(text), isOutputSpeaking: () => speaking });
+  const loaded = /** @type {typeof context & { Local: typeof import('../src/voice/local-wake.ts') }} */ (context); // the bundle sets it
+  const capture = new loaded.Local.LocalWakeCapture({ onState: (state, detail) => states.push({ state, detail }), onWake: () => wakes.push(true), onCommand: text => commands.push(text), isOutputSpeaking: () => speaking });
   const settings = { phrase: 'Hey Tendril', lang: 'en-US', workerUrl: '/voice-worker.js', workletUrl: '/voice-pcm-worklet.js',
-    speech: { url: '/model', sha256: 'a'.repeat(64), size: 4, engine: { script: '/engine', script_sha256: 'b'.repeat(64), wasm: '/wasm', wasm_sha256: 'c'.repeat(64) } } };
+    speech: { model: 'test-model', url: '/model', sha256: 'a'.repeat(64), size: 4, engine: { script: '/engine', script_sha256: 'b'.repeat(64), wasm: '/wasm', wasm_sha256: 'c'.repeat(64) } } };
   return { capture, settings, contexts, workers, worklets, tracks, states, commands, wakes, timers, document, window, stream,
     get requests() { return requests; }, setSpeaking(value) { speaking = value; },
     advance(milliseconds) { timestamp += milliseconds; },

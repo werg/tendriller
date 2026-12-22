@@ -78,7 +78,7 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
         answer = await response.json().catch(() => null);
       } catch (error) {
         if (attempt >= FILL_ATTEMPTS) throw error;
-        log(`${root}: ${error.message}; retrying (${attempt}/${FILL_ATTEMPTS})`);
+        log(`${root}: ${/** @type {Error} */ (error).message}; retrying (${attempt}/${FILL_ATTEMPTS})`);
         await new Promise(resolve => setTimeout(resolve, Math.min(60_000, 2_000 * 2 ** attempt)));
         continue;
       }
@@ -188,8 +188,8 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
           filled.push({ root: build, build: true, sent: await fillSharedImage(base, image.cas, build, { fetch: fetcher, log, tally, quiet: true }) });
           done++;
         } catch (error) {
-          log(`${build}: a build the ${exceptions ?? 'base'} OS image pins failed: ${error.message}`);
-          failed.push({ root: build, error: error.message });
+          log(`${build}: a build the ${exceptions ?? 'base'} OS image pins failed: ${/** @type {Error} */ (error).message}`);
+          failed.push({ root: build, error: /** @type {Error} */ (error).message });
         }
       }
     }));
@@ -263,7 +263,7 @@ export async function waitForHostImages(service, { fetch: fetcher = globalThis.f
       }
       last = Object.fromEntries(lacking.map(root => [root, states[root]]));
     } catch (error) {
-      last = { error: error.message };
+      last = { error: /** @type {Error} */ (error).message };
     }
     const elapsed = now() - started;
     if (elapsed >= boundMs) throw Object.assign(new Error(`SHARED_IMAGES_INCOMPLETE after ${Math.round(elapsed / 1000)} s: ${JSON.stringify(last)}`), { code: 'SHARED_IMAGES_INCOMPLETE', last });

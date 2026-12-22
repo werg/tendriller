@@ -4,12 +4,11 @@ import test from 'node:test';
 import { createWrapKeyPair } from '@chronolog/peer-session';
 import { openKeyEnvelope } from '../../contract/key-envelope.mjs';
 import {
-  connectHostedMcpGrant as connectHostedMcpGrantImpl,
+  connectHostedMcpGrant,
   disconnectHostedMcpGrant,
   enableHostedMcp,
 } from '../../docs/tutorial/shared/helpers/hosted-mcp.mjs';
 // `capabilities` may be left out.
-const connectHostedMcpGrant = /** @type {(...args: any[]) => ReturnType<typeof connectHostedMcpGrantImpl>} */ (connectHostedMcpGrantImpl);
 
 function unbase64url(encoded) {
   const raw = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
@@ -18,10 +17,11 @@ function unbase64url(encoded) {
   return out;
 }
 
+// any: a deliberately partial fake of the grant's host
 /** @type {(refreshed?: { n: number }) => any} */
 const runtimeFor = (refreshed = { n: 0 }) => ({
   identity: { page: 'pg1234567890', base: 'https://page.example/p/' },
-  // The runtime's application binding names its application under `selection` (contract/application.d.mts)
+  // The runtime's application binding names its application under `selection` (contract/application.mjs)
   application: { selection: { id: 'notes-app' } },
   agents: { async refresh() { refreshed.n++; } },
 });
@@ -46,7 +46,7 @@ test('connectHostedMcpGrant seals a fresh identity to the grant key; the host ge
   assert.equal(refreshed.n, 1);
   // Only the grant's ML-KEM-768 key opens it, under its exact purpose and context
   const envelope = JSON.parse(new TextDecoder().decode(unbase64url(posted.wrappedKeysBase64)));
-  const material = /** @type {any} */ (await openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, envelope,
+  const material = /** @type {{ signingPublicKey: string, signingSeedHex: string }} */ (await openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, envelope,
     'tendriller-mcp-keys/v1', 'pg1234567890:notes-app:og_test_grant'));
   assert.equal(material.signingPublicKey, posted.publicKey);
   assert.match(material.signingSeedHex, /^[a-f0-9]{64}$/u);
@@ -60,7 +60,8 @@ test('disconnectHostedMcpGrant deletes the sealed seed, then removes the account
     calls.push(`${init.method ?? 'GET'} ${String(url).replace('https://page.example/p/', '')}`);
     return new Response(JSON.stringify({ disconnected: true }), { status: 200 });
   };
-  const session = { extensions: { async call(name, accountId) { calls.push(`${name} ${accountId}`); return {}; } } };
+  // The arguments travel as one array, as a Chronolog owner client takes them
+  const session = { extensions: { async call(name, args) { assert.ok(Array.isArray(args)); calls.push(`${name} ${args.join(' ')}`); return {}; } } };
   await disconnectHostedMcpGrant({ runtime: runtimeFor(), session, grantId: 'og_test_grant', fetchImpl });
   assert.deepEqual(calls, ['DELETE _tendril/mcp/og_test_grant', 'admission.removeAccount mcp:og_test_grant']);
 });

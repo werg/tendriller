@@ -14,26 +14,41 @@
 //   to try again) instead of "on".
 import { sealGroupLockbox } from '@chronolog/peer-session/log-service';
 
-const refused = (code, message) => Object.assign(new Error(message), { code });
-const hexBytes = hex => Uint8Array.from(hex.match(/../gu) ?? [], b => parseInt(b, 16));
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {{ readonly keys: Set<string>, readonly listeners: Set<() => void> }} KeyringSetup */
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(new Error(message), { code });
+const hexBytes = (/** @type {string} */ hex) => Uint8Array.from(hex.match(/../gu) ?? [], b => parseInt(b, 16));
 
-/** Per session: keyrings this device started enrolling and has not confirmed yet, and who listens. */
+/**
+ * Per session: keyrings this device started enrolling and has not confirmed yet, and who listens.
+ * @type {WeakMap<LogApplicationSession, KeyringSetup>}
+ */
 const pending = new WeakMap();
+/** @param {LogApplicationSession} app */
 function entry(app) {
   let e = pending.get(app);
   if (!e) pending.set(app, e = { keys: new Set(), listeners: new Set() });
   return e;
 }
+/** @param {KeyringSetup} e */
 function changed(e) {
   for (const listener of [...e.listeners]) { try { listener(); } catch { /* A listener's failure is its own. */ } }
 }
 
-/** The keyrings (public key hex) this device is enrolling, or whose enrollment failed and is not confirmed yet. */
+/**
+ * The keyrings (public key hex) this device is enrolling, or whose enrollment failed and is not confirmed yet.
+ * @param {LogApplicationSession} app
+ * @returns {ReadonlySet<string>}
+ */
 export function keyringsSettingUp(app) {
   return pending.get(app)?.keys ?? new Set();
 }
 
-/** Call `listener` whenever the set of keyrings being set up changes. Returns a stop function. */
+/**
+ * Call `listener` whenever the set of keyrings being set up changes. Returns a stop function.
+ * @param {LogApplicationSession} app
+ * @param {() => void} listener
+ */
 export function onKeyringSetup(app, listener) {
   const e = entry(app);
   e.listeners.add(listener);
@@ -44,6 +59,11 @@ export function onKeyringSetup(app, listener) {
  * Run `work` (the enrollment of the keyring `principalHex`) with the keyring marked as being set up.
  * It stays marked if `work` fails, so a keyring the log names but the host may hold no keys for is
  * never shown as on; a later enrollment that succeeds clears it.
+ * @template T
+ * @param {LogApplicationSession} app
+ * @param {string} principalHex
+ * @param {() => T | Promise<T>} work
+ * @returns {Promise<T>}
  */
 export async function settingUpKeyring(app, principalHex, work) {
   const e = entry(app);
@@ -60,13 +80,16 @@ export async function settingUpKeyring(app, principalHex, work) {
  * key on the log and a lockbox of the current epoch of every key group it holds that this device can
  * key. A sync delivers any missing lockbox; anything still missing afterwards throws
  * `MEMBER_KEYS_NOT_STORED`, so the caller can show the error and let the person try again.
+ * @param {LogApplicationSession} app
+ * @param {string} principalHex
+ * @returns {Promise<void>}
  */
 export async function confirmMemberKeys(app, principalHex) {
   const registers = () => app.session.authority?.latest().registers;
   if (!registers()?.wrapKeys.get(principalHex)) await app.sync();
   const regs = registers();
   const wrapKeyHex = regs?.wrapKeys.get(principalHex);
-  if (!wrapKeyHex) throw refused('MEMBER_KEYS_NOT_STORED', 'The host does not have the keyring\'s key yet. Check your connection and try again.');
+  if (!regs || !wrapKeyHex) throw refused('MEMBER_KEYS_NOT_STORED', 'The host does not have the keyring\'s key yet. Check your connection and try again.');
   const wanted = [];
   for (const [group, g] of regs.groups) {
     if (!app.holdsGroup(group, principalHex)) continue;

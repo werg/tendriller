@@ -10,7 +10,7 @@ import { chromium, expect } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
 
 // Globals of the page under test, named only inside page.evaluate callbacks.
-/** @type {any} */
+
 var screenLine, setTty, start, Views, Widgets;
 
 const desktop = new URL('../../../docs/tutorial/templates/desktop/',import.meta.url);

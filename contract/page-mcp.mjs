@@ -19,8 +19,34 @@ import {
 } from './agent-listen.mjs';
 import { DEVBOX_MCP_TOOL_SPECS } from './sandbox-mcp.mjs';
 
+/** @import { IncomingFeedMessage, ListenStatus } from './agent-listen.mjs' */
+/**
+ * @typedef {{
+ *   name: string,
+ *   description: string,
+ *   inputSchema: { type: 'object', properties: Record<string, unknown>, required: string[], additionalProperties: false },
+ *   annotations: { readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean },
+ * }} McpToolSchema
+ */
+/** @typedef {{ label: string, phase: string, path?: string, summary: string }} ParsedPresenceArgs */
+/** @typedef {{ channel: 'chat' | 'agents', text: string, operationId: string, input: Record<string, unknown>, listen: boolean }} BuiltAgentMessageInput */
+/**
+ * @typedef {{
+ *   messages: IncomingFeedMessage[],
+ *   nextAfter: string,
+ *   status: ListenStatus,
+ *   listenText: string,
+ *   listen: { status: ListenStatus, pageId: string, ownerWrote: boolean, timedOut?: boolean, after: string, elapsedSeconds: number, messages: IncomingFeedMessage[] },
+ * }} ListenResult
+ */
+
 const schemaString = { type: 'string', minLength: 1 };
 
+/**
+ * @param {string} name @param {string} description @param {Record<string, unknown>} properties
+ * @param {string[]} [required] @param {boolean} [readOnlyHint]
+ * @returns {McpToolSchema}
+ */
 export function mcpToolSchema(name, description, properties, required = [], readOnlyHint = true) {
   return {
     name,
@@ -37,6 +63,7 @@ export const ANNOUNCE_PRESENCE_PROPERTIES = Object.freeze({
   summary: { type: 'string', maxLength: 120, description: 'Short status line shown on your badge.' },
 });
 
+/** @param {{ readonly defaultSeconds?: number, readonly maxSeconds?: number }} [options] */
 export function waitMessagesProperties({ defaultSeconds = HOSTED_LISTEN_DEFAULT_SECONDS, maxSeconds = HOSTED_LISTEN_MAX_SECONDS } = {}) {
   return {
     after: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,78}$', description: 'Optional cursor returned by a previous wait_for_messages call.' },
@@ -49,6 +76,7 @@ export function waitMessagesProperties({ defaultSeconds = HOSTED_LISTEN_DEFAULT_
   };
 }
 
+/** @param {{ readonly defaultSeconds?: number, readonly maxSeconds?: number, readonly includeFromHandle?: boolean }} [options] */
 export function agentMessageProperties({ defaultSeconds = HOSTED_LISTEN_DEFAULT_SECONDS, maxSeconds = HOSTED_LISTEN_MAX_SECONDS, includeFromHandle = true } = {}) {
   return {
     channel: { type: 'string', enum: ['chat', 'agents'], default: 'chat' },
@@ -190,6 +218,7 @@ export const PUBLIC_SANDBOX_TOOLS = Object.freeze([
   ...DEVBOX_MCP_TOOL_SPECS.map((spec) => mcpToolSchema(spec.name, spec.description, spec.properties, [...spec.required], spec.readOnly)),
 ]);
 
+/** @param {{ readonly scope?: 'sandbox' | 'chat' }} [options] */
 export function buildPublicMcpTools({ scope = 'sandbox' } = {}) {
   const base = [
     mcpToolSchema(
@@ -234,6 +263,7 @@ export const CHAT_PRESENCE_TOOLS = new Set([
   'agent_message',
 ]);
 
+/** @param {Record<string, unknown> | undefined} args @param {string} [defaultLabel] @returns {ParsedPresenceArgs} */
 export function parsePresenceArgs(args, defaultLabel = 'Agent') {
   const label = typeof args?.label === 'string' && args.label.trim()
     ? args.label.trim().slice(0, 64)
@@ -252,6 +282,9 @@ export function parsePresenceArgs(args, defaultLabel = 'Agent') {
 
 /**
  * Normalize and validate `agent_message` payload arguments shared across all MCP transports.
+ * @param {Record<string, unknown> | undefined} args
+ * @param {{ readonly defaultHandle?: string | null, readonly requireText?: boolean }} [options]
+ * @returns {BuiltAgentMessageInput}
  */
 export function buildAgentMessageInput(args, { defaultHandle = null, requireText = true } = {}) {
   const channel = args?.channel === 'agents' ? 'agents' : 'chat';
@@ -288,6 +321,18 @@ export function buildAgentMessageInput(args, { defaultHandle = null, requireText
 /**
  * Shared post-wait feed extraction + formatting helper for `wait_for_messages` and
  * `agent_message({ listenAfter: true })`.
+ * @param {{
+ *   readonly waited: { readonly pageId: string, readonly name?: string, readonly ownerWrote: boolean, readonly timedOut?: boolean, readonly after: string, readonly next?: string, readonly elapsedSeconds: number },
+ *   readFeed(): Promise<unknown>,
+ *   readonly baselineKey: string | null,
+ *   readonly selfKeys?: string[],
+ *   onLatestKey?(key: string): void,
+ *   readonly pageLabel: string,
+ *   readonly targetArg?: string,
+ *   readonly waitTool?: string,
+ *   readonly replyTool?: string,
+ * }} options
+ * @returns {Promise<ListenResult>}
  */
 export async function finalizeListenResult({
   waited,
@@ -300,6 +345,7 @@ export async function finalizeListenResult({
   waitTool = WAIT_MESSAGES_TOOL,
   replyTool = 'agent_message',
 }) {
+  /** @type {IncomingFeedMessage[]} */
   let messages = [];
   if (waited.ownerWrote) {
     const feed = await readFeed();
@@ -340,6 +386,15 @@ export async function finalizeListenResult({
 
 /**
  * Shared `agent_message` formatting helper (returns `{ structured, text }`).
+ * @param {{
+ *   readonly operationId: string,
+ *   readonly channel: 'chat' | 'agents',
+ *   readonly materialized: unknown,
+ *   readonly listened: boolean,
+ *   readonly listenResult?: ListenResult,
+ *   readonly sentSummary?: string,
+ * }} options
+ * @returns {{ structured: Record<string, unknown>, text: string }}
  */
 export function formatAgentMessageOutcome({
   operationId,
@@ -364,17 +419,18 @@ export function formatAgentMessageOutcome({
       }),
     };
   }
+  const { listen, listenText } = /** @type {ListenResult} */ (listenResult); // A caller that listened passes it
   return {
     structured: {
       operationId,
       channel,
       materialized,
       listened: true,
-      listen: listenResult.listen,
+      listen,
     },
     text: formatReplyWithListen({
       sentSummary: sentSummary || `Sent to ${channel}.`,
-      listenText: listenResult.listenText,
+      listenText,
       waitTool: WAIT_MESSAGES_TOOL,
     }),
   };

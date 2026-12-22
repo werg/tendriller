@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { schemaDocument, schemas } from "../contract/index.mjs";
 
 // Keep wire declarations derived from the executable schemas. Runtime methods
-// and generic application state stay handwritten in index.d.mts.
+// and generic application state stay handwritten in index-types.d.mts.
 // Recursive JSON values need a named alias: a self-referential indexed property
 // such as WireContracts['streamJson'] makes TypeScript reject the declaration.
 const aliases = new Map(Object.keys(schemas).map(name => {

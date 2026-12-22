@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 import test, { after } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -16,6 +17,8 @@ import { checkoutSourceToDirectory, commitDirectoryToSource, exportSourceToDirec
 import { listTools, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
+/** A worker port, which the log owner protocol takes. @typedef {import('node:worker_threads').MessagePort & import('@chronolog/peer-session/log-service').LogOwnerPort} OwnerPort */
+
 const env = { GIT_AUTHOR_NAME: 'Alice Dev', GIT_AUTHOR_EMAIL: 'alice@example.com', GIT_COMMITTER_NAME: 'Alice Dev', GIT_COMMITTER_EMAIL: 'alice@example.com', GIT_CONFIG_NOSYSTEM: '1', HOME: tmpdir() };
 const git = (cwd, args, extra = {}, input) => execFileSync('git', args, { cwd, encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...env, ...extra } }).trim();
 const at = seconds => ({ GIT_AUTHOR_DATE: `${seconds} +0100`, GIT_COMMITTER_DATE: `${seconds} +0100` });
@@ -25,7 +28,7 @@ after(async () => { for (const cleanup of cleanups.reverse()) await cleanup().ca
 
 /** The page owner's port over one member's log session, as the agent program serves it. */
 async function ownerPort(app) {
-  const { port1, port2 } = new MessageChannel();
+  const { port1, port2 } = /** @type {{ port1: OwnerPort, port2: OwnerPort }} */ (new MessageChannel());
   const stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app) });
   const session = await connectPageOwner(port2, { applicationId: 'source-app' });
   cleanups.push(async () => { session.close?.(); stop(); port1.close(); port2.close(); });
@@ -58,7 +61,7 @@ async function helper(session, cwd, lines, options = {}) {
   let out = '', err = '';
   stdout.on('data', chunk => { out += chunk; });
   stderr.on('data', chunk => { err += chunk; });
-  const done = runGitRemoteHelper(/** @type {any} */ ({ remoteName: 'origin', remoteUrl: 'tendril://page/notes', stdin, stdout, stderr, cwd, withTargetSession: (_target, fn) => fn(session), ...options }));
+  const done = runGitRemoteHelper(fake({ remoteUrl: 'tendril://page/notes', stdin, stdout, stderr, cwd, withTargetSession: (_target, fn) => fn(session), ...options }));
   stdin.end(lines.join('\n') + '\n\n');
   await done;
   return { out, err };
@@ -251,7 +254,7 @@ test('a page binds its source repository on first write, so pages without source
     const first = await repo.commit({ files: { 'a.txt': 'a\n' }, message: 'First', operationId: 'first' });
     assert.equal(first.outcome, 'updated');
     assert.equal(await repo.isInitialized(), true);
-    assert.equal((await session.extensions.call('log.bindings', [])).topics.source.export, 'sourceRepo');
+    assert.equal(/** @type {{ topics: { source: { export: string } } }} */ (await session.extensions.call('log.bindings', [])).topics.source.export, 'sourceRepo');
     assert.equal((await repo.init()).created, false);
   } finally { await session.close(); }
 });
@@ -357,7 +360,7 @@ test('a session that cannot tell whether its log is private never stores source 
           if (name === 'source.meta' && keysFail) throw new Error('worker restarting');
           if (name === 'source.put') asked.push(name);
           const result = await target.extensions.call(name, args);
-          if (name === 'source.put') stored.push(...result);
+          if (name === 'source.put') stored.push(.../** @type {unknown[]} */ (result));
           return result;
         } };
         // Nothing of the repository goes around the owner
@@ -450,7 +453,8 @@ test('the stdio MCP server lists the contract source tools and commits idempoten
     for (let nl; (nl = buf.indexOf('\n')) >= 0; buf = buf.slice(nl + 1)) if (buf.slice(0, nl).trim()) responses.push(JSON.parse(buf.slice(0, nl)));
   });
   const ac = new AbortController();
-  const running = serveStdioMcp({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], open: async () => ({ session }) }, { input, output, signal: ac.signal });
+  const running = serveStdioMcp({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], // a page owner's session, without a native attachment's operation scoping
+    open: async () => /** @type {import('../lib/mcp-stdio.mjs').McpPage} */ (/** @type {unknown} */ ({ session, async detach() {} })) }, { input, output, signal: ac.signal });
   let id = 0;
   const call = async (name, args) => {
     const before = responses.length;

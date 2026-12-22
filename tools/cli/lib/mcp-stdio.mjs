@@ -382,7 +382,7 @@ const TOOL_SPECS = [
         command: { type: 'string', minLength: 1 },
         input: {},
         operationId: { type: 'string', minLength: 1, maxLength: 512 },
-        wait: { type: 'string', enum: ['stored', 'materialized', 'retained', 'finalized'], default: 'stored' },
+        wait: { type: 'string', enum: ['stored', 'materialized', 'finalized'], default: 'stored' },
       },
       required: ['command', 'input', 'operationId'],
       additionalProperties: false,
@@ -408,7 +408,7 @@ const TOOL_SPECS = [
             additionalProperties: false,
           },
         },
-        wait: { type: 'string', enum: ['stored', 'materialized', 'retained', 'finalized'], default: 'stored' },
+        wait: { type: 'string', enum: ['stored', 'materialized', 'finalized'], default: 'stored' },
         stopOnError: { type: 'boolean', default: false },
       },
       required: ['commands'],
@@ -521,7 +521,7 @@ const TOOL_SPECS = [
         replyToUser: { type: 'boolean', default: false },
         listenAfter: { type: 'boolean', description: 'Default true on chat turns (when expectReply !== false): after posting, keep listening and return the next incoming message(s), exactly like wait_for_messages. Pass false only when sending a quick ack before running tools.' },
         timeoutSeconds: { type: 'integer', minimum: 0, maximum: STDIO_LISTEN_MAX_SECONDS, default: STDIO_LISTEN_DEFAULT_SECONDS, description: `Seconds to listen when listenAfter is active (default ${STDIO_LISTEN_DEFAULT_SECONDS}, max ${STDIO_LISTEN_MAX_SECONDS}).` },
-        wait: { type: 'string', enum: ['stored', 'materialized', 'retained', 'finalized'], default: 'materialized' },
+        wait: { type: 'string', enum: ['stored', 'materialized', 'finalized'], default: 'materialized' },
       },
       required: ['text'],
       additionalProperties: false,
@@ -670,29 +670,97 @@ export async function listTools() {
 export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool : { ...tool, inputSchema: { ...tool.inputSchema,
   properties: { page: PAGE, ...tool.inputSchema.properties }, required: ['page', ...(/** @type {{ required?: string[] }} */ (tool.inputSchema).required ?? [])] } });
 
+/** @typedef {import('./agent.mjs').AttachedSession} AttachedSession */
+/**
+ * One open page as a tool call reads it.
+ * @typedef {{ session: AttachedSession, detach(): Promise<unknown>, roster?: (options?: { signal?: AbortSignal }) => Promise<unknown>,
+ *   notify?: (payload: unknown, options?: { signal?: AbortSignal }) => Promise<unknown> }} McpPage
+ * @typedef {{ public_key?: string, handle?: string, id?: string, is_primary?: boolean }} RosterAgent
+ * @typedef {{ self?: unknown, primary_agent_id?: string | null, is_primary?: boolean, agents: RosterAgent[] }} Roster
+ * @typedef {{ slug: string, id: string } & Record<string, unknown>} ListedPage
+ * @typedef {{ since?: string, sinceCore?: string, category?: 'feature' | 'deprecation' | 'breaking' | 'security', limit?: number, signal?: AbortSignal }} ChangelogQuery
+ */
+/**
+ * @typedef {{ jsonrpc?: unknown, id?: string | number | null, method?: unknown,
+ *   params?: { name?: unknown, arguments?: unknown, requestId?: unknown } }} RpcFrame `name` and `arguments` are unread until checked here.
+ */
+/**
+ * The pages the server's tools work on. The optional members need a workspace.
+ * @typedef {object} McpPages
+ * @property {() => Promise<ListedPage[]>} list
+ * @property {(ref: string, options?: { signal?: AbortSignal }) => Promise<McpPage>} open
+ * @property {() => unknown} [self]
+ * @property {string | null} [service]
+ * @property {(filters?: import('./page-lifecycle.mjs').PageFilters, signal?: AbortSignal) => Promise<unknown>} [search]
+ * @property {(action: string, ref: string, signal?: AbortSignal) => Promise<unknown>} [lifecycle]
+ * @property {(options?: Parameters<typeof import('./system-broadcasts.mjs').workspaceBroadcastFeed>[1]) => Promise<{ scope?: string, active?: unknown, releaseChannel?: { active?: unknown } }>} [broadcasts] an acknowledgement answers with its scope alone
+ * @property {(options?: ChangelogQuery) => Promise<unknown>} [changelog]
+ * @property {string} [workspaceDir]
+ * @property {(ref: string, signal?: AbortSignal) => Promise<import('./workspace.mjs').PageContext>} [buildContext]
+ * @property {ReturnType<typeof import('./sandbox-build.mjs').workspaceRuntime>} [runtime]
+ * @property {Pick<ReturnType<typeof import('./wasm-page-build.mjs').createWasmPageExecutor>, 'close'> & Partial<import('./runtime-bundle.mjs').WasmPageExecutor>} [wasm] without a workspace only `close` exists, and no build runs
+ */
+/**
+ * A tool call's arguments, once `validateArguments` has held them against the tool's input schema.
+ * @typedef {Partial<{
+ *   access: string | null, accountId: string, acknowledgeAdvisoryId: string, acknowledgeId: string, after: string, astPath: string, badge: number, ban: string,
+ *   body: string, branch: string, bundle: string, category: ChangelogQuery['category'], channel: 'chat' | 'agents', command: string, commands: ToolCommand[], commitSource: boolean,
+ *   data: unknown, disconnect: boolean, domain: string, edits: unknown, engine: string, expectReply: boolean, fromHandle: string, group: string, hopCount: number,
+ *   importmapPath: string, includeAgentsChannel: boolean, includePacket: boolean, input: unknown, inReplyTo: unknown, install: boolean, keep: unknown, lift: boolean,
+ *   limit: number, limits: unknown, lint: boolean, lintOnly: boolean, listenAfter: boolean, message: string, method: string, minAgeDays: number, minEntries: number,
+ *   minify: boolean, name: string, operationId: string, outDir: string, packet: unknown, page: string, pageDir: string, path: string | string[], payload: unknown,
+ *   pinned: boolean, preview: boolean, commitSha: string, program: string, prover: string, publicKey: string, publish: boolean, publishBranch: string, query: string, ref: string,
+ *   replyToUser: unknown, role: string, since: string, sinceCore: string, source: string, sourceFiles: Record<string, string>, sourcePage: string,
+ *   stopOnError: boolean, tag: string, text: string, timeoutMinutes: number, timeoutMs: number, timeoutSeconds: number, title: string, to: string | string[],
+ *   topic: string, topics: unknown, treeRoot: string, ttlMs: number, wait: 'stored' | 'materialized' | 'finalized', withdraw: unknown, withdrawBy: string }>} ToolArguments
+ * @typedef {{ command: string, input: unknown, operationId: string }} ToolCommand
+ * @typedef {import('@chronolog/peer-session').LogOperation} ToolOperation
+ */
+
+/**
+ * The session as the sandbox tools read it: every session opened here is a log application session.
+ * @param {unknown} session
+ */
+const toolSession = session => /** @type {import('../../../contract/sandbox-tools.mjs').SandboxSession} */ (session);
+/** @typedef {import('../../../contract/source.mjs').SourceSession} SourceSession */
+
+/** @param {AttachedSession} session @param {string} operationId */
 async function observationOf(session, operationId) {
   const operation = await session.operations.get(operationId);
   return { operationId, operation: operation ? await operation.inspect() : null };
 }
+/** @param {ToolOperation} operation @param {ToolArguments['wait']} wait @param {AbortSignal} signal */
 async function observeSubmission(operation, wait, signal) {
   if (wait !== undefined && wait !== 'stored') await operation[wait]({ signal });
-  return { operationId: operation.operationId, ...await operation.inspect() };
+  return { operationId: operation.operationId, .../** @type {{ materialized?: { outcome?: string } | null }} the inspection names the same id */ (await operation.inspect()) };
 }
 
+/** @param {string} message */
 const invalid = message => Object.assign(new Error(message), { code: 'invalid_arguments' });
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-function validateArguments(name, args, tools) {
-  const spec = tools.find(tool => tool.name === name)?.inputSchema;
+/** Not an integer of `low`..`high`. */
+const outside = (/** @type {unknown} */ value, /** @type {number} */ low, /** @type {number} */ high) =>
+  !Number.isSafeInteger(value) || /** @type {number} */ (value) < low || /** @type {number} */ (value) > high;
+
+/**
+ * Throws unless the call fits its tool; `args` then has the shape its handler reads.
+ * @param {unknown} name @param {unknown} raw unread until each field is checked here
+ * @param {{ name: string, inputSchema: unknown }[]} tools
+ */
+function validateArguments(name, raw, tools) {
+  const args = /** @type {Record<string, unknown>} shown to be a plain object below */ (raw);
+  const spec = /** @type {{ properties: Record<string, unknown>, required?: string[] } | undefined} */ (tools.find(tool => tool.name === name)?.inputSchema);
   if (!spec) throw Object.assign(new Error(`Unknown local MCP tool: ${name}`), { code: 'unknown_tool' });
-  if (!plain(args) || Object.keys(args).some(key => !Object.hasOwn(spec.properties, key)) ||
+  if (!plain(/** @type {unknown} */ (args)) || Object.keys(args).some(key => !Object.hasOwn(spec.properties, key)) ||
       (spec.required ?? []).some(key => !Object.hasOwn(args, key))) throw invalid('Invalid tool arguments');
-  const command = item => {
+  const command = (/** @type {unknown} */ item) => {
     if (!plain(item) || typeof item.command !== 'string' || !item.command.trim() || item.command.length > 128 ||
         typeof item.operationId !== 'string' || !item.operationId.trim() || item.operationId.length > 512 ||
         /[\u0000-\u001f\u007f]/u.test(item.operationId) || !Object.hasOwn(item, 'input'))
       throw invalid('Every command needs a name, input and stable operationId');
   };
-  if (!GLOBAL_TOOLS.has(name) && (typeof args.page !== 'string' || !args.page.trim() || args.page.length > 256)) throw invalid('Supply the page slug, id, context name, or public https:// room URL');
+  if (!GLOBAL_TOOLS.has(/** @type {string} */ (name)) && (typeof args.page !== 'string' || !args.page.trim() || args.page.length > 256)) throw invalid('Supply the page slug, id, context name, or public https:// room URL');
   if (name === 'system_broadcasts') {
     if (args.acknowledgeId !== undefined && (typeof args.acknowledgeId !== 'string' || !/^bc_[a-z2-7]{26}$/.test(args.acknowledgeId))) {
       throw invalid('acknowledgeId must be a valid broadcast id (bc_...)');
@@ -705,8 +773,8 @@ function validateArguments(name, args, tools) {
   if (name === 'platform_changelog') {
     if (args.since !== undefined && (typeof args.since !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(args.since))) throw invalid('since must be YYYY-MM-DD');
     if (args.sinceCore !== undefined && (typeof args.sinceCore !== 'string' || !args.sinceCore.trim() || args.sinceCore.length > 64)) throw invalid('sinceCore must be a version string');
-    if (args.category !== undefined && !['feature', 'deprecation', 'breaking', 'security'].includes(args.category)) throw invalid('category must be feature, deprecation, breaking, or security');
-    if (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 200)) throw invalid('limit must be 1..200');
+    if (args.category !== undefined && !['feature', 'deprecation', 'breaking', 'security'].includes(/** @type {string} */ (args.category))) throw invalid('category must be feature, deprecation, breaking, or security');
+    if (args.limit !== undefined && outside(args.limit, 1, 200)) throw invalid('limit must be 1..200');
   }
   if (name === 'command_submit') command({ ...args, page: undefined });
   if (name === 'command_submit_batch') {
@@ -721,18 +789,18 @@ function validateArguments(name, args, tools) {
   if (name === 'state_query' && (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 128)) throw invalid('Supply a query name');
   if (name === 'signal_send') {
     if (typeof args.topic !== 'string' || !args.topic.trim() || args.topic.length > 128) throw invalid('Supply a signal topic');
-    if (args.ttlMs !== undefined && (!Number.isSafeInteger(args.ttlMs) || args.ttlMs < 100 || args.ttlMs > 60_000)) throw invalid('ttlMs must be 100..60000');
+    if (args.ttlMs !== undefined && outside(args.ttlMs, 100, 60_000)) throw invalid('ttlMs must be 100..60000');
   }
   if (name === 'notify_user') {
     if (typeof args.title !== 'string' || !args.title.trim() || args.title.trim().length > 120) throw invalid('Supply a notification title (1..120 chars)');
     if (args.body !== undefined && (typeof args.body !== 'string' || args.body.length > 500)) throw invalid('body must be a string up to 500 chars');
     if (args.path !== undefined && (typeof args.path !== 'string' || args.path.length > 256)) throw invalid('path must be a relative string up to 256 chars');
     if (args.tag !== undefined && (typeof args.tag !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(args.tag))) throw invalid('tag must be 1..64 alphanumeric/._- chars');
-    if (args.badge !== undefined && (!Number.isSafeInteger(args.badge) || args.badge < 0 || args.badge > 999)) throw invalid('badge must be 0..999');
+    if (args.badge !== undefined && outside(args.badge, 0, 999)) throw invalid('badge must be 0..999');
   }
   if (name === WAIT_MESSAGES_TOOL) {
     if (args.after !== undefined && (typeof args.after !== 'string' || args.after.length > 512)) throw invalid('after must be a string cursor');
-    if (args.timeoutSeconds !== undefined && (!Number.isSafeInteger(args.timeoutSeconds) || args.timeoutSeconds < 0 || args.timeoutSeconds > STDIO_LISTEN_MAX_SECONDS)) {
+    if (args.timeoutSeconds !== undefined && outside(args.timeoutSeconds, 0, STDIO_LISTEN_MAX_SECONDS)) {
       throw invalid(`timeoutSeconds must be 0..${STDIO_LISTEN_MAX_SECONDS}`);
     }
     if (args.includeAgentsChannel !== undefined && typeof args.includeAgentsChannel !== 'boolean') throw invalid('includeAgentsChannel must be boolean');
@@ -741,25 +809,27 @@ function validateArguments(name, args, tools) {
     if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 8000) throw invalid('text must be 1..8000 chars');
     if (args.operationId !== undefined && (typeof args.operationId !== 'string' || !args.operationId.trim() || args.operationId.length > 512)) throw invalid('operationId must be 1..512 chars');
     if (args.channel !== undefined && args.channel !== 'chat' && args.channel !== 'agents') throw invalid('channel must be chat or agents');
-    if (args.to !== undefined && (!Array.isArray(args.to) || args.to.length > 32 || args.to.some(x => typeof x !== 'string' || !x.trim()))) throw invalid('to must be an array of @handles, public keys, or *');
+    if (args.to !== undefined && (!Array.isArray(args.to) || args.to.length > 32 || args.to.some((/** @type {unknown} */ x) => typeof x !== 'string' || !x.trim()))) throw invalid('to must be an array of @handles, public keys, or *');
     if (args.listenAfter !== undefined && typeof args.listenAfter !== 'boolean') throw invalid('listenAfter must be boolean');
-    if (args.timeoutSeconds !== undefined && (!Number.isSafeInteger(args.timeoutSeconds) || args.timeoutSeconds < 0 || args.timeoutSeconds > STDIO_LISTEN_MAX_SECONDS)) {
+    if (args.timeoutSeconds !== undefined && outside(args.timeoutSeconds, 0, STDIO_LISTEN_MAX_SECONDS)) {
       throw invalid(`timeoutSeconds must be 0..${STDIO_LISTEN_MAX_SECONDS}`);
     }
   }
   if (name === 'agent_ask') {
     if (typeof args.to !== 'string' || !args.to.trim() || args.to.length > 3904) throw invalid('to must be an agent @handle or 3904-hex public key');
     if (typeof args.method !== 'string' || !args.method.trim() || args.method.length > 128) throw invalid('method required');
-    if (args.timeoutMs !== undefined && (!Number.isSafeInteger(args.timeoutMs) || args.timeoutMs < 500 || args.timeoutMs > 60_000)) throw invalid('timeoutMs must be 500..60000');
+    if (args.timeoutMs !== undefined && outside(args.timeoutMs, 500, 60_000)) throw invalid('timeoutMs must be 500..60000');
   }
   if ((name === 'device_approve' || name === 'device_remove') && (typeof args.publicKey !== 'string' || !/^[0-9a-f]{3904}$/u.test(args.publicKey)))
     throw invalid('publicKey must be the device\'s 3904-hex public key (see page_devices)');
-  if (name === 'device_approve' && args.role !== undefined && !['reader', 'writer', 'admin'].includes(args.role)) throw invalid('role must be reader, writer or admin');
+  if (name === 'device_approve' && args.role !== undefined && !['reader', 'writer', 'admin'].includes(/** @type {string} */ (args.role))) throw invalid('role must be reader, writer or admin');
   if (name === 'account_remove' && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
-  if (args.wait !== undefined && !['stored', 'materialized', 'retained', 'finalized'].includes(args.wait)) throw invalid('wait must be stored, materialized, retained or finalized');
+  if (args.wait !== undefined && !['stored', 'materialized', 'finalized'].includes(/** @type {string} */ (args.wait))) throw invalid('wait must be stored, materialized or finalized');
   if (args.stopOnError !== undefined && typeof args.stopOnError !== 'boolean') throw invalid('stopOnError must be boolean');
 }
-async function uncertain(session, operationId, error) {
+/** @param {AttachedSession} session @param {string} operationId @param {unknown} thrown */
+async function uncertain(session, operationId, thrown) {
+  const error = /** @type {{ code?: string, message?: string } | undefined} */ (thrown);
   const observed = await observationOf(session, operationId).catch(() => ({ operationId, operation: null }));
   return { ...observed, error: { code: error?.code ?? 'operation_uncertain', message: error?.message ?? String(error) },
     nextAction: 'Inspect this operationId. Retry only the original ID and input; an interrupted response does not establish rejection.' };
@@ -769,19 +839,21 @@ async function uncertain(session, operationId, error) {
 // `wait_for_messages` share one reader position and never replay consumed turns.
 const localListenState = new WeakMap();
 
+/** @param {AttachedSession} session */
 async function queryAgentFeedQuiet(session) {
   if (typeof session?.query !== 'function') return { supported: false, feed: null };
   try {
-    const res = await session.query('agentFeed', null);
+    const res = /** @type {{ value?: unknown } | null} */ (await session.query('agentFeed', null));
     const feed = res && typeof res === 'object' && Object.hasOwn(res, 'value') ? res.value : res;
-    return { supported: true, feed };
+    return { supported: true, feed: /** @type {{ messages?: unknown, activity?: unknown } | null | undefined} */ (feed) };
   } catch (error) {
-    const msg = String(error?.message ?? error ?? '');
+    const msg = String(/** @type {{ message?: unknown } | undefined} */ (error)?.message ?? error ?? '');
     if (/UNKNOWN_QUERY|UNKNOWN_TOPIC|unknown_query|not_found/i.test(msg)) return { supported: false, feed: null };
     throw error;
   }
 }
 
+/** @param {AttachedSession} session */
 function getOrInitLocalListenState(session) {
   let state = localListenState.get(session);
   if (!state) {
@@ -791,6 +863,7 @@ function getOrInitLocalListenState(session) {
   return state;
 }
 
+/** @param {AttachedSession} session */
 async function seedLocalListenStateIfNeeded(session, { includeAgentsChannel = false } = {}) {
   const state = getOrInitLocalListenState(session);
   if (state.initialized) return state;
@@ -812,7 +885,7 @@ async function seedLocalListenStateIfNeeded(session, { includeAgentsChannel = fa
   return state;
 }
 
-async function listenForLocalMessages(/** @type {{ session: any, page: any, after?: any, timeoutSeconds?: any, includeAgentsChannel?: boolean, signal?: AbortSignal }} */ { session, page, after, timeoutSeconds, includeAgentsChannel = false, signal }) {
+async function listenForLocalMessages(/** @type {{ session: AttachedSession, page: unknown, after?: unknown, timeoutSeconds?: unknown, includeAgentsChannel?: boolean, signal?: AbortSignal }} */ { session, page, after, timeoutSeconds, includeAgentsChannel = false, signal }) {
   const startedAt = Date.now();
   const waitSec = clampListenSeconds(timeoutSeconds, STDIO_LISTEN_DEFAULT_SECONDS, STDIO_LISTEN_MAX_SECONDS);
   const selfKeys = [session?.identity?.publicKey, session?.publicKeyHex].filter(Boolean);
@@ -927,12 +1000,16 @@ async function listenForLocalMessages(/** @type {{ session: any, page: any, afte
 }
 
 /** `pages` = { list(), open(page, { signal }) -> { session, notify? } }; attachments are cached by the caller. */
+/**
+ * @param {McpPages} pages
+ * @param {RpcFrame} message one JSON-RPC frame from the client, checked field by field below
+ */
 export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const id = message?.id ?? null;
-  const ok = result => ({ jsonrpc: '2.0', id, result });
-  const err = (code, msg) => ({ jsonrpc: '2.0', id, error: { code, message: msg } });
-  const toolOk = (value, text) => ok({ structuredContent: value, content: [{ type: 'text', text: text ?? JSON.stringify(value) }] });
-  const toolErr = (code, msg) => ok({ isError: true, structuredContent: { code, message: msg }, content: [{ type: 'text', text: JSON.stringify({ code, message: msg }) }] });
+  const ok = (/** @type {unknown} */ result) => ({ jsonrpc: '2.0', id, result });
+  const err = (/** @type {number} */ code, /** @type {string} */ msg) => ({ jsonrpc: '2.0', id, error: { code, message: msg } });
+  const toolOk = (/** @type {unknown} */ value, /** @type {string=} */ text = undefined) => ok({ structuredContent: value, content: [{ type: 'text', text: text ?? JSON.stringify(value) }] });
+  const toolErr = (/** @type {string} */ code, /** @type {string} */ msg) => ok({ isError: true, structuredContent: { code, message: msg }, content: [{ type: 'text', text: JSON.stringify({ code, message: msg }) }] });
 
   if (!plain(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
       (message.id !== undefined && message.id !== null && typeof message.id !== 'string' && !(typeof message.id === 'number' && Number.isFinite(message.id)))) {
@@ -941,9 +1018,9 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
   if (message.id === undefined) return null;
   // Proving takes as long as the caller allows (page_observation_prove's own timeoutMinutes, at most 48 h);
   // wait_for_messages and agent_message(listenAfter) get enough headroom for their long-poll window.
-  const toolName = message.params?.name;
-  const toolArgs = message.params?.arguments ?? {};
-  const proveMinutes = Number.isInteger(toolArgs?.timeoutMinutes) ? Math.min(Math.max(toolArgs.timeoutMinutes, 1), 2880) : 720;
+  const toolName = /** @type {string} compared with tool names */ (message.params?.name);
+  const toolArgs = /** @type {{ timeoutMinutes?: unknown, timeoutSeconds?: unknown }} */ (message.params?.arguments ?? {});
+  const proveMinutes = Number.isInteger(toolArgs?.timeoutMinutes) ? Math.min(Math.max(/** @type {number} an integer here */ (toolArgs.timeoutMinutes), 1), 2880) : 720;
   const listenSec = clampListenSeconds(toolArgs?.timeoutSeconds, STDIO_LISTEN_DEFAULT_SECONDS, STDIO_LISTEN_MAX_SECONDS);
   const timeout = toolName === 'page_observation_prove' ? proveMinutes * 60_000
     : (toolName === WAIT_MESSAGES_TOOL || toolName === 'agent_message') ? (listenSec + 20) * 1000
@@ -957,7 +1034,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       if (typeof pages.broadcasts === 'function') {
         try {
           const feed = await pages.broadcasts({ cached: true, signal });
-          const describe = (rows, label) => {
+          const describe = (/** @type {unknown} */ rows, /** @type {string} */ label) => {
             if (!Array.isArray(rows) || !rows.length) return null;
             const titles = rows.slice(0, 3).map(row => String(row.title).replace(/\s+/gu, ' ').slice(0, 120));
             return `${label} (${rows.length}) ${titles.join(', ')}.`;
@@ -979,10 +1056,11 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
     if (message.method === 'ping') return ok({});
     if (message.method === 'tools/list') return ok({ tools: await listTools() });
     if (message.method === 'tools/call') {
-      const name = message.params?.name;
-      if (!plain(message.params) || typeof message.params.name !== 'string') return err(-32602, 'Invalid tool call');
-      const args = message.params.arguments ?? {};
-      try { validateArguments(name, args, await listTools()); } catch (error) { return toolErr(error.code, error.message); }
+      const name = /** @type {string} a tool's name, or `validateArguments` refuses it */ (message.params?.name);
+      const params = /** @type {{ arguments?: ToolArguments, name?: unknown } | undefined} */ (message.params);
+      if (!plain(params) || typeof params.name !== 'string') return err(-32602, 'Invalid tool call');
+      const args = params.arguments ?? {};
+      try { validateArguments(name, args, await listTools()); } catch (error) { const { code, message: text } = /** @type {Error & { code: string }} */ (error); return toolErr(code, text); }
       signal.throwIfAborted();
       if (name === 'pages_list') {
         const self = typeof pages.self === 'function' ? pages.self() : null;
@@ -995,7 +1073,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       if (name === 'page_archive' || name === 'page_restore' || name === 'page_pin') {
         if (typeof pages.lifecycle !== 'function') return toolErr('page_lifecycle_unavailable', 'Page lifecycle is not available in this context');
         const action = name === 'page_archive' ? 'archive' : name === 'page_restore' ? 'restore' : args.pinned ? 'pin' : 'unpin';
-        return toolOk(await pages.lifecycle(action, args.page, signal));
+        return toolOk(await pages.lifecycle(action, /** @type {string} the tool's schema requires it */ (args.page), signal));
       }
       if (name === 'system_broadcasts') {
         if (typeof pages.broadcasts !== 'function') return toolErr('broadcasts_unavailable', 'System broadcasts are not available in this context');
@@ -1008,7 +1086,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
         const requested = process.env.TENDRIL_FEEDBACK_URL;
         if (requested) {
           let configured = null, origin = null;
-          try { configured = publicServiceOrigin(pages.service); } catch { /* not a service origin */ }
+          try { configured = publicServiceOrigin(/** @type {string} no service throws into the catch */ (pages.service)); } catch { /* not a service origin */ }
           try { origin = publicServiceOrigin(requested); } catch { /* not a service origin */ }
           if (origin && configured && origin === configured) remoteUrl = origin;
           else forwardRefused = origin ? 'TENDRIL_FEEDBACK_URL is not this workspace\'s service origin' : 'TENDRIL_FEEDBACK_URL must be an HTTPS service origin without credentials, path, query or fragment';
@@ -1031,12 +1109,13 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
           signal,
         }));
       }
-      const owned = await pages.open(args.page, { signal });
+      const owned = await pages.open(/** @type {string} the tool's schema requires it */ (args.page), { signal });
       const { session } = owned;
+      /** @returns {Promise<Roster>} */
       const getRoster = async () => typeof owned.roster === 'function'
-        ? await owned.roster({ signal })
+        ? /** @type {Roster} */ (await owned.roster({ signal }))
         : { self: null, primary_agent_id: null, is_primary: false, agents: [] };
-      const resolveTarget = (raw, agents) => {
+      const resolveTarget = (/** @type {string} */ raw, /** @type {RosterAgent[]} */ agents) => {
         if (raw === '*') return '*';
         if (/^[a-f0-9]{3904}$/u.test(raw)) return raw;
         const h = raw.replace(/^@+/u, '').toLowerCase();
@@ -1047,7 +1126,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       if (name === 'app_discover') {
         const roster = await getRoster();
         const primary = roster.agents.find(a => a.id === roster.primary_agent_id || a.is_primary);
-        const tools = await discoverLogTools(session).catch(() => []);
+        const tools = await discoverLogTools(toolSession(session)).catch(() => []);
         const jets = typeof session.jetDiagnostics === 'function'
           ? await Promise.resolve(session.jetDiagnostics()).catch(() => null)
           : null;
@@ -1068,7 +1147,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       }
       if (isComputerTool(name)) {
         const { page, ...input } = args;
-        return toolOk({ page, ...await runComputerTool(session, name, input, { signal }) });
+        return toolOk({ page, .../** @type {object} */ (await runComputerTool(session, name, input, { signal })) });
       }
       if (isStudioTool(name)) {
         const { page, ...input } = args;
@@ -1078,7 +1157,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
         return toolOk(await handleMcpBuildTool({ name, args, session, pages, signal }));
       }
       if (isSandboxMcpTool(name)) {
-        return toolOk({ page: args.page, ...await dispatchSandboxMcpTool(session, name, args, { deviceKey: session.publicKeyHex ?? null }) });
+        return toolOk({ page: args.page, ...await dispatchSandboxMcpTool(toolSession(session), name, args, { deviceKey: session.publicKeyHex ?? null }) });
       }
       if (name === 'agents_list') {
         return toolOk({ page: args.page, ...await getRoster() });
@@ -1094,7 +1173,8 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
             ]);
           } else {
             // Raw Chronolog `LogApplicationSession.presence` takes 1 merged state object
-            await session.presence.set({
+            const own = /** @type {{ set(state: unknown, value?: unknown): Promise<void> }} */ (session.presence);
+            await own.set({
               who: { label: parsed.label, kind: 'agent' },
               activity: { phase: parsed.phase, ...(parsed.path ? { path: parsed.path } : {}), summary: parsed.summary },
             });
@@ -1119,7 +1199,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       }
       if (name === 'agent_message') {
         const roster = await getRoster();
-        const to = (args.to ?? []).map(item => resolveTarget(item, roster.agents));
+        const to = /** @type {string[]} */ (args.to ?? []).map(item => resolveTarget(item, roster.agents));
         const channel = args.channel ?? 'chat';
         const operationId = args.operationId ?? crypto.randomUUID();
         const input = {
@@ -1176,7 +1256,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       }
       if (name === 'agent_ask') {
         const roster = await getRoster();
-        const targetKey = resolveTarget(args.to, roster.agents);
+        const targetKey = resolveTarget(/** @type {string} the tool's schema requires it */ (args.to), roster.agents);
         if (targetKey === '*') throw invalid('agent_ask requires a single target agent, not *');
         const timeoutMs = args.timeoutMs ?? 20_000;
         const reqId = crypto.randomUUID();
@@ -1185,7 +1265,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
         const waitReply = (async () => {
           for await (const frame of session.signals.subscribe({ topics: ['agent/rpc/res'], mode: 'all', signal: scope })) {
             if (frame.authorId !== targetKey) continue;
-            const p = frame.payload ?? {};
+            const p = /** @type {{ id?: unknown, r?: unknown, error?: unknown, code?: string, g?: unknown, n?: number, i?: number, z?: string }} another device's reply, each member checked or compared */ (frame.payload ?? {});
             if (p.id !== reqId || p.r !== session.identity.publicKey) continue;
             if (typeof p.error === 'string') throw Object.assign(new Error(p.error), { code: p.code || 'rpc_failed' });
             const g = String(p.g ?? '0');
@@ -1204,7 +1284,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
         return toolOk({ to: targetKey, method: args.method, reply });
       }
       if (name === 'state_query') {
-        return toolOk(await session.query(args.query, args.input ?? null));
+        return toolOk(await session.query(/** @type {string} the tool's schema requires it */ (args.query), args.input ?? null));
       }
       if (isMcpAdminTool(name)) {
         return toolOk(await handleMcpAdminTool({ name, args, session, signal }));
@@ -1214,7 +1294,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
         const { page: _page, ...sourceArgs } = args;
         const { createSourceRepo } = await import('@tendriller/core/source');
         return toolOk(await sourceTools.runSourceTool(name, createSourceRepo(session), sourceArgs, {
-          async dryRunReducer(path, source) {
+          async dryRunReducer(/** @type {string} */ path, /** @type {string} */ source) {
             const { checkReducerModule } = await import('./reducer-publish.mjs');
             const dry = await checkReducerModule({ specifier: `@app/${path}`, source });
             if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${/** @type {{ error?: string }} */ (dry).error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
@@ -1222,32 +1302,33 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
         }));
       }
       if (name === 'signal_send') {
-        await session.signals.send(args.topic, args.payload, args.ttlMs === undefined ? {} : { ttlMs: args.ttlMs });
+        await session.signals.send(/** @type {string} validated above */ (args.topic), args.payload, args.ttlMs === undefined ? {} : { ttlMs: args.ttlMs });
         return toolOk({ sent: true, topic: args.topic, durable: false });
       }
       if (name === 'notify_user') {
         const payload = {
-          title: args.title.trim(),
+          title: /** @type {string} the tool's schema requires it */ (args.title).trim(),
           ...(args.body !== undefined ? { body: args.body } : {}),
           ...(args.path !== undefined ? { path: args.path } : {}),
           ...(args.tag !== undefined ? { tag: args.tag } : {}),
           ...(args.badge !== undefined ? { badge: args.badge } : {}),
         };
+        if (typeof owned.notify !== 'function') return toolErr('notify_unavailable', 'Notifications need a workspace page; a public URL room has none.');
         return toolOk(await owned.notify(payload, { signal }));
       }
       if (name === 'operation_inspect') {
-        return toolOk(await observationOf(session, args.operationId));
+        return toolOk(await observationOf(session, /** @type {string} the tool's schema requires it */ (args.operationId)));
       }
       if (name === 'command_submit') {
         try {
-          const op = await session.command(args.command, args.input, { operationId: args.operationId });
+          const op = await session.command(/** @type {string} validated above */ (args.command), args.input, { operationId: args.operationId });
           return toolOk(await observeSubmission(op, args.wait, signal));
         } catch (error) {
-          return toolOk(await uncertain(session, args.operationId, error));
+          return toolOk(await uncertain(session, /** @type {string} the tool's schema requires it */ (args.operationId), error));
         }
       }
       if (name === 'command_submit_batch') {
-        const items = args.commands;
+        const items = /** @type {ToolCommand[]} the tool's schema requires it */ (args.commands);
         if (items.length > 32) return toolErr('batch_limit_exceeded', 'At most 32 commands per batch.');
         const results = [];
         for (const item of items) {
@@ -1268,21 +1349,23 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
     }
     return err(-32601, `Unknown method: ${message.method}`);
   } catch (error) {
-    return message.method === 'tools/call' ? toolErr(error?.code ?? 'tool_failed', error?.message ?? String(error)) : err(-32000, error?.message ?? String(error));
+    const { code, message: text } = /** @type {{ code?: string, message?: string }} */ (error ?? {});
+    return message.method === 'tools/call' ? toolErr(code ?? 'tool_failed', text ?? String(error)) : err(-32000, text ?? String(error));
   }
 }
 
 // Read bounded frames rather than letting readline retain an unbounded line.
+/** @param {McpPages} pages */
 export async function serveStdioMcp(pages, /** @type {{ input?: import('node:stream').Readable, output?: NodeJS.WritableStream, signal?: AbortSignal, handle?: typeof handleStdioMcpMessage }} */ { input = process.stdin, output = process.stdout, signal, handle = handleStdioMcpMessage } = {}) {
   const active = new Map(), pending = new Set();
   const disconnected = new AbortController();
   const lifetime = AbortSignal.any([disconnected.signal, ...(signal ? [signal] : [])]);
   let frame = Buffer.alloc(0);
-  const write = async response => {
+  const write = async (/** @type {unknown} */ response) => {
     if (response !== null && !output.write(JSON.stringify(response) + '\n'))
       await once(output, 'drain', { signal: lifetime });
   };
-  const reply = async line => {
+  const reply = async (/** @type {string} */ line) => {
     let message;
     try { message = JSON.parse(line); }
     catch { return write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }

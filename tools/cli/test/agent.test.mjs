@@ -5,29 +5,33 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runAgent } from '../lib/agent.mjs';
 import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const PAGE = 'aaaaaaaaaaaa';
+/** @typedef {import('../lib/agent.mjs').Client} Client */
+/** @typedef {import('../lib/agent.mjs').PageOwner} PageOwner */
 
 /**
- * @param {{ removed?: boolean, admit?: (...args: any[]) => any }} [options]
+ * @param {{ removed?: boolean, admit?: () => unknown }} [options]
  */
 function fixture({ removed = false, admit = () => { throw Object.assign(Error('admission refused'), { code: 'SUPERVISOR_PAGE_EXISTS' }); } } = {}) {
   const events = [], reports = [], stop = new AbortController();
   const sessionStop = new AbortController();
-  const owner = { session: { signal: sessionStop.signal, describe: () => ({ id: 'fixture', version: '1' }), onStatus: () => () => {},
+  const owner = { session: { signal: sessionStop.signal, describe: async () => ({ id: 'fixture', version: '1' }), onStatus: () => () => true,
     async *changes() { await new Promise(resolve => sessionStop.signal.addEventListener('abort', resolve, { once: true })); } },
     async close() { events.push('owner-closed'); sessionStop.abort(); } };
   const supervisor = { socketPath: '/tmp/fixture.sock',
     addPage: async (id, value) => { events.push(['addPage', id, value === owner]); return admit(); },
     removePage: async id => { events.push(['removePage', id]); return removed; },
     close: async () => { events.push('supervisor-closed'); } };
-  const hub = { events: () => () => {}, onStatus: () => () => {}, connect() {}, close() { events.push('hub-closed'); } };
+  const hub = { events: () => () => true, onStatus: () => () => true, connect() {}, close() { events.push('hub-closed'); } };
   const client = { hub, pages: { all: async function* () { yield { id: PAGE }; } }, close() {} };
-  const workspace = { root: '/w', paths: { owner: '/tmp/fixture-owner', pages: '/nonexistent-pages' }, config: { agent: { id: 'ag_fixture' } },
-    client: async () => client, attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
+  /** @type {import('../lib/workspace.mjs').Workspace} */ // a partial fake: what the agent program reads
+  const workspace = fake({ root: '/w', paths: { owner: '/tmp/fixture-owner', pages: '/nonexistent-pages' }, config: { agent: { id: 'ag_fixture' } },
+    client: async () => /** @type {Client} */ (fake(client)), attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
     pages: async () => [{ id: PAGE, slug: 'notes', initialized: true, module: true }],
-    pageContext: async () => ({}), pageModule: async () => ({ openPage: async () => owner }) };
-  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
+    pageContext: async () => ({}), pageModule: async () => ({ openPage: async () => /** @type {PageOwner} */ (fake(owner)) }) });
+  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => fake(supervisor) });
   return { events, reports, stop, running, owner };
 }
 const until = async (predicate, label) => { for (let i = 0; i < 200; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); } assert.fail(label); };
@@ -50,6 +54,17 @@ test('when the supervisor already removed the failed page it owns the close, so 
   f.stop.abort(); await f.running;
 });
 
+// A joined page opened without a local scaffold has no application definition
+test('a page opened without an application definition runs, and names none', async () => {
+  const f = fixture({ admit: () => ({ publicKey: 'b'.repeat(3904), applicationId: 'c'.repeat(64) }) });
+  await until(() => f.reports.some(value => value.state === 'running' || value.state === 'page_failed'), 'the page is reported');
+  const running = f.reports.find(value => value.state === 'running');
+  assert.ok(running);
+  assert.equal(running.definition, undefined);
+  f.stop.abort(); await f.running;
+  assert.equal(f.reports.some(value => value.state === 'page_failed'), false);
+});
+
 // A real temporary private root and real recursive file watching: registering a page or writing its
 // initialization marker (`npm run init`) must be discovered by the running agent program without a restart, and
 // nothing is opened (no device, page context or module) until the page is initialized.
@@ -58,21 +73,22 @@ test('the agent discovers a newly registered page and its later initialization m
   t.after(() => rm(secret, { recursive: true, force: true }));
   const registered = [], reports = [], opened = [], calls = { pages: 0, contexts: 0, modules: 0, addPage: [] }, stop = new AbortController();
   const pageDirectory = id => join(secret, 'pages', id);
-  const owner = { session: { signal: sessionStop.signal, definition: { id: 'fixture', version: '1' }, onStatus: () => () => {},
+  const owner = { session: { signal: sessionStop.signal, definition: { id: 'fixture', version: '1' }, onStatus: () => () => true,
     async *changes() { await new Promise(resolve => sessionStop.signal.addEventListener('abort', resolve, { once: true })); } },
   async close() { opened.push('owner-closed'); sessionStop.abort(); } };
   const supervisor = { socketPath: '/tmp/fixture.sock', addPage: async id => { calls.addPage.push(id); return { publicKey: 'b'.repeat(3904), applicationId: 'c'.repeat(64) }; },
     // The real supervisor closes the owner it admitted when the page is removed.
     removePage: async () => { await owner.close(); return true; }, close: async () => {} };
-  const client = { hub: { events: () => () => {}, onStatus: () => () => {}, connect() {}, close() {} },
+  const client = { hub: { events: () => () => true, onStatus: () => () => true, connect() {}, close() {} },
     pages: { all: async function* () { for (const page of registered) yield { id: page.id }; } }, close() {} };
-  const workspace = { root: '/w', paths: { owner: '/tmp/fixture-owner', secret, pages: join(secret, 'pages') }, config: { agent: { id: 'ag_fixture' } },
-    client: async () => client, attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
+  /** @type {import('../lib/workspace.mjs').Workspace} */ // a partial fake: what the agent program reads
+  const workspace = fake({ root: '/w', paths: { owner: '/tmp/fixture-owner', secret, pages: join(secret, 'pages') }, config: { agent: { id: 'ag_fixture' } },
+    client: async () => /** @type {Client} */ (fake(client)), attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
     async pages() { calls.pages++; return registered.map(page => ({ ...page, module: true, initialized: existsSync(join(pageDirectory(page.id), 'initialized.json')) })); },
-    async pageContext() { calls.contexts++; return {}; }, async pageModule() { calls.modules++; return { openPage: async () => owner }; } };
+    async pageContext() { calls.contexts++; return {}; }, async pageModule() { calls.modules++; return { openPage: async () => /** @type {PageOwner} */ (fake(owner)) }; } });
   // Start with no page directory and no registered page at all.
   assert.equal(existsSync(join(secret, 'pages')), false);
-  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
+  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => fake(supervisor) });
   await until(() => reports.some(value => value.running === true), 'the agent program started with no pages');
   assert.equal(reports.filter(value => value.page).length, 0);
   // Register a new page: only its private page record appears, exactly like `tendril page new`.
@@ -123,10 +139,11 @@ test('two pages start (and restart) under one agent program without a busy share
     const reports = [], stop = new AbortController(), devices = [];
     const supervisor = { socketPath: '/tmp/fixture.sock', addPage: async () => ({ publicKey: signer.publicKey, applicationId: 'c'.repeat(64) }),
       removePage: async () => false, close: async () => {} };
-    const client = { hub: { events: () => () => {}, onStatus: () => () => {}, connect() {}, close() {} },
+    const client = { hub: { events: () => () => true, onStatus: () => () => true, connect() {}, close() {} },
       pages: { all: async function* () { for (const id of ids) yield { id }; } }, close() {} };
-    const workspace = { root, paths: { ...ws.paths, owner: join(root, '.tendriller/agent/owner') }, config: ws.config,
-      client: async () => client, attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
+    /** @type {import('../lib/workspace.mjs').Workspace} */ // a partial fake: what the agent program reads
+    const workspace = fake({ root, paths: { ...ws.paths, owner: join(root, '.tendriller/agent/owner') }, config: ws.config,
+      client: async () => /** @type {Client} */ (fake(client)), attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
       pages: async () => ids.map((id, index) => ({ id, slug: `page-${index}`, initialized: true, module: true })),
       // The real context reads the shared signer and wrap keys; the page opens its own log store.
       async pageContext(slug) {
@@ -138,11 +155,11 @@ test('two pages start (and restart) under one agent program without a busy share
         const store = await NativeBytesStore.open(devicePath);
         devices.push(store);
         const sessionStop = new AbortController();
-        return { session: { signal: sessionStop.signal, applicationId: `${shared.publicKey.slice(0, 8)}-${slug}`, definition: { id: 'fixture', version: '1' }, onStatus: () => () => {},
+        return { session: { signal: sessionStop.signal, applicationId: `${shared.publicKey.slice(0, 8)}-${slug}`, definition: { id: 'fixture', version: '1' }, onStatus: () => () => true,
           async *changes() { await new Promise(resolve => sessionStop.signal.addEventListener('abort', resolve, { once: true })); } },
         async close() { sessionStop.abort(); await store.close(); } };
-      } }) };
-    const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
+      } }) });
+    const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => fake(supervisor) });
     try {
       await until(() => ids.every(id => reports.some(value => value.state === 'running' && value.page === id)) || reports.some(value => value.state === 'page_failed'), 'both pages settle');
       assert.deepEqual(reports.filter(value => value.state === 'page_failed' || value.state === 'page_retry'), [], 'no spurious page failure or retry');
@@ -171,10 +188,11 @@ test('runAgent deduplicates identical page status ticks while reporting real sta
   let emitStatus = null;
   const supervisor = { socketPath: '/tmp/fixture-dedup.sock', addPage: async () => ({ publicKey: signer.publicKey, applicationId: 'd'.repeat(64) }),
     removePage: async () => false, close: async () => {} };
-  const client = { hub: { events: () => () => {}, onStatus: () => () => {}, connect() {}, close() {} },
+  const client = { hub: { events: () => () => true, onStatus: () => () => true, connect() {}, close() {} },
     pages: { all: async function* () { yield { id }; } }, close() {} };
-  const workspace = { root, paths: { ...ws.paths, owner: join(root, '.tendriller/agent/owner') }, config: ws.config,
-    client: async () => client, attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
+  /** @type {import('../lib/workspace.mjs').Workspace} */ // a partial fake: what the agent program reads
+  const workspace = fake({ root, paths: { ...ws.paths, owner: join(root, '.tendriller/agent/owner') }, config: ws.config,
+    client: async () => /** @type {Client} */ (fake(client)), attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
     pages: async () => [{ id, slug: 'steady', initialized: true, module: true }],
     pageContext: async () => ({ signer: await ws.signer(), page: { directory: join(root, '.tendriller/pages', id) } }),
     pageModule: async () => ({ openPage: async () => {
@@ -187,9 +205,9 @@ test('runAgent deduplicates identical page status ticks while reporting real sta
         },
         async close() { sessionStop.abort(); },
       };
-    } }) };
+    } }) });
 
-  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
+  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => fake(supervisor) });
   try {
     await until(() => typeof emitStatus === 'function', 'status listener attached');
     emitStatus({ canAuthorData: true, keyState: 'ready', database: 'ready' });
@@ -211,16 +229,17 @@ test('a browser-first page awaiting owner log creation reports awaiting_owner_in
   const reports = [], stop = new AbortController();
   const supervisor = { socketPath: '/tmp/fixture-bf.sock', addPage: async () => ({ publicKey: 'b'.repeat(3904), applicationId: 'c'.repeat(64) }),
     removePage: async () => false, close: async () => {} };
-  const hub = { events: () => () => {}, onStatus: () => () => {}, connect() {}, close() {} };
+  const hub = { events: () => () => true, onStatus: () => () => true, connect() {}, close() {} };
   const client = { hub, pages: { all: async function* () { yield { id: PAGE }; } }, close() {} };
-  const workspace = { root: '/w', paths: { owner: '/tmp/fixture-owner', pages: '/nonexistent-pages' }, config: { agent: { id: 'ag_fixture' } },
-    client: async () => client, attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
+  /** @type {import('../lib/workspace.mjs').Workspace} */ // a partial fake: what the agent program reads
+  const workspace = fake({ root: '/w', paths: { owner: '/tmp/fixture-owner', pages: '/nonexistent-pages' }, config: { agent: { id: 'ag_fixture' } },
+    client: async () => /** @type {Client} */ (fake(client)), attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
     pages: async () => [{ id: PAGE, slug: 'recovery', initialized: true, module: true }],
     pageContext: async () => ({}),
     pageModule: async () => ({
       openPage: async () => { throw Object.assign(Error('Open from the owner browser first'), { code: 'RECOVERY_OWNER_MUST_CREATE_LOG' }); },
-    }) };
-  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
+    }) });
+  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => fake(supervisor) });
   try {
     await until(() => reports.some(value => value.state === 'awaiting_owner_init'), 'awaiting_owner_init is reported');
     assert.equal(reports.some(value => value.state === 'page_failed'), false, 'must not emit critical page_failed fault');

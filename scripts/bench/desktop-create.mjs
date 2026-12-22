@@ -59,6 +59,7 @@ const directory = ownedTempDir('tbc-', { keep: values.keep });
 let world;
 try {
   // Desktops of accounts 1..N in turn after the operator's template page (account 0's own without it)
+  /** @type {import('./workspace.mjs').PageSpec[]} */
   const pages = [...(official ? [{ official: 'desktop' }] : []), ...Array.from({ length: count }, (_, i) =>
     ({ slug: `desktop-${i}`, template: 'desktop', browserFirst: false, access: values.access, account: (official ? 1 : 0) + (i % accounts) }))];
   const tracePreload = join(import.meta.dirname, 'trace-preload.mjs');
@@ -76,7 +77,7 @@ try {
     await copyFile(trace, `${outPath.replace(/\.json$/u, '')}.${slug}.trace.jsonl`).catch(() => {});
     const image = items.filter(item => /\/shared-images(\/|$)|\/_tendril\/shared\//u.test(item.route ?? ''));
     const sample = {
-      slug, account: /** @type {any} */ (pages.find((/** @type {any} */ p) => p.slug === slug))?.account ?? 0, official: !pages.some((/** @type {any} */ p) => p.slug === slug),
+      slug, account: /** @type {{ account?: number } | undefined} */ (pages.find(p => p.slug === slug))?.account ?? 0, official: !pages.some(p => p.slug === slug),
       ms: ended - started, requests: items.length, requestBytes: sum(items, 'requestBytes'), responseBytes: sum(items, 'bytes'),
       imageRequests: image.length, imageRequestBytes: sum(image, 'requestBytes'),
       routes: aggregateRoutes(items).sort((a, b) => b.requestBytes - a.requestBytes).slice(0, 10).map(({ endpoint, count, bytes, requestBytes }) => ({ endpoint, count, bytes, requestBytes })),

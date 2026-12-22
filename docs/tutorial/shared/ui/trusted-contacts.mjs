@@ -16,6 +16,23 @@
 import { adoptDesign, badge, confirmInPlace, copyButton, el, icon, toast, whatsThis } from './design.mjs';
 import { useStyle } from './foundation.mjs';
 
+/**
+ * `session.extensions.call`; each route answers its own shape.
+ * @typedef {(name: string, ...args: unknown[]) => unknown} PageCall
+ */
+/** A pending recovery request, as far as these panels read it. @typedef {{ principalHex?: string, publicKey?: string, label?: string | null, matchCode: string, readyAtMs: number, shares: number, threshold: number, self?: boolean }} RecoveryRequest */
+/** @typedef {{ threshold: number, delayMs: number, contacts: readonly { label?: string }[] }} Guardians */
+/** What `recovery.status` answers, as far as it is read here. @typedef {{ guardians: Guardians | null, requests?: readonly RecoveryRequest[], self: { member: boolean, request: RecoveryRequest | null } }} RecoveryStatus */
+/** A Home this account helps. @typedef {{ homeId: string, owner: string | null, error?: unknown, listed?: boolean, requests?: readonly { device: string, label: string | null, matchCode: string, readyAtMs: number, shares: number, threshold: number, answered: boolean }[] }} GuardedHomeView */
+/**
+ * What `homeGuardians.status` answers, as far as it is read here.
+ * @typedef {object} TrustedContactsState
+ * @property {{ id: string, label: string, email: string | null, state: 'invited' | 'accepted', publicKeyHex?: string, onLog?: boolean }[]} contacts
+ * @property {{ id: string, from: string | null }[]} incoming
+ * @property {GuardedHomeView[]} guarding
+ * @property {RecoveryStatus | null} [recovery]
+ */
+
 const STYLE = `
 .tc{display:grid;gap:1rem;min-width:0}
 .tc h4{margin:0;font-size:.95rem;font-weight:650;letter-spacing:-.01em;color:var(--ds-ink)}
@@ -30,36 +47,48 @@ const STYLE = `
 .tc .hint{margin:0;font-size:.84rem;color:var(--ds-muted)}
 `;
 
-function styled(container) {
+function styled(/** @type {Element} */ container) {
   adoptDesign(document, { page: false });
   useStyle('tc-style', STYLE);
   container.classList.add('tc');
 }
 
-/** "in 23 h", "in 40 min", or null once `atMs` has passed. */
+/**
+ * "in 23 h", "in 40 min", or null once `atMs` has passed.
+ * @param {number} atMs
+ * @param {number} [now]
+ */
 export function readyIn(atMs, now = Date.now()) {
   const left = atMs - now;
   if (left <= 0) return null;
   if (left >= 90 * 60_000) return `in ${Math.round(left / 3_600_000)} h`;
   return `in ${Math.max(1, Math.round(left / 60_000))} min`;
 }
-/** "Ana", "Ana and Ben", "Ana, Ben and Chris". */
+/**
+ * "Ana", "Ana and Ben", "Ana, Ben and Chris".
+ * @param {readonly (string | null | undefined)[]} names
+ */
 export function namesList(names) {
   const list = names.filter(Boolean);
   return list.length < 2 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
 }
-const days = ms => (ms % 86_400_000 === 0 ? `${ms / 86_400_000 === 1 ? 'a day' : `${ms / 86_400_000} days`}` : `${Math.round(ms / 3_600_000)} hours`);
+const days = (/** @type {number} */ ms) => (ms % 86_400_000 === 0 ? `${ms / 86_400_000 === 1 ? 'a day' : `${ms / 86_400_000} days`}` : `${Math.round(ms / 3_600_000)} hours`);
 /** The trade-off, as the setup and settings say it. */
-export const tradeOff = (threshold, delayMs = 86_400_000) =>
+export const tradeOff = (/** @type {number} */ threshold, delayMs = 86_400_000) =>
   `Any ${threshold} of your contacts together can restore your Home after ${days(delayMs)}'s wait, during which any of your devices can cancel. They never see your data.`;
 
-const failed = (what, error) => toast(`${what}: ${error?.message ?? error}`, { tone: 'danger' });
-async function busy(button, work) {
+const failed = (/** @type {string} */ what, /** @type {unknown} */ error) => toast(`${what}: ${/** @type {Error | null | undefined} */ (error)?.message ?? error}`, { tone: 'danger' });
+async function busy(/** @type {HTMLButtonElement} */ button, /** @type {() => unknown} */ work) {
   button.disabled = true;
   try { await work(); } finally { button.disabled = false; }
 }
 
-/** A pending recovery request on this Home, as a live device sees it: the code, when it is ready, and Cancel. */
+/**
+ * A pending recovery request on this Home, as a live device sees it: the code, when it is ready, and Cancel.
+ * @param {RecoveryRequest} request
+ * @param {PageCall} call
+ * @param {(() => unknown) | undefined} onChange
+ */
 function requestCard(request, call, onChange) {
   const cancel = el('button.ds-btn.danger.sm', { type: 'button', dataset: { action: 'cancel-recovery' } }, icon('x'), el('span', 'Cancel recovery'));
   cancel.addEventListener('click', () => busy(cancel, async () => {
@@ -67,7 +96,7 @@ function requestCard(request, call, onChange) {
     try { await call('recovery.cancel', request.principalHex); toast('Recovery cancelled.'); onChange?.(); } catch (error) { failed('Couldn’t cancel', error); }
   }));
   const when = readyIn(request.readyAtMs);
-  return el('div.card.ask', { dataset: { recoveryRequest: request.principalHex } },
+  return el('div.card.ask', { dataset: { recoveryRequest: /** @type {string} */ (request.principalHex) } },
     el('p', el('strong', `${request.label || 'A device'} is asking your trusted contacts to get into your Home`)),
     el('div.code', { 'aria-label': `Match code ${request.matchCode}` }, request.matchCode),
     el('p.hint', `${request.shares} of ${request.threshold} contacts approved. ${when ? `It can complete ${when}.` : 'It can complete once enough approve.'} If this isn’t you, cancel it now.`),
@@ -76,15 +105,20 @@ function requestCard(request, call, onChange) {
 
 /**
  * Notices for pending recovery requests of other devices (from `admission.state().recovery`), for any live device of the owner.
- * @param {any} recovery
- * @param {any} call
- * @param {{ onChange?: any }} [options]
+ * @param {{ requests?: readonly RecoveryRequest[] } | null | undefined} recovery
+ * @param {PageCall} call
+ * @param {{ onChange?: () => unknown }} [options]
  */
 export function recoveryRequestNotices(recovery, call, { onChange } = {}) {
   return (recovery?.requests ?? []).filter(r => !r.self).map(r => requestCard({ ...r, principalHex: r.principalHex ?? r.publicKey }, call, onChange));
 }
 
-/** A Home this account helps: its pending requests, with the code to compare, when it can be approved, Approve and Not now. */
+/**
+ * A Home this account helps: its pending requests, with the code to compare, when it can be approved, Approve and Not now.
+ * @param {GuardedHomeView} home
+ * @param {PageCall} call
+ * @param {() => unknown} rerender
+ */
 function guardedHome(home, call, rerender) {
   const owner = home.owner || 'Someone';
   const leave = el('button.ds-btn.ghost.sm', { type: 'button' }, 'Stop helping');
@@ -110,21 +144,22 @@ function guardedHome(home, call, rerender) {
   const answered = (home.requests ?? []).filter(r => r.answered).map(() => el('p.hint', `You approved ${owner}’s request. Waiting for the other contacts.`));
   return el('li', el('div.person', icon('shield'), el('span.who', owner, el('small', 'Their Home')), status, leave), ...asks, ...answered);
 }
-const dismissed = new Set();
+/** @type {Set<string>} */ const dismissed = new Set();
 
 /**
  * The trusted-contacts section of Home's settings: the owner's contacts and invitations, any M of
  * N on Home's log, pending requests with Cancel, and the people this account helps.
- * @param {any} container
- * @param {any} call
- * @param {{ onChange?: any }} [options]
+ * @param {Element} container
+ * @param {PageCall} call
+ * @param {{ onChange?: () => unknown }} [options]
+ * @returns {Promise<void>}
  */
 export async function mountTrustedContacts(container, call, { onChange } = {}) {
   styled(container);
   const rerender = () => { void mountTrustedContacts(container, call, { onChange }); onChange?.(); };
-  let state;
-  try { state = await call('homeGuardians.status'); } catch (error) {
-    container.replaceChildren(el('p.hint', error?.code === 'HOME_GUARDIANS_UNAVAILABLE' ? 'Trusted contacts need your Home on a Tendriller host.' : 'Trusted contacts are available once Home finishes syncing.'));
+  /** @type {TrustedContactsState} */ let state;
+  try { state = /** @type {TrustedContactsState} */ (await call('homeGuardians.status')); } catch (error) {
+    container.replaceChildren(el('p.hint', /** @type {{ code?: string } | null | undefined} */ (error)?.code === 'HOME_GUARDIANS_UNAVAILABLE' ? 'Trusted contacts need your Home on a Tendriller host.' : 'Trusted contacts are available once Home finishes syncing.'));
     return;
   }
   const g = state.recovery?.guardians ?? null;
@@ -158,7 +193,7 @@ export async function mountTrustedContacts(container, call, { onChange } = {}) {
   invite.addEventListener('click', () => busy(invite, async () => {
     try {
       const to = email.value.trim();
-      const made = await call('homeGuardians.invite', { email: to || null, label: name.value.trim() });
+      const made = /** @type {{ link: string }} */ (await call('homeGuardians.invite', { email: to || null, label: name.value.trim() }));
       await mountTrustedContacts(container, call, { onChange });
       container.append(el('div.card', { dataset: { inviteLink: '' } },
         el('p', to ? `${to} sees the invitation in their Home. You can also send them this link:` : 'Send this link to the person. It works once, for 30 days:'),
@@ -178,7 +213,7 @@ export async function mountTrustedContacts(container, call, { onChange } = {}) {
     const save = el('button.ds-btn.sm', { type: 'button', dataset: { action: 'set-contacts' } }, icon('shield'), el('span', g ? 'Update contacts' : 'Turn on'));
     save.addEventListener('click', () => busy(save, async () => {
       try {
-        const set = await call('homeGuardians.setup', { threshold: Number(threshold.value) });
+        const set = /** @type {{ proposed?: unknown } | null | undefined} */ (await call('homeGuardians.setup', { threshold: Number(threshold.value) }));
         toast(set?.proposed ? 'Proposed: another approver must agree.' : 'Your trusted contacts can now help you back in.');
         rerender();
       } catch (error) { failed('Couldn’t save your contacts', error); }
@@ -219,20 +254,22 @@ export async function mountTrustedContacts(container, call, { onChange } = {}) {
  * On a device that lost access: ask the trusted contacts, show the code and when the request is
  * ready, and finish by itself once enough contacts approved (polling every `pollMs`; the request
  * is on Home's log, so mounting again after a reload resumes it). Resolves `onRecovered(result)`.
- * @param {any} container
- * @param {any} call
- * @param {{ onRecovered?: any, pollMs?: number, label?: any }} [options]
+ * @param {Element} container
+ * @param {PageCall} call
+ * @param {{ onRecovered?: (result: unknown) => unknown, pollMs?: number, label?: string }} [options]
+ * @returns {{ refresh(): Promise<void>, stop(): void }}
  */
 export function mountRecoveryRequest(container, call, { onRecovered, pollMs = 30_000, label = defaultLabel() } = {}) {
   styled(container);
-  let timer = null, finishing = false, stopped = false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */ let timer;
+  let finishing = false, stopped = false;
   const stop = () => { stopped = true; clearTimeout(timer); };
   const schedule = () => { if (!stopped) timer = setTimeout(render, pollMs); };
   async function render() {
     clearTimeout(timer);
-    let status;
-    try { status = await call('recovery.status'); } catch (error) {
-      container.replaceChildren(el('p.hint', `Trusted contacts can’t be reached right now (${error?.message ?? error}). Retrying…`));
+    /** @type {RecoveryStatus} */ let status;
+    try { status = /** @type {RecoveryStatus} */ (await call('recovery.status')); } catch (error) {
+      container.replaceChildren(el('p.hint', `Trusted contacts can’t be reached right now (${/** @type {Error | null | undefined} */ (error)?.message ?? error}). Retrying…`));
       return schedule();
     }
     const g = status.guardians;
@@ -286,14 +323,14 @@ function defaultLabel() {
 /**
  * Recovery with trusted contacts on any page: who can help, other devices' requests with Cancel,
  * and, on a device that is not a member yet or already asked, its request (`mountRecoveryRequest`).
- * @param {any} container
- * @param {any} call
- * @param {{ onRecovered?: any }} [options]
+ * @param {Element} container
+ * @param {PageCall} call
+ * @param {{ onRecovered?: (result: unknown) => unknown }} [options]
  */
 export async function mountPageRecovery(container, call, { onRecovered } = {}) {
   styled(container);
-  let status;
-  try { status = await call('recovery.status'); } catch {
+  /** @type {RecoveryStatus} */ let status;
+  try { status = /** @type {RecoveryStatus} */ (await call('recovery.status')); } catch {
     container.replaceChildren(el('p.hint', 'Trusted contacts are available once this page finishes syncing.'));
     return;
   }

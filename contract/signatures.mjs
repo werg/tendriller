@@ -14,23 +14,31 @@ export const SIGNING_ALGORITHM = CHRONOLOG_ALGORITHM;
 export const SIGNING_CONTEXT = CHRONOLOG_CONTEXT;
 export const SIGNING_PUBLIC_KEY_BYTES = MLDSA65_PUBLIC_KEY_BYTES;
 export const SIGNATURE_BYTES = MLDSA65_SIGNATURE_BYTES;
+/** @param {Uint8Array} bytes */
 export const bytesToHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+/** @param {string} hex */
 export function hexToBytes(hex) {
   if (typeof hex !== 'string' || !/^(?:[0-9a-f]{2})+$/u.test(hex)) throw new TypeError('Expected canonical lowercase hex');
-  return Uint8Array.from(hex.match(/../gu), byte => parseInt(byte, 16));
+  return Uint8Array.from(hex.match(/../gu) ?? [], byte => parseInt(byte, 16));
 }
+/** @param {Uint8Array} seed */
 function checkSeed(seed) {
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new TypeError('ML-DSA-65 seed must be 32 bytes');
 }
+/** @param {Uint8Array} seed */
 export function signingPublicKey(seed) {
   checkSeed(seed);
   return mldsa65PublicKeyFromSeedSync(seed);
 }
-/** Hedged FIPS 204 signing (fresh randomness each time) under Chronolog's context. */
+/**
+ * Hedged FIPS 204 signing (fresh randomness each time) under Chronolog's context.
+ * @param {Uint8Array} seed @param {Uint8Array} message
+ */
 export function signBytes(seed, message) {
   checkSeed(seed);
   return signMLDSA65Sync(seed, message);
 }
+/** @param {Uint8Array} publicKey @param {Uint8Array} message @param {Uint8Array} signature */
 export async function verifyBytes(publicKey, message, signature) {
   if (!(publicKey instanceof Uint8Array) || !(signature instanceof Uint8Array) ||
       publicKey.length !== SIGNING_PUBLIC_KEY_BYTES || signature.length !== SIGNATURE_BYTES) return false;

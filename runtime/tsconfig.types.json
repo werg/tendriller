@@ -1,0 +1,7 @@
+// Writes the declarations @tendriller/runtime ships, from its source (scripts/lib/package-types.mjs).
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": false, "noCheck": true, "declaration": true, "emitDeclarationOnly": true, "allowImportingTsExtensions": false, "rootDir": "..", "outDir": "../.build/runtime-types" },
+  "include": [],
+  "files": ["src/kernel.ts", "src/voice/index.ts", "src/web-apis.d.ts"]
+}

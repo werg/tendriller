@@ -4,15 +4,20 @@ import { demandExtensions } from '../../docs/tutorial/shared/helpers/demand-work
 import { trustBadge } from '../../docs/tutorial/shared/helpers/trust.mjs';
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { canPrefetch, costsSince, createDemand, factCounts, parseVerifyPolicy, policyPicks, prefetchOnIntent, savesData, sessionDemand, setVerifyPolicy, verifyPolicy } from '../../docs/tutorial/shared/helpers/demand.mjs';
+import { fake } from './helpers/fake.mjs';
 
-/** @type {() => any} */
+// any: deliberately partial storage and document fakes, read by the helpers only
 const memoryStorage = () => { const m = new Map(); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; };
-/** @type {() => any} */
+/** @returns {any} any: a deliberately partial document */
 const fakeDocument = () => {
   const listeners = new Set();
-  return { visibilityState: 'visible', addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn),
+  return { visibilityState: 'visible', addEventListener: (_, fn) => { listeners.add(fn); }, removeEventListener: (_, fn) => { listeners.delete(fn); },
     hide() { this.visibilityState = 'hidden'; for (const fn of listeners) fn(); }, show() { this.visibilityState = 'visible'; for (const fn of listeners) fn(); } };
 };
+/** A partial Worker `app`, as far as these calls reach. @param {unknown} fake */
+const workerApp = fake => /** @type {Parameters<typeof demandExtensions>[0]} */ (fake);
+/** An attestation or evidence row, as these tests read it. @param {unknown} answer */
+const claim = answer => /** @type {{ kind?: string, claimers?: string[], from?: string, proofRef?: string, claimed?: number, executed?: number, proven?: number }} */ (answer);
 /** A session with Chronolog's demand API, recording what the page asked of it. */
 const nativeSession = () => {
   const log = [];
@@ -77,16 +82,16 @@ test('this device runs others\' steps only when its user acts or the policy pick
   setVerifyPolicy('always', { storage });
   assert.ok(points.every(p => view.executes(p)));
   assert.throws(() => setVerifyPolicy('sometimes', { storage }), TypeError);
-  assert.equal(parseVerifyPolicy('sample:5').sample, 5);
-  assert.equal(verifyPolicy({ storage: memoryStorage(), root: /** @type {any} */ ({ dataset: { verify: 'always' } }) }), 'always', 'the page may ask for every step');
-  assert.equal(verifyPolicy({ storage: memoryStorage(), root: /** @type {any} */ ({ dataset: { verify: 'bogus' } }) }), 'never', 'nothing set: signed steps are shown, not run again');
+  assert.equal(/** @type {{ sample: number }} */ (parseVerifyPolicy('sample:5')).sample, 5);
+  assert.equal(verifyPolicy({ storage: memoryStorage(), root: /** @type {HTMLElement} */ (fake({ dataset: { verify: 'always' } })) }), 'always', 'the page may ask for every step');
+  assert.equal(verifyPolicy({ storage: memoryStorage(), root: /** @type {HTMLElement} */ (fake({ dataset: { verify: 'bogus' } })) }), 'never', 'nothing set: signed steps are shown, not run again');
 
   let replayed = 0;
   view.onVerify(async () => { replayed++; return 'matched'; });
   assert.deepEqual(await view.verify(), { session: { verified: 3, overturned: 0 }, apps: ['matched'] });
   assert.equal(replayed, 1);
   assert.deepEqual(session.log.filter(([kind]) => kind === 'verify'), [['verify', 'wm']]);
-  assert.deepEqual((await view.attestation()).claimers, ['ada']);
+  assert.deepEqual(claim(await view.attestation()).claimers, ['ada']);
   const costs = await demand.costs();
   assert.equal(costs.trustedSteps, 3);
   assert.equal(costs.foldedFacts, null, 'a counter the session does not report is null, not zero');
@@ -160,7 +165,7 @@ test("a page answers with its Worker's attestation, Verify, costs and evidence",
   assert.deepEqual(await view.attestation(), answers['demand.attestation']);
   assert.deepEqual((await view.verify()).session, { verified: 2, overturned: 1 });
   assert.equal((await demand.costs()).trustedSteps, 5);
-  assert.equal((await demand.evidence())[0].kind, 'overturn');
+  assert.equal(claim((await demand.evidence())[0]).kind, 'overturn');
   assert.deepEqual(asked.slice(0, 2), [['demand.attestation', { topic: 'procs' }], ['demand.verify', { topic: 'procs' }]], 'each call names the view target');
 });
 
@@ -171,7 +176,7 @@ test('a prefetch needs intent, a known size within the bound, and no data saver'
   assert.equal(canPrefetch({ bytes: 1000, visible: false, connection: {} }), false, 'a hidden page prefetches nothing');
   assert.equal(canPrefetch({ bytes: 1000, visible: true, connection: { saveData: true } }), false);
   assert.equal(savesData({ effectiveType: '2g' }), true);
-  const target = () => { const l = {}; return { addEventListener: (t, fn) => { l[t] = fn; }, removeEventListener: t => { delete l[t]; }, fire: t => l[t]?.() }; };
+  const target = () => { const l = {}; return /** @type {EventTarget & { fire(type: string): unknown }} partial */ (fake({ addEventListener: (t, fn) => { l[t] = fn; }, removeEventListener: t => { delete l[t]; }, fire: t => l[t]?.() })); };
   const button = target();
   let loads = 0;
   prefetchOnIntent(button, () => { loads++; }, { bytes: 1000, delayMs: 5, connection: {} });
@@ -196,13 +201,12 @@ test('a live view with pauseWhenHidden re-derives nothing in a background tab an
   const doc = { hidden: false, listeners: new Set(), addEventListener(_, fn) { this.listeners.add(fn); }, removeEventListener(_, fn) { this.listeners.delete(fn); } };
   let emit;
   let derives = 0;
-  /** @type {any} */
   const session = {
-    readView: async () => ({ stateRoot: 'r' + derives, close() {} }),
+    readView: async () => ({ revision: { digest: 'r' + derives }, release() {} }),
     onStatus: () => () => {},
     onChange: fn => { emit = fn; return () => { emit = null; }; },
   };
-  const live = createLiveView(session, async () => ++derives, { pauseWhenHidden: true, visibilityDocument: doc });
+  const live = createLiveView(/** @type {Parameters<typeof createLiveView>[0]} */ (fake(session)), async () => ++derives, { pauseWhenHidden: true, visibilityDocument: doc });
   await live.ready();
   assert.equal(derives, 1);
   doc.hidden = true;
@@ -233,7 +237,7 @@ test('a page reaches the leases, Verify and costs of the session in its Worker',
     costs: () => Object.freeze({ fetches: 3, bytes: 900, verifiedSteps: 2, since() {} }),
     attestation: topic => ({ topic, claimed: 2, verified: 2, claimers: ['ada'] }),
   };
-  const worker = demandExtensions(app);
+  const worker = demandExtensions(workerApp(app));
   assert.deepEqual(Object.entries(worker.access).filter(([, level]) => level !== 'read'), [['builds.built', 'admin']], 'only claiming a build writes, and only from the page\'s own documents');
   const session = { extensions: { call: async (method, args) => worker.methods[method](...args) } };
   const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
@@ -248,7 +252,7 @@ test('a page reaches the leases, Verify and costs of the session in its Worker',
   assert.deepEqual(await demand.view('again', { target: { topic: 'wm' } }).verify(), { session: { verified: 2, overturned: 1 }, apps: [] });
   assert.deepEqual((await demand.costs()).verifiedSteps, 2, 'costs come from the session');
   assert.equal((await demand.costs()).instantiations, null);
-  assert.deepEqual((await demand.get('again').attestation()).claimers, ['ada']);
+  assert.deepEqual(claim(await demand.get('again').attestation()).claimers, ['ada']);
   await assert.rejects(() => worker.methods['demand.act']('lease-99'), /DEMAND_LEASE_UNKNOWN/);
   await assert.rejects(async () => worker.methods['demand.attestation']({ topic: 7 }), /DEMAND_TARGET/, 'a malformed target is refused');
   await assert.rejects(async () => worker.methods['demand.verify']({ topic: 'x'.repeat(201) }), /DEMAND_TARGET/);
@@ -267,7 +271,7 @@ test("the Worker prefers its session's attestation and evidence, keeps the newes
       verify: async target => { seen.push(['verify', target]); return { verified: 1, overturned: 0 }; },
     },
   };
-  const { methods } = demandExtensions(app);
+  const { methods } = demandExtensions(workerApp(app));
   assert.deepEqual(await methods['demand.attestation']({ domain: 'os' }), { claimed: 1, claimers: ['ada'] });
   assert.deepEqual(await methods['demand.verify'](), { verified: 1, overturned: 0 }, 'no target: the whole log');
   assert.deepEqual(seen, [{ domain: 'os' }, ['verify', {}]]);
@@ -275,7 +279,7 @@ test("the Worker prefers its session's attestation and evidence, keeps the newes
   const evidence = methods['demand.evidence']();
   assert.equal(evidence.length, 64);
   assert.equal(evidence.at(-1).i, 69, 'newest last');
-  const bare = demandExtensions({ session: {} }).methods;
+  const bare = demandExtensions(workerApp({ session: {} })).methods;
   for (const method of ['demand.observe', 'demand.verify', 'demand.attestation', 'demand.costs', 'demand.evidence', 'previews.read']) {
     assert.equal(await bare[method]({ topic: 'procs' }), null, `${method} without the session call is null`);
   }
@@ -329,8 +333,8 @@ test("a page uses its client's demand, attestation, Verify with fuel, checkProof
   assert.deepEqual(await demand.verify({ factId: 'fact-claimed' }), { verified: 1, overturned: 0, fuel: 4200 }, 'Verify says the fuel it used');
   assert.deepEqual(await demand.checkProof({ topic: 'wm' }), { checked: 1, failed: 0 });
   assert.equal((await demand.costs()).fuel, 4200);
-  assert.equal((await demand.evidence())[0].kind, 'overturn');
-  assert.deepEqual((await demand.attestation({ topic: 'wm' })).claimers, ['ada']);
+  assert.equal(claim((await demand.evidence())[0]).kind, 'overturn');
+  assert.deepEqual(claim(await demand.attestation({ topic: 'wm' })).claimers, ['ada']);
   assert.ok(!session.log.some(([kind]) => kind === 'ext'), 'the Worker facade is not asked');
 });
 
@@ -347,6 +351,8 @@ test('each result gets its own badge from its fact: signed, overturned, proved, 
   assert.deepEqual([counts.claimed, counts.executed, counts.proven], [0, 0, 1]);
   assert.equal(factCounts({ factId: 'x', basis: 'executed', claimers: [], steps: [] }).executed, 0, 'a plain fact with no steps did not run anything here');
   assert.equal(factCounts({ claimed: 2 }), null, "a topic's counts are no fact's badge");
+  const behind = factCounts({ factId: 'b', basis: 'pending', claimers: [], steps: [{ drvHash: 'd', basis: 'executed', claimers: [] }] });
+  assert.deepEqual([behind.pending, behind.executed], [1, 1], 'a fact behind the fold stop is pending beside the step that ran');
 });
 
 test("a page client without the demand calls falls to the Worker's, then to the stand-in", async () => {
@@ -357,7 +363,7 @@ test("a page client without the demand calls falls to the Worker's, then to the 
   view.set({ interacting: true });
   await new Promise(r => setTimeout(r, 0));
   assert.deepEqual(session.log.filter(([kind]) => kind === 'ext').map(([, m]) => m), ['demand.observe', 'demand.act'], "the Worker's lease instead");
-  assert.equal((await demand.verify({ topic: 'wm' })).from, 'worker');
+  assert.equal(claim(await demand.verify({ topic: 'wm' })).from, 'worker');
   assert.equal(await demand.attestation({ topic: 'wm' }), null, 'the Worker knows nothing more: unknown');
 });
 
@@ -367,37 +373,11 @@ test('the Worker fallback answers one fact\'s badge and checks proofs again', as
     demand: { checkProof: async target => ({ checked: 2, failed: 1, target }) },
     session: { factAttestation: id => (id === 'f1' ? fact : null), attestation: () => assert.fail('a fact is not a topic') },
   };
-  const { methods } = demandExtensions(app);
+  const { methods } = demandExtensions(workerApp(app));
   assert.deepEqual(await methods['demand.attestation']({ factId: 'f1' }), fact);
   assert.equal(await methods['demand.attestation']({ factId: 'f2' }), null);
   assert.deepEqual(await methods['demand.checkProof']({ topic: 'wm' }), { checked: 2, failed: 1, target: { topic: 'wm' } });
-  assert.equal(await demandExtensions({ session: {} }).methods['demand.checkProof'](), null);
-});
-
-// Guard mutations on the per-fact badge: each must be caught by its designated assertion.
-test('each per-fact badge guard mutation is caught by its designated assertion', async () => {
-  const GUARDS = {
-    // The badge follows the basis (trust.mjs); the counts must say the same, one pending step
-    'a fact behind the fold stop is pending': fc => {
-      const counts = fc({ factId: 'b', basis: 'pending', claimers: [], steps: [{ drvHash: 'd', basis: 'executed', claimers: [] }] });
-      return counts.pending === 1 && counts.executed === 1 && trustBadge({ signer: 'Ada', attestation: counts }).state === 'pending';
-    },
-    'a plain fact did not run here': fc => fc({ factId: 'p', basis: 'executed', claimers: [], steps: [] }).executed === 0,
-    'only a fact has a badge': fc => fc({ claimed: 2 }) === null,
-  };
-  const MUTANTS = [
-    ["fact.basis !== 'executed' && counts[fact.basis] === 0) counts[fact.basis] = 1;", "false) counts[fact.basis] = 1;", 'a fact behind the fold stop is pending'],
-    ["fact.basis !== 'executed' && counts[fact.basis] === 0)", 'counts[fact.basis] === 0)', 'a plain fact did not run here'],
-    ["|| !Array.isArray(fact.steps)) return null;", ') return null;', 'only a fact has a badge'],
-  ];
-  const failing = fc => Object.entries(GUARDS).filter(([, holds]) => { try { return !holds(fc); } catch { return true; } }).map(([label]) => label);
-  assert.deepEqual(failing(factCounts), []);
-  const source = await (await import('node:fs/promises')).readFile(new URL('../../docs/tutorial/shared/helpers/demand-session.mjs', import.meta.url), 'utf8');
-  for (const [from, to, designated] of MUTANTS) {
-    assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);
-    const mutant = await import('data:text/javascript,' + encodeURIComponent(source.replace(from, to)));
-    assert.ok(failing(mutant.factCounts).includes(designated), `"${designated}" catches: ${to}`);
-  }
+  assert.equal(await demandExtensions(workerApp({ session: {} })).methods['demand.checkProof'](), null);
 });
 
 test('demand view updates leases when its target changes dynamically (e.g. terminal launching a shared job)', () => {

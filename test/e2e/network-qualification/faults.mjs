@@ -7,7 +7,7 @@ const chain = 'TD_NETWORK_LAB';
 
 // This controller is only for the disposable container's network namespace.
 // No caller-supplied command, interface, address, or shell expression is accepted.
-/** @param {{ run?: (file: string, args: string[], options?: any) => Promise<any>, isolated?: boolean, cleanupTimeoutMs?: number }} [options] */
+/** @param {{ run?: (file: string, args: string[], options?: import('node:child_process').ExecFileOptions) => Promise<unknown>, isolated?: boolean, cleanupTimeoutMs?: number }} [options] */
 export function createFaults({ run = execute, isolated = process.env.TENDRILLER_NETWORK_LAB === '1' && existsSync('/.dockerenv'), cleanupTimeoutMs = 45_000 } = {}) {
   if (!Number.isSafeInteger(cleanupTimeoutMs) || cleanupTimeoutMs < 1 || cleanupTimeoutMs > 60_000) throw new Error('NETWORK_LAB_INVALID_TIMEOUT');
   const chains = new Set();

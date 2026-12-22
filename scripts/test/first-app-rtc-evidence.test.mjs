@@ -47,11 +47,11 @@ test('stats read error preserves original error and partial observation', async 
   await assert.rejects(observeRtcTraffic(async () => {
     if (++reads === 2) throw failure;
     return [];
-  }, { pause: async () => {} }), error => {
+  }, { pause: async () => {} }), (/** @type {Error & { rtcObservation: { diagnosticFailed: boolean, attempts: number, initial: unknown[] } }} */ error) => {
     assert.equal(error, failure);
-    assert.equal(/** @type {any} */ (error).rtcObservation.diagnosticFailed, true);
-    assert.equal(/** @type {any} */ (error).rtcObservation.attempts, 2);
-    assert.deepEqual(/** @type {any} */ (error).rtcObservation.initial, []);
+    assert.equal(error.rtcObservation.diagnosticFailed, true);
+    assert.equal(error.rtcObservation.attempts, 2);
+    assert.deepEqual(error.rtcObservation.initial, []);
     return true;
   });
 });

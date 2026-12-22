@@ -9,12 +9,26 @@ import {
   slimStepHistory,
   stepHasContent,
 } from '../../docs/tutorial/templates/desktop/desktop-store.mjs';
-import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob as launchSharedTerminalJobImpl } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
+import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
 import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT, templateForkUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
 import { selectWriteTopicsForCommand, createOsBridge } from '../../session/os-bridge.mjs';
 import { unlistedRunning, windowlessRunning } from '../../docs/tutorial/templates/desktop/window-close.mjs';
-// A launch takes only what each case exercises.
-const launchSharedTerminalJob = /** @type {(...args: any[]) => ReturnType<typeof launchSharedTerminalJobImpl>} */ (launchSharedTerminalJobImpl);
+import { fake } from './helpers/fake.mjs';
+/** @typedef {import('@chronolog/peer-session').LogReadViewQuery} Query */
+/** @typedef {import('@chronolog/peer-session').LogReadViewQueryResult} QueryResult */
+/** A partial read view: the members the snapshot reader uses, typed as it calls them.
+ * @param {{ stateRoot: string, authorityRoot: string | null, bindingsRoot: string, topics: string[],
+ *   topicLastOpId: (topic: string) => string | null, topicStateRoot?: (topic: string) => string | null,
+ *   query: (topic: string, input?: { query?: string, includeDescriptors?: boolean, arguments?: { history?: string } | null }) => Promise<unknown>,
+ *   queryMany?: (requests: readonly (Query & { input?: { query?: string } })[]) => Promise<QueryResult[]> }} standIn */
+const viewOf = standIn => /** @type {import('../../docs/tutorial/templates/desktop/desktop-store.mjs').DesktopView} */ (fake(standIn));
+/** A guest scope as the admission cache passes it on (no limits).
+ * @param {{ who: 'anyone' | 'signed-in', topics?: string[] | null }} scope */
+const guestScope = scope => /** @type {import('@tendriller/core/log-admission').GuestScope} */ (fake(scope));
+/** A partial admission state: the cache reads only its guest scope.
+ * @param {import('@tendriller/core/log-admission').GuestScope} guests */
+const admissionOf = guests => /** @type {import('@tendriller/core/log-admission').AdmissionState} */ (fake({ guests }));
+// A launch takes only what each case exercises (any: deliberately partial fakes).
 
 test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-queries only changed topics', async () => {
   const queries = [];
@@ -31,7 +45,7 @@ test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-quer
   const topicRoots = Object.fromEntries(Object.keys(lastOps).map(topic => [topic, `state-${topic}-1`]));
   let stateRoot = 'root-1';
   let p1Step = 1;
-  const makeView = () => ({
+  const makeView = () => (viewOf({
     stateRoot,
     bindingsRoot: 'bind-1',
     authorityRoot: 'auth-1',
@@ -74,7 +88,7 @@ test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-quer
       }
       return null;
     },
-  });
+  }));
 
   const reader = createDesktopSnapshotReader({ osTopic: 'os/desktop' });
 
@@ -174,7 +188,7 @@ test('createAdmissionCache avoids redundant admission.state RPCs and coalesces c
   assert.equal(calls, 1);
 
   // Reactive update replaces cache immediately.
-  cache.set({ guests: { who: 'signed-in', topics: ['procs'] } });
+  cache.set(admissionOf(guestScope({ who: 'signed-in', topics: ['procs'] })));
   assert.deepEqual(await cache.guests(), { who: 'signed-in', topics: ['procs'] });
   assert.equal(calls, 1);
 });
@@ -215,7 +229,7 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
   };
   const os = createOsBridge(session, { topic: 'os/desktop', vfsTopic: 'vfs', writeTopics: ['mail', 'sudo'], domain: 'os' });
 
-  const res1 = /** @type {any} */ (await os.run('ls', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } }));
+  const res1 = await os.run('ls', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
   assert.equal(res1.ok, true);
   assert.equal(submitted.length, 1);
   assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'vfs', 'os/journals'], 'must omit mail and sudo applyFrom');
@@ -223,7 +237,7 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
   // Fallback when an unhinted binary actually writes to an undeclared topic:
   submitted.length = 0;
   failFirstUndeclared = true;
-  const res2 = /** @type {any} */ (await os.run('custom-bin', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } }));
+  const res2 = await os.run('custom-bin', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
   assert.equal(res2.ok, true);
   assert.equal(submitted.length, 2);
   assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'vfs', 'os/journals']);
@@ -234,7 +248,7 @@ test('createShellWarmer supports prefetchOnly at boot, pre-warms run-lane worker
   const calls = [];
   const queued = [];
   const origIdle = globalThis.requestIdleCallback;
-  globalThis.requestIdleCallback = /** @type {any} */ (fn => { queued.push(fn); });
+  globalThis.requestIdleCallback = fn => queued.push(fn);
   try {
     const warm = createShellWarmer({
       session: { extensions: { async call(m, args) { calls.push([m, args]); } } },
@@ -318,6 +332,7 @@ test('cooked line-mode REPL omits committing ops on broadcast and skips passive-
     getCommittedProc: () => committed,
     orderedInput: true,
     rebaseLineMode: true,
+    resolveConflict: async () => { throw new Error('no conflict expected'); },
     previewProvisional: async () => { previewCalls += 1; return { proc: committed, batchResults: [] }; },
     commitUpdates: async () => {},
   });
@@ -331,6 +346,7 @@ test('cooked line-mode REPL omits committing ops on broadcast and skips passive-
     getCommittedProc: () => committed,
     orderedInput: true,
     rebaseLineMode: true,
+    resolveConflict: async () => { throw new Error('no conflict expected'); },
     previewProvisional: async () => ({ proc: committed, batchResults: [] }),
     commitUpdates: async () => {},
     refreshCommitted: async () => ({ ...committed, step: 2, stdout: '>>> 2\n>>> ' }),
@@ -382,7 +398,7 @@ test('findWarmProcessTemplate enforces guest fork permission and clean prompt fo
 test('createDesktopSnapshotReader batches all changed topics in one view.queryMany RPC via upstream createTopicReader', async () => {
   let queryCalls = 0;
   const queryManyBatches = [];
-  const makeView = (stateRoot, lastOps) => ({
+  const makeView = (stateRoot, lastOps) => (viewOf({
     stateRoot,
     bindingsRoot: 'b1',
     authorityRoot: 'a1',
@@ -399,7 +415,7 @@ test('createDesktopSnapshotReader batches all changed topics in one view.queryMa
         return { ok: true, value: null };
       });
     },
-  });
+  }));
 
   const reader = createDesktopSnapshotReader();
   const s1 = await reader.read(makeView('r1', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p1', 'proc-tree/closed-old': 'old1', vfs: 'v1' }));
@@ -422,7 +438,7 @@ test('closed process trees invalidate once and stay idle until their window reop
   const reader = createDesktopSnapshotReader();
   const tree = 'proc-tree/p1';
   const reads = [];
-  const view = (stateRoot, wm, visible) => ({
+  const view = (stateRoot, wm, visible) => (viewOf({
     stateRoot, bindingsRoot: 'b', authorityRoot: 'a',
     topics: ['wm', 'os/desktop', 'os/journals', tree],
     topicLastOpId: topic => topic === 'wm' ? wm : topic === tree ? stateRoot : 'fixed',
@@ -434,7 +450,7 @@ test('closed process trees invalidate once and stay idle until their window reop
       }
       return {};
     },
-  });
+  }));
   await reader.read(view('1', 'open', true));
   const closed = await reader.read(view('2', 'closed', false));
   assert.ok(closed.changedTopics.has(tree));
@@ -457,7 +473,7 @@ test('an ended process keeps its record and history while a window shows it, and
     { step: 1, stepId: 'a', checkpointRoot: 'cas:sha256-cp1', stdout: 'big' },
     { step: 2, stepId: 'b', checkpointRoot: 'cas:sha256-cp2', stdout: 'big' },
   ] };
-  const view = (root, windows) => ({
+  const view = (root, windows) => (viewOf({
     stateRoot: root, bindingsRoot: 'b', authorityRoot: 'a',
     topics: ['wm', 'os/desktop', 'os/journals', tree],
     topicLastOpId: topic => topic === 'wm' ? `wm-${windows.length}` : topic === tree ? 'ended' : 'fixed',
@@ -466,7 +482,7 @@ test('an ended process keeps its record and history while a window shows it, and
       if (topic === tree) { reads.push(root); return { procs: { 'pi-1': ended } }; }
       return topic === 'os/desktop' ? { packages: {} } : {};
     },
-  });
+  }));
   // A window still shows the ended process: its record and the checkpoints a fork starts from stay
   const shown = await reader.read(view('1', ['win-pi-1']));
   const record = shown.trees[tree]['pi-1'];
@@ -488,7 +504,7 @@ test('cold boot lists a running process no window shows from the running index, 
   // it. A closed, ended tree stays unread as before (dac39cc6); so does the running one's.
   const batches = [];
   const entry = { pid: 'bg-1', procTopic: 'proc-tree/bg-1', program: 'pi', appName: 'pi', kind: 'tui', title: 'Pi', startedAt: 5, owner: 'bob' };
-  const view = (stateRoot, list) => ({
+  const view = (stateRoot, list) => (viewOf({
     stateRoot, bindingsRoot: 'b1', authorityRoot: 'a1',
     topics: ['wm', 'os/desktop', 'os/journals', 'proc-tree/p1', 'proc-tree/bg-1', 'proc-tree/closed-old'],
     topicLastOpId: topic => topic === 'wm' ? `wm-${list.length}` : 'fixed',
@@ -502,7 +518,7 @@ test('cold boot lists a running process no window shows from the running index, 
         return { ok: true, value: {} };
       });
     },
-  });
+  }));
   const reader = createDesktopSnapshotReader();
   const list = [{ id: 'w1', pid: 'p1', procTopic: 'proc-tree/p1' }];
   const snap = await reader.read(view('r1', list));
@@ -529,7 +545,7 @@ test('Show all reads every process tree, on request only, and lists a process th
     'proc-tree/bg-old': { 'bg-old': { pid: 'bg-old', status: 'waiting' } },
     'proc-tree/done': { done: { pid: 'done', status: 'killed' } },
   };
-  const view = stateRoot => ({
+  const view = stateRoot => (viewOf({
     stateRoot, bindingsRoot: 'b1', authorityRoot: 'a1', topics,
     topicLastOpId: () => 'fixed',
     async query() { throw new Error('expected queryMany'); },
@@ -541,7 +557,7 @@ test('Show all reads every process tree, on request only, and lists a process th
         return { ok: true, value: procs[topic] ? { procs: procs[topic] } : {} };
       });
     },
-  });
+  }));
   const reader = createDesktopSnapshotReader();
   const cold = await reader.read(view('r1'));
   assert.deepEqual(batches.flat().filter(t => t.startsWith('proc-tree/')), [], 'nothing reads a closed tree unasked (dac39cc6)');
@@ -606,10 +622,10 @@ test('a late admission read cannot replace a newer room policy', async () => {
   let finish;
   const cache = createAdmissionCache({ extensions: { call: () => new Promise(resolve => { finish = resolve; }) } });
   const pending = cache.guests();
-  cache.set({ guests: { who: 'none' } });
+  cache.set(admissionOf(guestScope({ who: 'signed-in' })));
   finish({ guests: { who: 'anyone' } });
-  assert.deepEqual(await pending, { who: 'none' });
-  assert.deepEqual(await cache.guests(), { who: 'none' });
+  assert.deepEqual(await pending, { who: 'signed-in' });
+  assert.deepEqual(await cache.guests(), { who: 'signed-in' });
 });
 
 test('desktop keeps job names and only picks the template for the active Python descriptor', async () => {
@@ -619,7 +635,7 @@ test('desktop keeps job names and only picks the template for the active Python 
   const newRef = 'cas:sha256-' + newHash;
   const ckpt = 'cas:sha256-' + 'c'.repeat(64);
   const trees = [oldHash, newHash].map(h => 'proc-tree/tpl-python-repl-' + h.slice(0, 12));
-  const view = {
+  const view = viewOf({
     stateRoot: 'r', bindingsRoot: 'b', authorityRoot: 'a', topics: ['wm', 'os/desktop', 'os/journals', ...trees],
     topicLastOpId: () => 'op',
     async query(_topic, input) {
@@ -629,7 +645,7 @@ test('desktop keeps job names and only picks the template for the active Python 
       }
       return {};
     },
-  };
+  });
   const snapshot = await createDesktopSnapshotReader().read(view);
   assert.deepEqual(snapshot.jobs, ['python3']);
   assert.deepEqual(Object.keys(snapshot.trees), [], 'dormant warm templates must not be eagerly materialized on boot');
@@ -652,11 +668,11 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
   const proc = { pid, sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
     step: 7, checkpointRoot, tty: { cols: 80, rows: 24 }, permissions: { fork: 'writers' } };
   const ops = [];
-  let result = { outcome: 'accepted' };
+  let result = { outcome: /** @type {'accepted' | 'rejected'} */ ('accepted') };
   const launch = () => launchSharedTerminalJob({
-    session: { async submit(op) { ops.push(op); return { materialized: async () => result }; } },
-    snapshot: { jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: { [topic]: { [pid]: proc } } },
-    pid: 'child', win: { id: 'win' }, processTreeTopic: id => 'proc-tree/' + id,
+    session: fake({ async submit(op) { ops.push(op); return { materialized: async () => result }; } }),
+    snapshot: fake({ jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: { [topic]: { [pid]: proc } } }),
+    pid: 'child', win: fake({ id: 'win' }), osTopic: 'os/desktop', processTreeTopic: id => 'proc-tree/' + id,
     argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 120, rows: 42 }, member: true,
     getGuests: async () => null, roomProcessPermissions: () => ({}), jobFailure: reason => Error(reason),
     templateForkUpdates,
@@ -666,17 +682,17 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
   assert.deepEqual(ops[0].updates.map(u => u.command), ['fork', 'setPermissions', 'resize', 'openWindow']);
   assert.deepEqual(ops[0].updates[0].input.arguments, { pid, childPid: 'child', fromStep: 7, fromCheckpointRoot: checkpointRoot });
   assert.deepEqual(ops[0].updates[2].input.arguments, { pid: 'child', cols: 120, rows: 42, signal: false });
-  result = { outcome: 'unknown' };
+  result = { outcome: /** @type {any} any: deliberately an outcome the log does not name */ ('unknown') };
   await assert.rejects(launch());
   assert.equal(ops.length, 2);
 });
 
 test('overlapping inspector and normal reads keep independent settings', async () => {
-  const view = {
+  const view = viewOf({
     stateRoot: 'root', authorityRoot: 'a', bindingsRoot: 'b', topics: ['wm', 'os/desktop', 'os/journals', 'db'],
     topicLastOpId: () => 'op',
     async query(topic) { return topic === 'db' ? { dbRoot: 'inspected' } : {}; },
-  };
+  });
   const reader = createDesktopSnapshotReader();
   const [inspected, normal] = await Promise.all([reader.read(view, { inspect: true }), reader.read(view)]);
   assert.equal(inspected.dbRoot, 'inspected');
@@ -685,7 +701,7 @@ test('overlapping inspector and normal reads keep independent settings', async (
 
 test('cold boot never eagerly materializes dormant warm templates or closed notebook kernels', async () => {
   const queried = [];
-  const view = {
+  const view = viewOf({
     stateRoot: 'root-cold',
     authorityRoot: 'a',
     bindingsRoot: 'b',
@@ -701,7 +717,7 @@ test('cold boot never eagerly materializes dormant warm templates or closed note
       if (topic === 'wm') return { list: [], windows: {}, apps: {} };
       return {};
     },
-  };
+  });
   const snap = await createDesktopSnapshotReader().read(view);
   assert.deepEqual(Object.keys(snap.trees), []);
   assert.equal(queried.some(t => t.startsWith('proc-tree/')), false, 'must not query dormant templates or closed notebook kernels on boot');
@@ -716,7 +732,7 @@ test('warm Python launch queries tpl-python-repl on demand when not preloaded in
   const queried = [];
   const ops = [];
   const res = await launchSharedTerminalJob({
-    session: {
+    session: fake({
       async query(topic, input) {
         queried.push([topic, input]);
         if (topic === tplTopic) {
@@ -725,10 +741,10 @@ test('warm Python launch queries tpl-python-repl on demand when not preloaded in
         }
         return null;
       },
-      async submit(op) { ops.push(op); return { materialized: async () => ({ outcome: 'accepted' }) }; },
-    },
-    snapshot: { jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: {} },
-    pid: 'child-1', win: { id: 'win-1' }, processTreeTopic: id => 'proc-tree/' + id,
+      async submit(op) { ops.push(op); return { materialized: async () => ({ outcome: /** @type {const} */ ('accepted') }) }; },
+    }),
+    snapshot: fake({ jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: {} }),
+    pid: 'child-1', win: fake({ id: 'win-1' }), osTopic: 'os/desktop', processTreeTopic: id => 'proc-tree/' + id,
     argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 80, rows: 24 }, member: false,
     getGuests: async () => null, roomProcessPermissions: () => ({}), jobFailure: reason => Error(reason),
     templateForkUpdates,
@@ -745,7 +761,7 @@ test('large rooms keep worker batches within the read-view limit', async () => {
   const windows = topics.map((procTopic, i) => ({ id: 'w-' + i, procTopic, appName: 'notebook' }));
   const sizes = [];
   const reader = createDesktopSnapshotReader();
-  const makeView = stateRoot => ({
+  const makeView = stateRoot => (viewOf({
     stateRoot, authorityRoot: 'a', bindingsRoot: 'b', topics: ['wm', 'os/desktop', 'os/journals', ...topics],
     topicLastOpId: () => stateRoot,
     async queryMany(requests) {
@@ -755,7 +771,7 @@ test('large rooms keep worker batches within the read-view limit', async () => {
     async query(topic) {
       return topic === 'wm' ? { list: windows, windows: {}, apps: {} } : {};
     },
-  });
+  }));
   // First read populates wm; second read batches all 130 open proc-trees with wm within the 128-query cap.
   await reader.read(makeView('r1'));
   sizes.length = 0;

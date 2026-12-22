@@ -43,7 +43,7 @@ export async function verifiedAuthority(genesisRecord, pinned, sdk) {
 export async function verifyOperationHistory(history, authority, { opId, author }, sdk) {
   let verified;
   try { verified = await sdk.verifyLogHistory(history, { logId: authority.logId }); }
-  catch (error) { throw new MeasurementError('operation-history-' + String(error?.code ?? 'invalid').toLowerCase().replaceAll('_', '-'), 'failed'); }
+  catch (error) { throw new MeasurementError('operation-history-' + String(/** @type {NodeJS.ErrnoException} */ (error)?.code ?? 'invalid').toLowerCase().replaceAll('_', '-'), 'failed'); }
   const fact = need(verified.facts.find(item => item.factId === opId), 'signed-operation-fact');
   same(fact.author, author, 'operation-signer');
   const bytes = sdk.encodeSignedFact(fact.fact);
@@ -56,7 +56,7 @@ export async function verifyOperationHistory(history, authority, { opId, author 
   return { fact, bytes, settlement, authorityTimeMs: verified.authority?.timeMs ?? null };
 }
 
-export async function sessionMeasurement(session, config, sdk, /** @type {{ operationId?: string, author?: any, member?: any }} */ { operationId, author, member } = {}) {
+export async function sessionMeasurement(session, config, sdk, /** @type {{ operationId?: string, author?: string, member?: string }} */ { operationId, author, member } = {}) {
   same(session.applicationId, config.applicationId, 'session-application');
   const deviceId = need(session.identity?.publicKey, 'session-public-key');
   same(deviceId, config.native.deviceId, 'session-native-device');
@@ -194,8 +194,8 @@ if (process.send && process.argv[1] && resolve(process.argv[1]) === fileURLToPat
     try { process.send({ ok: true, value: { ...await probe(config, options),
       observerImplementationSha256: hash(readFileSync(fileURLToPath(import.meta.url))) } }, () => process.exit(0)); }
     catch (error) {
-      const metric = error instanceof MeasurementError ? error.metric : /^[A-Z_]{1,100}$/.test(error.code ?? '') ? error.code : 'native-probe-unavailable';
-      const invalid = /^(?:AUTHORITY|OPERATION|PUBLICATION)_.*(?:INVALID|MISMATCH|FORBIDDEN)$/u.test(error.code ?? '');
+      const metric = error instanceof MeasurementError ? error.metric : /^[A-Z_]{1,100}$/.test(/** @type {NodeJS.ErrnoException} */ (error).code ?? '') ? /** @type {NodeJS.ErrnoException} */ (error).code : 'native-probe-unavailable';
+      const invalid = /^(?:AUTHORITY|OPERATION|PUBLICATION)_.*(?:INVALID|MISMATCH|FORBIDDEN)$/u.test(/** @type {NodeJS.ErrnoException} */ (error).code ?? '');
       process.send({ ok: false, metric, status: error instanceof MeasurementError ? error.status : invalid ? 'failed' : 'blocked' }, () => process.exit(0));
     }
   });

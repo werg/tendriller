@@ -8,12 +8,19 @@ import { openNativePage } from '../native-page.mjs';
 
 // A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
 // when no tracer is installed (every normal run, browsers included), else timed and nested by it.
+/**
+ * @template T
+ * @param {string} name
+ * @param {() => T} run
+ * @returns {T}
+ */
 const traceSpan = (name, run) => {
-  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  const tracer = /** @type {{ [key: symbol]: { span<R>(name: string, run: () => R): R } | undefined }} */ (/** @type {unknown} */ (globalThis))[Symbol.for('tendriller.trace')];
   return tracer ? tracer.span(name, run) : run();
 };
 
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
+/** @type {Readonly<Record<string, 'owner' | 'writer' | 'reader'>>} */
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
 
 // `open`: more of `openNativePage`'s options for the page's session (`definition`, `derive`), and
@@ -22,16 +29,36 @@ const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owne
 // `sandbox`: optional declarative Chronolog OS sandbox spec (`{ name, domain, drive, topics, ... }`).
 // When given, reserves its domain slot at genesis and provisions it lazily inside the same owner session.
 // `withInitializedOwner(owner)` runs after that work and the initialization record are complete.
+/** @typedef {import('../local.mjs').PageContext} PageContext */
+/** @typedef {NonNullable<Parameters<typeof openNativePage>[1]>} NativePageOptions */
+/** @typedef {Awaited<ReturnType<typeof openNativePage>>} Owner The page as the agent holds it. */
+/** @typedef {NonNullable<NativePageOptions['groups']>} GroupDeclarations */
+/** A `tendril.json` "sandbox", with where it was declared and whether it may be skipped. @typedef {NonNullable<Parameters<typeof import('./wasm-os-setup.mjs').provisionDeclarativeSandbox>[1]> & { callerDir?: string | null, optional?: boolean }} DeclaredSandbox */
 /**
- * @param {any} context
- * @param {{ imports?: any, topics?: any, browserFirst?: boolean, privateLog?: any, paranoid?: boolean, ownerGrant?: any, groups?: any, access?: any, open?: Record<string, any>, sandbox?: any, withOwner?: any, withInitializedOwner?: any }} [options]
+ * @param {PageContext} context
+ * @param {{
+ *   imports?: NativePageOptions['imports'],
+ *   topics?: NativePageOptions['topics'],
+ *   browserFirst?: boolean,
+ *   privateLog?: boolean,
+ *   paranoid?: boolean,
+ *   ownerGrant?: string | null,
+ *   groups?: GroupDeclarations | { readonly declarations?: GroupDeclarations } | null,
+ *   access?: string | null,
+ *   open?: NativePageOptions,
+ *   sandbox?: DeclaredSandbox | null,
+ *   withOwner?: ((owner: Owner) => unknown) | null,
+ *   withInitializedOwner?: ((owner: Owner) => unknown) | null,
+ * }} [options]
+ * @returns {Promise<{ created: boolean, dataInitialized: boolean, creator: 'agent' | 'browser' }>}
  */
 export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null, open = {}, sandbox = null, withOwner = null, withInitializedOwner = null } = {}) {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
-  const groups = givenGroups?.declarations ?? givenGroups ?? null;
+  const groups = /** @type {GroupDeclarations | null} */ (/** @type {{ declarations?: GroupDeclarations } | null | undefined} */ (givenGroups)?.declarations ?? givenGroups ?? null);
   const declaredLabels = Object.keys(groups ?? {});
   const sandboxSpec = sandbox && typeof sandbox === 'object' && !Array.isArray(sandbox) ? sandbox : null;
   let effectiveTopics = topics;
+  /** @type {((owner: Owner) => Promise<unknown>) | null} */
   let provisionSandbox = null;
   if (sandboxSpec) {
     let wasmOsSetup = null;
@@ -47,6 +74,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
       const osName = typeof sandboxSpec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(sandboxSpec.name) ? sandboxSpec.name : 'dev';
       const drive = typeof sandboxSpec.drive === 'string' && sandboxSpec.drive.trim() ? sandboxSpec.drive.trim() : 'vfs';
       const extraTopics = Array.isArray(sandboxSpec.topics) ? sandboxSpec.topics : ['vfs', 'procs'];
+      /** @type {Record<string, NonNullable<NativePageOptions['topics']>[string]>} */
       const reserved = {};
       for (const t of new Set([drive, `os/${osName}`, ...extraTopics])) {
         if (!Object.hasOwn(topics ?? {}, t)) {
@@ -80,8 +108,8 @@ export async function initializePageData(context, { imports, topics, browserFirs
     // The owner's first browser creates a browser-first log: set these once it exists
     throw Object.assign(Error('A browser-first page takes paranoid mode, the owner grant and its access level after its first open: run `tendril page paranoid <slug> on`, `tendril page owner-grant <slug> <role>` or `tendril page access <slug> <level>` then.'), { code: 'page_setting_browser_first' });
   }
-  const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: browserFirst ? 'browser' : 'agent' };
-  const existing = await context.readPrivate('initialized.json', true);
+  const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: /** @type {'agent' | 'browser'} */ (browserFirst ? 'browser' : 'agent') };
+  const existing = /** @type {typeof marker | null | undefined} */ (await context.readPrivate('initialized.json', true));
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {
     throw Object.assign(Error('Retained initialized.json belongs to another page or signer; inspect it, nothing was replaced.'), { code: 'page_marker_mismatch' });
   }
@@ -89,7 +117,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
   const creator = () => existing?.creator ?? (created ? 'agent' : marker.creator);
   const saveInitialization = () => existing ? undefined : context.savePrivate('initialized.json', { ...marker, creator: creator() });
   // Native open reads the log status itself. Browser-first needs a probe to decide whether to open.
-  let dataInitialized = browserFirst && typeof (await traceSpan('init:log-probe', () =>
+  let dataInitialized = browserFirst && typeof /** @type {{ logId?: unknown } | null | undefined} */ (await traceSpan('init:log-probe', () =>
     context.host.request('/log/page', { signal: context.signal })))?.logId === 'string';
   if (!browserFirst || dataInitialized) {
     // Keep creator governance until init settings and template setup (`withOwner`) finish,
@@ -110,7 +138,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
       await traceSpan('init:settings', async () => {
         if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
         if (grantRole && ownerGrantOf(owner.app.session.authority?.latest().registers) !== grantRole) await setOwnerGrant(owner.app, grantRole);
-        if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access, { newlyCreated: created, groups });
+        if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, /** @type {Parameters<typeof setAccess>[1]} */ (access), { newlyCreated: created, groups });
       });
       dataInitialized = true;
       if (provisionSandbox) await traceSpan('init:sandbox', () => provisionSandbox(owner));

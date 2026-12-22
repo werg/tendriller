@@ -13,7 +13,7 @@ const forksOf = model => model.forks ?? [];
 export const requiredForkNotes = (model, slug) => (model.forkNotes?.[slug] ?? []).filter(note => note.status === 'saved');
 
 /** fork-bootstrap over the fork's first agent read: it opened, and holds only notes its parent held when it was forked. */
-/** @param {{ fork: any, error?: any, forkTokens: any[], parentTokens: any[] }} result */
+/** @param {{ fork: string, error?: unknown, forkTokens: string[], parentTokens: string[] }} result */
 export function checkForkBootstrap({ fork, error, forkTokens, parentTokens }) {
   if (error) return [{ invariant: 'fork-bootstrap', fork, error }];
   const parent = new Set(parentTokens), foreign = forkTokens.filter(token => !parent.has(token));
@@ -63,7 +63,7 @@ export const FORK_INVARIANTS = Object.freeze({
 });
 
 /** served-release-is-derived over one source publish: the published, served and re-derived tree roots agree. */
-/** @param {{ slug: any, published: any, served: any, derived?: any }} result */
+/** @param {{ slug: string, published: unknown, served: unknown, derived?: unknown }} result */
 export function checkDerivedRelease({ slug, published, served, derived }) {
   const hex = value => /([0-9a-f]{64})/.exec(String(value ?? ''))?.[1] ?? null;
   const out = [];

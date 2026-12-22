@@ -7,6 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readLockedSessionArchive, readSessionPin} from '../session-pin.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 const root=resolve(import.meta.dirname,'../..');
 function tar(entries){
  const buffers=[];
@@ -66,7 +67,7 @@ test('the locked session archive derives from the one peer-session pin and rejec
   assert.deepEqual(readLockedSessionArchive(root), { archive: join(root, archive), sha256: hash(bytes) });
   pin('../outside.tgz'); assert.throws(() => readLockedSessionArchive(root), /IN_CHECKOUT/);
   pin(archive, { resolved: 'file:artifacts/other.tgz', integrity: sri(bytes) }); assert.throws(() => readLockedSessionArchive(root), /LOCK_REQUIRED/);
-  pin(archive, /** @type {any} */ ({ resolved: 'file:' + archive })); assert.throws(() => readLockedSessionArchive(root), /LOCK_REQUIRED/);
+  pin(archive, fake({ resolved: 'file:' + archive })); assert.throws(() => readLockedSessionArchive(root), /LOCK_REQUIRED/);
   pin(archive); writeFileSync(join(root, archive), 'changed');
   assert.throws(() => readLockedSessionArchive(root), /HASH_MISMATCH/);
 });

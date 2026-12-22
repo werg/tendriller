@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fake } from './helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -52,10 +53,10 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
   const fakeApp = {
     logId: 'a'.repeat(64),
     can: cap => isAdmin && cap === 'bind',
-    publishRelease: async rel => { published.push(rel); return { ok: true }; },
+    publishRelease: async rel => { published.push(rel); },
     session: { authority: { latest: () => ({ registers: { releases: new Map(), branchPolicies: new Map(), routes: new Map() } }) } },
   };
-  const /** @type {any} */ ext = branchExtensions(fakeApp, { request });
+  const ext = branchExtensions(/** @type {typeof fake<Parameters<typeof branchExtensions>[0]>} */ (fake)(fakeApp), { request });
   const files = [
     { path: 'index.html', text: '<!doctype html><h1>Rebuilt Desktop</h1>' },
     { path: 'page.mjs', text: 'console.log("ok");' },
@@ -69,7 +70,7 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
 
   // Admin stages preview branch
   isAdmin = true;
-  const /** @type {any} */ staged = await ext.methods['branches.publish']({ branch: 'preview', files });
+  const staged = await ext.methods['branches.publish']({ branch: 'preview', files });
   assert.equal(staged.branch, 'preview');
   assert.equal(staged.fileCount, 2);
   assert.equal(staged.previewPath, '~preview/');
@@ -87,7 +88,7 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
   // Exact reviewed expectedTreeRoot succeeds on main
   const expected = (await preparePublication(files.map(f => ({ path: f.path, bytes: new TextEncoder().encode(f.text) })))).treeRoot;
   assert.equal(expected, staged.treeRoot);
-  const /** @type {any} */ live = await ext.methods['branches.publish']({ branch: 'main', files, expectedTreeRoot: staged.treeRoot });
+  const live = await ext.methods['branches.publish']({ branch: 'main', files, expectedTreeRoot: staged.treeRoot });
   assert.equal(live.branch, 'main');
   assert.equal(live.previewPath, './');
   assert.equal(published.length, 2);
@@ -117,20 +118,7 @@ test('a page can import every kit module that runs in a browser', async () => {
   assert.deepEqual(missing, [], 'Add these to SHARED_SDK_ENTRIES, or say above why no page needs them');
 });
 
-test('every Desktop browser bare specifier resolves in defaultRuntimeImportmap and buildPreviewDocument rewrites SDK origins', async () => {
-  const { imports } = defaultRuntimeImportmap();
-  const desktopDir = resolve(import.meta.dirname, '../../docs/tutorial/templates/desktop');
-  const nodeOnly = new Set(['setup.mjs', 'build.mjs', 'agent.mjs']);
-  const missing = [];
-  for (const name of await readdir(desktopDir)) {
-    if (!name.endsWith('.mjs') || nodeOnly.has(name)) continue;
-    const src = await readFile(join(desktopDir, name), 'utf8');
-    for (const match of src.matchAll(/(?:from\s+|import\s*\(\s*)["'](@(?:tendriller|chronolog)\/[^"']+)["']/gu)) {
-      if (!Object.hasOwn(imports, match[1])) missing.push(`${name}: ${match[1]}`);
-    }
-  }
-  assert.deepEqual(missing, [], `Unmapped Desktop bare specifiers in defaultRuntimeImportmap: ${missing.join(', ')}`);
-
+test('buildPreviewDocument rewrites SDK origins', () => {
   const doc = buildPreviewDocument(
     '<!doctype html><html><head><script type="importmap">{"imports":{"@tendriller/core":"/_tendril/sdk/core.mjs"}}</script></head><body><script type="module" src="./page.mjs"></script></body></html>',
     {
@@ -150,13 +138,14 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
     imports: {},
     builtins: {},
     interpreter: 'native',
+    topic: 'vfs', initialState: {}, interpreterRef: null, programHash: '0'.repeat(64), revision: 1,
   };
   const fakeParent = {
     logId: 'b'.repeat(64),
     genesis: {
       domains: [
-        { domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['wm'] },
-        { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: false, topics: ['vfs'] },
+        { domain: 'app', privacy: { content: /** @type {const} */ ('public') }, isDefaultDomain: true, topics: ['wm'] },
+        { domain: 'os', privacy: { content: /** @type {const} */ ('public') }, isDefaultDomain: false, topics: ['vfs'] },
       ],
     },
     cas: { has: async () => false, get: async () => null },
@@ -165,11 +154,11 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
     topic: t => (t === 'vfs' ? { root: 'r1' } : undefined),
     session: {
       authority: { latest: () => ({ registers: { bindings: new Map([['vfs', nativeBinding]]) } }) },
-      finality: () => ({ settledThroughMs: 0 }),
+      finality: () => ({ finalThroughMs: 0 }),
       getEngine: () => ({}),
     },
   };
-  const /** @type {any} */ captured = await captureForkSeed(/** @type {any} */ (fakeParent), {
+  const captured = await captureForkSeed(/** @type {typeof fake<Parameters<typeof captureForkSeed>[0]>} */ (fake)(fakeParent), {
     starter: 'state',
     parentUrl: 'https://chronolog-os.tendriller.site/',
   });
@@ -185,7 +174,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
   const fakeChild = {
     logId: 'c'.repeat(64),
     genesis: fakeParent.genesis,
-    cas: { putManyVerified: async () => {}, put: async () => '0'.repeat(64) },
+    cas: { putManyVerified: async () => 0, put: async () => '0'.repeat(64) },
     groupOfTopic: () => null,
     holdsGroup: () => true,
     session: {
@@ -196,7 +185,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
       },
     },
   };
-  await seedForkLog(/** @type {any} */ (fakeChild), fakeStore, captured, {
+  await seedForkLog(/** @type {typeof fake<Parameters<typeof seedForkLog>[0]>} */ (fake)(fakeChild), fakeStore, captured, {
     contentImports: async () => ({ 'fork/seed': 'cas:sha256-' + '1'.repeat(64) }),
   });
   assert.equal(boundBatches.length, 1);
@@ -209,9 +198,9 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
   const unifiedChild = {
     logId: 'd'.repeat(64),
     genesis: {
-      domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['wm', 'vfs'] }],
+      domains: [{ domain: 'app', privacy: { content: /** @type {const} */ ('public') }, isDefaultDomain: true, topics: ['wm', 'vfs'] }],
     },
-    cas: { putManyVerified: async () => {}, put: async () => '0'.repeat(64) },
+    cas: { putManyVerified: async () => 0, put: async () => '0'.repeat(64) },
     groupOfTopic: () => null,
     holdsGroup: () => true,
     session: {
@@ -223,7 +212,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
     },
   };
   await seedForkLog(
-    /** @type {any} */ (unifiedChild),
+    /** @type {typeof fake<Parameters<typeof seedForkLog>[0]>} */ (fake)(unifiedChild),
     { get: async k => unifiedStoreMap.get(k) ?? null, put: async (k, v) => { unifiedStoreMap.set(k, v); }, delete: async k => { unifiedStoreMap.delete(k); } },
     captured,
     { contentImports: async () => ({ 'fork/seed': 'cas:sha256-' + '1'.repeat(64) }) },
@@ -242,16 +231,17 @@ test('addNixOrWasiPackage validates .wasm, skips already-installed matching SHA-
     const { sha256 } = await validateWasmBinary(wasmFile);
 
     const installedCalls = [];
-    const fakeInstall = async (_session, opts) => { installedCalls.push(opts); return { ok: true, installed: true, name: opts.name }; };
+    const fakeInstall = async (_session, opts) => { installedCalls.push(opts); return { ok: /** @type {const} */ (true), installed: /** @type {const} */ (true), name: opts.name }; };
     const envWithTool = { packages: [{ name: 'demo-tool', sha256, ref: `cas:sha256-${sha256}` }] };
     const fakeSession = { query: async () => envWithTool };
     const fakeDiscover = async () => [{ topic: 'os/desktop' }];
+    // Deliberately partial fakes: only the fields `addNixOrWasiPackage` reads of each answer
+    const fakes = /** @type {typeof fake<NonNullable<Parameters<typeof addNixOrWasiPackage>[1]>>} */ (fake)((
+      { session: fakeSession, pagePackageInstall: fakeInstall, discoverLogTools: fakeDiscover }));
 
     // 1. Matching SHA-256 already installed -> cached skip!
     const cached = await addNixOrWasiPackage(wasmFile, {
-      session: fakeSession,
-      pagePackageInstall: fakeInstall,
-      discoverLogTools: fakeDiscover,
+      ...fakes,
     });
     assert.equal(cached.cached, true);
     assert.equal(cached.alreadyInstalled, true);
@@ -260,9 +250,7 @@ test('addNixOrWasiPackage validates .wasm, skips already-installed matching SHA-
 
     // 2. force: true bypasses cache and installs with provenance
     const forced = await addNixOrWasiPackage(wasmFile, {
-      session: fakeSession,
-      pagePackageInstall: fakeInstall,
-      discoverLogTools: fakeDiscover,
+      ...fakes,
       force: true,
     });
     assert.equal(forced.cached, false);

@@ -16,6 +16,51 @@
 // connections: the mesh links each session on its own (`peers.list()` has one entry per session).
 // A handle names both (`peerId`, `peerSession`); a call or a transfer addresses the session it
 // talks to (the one whose presence is in the call), while a view shows the device once.
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
+/** @typedef {import('./ice-policy.mjs').IceAnswer} IceAnswer */
+/** @typedef {import('./ice-policy.mjs').IcePolicy} IcePolicy */
+/** @typedef {import('./ice-policy.mjs').IcePolicyStatus} IcePolicyStatus */
+/** @typedef {import('@chronolog/peer-session/webrtc').ApplicationWorkerEndpoint} ApplicationWorkerEndpoint */
+/** @typedef {import('@chronolog/peer-session/webrtc').LogPeerConnection} LogPeerConnection */
+/** @typedef {Awaited<ReturnType<LogApplicationSession['peers']['connect']>>} LogPeerLinkConnection */
+/** @typedef {{ complete(answerToken: string): Promise<LogPeerLinkConnection>, cancel(): Promise<void> }} PendingManualPeerOffer An offer of `createManualPeerOffer` waiting for its answer. */
+/** @typedef {{ readonly peer?: string, readonly ttlMs?: number }} ManualOfferInput */
+/**
+ * Links held beside the mesh's neighbourhood until released (each hold counts), each to one session of `peer`.
+ * @typedef {object} PeerHolds
+ * @property {(peer: string, session: string) => Promise<void>} hold
+ * @property {(peer: string, session: string) => void} release
+ * @property {() => readonly { readonly peer: string, readonly session: string }[]} held
+ * @property {() => void} close
+ */
+/**
+ * A link held natively: Werift media, `app:*` data channels and the live lane.
+ * @typedef {object} NativeLogPeerHandle
+ * @property {string} peerId
+ * @property {string} peerSession The session of `peerId` this link goes to (a device's tabs and processes are linked each on its own).
+ * @property {string} connectionId
+ * @property {'direct'} transportKind
+ * @property {LogPeerConnection['session']['media']} media
+ * @property {LogPeerConnection['session']['streams']} streams
+ * @property {LogPeerConnection['live']} live
+ * @property {AbortSignal} signal
+ */
+/** @typedef {{ readonly type: 'connected' | 'disconnected', readonly peer: NativeLogPeerHandle }} NativePeerEvent */
+/**
+ * The page's direct peers for a native session (`owner.rtc` of `openNativePage`).
+ * @typedef {object} NativePeerHandles
+ * @property {() => readonly NativeLogPeerHandle[]} peers
+ * @property {(peerId: string, peerSession: string) => NativeLogPeerHandle | undefined} getPeer The link to `peerSession` of `peerId`.
+ * @property {(listener: (event: NativePeerEvent) => void) => () => void} onPeer
+ * @property {(peerId: string, peerSession: string) => Promise<void>} connect
+ * @property {(peerId: string, peerSession: string) => void} release
+ * @property {() => Promise<IcePolicyStatus | null>} ice
+ * @property {() => Promise<RTCConfiguration>} iceConfiguration
+ * @property {(listener: (status: IcePolicyStatus) => void) => () => void} onIce
+ * @property {() => void} close
+ */
+
 export { createIcePolicy, pageIceFetch, parseIceAnswer, ICE_REFRESH_MARGIN_MS, ICE_RETRY_MS } from './ice-policy.mjs';
 
 const invalidPeer = () => Object.assign(Error('Expected a peer device key'), { code: 'LOG_RTC_PEER_INVALID' });
@@ -23,8 +68,8 @@ const invalidSession = () => Object.assign(Error('Expected a peer session id'), 
 const PEER_KEY = /^[0-9a-f]{64,4000}$/u;
 const SESSION = /^[0-9a-f]{32}$/u;
 /** One session of a device: a link always names the session it is for. */
-const memberKey = (peer, session) => `${peer}:${session}`;
-const sessionArg = session => {
+const memberKey = (/** @type {string} */ peer, /** @type {string} */ session) => `${peer}:${session}`;
+const sessionArg = (/** @type {unknown} */ session) => {
   if (typeof session !== 'string' || !SESSION.test(session)) throw invalidSession();
   return session;
 };
@@ -34,11 +79,14 @@ const sessionArg = session => {
  * neighbourhood until released: `hold(peer, session)` resolves once the link to that session of
  * `peer` is open; `release(peer, session)` drops one
  * hold (each hold counts).
+ * @param {LogApplicationSession} app
+ * @returns {PeerHolds}
  */
 export function peerHolds(app) {
-  const holds = new Map(); // memberKey -> { peer, session, count, stop }
+  /** @type {Map<string, { readonly peer: string, readonly session: string, count: number, readonly stop: AbortController }>} */
+  const holds = new Map(); // by memberKey
   return Object.freeze({
-    async hold(peer, session) {
+    async hold(/** @type {string} */ peer, /** @type {string} */ session) {
       if (typeof peer !== 'string' || !PEER_KEY.test(peer)) throw invalidPeer();
       const only = sessionArg(session);
       const key = memberKey(peer, only);
@@ -52,7 +100,7 @@ export function peerHolds(app) {
         throw error;
       }
     },
-    release(peer, session) {
+    release(/** @type {string} */ peer, /** @type {string} */ session) {
       let key;
       try { key = memberKey(peer, sessionArg(session)); } catch { return; }
       const held = holds.get(key);
@@ -64,24 +112,30 @@ export function peerHolds(app) {
   });
 }
 
+/**
+ * @param {LogApplicationSession} app
+ * @param {{ ice: IcePolicy, endpoint: ApplicationWorkerEndpoint | null }} options
+ */
 function createManualPeerManager(app, { ice, endpoint }) {
-  const offers = new Map(); // offerId -> PendingManualPeerOffer
+  /** @type {Map<string, PendingManualPeerOffer>} */
+  const offers = new Map(); // by offerId
+  /** @type {Set<() => Promise<void>>} */
   const detaches = new Set();
   let offerSeq = 0;
-  let rtcPromise = null;
+  let /** @type {Promise<typeof import('@chronolog/peer-session/webrtc')> | null} */ rtcPromise = null;
   const loadRtc = () => (rtcPromise ??= import('@chronolog/peer-session/webrtc').catch(err => { rtcPromise = null; throw err; }));
   const requireEndpoint = () => {
     if (!endpoint) throw Object.assign(Error('WebRTC endpoint unavailable in this tab.'), { code: 'LOG_RTC_UNAVAILABLE' });
     return endpoint;
   };
-  const attach = conn => { detaches.add(app.peers.attach(conn)); };
+  const attach = (/** @type {LogPeerLinkConnection} */ conn) => { detaches.add(app.peers.attach(conn)); };
   const iceOption = async () => {
     const configuration = await ice?.ice?.().catch(() => undefined);
     return configuration ? { configuration } : {};
   };
 
   return Object.freeze({
-    async offer(options = {}) {
+    async offer(/** @type {ManualOfferInput} */ options = {}) {
       const { createManualPeerOffer } = await loadRtc();
       const pending = await createManualPeerOffer(app, {
         endpoint: requireEndpoint(),
@@ -93,7 +147,7 @@ function createManualPeerManager(app, { ice, endpoint }) {
       offers.set(offerId, pending);
       return { offerId, token: pending.token, expiresAtMs: pending.expiresAtMs };
     },
-    async complete(offerId, answerToken) {
+    async complete(/** @type {string} */ offerId, /** @type {string} */ answerToken) {
       const pending = offers.get(offerId);
       if (!pending) throw Object.assign(Error('Manual WebRTC offer not found or expired.'), { code: 'LOG_RTC_MANUAL_UNKNOWN_OFFER' });
       offers.delete(offerId);
@@ -101,14 +155,14 @@ function createManualPeerManager(app, { ice, endpoint }) {
       attach(conn);
       return { peer: conn.peer, peerSession: conn.peerSession };
     },
-    async cancel(offerId) {
+    async cancel(/** @type {string} */ offerId) {
       const pending = offers.get(offerId);
       if (!pending) return false;
       offers.delete(offerId);
       await pending.cancel().catch(() => {});
       return true;
     },
-    async accept(offerToken, options = {}) {
+    async accept(/** @type {string} */ offerToken, /** @type {Pick<ManualOfferInput, 'ttlMs'>} */ options = {}) {
       const { acceptManualPeerOffer } = await loadRtc();
       const answered = await acceptManualPeerOffer(app, String(offerToken ?? '').trim(), {
         endpoint: requireEndpoint(),
@@ -138,22 +192,24 @@ function createManualPeerManager(app, { ice, endpoint }) {
  * - `peers.manualOffer` / `peers.manualAccept` / `peers.manualComplete` / `peers.manualCancel`:
  *   serverless out-of-band WebRTC handshakes (`clrtc1.*` tokens) pinned into `app.peers`.
  * Which peers are linked comes with the session itself (`session.peers`).
+ * @param {LogApplicationSession} app
+ * @param {{ ice: IcePolicy, endpoint?: ApplicationWorkerEndpoint | null }} options `endpoint`: the page's tab-side link endpoint, when the tab holds the connections.
  */
-export function logPeerExtensions(app, /** @type {{ ice?: any, endpoint?: any }} */ { ice, endpoint = null } = {}) {
+export function logPeerExtensions(app, { ice, endpoint = null }) {
   const holds = peerHolds(app);
   const manual = createManualPeerManager(app, { ice, endpoint });
   return {
     methods: {
-      'peers.connect': async (peer, session) => { await holds.hold(peer, session); return true; },
-      'peers.release': (peer, session) => { holds.release(peer, session); return true; },
+      'peers.connect': async (/** @type {string} */ peer, /** @type {string} */ session) => { await holds.hold(peer, session); return true; },
+      'peers.release': (/** @type {string} */ peer, /** @type {string} */ session) => { holds.release(peer, session); return true; },
       'peers.ice': () => ice.status(),
       'peers.iceConfiguration': () => ice.ice(),
-      'peers.manualOffer': options => manual.offer(options),
-      'peers.manualComplete': (offerId, answerToken) => manual.complete(offerId, answerToken),
-      'peers.manualCancel': offerId => manual.cancel(offerId),
-      'peers.manualAccept': (offerToken, options) => manual.accept(offerToken, options),
+      'peers.manualOffer': (/** @type {ManualOfferInput | undefined} */ options) => manual.offer(options),
+      'peers.manualComplete': (/** @type {string} */ offerId, /** @type {string} */ answerToken) => manual.complete(offerId, answerToken),
+      'peers.manualCancel': (/** @type {string} */ offerId) => manual.cancel(offerId),
+      'peers.manualAccept': (/** @type {string} */ offerToken, /** @type {ManualOfferInput | undefined} */ options) => manual.accept(offerToken, options),
     },
-    access: {
+    access: /** @type {OwnerAccess} */ ({
       'peers.connect': 'read',
       'peers.release': 'read',
       'peers.ice': 'read',
@@ -162,8 +218,8 @@ export function logPeerExtensions(app, /** @type {{ ice?: any, endpoint?: any }}
       'peers.manualComplete': 'read',
       'peers.manualCancel': 'read',
       'peers.manualAccept': 'read',
-    },
-    subscribe: emit => ice.onChange(status => emit({ topic: 'peers.ice', status })),
+    }),
+    subscribe: (/** @type {(notice: { readonly topic: 'peers.ice', readonly status: IcePolicyStatus }) => void} */ emit) => ice.onChange(status => emit({ topic: 'peers.ice', status })),
     close: () => {
       holds.close();
       manual.close();
@@ -176,23 +232,28 @@ export function logPeerExtensions(app, /** @type {{ ice?: any, endpoint?: any }}
  * links with their Werift media, `app:*` streams and live lanes (`peers()`, `getPeer(peer,
  * session)`, `onPeer`; one handle per linked session), `connect(peer, session)` /
  * `release(peer, session)` to hold a link beside the neighbourhood, and the ICE status.
+ * @param {LogApplicationSession} app
+ * @param {{ ice?: IcePolicy }} [options]
+ * @returns {NativePeerHandles}
  */
-export function nativePeerHandles(app, /** @type {{ ice?: any }} */ { ice } = {}) {
+export function nativePeerHandles(app, { ice } = {}) {
   const holds = peerHolds(app);
-  const handles = new Map(); // memberKey -> handle of that session's current connection
+  /** @type {Map<string, NativeLogPeerHandle>} */
+  const handles = new Map(); // by memberKey: that session's current connection
+  /** @type {Set<(event: NativePeerEvent) => void>} */
   const listeners = new Set();
   let counter = 0;
-  const handleOf = (peer, session, connection) => Object.freeze({
+  const handleOf = (/** @type {string} */ peer, /** @type {string} */ session, /** @type {LogPeerConnection} */ connection) => Object.freeze({
     peerId: peer,
     peerSession: session,
     connectionId: `link-${++counter}`,
-    transportKind: 'direct',
+    transportKind: /** @type {const} */ ('direct'),
     media: connection.session.media,
     streams: connection.session.streams,
     live: connection.live,
     signal: connection.signal,
   });
-  const emit = (type, peer) => { for (const listener of [...listeners]) { try { listener({ type, peer }); } catch { /* Observers are isolated. */ } } };
+  const emit = (/** @type {NativePeerEvent['type']} */ type, /** @type {NativeLogPeerHandle} */ peer) => { for (const listener of [...listeners]) { try { listener({ type, peer }); } catch { /* Observers are isolated. */ } } };
   const sync = () => {
     const linked = new Map(app.peers.list().map(info => [memberKey(info.peer, info.session), info]));
     for (const [key, handle] of handles) {
@@ -201,7 +262,8 @@ export function nativePeerHandles(app, /** @type {{ ice?: any }} */ { ice } = {}
     }
     for (const [key, info] of linked) {
       if (handles.has(key)) continue;
-      const connection = app.peers.connection(info.peer, info.session);
+      // Natively every link is a WebRTC connection this process holds, with its media and streams
+      const connection = /** @type {LogPeerConnection | undefined} */ (app.peers.connection(info.peer, info.session));
       if (!connection?.session) continue;
       const handle = handleOf(info.peer, info.session, connection);
       handles.set(key, handle);
@@ -209,7 +271,7 @@ export function nativePeerHandles(app, /** @type {{ ice?: any }} */ { ice } = {}
     }
   };
   /** The handle of `session` of `peer`. */
-  const getPeer = (peer, session) => handles.get(memberKey(peer, session));
+  const getPeer = (/** @type {string} */ peer, /** @type {string} */ session) => handles.get(memberKey(peer, session));
   const stop = app.peers.onChange(sync);
   sync();
   return Object.freeze({

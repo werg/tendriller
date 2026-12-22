@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import {
   canonicalizeBroadcastPayload,
@@ -18,7 +19,7 @@ import { hexToBytes, signBytes } from '../signatures.mjs';
 
 test('ML-DSA-65 broadcast signing and verification succeeds and rejects tampering, wrong issuer, or unknown key', async () => {
   const { kid, publicKey, privateKey } = await generateBroadcastKeyPair();
-  /** @type {any} */
+  /** @type {import('../broadcasts.mjs').BroadcastPayload} */
   const payload = {
     schema_version: 1,
     id: 'bc_' + 'a'.repeat(26),
@@ -101,8 +102,8 @@ test('ML-DSA-65 broadcast signing and verification succeeds and rejects tamperin
 
 test('broadcast signatures bind their purpose and retain the payload that was signed', async () => {
   const { publicKey, privateKey } = await generateBroadcastKeyPair();
-  /** @type {any} */
-  const payload = { schema_version: 1, id: 'bc_' + 'b'.repeat(26), seq: 1, issuer: 'https://tendriller.dev', title: 'Signed title' };
+  /** @type {import('../broadcasts.mjs').BroadcastPayload} */
+  const payload = fake({ schema_version: 1, id: 'bc_' + 'b'.repeat(26), seq: 1, issuer: 'https://tendriller.dev', title: 'Signed title' });
   const signed = await signBroadcastPayload(payload, privateKey);
   payload.title = 'Later mutation';
   assert.equal(signed.payload.title, 'Signed title');
@@ -127,7 +128,7 @@ test('semver comparisons and version constraints handle prereleases and compound
 });
 
 test('evaluateBroadcastMatch filters by audience, packages, runtime ids, published_before, agentless_only, and expiry', () => {
-  /** @type {any} */
+  /** @type {import('../broadcasts.mjs').BroadcastPayload} */
   const base = {
     schema_version: 1,
     id: 'bc_' + 'b'.repeat(26),
@@ -155,6 +156,7 @@ test('evaluateBroadcastMatch filters by audience, packages, runtime ids, publish
   assert.equal(matchesBroadcast(base, { audience: 'page_all', versions: { chronolog: '0.4.9' }, now: 2000 }), false);
   assert.equal(matchesBroadcast(base, { audience: 'agents', versions: { chronolog: '0.4.9' }, now: 6000 }), false);
 
+  /** @type {import('../broadcasts.mjs').BroadcastPayload} */
   const pageNotice = {
     ...base,
     audiences: ['page_owners'],

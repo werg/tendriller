@@ -5,7 +5,7 @@
 
 const HEX_SHA256 = /^[0-9a-f]{64}$/u;
 
-async function normalizeInputBytes(input, fallbackType = 'application/octet-stream') {
+async function normalizeInputBytes(/** @type {unknown} */ input, fallbackType = 'application/octet-stream') {
   if (input instanceof Uint8Array) return { bytes: input, mediaType: fallbackType, name: null };
   if (ArrayBuffer.isView(input)) {
     return { bytes: new Uint8Array(input.buffer, input.byteOffset, input.byteLength), mediaType: fallbackType, name: null };
@@ -21,12 +21,24 @@ async function normalizeInputBytes(input, fallbackType = 'application/octet-stre
   throw Object.assign(new TypeError('Expected Uint8Array, ArrayBuffer, Blob, or File'), { code: 'MEDIA_INPUT_INVALID' });
 }
 
+/** @typedef {import('@chronolog/peer-session').LogApplicationSession} LogApplicationSession */
+/** @typedef {LogApplicationSession['content']} SessionContent */
+/**
+ * A session, or a page's attachment, as far as media uses it; what it lacks is checked at use.
+ * @typedef {object} MediaSession
+ * @property {Partial<SessionContent>} [content]
+ * @property {{ call(method: string, args: unknown[]): Promise<unknown> }} [extensions]
+ */
+/** What a put answers: keep it in app state. @typedef {{ v: 1, visibility: 'public' | 'private', mediaType: string, bytes: number, name?: string, ref: Awaited<ReturnType<SessionContent['put']>> }} MediaRef */
+/** A `MediaRef`, a raw blob reference, or a 64-hex SHA-256 hash. @typedef {MediaRef | Awaited<ReturnType<SessionContent['put']>> | string} MediaTarget */
+
 /**
  * Store media bytes on the page log (`session.content.put`): on this device now, on the log
- * service at the next sync. Returns a compact JSON-serializable `MediaRef` safe to keep in app state.
- * @param {any} session
- * @param {any} input
- * @param {{ visibility?: any, deduplicate?: boolean, mediaType?: any, name?: any, pin?: boolean, group?: any, signal?: AbortSignal }} [options]
+ * service at the next sync. Without `visibility` or `group` it is as open as the page. Returns a compact JSON-serializable `MediaRef` safe to keep in app state.
+ * @param {MediaSession | null | undefined} session
+ * @param {Uint8Array | ArrayBufferView | ArrayBuffer | Blob} input
+ * @param {{ visibility?: 'public' | 'private', deduplicate?: boolean, mediaType?: string, name?: string, pin?: boolean, group?: string, signal?: AbortSignal }} [options]
+ * @returns {Promise<Readonly<MediaRef>>}
  */
 export async function putMedia(session, input, {
   visibility,
@@ -40,12 +52,11 @@ export async function putMedia(session, input, {
   if (typeof session?.content?.put !== 'function') {
     throw Object.assign(new Error('Session does not expose session.content.put'), { code: 'CONTENT_UNSUPPORTED' });
   }
-  const effectiveVisibility = visibility ?? (session?.genesis?.privateLog === false ? 'public' : 'private');
   const normalized = await normalizeInputBytes(input, mediaType ?? 'application/octet-stream');
   const effectiveType = mediaType || normalized.mediaType || 'application/octet-stream';
   const effectiveName = name ?? normalized.name ?? undefined;
-  const ref = await session.content.put(normalized.bytes, {
-    visibility: effectiveVisibility,
+  const ref = await session.content.put(/** @type {Parameters<SessionContent['put']>[0]} */ (normalized.bytes), {
+    ...(visibility ? { visibility } : {}),
     ...(group ? { group } : {}),
     deduplicate,
     mediaType: effectiveType,
@@ -56,7 +67,8 @@ export async function putMedia(session, input, {
   }
   return Object.freeze({
     v: 1,
-    visibility: effectiveVisibility,
+    // A public reference says so; a private one names the key epoch that sealed it instead
+    visibility: 'visibility' in ref ? ref.visibility : 'private',
     mediaType: effectiveType,
     bytes: normalized.bytes.byteLength,
     ...(effectiveName ? { name: effectiveName } : {}),
@@ -64,33 +76,58 @@ export async function putMedia(session, input, {
   });
 }
 
-const targetOf = mediaRefOrTarget => (mediaRefOrTarget?.v === 1 && mediaRefOrTarget.ref ? mediaRefOrTarget.ref : mediaRefOrTarget);
+const targetOf = (/** @type {MediaTarget} */ mediaRefOrTarget) => {
+  const ref = /** @type {Partial<MediaRef>} */ (mediaRefOrTarget);
+  return /** @type {Exclude<MediaTarget, MediaRef>} */ (ref?.v === 1 && ref.ref ? ref.ref : mediaRefOrTarget);
+};
+
+/** A page session's `content.*` extensions. @typedef {Required<Pick<MediaSession, 'extensions'>>} ExtensionSession */
 
 /**
  * Where a `MediaRef` stands on the page log: `available`, `saved-locally` (upload waiting),
  * `storage-full`, `access-required` or `unconfirmed` (the owner's `content.status`).
+ *
+ * @param {MediaSession} session
+ * @param {MediaTarget} mediaRefOrTarget
+ * @returns {Promise<string>}
  */
 export async function mediaStatus(session, mediaRefOrTarget) {
-  try { return await session.extensions.call('content.status', [targetOf(mediaRefOrTarget)]); }
+  try { return /** @type {string} */ (await /** @type {ExtensionSession} */ (session).extensions.call('content.status', [targetOf(mediaRefOrTarget)])); }
   catch { return 'unconfirmed'; }
 }
 
-/** Sync with the page log now, so waiting uploads go again; answers the item's new status. */
+/**
+ * Sync with the page log now, so waiting uploads go again; answers the item's new status.
+ * @param {MediaSession} session
+ * @param {MediaTarget} mediaRefOrTarget
+ */
 export async function retryMedia(session, mediaRefOrTarget) {
-  return session.extensions.call('content.retry', [targetOf(mediaRefOrTarget)]);
+  return /** @type {ExtensionSession} */ (session).extensions.call('content.retry', [targetOf(mediaRefOrTarget)]);
 }
 
-/** Stop keeping a media item on this device (after the app removed its reference). */
+/**
+ * Stop keeping a media item on this device (after the app removed its reference).
+ * @param {MediaSession} session
+ * @param {MediaTarget} mediaRefOrTarget
+ */
 export async function releaseMedia(session, mediaRefOrTarget) {
-  return session.extensions.call('content.release', [targetOf(mediaRefOrTarget)]);
+  return /** @type {ExtensionSession} */ (session).extensions.call('content.release', [targetOf(mediaRefOrTarget)]);
 }
 
-/** Pin a media reference in the local content cache so LRU pruning never evicts it (in-process sessions; attached owners keep their own cache policy). */
+/**
+ * Pin a media reference in the local content cache so LRU pruning never evicts it (in-process sessions; attached owners keep their own cache policy).
+ * @param {{ content: Pick<SessionContent, 'pin'> }} session
+ * @param {MediaTarget} mediaRefOrTarget
+ */
 export function pinMedia(session, mediaRefOrTarget) {
   return session.content.pin(targetOf(mediaRefOrTarget));
 }
 
-/** Unpin a previously pinned media reference. */
+/**
+ * Unpin a previously pinned media reference.
+ * @param {{ content: Pick<SessionContent, 'unpin'> }} session
+ * @param {MediaTarget} mediaRefOrTarget
+ */
 export function unpinMedia(session, mediaRefOrTarget) {
   return session.content.unpin(targetOf(mediaRefOrTarget));
 }
@@ -98,8 +135,8 @@ export function unpinMedia(session, mediaRefOrTarget) {
 /**
  * Resolve a `MediaRef`, raw `BlobReference`, or 64-hex SHA-256 hash into verified bytes,
  * from this device first and from the page's log service on a miss.
- * @param {any} session
- * @param {any} mediaRefOrTarget
+ * @param {MediaSession | null | undefined} session
+ * @param {MediaTarget} mediaRefOrTarget
  * @param {{ signal?: AbortSignal, cache?: boolean }} [options]
  */
 export async function getMediaBytes(session, mediaRefOrTarget, { signal, cache = true } = {}) {
@@ -116,8 +153,9 @@ export async function getMediaBytes(session, mediaRefOrTarget, { signal, cache =
   });
 }
 
-function mediaCacheKey(mediaRef) {
-  const ref = mediaRef?.v === 1 ? mediaRef.ref : mediaRef;
+function mediaCacheKey(/** @type {MediaTarget} */ mediaRef) {
+  const whole = /** @type {Partial<MediaRef>} */ (mediaRef);
+  const ref = /** @type {{ hash?: string, id?: string } | string} */ (whole?.v === 1 ? whole.ref : mediaRef);
   if (typeof ref === 'string') return ref;
   if (ref && typeof ref === 'object') return String(ref.hash ?? ref.id ?? JSON.stringify(ref));
   return String(ref);
@@ -127,6 +165,10 @@ function mediaCacheKey(mediaRef) {
  * Run `load` once, when `element` comes within `rootMargin` of the screen: a list renders every
  * card, and each card fetches its media only when someone scrolls to it. Without
  * IntersectionObserver it loads at once. Returns `stop()`.
+ *
+ * @param {Element | null | undefined} element
+ * @param {() => unknown} load
+ * @param {{ rootMargin?: string }} [options]
  */
 export function whenNearScreen(element, load, { rootMargin = '200px' } = {}) {
   let done = false;
@@ -142,20 +184,24 @@ export function whenNearScreen(element, load, { rootMargin = '200px' } = {}) {
 /**
  * Managed LRU cache of `blob:` ObjectURLs backed by lazy `getMediaBytes`, ensuring
  * ObjectURLs are deterministically revoked on eviction or component teardown.
+ *
+ * @param {MediaSession | null | undefined} session
+ * @param {{ maxEntries?: number }} [options]
  */
 export function createMediaUrlCache(session, { maxEntries = 64 } = {}) {
   const cap = Math.max(1, Math.min(512, Number(maxEntries) || 64));
-  const urls = new Map();
-  const inflight = new Map();
+  const urls = /** @type {Map<string, string>} */ (new Map());
+  const inflight = /** @type {Map<string, Promise<string | null>>} */ (new Map());
   let closed = false;
 
-  const revokeUrl = url => {
+  const revokeUrl = (/** @type {string} */ url) => {
     try { URL.revokeObjectURL(url); } catch {}
   };
 
   /**
-   * @param {any} mediaRef
+   * @param {MediaTarget} mediaRef
    * @param {{ signal?: AbortSignal }} [options]
+   * @returns {Promise<string | null>} a `blob:` URL, or null when no one has the bytes
    */
   async function resolve(mediaRef, { signal } = {}) {
     if (closed) throw Object.assign(new Error('Media cache closed'), { code: 'MEDIA_CACHE_CLOSED' });
@@ -166,15 +212,17 @@ export function createMediaUrlCache(session, { maxEntries = 64 } = {}) {
       urls.set(key, existing);
       return existing;
     }
-    if (inflight.has(key)) return inflight.get(key);
+    const loading = inflight.get(key);
+    if (loading) return loading;
     const promise = (async () => {
       const bytes = await getMediaBytes(session, mediaRef, { signal });
       if (bytes === null || closed) return null;
-      const mime = mediaRef?.mediaType || mediaRef?.ref?.mediaType || 'application/octet-stream';
-      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      const typed = /** @type {{ mediaType?: string, ref?: { mediaType?: string } }} */ (mediaRef);
+      const mime = typed?.mediaType || typed?.ref?.mediaType || 'application/octet-stream';
+      const url = URL.createObjectURL(new Blob([/** @type {Uint8Array<ArrayBuffer>} */ (bytes)], { type: mime }));
       if (closed) { revokeUrl(url); return null; }
       while (urls.size >= cap) {
-        const oldestKey = urls.keys().next().value;
+        const oldestKey = /** @type {string} a full cache has a first */ (urls.keys().next().value);
         const oldestUrl = urls.get(oldestKey);
         urls.delete(oldestKey);
         if (oldestUrl) revokeUrl(oldestUrl);
@@ -201,7 +249,7 @@ export function createMediaUrlCache(session, { maxEntries = 64 } = {}) {
 
 /**
  * Lightweight accessible attachment/media gallery widget using `putMedia` and `createMediaUrlCache`.
- * @param {{ root?: any, session?: any, refs?: any[], onUpload?: any, onRemove?: any, accept?: string, visibility?: any }} [options]
+ * @param {{ root?: Element | null, session?: MediaSession | null, refs?: readonly MediaRef[], onUpload?: (ref: Readonly<MediaRef>) => unknown, onRemove?: (ref: MediaRef) => unknown, accept?: string, visibility?: 'public' | 'private' }} [options]
  */
 export function mountMediaGallery({
   root,
@@ -213,6 +261,7 @@ export function mountMediaGallery({
   visibility,
 } = {}) {
   if (!root || !session) return { update() {}, destroy() {} };
+  const page = session;
   const cache = createMediaUrlCache(session);
   const wrap = document.createElement('section');
   wrap.className = 'tm-gallery';
@@ -236,20 +285,20 @@ export function mountMediaGallery({
       status.textContent = `Saved ${file.name} on this device.`;
       await onUpload?.(mediaRef);
     } catch (err) {
-      status.textContent = `Upload failed: ${err?.message ?? String(err)}`;
+      status.textContent = `Upload failed: ${/** @type {Error} */ (err)?.message ?? String(err)}`;
     } finally {
       input.value = '';
     }
   });
 
   let revision = 0;
-  const timers = new Set();
+  const timers = /** @type {Set<ReturnType<typeof setTimeout>>} */ (new Set());
   function stopStatusUpdates() {
     revision++;
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
   }
-  async function render(nextRefs) {
+  async function render(/** @type {readonly MediaRef[] | null | undefined} */ nextRefs) {
     stopStatusUpdates();
     const currentRevision = revision;
     const items = Array.isArray(nextRefs) ? nextRefs : [];
@@ -262,18 +311,18 @@ export function mountMediaGallery({
       meta.textContent = ` · ${ref.visibility === 'private' ? 'Encrypted' : 'Public'} · ${Math.ceil((ref.bytes ?? 0) / 1024)} KiB`;
       {
         const size = Math.ceil((ref.bytes ?? 0) / 1024);
-        const label = { 'storage-full': 'Page storage is full · saved on this device', 'access-required': 'Upload needs write access · saved on this device', available: 'Ready for your other devices', 'saved-locally': 'Saved on this device · upload pending', unconfirmed: 'Availability unconfirmed' };
+        const label = /** @type {Record<string, string>} */ ({ 'storage-full': 'Page storage is full · saved on this device', 'access-required': 'Upload needs write access · saved on this device', available: 'Ready for your other devices', 'saved-locally': 'Saved on this device · upload pending', unconfirmed: 'Availability unconfirmed' });
         const retry = document.createElement('button');
         retry.type = 'button'; retry.textContent = 'Retry upload'; retry.hidden = true;
         retry.onclick = async () => {
           retry.disabled = true;
-          try { await retryMedia(session, ref); await refresh(); }
-          catch (error) { status.textContent = error.message; }
+          try { await retryMedia(page, ref); await refresh(); }
+          catch (error) { status.textContent = /** @type {Error} */ (error).message; }
           finally { retry.disabled = false; }
         };
         card.append(retry);
         async function refresh(delay = 1000) {
-          const value = await mediaStatus(session, ref);
+          const value = await mediaStatus(page, ref);
           if (currentRevision !== revision) return;
           meta.textContent = ` · ${label[value] ?? label.unconfirmed} · ${size} KiB`;
           retry.hidden = value !== 'storage-full' && value !== 'access-required';
@@ -312,7 +361,7 @@ export function mountMediaGallery({
           }
           loadBtn.hidden = true;
         } catch (err) {
-          preview.textContent = err?.message ?? String(err);
+          preview.textContent = /** @type {Error} */ (err)?.message ?? String(err);
           loadBtn.disabled = false;
           loadBtn.textContent = 'Retry';
         }
@@ -326,8 +375,8 @@ export function mountMediaGallery({
           rm.disabled = true;
           try {
             await onRemove(ref);
-            await releaseMedia(session, ref).catch(() => {});
-          } catch (error) { status.textContent = error.message; }
+            await releaseMedia(page, ref).catch(() => {});
+          } catch (error) { status.textContent = /** @type {Error} */ (error).message; }
           finally { rm.disabled = false; }
         };
         card.append(rm);

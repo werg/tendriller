@@ -6,16 +6,14 @@ import { createLiveView } from '@chronolog/peer-session';
 import { createOperationView } from '../../docs/tutorial/shared/helpers/operation-view.mjs';
 import { createReviewedInput } from '../../docs/tutorial/shared/helpers/reviewed-input.mjs';
 
-const deferred = () => {
-  let resolve, reject;
-  const promise = new Promise((a, b) => { resolve = a; reject = b; });
-  return { promise, resolve, reject };
-};
+const deferred = () => /** @type {PromiseWithResolvers<any>} any: a gate settled with whatever each test hands over */ (Promise.withResolvers());
+/** Derives from the captured read as this file's fake answers it. @param {object} captured */
+const read = captured => /** @type {{ query(): unknown }} */ (captured).query();
 const revision = (digest, sequence = 0) => ({ digest: `${digest}-${sequence}`, evidence: 'e'.repeat(32) });
 function fixture() {
   const lifetime = new AbortController(), statuses = new Set(), changes = new Set(), streams = new Set();
   let status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0 }, closedSessions = 0;
-  /** @type {any} a fake session whose reads and operations each test replaces */
+    /** @type {any} any: a deliberately partial session, whose reads and operations each test replaces */
   const session = { applicationId: 'app', signal: lifetime.signal, get status() { return status; },
     readView: async () => ({ applicationId: 'app', revision: revision('initial'), query: () => ['initial'], release() {} }),
     operations: { get: async () => null, retry: async () => { throw Error('OPERATION_UNKNOWN'); } },
@@ -45,7 +43,7 @@ function fixture() {
 test('live views coalesce late-operation invalidations and paint each coherent captured read in order', async () => {
   const f = fixture(), reads = [], painted = [];
   f.session.readView = () => { const next = deferred(); reads.push(next); return next.promise; };
-  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query()); view.subscribe(value => painted.push(value)); await tick();
+  const view = createLiveView(f.session, read); view.subscribe(value => painted.push(value)); await tick();
   f.change(); f.change();
   reads[0].resolve({ revision: revision('obsolete'), query: () => ['obsolete'], release() {} }); await tick();
   assert.equal(reads.length, 2, 'two invalidations during one read coalesce into one rederivation');
@@ -57,34 +55,33 @@ test('live views coalesce late-operation invalidations and paint each coherent c
 test('schema/query failure retains the last successful domain snapshot and does not close the authoring session', async () => {
   const f = fixture(), failures = []; let missing = false;
   f.session.readView = async () => ({ revision: revision(missing ? 'schema-dropped' : 'schema-present'), query() { if (missing) throw Error('no such table'); return ['row']; }, release() {} });
-  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query(), { onError: (/** @type {any} */ error) => failures.push(error.message) }); await tick(); const previous = view.snapshot;
-  missing = true; f.change(); await tick(); assert.equal(view.snapshot, previous); assert.match(/** @type {any} */ (view.error).message, /no such table/); assert.equal(f.session.status.canAuthor, true); assert.deepEqual(failures, ['no such table']); view.close();
+  const view = createLiveView(f.session, read, { onError: (/** @type {unknown} */ error) => failures.push(/** @type {Error} */ (error).message) }); await tick(); const previous = view.snapshot;
+  missing = true; f.change(); await tick(); assert.equal(view.snapshot, previous); assert.match(/** @type {Error} */ (view.error).message, /no such table/); assert.equal(f.session.status.canAuthor, true); assert.deepEqual(failures, ['no such table']); view.close();
 });
-test('operation facts revise materialization without conflating authenticated retention or finality', async () => {
-  const f = fixture(), retries = [], retained = deferred();
-  let inspection = { applicationId: 'app', author: 'signer', opId: 'proposal', operationId: 'original', stored: true, pending: null, materialized: { outcome: 'accepted', revision: revision('first') }, retained: [], finalized: false, excluded: false };
-  const operation = { inspect: async () => inspection, retained: () => retained.promise, finalized: async () => { throw Error('FINALITY_UNSUPPORTED'); } };
+test('operation facts revise materialization without conflating it with finality', async () => {
+  const f = fixture(), retries = [], folded = deferred();
+  let inspection = { applicationId: 'app', author: 'signer', opId: 'proposal', operationId: 'original', stored: true, pending: null, materialized: { outcome: 'accepted', revision: revision('first') }, finalized: false, excluded: false };
+  const operation = { inspect: async () => inspection, materialized: () => folded.promise, finalized: async () => { throw Error('FINALITY_UNSUPPORTED'); } };
   f.session.operations.get = async () => operation; f.session.operations.retry = async id => { retries.push(id); return operation; };
   const view = createOperationView(f.session, { operationId: 'original' }); await tick(); assert.equal(view.snapshot.inspection.stored, true); assert.equal(view.snapshot.status,'provisional');
   inspection = { ...inspection, materialized: { outcome: 'rejected', revision: revision('earlier-arrived'), rejectionCode: 'guard_changed' } }; f.change(); await tick();
   assert.equal(view.snapshot.inspection.materialized.outcome, 'rejected'); assert.equal(view.snapshot.inspection.finalized, false);
-  const waiting = view.waitFor('retained'); await tick(); assert.equal(view.snapshot.waitingFor, 'retained');
-  const evidence = [{ signer: 'peer' }]; inspection = { ...inspection, retained: evidence }; retained.resolve(evidence); assert.deepEqual(await waiting, evidence);
-  f.status({}); await tick(); assert.deepEqual(view.snapshot.inspection.retained, evidence, 'A retention-only notification must not wait for a new materialized snapshot');
+  const waiting = view.waitFor('materialized'); await tick(); assert.equal(view.snapshot.waitingFor, 'materialized');
+  folded.resolve(inspection.materialized); assert.deepEqual(await waiting, inspection.materialized);
+  await assert.rejects(view.waitFor(/** @type {any} any: a deliberately unknown fact */ ('retained')), /Choose one independent operation fact/);
   assert.equal(view.snapshot.inspection.materialized.outcome, 'rejected'); await assert.rejects(view.waitFor('finalized'), /FINALITY_UNSUPPORTED/);
   await view.retry(); assert.deepEqual(retries, ['original']); view.close(); await tick(); assert.equal(f.observers, 0); assert.equal(f.closedSessions, 0);
 });
-test('pure authenticated retention/finality notifications update an operation view without a new materialized revision or manual refresh', async () => {
-  const f=fixture();let state={applicationId:'app',operationId:'facts-only',opId:'p',stored:true,materialized:{outcome:'accepted',revision:revision('same')},retained:[],finalized:false,excluded:false};
+test('pure authenticated finality notifications update an operation view without a new materialized revision or manual refresh', async () => {
+  const f=fixture();let state={applicationId:'app',operationId:'facts-only',opId:'p',stored:true,materialized:{outcome:'accepted',revision:revision('same')},finalized:false,excluded:false};
   f.session.operations.get=async()=>({inspect:async()=>state});const painted=[];
   const view=createOperationView(f.session,{operationId:'facts-only',onChange:value=>painted.push(value)});await tick();
-  state={...state,retained:[{signer:'actual-peer'}]};f.status({});await tick();assert.equal(view.snapshot.inspection.retained.length,1);
   state={...state,finalized:true};f.status({});await tick();assert.equal(view.snapshot.inspection.finalized,true);assert.equal(view.snapshot.status,'accepted');assert.equal(view.snapshot.inspection.materialized.revision.digest,'same-0');
   view.close();await tick();const count=painted.length;f.status({});await tick();assert.equal(painted.length,count);assert.equal(f.observers,0);
 });
-test('an absent original operation cannot invent storage or retention', async () => {
+test('an absent original operation cannot invent storage or finality', async () => {
   const f = fixture(), view = createOperationView(f.session, { operationId: 'uncertain' }); await tick(); assert.equal(view.snapshot.inspection, null);
-  await assert.rejects(view.waitFor('retained'), /not locally visible/); await assert.rejects(view.retry(), /OPERATION_UNKNOWN/); view.close();
+  await assert.rejects(view.waitFor('finalized'), /not locally visible/); await assert.rejects(view.retry(), /OPERATION_UNKNOWN/); view.close();
 });
 
 test('retaking cancels analysis, rejects its stale result and preserves immutable evidence/context', async () => {
@@ -93,7 +90,7 @@ test('retaking cancels analysis, rejects its stale result and preserves immutabl
   const context = { task: { id: 'repair', version: 1 }, revision: revision('first', 1) };
   const blob = new Blob(['frame one'], { type: 'image/png' });
   const first = await controller.capture({ blob, context }); context.task.version = 99;
-  assert.equal(first.context.task.version, 1); assert.ok(Object.isFrozen(first.context.task));
+  assert.equal(/** @type {typeof context} */ (first.context).task.version, 1); assert.ok(Object.isFrozen(/** @type {typeof context} */ (first.context).task));
   assert.equal(first.sha256, createHash('sha256').update('frame one').digest('hex'));
   const analyzed = controller.analyze(), rejected = assert.rejects(analyzed, /superseded/);
   const second = await controller.capture({ blob: new Blob(['frame two']), context: { task: 'second' } });
@@ -155,9 +152,9 @@ test('capture enforces its byte budget and JSON boundaries before analysis or co
 for (const reason of ['cancel', 'timeout', 'view-close']) test(`bounded initial observation ${reason} does not own or close the signing session`, async () => {
   const f = fixture(), stop = new AbortController();
   f.session.readView = async () => new Promise(() => {});
-  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query());
+  const view = createLiveView(f.session, read);
   const waiting = view.ready({ signal: stop.signal, timeoutMs: reason === 'timeout' ? 20 : 1000 });
-  const rejected = assert.rejects(waiting, (/** @type {any} */ error) => reason === 'timeout' ? error.message === 'LIVE_VIEW_TIMEOUT' : reason === 'view-close' ? /closed/i.test(error.message) : error === stop.signal.reason);
+  const rejected = assert.rejects(waiting, (/** @type {import('./helpers/present.mjs').Thrown} */ error) => reason === 'timeout' ? error.message === 'LIVE_VIEW_TIMEOUT' : reason === 'view-close' ? /closed/i.test(error.message) : error === stop.signal.reason);
   if (reason === 'cancel') stop.abort(Error('caller cancelled'));
   if (reason === 'view-close') view.close();
   await rejected; view.close(); assert.equal(f.closedSessions, 0); assert.equal(f.observers, 0);
@@ -165,7 +162,7 @@ for (const reason of ['cancel', 'timeout', 'view-close']) test(`bounded initial 
 test('a late invalidation still rederives after the first coherent captured read satisfies initial observation', async () => {
   const f = fixture(), reads = [];
   f.session.readView = () => { const next = deferred(); reads.push(next); return next.promise; };
-  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query());
+  const view = createLiveView(f.session, read);
   const ready = view.ready({ timeoutMs: 1000 });
   await tick(); f.change(); reads[0].resolve({ revision: revision('obsolete'), query: () => ['old'], release() {} });
   assert.deepEqual(await ready, { revision: revision('obsolete'), value: ['old'] });
@@ -175,7 +172,7 @@ test('a late invalidation still rederives after the first coherent captured read
 });
 for (const failure of [Error('query unavailable'), null, undefined, 0]) test(`exact query failure ${String(failure)} stays a view error, not an authoring failure`, async () => {
   const f = fixture(), errors = []; f.session.readView = async () => ({ revision: revision('schema-changed'), query() { throw failure; }, release() {} });
-  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query(), { onError: value => errors.push(value) });
+  const view = createLiveView(f.session, read, { onError: value => errors.push(value) });
   await assert.rejects(view.ready({ timeoutMs: 100 }), error => Object.is(error, failure)); assert.equal(view.snapshot, null); assert.equal(f.session.status.canAuthor, true); assert.ok(errors.some(error => Object.is(error, failure))); view.close();
 });
 
@@ -204,7 +201,7 @@ test('closing queued operation views cancels their observers without late error 
   const views = Array.from({ length: 20 }, (_, i) => createOperationView(f.session, {
     operationId: String(i), observeSessionChanges: true, onError: error => errors.push(error),
   }));
-  await tick(); views.forEach(view => view.close()); gate.resolve();
+  await tick(); views.forEach(view => view.close()); gate.resolve(undefined);
   await tick(); await tick();
   assert.deepEqual(errors, []); assert.equal(f.observers, 0);
 });

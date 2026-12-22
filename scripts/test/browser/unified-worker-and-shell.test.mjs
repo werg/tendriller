@@ -21,7 +21,7 @@ import { ownedTempDir } from '../helpers/temp-dir.mjs';
 // 2. Private encrypted page with `worker-extensions.mjs` boots through the unified 2-line static
 //    `shell.mjs` (`/_tendril/sdk/kit-private-shell.mjs`), keeps extension code blind to the host,
 //    and loads `worker-extensions.mjs` inside the Worker after decrypting the release.
-// 3. Shared browser SDK assets (`kit-private-shell.mjs`, `kit-browser-os-setup.mjs`, `os-topic.mjs`)
+// 3. Shared browser SDK assets (`kit-private-shell.mjs`, `kit-browser-os-setup.mjs`)
 //    and `/_tendril/shared/roots` are served cleanly on the page origin.
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -199,23 +199,20 @@ document.getElementById('secret-out').textContent = res.echoed;
   }
 
   const sdkCheck = await pubTab.evaluate(async () => {
-    const [shell, browserOs, osTopic, roots] = await Promise.all([
+    const [shell, browserOs, roots] = await Promise.all([
       fetch('/_tendril/sdk/kit-private-shell.mjs'),
       fetch('/_tendril/sdk/kit-browser-os-setup.mjs'),
-      fetch('/_tendril/sdk/os-topic.mjs'),
       fetch('/_tendril/shared/roots'),
     ]);
     return {
       shellStatus: shell.status,
       browserOsStatus: browserOs.status,
-      osTopicStatus: osTopic.status,
       rootsStatus: roots.status,
       rootsJson: await roots.json(),
     };
   });
   assert.equal(sdkCheck.shellStatus, 200);
   assert.equal(sdkCheck.browserOsStatus, 200);
-  assert.equal(sdkCheck.osTopicStatus, 200);
   assert.equal(sdkCheck.rootsStatus, 200);
   assert.ok(Array.isArray(sdkCheck.rootsJson.images));
 

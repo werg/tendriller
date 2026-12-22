@@ -4,7 +4,15 @@ import { createObservationSource } from '../../docs/tutorial/shared/observation/
 import { mountObservations } from '../../docs/tutorial/shared/observation/panel.mjs';
 import { serveObservations } from '../../docs/tutorial/shared/observation/receiver.mjs';
 import { TOPICS, fresh } from '../../docs/tutorial/shared/observation/protocol.mjs';
+import { fake } from './helpers/fake.mjs';
 
+/** @typedef {import('../../docs/tutorial/shared/observation/panel.mjs').PageSession} PageSession */
+/** @typedef {import('../../docs/tutorial/shared/observation/browser.mjs').SourceOptions} SourceOptions */
+// The fakes below are partial: each holds what the observation helpers use.
+const asDocument = (/** @type {unknown} */ fake) => /** @type {Document} */ (fake);
+const asElement = (/** @type {unknown} */ fake) => /** @type {Element} */ (fake);
+const asStorage = (/** @type {unknown} */ fake) => /** @type {Storage} */ (fake);
+const asNavigator = (/** @type {unknown} */ fake) => /** @type {Pick<Navigator, 'geolocation'>} */ (fake);
 const app = 'a'.repeat(64), browser = 'b'.repeat(3904), native = 'c'.repeat(3904);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(predicate) { const end = Date.now() + 1500; while (!predicate()) { assert(Date.now() < end); await sleep(5); } }
@@ -13,10 +21,10 @@ async function until(predicate) { const end = Date.now() + 1500; while (!predica
 function network() {
   const listeners = new Set(), sent = [], statusListeners = new Set(); let online = true;
   const deliver = (value, to = null) => { sent.push(structuredClone(value)); for (const listener of listeners) if (listener.topics.includes(value.topic) && (to === null || listener.device === to)) { listener.queue.push(structuredClone(value)); listener.wake?.(); } };
-  const endpoint = deviceId => ({ identity: { publicKey: deviceId }, applicationId: app, signal: new AbortController().signal,
+  const endpoint = (/** @type {string} */ deviceId) => /** @type {PageSession} */ (fake({ identity: { publicKey: deviceId }, applicationId: app, signal: new AbortController().signal,
     get status() { return { connectedPeers: online ? 1 : 0, canAuthor: true }; }, onChange: () => () => {}, onStatus(fn) { statusListeners.add(fn); return () => statusListeners.delete(fn); },
     signals: {
-      async send(topic, payload, /** @type {any} */ { signal, to = null } = {}) { signal?.throwIfAborted(); deliver({ scope: app, authorId: deviceId, topic, payload, sentAtMs: Date.now() }, to); },
+      async send(topic, payload, { signal = /** @type {AbortSignal | undefined} */ (undefined), to = null } = {}) { signal?.throwIfAborted(); deliver({ scope: app, authorId: deviceId, topic, payload, sentAtMs: Date.now() }, to); return { seq: 0 }; },
       subscribe({ topics, signal }) { return { async *[Symbol.asyncIterator]() {
         const entry = { device: deviceId, topics, queue: [], wake: null }; listeners.add(entry);
         const wake = () => entry.wake?.(); signal.addEventListener('abort', wake);
@@ -24,12 +32,12 @@ function network() {
         finally { listeners.delete(entry); signal.removeEventListener('abort', wake); }
       } }; },
     },
-  });
+  }));
   return { endpoint, sent, deliver, disconnect() { online = false; for (const fn of statusListeners) fn(); }, reconnect() { online = true; for (const fn of statusListeners) fn(); } };
 }
 function runtime() {
   const handles = new Set();
-  return { on: () => () => {}, sensors: {
+  const standIn = { on: () => () => {}, sensors: {
     register(options) {
       const owner = new AbortController(); let phase = options.state;
       const handle = { signal: owner.signal, setState(state) { if (!owner.signal.aborted) phase = state; }, get phase() { return phase; },
@@ -37,6 +45,7 @@ function runtime() {
       handles.add(handle); return handle;
     }, stopAll() { for (const handle of [...handles]) handle.unregister(); }, status: () => [...handles].map(handle => handle.phase),
   } };
+  return /** @type {SourceOptions['runtime'] & typeof standIn} */ (fake(standIn));
 }
 const fix = (time = Date.now()) => ({ source: 'location', sampledAtMs: time, latitude: 52.52, longitude: 13.405, accuracyM: 3 });
 const sample = (time = Date.now()) => ({ recipient: native, streamId: 'capture-one', sequence: 1, requestId: null, fix: fix(time) });
@@ -69,7 +78,7 @@ test('pending location registers before permission, and Stop invalidates late ca
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
   let success, acquired = 0; const cleared = [];
   const navigator = { geolocation: { watchPosition(fn) { acquired++; assert.deepEqual(track.sensors.status(), ['pending']); success = fn; return 4; }, clearWatch(id) { cleared.push(id); } } };
-  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: /** @type {any} */ (document), window, navigator, coalesceMs: 100 });
+  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: asDocument(document), window, navigator: asNavigator(navigator), coalesceMs: 100 });
   t.after(() => source.close());
   await net.endpoint(native).signals.send(TOPICS.request, { recipient: browser, requestId: 'request-one', source: 'location', expiresAtMs: Date.now() + 20_000 }, { to: browser });
   await until(() => source.snapshot().request !== null);
@@ -88,7 +97,7 @@ test('visibility teardown stops a live location source and stale fixes are disca
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
   let success; const cleared = [];
   const navigator = { geolocation: { watchPosition(fn) { success = fn; return 6; }, clearWatch(id) { cleared.push(id); } } };
-  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: /** @type {any} */ (document), window, navigator, coalesceMs: 100 });
+  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: asDocument(document), window, navigator: asNavigator(navigator), coalesceMs: 100 });
   t.after(() => source.close());
   source.start({ isTrusted: true }, 'location');
   success({ timestamp: Date.now() - 10_000, coords: { latitude: 52.52, longitude: 13.405, accuracy: 2 } });
@@ -120,7 +129,7 @@ test('disconnection stops physical acquisition and reconnection cannot silently 
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
   let success, acquired = 0; const cleared = [];
   const navigator = { geolocation: { watchPosition(fn) { acquired++; success = fn; return 9; }, clearWatch(id) { cleared.push(id); } } };
-  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: /** @type {any} */ (document), window, navigator, coalesceMs: 100 });
+  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: asDocument(document), window, navigator: asNavigator(navigator), coalesceMs: 100 });
   t.after(() => source.close()); source.start({ isTrusted: true }, 'location');
   net.disconnect(); assert.equal(source.snapshot().sharing, false); assert.equal(source.snapshot().receiver, 'disconnected'); assert.deepEqual(cleared, [9]);
   net.reconnect(); success({ timestamp: Date.now(), coords: { latitude: 52.52, longitude: 13.405, accuracy: 3 } });
@@ -129,7 +138,7 @@ test('disconnection stops physical acquisition and reconnection cannot silently 
 
 test('a late native acknowledgement after Stop cannot replace the retained review candidate', async t => {
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
-  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: /** @type {any} */ (document), window, coalesceMs: 100 });
+  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: asDocument(document), window, coalesceMs: 100 });
   t.after(() => source.close()); source.start({ isTrusted: true }, 'simulated');
   await until(() => net.sent.some(value => value.topic === TOPICS.sample));
   const sent = net.sent.find(value => value.topic === TOPICS.sample).payload; source.stop();
@@ -142,7 +151,7 @@ test('one slow send retains only the newest source fix and no backlog survives S
   let success, release; const held = new Promise(resolve => { release = resolve; }), session = net.endpoint(browser), original = session.signals.send;
   const emitted = []; session.signals.send = async (...args) => { if (args[0] === TOPICS.sample) { emitted.push(args[1]); if (emitted.length === 1) await held; } return original(...args); };
   const navigator = { geolocation: { watchPosition(fn) { success = fn; return 3; }, clearWatch() {} } };
-  const source = createObservationSource({ session, runtime: track, nativeDeviceId: native, document: /** @type {any} */ (document), window, navigator, coalesceMs: 100 });
+  const source = createObservationSource({ session, runtime: track, nativeDeviceId: native, document: asDocument(document), window, navigator: asNavigator(navigator), coalesceMs: 100 });
   t.after(async () => { release(); await source.close(); }); source.start({ isTrusted: true }, 'location');
   const capture = latitude => success({ timestamp: Date.now(), coords: { latitude, longitude: 13.405, accuracy: 3 } });
   capture(1); await until(() => emitted.length === 1); for (let index = 1; index <= 1000; index++) capture(index / 100);
@@ -159,8 +168,8 @@ test('Stop ends acquisition immediately and orders its marker after the admitted
   const stopHeld = new Promise(resolve => { releaseStop = resolve; });
   // A page-log send resolves once the log service relayed it; a second send while one is held
   // models a route that is still busy.
-  session.signals.send = (topic, payload, /** @type {any} */ options = {}) => {
-    if (![TOPICS.sample, TOPICS.stop].includes(topic)) return original(topic, payload, options);
+  session.signals.send = (topic, payload, options = {}) => {
+    if (!/** @type {string[]} */ ([TOPICS.sample, TOPICS.stop]).includes(topic)) return original(topic, payload, options);
     attempts.push({ topic, options });
     if (busy) return Promise.reject(Error('SIGNAL_BACKPRESSURE'));
     busy = true;
@@ -175,7 +184,7 @@ test('Stop ends acquisition immediately and orders its marker after the admitted
   };
   const navigator = { geolocation: { watchPosition(fn) { success = fn; return 7; }, clearWatch(id) { cleared.push(id); } } };
   const receiver = serveObservations({ session: net.endpoint(native), allowedDevices: [browser] });
-  const source = createObservationSource({ session, runtime: track, nativeDeviceId: native, document: /** @type {any} */ (document), window, navigator, coalesceMs: 100 });
+  const source = createObservationSource({ session, runtime: track, nativeDeviceId: native, document: asDocument(document), window, navigator: asNavigator(navigator), coalesceMs: 100 });
   t.after(async () => { releaseSample(); releaseStop(); await source.close(); await receiver.close(); });
   source.start({ isTrusted: true }, 'location');
   const capture = latitude => success({ timestamp: Date.now(), coords: { latitude, longitude: 13.405, accuracy: 3 } });
@@ -211,7 +220,7 @@ test('Stop ends acquisition immediately and orders its marker after the admitted
 const opId = 'f'.repeat(64);
 const facts = (operationId, materialized = { opId, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }) => ({
   applicationId: app, author: browser, authorTimestampMs: '1', opId, operationId, stored: true, pending: null,
-  materialized, retained: [], finalized: false, excluded: false,
+  materialized, finalized: false, excluded: false,
 });
 /** Fact-only notifications: one subscriber per bound operation, released by abort or iterator.return(). */
 function factHub() {
@@ -254,21 +263,21 @@ function fakeDom() {
 
 for (const signedBeforeLoss of [false, true]) test(`review journal survives view reopen and ${signedBeforeLoss ? 'inspection finds the already stored operation' : 'retry preserves exact input and identity'}`, async t => {
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
-  track.capabilities = async () => ({ capabilities: { location: { available: false, permission: 'unknown' } } });
+  track.capabilities = async () => /** @type {Awaited<ReturnType<typeof track.capabilities>>} a report of one capability */ (fake({ capabilities: { location: { available: false, permission: 'unknown' } } }));
   const entries = new Map(), storage = { getItem: key => entries.get(key) ?? null, setItem: (key, value) => entries.set(key, value), removeItem: key => entries.delete(key) };
   const $ = fakeDom(), key = `observation-pending:${app}:${browser}`;
   const session = net.endpoint(browser), commands = [], retries = []; let inspections = 0, signed = false;
   const handle = operationId => ({ id: operationId, operationId, stored: true, inspect: async () => { inspections++; return facts(operationId); } });
-  session.command = async (name, input, options) => {
+  Object.assign(session, { command: async (name, input, options) => {
     commands.push({ name, input: structuredClone(input), options: structuredClone(options) });
     assert.deepEqual(Object.keys(options), ['operationId'], 'Durable command options contain no uncloneable AbortSignal.');
     if (commands.length === 1) { signed = signedBeforeLoss; throw Error('The command response was lost.'); }
     signed = true; return handle(options.operationId);
-  };
-  session.operations = { get: async operationId => signed ? handle(operationId) : null, retry: async operationId => { retries.push(operationId); return handle(operationId); }, subscribe: factHub().subscribe };
+  } });
+  Object.assign(session, { operations: { get: async operationId => signed ? handle(operationId) : null, retry: async operationId => { retries.push(operationId); return handle(operationId); }, subscribe: factHub().subscribe } });
   const receiver = serveObservations({ session: net.endpoint(native), allowedDevices: [browser] });
   let controls; t.after(async () => { await controls?.close(); await receiver.close(); });
-  const mount = () => mountObservations({ container: { querySelector: $ }, session, runtime: track, nativeDeviceId: native, storage: /** @type {any} */ (storage), document, window, coalesceMs: 100 });
+  const mount = () => mountObservations({ container: asElement({ querySelector: $ }), session, runtime: track, nativeDeviceId: native, storage: asStorage(storage), document: asDocument(document), window, coalesceMs: 100 });
   controls = mount(); controls.source.start({ isTrusted: true }, 'simulated');
   await until(() => controls.source.snapshot().receiver === 'accepted');
   $('#observation-review').value = 'Original reviewed text'; $('#observation-retain').click();
@@ -285,13 +294,13 @@ for (const signedBeforeLoss of [false, true]) test(`review journal survives view
   assert.deepEqual(retries, [], 'An original that was never signed has nothing to retry through operations.retry.');
   const retained = JSON.parse(entries.get(key));
   assert.equal(retained.operationId, original.options.operationId); assert.deepEqual(retained.input, original.input); assert.equal(retained.opId, opId);
-  assert.match($('#observation-result').textContent, /Stored locally: true\. Materialized: accepted \(revisable\)\. Retained by peers: 0\. Finalized: false\. Excluded: false\./);
+  assert.match($('#observation-result').textContent, /Stored locally: true\. Materialized: accepted \(revisable\)\. Finalized: false\. Excluded: false\./);
   assert.equal($('#observation-review').readOnly, false, 'Local durable acknowledgment releases the editor; the original stays inspectable.');
 });
 
 test('stale rejection for an unaccepted sample never populates reviewedSample', async t => {
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
-  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: /** @type {any} */ (document), window, coalesceMs: 100 });
+  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: asDocument(document), window, coalesceMs: 100 });
   t.after(() => source.close());
   source.start({ isTrusted: true }, 'simulated');
   await until(() => net.sent.some(value => value.topic === TOPICS.sample));
@@ -320,7 +329,7 @@ test('expired observation requests cannot start a new stream before the periodic
 
 test('corrupt localStorage drafts are ignored and Retry of a signed original uses operations.retry with its exact identity', async t => {
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
-  track.capabilities = async () => ({ capabilities: { location: { available: false, permission: 'unknown' } } });
+  track.capabilities = async () => /** @type {Awaited<ReturnType<typeof track.capabilities>>} a report of one capability */ (fake({ capabilities: { location: { available: false, permission: 'unknown' } } }));
   const key = `observation-pending:${app}:${browser}`;
   const entries = new Map([[key, '{"operationId":123}']]);
   const storage = { getItem: k => entries.get(k) ?? null, setItem: (k, v) => entries.set(k, v), removeItem: k => entries.delete(k) };
@@ -328,13 +337,13 @@ test('corrupt localStorage drafts are ignored and Retry of a signed original use
   const session = net.endpoint(browser);
   session.command = async (...args) => { commands.push(args); throw Error('A signed original must not be re-submitted.'); };
   const handle = { id: 'op-1', operationId: 'op-1', stored: true, inspect: async () => facts('op-1', { opId, outcome: 'rejected', rejectionCode: 'INVALID_REVIEWED_OBSERVATION', failingStatementIndex: 0 }) };
-  session.operations = { get: async () => handle, retry: async id => { retries.push(id); return handle; }, subscribe: factHub().subscribe };
-  let controls = mountObservations({ container: { querySelector: $ }, session, runtime: track, nativeDeviceId: native, storage: /** @type {any} */ (storage), document, window, coalesceMs: 100 });
+  Object.assign(session, { operations: { get: async () => handle, retry: async id => { retries.push(id); return handle; }, subscribe: factHub().subscribe } });
+  let controls = mountObservations({ container: asElement({ querySelector: $ }), session, runtime: track, nativeDeviceId: native, storage: asStorage(storage), document: asDocument(document), window, coalesceMs: 100 });
   t.after(() => controls.close());
   assert.equal($('#observation-review').readOnly, false, 'malformed storage must not lock the review editor');
   await controls.close();
   entries.set(key, JSON.stringify({ operationId: 'op-1', input: { text: 'Saved text', streamId: 'stream-1', sequence: 1, requestId: null, fix: fix() } }));
-  controls = mountObservations({ container: { querySelector: $ }, session, runtime: track, nativeDeviceId: native, storage: /** @type {any} */ (storage), document, window, coalesceMs: 100 });
+  controls = mountObservations({ container: asElement({ querySelector: $ }), session, runtime: track, nativeDeviceId: native, storage: asStorage(storage), document: asDocument(document), window, coalesceMs: 100 });
   assert.equal($('#observation-review').value, 'Saved text');
   $('#observation-retry').click();
   await until(() => JSON.parse(entries.get(key)).stored === true);
@@ -343,38 +352,36 @@ test('corrupt localStorage drafts are ignored and Retry of a signed original use
   assert.match($('#observation-result').textContent, /Stored locally: true\. Materialized: rejected \(INVALID_REVIEWED_OBSERVATION\) \(revisable\)\./);
 });
 
-test('peer retention and finality update the pending operation without a materialization change and release the subscription on close', async t => {
+test('finality updates the pending operation without a materialization change and release the subscription on close', async t => {
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
-  track.capabilities = async () => ({ capabilities: { location: { available: false, permission: 'unknown' } } });
+  track.capabilities = async () => /** @type {Awaited<ReturnType<typeof track.capabilities>>} a report of one capability */ (fake({ capabilities: { location: { available: false, permission: 'unknown' } } }));
   const key = `observation-pending:${app}:${browser}`, operationId = 'op-facts';
   const entries = new Map([[key, JSON.stringify({ operationId, input: { text: 'Saved text', streamId: 'stream-1', sequence: 1, requestId: null, fix: fix() } })]]);
   const storage = { getItem: k => entries.get(k) ?? null, setItem: (k, v) => entries.set(k, v), removeItem: k => entries.delete(k) };
   const $ = fakeDom(), hub = factHub(), session = net.endpoint(browser), commands = []; let inspections = 0;
-  let changeListener = null; session.onChange = /** @type {any} */ (fn => { changeListener = fn; return () => {}; }); // Never fired below: no materialization revision change occurs.
+  let changeListener = null; session.onChange = fn => { changeListener = fn; return () => true; }; // Never fired below: no materialization revision change occurs.
   session.command = async (...args) => { commands.push(args); throw Error('A stored original must not be re-submitted.'); };
   const handle = { id: operationId, operationId, stored: true, inspect: async () => { inspections++; return facts(operationId); } };
-  session.operations = { get: async () => handle, retry: async () => handle, subscribe: hub.subscribe };
-  const controls = mountObservations({ container: { querySelector: $ }, session, runtime: track, nativeDeviceId: native, storage: /** @type {any} */ (storage), document, window, coalesceMs: 100 });
+  Object.assign(session, { operations: { get: async () => handle, retry: async () => handle, subscribe: hub.subscribe } });
+  const controls = mountObservations({ container: asElement({ querySelector: $ }), session, runtime: track, nativeDeviceId: native, storage: asStorage(storage), document: asDocument(document), window, coalesceMs: 100 });
   let closed = false; t.after(async () => { if (!closed) await controls.close(); });
   assert.equal(hub.active, 1, 'The retained pending operation is observed for fact-only changes.');
   $('#observation-inspect').click();
-  await until(() => /Retained by peers: 0\. Finalized: false/.test($('#observation-result').textContent));
+  await until(() => /Finalized: false/.test($('#observation-result').textContent));
   assert.equal(inspections, 1);
-  // Signed<RetentionStatement>: the authenticated retaining peer is payload.peer (== signer). Own retention is not peer evidence.
-  const row = peer => ({ payload: { applicationId: app, opId, author: browser, envelopeDigest: 'e'.repeat(64), peer, storageId: `storage-${peer.slice(0, 1)}` }, signer: peer, signature: '0'.repeat(6618) });
-  hub.publish(operationId, { ...facts(operationId), retained: [row(browser), row(native)], finalized: true });
-  await until(() => /Retained by peers: 1\. Finalized: true\./.test($('#observation-result').textContent));
+  hub.publish(operationId, { ...facts(operationId), finalized: true });
+  await until(() => /Finalized: true\./.test($('#observation-result').textContent));
   assert.equal(inspections, 1, 'The update came from the authenticated notification, not another explicit read.');
   assert.ok(changeListener, 'The materialization listener is registered but was never fired.');
   assert.equal(commands.length, 0); assert.equal(JSON.parse(entries.get(key)).operationId, operationId);
   assert.match($('#observation-result').textContent, /Materialized: accepted \(revisable\)/);
   // Another operation's or application's facts are never shown.
-  hub.publish('other-operation', { ...facts('other-operation'), finalized: false, retained: [] });
-  hub.publish(operationId, { ...facts(operationId), applicationId: 'f'.repeat(64), finalized: false, retained: [] });
-  await sleep(15); assert.match($('#observation-result').textContent, /Retained by peers: 1\. Finalized: true\./);
+  hub.publish('other-operation', { ...facts('other-operation'), finalized: false });
+  hub.publish(operationId, { ...facts(operationId), applicationId: 'f'.repeat(64), finalized: false });
+  await sleep(15); assert.match($('#observation-result').textContent, /Finalized: true\./);
   closed = true; await controls.close();
   assert.equal(hub.active, 0, 'Close releases the fact subscription.');
-  hub.publish(operationId, { ...facts(operationId), retained: [], finalized: false });
+  hub.publish(operationId, { ...facts(operationId), finalized: false });
   await sleep(15); assert.match($('#observation-result').textContent, /Finalized: true/, 'No update is applied after close.');
 });
 
@@ -382,9 +389,9 @@ test('connectivity comes only from the public session count; a nested participat
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
   const session = net.endpoint(browser);
   // A stale facade claiming the native peer is connected must not make a disconnected session look connected.
-  session.participation = { status: { connectedPeers: [native] }, onStatus: () => () => {} };
+  Object.assign(session, { participation: { status: { connectedPeers: [native] }, onStatus: () => () => {} } });
   net.disconnect();
-  const source = createObservationSource({ session, runtime: track, nativeDeviceId: native, document: /** @type {any} */ (document), window, coalesceMs: 100 });
+  const source = createObservationSource({ session, runtime: track, nativeDeviceId: native, document: asDocument(document), window, coalesceMs: 100 });
   t.after(() => source.close());
   assert.equal(source.snapshot().receiver, 'disconnected');
   assert.throws(() => source.start({ isTrusted: false }, 'simulated'), /deliberate local/, 'sensor consent still needs a deliberate local action');

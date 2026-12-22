@@ -42,7 +42,7 @@ async function freePort() {
 async function fixture(t) {
   const directory = await temporary(t), bytes = new Map(), calls = [];
   const base = `https://github.com/werg/tendriller/releases/download/source-${source}/`;
-  /** @type {(role: string, file: string, content?: any) => any} */
+  /** @param {string} role @param {string} file @param {string | Uint8Array} [content] */
   const artifact = (role, file, content = `public ${role} bytes`) => {
     const value = Buffer.from(content); bytes.set(file, value);
     return { role, file, url: base + file, sha256: hash(value), size: value.length };
@@ -161,7 +161,7 @@ test('authenticated deployment archives still reject foreign paths, missing file
 });
 
 test('engine provenance must retain the selected clean source, tree and supported schema', async t => {
-  for (const [key, value] of /** @type {[string, any][]} */ ([['source', 'e'.repeat(40)], ['sourceTree', 'e'.repeat(40)], ['dirty', true], ['storageSchemaRevision', 10]]))
+  for (const [key, value] of /** @type {[string, unknown][]} */ ([['source', 'e'.repeat(40)], ['sourceTree', 'e'.repeat(40)], ['dirty', true], ['storageSchemaRevision', 10]]))
     await t.test(key, async t => {
       const f = await fixture(t); f.proof[key] = value; f.seal();
       await assert.rejects(f.prepare(), new RegExp(`clean matching engine with storage schema ${expectedStorageSchema}`));
@@ -245,7 +245,7 @@ test('the listening host forwards to the packed Worker, serves assets and resume
       return env.ASSETS.fetch(request);
     } };`);
   const migration = await readFile(resolve(import.meta.dirname, '../../server/migrations/0001_accounts.sql'));
-  for (const [path, content] of /** @type {[string, any][]} */ ([['worker.mjs', worker], ['migrations/0001_accounts.sql', migration]])) {
+  for (const [path, content] of /** @type {[string, Buffer<ArrayBuffer>][]} */ ([['worker.mjs', worker], ['migrations/0001_accounts.sql', migration]])) {
     f.files.set('dist/engine/' + path, content); f.proof.files[path] = hash(content);
   }
   f.seal();
@@ -285,7 +285,7 @@ test('CLI rejects mutable release refs, invalid ports and incomplete browser opt
     [['--release', source, '--port', 'NaN'], /integer between 1024 and 65535/],
     [['--release', source, '--headless'], /--headless requires --open/],
   ])) {
-    await assert.rejects(run(process.execPath, [command, ...args, '--state', state], { timeout: 10_000 }), (/** @type {any} */ error) => {
+    await assert.rejects(run(process.execPath, [command, ...args, '--state', state], { timeout: 10_000 }), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => {
       assert.equal(error.code, 1); assert.match(error.stderr, message); return true;
     });
     await assert.rejects(stat(state), { code: 'ENOENT' });

@@ -7,6 +7,10 @@ import { loadPublicConfiguration } from './boot-fetch.mjs';
 import { bootPrivateApp, waitForEncryptedPublication } from './private-app-loader.mjs';
 import { observeAdmission } from '../connection.mjs';
 
+/**
+ * @param {string} heading
+ * @param {string} detail
+ */
 function setShellStatus(heading, detail) {
   const root = document.getElementById('app') || document.body;
   if (!root) return;
@@ -26,7 +30,9 @@ function setShellStatus(heading, detail) {
 }
 
 /**
- * @param {{ baseUrl?: any, configUrl?: any, workerUrl?: any }} [options]
+ * Boot a private page's public shell: open the Worker, wait for the encrypted release, run it.
+ * @param {{ baseUrl?: string | URL, configUrl?: string | URL, workerUrl?: string | URL }} [options]
+ * @returns {Promise<void>}
  */
 export async function bootPrivateShell({
   baseUrl = typeof location !== 'undefined' ? location.href : undefined,
@@ -44,7 +50,7 @@ export async function bootPrivateShell({
     if (inviteFragment && typeof history !== 'undefined') {
       history.replaceState(history.state, '', location.pathname + location.search);
     }
-    const phase = (name, detail) => {
+    const phase = (/** @type {string} */ name, /** @type {string} */ detail) => {
       globalThis.performance?.mark?.('tendriller.private.' + name);
       setShellStatus('Unlocking encrypted page…', detail);
     };
@@ -73,9 +79,12 @@ export async function bootPrivateShell({
       void attachment.session.extensions?.call?.('admission.redeem', [inviteFragment]).catch(() => {});
     }
     const root = document.getElementById('app') || document.body;
+    /** @type {{ close?: () => void } | null} */
     let unlockDevicesHandle = null;
+    /** @type {HTMLElement | null} */
     let unlockDevicesHost = null;
     let unlockRequested = false;
+    /** @type {Promise<void> | null} */
     let unlockDevicesLoading = null;
     let mountingApp = false;
     const cleanupUnlockDevices = () => {
@@ -85,16 +94,16 @@ export async function bootPrivateShell({
       unlockDevicesHost?.remove?.();
       unlockDevicesHost = null;
     };
-    const maybeMountUnlockDevices = st => {
+    const maybeMountUnlockDevices = (/** @type {import('@tendriller/core/log-admission').AdmissionState} */ st) => {
       if (mountingApp) return;
-      const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'waiting-keys' || st.phase === 'removed' ||
+      const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'removed' ||
         (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true)));
       if (!needsUnlock) {
         cleanupUnlockDevices();
         return;
       }
       if (st.phase === 'waiting-approval') setShellStatus('Approval required', 'Approve this browser on one of your devices to unlock this page.');
-      else if (st.phase === 'waiting-keys' || (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true))) {
+      else if (st.phase === 'admitted') {
         setShellStatus('Waiting for page keys…', 'This browser is admitted and waiting for the encrypted page keys.');
       } else if (st.phase === 'removed') setShellStatus('Device removed', 'This browser no longer has access to this page.');
       else setShellStatus('Waiting for access…', 'This browser is waiting to be let in to this encrypted page.');
@@ -120,7 +129,7 @@ export async function bootPrivateShell({
       while (!attachment.session.signal?.aborted) {
         const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
           timeoutMs: 90_000,
-          onStatus: detail => setShellStatus('Unlocking encrypted page…', detail),
+          onStatus: (/** @type {string} */ detail) => setShellStatus('Unlocking encrypted page…', detail),
         });
         if (!publicationsByGroup) {
           setShellStatus('Waiting for encrypted release', 'This page will open automatically when your device has access.');
@@ -139,14 +148,15 @@ export async function bootPrivateShell({
           mountingApp = false;
         } catch (error) {
           mountingApp = false;
-          if (!/CONTENT_KEY_MISSING/u.test(String(error?.message ?? error))) throw error;
+          if (!/CONTENT_KEY_MISSING/u.test(String(/** @type {Partial<Error> | null | undefined} */ (error)?.message ?? error))) throw error;
           setShellStatus('Unlocking encrypted page…', 'Retrieving the keys for this release…');
         }
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
     } finally { unsubUnlock(); cleanupUnlockDevices(); }
   } catch (err) {
-    const msg = err && typeof err.message === 'string' ? err.message : String(err);
+    const { message } = /** @type {Partial<Error>} */ (err ?? {});
+    const msg = typeof message === 'string' ? message : String(err);
     setShellStatus('Could not unlock encrypted page', msg);
   }
 }

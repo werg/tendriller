@@ -127,7 +127,7 @@ capture.onclick = async () => {
     photo.value = '';
     result.textContent = 'Photo captured. Save the draft to keep it on this device.';
   } catch (error) {
-    result.dataset.cameraError = error.name;
+    result.dataset.cameraError = /** @type {Error} */ (error).name;
     result.textContent = 'Could not take a photo. You can choose an image instead.';
   } finally {
     stream?.getTracks().forEach(track => track.stop());

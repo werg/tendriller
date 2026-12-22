@@ -216,7 +216,8 @@ physical-device qualification.
 ## Bounded content and local retention
 
 `session.content.put(bytes | chunks, { visibility, mediaType, deduplicate, totalBytes, signal })`
-stores content and `session.content.get(ref, { maxBytes, localOnly, cache, stream, signal })`
+stores content, as open as the page unless `visibility` or a key `group` says otherwise, and
+`session.content.get(ref, { maxBytes, localOnly, cache, stream, signal })`
 reads it (null when missing; `stream: true` yields verified chunks). Always choose
 an explicit `maxBytes` before allocating a read. `has(ref)` and `discard(ref)`
 check and drop local copies.

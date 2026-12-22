@@ -1,11 +1,15 @@
+/** @typedef {{ readonly logId: string, readonly logUrl: string, readonly viewName?: string, readonly domain?: string, readonly authPolicy?: 'quorum' | 'observation', readonly expectedCadenceMs?: number }} ReleaseChannelSource */
+
 const HEX64 = /^[0-9a-f]{64}$/u;
 const STREAM = /^channel\/[a-z0-9][a-z0-9._-]{0,63}$/u;
 const DEFAULT_CADENCE_MS = 30 * 24 * 60 * 60 * 1000;
+/** @param {string} code @param {string} message */
 const error = (code, message) => Object.assign(new Error(message), { code });
 
-/** A pin is local configuration. The transport URL has no authority over the source log ID. */
-export function normalizeReleaseChannelSource(value) {
-  if (value == null) return null;
+/** A pin is local configuration. The transport URL has no authority over the source log ID. @param {unknown} source @returns {Readonly<Required<ReleaseChannelSource>> | null} */
+export function normalizeReleaseChannelSource(source) {
+  if (source == null) return null;
+  const value = /** @type {ReleaseChannelSource} */ (source); // Checked below
   let url;
   try { url = new URL(value.logUrl); } catch { /* handled below */ }
   const viewName = value.viewName ?? 'channel/production';

@@ -4,25 +4,51 @@
 // page selector (`applicationId` or `page`).
 import { validateSchema } from './index.mjs';
 
+/** @import { GitIdentity } from '@chronolog/peer-session' */
+/** @import { QuickJsSandbox } from '@chronolog/peer-session/log-service' */
+/** @import { SourceCommit, SourceRepo } from './source.mjs' */
+/** A `createSourceRepo(session)` repository. @typedef {SourceRepo} SourceRepoLike */
+/**
+ * `dryRunReducer` loads a changed reducer module in a sandbox and throws when it does not load.
+ * @typedef {{ readonly author?: GitIdentity, readonly dryRunReducer?: (path: string, source: string) => Promise<void> }} SourceToolContext
+ */
+/** @typedef {{ readonly type: 'object', readonly properties: Readonly<Record<string, object>>, readonly required?: readonly string[], readonly additionalProperties: false }} SourceToolSchema */
+/**
+ * `runSourceTool` checks `args` against `inputSchema` first, so each `run` names the fields its schema allows.
+ * @typedef {{
+ *   readonly name: string,
+ *   readonly scope: 'read' | 'write',
+ *   readonly description: string,
+ *   readonly inputSchema: SourceToolSchema,
+ *   run(repo: SourceRepo, args: Record<string, unknown>, context?: SourceToolContext): Promise<unknown>,
+ * }} SourceTool
+ */
+
 const ref = { type: 'string', minLength: 1, maxLength: 256, description: 'Branch, tag, full ref or commit SHA (default HEAD).' };
 const cursor = { type: 'string', minLength: 1, maxLength: 4096, description: 'The `cursor` of the previous page.' };
+/** @param {number} max */
 const limit = max => ({ type: 'integer', minimum: 1, maximum: max });
 // The page log's command id (`COMMAND_ID_RE`, 128 characters), less room for a push's chunk suffixes
 const operationId = { type: 'string', minLength: 1, maxLength: 96, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:#-]*$', description: 'Stable id (letters, digits, `_.:#-`); a retry with the same id returns the first outcome.' };
+/** @param {Record<string, object>} properties @param {readonly string[]} [required] @returns {SourceToolSchema} */
 const object = (properties, required = []) => ({ type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false });
+/** @param {string} code @param {string} message */
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const decoder = new TextDecoder('utf-8', { fatal: true });
+// What a page log gives its programs (Chronolog's `DEFAULT_GENESIS_LIMITS.maxMemoryBytes`)
+const REDUCER_MEMORY_BYTES = 256 * 1024 * 1024;
 
+/** @param {SourceCommit} c */
 const commitView = c => ({ sha: c.sha, parents: c.parents, treeSha: c.treeSha, treeHash: c.treeHash, files: c.files, bytes: c.bytes,
   author: c.author, committer: c.committer, message: c.message, signed: c.signed });
 
-/** `{ name, scope: 'read' | 'write', description, inputSchema, run(repo, args, context) }` */
-export const SOURCE_TOOLS = Object.freeze([
+export const SOURCE_TOOLS = Object.freeze(/** @satisfies {readonly SourceTool[]} */ ([
   {
     name: 'source_refs',
     scope: 'read',
     description: 'List the branches, tags and conflict refs (`refs/conflicts/<opId>` keeps a concurrent push that lost the race) of this page’s self-hosted Git source, 256 per page.',
     inputSchema: object({ prefix: { type: 'string', maxLength: 256 }, cursor, limit: limit(256) }),
+    /** @param {SourceRepo} repo @param {{ readonly prefix?: string, readonly cursor?: string, readonly limit?: number }} args */
     run: (repo, args) => repo.refs(args),
   },
   {
@@ -30,6 +56,7 @@ export const SOURCE_TOOLS = Object.freeze([
     scope: 'read',
     description: 'List files (path, mode, Git blob SHA, size) of this page’s self-hosted Git source at `ref` (default HEAD), paginated. Works without local git.',
     inputSchema: object({ ref, cursor, limit: limit(10_000) }),
+    /** @param {SourceRepo} repo @param {{ readonly ref?: string, readonly cursor?: string, readonly limit?: number }} args */
     run: (repo, args) => repo.tree(args.ref, args),
   },
   {
@@ -37,6 +64,7 @@ export const SOURCE_TOOLS = Object.freeze([
     scope: 'read',
     description: 'Read one file of this page’s self-hosted Git source at `ref` (default HEAD), verified against its Git SHA. Text comes back as UTF-8; other bytes as base64.',
     inputSchema: object({ path: { type: 'string', minLength: 1, maxLength: 4096 }, ref }, ['path']),
+    /** @param {SourceRepo} repo @param {{ readonly path: string, readonly ref?: string }} args */
     async run(repo, args) {
       const file = await repo.read(args.ref, args.path);
       const { bytes, ...meta } = file;
@@ -49,6 +77,7 @@ export const SOURCE_TOOLS = Object.freeze([
     scope: 'read',
     description: 'The Git commit log of this page’s self-hosted source from `ref` (default HEAD), newest first, paginated.',
     inputSchema: object({ ref, cursor, limit: limit(256) }),
+    /** @param {SourceRepo} repo @param {{ readonly ref?: string, readonly cursor?: string, readonly limit?: number }} args */
     async run(repo, args) {
       const page = await repo.log({ ...args, limit: args.limit ?? 20 });
       return { head: page.head, commits: page.commits.map(commitView), cursor: page.cursor };
@@ -59,6 +88,7 @@ export const SOURCE_TOOLS = Object.freeze([
     scope: 'read',
     description: 'Paths added, modified or deleted between `base` (default the first parent of `head`) and `head` (default HEAD), paginated.',
     inputSchema: object({ base: ref, head: ref, cursor, limit: limit(10_000) }),
+    /** @param {SourceRepo} repo @param {{ readonly base?: string, readonly head?: string, readonly cursor?: string, readonly limit?: number }} args */
     run: (repo, args) => repo.diff(args.base, args.head, args),
   },
   {
@@ -66,6 +96,7 @@ export const SOURCE_TOOLS = Object.freeze([
     scope: 'read',
     description: 'Provenance of the served release for `branch` (default branch when omitted) against `ref` (default that branch’s HEAD): the source commit tree its signed derivation names, and `drift: true` when that is not `ref`’s tree.',
     inputSchema: object({ ref, branch: { type: 'string', minLength: 1, maxLength: 48, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', description: 'Published UI branch name (defaults to the page default branch).' } }),
+    /** @param {SourceRepo} repo @param {{ readonly ref?: string, readonly branch?: string }} args */
     run: (repo, args) => repo.publication(args),
   },
   {
@@ -84,6 +115,7 @@ export const SOURCE_TOOLS = Object.freeze([
       expectedOldSha: { type: 'string', pattern: '^[0-9a-f]{40}$' },
       operationId,
     }, ['ref', 'operationId']),
+    /** @param {SourceRepo} repo @param {{ readonly ref: string, readonly expectedOldSha?: string, readonly operationId: string }} args */
     run: (repo, args) => repo.deleteRef({
       ref: args.ref.startsWith('refs/') ? args.ref : `refs/heads/${args.ref}`,
       ...(args.expectedOldSha ? { expectedOldSha: args.expectedOldSha } : {}),
@@ -98,6 +130,7 @@ export const SOURCE_TOOLS = Object.freeze([
       branch: { type: 'string', minLength: 1, maxLength: 48, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
       operationId,
     }, ['branch', 'operationId']),
+    /** @param {SourceRepo} repo @param {{ readonly branch: string, readonly operationId: string }} args */
     async run(repo, args) {
       await repo.setDefaultBranch(args.branch, { operationId: args.operationId });
       return { defaultBranch: args.branch, updated: true };
@@ -112,7 +145,8 @@ export const SOURCE_TOOLS = Object.freeze([
       policy: { type: 'object', description: '{ kind?, owner?, label?, description?, read?: { mode: all|members|restricted, keys?, accounts?, links?, groups?, hidden? }, write?: { mode: admins|publishers|restricted, keys?, scopes?, allowOwnerAccount? } }' },
       operationId,
     }, ['branch', 'policy', 'operationId']),
-    run: (repo, args) => repo.configureBranch(args.branch, args.policy, { operationId: args.operationId }),
+    /** @param {SourceRepo} repo @param {{ readonly branch: string, readonly policy: object, readonly operationId: string }} args */
+    run: (repo, args) => repo.configureBranch(args.branch, args.policy),
   },
   {
     name: 'source_route',
@@ -123,7 +157,8 @@ export const SOURCE_TOOLS = Object.freeze([
       branch: { anyOf: [{ type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' }, { type: 'null' }] },
       operationId,
     }, ['target', 'branch', 'operationId']),
-    run: (repo, args) => repo.route(args.target, args.branch, { operationId: args.operationId }),
+    /** @param {SourceRepo} repo @param {{ readonly target: string, readonly branch: string | null, readonly operationId: string }} args */
+    run: (repo, args) => repo.route(args.target, args.branch),
   },
   {
     name: 'source_commit',
@@ -137,13 +172,19 @@ export const SOURCE_TOOLS = Object.freeze([
       dryRunReducerPath: { type: 'string', minLength: 1, maxLength: 4096 },
       operationId,
     }, ['patch', 'message', 'operationId']),
-    async run(repo, args, /** @type {{ author?: any, dryRunReducer?: any }} */ { author, dryRunReducer } = {}) {
+    /**
+     * @param {SourceRepo} repo
+     * @param {{ readonly patch: Readonly<Record<string, string | null>>, readonly message: string, readonly ref?: string, readonly expectedOldSha?: string, readonly dryRunReducerPath?: string, readonly operationId: string }} args
+     * @param {SourceToolContext} [context]
+     */
+    async run(repo, args, { author, dryRunReducer } = {}) {
       if (!Object.keys(args.patch).length) throw fail('invalid_arguments', 'patch needs at least one path.');
       if (args.dryRunReducerPath) {
         if (typeof dryRunReducer !== 'function') throw fail('dry_run_unavailable', 'Reducer dry runs are not available here.');
         const path = args.dryRunReducerPath.replace(/^\/+/u, '');
-        const source = typeof args.patch[path] === 'string' ? args.patch[path]
-          : args.patch[path] === null ? null : new TextDecoder().decode((await repo.read(args.expectedOldSha ?? args.ref, path)).bytes);
+        const patched = args.patch[path];
+        const source = typeof patched === 'string' ? patched
+          : patched === null ? null : new TextDecoder().decode((await repo.read(args.expectedOldSha ?? args.ref, path)).bytes);
         if (source === null) throw fail('dry_run_missing', `${path} is deleted by this patch.`);
         await dryRunReducer(path, source);
       }
@@ -155,11 +196,11 @@ export const SOURCE_TOOLS = Object.freeze([
       });
     },
   },
-]);
+]));
 
 export const SOURCE_TOOL_NAMES = Object.freeze(SOURCE_TOOLS.map(tool => tool.name));
 
-/** The tool named `name`, or null. */
+/** The tool named `name`, or null. @param {string} name @returns {SourceTool | null} */
 export function sourceTool(name) {
   return SOURCE_TOOLS.find(tool => tool.name === name) ?? null;
 }
@@ -167,9 +208,10 @@ export function sourceTool(name) {
 /**
  * MCP tool descriptors with a surface's page selector merged in (`{ applicationId }` for hosted
  * MCP, `{ page }` for stdio).
+ * @param {Readonly<Record<string, object>>} selector @param {readonly string[]} [required]
  */
 export function sourceToolDescriptors(selector, required = Object.keys(selector)) {
-  return SOURCE_TOOLS.map(({ name, description, inputSchema }) => ({
+  return SOURCE_TOOLS.map((/** @type {SourceTool} */ { name, description, inputSchema }) => ({
     name, description,
     inputSchema: { ...inputSchema, properties: { ...selector, ...inputSchema.properties }, required: [...required, ...(inputSchema.required ?? [])] },
   }));
@@ -177,7 +219,8 @@ export function sourceToolDescriptors(selector, required = Object.keys(selector)
 
 /**
  * Validate `args` (without the surface's page selector) and run the tool against `repo`.
- * `context`: `{ author?: GitIdentity, dryRunReducer?(path, source) }`.
+ * @param {string} name @param {SourceRepo} repo @param {Record<string, unknown> | null | undefined} args @param {SourceToolContext} [context]
+ * @returns {Promise<unknown>}
  */
 export async function runSourceTool(name, repo, args, context = {}) {
   const tool = sourceTool(name);
@@ -193,6 +236,8 @@ export async function runSourceTool(name, repo, args, context = {}) {
  * missing export fails here instead of on every later write. `sandbox`: the reducer sandbox to load
  * it in (a Worker passes one over its static QuickJS module and builtin runtime; it stays the
  * caller's); default, an in-process QuickJS that loads SQLite when the module imports it. Resolves `{ ok: true }` or `{ ok: false, code, error }`.
+ * @param {{ readonly specifier: string, readonly source: string, readonly exportName?: string, readonly sandbox?: QuickJsSandbox }} options
+ * @returns {Promise<{ readonly ok: true } | { readonly ok: false, readonly code: string, readonly error: string }>}
  */
 export async function checkReducerModule({ specifier, source, exportName = 'default', sandbox }) {
   const { ContentAddressedStore, DEFAULT_PROGRAM_BUILTINS, MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime, seedStandardModules } =
@@ -206,14 +251,16 @@ export async function checkReducerModule({ specifier, source, exportName = 'defa
     // `describe` is optional: a module that loads and lacks it reports only the missing method
     res = await own.invoke({ imports, builtins: DEFAULT_PROGRAM_BUILTINS, moduleSpecifier: specifier, exportName, method: 'describe',
       logId: '00'.repeat(32), state: null, payload: null, topics: {}, executionState: null, publicOnly: true, cas, casPartition: 'public',
-      readOnly: true, maxFuel: 10_000_000 });
-  } catch (error) {
+      readOnly: true, maxMemoryBytes: REDUCER_MEMORY_BYTES, maxFuel: 10_000_000 });
+  } catch (cause) {
+    const error = /** @type {{ readonly code?: string, readonly message?: string } | null | undefined} */ (cause);
     return { ok: false, code: error?.code ?? 'vm:module_load_error', error: String(error?.message ?? error) };
   } finally { if (own !== sandbox) own.dispose?.(); }
   if (res.ok || res.code === 'vm:missing_method:describe') return { ok: true };
   return { ok: false, code: res.code, error: res.detail ? `${res.code}: ${res.detail}` : res.code };
 }
 
+/** @param {Uint8Array} bytes */
 function base64(bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));

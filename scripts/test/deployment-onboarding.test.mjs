@@ -134,7 +134,7 @@ test('deployment smoke fails for missing readiness or mismatched deployment iden
     ['wrong composition', value => { value.readiness.build.compositionId = 'f'.repeat(64); }, /Readiness does not match/],
   ])) await t.test(name, () => {
     const value = fixture(); change(value);
-    assert.throws(() => runSmoke(value, { attested: true }), (/** @type {any} */ failure) => {
+    assert.throws(() => runSmoke(value, { attested: true }), (/** @type {import('./helpers/present.mjs').Thrown} */ failure) => {
       assert.match(String(failure.stderr), error); return true;
     });
   });
@@ -145,7 +145,7 @@ test('assistant smoke uses the structured creation URL rather than incidental gu
   value.guide.text = `Install with curl -fsSL ${value.base}/install.sh | sh and follow the build guide for account-bound setup.`;
   runSmoke(value, { assistant: true, attested: true });
   value.guide.onboarding.interfaces.create_page.url = 'https://another.example/api/agent/pages';
-  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
+  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {import('./helpers/present.mjs').Thrown} */ failure) => {
     assert.match(String(failure.stderr), /app-building guidance/); return true;
   });
 });
@@ -153,7 +153,7 @@ test('assistant smoke uses the structured creation URL rather than incidental gu
 test('assistant smoke requires tendril_guide in tools/list even when an unadvertised call succeeds', () => {
   const value = fixture();
   value.tools = value.tools.filter(tool => tool.name !== 'tendril_guide');
-  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
+  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {import('./helpers/present.mjs').Thrown} */ failure) => {
     assert.match(String(failure.stderr), /tendril_guide must both appear in tools\/list/); return true;
   });
 });
@@ -161,7 +161,7 @@ test('assistant smoke requires tendril_guide in tools/list even when an unadvert
 test('assistant smoke rejects guidance from another deployment build', () => {
   const value = fixture();
   value.guide.build = { ...value.guide.build, compositionId: 'd'.repeat(64) };
-  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
+  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {import('./helpers/present.mjs').Thrown} */ failure) => {
     assert.match(String(failure.stderr), /Assistant guide does not match/); return true;
   });
 });
@@ -175,7 +175,7 @@ test('deployment smoke rejects stale, incomplete or misleading capability discov
     ['discovery presented as a device probe', value => { value.catalog.device_permissions_probed = true; }, /without probing device permissions/],
   ])) await t.test(name, () => {
     const value = fixture(); change(value);
-    assert.throws(() => runSmoke(value), (/** @type {any} */ failure) => {
+    assert.throws(() => runSmoke(value), (/** @type {import('./helpers/present.mjs').Thrown} */ failure) => {
       assert.match(String(failure.stderr), error); return true;
     });
   });
@@ -192,7 +192,7 @@ test('assistant smoke requires the matching stop notice while creation is paused
   assert.match(runSmoke(value, { assistant: true, attested: true }).stdout, /Assistant discovery/);
   for (const text of [install, blocked + install, blocked.replace(base, 'https://other.example')]) {
     value.guide.text = text;
-    assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
+    assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {import('./helpers/present.mjs').Thrown} */ failure) => {
       assert.match(String(failure.stderr), /app-building guidance/); return true;
     });
   }
@@ -201,7 +201,7 @@ test('assistant smoke requires the matching stop notice while creation is paused
 test('assistant smoke rejects a stale stop notice after opening creation', () => {
   const value = fixture();
   value.guide.text = 'New application setup is blocked: paused\n' + value.guide.text;
-  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
+  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {import('./helpers/present.mjs').Thrown} */ failure) => {
     assert.match(String(failure.stderr), /app-building guidance/); return true;
   });
 });

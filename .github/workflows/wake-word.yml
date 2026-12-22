@@ -7,7 +7,8 @@ on:
     paths:
       - "runtime/**"
       - "contract/voice.d.mts"
-      - "contract/index.d.mts"
+      - "contract/index.mjs"
+      - "contract/index-types.d.mts"
       - "scripts/build.mjs"
       - "scripts/start-ci-audio.sh"
       - "test/e2e/wake-pipeline-fixture.ts"
@@ -19,7 +20,8 @@ on:
     paths:
       - "runtime/**"
       - "contract/voice.d.mts"
-      - "contract/index.d.mts"
+      - "contract/index.mjs"
+      - "contract/index-types.d.mts"
       - "scripts/build.mjs"
       - "scripts/start-ci-audio.sh"
       - "test/e2e/wake-pipeline-fixture.ts"

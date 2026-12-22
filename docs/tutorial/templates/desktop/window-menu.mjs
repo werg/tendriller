@@ -10,13 +10,22 @@
 
 import { button } from './desktop-design.mjs';
 
+/**
+ * One row of a window's ⋯ menu, also what the command palette lists for the focused window.
+ * @typedef {{ id?: string, text: string, run(): unknown, shortcut?: { label: string, aria: string } }} WindowMenuItem
+ */
+/** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
+/** An item for `win`, or null when none applies. @typedef {(win: DesktopWindow) => WindowMenuItem | null | undefined} WindowMenuSource */
+
+/** @type {Map<number, WindowMenuSource>} */
 const items = new Map();
 let seq = 0;
 // Each mounted ⋯ button and its window: shown while an item applies (refreshWindowMenus)
+/** @type {Set<{ trigger: HTMLButtonElement, win: DesktopWindow, mounted: boolean }>} */
 const triggers = new Set();
 
 /** Add `fn(win) → { id, text, run, shortcut?: { label, aria } } | null` to every window's menu, in order of adding. Returns its removal. */
-export function addWindowMenuItem(fn) {
+export function addWindowMenuItem(/** @type {WindowMenuSource} */ fn) {
   const key = ++seq;
   items.set(key, fn);
   refreshWindowMenus();
@@ -25,17 +34,19 @@ export function addWindowMenuItem(fn) {
 
 // Actions on a window that its own view shows in its content (a game's Stop playing), listed in
 // the command palette (Ctrl+K) while that window is focused, never as another title-bar item
+/** @type {Map<number, WindowMenuSource>} */
 const commands = new Map();
 
 /** Add `fn(win) → { id, text, run } | null` to the palette's actions for the focused window. Returns its removal. */
-export function addWindowCommand(fn) {
+export function addWindowCommand(/** @type {WindowMenuSource} */ fn) {
   const key = ++seq;
   commands.set(key, fn);
   return () => { commands.delete(key); };
 }
 
 /** The palette's actions for `win` now. */
-export function windowCommands(win) {
+export function windowCommands(/** @type {DesktopWindow} */ win) {
+  /** @type {WindowMenuItem[]} */
   const out = [];
   for (const fn of commands.values()) {
     try { const item = fn(win); if (item?.text && typeof item.run === 'function') out.push(item); } catch { /* one part's action never hides the rest */ }
@@ -54,7 +65,8 @@ export function refreshWindowMenus() {
 }
 
 /** The items `win`'s menu shows now. */
-export function windowMenuItems(win) {
+export function windowMenuItems(/** @type {DesktopWindow} */ win) {
+  /** @type {WindowMenuItem[]} */
   const out = [];
   for (const fn of items.values()) {
     try { const item = fn(win); if (item?.text && typeof item.run === 'function') out.push(item); } catch { /* one part's item never hides the rest */ }
@@ -71,7 +83,7 @@ const STYLE = `.wm-menu{position:fixed;z-index:var(--os-z-popover,1000);min-widt
 .wm-menu kbd{font:var(--os-text-xs)/1.3 var(--os-font-sans);color:var(--os-muted)}
 @media (pointer:coarse){.wm-menu [role=menuitem]{min-height:44px;align-items:center}}`;
 
-function installStyle(doc) {
+function installStyle(/** @type {Document} */ doc) {
   if (doc.getElementById('wm-menu-style')) return;
   const style = doc.createElement('style');
   style.id = 'wm-menu-style';
@@ -83,8 +95,8 @@ function installStyle(doc) {
  * A popup menu of `items` ({ id?, text, run, shortcut? }) at `anchor` (a DOMRect: below it, right
  * edges aligned; or { x, y }: at that point). Arrow keys move, Enter runs, Escape or a click outside
  * closes, and focus returns to `returnFocus`. Returns `close({ refocus })`.
- * @param {any} items
- * @param {{ anchor?: any, label?: string, returnFocus?: any, onClose?: (...args: any[]) => any, doc?: Document }} [options]
+ * @param {readonly WindowMenuItem[]} items
+ * @param {{ anchor?: DOMRect | { x: number, y: number }, label?: string, returnFocus?: HTMLElement | null, onClose?: () => unknown, doc?: Document }} [options] `anchor` is needed to place it
  */
 export function openMenu(items, { anchor, label = 'Menu', returnFocus = null, onClose = () => {}, doc = globalThis.document } = {}) {
   installStyle(doc);
@@ -101,7 +113,7 @@ export function openMenu(items, { anchor, label = 'Menu', returnFocus = null, on
     onClose();
     if (refocus) returnFocus?.focus({ preventScroll: true });
   };
-  const outside = event => { if (!menu.contains(event.target) && event.target !== returnFocus) close({ refocus: false }); };
+  const outside = (/** @type {PointerEvent} */ event) => { if (!menu.contains(/** @type {Node} */ (event.target)) && event.target !== returnFocus) close({ refocus: false }); };
   for (const item of items) {
     const entry = doc.createElement('button');
     entry.type = 'button';
@@ -132,7 +144,8 @@ export function openMenu(items, { anchor, label = 'Menu', returnFocus = null, on
   (doc.fullscreenElement ?? doc.body).append(menu);
   const width = menu.offsetWidth, height = menu.offsetHeight;
   const view = doc.documentElement.clientWidth, viewHeight = doc.documentElement.clientHeight;
-  const point = 'bottom' in anchor ? { x: anchor.right - width, y: anchor.bottom + 4 } : anchor;
+  const place = /** @type {DOMRect | { x: number, y: number }} every caller passes one */ (anchor);
+  const point = 'bottom' in place ? { x: place.right - width, y: place.bottom + 4 } : place;
   menu.style.top = `${Math.round(Math.max(4, Math.min(point.y, viewHeight - height - 4)))}px`;
   menu.style.left = `${Math.round(Math.max(4, Math.min(point.x, view - width - 4)))}px`;
   doc.addEventListener('pointerdown', outside, true);
@@ -141,7 +154,7 @@ export function openMenu(items, { anchor, label = 'Menu', returnFocus = null, on
 }
 
 /** The ⋯ button for `win`'s title bar; hidden while no item applies to the window. */
-export function windowMenuButton(win, { doc = globalThis.document } = {}) {
+export function windowMenuButton(/** @type {DesktopWindow} */ win, { doc = globalThis.document } = {}) {
   installStyle(doc);
   const trigger = button('⋯', { variant: 'ghost', size: 'sm', label: 'Window menu', title: 'More for this window', doc });
   trigger.dataset.action = 'window-menu';
@@ -149,6 +162,7 @@ export function windowMenuButton(win, { doc = globalThis.document } = {}) {
   trigger.setAttribute('aria-expanded', 'false');
   trigger.hidden = windowMenuItems(win).length === 0;
   triggers.add({ trigger, win, mounted: false });
+  /** @type {ReturnType<typeof openMenu> | null} */
   let close = null;
   trigger.addEventListener('click', event => {
     event.stopPropagation();

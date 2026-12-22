@@ -26,7 +26,7 @@ function rememberedState() {
   } catch { return null; }
 }
 
-function syncWelcomeTaskbar(open) {
+function syncWelcomeTaskbar(/** @type {boolean} */ open) {
   const btn = $('tb-welcome');
   if (!btn) return;
   btn.classList.toggle('active', open);
@@ -40,7 +40,7 @@ export function welcomeTabState() {
   return welcome.dataset.state === 'minimized' ? 'minimized' : 'closed';
 }
 
-export function openWelcome(anchor) {
+export function openWelcome(/** @type {string | undefined} */ anchor = undefined) {
   const welcome = $('welcome');
   closeDrawer();
   $('desktop').inert = true;
@@ -52,7 +52,7 @@ export function openWelcome(anchor) {
   const target = anchor && welcome.querySelector('#' + CSS.escape(anchor));
   requestAnimationFrame(() => {
     if (target) target.scrollIntoView({ block: 'start' });
-    else welcome.querySelector('.welcome-scroll').scrollTop = 0;
+    else /** @type {HTMLElement} in index.html */ (welcome.querySelector('.welcome-scroll')).scrollTop = 0;
   });
 }
 
@@ -107,14 +107,14 @@ function mountShortcuts() {
   const proxies = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-launch]')]);
   const mirror = () => {
     for (const proxy of proxies) {
-      const target = $(proxy.dataset.launch);
+      const target = $(/** @type {string} the selector requires it */ (proxy.dataset.launch));
       if (!target) { proxy.hidden = true; continue; }
       // Writing an unchanged boolean attribute still queues a mutation.
-      if (proxy.disabled !== target.disabled) proxy.disabled = target.disabled;
+      if (proxy.disabled !== target.disabled) proxy.disabled = /** @type {boolean} */ (target.disabled);
       if (proxy.hidden !== target.hidden) proxy.hidden = target.hidden;
     }
   };
-  const targets = new Set(proxies.map(p => $(p.dataset.launch)).filter(Boolean));
+  const targets = new Set(proxies.map(p => $(/** @type {string} */ (p.dataset.launch))).filter(Boolean));
   const watch = new MutationObserver(mirror);
   for (const target of targets) watch.observe(target, { attributes: true, attributeFilter: ['disabled', 'hidden'] });
   mirror();
@@ -122,7 +122,7 @@ function mountShortcuts() {
     const proxy = /** @type {HTMLElement} */ (event.target).closest?.('[data-launch]');
     if (proxy) {
       closeDrawer();
-      $(proxy.dataset.launch)?.click();
+      $(/** @type {string} */ (/** @type {HTMLElement} */ (proxy).dataset.launch))?.click();
       return;
     }
     if (/** @type {HTMLElement} */ (event.target).closest?.('[data-toggle-welcome]')) {
@@ -163,10 +163,10 @@ function mountWelcome() {
     });
   }
   for (const btn of welcome.querySelectorAll('[data-copy-cmd]')) {
-    btn.addEventListener('click', () => void copyWithFeedback(btn, btn.dataset.copyCmd));
+    btn.addEventListener('click', () => void copyWithFeedback(btn, /** @type {string} the selector requires it */ (btn.dataset.copyCmd)));
   }
   for (const link of welcome.querySelectorAll('a[href^="#"]')) {
-    const id = link.getAttribute('href').slice(1);
+    const id = /** @type {string} the selector requires it */ (link.getAttribute('href')).slice(1);
     if (!WELCOME_ANCHORS.has(id)) continue;
     link.addEventListener('click', event => {
       event.preventDefault();
@@ -177,10 +177,10 @@ function mountWelcome() {
   // navigation may reveal them or persist a dismissal.
   // A Welcome link opens its section; any other desktop link (desktop-links.mjs) keeps the window
   // closed, so the visitor lands in what the link opens. A plain first visit opens it at the top.
-  /** @returns {Record<string, any> | null} */
+  /** @returns {{ kind: string, anchor?: string } | null} */
   const link = () => {
     const route = parseRouteHash(location.hash, { defaultPath: '/' });
-    return desktopLink({ route, search: location.search }) ?? parseDeepLink(route);
+    return /** @type {{ kind: string, anchor?: string } | null} */ (desktopLink({ route, search: location.search }) ?? parseDeepLink(route));
   };
   addEventListener('hashchange', () => {
     const next = link();
@@ -204,7 +204,7 @@ function mountDrawer() {
   const toggle = $('dock-toggle');
   const sections = [...drawer.querySelectorAll('.drawer-cat')];
   const filter = () => {
-    const query = search.value.trim().toLowerCase();
+    const query = /** @type {string} an input */ (search.value).trim().toLowerCase();
     let any = false;
     for (const section of sections) {
       const buttons = section.querySelectorAll('.dock-grid > button, #room-packages button');
@@ -269,20 +269,20 @@ function mountStatusBar() {
   // The desktop name opens Settings from script: it is a popup trigger too (desktop-a11y.mjs).
   $('sb-desktop-name')?.setAttribute('aria-haspopup', 'dialog');
   $('sb-desktop-name')?.setAttribute('aria-expanded', 'false');
-  const place = (pop, width) => {
+  const place = (/** @type {Element} */ pop, /** @type {number} */ width) => {
     const button = document.querySelector(`[popovertarget="${pop.id}"]`);
     const rect = button?.getBoundingClientRect();
     const viewport = document.documentElement.clientWidth || innerWidth;
-    pop.style.right = popoverRight({ viewport, triggerRight: rect?.width ? rect.right : NaN, width }) + 'px';
+    /** @type {HTMLElement} */ (pop).style.right = popoverRight({ viewport, triggerRight: rect?.width ? rect.right : NaN, width }) + 'px';
   };
   for (const pop of document.querySelectorAll('.sb-pop')) {
     pop.addEventListener('beforetoggle', event => {
-      if (event.newState !== 'open') return;
+      if (/** @type {ToggleEvent} */ (event).newState !== 'open') return;
       // Not laid out yet: assume the CSS width, min(364px, 100vw - 16px)
       place(pop, Math.min(364, (document.documentElement.clientWidth || innerWidth) - 16));
       closeDrawer();
     });
-    pop.addEventListener('toggle', event => { if (event.newState === 'open' && pop.offsetWidth) place(pop, pop.offsetWidth); });
+    pop.addEventListener('toggle', event => { const width = /** @type {HTMLElement} */ (pop).offsetWidth; if (/** @type {ToggleEvent} */ (event).newState === 'open' && width) place(pop, width); });
   }
 }
 

@@ -17,6 +17,25 @@
 //   shape      --ds-r-xs --ds-r-sm --ds-r --ds-r-lg --ds-tap --ds-shadow-sm --ds-shadow --ds-shadow-lg
 //   type       --ds-font --ds-mono --ds-ease
 
+/** @typedef {import('../helpers/page-element.mjs').PageElement} PageElement */
+
+/**
+ * What may follow the props of `el()`: nodes, text, nothing, and arrays of these.
+ * @typedef {Node | string | number | boolean | null | undefined | readonly unknown[]} Child
+ */
+/**
+ * The props of `el()`: `on*` listeners are typed by their event; every other key is an attribute or a
+ * DOM property.
+ * @typedef {{ [K in keyof HTMLElementEventMap as `on${K}`]?: (event: HTMLElementEventMap[K]) => unknown } & { [key: string]: unknown }} ElProps
+ */
+/**
+ * The element an `el()` spec names: its tag before the first class, a div when it starts with a class.
+ * @template {string} S
+ * @typedef {(S extends `${infer T}.${string}` ? T : S) extends infer Tag
+ *   ? Tag extends '' ? HTMLDivElement : Tag extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[Tag] : PageElement
+ *   : never} ElementFor
+ */
+
 /** The card surfaces accents are made legible against (light, dark). */
 export const SURFACES = Object.freeze({ light: '#ffffff', dark: '#17191c' });
 /** The accent used when a page names none. */
@@ -67,50 +86,57 @@ export const TOKENS_STYLE = TOKENS;
 /**
  * Install `css` once under `id` in `root` (a Document or a ShadowRoot), after the tokens.
  * Every kit module calls this when it mounts; pages never paste module CSS themselves.
+ * @param {string | null} id
+ * @param {string | null} css
+ * @param {Document | ShadowRoot} [root]
  */
 export function useStyle(id, css, root = globalThis.document) {
   if (!root) return;
-  const host = root.head ?? root;
-  const has = name => (root.getElementById ? root.getElementById(name) : root.querySelector?.(`#${name}`));
+  const host = /** @type {Partial<Document>} */ (root).head ?? root;
+  const has = (/** @type {string} */ name) => (root.getElementById ? root.getElementById(name) : /** @type {ParentNode} */ (root).querySelector?.(`#${name}`));
   if (!has('ds-tokens')) {
-    const tokens = (root.ownerDocument ?? root).createElement('style');
+    const tokens = /** @type {Document} */ (root.ownerDocument ?? root).createElement('style');
     tokens.id = 'ds-tokens'; tokens.textContent = TOKENS;
     host.prepend(tokens);
   }
   if (!id || !css || has(id)) return;
-  const style = (root.ownerDocument ?? root).createElement('style');
+  const style = /** @type {Document} */ (root.ownerDocument ?? root).createElement('style');
   style.id = id; style.textContent = css;
   host.append(style);
 }
 
 // ───────────────────────────────────────────────────────────── colour
-const rgbOf = hex => {
+const rgbOf = (/** @type {unknown} */ hex) => {
   const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex ?? '').trim());
   if (!m) return null;
   const h = m[1].length === 3 ? [...m[1]].map(c => c + c).join('') : m[1];
   return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
 };
-const hexOf = rgb => '#' + rgb.map(v => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('');
-const lum = rgb => rgb.map(v => v / 255).map(v => (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4))
+const hexOf = (/** @type {number[]} */ rgb) => '#' + rgb.map(v => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('');
+const lum = (/** @type {number[]} */ rgb) => rgb.map(v => v / 255).map(v => (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4))
   .reduce((s, v, i) => s + v * [.2126, .7152, .0722][i], 0);
-/** WCAG contrast ratio between two hex colours. */
+/**
+ * WCAG contrast ratio between two hex colours.
+ * @param {string} a
+ * @param {string} b
+ */
 export function contrastRatio(a, b) {
-  const [x, y] = [lum(rgbOf(a)), lum(rgbOf(b))];
+  const [x, y] = [lum(/** @type {number[]} */ (rgbOf(a))), lum(/** @type {number[]} */ (rgbOf(b)))]; // hex by contract
   return (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
 }
-const hslOf = hex => {
-  const [r, g, b] = rgbOf(hex).map(v => v / 255), max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+const hslOf = (/** @type {string} */ hex) => {
+  const [r, g, b] = /** @type {number[]} */ (rgbOf(hex)).map(v => v / 255), max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
   let h = 0; if (d) h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
   const l = (max + min) / 2;
   return [(h * 60 + 360) % 360, d ? d / (1 - Math.abs(2 * l - 1)) : 0, l];
 };
-const hexOfHsl = (h, s, l) => {
+const hexOfHsl = (/** @type {number} */ h, /** @type {number} */ s, /** @type {number} */ l) => {
   const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
   const [p, q, w] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
   return hexOf([p + m, q + m, w + m].map(v => v * 255));
 };
 // Keep the hue; move lightness toward `dir` (-1 darker, +1 lighter) until it reads at 4.5:1 on `against`.
-const legibleOn = (hex, against, dir) => {
+const legibleOn = (/** @type {string} */ hex, /** @type {string} */ against, /** @type {number} */ dir) => {
   const [h, s0, l0] = hslOf(hex), s = dir > 0 && s0 > .08 ? Math.min(1, Math.max(s0, .5)) : s0;
   let l = Math.min(.99, Math.max(.01, l0));
   while (l > 0 && l < 1 && contrastRatio(hexOfHsl(h, s, l), against) < 4.5) l += dir * .01;
@@ -118,11 +144,15 @@ const legibleOn = (hex, against, dir) => {
   if (dir > 0) l = Math.min(.92, l + .03);
   return hexOfHsl(h, s, Math.min(.94, Math.max(0, l)));
 };
-const onColor = bg => (contrastRatio(bg, '#ffffff') >= contrastRatio(bg, '#0b1414') ? '#ffffff' : '#0b1414');
+const onColor = (/** @type {string} */ bg) => (contrastRatio(bg, '#ffffff') >= contrastRatio(bg, '#0b1414') ? '#ffffff' : '#0b1414');
 
-/** Light/dark accent variants (each ≥ 4.5:1 on its card surface) and their on-accent text colours. */
+/**
+ * Light/dark accent variants (each ≥ 4.5:1 on its card surface) and their on-accent text colours;
+ * null when `accent` is not a hex colour.
+ * @param {string | null | undefined} accent
+ */
 export function accentPalette(accent) {
-  if (!rgbOf(accent)) return null;
+  if (!accent || !rgbOf(accent)) return null;
   const light = legibleOn(accent, SURFACES.light, -1), dark = legibleOn(accent, SURFACES.dark, 1);
   return { light, onLight: onColor(light), dark, onDark: onColor(dark) };
 }
@@ -133,7 +163,7 @@ export function accentPalette(accent) {
  * `page: false` provides only the tokens and accent, for a page that draws its own chrome.
  * Returns `{ setAccent(hex), setTheme(theme), theme, destroy() }`.
  * @param {Document} [doc]
- * @param {{ accent?: any, theme?: any, page?: boolean }} [options]
+ * @param {{ accent?: string | null, theme?: 'auto' | 'light' | 'dark', page?: boolean }} [options]
  */
 export function adoptTokens(doc = document, { accent, theme, page = true } = {}) {
   const root = doc.documentElement;
@@ -141,13 +171,13 @@ export function adoptTokens(doc = document, { accent, theme, page = true } = {})
   // `page: false` keeps a page's own base styles (a full-screen desktop, a canvas app) and only
   // provides the tokens and accent that kit components inside it use.
   if (page) root.classList.add('ds-root');
-  const setAccent = value => {
+  const setAccent = (/** @type {string | null | undefined} */ value) => {
     const p = accentPalette(value);
     if (!p) return;
     for (const [k, v] of [['accent-l', p.light], ['on-accent-l', p.onLight], ['accent-d', p.dark], ['on-accent-d', p.onDark]]) root.style.setProperty('--ds-' + k, v);
   };
   setAccent(accent ?? doc.querySelector('meta[name=theme-color]')?.getAttribute('content'));
-  const setTheme = value => {
+  const setTheme = (/** @type {string} */ value) => {
     if (value === 'light' || value === 'dark') root.dataset.theme = value; else delete root.dataset.theme;
   };
   if (theme) setTheme(theme);
@@ -159,7 +189,12 @@ export function adoptTokens(doc = document, { accent, theme, page = true } = {})
 }
 
 // ───────────────────────────────────────────────────────────── DOM
-const isChild = v => v == null || v === false || typeof v !== 'object' || v instanceof Node || Array.isArray(v);
+const isChild = /** @returns {v is Child} */ (/** @type {unknown} */ v) => v == null || v === false || typeof v !== 'object' || v instanceof Node || Array.isArray(v);
+/**
+ * @template {Element} N
+ * @param {N} node
+ * @param {readonly unknown[]} children
+ */
 const append = (node, children) => {
   for (const child of children.flat(Infinity)) {
     if (child == null || child === false || child === true) continue;
@@ -172,21 +207,28 @@ const append = (node, children) => {
  * Hyperscript: `el('button.ds-btn.secondary', { onclick, 'aria-label': 'Close' }, icon('close'), 'Close')`.
  * Strings become text nodes (never HTML). Props: `class`, `text`, `style` (string|object),
  * `dataset`, `on*` listeners, `aria-*`/other attributes, and DOM properties (`value`, `hidden`…).
+ * @template {string} S
+ * @param {S} spec
+ * @param {ElProps | Child} [props]
+ * @param {...Child} children
+ * @returns {ElementFor<S>}
  */
 export function el(spec, props, ...children) {
   if (isChild(props)) { children.unshift(props); props = null; }
   const [tag, ...classes] = String(spec).split('.');
   const node = document.createElement(tag || 'div');
   if (classes.length) node.className = classes.join(' ');
+  // `node` is whatever the tag names; its properties are set by name below.
+  const fields = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (node));
   for (const [key, value] of Object.entries(props ?? {})) {
     if (value == null || value === false && !(key in node)) continue;
     if (key === 'class' || key === 'className') node.className = [node.className, value].filter(Boolean).join(' ');
-    else if (key === 'text') node.textContent = value;
+    else if (key === 'text') node.textContent = /** @type {string} */ (value);
     else if (key === 'style' && typeof value === 'object') Object.assign(node.style, value);
     else if (key === 'dataset') Object.assign(node.dataset, value);
-    else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), value);
-    else if (key.includes('-') || key === 'role' || key === 'for' || key === 'style' || !(key in node)) node.setAttribute(key, value === true ? '' : value);
-    else node[key] = value;
+    else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), /** @type {EventListener} */ (value));
+    else if (key.includes('-') || key === 'role' || key === 'for' || key === 'style' || !(key in node)) node.setAttribute(key, value === true ? '' : /** @type {string} */ (value)); // stringified by the DOM
+    else fields[key] = value;
   }
-  return append(node, children);
+  return /** @type {ElementFor<S>} */ (/** @type {unknown} */ (append(node, children)));
 }

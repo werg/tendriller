@@ -17,8 +17,55 @@ import {
 } from '@tendriller/kit/helpers/provisional-proc';
 import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
 
+/** @typedef {import('@chronolog/wasm-os/shapes').ProcRecord} ProcRecord */
+/** A window that shows one process; `job` marks a terminal's foreground job. @typedef {import('./desktop-store.mjs').DesktopWindow & { pid: string, procTopic: string, job?: unknown }} ProcWindow */
+/** @typedef {Parameters<typeof createProvisionalProcController>[0] & object} ControllerOptions */
+/** @typedef {ReturnType<typeof createProvisionalProcController>} Provisional */
 /**
- * @param {{ allowOrdered?: any, previewUntilDone?: (...args: any[]) => any, getDraftReads?: any, draftCache?: any, session?: any, pageId?: any, tabId?: any, shortWho?: any, canWrite?: any, isFocused?: any, procOf?: any, jobFor?: any, refreshFor?: any, scrubberFor?: any, previewProvisional?: any, resolveConflict?: any, simulateSubmission?: any, processStorage?: any, activity?: any }} options
+ * What the controller reports to `onStatus`: its state and the words for it.
+ * @typedef {object} ControllerStatus
+ * @property {string} phase
+ * @property {string} [text]
+ * @property {{ received?: number, total?: number | null, fraction?: number | null } | null} [commitProgress]
+ * @property {boolean} canCancelCommit
+ * @property {boolean} canFlushNow
+ * @property {boolean} hasDraft
+ * @property {boolean} receiptUnknown
+ * @property {boolean} staleDraft
+ * @property {boolean} [refused]
+ * @property {boolean} [pendingExit]
+ */
+/** An input not yet committed. @typedef {{ opKind: string, data?: unknown, cols?: number, rows?: number }} Op */
+/** @typedef {Parameters<Parameters<typeof createProcOutbox>[0]['submit']>[0]} ProcessSubmission */
+/** The people in a process window's presence group, and their signals. @typedef {Pick<import('@tendriller/kit/helpers/window-group').WindowGroup, 'viewers'> & { signals?: import('@tendriller/kit/helpers/window-group').WindowGroup['signals'] | null }} ProcessGroup */
+/** @typedef {{ onSyncStatus?: ((status: unknown) => unknown) | null, group?: ProcessGroup | null }} BodyOptions */
+/** @typedef {import('./page.mjs').DesktopSession & { applicationId: string, publicKeyHex: string }} ProcessSession */
+/** @typedef {ReturnType<typeof import('./scrubber.mjs').mountProcessScrubber>} Scrubber */
+
+/** Whether a coprocessor stopped with work left: its step budget ran out on a yielded process. */
+export const coprocessorPaused = (/** @type {{ event?: string } | null | undefined} */ status) => status?.event === 'budget';
+
+/**
+ * @param {object} options
+ * @param {ControllerOptions['allowOrdered']} [options.allowOrdered]
+ * @param {() => unknown} [options.previewUntilDone]
+ * @param {ControllerOptions['getDraftReads']} [options.getDraftReads]
+ * @param {Parameters<typeof readDesktopProcessBasis>[2]} [options.draftCache]
+ * @param {ProcessSession} options.session
+ * @param {string} options.pageId
+ * @param {string} options.tabId
+ * @param {() => string} options.shortWho
+ * @param {() => unknown} options.canWrite
+ * @param {(id: string) => unknown} options.isFocused
+ * @param {(win: ProcWindow) => ProcRecord | null | undefined} options.procOf
+ * @param {(win: ProcWindow) => { submitBatch(updates: ProcessSubmission['updates'], options: object): Promise<unknown> }} options.jobFor
+ * @param {(win: ProcWindow) => Promise<unknown>} options.refreshFor
+ * @param {(win: ProcWindow, body: HTMLElement, render: (proc: ProcRecord) => unknown) => Scrubber} options.scrubberFor
+ * @param {ControllerOptions['previewProvisional']} options.previewProvisional
+ * @param {ControllerOptions['resolveConflict']} options.resolveConflict
+ * @param {(mode: 'private' | 'shared', submission: object) => Promise<{ states?: Record<string, { driveOutput?: { commands?: unknown[] } } | undefined> }>} options.simulateSubmission
+ * @param {{ viewId: string, storage: Pick<Storage, 'getItem' | 'setItem'> }} options.processStorage the page's, open before any shared window
+ * @param {import('./page.mjs').DesktopContext['activity'] | null} [options.activity]
  */
 export function desktopProcessViews({
   allowOrdered,
@@ -41,11 +88,25 @@ export function desktopProcessViews({
 }) {
   // Process previews and canvas coordinates follow their process across views.
   // Local windows and drafts held until submission have no outbound previews.
-  const stagedFor = win => !win.isLocal && previewUntilDone();
+  const stagedFor = (/** @type {ProcWindow} */ win) => Boolean(!win.isLocal && previewUntilDone());
   /**
-   * @param {any} win
-   * @param {any} group
-   * @param {{ rebaseLineMode?: boolean | (() => boolean), [key: string]: any }} options
+   * @param {ProcWindow} win
+   * @param {ProcessGroup | null} group
+   * @param {object} options
+   * @param {boolean} [options.staged]
+   * @param {ReturnType<typeof draftControls> | null} [options.controls]
+   * @param {number} [options.debounceMs]
+   * @param {number} [options.maxWaitMs]
+   * @param {number} [options.previewDebounceMs]
+   * @param {number} [options.previewMaxWaitMs]
+   * @param {boolean} [options.orderedInput]
+   * @param {boolean | (() => boolean)} [options.rebaseLineMode]
+   * @param {boolean} [options.holdForBarrier]
+   * @param {(proc: ProcRecord, meta?: { provisional?: boolean }) => unknown} options.onDisplayProc
+   * @param {(status: ControllerStatus) => unknown} options.onStatus
+   * @param {ControllerOptions['onRemoteDraft']} [options.onRemoteDraft]
+   * @param {((error: Error) => unknown) | null} [options.onError]
+   * @returns {Provisional}
    */
   const makeProvisional = (win, group, {
     staged = false,
@@ -65,24 +126,27 @@ export function desktopProcessViews({
     const mode = win.isLocal ? 'private' : 'shared';
     const topic = win.procTopic;
     if (staged && !getDraftReads) throw Error('Staged input requires a file snapshot.');
-    const submit = ({ updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true });
+    const submit = (/** @type {ProcessSubmission} */ { updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true });
     const read = async () => {
       if (win.isLocal) return { proc: procOf(win) };
       return { proc: await readDesktopProcess(session, win.pid, topic, { history: 'refs' }) };
     };
+    /** @type {Provisional | undefined} */
     let controller;
+    /** @type {ReturnType<NonNullable<typeof activity>['start']> | null} */
     let commitActivity = null;
     const procLabel = win.title || win.appName || 'Process';
     const clearCommitActivity = () => {
       commitActivity?.done();
       commitActivity = null;
     };
-    const watchCommitDownloads = onProgress => {
+    /** A step of an operation being prepared, as its status shows it. @typedef {(progress: { stage: string, detail: string, received?: number, total?: number | null, fraction?: number | null }) => unknown} Progress */
+    const watchCommitDownloads = (/** @type {Progress | undefined} */ onProgress) => {
       if (typeof session?.onContentProgress !== 'function' || typeof onProgress !== 'function') return () => {};
       const active = new Map();
       let stopped = false;
       let sawDownload = false;
-      const off = session.onContentProgress(event => {
+      const off = session.onContentProgress((/** @type {{ ref?: unknown, done?: unknown, received?: unknown, total?: unknown } | null | undefined} */ event) => {
         if (stopped || !event || typeof event !== 'object') return;
         const ref = String(event.ref ?? 'cas');
         if (event.done) {
@@ -107,8 +171,9 @@ export function desktopProcessViews({
         }
         const knownTotal = allTotalsKnown && total > 0 ? total : null;
         const fraction = knownTotal ? Math.min(1, received / knownTotal) : null;
+        const percent = Math.floor((fraction ?? 0) * 100);
         const detail = knownTotal
-          ? `Downloading checkpoint (${formatActivityBytes(received)} / ${formatActivityBytes(knownTotal)} · ${Math.floor(fraction * 100)}%)…`
+          ? `Downloading checkpoint (${formatActivityBytes(received)} / ${formatActivityBytes(knownTotal)} · ${percent}%)…`
           : received > 0
             ? `Downloading checkpoint (${formatActivityBytes(received)})…`
             : 'Downloading checkpoint…';
@@ -152,8 +217,8 @@ export function desktopProcessViews({
       allowOrdered,
       holdForBarrier,
       /**
-       * @param {{ operationId?: any, [key: string]: any }} options
-       * @param {{ signal?: AbortSignal, onProgress?: any }} [options2]
+       * @param {{ operationId: string, conditional?: boolean, updates: ProcessSubmission['updates'] }} attempt
+       * @param {{ signal?: AbortSignal, onProgress?: Progress }} [options]
        */
       prepareOperation: async ({ operationId: id, ...attempt }, { signal, onProgress } = {}) => {
         const checked = attempt.updates[0]?.command === 'interact';
@@ -163,9 +228,10 @@ export function desktopProcessViews({
             ...attempt, id, topic, scope: session.applicationId, pid: win.pid,
             // The reducer checks this exact process and its launch-time file.
             // Reading a fresh full desktop snapshot here would add no authority.
-            read: checked ? () => ({ proc: procOf(win) }) :
-              attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache, topic) : read,
-            simulate: input => {
+            // The planner awaits it, so this device's own process may answer at once
+            read: /** @type {Parameters<typeof planProcOperation>[0]['read']} */ (checked ? () => ({ proc: procOf(win) }) :
+              attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache, topic) : read),
+            simulate: (/** @type {object} */ input) => {
               onProgress?.({ stage: 'executing', detail: `Running ${procLabel}…` });
               return simulateSubmission(mode, { ...input, ...(signal ? { signal } : {}) });
             },
@@ -180,7 +246,7 @@ export function desktopProcessViews({
         return procOf(win);
       },
       onDisplayProc,
-      onStatus: st => {
+      onStatus: (/** @type {ControllerStatus} */ st) => {
         if (activity) {
           if (st.phase === 'committing' || st.phase === 'queued') {
             const detail = st.text || 'Running…';
@@ -205,7 +271,7 @@ export function desktopProcessViews({
     });
     const baseDestroy = controller.destroy?.bind(controller);
     if (baseDestroy) {
-      controller.destroy = (...args) => {
+      controller.destroy = (/** @type {Parameters<typeof baseDestroy>} */ ...args) => {
         clearCommitActivity();
         return baseDestroy(...args);
       };
@@ -214,7 +280,7 @@ export function desktopProcessViews({
     return controller;
   };
 
-  function draftControls(body) {
+  function draftControls(/** @type {HTMLElement} */ body) {
     const bar = document.createElement('div');
     bar.className = 'pane-row process-draft staged';
     bar.hidden = true;
@@ -236,19 +302,19 @@ export function desktopProcessViews({
     bar.append(label,done,cancel,review,discard,input);
     body.append(bar);
     return {
-      bind(controller) {
+      bind(/** @type {Provisional} */ controller) {
         done.onclick = () => void controller.flush();
         cancel.onclick = () => controller.cancelCommit();
         discard.onclick = () => controller.discardDraft();
         review.onclick = () => {
           input.hidden = !input.hidden;
-          input.value = (controller.getState().localDraft?.ops ?? []).map(op =>
-            op.opKind === 'stdin' ? op.data.replace(/[\x00-\x1f]/gu, c => '^'+String.fromCharCode(c.charCodeAt(0)+64))
+          input.value = (controller.getState().localDraft?.ops ?? []).map((/** @type {Op} */ op) =>
+            op.opKind === 'stdin' ? String(op.data).replace(/[\x00-\x1f]/gu, c => '^'+String.fromCharCode(c.charCodeAt(0)+64))
               : JSON.stringify(op.data ?? op.opKind)).join('');
           if (!input.hidden) input.select();
         };
       },
-      update(st) {
+      update(/** @type {ControllerStatus} */ st) {
         bar.hidden = !st.hasDraft && !st.receiptUnknown && !st.canCancelCommit;
         label.textContent = st.staleDraft ? 'Shared state changed' : st.receiptUnknown ? 'Not saved yet' : st.canCancelCommit ? (st.text || 'Committing…') : 'Local preview';
         done.textContent = st.receiptUnknown ? 'Retry' : 'Done';
@@ -262,9 +328,13 @@ export function desktopProcessViews({
     };
   }
 
-  function mountTuiBody(win, body, { onSyncStatus = null, group = null } = {}) {
+  function mountTuiBody(/** @type {ProcWindow} */ win, /** @type {HTMLElement} */ body, /** @type {BodyOptions} */ { onSyncStatus = null, group = null } = {}) {
     let destroyed = false;
+    /** @type {Scrubber | undefined} */
     let scrubber;
+    // Mounted before any input can arrive
+    const scrubbed = () => /** @type {Scrubber} */ (scrubber);
+    /** @type {ProcRecord | null} */
     let latestDisplayProc = null;
     const staged = stagedFor(win);
     const isJob = Boolean(win.job);
@@ -276,9 +346,13 @@ export function desktopProcessViews({
     const isNano = manifest.isNano;
     const sharedNano = isNano && !win.isLocal;
     const getLineTty = !isNano ? () => (latestDisplayProc ?? procOf(win))?.tty : null;
-    let exitChoice, pendingExit = false;
+    /** @type {ReturnType<typeof nanoExit> | undefined} */
+    let exitChoice;
+    let pendingExit = false;
     let displayedTty = sharedNano ? procOf(win)?.tty : null;
+    /** @type {ReturnType<typeof createLocalLlmServer> | null} */
     let llmServer = null;
+    /** @type {HTMLElement | null} */
     let llmStatusEl = null;
     let thisTabInteracted = false;
 
@@ -360,19 +434,19 @@ export function desktopProcessViews({
       detailEl.className = 'llm-detail';
 
       let autoOpened = false, neededSetup = false;
-      const openSettings = (open, { auto = false } = {}) => {
+      const openSettings = (/** @type {boolean} */ open, { auto = false } = {}) => {
         settings.hidden = !open;
         gear.setAttribute('aria-expanded', String(open));
         autoOpened = open && auto;
       };
-      gear.onclick = () => openSettings(settings.hidden);
+      gear.onclick = () => openSettings(Boolean(settings.hidden));
 
-      const showModel = st => {
+      const showModel = (/** @type {import('@tendriller/kit/helpers/local-llm-server').LlmStatus} */ st) => {
         if (!llmStatusEl) return;
         const busy = st.phase === 'loading' || st.phase === 'busy';
         modeSel.value = st.mode;
         modeSel.disabled = busy;
-        modeSel.querySelector('[value="webgpu"]').disabled = !st.webgpuSupported;
+        /** @type {HTMLOptionElement} */ (modeSel.querySelector('[value="webgpu"]')).disabled = !st.webgpuSupported;
         epWrap.hidden = st.mode !== 'endpoint';
         for (const field of [urlIn, modelIn, keyIn]) field.disabled = busy;
         preloadBtn.hidden = st.mode === 'endpoint';
@@ -394,7 +468,7 @@ export function desktopProcessViews({
       };
       llmServer = createLocalLlmServer({
         onStatus: showModel,
-        onToken: chunk => {
+        onToken: (/** @type {string} */ chunk) => {
           if (!llmStatusEl) return;
           const clean = String(chunk ?? '').replace(/\s+/gu, ' ');
           if (clean.trim()) llmStatusEl.textContent = `Streaming: …${clean.slice(-36)}`;
@@ -402,20 +476,21 @@ export function desktopProcessViews({
       });
       showModel(llmServer.getStatus());
 
+      const server = llmServer;
       const syncConfig = () => {
         const mode = modeSel.value;
         try {
-          llmServer.setConfig({ mode, baseUrl: urlIn.value, endpointModel: modelIn.value, apiKey: keyIn.value });
+          server.setConfig({ mode, baseUrl: urlIn.value, endpointModel: modelIn.value, apiKey: keyIn.value });
         } catch (error) {
-          showModel(llmServer.getStatus());
-          detailEl.textContent = error.message;
+          showModel(server.getStatus());
+          detailEl.textContent = /** @type {Error} */ (error).message;
         }
       };
       modeSel.onchange = syncConfig;
       urlIn.onchange = syncConfig;
       modelIn.onchange = syncConfig;
       keyIn.onchange = syncConfig;
-      preloadBtn.onclick = () => void llmServer.preload().catch(() => {});
+      preloadBtn.onclick = () => void server.preload().catch(() => {});
 
       llmBar.append(tag, llmStatusEl, gear);
       settings.append(nextStep, modeSel, preloadBtn, epWrap, detailEl);
@@ -424,8 +499,9 @@ export function desktopProcessViews({
       body.replaceChildren(termMount);
     }
 
+    /** @type {string | null} */
     let lastText = null;
-    const renderProcScreen = (proc, { force = false } = {}) => {
+    const renderProcScreen = (/** @type {ProcRecord | null | undefined} */ proc, { force = false } = {}) => {
       if (!proc || destroyed) return;
       if (sharedNano && proc.tty && (proc.tty.cols !== displayedTty?.cols || proc.tty.rows !== displayedTty?.rows)) {
         displayedTty = proc.tty;
@@ -439,13 +515,13 @@ export function desktopProcessViews({
       }
     };
 
-    const showHttpStatus = text => { if (!destroyed && llmStatusEl) llmStatusEl.textContent = text; };
+    const showHttpStatus = (/** @type {string} */ text) => { if (!destroyed && llmStatusEl) llmStatusEl.textContent = text; };
     const httpEffects = isPiAgent ? createVirtualHttpEffects({
       scope: `${session.applicationId}:${win.isLocal ? 'private' : 'shared'}`,
       author: session.publicKeyHex,
       live: effect => !destroyed && !scrubber?.historical && (win.isLocal || canWrite()) &&
         matchesVirtualHttpEffect(procOf(win), effect),
-      invoke: request => llmServer.handleVirtualHttpRequest(request),
+      invoke: request => /** @type {NonNullable<typeof llmServer>} Pi has one */ (llmServer).handleVirtualHttpRequest(request),
       notice: showHttpStatus,
       async submit(command, args, options) {
         // A shared model call is a paid external request that should run once, and two tabs or peers
@@ -454,7 +530,7 @@ export function desktopProcessViews({
         // dispatch only if this device's claim still wins. Of two devices that both do this, at
         // least one sees the other's claim, and the log admits one receipt. Only a backdated claim
         // that arrives late can cause a second call; its receipt is then refused.
-        const check = async op => {
+        const check = async (/** @type {import('@chronolog/peer-session').LogOperation} */ op) => {
           let outcome = await op.materialized();
           if (outcome.outcome === 'accepted' && command === 'claimVirtualHttp' && !win.isLocal && typeof session.sync === 'function') {
             await session.sync();
@@ -465,7 +541,7 @@ export function desktopProcessViews({
         const prior = win.isLocal ? null : await session.operations.get(options.operationId);
         if (prior) return check(prior);
         const topic = win.procTopic;
-        const updates = [{ topic, command, input: { command, arguments: args } }];
+        const updates = /** @type {{ topic: string, command: string, input: { command: string, arguments: Record<string, unknown> } }[]} */ ([{ topic, command, input: { command, arguments: args } }]);
         if (command === 'completeVirtualHttp') {
           const preview = await simulateSubmission(win.isLocal ? 'private' : 'shared', { ...options, updates });
           if (preview.states?.[topic]?.driveOutput?.commands?.length) {
@@ -478,7 +554,7 @@ export function desktopProcessViews({
       },
     }) : null;
 
-    const fulfillVirtualHttpIfNeeded = proc => {
+    const fulfillVirtualHttpIfNeeded = (/** @type {ProcRecord} */ proc) => {
       if (!httpEffects || destroyed || scrubber?.historical || (!win.isLocal && !canWrite())) return;
       void virtualHttpEffect(proc).then(effect => httpEffects.run(effect, { allowDispatch: thisTabInteracted })).catch(error => {
         showHttpStatus(/virtual_http_claimed/u.test(error.message) ? 'Another tab claimed this model request.' : error.message);
@@ -504,9 +580,10 @@ export function desktopProcessViews({
     discardInput.hidden = true;
     inputControl.append(cancelInput, retryInput, discardInput);
     if (!staged) body.append(inputControl);
+    /** @type {ReturnType<typeof setTimeout> | null} */
     let cancelRevealTimer = null;
     let cancelVisible = false;
-    const syncInputControl = st => {
+    const syncInputControl = (/** @type {ControllerStatus} */ st) => {
       if (st?.canCancelCommit) {
         if (!cancelVisible && cancelRevealTimer === null) {
           cancelRevealTimer = setTimeout(() => {
@@ -567,11 +644,11 @@ export function desktopProcessViews({
     const heldLine = ({ localDraft, staleDraft } = provisional.getState()) => {
       if (staleDraft || localDraft?.forceImmediate || localDraft?.ops.length !== 1) return null;
       const [op] = localDraft.ops;
-      return op.deferPreview ? op.data : null;
+      return op.deferPreview ? /** @type {string} what was typed */ (op.data) : null;
     };
     let flushing=false;
     /**
-     * @param {{ cols?: any, rows?: any, force?: boolean, fromShell?: boolean }} [options]
+     * @param {{ cols?: number, rows?: number, force?: boolean, fromShell?: boolean }} [options]
      */
     const queueResize = ({ cols, rows, force = false, fromShell = false } = {}) => {
       if (destroyed || scrubber?.historical || (!win.isLocal && (!canWrite() || (!thisTabInteracted && !fromShell)))) return;
@@ -587,11 +664,11 @@ export function desktopProcessViews({
       if (!force && !isFocused(win.id) && !narrowerThanRemote) return;
       // Focus transfer, layout and ResizeObserver can all request the same
       // dimensions before the first resize reaches a heavyweight process.
-      const pending = state.localDraft?.ops.findLast(op => op.opKind === 'resize') ??
-        state.committingBatch?.ops.findLast(op => op.opKind === 'resize');
+      const pending = state.localDraft?.ops.findLast((/** @type {Op} */ op) => op.opKind === 'resize') ??
+        state.committingBatch?.ops.findLast((/** @type {Op} */ op) => op.opKind === 'resize');
       const target = pending ?? cur;
       if (target?.cols === cols && target.rows === rows) return;
-      const promptPending = isPiAgent && state.localDraft?.ops.some(op => op.opKind === 'stdin');
+      const promptPending = isPiAgent && state.localDraft?.ops.some((/** @type {Op} */ op) => op.opKind === 'stdin');
       const cooked = isCookedLineTty(cur);
       provisional.enqueue({ opKind: 'resize', cols, rows, barrier: !promptPending && (force || narrowerThanRemote || cooked) });
     };
@@ -601,8 +678,8 @@ export function desktopProcessViews({
       if (size?.cols && size?.rows) queueResize({ cols: size.cols, rows: size.rows, force, fromShell });
     };
 
-    function deliverInput(data) {
-      if (scrubber.historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
+    function deliverInput(/** @type {string} */ data) {
+      if (scrubbed().historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
       thisTabInteracted = true;
       const xterm = term.terminal;
       const buffer = xterm?.buffer.active;
@@ -630,32 +707,32 @@ export function desktopProcessViews({
       historyKey: `desktop-tui:${pageId}:${win.pid}`,
       prompt: () => `${win.pid}>`,
       getLineTty,
-      onRawData: data => {
-        if (scrubber.historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
+      onRawData: (/** @type {string} */ data) => {
+        if (scrubbed().historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
         if (pendingExit || exitChoice?.input(data)) return;
         term.feedbackRawInput?.(data);
         deliverInput(data);
       },
       onInterrupt: isJob ? null : () => {
-        if (scrubber.historical || (!win.isLocal && !canWrite())) return;
+        if (scrubbed().historical || (!win.isLocal && !canWrite())) return;
         thisTabInteracted = true;
         if (isPiAgent && provisional.discardDraft()) return;
         provisional.enqueue({ opKind: 'signal', signal: 'SIGINT', barrier: true });
       },
-      onResize: ({ cols, rows }) => {
+      onResize: (/** @type {{ cols: number, rows: number }} */ { cols, rows }) => {
         const cur = (latestDisplayProc ?? procOf(win))?.tty;
         const narrower = Boolean(cur?.cols && cols < cur.cols);
         queueResize({ cols, rows, force: narrower });
       },
-      onSubmit: line => {
-        if (scrubber.historical || (!win.isLocal && !canWrite())) return;
+      onSubmit: (/** @type {string} */ line) => {
+        if (scrubbed().historical || (!win.isLocal && !canWrite())) return;
         thisTabInteracted = true;
         provisional.enqueue({ opKind: 'stdin', data: `${line}\n`, barrier: true });
       },
     });
     if (isNano) {
       termMount.style.position = 'relative';
-      exitChoice = nanoExit(termMount, term.terminal, deliverInput, (action,name) => {
+      exitChoice = nanoExit(termMount, /** @type {Parameters<typeof nanoExit>[1]} xterm */ (term.terminal), deliverInput, (action,name) => {
         const op=editorExit(procOf(win),action,name);
         if (!op) return false;
         provisional.enqueue(op);
@@ -673,7 +750,7 @@ export function desktopProcessViews({
     let lastProcSig = '';
     let wasHistorical = false;
     scrubber = scrubberFor(win, body, proc => {
-      if (scrubber.historical) {
+      if (scrubbed().historical) {
         exitChoice?.reset();
         // A historical step can have identical stdout but must hide local typing.
         renderProcScreen(proc, { force: !wasHistorical });
@@ -690,6 +767,7 @@ export function desktopProcessViews({
       }
     });
 
+    /** @type {ReturnType<typeof createProcessCoprocessor> | null} */
     let coprocessor = null;
     const coprocNotice = document.createElement('div');
     coprocNotice.className = 'pane-row process-draft';
@@ -705,7 +783,7 @@ export function desktopProcessViews({
     coprocDismiss.onclick = () => { coprocNotice.hidden = true; };
     coprocNotice.append(coprocText, coprocContinue, coprocDismiss);
     body.append(coprocNotice);
-    const showCoprocNotice = (text, { canContinue = false } = {}) => {
+    const showCoprocNotice = (/** @type {string} */ text, { canContinue = false } = {}) => {
       if (destroyed) return;
       coprocText.textContent = text;
       coprocContinue.hidden = !canContinue;
@@ -718,7 +796,7 @@ export function desktopProcessViews({
       const cur = procOf(win);
       if (cur) ensureCoprocessor(cur);
     };
-    const ensureCoprocessor = proc => {
+    const ensureCoprocessor = (/** @type {ProcRecord} */ proc) => {
       if (destroyed || win.isLocal || scrubber?.historical || !canWrite()) return;
       if (!processLiveStatus(proc).cooperative) {
         if (!coprocNotice.hidden && proc?.status !== 'yielded') coprocNotice.hidden = true;
@@ -763,7 +841,7 @@ export function desktopProcessViews({
             return { stepped: true, yielded: next?.status === 'yielded', proc: next };
           },
           onStatus: st => {
-            if (st?.state === 'exhausted' || (st?.state === 'idle' && procOf(win)?.status === 'yielded' && st?.steps >= 128)) {
+            if (coprocessorPaused(st)) {
               const plain = friendlyError('COPROCESSOR_EXHAUSTED');
               showCoprocNotice(plain ? `${plain.title} ${plain.next}` : 'Paused after step budget. Click Continue or Stop.', { canContinue: true });
             }
@@ -771,7 +849,7 @@ export function desktopProcessViews({
           onError: (err, op) => {
             console.warn('[process coprocessor]', win.pid, op, err);
             const plain = friendlyError(err);
-            const msg = plain ? `${plain.title} ${plain.next}` : `Background step failed: ${err?.message ?? err}`;
+            const msg = plain ? `${plain.title} ${plain.next}` : `Background step failed: ${/** @type {Error | undefined} */ (err)?.message ?? err}`;
             showCoprocNotice(msg, { canContinue: procOf(win)?.status === 'yielded' });
           },
         });
@@ -792,7 +870,7 @@ export function desktopProcessViews({
         term.fit();
         if (isRawTui) syncTtySize({ force: true });
       },
-      async flush(options) {
+      async flush(/** @type {Parameters<Provisional['flush']>[0]} */ options) {
         flushing=true;
         try {await provisional.flush(options)}
         finally {flushing=false}
@@ -811,7 +889,7 @@ export function desktopProcessViews({
           return;
         }
         lastProcSig = sig;
-        scrubber.update(proc);
+        scrubbed().update(proc);
         provisional.onCommittedProc(proc);
         ensureCoprocessor(proc);
       },
@@ -831,16 +909,19 @@ export function desktopProcessViews({
     };
   }
 
-  function mountCanvasBody(win, body, { onSyncStatus = null, group = null } = {}) {
+  function mountCanvasBody(/** @type {ProcWindow} */ win, /** @type {HTMLElement} */ body, /** @type {BodyOptions} */ { onSyncStatus = null, group = null } = {}) {
     const cursorTopic = `os-canvas-cursor:${win.pid}`;
     let lastCursorSent = 0;
+    /** @type {ProcRecord | null} */
     let latestDisplayProc = null;
     const cursorAc = new AbortController();
     const host = document.createElement('div');
     host.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
     body.replaceChildren(host);
 
+    /** @type {Scrubber | undefined} */
     let scrubber;
+    const scrubbed = () => /** @type {Scrubber} mounted before any input */ (scrubber);
 
     const staged = stagedFor(win);
     const provisional = makeProvisional(win, group, {
@@ -854,7 +935,7 @@ export function desktopProcessViews({
         }
       },
       onStatus: st => onSyncStatus?.(st),
-      onRemoteDraft: (from, label, overlay) => view.setRemoteDraft?.(from, label, overlay),
+      onRemoteDraft: (/** @type {string} */ from, /** @type {string} */ label, /** @type {Parameters<NonNullable<typeof view.setRemoteDraft>>[2]} */ overlay) => view.setRemoteDraft?.(from, label, overlay),
       onError: err => console.error('[canvas provisional failed]', win.pid, err),
     });
 
@@ -865,28 +946,29 @@ export function desktopProcessViews({
         const now = Date.now();
         if (cursor && now - lastCursorSent < 45) return;
         lastCursorSent = now;
-        void group.signals.send(cursorTopic, { from: tabId, label: shortWho(), cursor }).catch(() => {});
+        void group.signals?.send(cursorTopic, { from: tabId, label: shortWho(), cursor }).catch(() => {});
       },
       onDraftOverlay: overlay => {
         if (!staged && !win.isLocal) provisional.setDraftOverlay(overlay);
       },
       onAction: action => {
-        if (scrubber.historical || (!win.isLocal && !canWrite())) return;
+        if (scrubbed().historical || (!win.isLocal && !canWrite())) return;
         provisional.enqueue({ opKind: 'message', data: action, ...canvasInputPolicy(action) });
       },
     });
 
     let lastCanvasSig = '';
     scrubber = scrubberFor(win, body, proc => {
-      const target = scrubber.historical ? proc : (latestDisplayProc ?? proc);
+      const target = scrubbed().historical ? proc : (latestDisplayProc ?? proc);
       if (target) view.update(target.frame, target);
     });
 
-    if (group) {
+    const signals = group?.signals;
+    if (signals) {
       void (async () => {
         try {
-          for await (const sig of group.signals.subscribe({ topics: [cursorTopic], signal: cursorAc.signal })) {
-            const p = sig?.payload;
+          for await (const sig of signals.subscribe({ topics: [cursorTopic], signal: cursorAc.signal })) {
+            const p = /** @type {{ from?: unknown, label?: string, cursor: Parameters<NonNullable<typeof view.setRemoteCursor>>[2] } | undefined} */ (sig?.payload);
             if (!p || typeof p.from !== 'string' || p.from === tabId) continue;
             view.setRemoteCursor?.(p.from, p.label, p.cursor);
           }
@@ -895,14 +977,14 @@ export function desktopProcessViews({
     }
 
     return {
-      flush: options => provisional.flush(options),
+      flush: (/** @type {Parameters<Provisional['flush']>[0]} */ options) => provisional.flush(options),
       update() {
         const proc = procOf(win);
         if (!proc) return;
         const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${proc.nextDeadlineMs ?? ''}:${proc.stepHistory?.length ?? 0}:${proc.frame?.count ?? 0}`;
         if (sig !== lastCanvasSig) {
           lastCanvasSig = sig;
-          scrubber.update(proc);
+          scrubbed().update(proc);
           provisional.onCommittedProc(proc);
         }
       },
@@ -914,7 +996,7 @@ export function desktopProcessViews({
     };
   }
 
-  function mountViewBody(win, body, { onSyncStatus = null, group = null } = {}) {
+  function mountViewBody(/** @type {ProcWindow} */ win, /** @type {HTMLElement} */ body, /** @type {BodyOptions} */ { onSyncStatus = null, group = null } = {}) {
     const pad = document.createElement('div');
     pad.className = 'pane-pad';
     pad.style.flex = '1';
@@ -924,12 +1006,15 @@ export function desktopProcessViews({
     pad.append(meta, host);
     body.replaceChildren(pad);
 
+    /** @type {ProcRecord | null} */
     let latestDisplayProc = null;
     let latestIsProvisional = false;
+    /** @type {Scrubber | undefined} */
     let scrubber;
+    const scrubbed = () => /** @type {Scrubber} mounted before any input */ (scrubber);
     let displayed = '';
 
-    const renderViewProc = (proc, provisionalFlag = false) => {
+    const renderViewProc = (/** @type {ProcRecord | null | undefined} */ proc, provisionalFlag = false) => {
       if (!proc) return;
       const version = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.frame?.count ?? 0}:${provisionalFlag ? 'p' : 'c'}`;
       if (displayed === version && !provisionalFlag) return;
@@ -954,23 +1039,23 @@ export function desktopProcessViews({
 
     const renderer = createChronologView(host, {
       onAction: ({ action, payload }) => {
-        if (scrubber.historical || (!win.isLocal && !canWrite())) return;
+        if (scrubbed().historical || (!win.isLocal && !canWrite())) return;
         const { replaceKey, barrier } = viewInputPolicy(action);
         provisional.enqueue({ opKind: 'message', data: { action, ...payload }, replaceKey, barrier });
       },
     });
 
     scrubber = scrubberFor(win, body, proc => {
-      if (scrubber.historical) renderViewProc(proc, false);
+      if (scrubbed().historical) renderViewProc(proc, false);
       else renderViewProc(latestDisplayProc ?? proc, latestDisplayProc ? latestIsProvisional : false);
     });
 
     return {
-      flush: options => provisional.flush(options),
+      flush: (/** @type {Parameters<Provisional['flush']>[0]} */ options) => provisional.flush(options),
       update() {
         const proc = procOf(win);
         if (!proc) return;
-        scrubber.update(proc);
+        scrubbed().update(proc);
         provisional.onCommittedProc(proc);
       },
       destroy() {

@@ -48,7 +48,7 @@ export interface TransportDiagnosticSource {
     onChange(listener: (peers: readonly { readonly peer: string; readonly reasons: readonly string[] }[]) => void): () => void;
   };
   readonly extensions?: {
-    call(name: string, args?: readonly unknown[]): Promise<any>;
+    call(name: string, args?: readonly unknown[]): Promise<unknown>;
     subscribe(listener: (notice: unknown) => void): () => void;
   };
 }

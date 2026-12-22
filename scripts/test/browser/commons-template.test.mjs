@@ -359,7 +359,7 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
     });
   } catch (error) {
     // What needs no page first: a tab busy in a long task cannot hold the rest back
-    console.error(`Failed at step "${current()}": ${error?.message ?? error}`);
+    console.error(`Failed at step "${current()}": ${/** @type {Error | undefined} */ (error)?.message ?? error}`);
     console.error('browser logs:', logs.slice(-60).join('\n'));
     console.error('agent events:', events.slice(-30).map(e => JSON.stringify(e)).join('\n'));
     if (agent?.stderr?.()) console.error('agent stderr:', agent.stderr());

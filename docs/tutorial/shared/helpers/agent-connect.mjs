@@ -11,7 +11,10 @@
 
 const INVITE_PLACEHOLDER = '<invite-code>';
 
-const urlsOf = ({ pageUrl, serviceOrigin }) => {
+/** @param {unknown} error @returns {string | undefined} */
+const messageOf = error => /** @type {{ message?: string } | null | undefined} */ (error)?.message;
+
+const urlsOf = (/** @type {{ pageUrl: string | null | undefined, serviceOrigin: string | null | undefined }} */ { pageUrl, serviceOrigin }) => {
   const page = String(pageUrl || '').replace(/\/?$/u, '/');
   const service = String(serviceOrigin || 'https://tendriller.dev').replace(/\/+$/u, '');
   return { page, service, pageMcp: `${page}_tendril/mcp` };
@@ -20,7 +23,8 @@ const urlsOf = ({ pageUrl, serviceOrigin }) => {
 /**
  * The single harness-agnostic prompt to paste into any coding agent (or chat-only with `scope: 'chat'`).
  * The agent handles any MCP config or CLI setup specific to its own harness.
- * @param {{ pageUrl?: any, pageId?: any, serviceOrigin?: string, invite?: any, scope?: string, openMcp?: boolean }} [options]
+ * @param {{ pageUrl?: string | null, pageId?: string | null, serviceOrigin?: string, invite?: AgentInvite | null, scope?: string, openMcp?: boolean }} [options]
+ * @returns {string}
  */
 export function directAgentPrompt({
   pageUrl,
@@ -81,7 +85,41 @@ const CAPABILITIES = [
 ];
 
 /**
- * @param {{ document?: Document, origin?: any, roomAgent?: any, directControl?: any, onOpenChat?: any, onRewind?: any }} [options]
+ * A one-time join invite; `command` is the CLI line the host states for it.
+ * @typedef {{ code?: string, command?: string }} AgentInvite
+ */
+/**
+ * An agent the page's presence shows.
+ * @typedef {{ device?: string, label?: string | null, summary?: string | null, phase?: string }} ConnectedAgent
+ */
+/**
+ * What the host page answers. Each is optional; one that is absent or throws takes its default.
+ * @typedef {object} DirectControl
+ * @property {() => string | null | undefined} [getPageUrl]
+ * @property {() => string | null | undefined} [getPageId]
+ * @property {() => string | null | undefined} [getServiceOrigin]
+ * @property {() => string | null | undefined} [getSignInUrl]
+ * @property {() => boolean | null | undefined} [hasOpenMcp] Absent: offered.
+ * @property {() => unknown} [isSignedIn]
+ * @property {() => unknown} [isOwner]
+ * @property {() => unknown} [isPrivate]
+ * @property {() => unknown} [isTransitory]
+ * @property {() => readonly ConnectedAgent[] | null | undefined} [getConnectedAgents]
+ * @property {() => unknown} [onBeforeSignIn]
+ * @property {() => Promise<{ invite_url?: string, page_url?: string } | null | undefined>} [onPromoteToShared]
+ * @property {() => Promise<AgentInvite | null>} [onCreateAgentInvite]
+ */
+
+/**
+ * The connect dialog's element, and its live update.
+ * @param {object} [options]
+ * @param {Document} [options.document]
+ * @param {string} [options.origin]
+ * @param {{ cloudInfo?: () => { available?: boolean, description?: string } } | null} [options.roomAgent]
+ * @param {DirectControl | null} [options.directControl]
+ * @param {(() => unknown) | null} [options.onOpenChat]
+ * @param {(() => unknown) | null} [options.onRewind]
+ * @returns {{ element: HTMLElement, update: () => void, destroy: () => void }}
  */
 export function createAgentConnectGuide({
   document = globalThis.document,
@@ -92,24 +130,31 @@ export function createAgentConnectGuide({
   onRewind,
 } = {}) {
   const win = document.defaultView;
+  /**
+   * @template {keyof HTMLElementTagNameMap} K
+   * @param {K} tag
+   * @param {string | null} [text]
+   * @param {string | null} [className]
+   * @returns {HTMLElementTagNameMap[K]}
+   */
   const make = (tag, text, className) => {
     const el = document.createElement(tag);
     if (text != null) el.textContent = text;
     if (className) el.className = className;
     return el;
   };
-  const button = (label, onClick, className = 'os-btn sm') => {
+  const button = (/** @type {string} */ label, /** @type {() => unknown} */ onClick, className = 'os-btn sm') => {
     const el = make('button', label, className);
     el.type = 'button';
     el.addEventListener('click', onClick);
     return el;
   };
-  const disclosure = (label, className = '') => {
+  const disclosure = (/** @type {string} */ label, className = '') => {
     const el = make('details', null, `connect-more ${className}`.trim());
     el.append(make('summary', label));
     return el;
   };
-  const selectText = node => {
+  const selectText = (/** @type {HTMLElement} */ node) => {
     const range = document.createRange();
     range.selectNodeContents(node);
     const selection = document.getSelection();
@@ -119,7 +164,7 @@ export function createAgentConnectGuide({
   };
   // Copy `value` (a string or a promise of one). A promised ClipboardItem keeps Safari's user
   // activation across the invite request; otherwise fall back to writeText after it resolves.
-  const copyText = async value => {
+  const copyText = async (/** @type {string | Promise<string>} */ value) => {
     const clipboard = win?.navigator?.clipboard;
     if (typeof clipboard?.write === 'function' && typeof win?.ClipboardItem === 'function') {
       try {
@@ -135,18 +180,31 @@ export function createAgentConnectGuide({
     await clipboard.writeText(await value);
   };
 
+  /** @type {AgentInvite | null} */
   let latestInvite = null;
   let busy = false;
   let waitingForAgent = false;
+  /** @type {Set<string>} */
   let baseline = new Set(); // agents present when the prompt was copied
   let showSetup = false; // "Connect another agent" while one is connected
   let error = '';
   let disposed = false;
   let promoteBusy = false;
 
+  /**
+   * @template {keyof DirectControl} K
+   * @param {K} name
+   * @returns {DirectControl[K] | undefined}
+   */
   const control = name => directControl?.[name];
+  /**
+   * @template {keyof DirectControl} K, F
+   * @param {K} name
+   * @param {F} fallback
+   * @returns {ReturnType<NonNullable<DirectControl[K]>> | F}
+   */
   const ask = (name, fallback) => {
-    const fn = control(name);
+    const fn = /** @type {(() => ReturnType<NonNullable<DirectControl[K]>>) | undefined} */ (control(name));
     if (typeof fn !== 'function') return fallback;
     try { return fn(); } catch { return fallback; }
   };
@@ -161,8 +219,8 @@ export function createAgentConnectGuide({
   const wantsInvite = () => canMint() && (!openMcp() || Boolean(ask('isOwner', false)));
   const needsSignIn = () => !openMcp() && !canMint() && Boolean(ask('getSignInUrl', null));
   const agentsNow = () => ask('getConnectedAgents', []) ?? [];
-  const keyOf = a => a?.device ?? a?.label ?? '';
-  const promptFor = invite => directAgentPrompt({
+  const keyOf = (/** @type {ConnectedAgent | null | undefined} */ a) => a?.device ?? a?.label ?? '';
+  const promptFor = (/** @type {AgentInvite | null} */ invite) => directAgentPrompt({
     pageUrl: pageUrl(),
     pageId: pageId(),
     serviceOrigin: serviceOrigin(),
@@ -236,7 +294,7 @@ export function createAgentConnectGuide({
   const capList = make('ul', null, 'connect-caps');
   capList.append(...CAPABILITIES.map(item => make('li', item)));
   const links = make('p', null, 'connect-links');
-  const link = (label, href) => {
+  const link = (/** @type {string} */ label, /** @type {string} */ href) => {
     const a = make('a', label);
     a.href = href;
     a.target = '_blank';
@@ -259,6 +317,7 @@ export function createAgentConnectGuide({
   element.append(head, connected, setup, privateView);
 
   // Show `text` on a button for a moment, then its label again (`back`, or a re-render)
+  /** @param {HTMLButtonElement} btn @param {string} text @param {string | (() => void)} back */
   function flash(btn, text, back) {
     btn.textContent = text;
     setTimeout(() => {
@@ -284,7 +343,7 @@ export function createAgentConnectGuide({
         privateStatus.append(open);
       }
     } catch (err) {
-      privateStatus.textContent = err?.message || 'Could not create the Shared VM.';
+      privateStatus.textContent = messageOf(err) || 'Could not create the Shared VM.';
     } finally {
       promoteBusy = false;
       render();
@@ -294,12 +353,13 @@ export function createAgentConnectGuide({
   async function ensureInvite() {
     if (latestInvite || !wantsInvite()) return latestInvite;
     try {
-      latestInvite = await control('onCreateAgentInvite')();
+      // `wantsInvite` checked it is there
+      latestInvite = await /** @type {NonNullable<DirectControl['onCreateAgentInvite']>} */ (control('onCreateAgentInvite'))();
       return latestInvite;
     } catch (err) {
       // An open page still connects without an invite, with guest rather than owner access
       if (openMcp()) {
-        error = `Copied without an invite (${err?.message || 'the invite request failed'}), so your agent joins as a guest.`;
+        error = `Copied without an invite (${messageOf(err) || 'the invite request failed'}), so your agent joins as a guest.`;
         return null;
       }
       throw err;
@@ -318,7 +378,7 @@ export function createAgentConnectGuide({
     } catch (err) {
       let resolved = null;
       try { resolved = await text; } catch (inviteErr) {
-        error = inviteErr?.message || 'Could not create an invite for your agent.';
+        error = messageOf(inviteErr) || 'Could not create an invite for your agent.';
       }
       if (resolved) {
         // The clipboard refused: show the prompt selected so one keystroke copies it
@@ -328,7 +388,7 @@ export function createAgentConnectGuide({
         selectText(promptPre);
         error = 'Press Ctrl+C or ⌘C to copy the selected prompt.';
         waitingForAgent = true;
-      } else if (!error) error = err?.message || 'Could not copy the prompt.';
+      } else if (!error) error = messageOf(err) || 'Could not copy the prompt.';
     } finally {
       busy = false;
     }
@@ -377,7 +437,8 @@ export function createAgentConnectGuide({
     const signIn = needsSignIn();
     copyBtn.hidden = signIn;
     signInLink.hidden = !signIn;
-    if (signIn) signInLink.href = ask('getSignInUrl', '');
+    // `needsSignIn` asked for it
+    if (signIn) signInLink.href = /** @type {string} */ (ask('getSignInUrl', ''));
     copyBtn.disabled = busy;
     if (busy) copyBtn.textContent = 'Creating invite…';
     else if (!keepCopyLabel) copyBtn.textContent = 'Copy prompt';
@@ -408,7 +469,7 @@ export function createAgentConnectGuide({
     chatOnly.hidden = !openMcp();
     const offer = roomAgent?.cloudInfo?.();
     cloud.hidden = !offer?.available;
-    if (offer?.available && cloudText.textContent !== offer.description) cloudText.textContent = offer.description;
+    if (offer?.available && cloudText.textContent !== offer.description) cloudText.textContent = offer.description ?? '';
     other.hidden = chatOnly.hidden && cloud.hidden;
   }
 

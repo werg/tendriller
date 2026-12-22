@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOrderedLane, joinWindowGroup, windowGroupTopic } from '../../docs/tutorial/shared/helpers/window-group.mjs';
 import { presenceNetwork } from './presence-fixture.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // Group signals as Chronolog serves them to a page: a frame of a topic reaches the other devices
 // that joined it (by `join` or by subscribing), and each device's presence lists its topics.
@@ -124,8 +125,8 @@ test('opening a shared window joins its group, hiding and closing leave, and dra
 });
 
 test('a page without live signals has no window group', () => {
-  assert.throws(() => joinWindowGroup({ signals: { available: false } }, { id: 'w' }), { code: 'WINDOW_GROUP_UNAVAILABLE' });
-  assert.throws(() => joinWindowGroup({ signals: { available: true, join() {}, subscribe() {}, send() {} } }, { id: '' }), /window id/);
+  assert.throws(() => joinWindowGroup(/** @type {typeof fake<Parameters<typeof joinWindowGroup>[0]>} */ (fake)(({ signals: { available: false, subscribe: async function* () {}, send: async () => 0 } })), { id: 'w' }), { code: 'WINDOW_GROUP_UNAVAILABLE' });
+  assert.throws(() => joinWindowGroup({ signals: { available: true, join: () => () => {}, async *subscribe() {}, async send() { return 0; } } }, { id: '' }), /window id/);
 });
 
 test('the ordered lane delivers every packet once and in order across lost, duplicated and reordered frames', async () => {
@@ -161,7 +162,7 @@ test('an ordered lane batches packets into few frames, resends until acknowledge
   const sent = [];
   let deliver = null;
   const signals = {
-    async send(_lane, body) { sent.push(body); },
+    async send(_lane, body) { return sent.push(body); },
     async *subscribe({ signal }) {
       const queue = [];
       let wake = null;
@@ -234,7 +235,7 @@ test('joinProcessGroup binds session.interests even when live signals are unavai
   const { joinProcessGroup } = await import('../../docs/tutorial/shared/helpers/window-group.mjs');
   const events = [];
   const session = {
-    signals: { available: false },
+    signals: { available: false, subscribe: async function* () {}, send: async () => 0 },
     interests: {
       join(topic) {
         events.push(['join', topic]);
@@ -242,7 +243,7 @@ test('joinProcessGroup binds session.interests even when live signals are unavai
       },
     },
   };
-  const group = joinProcessGroup(session, 'term-42');
+  const group = joinProcessGroup(/** @type {typeof fake<Parameters<typeof joinProcessGroup>[0]>} */ (fake)((session)), 'term-42');
   assert.equal(group.topic, 'proc-tree/term-42');
   group.open();
   await tick();

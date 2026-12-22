@@ -14,12 +14,12 @@ const fail = (code, message) => { throw Object.assign(Error(message), { code });
 const componentRoles = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'session', 'starter'];
 const requiredRoles = [...componentRoles, 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin'];
 
-function releaseDownload(base, options = {}) {
+function releaseDownload(/** @type {string} */ base, /** @type {NonNullable<Parameters<typeof createReleaseDownloader>[1]>} */ options = {}) {
   return createReleaseDownloader(base, options);
 }
 
 /** `requireSea`: the release must carry the single-file executables (the published releases do; older fixtures may not). */
-export async function verifyPublishedRelease(expected, /** @type {{ fetcher?: typeof fetch, limits?: any, signal?: AbortSignal, onVerified?: (file: string, content: any) => unknown, requireSea?: boolean }} */ { fetcher = globalThis.fetch, limits = RELEASE_DOWNLOAD_LIMITS, signal, onVerified, requireSea = false } = {}) {
+export async function verifyPublishedRelease(expected, /** @type {{ fetcher?: typeof fetch, limits?: NonNullable<Parameters<typeof createReleaseDownloader>[1]>['limits'], signal?: AbortSignal, onVerified?: NonNullable<Parameters<typeof createReleaseDownloader>[1]>['onVerified'], requireSea?: boolean }} */ { fetcher = globalThis.fetch, limits = RELEASE_DOWNLOAD_LIMITS, signal, onVerified, requireSea = false } = {}) {
   if (!commit(expected.sourceCommit) || !sha256(expected.compositionId) || !sha256(expected.runtimeId) ||
       !sha256(expected.manifestSha256) || typeof expected.coreRelease !== 'string' || expected.coreRelease.length > 64 ||
       !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(expected.coreRelease))
@@ -44,7 +44,7 @@ export async function verifyPublishedRelease(expected, /** @type {{ fetcher?: ty
   const artifacts = manifest.artifacts;
   let seaRoles = [];
   try { seaRoles = verifySeaManifest(manifest, expected.coreRelease, { require: requireSea }); }
-  catch (error) { fail('release_metadata_invalid', error.message); }
+  catch (error) { fail('release_metadata_invalid', /** @type {Error} */ (error).message); }
   const requiredWithSea = [...requiredRoles, ...seaRoles];
   if (!Array.isArray(artifacts) || artifacts.length > limits.artifacts ||
       artifacts.some(item => !item || typeof item !== 'object' || Array.isArray(item)) ||
@@ -78,7 +78,7 @@ export async function verifyPublishedRelease(expected, /** @type {{ fetcher?: ty
       componentRoles.some(role => composition.components.filter(item => item.role === role).length !== 1))
     fail('release_identity_mismatch', 'The published composition does not match the complete prepared release identity.');
   try { verifyFirstAppProfiles(composition, manifest); }
-  catch (error) { fail('release_identity_mismatch', error.message); }
+  catch (error) { fail('release_identity_mismatch', /** @type {Error} */ (error).message); }
   for (const item of composition.components) {
     const artifact = byRole(item.role);
     if (artifact?.file !== item.file || artifact.sha256 !== item.sha256 || artifact.size !== item.size)

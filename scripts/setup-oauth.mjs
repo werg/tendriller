@@ -93,7 +93,7 @@ if (args["clients-file"]) {
   const raw = readFileSync(resolve(args["clients-file"]), "utf8");
   let parsed;
   try { parsed = JSON.parse(raw); } catch (err) {
-    console.error(`Invalid JSON in ${args["clients-file"]}: ${err.message}`);
+    console.error(`Invalid JSON in ${args["clients-file"]}: ${/** @type {Error} */ (err).message}`);
     process.exit(1);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {

@@ -11,10 +11,10 @@ import { launchProfile } from './environment.mjs';
 /** Page log status of a tab's application session (sync, unsettled writes, keys, divergence). */
 async function sessionFacts(page) {
   return page.evaluate(() => {
-    const status = /** @type {any} */ (window.tendril?.application?.backend?.status) ?? null;
+    const status = /** @type {import('../../session/page-session.mjs').PageStatus | undefined} */ (window.tendril?.application?.backend?.status) ?? null;
     if (!status) return null;
     return { online: status.online ?? null, canAuthor: status.canAuthor ?? null, pending: status.pendingOperations ?? null,
-      lastSyncAtMs: status.lastSyncAtMs ?? null, syncError: status.syncError ?? null, awaitingKeys: status.awaitingKeys ?? null, diverged: status.diverged ?? null };
+      lastSyncAtMs: status.lastSyncAtMs ?? null, syncError: status.syncError ?? null, awaitingKeys: status.awaitingKeys ?? null };
   }).catch(() => null);
 }
 
@@ -55,7 +55,7 @@ export const HISTORY_EXECUTORS = {
         results.push(...(reply.results ?? []).map(item => ({ operationId: item.observation?.operationId ?? item.operationId, outcome: item.observation?.materialized?.outcome ?? null,
           ...(item.error ? { error: item.error.code } : {}) })));
         if (!reply.complete) return { at, results, uncertain: true, accepted: results.filter(item => item.outcome === 'accepted').length };
-      } catch (error) { return { at, results, uncertain: true, error: String(error.stderr || error.message).slice(-600) }; }
+      } catch (error) { return { at, results, uncertain: true, error: String(/** @type {import('node:child_process').ExecException} */ (error).stderr || /** @type {Error} */ (error).message).slice(-600) }; }
     }
     sample(runtime, 'history.fill', Date.now() - at);
     return { at, results, accepted: results.filter(item => item.outcome === 'accepted').length, complete: true };
@@ -95,7 +95,7 @@ export const HISTORY_EXECUTORS = {
     try {
       reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
         '--operation', params.operation, '--author-time', String(authorTimeMs), '--wait', 'materialized'], { timeoutMs: 60_000 });
-    } catch (error) { return { uncertain: true, authorTimeMs, error: String(error.stderr || error.message).slice(-600) }; }
+    } catch (error) { return { uncertain: true, authorTimeMs, error: String(/** @type {import('node:child_process').ExecException} */ (error).stderr || /** @type {Error} */ (error).message).slice(-600) }; }
     const outcome = reply.materialized?.outcome ?? null;
     const result = { outcome, operationId: reply.operationId ?? null, authorTimeMs, rejectionCode: reply.materialized?.rejectionCode ?? null };
     if (outcome !== 'accepted') return result;
@@ -117,7 +117,7 @@ HISTORY_EXECUTORS['release.recover'] = async function recover(world, runtime, pa
   const started = Date.now();
   let recovered;
   try { recovered = await world.tendril(['--page', params.slug, 'publication-recover', String(release.revision), out], { timeoutMs: 120_000 }); }
-  catch (error) { return { revision: release.revision, violations: [{ invariant: 'pruned-release-recovers', slug: params.slug, revision: release.revision, error: String(error.stderr || error.message).slice(-500) }] }; }
+  catch (error) { return { revision: release.revision, violations: [{ invariant: 'pruned-release-recovers', slug: params.slug, revision: release.revision, error: String(/** @type {import('node:child_process').ExecException} */ (error).stderr || /** @type {Error} */ (error).message).slice(-500) }] }; }
   sample(runtime, 'release.recover', Date.now() - started);
   const html = recovered.complete ? await readFile(join(out, recovered.entry ?? 'index.html'), 'utf8').catch(() => '') : '';
   const marked = /chaos-ui-v\d+/.test(html);

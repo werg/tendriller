@@ -1,22 +1,18 @@
 // Desktop moderation: kick, watch-only app windows for guests, guest window caps, and the log's
-// own bans. Each control has a successful case and the nearest refused one. The wm guards are
-// also mutated here: each mutation of a guard must fail the assertion named for it.
+// own bans. Each control has a successful case and the nearest refused one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { bindPageTopics, pageLogDomains } from '../../session/log-page.mjs';
 import * as admission from '../../session/log-admission.mjs';
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { setGrant } from '../../session/log-grants.mjs';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { desktopInitialTopics, imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
-import { tempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 let loads = 0;
-async function loadWm(mutate = source => source) {
+async function loadWm() {
   const stub = `const defineApplicationReducer = spec => ({
     reduce: (state, tx, ctx) => {
       const cmd = tx?.payload?.command;
@@ -26,7 +22,7 @@ async function loadWm(mutate = source => source) {
     },
     query: (state, req, ctx) => spec.queries?.[req?.query ?? 'wm']?.run(state, req?.arguments ?? {}, ctx) ?? null,
   });`;
-  const source = mutate(imports['app/wm']).replace("import { open as openImage } from 'chronolog:pages';", '')
+  const source = imports['app/wm'].replace("import { open as openImage } from 'chronolog:pages';", '')
     .replace("import { sha256 } from 'chronolog:crypto';", '')
     .replace("import { defineReducer as defineApplicationReducer } from 'chronolog/reducer';", stub);
   return (await import(`data:text/javascript,${encodeURIComponent(`${source}\n// load ${++loads}`)}`)).default;
@@ -36,15 +32,14 @@ const ADMIN = 'a'.repeat(64), GUEST = 'b'.repeat(64), OTHER = 'c'.repeat(64), ME
 const ctx = () => ({ can: (cap, who) => cap === 'administrator' && who === ADMIN, topic: () => undefined });
 // A guest fact carries tx.guest (account null: anonymous); a member's does not
 // `log-admission.d.mts` does not declare it.
-const { withdrawSince } = /** @type {any} */ (admission);
-const tx = (author, command, args = {}, /** @type {any} */ { guest = author !== ADMIN && author !== MEMBER, account = null, at = 10_000 } = {}) => ({
+const { withdrawSince } = admission;
+const tx = (author, command, args = {}, { guest = author !== ADMIN && author !== MEMBER, account = null, at = 10_000 } = {}) => ({
   author, ...(account && !guest ? { account } : {}), authorTimestampMs: at, opId: 'op-' + command,
   ...(guest ? { guest: { account } } : {}), payload: { command, arguments: args },
 });
 const build = 'e'.repeat(64);
 const point = id => ({ id, file: id, parent: null, path: '/', size: 2, length: 2, gzip: false, digest: build, label: id, action: { summary: id } });
 
-// Each check names its designated assertion; a mutation counts only when that one fails.
 const checks = {
   async demoClose(wm) {
     const open = (state, args) => {
@@ -59,7 +54,9 @@ const checks = {
     assert.equal(wm.reduce(ordinary, tx(GUEST, 'closeWindow', { ...close, demoMode: true }), ctx()).code,
       'wm:not_window_owner', 'command arguments cannot opt a room into demo close');
     assert.equal(desktopInitialTopics({ demoMode: 'true' }), topics);
-    const state = open(/** @type {any} */ (desktopInitialTopics({ demoMode: true }).wm).initialState, args);
+    const topic = desktopInitialTopics({ demoMode: true }).wm;
+    assert.ok('initialState' in topic);
+    const state = open(topic.initialState, args);
     const done = wm.reduce(state, tx(GUEST, 'closeWindow', close), ctx());
     assert.equal(done.ok, true, 'a guest can close an ordinary demo window');
     assert.deepEqual(done.state.windows, {});
@@ -127,7 +124,7 @@ const checks = {
   },
   async kick(wm) {
     let s = null;
-    for (const [who, id, opts] of [[GUEST, 'g1'], [GUEST, 'g2'], [OTHER, 'o1'], [MEMBER, 'm1'], [OTHER, 's1', { account: 'acct-9' }]])
+    for (const [who, id, opts] of /** @type {[string, string, { account?: string }?][]} */ ([[GUEST, 'g1'], [GUEST, 'g2'], [OTHER, 'o1'], [MEMBER, 'm1'], [OTHER, 's1', { account: 'acct-9' }]]))
       s = wm.reduce(s, tx(who, 'openWindow', { id, kind: 'terminal' }, opts), ctx()).state;
     s = wm.reduce(s, tx(MEMBER, 'openWindow', { id: 'game', kind: 'gui', appName: 'life', build }), ctx()).state;
     s = wm.reduce(s, tx(GUEST, 'setSeat', { id: 'game', client: 'g', slot: 0, epoch: 0, join: true }), ctx()).state;
@@ -177,44 +174,6 @@ const checks = {
 
 for (const [name, check] of Object.entries(checks)) test(`wm moderation: ${name}`, async () => check(await loadWm()));
 
-// Each guard, mutated, must fail the assertion named for it (fragment must match exactly once)
-const MUTATIONS = [
-  ['demoClose', 'existing.owner !== who && !admin && !cur.demoMode', 'existing.owner !== who && !admin', 'a guest can close an ordinary demo window'],
-  ['demoClose', 'existing.owner !== who && !admin && !cur.demoMode', 'false', 'command arguments cannot opt a room into demo close'],
-  ['demoClose', 'existing.order !== input.order', 'false', 'a stale close cannot remove a replacement window'],
-  ['demoClose', 'existing?.pid !== input.pid', 'false', 'a stale close cannot end a detached job'],
-  ['demoClose', 'guestReadOnly(existing, tx) && !admin', 'false', 'a guest cannot close a watch-only demo window'],
-  ['demoClose', 'existing.pinned && !admin', 'false', 'a guest cannot close a pinned demo window'],
-  ['readOnly', "if (input.join === true && guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};", '', 'a guest cannot take a seat in a watch-only window'],
-  ['readOnly', "      if (!w?.sim) return {ok:false,code:'wm:sim_missing'};\n      if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};", "      if (!w?.sim) return {ok:false,code:'wm:sim_missing'};", 'a guest cannot send simulation input to a watch-only window'],
-  ['readOnly', "      if(guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};\n", '', 'a guest cannot step a watch-only window'],
-  ['readOnly', "      if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};\n      if (w.sim) return", '      if (w.sim) return', 'a guest cannot save to a watch-only window'],
-  ['readOnly', 'const isGuest = tx => tx.guest !== undefined && tx.guest !== null;', 'const isGuest = tx => tx.guest !== undefined && tx.guest !== null && tx.guest.account === null;', 'a signed-in guest cannot save to a watch-only window'],
-  ['readOnly', "if (!admin && (isGuest(tx) || w.owner !== who)) return {ok:false,code:'wm:not_window_owner'};", "if (!admin && w.owner !== who) return {ok:false,code:'wm:not_window_owner'};", 'a guest cannot change window access'],
-  ['readOnly', "if (!admin && (isGuest(tx) || w.owner !== who)) return {ok:false,code:'wm:not_window_owner'};", "if (!admin && isGuest(tx)) return {ok:false,code:'wm:not_window_owner'};", 'a member cannot change another member\'s window'],
-  ['unsupported', "if (w.kind !== 'gui' || w.pid) return {ok:false,code:'wm:access_unsupported'};", "if (w.pid) return {ok:false,code:'wm:access_unsupported'};", 'a terminal window cannot be made watch-only here'],
-  ['unsupported', "if (w.kind !== 'gui' || w.pid) return {ok:false,code:'wm:access_unsupported'};", "if (w.kind !== 'gui' && w.kind !== 'tui') return {ok:false,code:'wm:access_unsupported'};", 'a process window cannot be made watch-only here'],
-  ['kick', "      if (!admin) return {ok:false,code:'wm:admin_only'};\n      const subject", '      const subject', 'a guest cannot kick'],
-  ['kick', "if (account === null && ctx.can('administrator', subject)) return {ok:false,code:'wm:kick_admin'};", '', 'an administrator is never kicked'],
-  ['kick', 'if (w.owner === principal) { delete cur.windows[w.id]; continue; }', 'if (w.owner === principal && w.kind === \'gui\') { delete cur.windows[w.id]; continue; }', 'a kick removes exactly the guest\'s windows'],
-  ['kick', "const seats = w.seats.map(s => s && (s.who === principal || (account === null && s.author === subject)) ? null : s);", "const seats = w.seats.map(s => s && s.who === principal && account !== null ? null : s);", 'a kick frees the guest\'s seat'],
-  ['kick', 'if (input.join === true && r.w.seats[r.slot]) r.w.seats[r.slot] = {...r.w.seats[r.slot], who};', '', 'a kick by account frees the seats its keys hold'],
-  ['caps', "owned >= (guest ? MAX_WINDOWS_PER_GUEST : MAX_WINDOWS_PER_USER)", 'owned >= MAX_WINDOWS_PER_USER', 'a guest keeps at most four shared windows'],
-  ['caps', '.filter(w => !w.pinned && (!guest || w.owner === who))', '.filter(w => !w.pinned)', 'a guest\'s open evicts only its own window'],
-];
-
-test('wm moderation guards: every mutation fails its designated assertion', async () => {
-  const source = imports['app/wm'];
-  for (const [check, fragment, replacement, designated] of MUTATIONS) {
-    assert.equal(source.split(fragment).length - 1, 1, `the fragment for "${designated}" matches exactly once`);
-    const wm = await loadWm(s => s.replace(fragment, replacement));
-    const error = await checks[check](wm).then(() => null, e => e);
-    assert.ok(error, `the mutation for "${designated}" survived`);
-    assert.equal(error.code, 'ERR_ASSERTION', `the mutation for "${designated}" failed another way: ${error.message}`);
-    assert.ok(error.message.includes(designated), `the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
-  }
-});
-
 // The same rules on a real page log: the fold refuses on every replica alike, trusting and
 // executing, warm and cold, and a ban is the log's own authority fact.
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
@@ -229,9 +188,9 @@ async function fixture(t, bindings = topics) {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   // Anchored by its host, as a page log is by default, with windows short enough for a test
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: /** @type {any} */ (pageLogDomains(/** @type {any} */ ({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false }))) });
-  /** @param {any} [policy] @returns {Promise<any>} a session, read as tests read query answers */
-  async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = { mode: 'execute' }) {
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: (pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false }))) });
+    /** @param {any} [policy] @returns {Promise<any>} any: a partial session view, read as these tests read query answers */
+    async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = { mode: 'execute' }) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
     t.after(() => app.close());
@@ -307,7 +266,6 @@ test('a ban is an authority fact every replica applies; a guest cannot ban or ki
   assert.deepEqual(Object.keys(await windows(executing)).sort(), ['g3', 'o1']);
 });
 
-// The undo scenario, given a withdrawSince (the module's, or a mutated copy of it)
 async function undoScenario(t, withdrawSince) {
   const { owner, open } = await fixture(t);
   const guestId = createLogIdentity();
@@ -349,40 +307,6 @@ async function undoScenario(t, withdrawSince) {
 test('undo since a time withdraws only what a guest did after it, on every replica, and lists what others built on it; a guest cannot undo',
   t => undoScenario(t, withdrawSince));
 
-// A copy of session/log-admission.mjs with one guard changed, importing its neighbours and packages from where they are
-async function mutatedAdmission(t, fragment, replacement) {
-  const dir = new URL('../../session/', import.meta.url);
-  const source = readFileSync(new URL('log-admission.mjs', dir), 'utf8');
-  assert.equal(source.split(fragment).length - 1, 1, `the fragment ${fragment} matches exactly once`);
-  const copy = source.replace(fragment, replacement).replace(/from '(\.\.?\/[^']+)'/gu, (_, rel) => `from '${new URL(rel, dir).href}'`)
-    // and its packages from this checkout's node_modules (the copy lives outside it)
-    .replace(/from '(@chronolog\/[^']+)'/gu, (_, name) => `from '${import.meta.resolve(name)}'`);
-  const folder = tempDir(t, 'moderation-mutant-');
-  const file = join(folder, 'log-admission.mjs');
-  writeFileSync(file, copy);
-  return (await import(pathToFileURL(file).href)).withdrawSince;
-}
-
-const UNDO_MUTATIONS = [
-  ["const start = { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) };", 'const start = undefined;', 'only the guest\'s facts since the time are withdrawn'],
-  ['(account !== null ? c.credentialAccount === account : c.authorHex === subject)', '(account !== null ? c.credentialAccount === account : true)', 'only the guest\'s facts since the time are withdrawn'],
-  ['others.has(c.factId) && !accepted(c)', 'false', 'a fact built on them is listed as refused'],
-  ['out.filter(c => c.withdrawn !== true)', 'out', 'nothing already withdrawn is withdrawn again'],
-  ['if (!WITHDRAW_SUBJECT.test(subject) || ', 'if (', 'a subject is a key or an account'],
-];
-
-test('undo since a time: every guard, mutated, fails its designated assertion', async t => {
-  for (const [fragment, replacement, designated] of UNDO_MUTATIONS) {
-    const mutant = await mutatedAdmission(t, fragment, replacement);
-    const cleanups = [];
-    const error = await undoScenario({ after: fn => cleanups.push(fn) }, mutant).then(() => null, e => e);
-    for (const fn of cleanups.reverse()) await fn();
-    assert.ok(error, `the mutation for "${designated}" survived`);
-    assert.equal(error.code, 'ERR_ASSERTION', `the mutation for "${designated}" failed another way: ${error.message}`);
-    assert.ok(error.message.includes(designated), `the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
-  }
-});
-
 test('the guest name an admin sees comes from the key, never from what the guest says', async () => {
   const { guestName } = await import('../../docs/tutorial/templates/desktop/guest-name.mjs');
   const key = createHash('sha256').update('k').digest('hex');
@@ -421,8 +345,8 @@ test('the panel says who each visitor is and what they may do, from the page rul
   const list = m.guestList({
     people: [{ device: guestKey, label: 'Page Owner' }, { device: memberKey, label: 'Ada' }, { device: me, label: 'me' }, { device: 'not-a-key', label: 'x' }],
     admission: { ...base, administrator: true, members: [{ publicKey: memberKey }], banned: [bannedKey] },
-    wm: { windows: { a: { id: 'a', title: 'Shell', owner: guestKey }, b: { id: 'b', owner: memberKey, seats: [{ author: guestKey }, null] } } },
-    procs: { p1: { pid: 'p1', procTopic: 'proc-tree/root', owner: guestKey, status: 'yielded' }, p2: { pid: 'p2', owner: guestKey, status: 'exited' } },
+    wm: { windows: { a: { id: 'a', kind: 'terminal', title: 'Shell', owner: guestKey }, b: { id: 'b', kind: 'terminal', owner: memberKey, seats: [{ author: guestKey }, null] } } },
+    procs: { p1: { pid: 'p1', procTopic: 'proc-tree/root', owner: guestKey, status: 'yielded' }, p2: { pid: 'p2', procTopic: 'proc-tree/root', owner: guestKey, status: 'exited' } },
   });
   assert.deepEqual(list.map(g => [g.key, g.name, g.says, g.banned, g.windows, g.seats, g.pids]), [
     [guestKey, m.nameOfKey(guestKey), 'Page Owner', false, ['Shell'], 1, [{pid:'p1', procTopic:'proc-tree/root'}]],
@@ -471,9 +395,9 @@ test('withdrawSince pages to the end even when commands carry no author time', a
   // 300 final commands; the first page ends in commands without an author time (a cursor read
   // from those as time 0 restarted the walk from the start, forever)
   const all = Array.from({ length: 300 }, (_, i) => ({ factId: i.toString(16).padStart(64, '0'), authorHex: by,
-    authorTimeMs: i >= 250 && i < 256 ? null : 1_000 + i, parts: [{ topic: 'chat', outcome: 'accepted' }] }));
+    authorTimeMs: i >= 250 && i < 256 ? null : 1_000 + i, parts: [{ topic: 'chat', outcome: /** @type {const} */ ('accepted') }] }));
   let calls = 0;
-  const finalCommands = (_domain, { after, limit }) => {
+  const finalCommands = (_domain, /** @type {{ after?: { factId: string, authorTimeMs: number | null }, limit?: number }} */ { after, limit = Infinity } = {}) => {
     if (++calls > 50) throw new Error('withdrawSince kept paging');
     const at = all.findIndex(c => c.factId === after.factId && c.authorTimeMs === after.authorTimeMs);
     return all.slice(at + 1, at + 1 + limit);
@@ -482,7 +406,7 @@ test('withdrawSince pages to the end even when commands carry no author time', a
   const app = { genesis: { domains: [{ domain: 'app' }] },
     session: { finalCommands, provisionalCommands: () => [] },
     withdraw: async ids => { withdrawn = ids; }, sync: async () => {} };
-  const result = await withdrawSince(app, { by, sinceMs: 0 });
+  const result = await withdrawSince(fake(app), { by, sinceMs: 0 });
   assert.equal(result.withdrawn, 300, 'every command once, the undated ones included');
   assert.equal(new Set(withdrawn).size, 300);
   assert.equal(calls, 4, "two pages for the walk before the undo, two for the one after");

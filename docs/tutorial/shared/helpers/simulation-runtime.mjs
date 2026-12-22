@@ -54,9 +54,62 @@
 
 const SNAPSHOT_RING = 512;
 
-/** Validate a catalog entry and derive the runtime profile shared by every replica. */
+/** One input field: its name, least and most (zero is neutral) and `boolean` for a button. @typedef {readonly [name: string, min: number, max: number, type?: 'boolean']} SimField */
+/** A seat's input for one tick, one integer per field. @typedef {readonly number[]} SimVector */
+/** `count` ticks of one input. @typedef {[count: number, vector: SimVector]} SimRun */
+/**
+ * A catalog entry's simulation block.
+ * @typedef {{ hz: number, seats: number, fields: readonly (readonly (string | number)[])[], maxSeconds?: number, delay?: number, lag?: number, every?: number, segment?: number, window?: number, predict?: string, ringMiB?: number }} SimulationSpec
+ */
+/** @typedef {Readonly<{ hz: number, seats: number, maxSeconds: number | undefined, limit: number, delay: number, segment: number, lag: number, every: number, window: number, predict: 'repeat' | 'neutral', ringBytes: number, fields: readonly SimField[], neutral: SimVector }>} SimulationProfile */
+/** @typedef {{ seats: number, segment: number, lag: number, limit: number | null, bounds: [min: number, max: number][] }} LedgerProfile */
+/** The named inputs of each seat for one tick. @typedef {Record<string, number | boolean>[]} SimInputs */
+/**
+ * A deterministic engine, driven synchronously.
+ * @typedef {object} SimEngine
+ * @property {(frame: { inputs: SimInputs, render: boolean }) => unknown} tick
+ * @property {() => Uint8Array} save
+ * @property {(state: Uint8Array) => unknown} restore
+ * @property {() => string} stateDigest
+ */
+/** A live frame: the sender's inputs from tick `f` (`r`), its tick `n`, and per seat the newest tick up to which it holds all (`a`). @typedef {{ v: 1, s: number, n: number, f: number, r: SimRun[], a: number[] }} LivePacket */
+/** @typedef {[seat: number, tick: number, vector: SimVector]} SimFact */
+
+/** Segment `k` of the log's fold: each seat's runs, or null. @typedef {[k: number, perSeat: (SimRun[] | null)[]]} SimSegment */
+/** What names a tape's content: a public blob's hash, or private content's manifest. @typedef {string | { profile?: string, id?: string, hash?: string }} ContentRef */
+/** A file the ledger records. @typedef {{ file: string, size: number, digest: string, content?: ContentRef }} SimPoint */
+/** @typedef {SimPoint & { from: number, to: number, level?: number, node?: string }} TapeRecord */
+/** A stretch of a fork's history: a tape file, or segments inline. @typedef {{ from: number, to: number, segs?: SimSegment[], file?: string, size?: number, digest?: string, content?: ContentRef, level?: number, node?: string }} SimPart */
+/** @typedef {SimPoint & { tick: number, state: string, length: number, gzip: boolean, time?: number, write?: string }} SimSnapshot */
+/** @typedef {{ snap: SimSnapshot | null, parts: SimPart[], from: number, to: number, recorded?: boolean }} SimOrigin */
+/** @typedef {[tick: number, digest: string, seat: number]} SimMark */
+/**
+ * A match as the log folds it.
+ * @typedef {object} SimState
+ * @property {number} start
+ * @property {number} sealed
+ * @property {number} base
+ * @property {SimSegment[]} open
+ * @property {[seat: number, from: number, to: number][]} idle
+ * @property {SimSegment[]} tail
+ * @property {TapeRecord[]} tape
+ * @property {SimSnapshot[]} snaps
+ * @property {SimMark[]} marks
+ * @property {number | null} split
+ * @property {SimOrigin | null} origin
+ */
+/** @typedef {{ author: string, client: string, since?: number, last?: number | null, ready?: boolean }} SimHolder */
+/** The window manager's window, as far as the ledger reads it. @typedef {{ appName: string, seats?: (SimHolder | null)[], epoch: number, sim?: SimState | null }} SimWindow */
+/** @typedef {{ ok: false, code: string }} LedgerRefusal */
+/** The window after a fact, or why it was refused. @typedef {LedgerRefusal | { ok: true, w: SimWindow }} LedgerFold */
+
+/**
+ * Validate a catalog entry and derive the runtime profile shared by every replica.
+ * @param {SimulationSpec | null | undefined} spec checked here
+ * @returns {SimulationProfile}
+ */
 export function simulationProfile(spec) {
-  const { hz, seats, maxSeconds, fields } = spec ?? {};
+  const { hz, seats, maxSeconds, fields } = spec ?? /** @type {SimulationSpec} refused below */ ({});
   const delay = spec?.delay ?? 2, lag = spec?.lag ?? 2, every = spec?.every ?? 1;
   const segment = spec?.segment ?? hz * 2, window = spec?.window ?? segment;
   const predict = spec?.predict ?? 'repeat', ringMiB = spec?.ringMiB ?? 96;
@@ -69,7 +122,7 @@ export function simulationProfile(spec) {
       !Array.isArray(fields) || !fields.length || fields.length > 16)
     throw Error('Invalid simulation profile.');
   const names = new Set();
-  for (const field of fields) {
+  for (const field of /** @type {readonly SimField[]} checked one by one */ (/** @type {unknown} */ (fields))) {
     if (!Array.isArray(field) || typeof field[0] !== 'string' || !field[0] || names.has(field[0]) ||
         !int(field[1]) || !int(field[2]) || field[1] > 0 || field[2] < 0 || field[1] === field[2] ||
         (field[3] !== undefined && (field[3] !== 'boolean' || field[1] !== 0 || field[2] !== 1)))
@@ -78,28 +131,40 @@ export function simulationProfile(spec) {
   }
   const neutral = Object.freeze(fields.map(() => 0));
   return Object.freeze({
-    hz, seats, maxSeconds, limit: maxSeconds === undefined ? Infinity : hz * maxSeconds, delay, segment, lag, every, window, predict, ringBytes: ringMiB << 20,
-    fields: Object.freeze(fields.map(f => Object.freeze([...f]))), neutral,
+    hz, seats, maxSeconds, limit: maxSeconds === undefined ? Infinity : hz * maxSeconds, delay, segment, lag, every, window, predict: /** @type {'repeat' | 'neutral'} checked above */ (predict), ringBytes: ringMiB << 20,
+    fields: Object.freeze(fields.map(f => /** @type {SimField} a copy of a checked field */ (/** @type {unknown} */ (Object.freeze([...f]))))), neutral,
   });
 }
 
-/** What the log's reducer needs of a profile: no names, only shapes and bounds. */
+/**
+ * What the log's reducer needs of a profile: no names, only shapes and bounds.
+ * @param {SimulationSpec | null | undefined} spec
+ * @returns {LedgerProfile}
+ */
 export function ledgerProfile(spec) {
   const p = simulationProfile(spec);
   return { seats: p.seats, segment: p.segment, lag: p.lag, limit: Number.isFinite(p.limit) ? p.limit : null,
-    bounds: p.fields.map(f => [f[1], f[2]]) };
+    bounds: p.fields.map(f => /** @type {[number, number]} */ ([f[1], f[2]])) };
 }
 
+/**
+ * @param {Pick<SimulationProfile, 'fields'>} profile
+ * @param {unknown} vector
+ * @returns {vector is SimVector}
+ */
 export function acceptsInput(profile, vector) {
   return Array.isArray(vector) && vector.length === profile.fields.length &&
     vector.every((x, i) => Number.isSafeInteger(x) && x >= profile.fields[i][1] && x <= profile.fields[i][2]);
 }
 
-const same = (a, b) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+const same = (/** @type {SimVector} */ a, /** @type {SimVector} */ b) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
 
-/** Run-length encode consecutive input vectors: [[count, vector], ...]. */
+/**
+ * Run-length encode consecutive input vectors: [[count, vector], ...].
+ * @param {Iterable<SimVector>} vectors
+ */
 export function encodeRuns(vectors) {
-  const runs = [];
+  const runs = /** @type {SimRun[]} */ ([]);
   for (const vector of vectors) {
     const last = runs.at(-1);
     if (last && same(last[1], vector)) last[0]++;
@@ -108,10 +173,15 @@ export function encodeRuns(vectors) {
   return runs;
 }
 
-/** Expand runs into vectors; throws on anything a profile would not accept. */
+/**
+ * Expand runs into vectors; throws on anything a profile would not accept.
+ * @param {Pick<SimulationProfile, 'fields'>} profile
+ * @param {unknown} runs
+ * @param {number} [expected] how many ticks they must cover
+ */
 export function decodeRuns(profile, runs, expected) {
   if (!Array.isArray(runs) || runs.length > 1024) throw Error('Invalid input runs.');
-  const out = [];
+  const out = /** @type {SimVector[]} */ ([]);
   for (const run of runs) {
     if (!Array.isArray(run) || run.length !== 2 || !Number.isSafeInteger(run[0]) || run[0] < 1 ||
         out.length + run[0] > (expected ?? 4096) || !acceptsInput(profile, run[1]))
@@ -123,16 +193,23 @@ export function decodeRuns(profile, runs, expected) {
   return out;
 }
 
-/** Named engine inputs for one tick. */
+/**
+ * Named engine inputs for one tick.
+ * @param {Pick<SimulationProfile, 'fields'>} profile
+ * @param {readonly SimVector[]} vectors
+ * @returns {SimInputs}
+ */
 export function namedInputs(profile, vectors) {
   return vectors.map(vector => Object.fromEntries(profile.fields.map(([name, , , type], i) =>
-    [name, type === 'boolean' ? vector[i] === 1 : vector[i]])));
+    /** @type {[string, number | boolean]} */ ([name, type === 'boolean' ? vector[i] === 1 : vector[i]]))));
 }
 
 /**
  * The rollback core. `engine` is synchronous: tick({ inputs, render }), save(), restore(bytes),
  * stateDigest(). The engine state is at `tick` (ticks before it are applied). Live facts and the
  * durable fold go in; `advance(target)` resolves every correction first, then simulates forward.
+ *
+ * @param {{ profile: SimulationProfile, engine: SimEngine, tick?: number, state?: Uint8Array | null, finalsLimit?: number }} options
  */
 export function createRollback({ profile, engine, tick = 0, state = null, finalsLimit = 64 }) {
   const { seats, segment, every, window, neutral } = profile;
@@ -140,23 +217,23 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
   if (state) engine.restore(state);
   const origin = tick;
   let now = tick, sealedTick = tick, pending = Infinity, lost = false;
-  const live = Array.from({ length: seats }, () => new Map());
-  const durable = Array.from({ length: seats }, () => new Map());
-  const used = new Map();     // tick -> input vectors the engine applied
-  const ring = new Map();     // tick -> { bytes, digest? } (state at that tick)
-  const finals = new Map();   // segment boundary <= sealed tick -> final state digest
-  const vacant = new Set();   // seats without a holder: neutral, never predicted
-  const folded = new Map();   // segment -> its durable facts as last folded
+  const live = Array.from({ length: seats }, () => /** @type {Map<number, SimVector>} */ (new Map()));
+  const durable = Array.from({ length: seats }, () => /** @type {Map<number, SimVector>} */ (new Map()));
+  const used = /** @type {Map<number, SimVector[]>} */ (new Map());     // tick -> input vectors the engine applied
+  const ring = /** @type {Map<number, { bytes: Uint8Array, digest?: string }>} */ (new Map());     // tick -> state at that tick
+  const finals = /** @type {Map<number, string>} */ (new Map());   // segment boundary <= sealed tick -> final state digest
+  const vacant = /** @type {Set<number>} */ (new Set());   // seats without a holder: neutral, never predicted
+  const folded = /** @type {Map<number, string>} */ (new Map());   // segment -> its durable facts as last folded
   let keepFrom = origin;
   ring.set(now, { bytes: engine.save(), digest: engine.stateDigest() });
 
-  function fact(s, t) {
+  function fact(/** @type {number} */ s, /** @type {number} */ t) {
     const d = durable[s].get(t);
     if (d) return d;
     if (t < sealedTick) return neutral;
     return live[s].get(t);
   }
-  function inputAt(s, t) {
+  function inputAt(/** @type {number} */ s, /** @type {number} */ t) {
     const known = fact(s, t);
     if (known) return known;
     if (profile.predict !== 'repeat' || vacant.has(s)) return neutral;
@@ -166,20 +243,20 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
     }
     return neutral;
   }
-  const inputs = t => Array.from({ length: seats }, (_, s) => inputAt(s, t));
-  const touch = t => { if (t < pending) pending = t; };
+  const inputs = (/** @type {number} */ t) => Array.from({ length: seats }, (_, s) => inputAt(s, t));
+  const touch = (/** @type {number} */ t) => { if (t < pending) pending = t; };
 
-  function step(render) {
+  function step(/** @type {boolean} */ render) {
     const vectors = inputs(now);
     used.set(now, vectors);
     engine.tick({ inputs: namedInputs(profile, vectors), render });
     now++;
     const boundary = now % segment === 0;
     if (boundary || now % every === 0) {
-      const entry = { bytes: engine.save() };
+      const entry = /** @type {{ bytes: Uint8Array, digest?: string }} */ ({ bytes: engine.save() });
       if (boundary) entry.digest = engine.stateDigest();
       ring.set(now, entry);
-      if (boundary && now <= sealedTick) finals.set(now, entry.digest);
+      if (boundary && now <= sealedTick) finals.set(now, /** @type {string} a boundary's entry has one */ (entry.digest));
     }
     // A long run (joining, verifying) keeps only what a correction could still need
     if (boundary && now <= sealedTick) prune();
@@ -204,7 +281,7 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
       const kept = ring.size;
       for (let i = 1; i < ticks.length / 2; i += 2) {
         if (pass < 2 && ticks[i] % segment === 0) continue;
-        bytes -= ring.get(ticks[i]).bytes.length;
+        bytes -= /** @type {{ bytes: Uint8Array }} a key of the ring */ (ring.get(ticks[i])).bytes.length;
         ring.delete(ticks[i]);
       }
       if (ring.size === kept) break;
@@ -219,14 +296,14 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
     get lost() { return lost; },
     inputs,
     /** The seats without a holder (predicted neutral). */
-    setVacant(list) {
+    setVacant(/** @type {Iterable<number>} */ list) {
       const next = new Set(list);
       for (const s of new Set([...vacant, ...next])) if (vacant.has(s) !== next.has(s)) touch(sealedTick);
       vacant.clear();
       for (const s of next) vacant.add(s);
     },
     /** A live fact: the first value for (seat, tick) wins; sealed ticks only take the durable fold. */
-    receive(seat, t, vector) {
+    receive(/** @type {number} */ seat, /** @type {number} */ t, /** @type {unknown} */ vector) {
       if (!Number.isSafeInteger(seat) || seat < 0 || seat >= seats || !Number.isSafeInteger(t) ||
           t < Math.max(sealedTick, origin) || t >= profile.limit || live[seat].has(t) || !acceptsInput(profile, vector)) return false;
       live[seat].set(t, Object.freeze([...vector]));
@@ -237,7 +314,7 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
      * The durable fold: `segments` are [k, [runs | null per seat]] read from the log, replacing
      * what was known for those segments; ticks before `sealed` are final.
      */
-    durable({ sealed = sealedTick, segments = [] }) {
+    durable(/** @type {{ sealed?: number, segments?: readonly (readonly [number, readonly unknown[]])[] }} */ { sealed = sealedTick, segments = [] }) {
       if (sealed < sealedTick) return; // an older view of the log
       for (const [k, perSeat] of segments) {
         const from = k * segment;
@@ -250,7 +327,7 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
           continue;
         }
         folded.set(k, text);
-        if (folded.size > 256) folded.delete(folded.keys().next().value);
+        if (folded.size > 256) folded.delete(/** @type {number} over 256, so it has a first */ (folded.keys().next().value));
         for (let s = 0; s < seats; s++) {
           const runs = perSeat?.[s];
           const vectors = runs ? decodeRuns(profile, runs, segment) : null;
@@ -271,7 +348,7 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
       }
     },
     /** Resolve corrections, then simulate to `target`, rendering only the last tick. */
-    advance(target, { render = true } = {}) {
+    advance(/** @type {number} */ target, { render = true } = {}) {
       let rolledBack = 0, resimulated = 0, rendered = false;
       if (lost) return { tick: now, rolledBack, resimulated, rendered, lost };
       if (pending < now) {
@@ -284,7 +361,7 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
           let restore = -1;
           for (const t of ring.keys()) if (t <= dirty && t > restore) restore = t;
           if (restore < 0) { lost = true; return { tick: now, rolledBack, resimulated, rendered, lost }; }
-          engine.restore(ring.get(restore).bytes);
+          engine.restore(/** @type {{ bytes: Uint8Array }} a key of the ring */ (ring.get(restore)).bytes);
           for (const t of ring.keys()) if (t > restore) ring.delete(t);
           for (const t of used.keys()) if (t >= restore) used.delete(t);
           for (const t of finals.keys()) if (t > restore) finals.delete(t);
@@ -314,9 +391,9 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
     /** Final state digests at segment boundaries, oldest first. */
     finals: () => [...finals].sort((a, b) => a[0] - b[0]),
     /** The final state at boundary `t`, while the ring holds it. */
-    finalState(t) {
+    finalState(/** @type {number} */ t) {
       const entry = ring.get(t);
-      return entry && finals.has(t) ? { tick: t, bytes: entry.bytes.slice(), digest: finals.get(t) } : null;
+      return entry && finals.has(t) ? { tick: t, bytes: entry.bytes.slice(), digest: /** @type {string} */ (finals.get(t)) } : null;
     },
   };
 }
@@ -326,21 +403,22 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
  * sender's not yet acknowledged inputs (so a lost frame costs nothing), the sender's current tick
  * and, per seat, the newest tick up to which it holds every input. `packet()` builds the next
  * frame; `receive()` turns a peer's frame into facts.
- * @param {{ profile?: any, seat?: any, now?: (...args: any[]) => any, maxBatch?: number, peerMs?: number }} options
+ * @param {{ profile: SimulationProfile, seat: number, now?: () => number, maxBatch?: number, peerMs?: number }} options `seat` is -1 for a watcher
  */
 export function createLiveLink({ profile, seat, now = () => Date.now(), maxBatch = 64, peerMs = 2500 }) {
-  const own = new Map();
+  const own = /** @type {Map<number, SimVector>} */ (new Map());
   let ownLast = -1;
-  const acks = new Map();  // authorId -> { tick, at }: what that peer holds of our seat
-  const heard = Array.from({ length: profile.seats }, () => ({ base: -1, contig: -1, have: new Set(), latest: -1, remote: -1, at: -Infinity }));
+  const acks = /** @type {Map<string, { tick: number, at: number }>} */ (new Map());  // authorId -> { tick, at }: what that peer holds of our seat
+  const heard = Array.from({ length: profile.seats }, () => ({ base: -1, contig: -1, have: /** @type {Set<number>} */ (new Set()), latest: -1, remote: -1, at: -Infinity }));
   return {
-    push(tick, vector) {
+    push(/** @type {number} */ tick, /** @type {unknown} */ vector) {
       if (seat < 0 || !Number.isSafeInteger(tick) || tick <= ownLast || !acceptsInput(profile, vector)) return;
       for (let t = ownLast + 1; ownLast >= 0 && t < tick; t++) own.set(t, profile.neutral);
       own.set(tick, Object.freeze([...vector]));
       ownLast = tick;
     },
-    packet(tick, sealedTick = 0) {
+    /** @returns {LivePacket | null} */
+    packet(/** @type {number} */ tick, sealedTick = 0) {
       if (seat < 0) return null;
       const at = now();
       const peers = [...acks.values()].filter(a => at - a.at < peerMs);
@@ -348,12 +426,13 @@ export function createLiveLink({ profile, seat, now = () => Date.now(), maxBatch
       from = Math.max(from, sealedTick, ownLast - maxBatch + 1);
       for (const t of own.keys()) if (t < Math.min(from, ownLast - maxBatch)) own.delete(t);
       while (from <= ownLast && !own.has(from)) from++;
-      const vectors = [];
-      for (let t = from; t <= ownLast; t++) vectors.push(own.get(t));
+      const vectors = /** @type {SimVector[]} */ ([]);
+      for (let t = from; t <= ownLast; t++) vectors.push(/** @type {SimVector} `push` leaves no gap */ (own.get(t)));
       return { v: 1, s: seat, n: tick, f: from, r: encodeRuns(vectors), a: heard.map(h => h.contig) };
     },
     /** A peer's frame (its author already mapped to `fromSeat`): the facts it carries. */
-    receive(authorId, fromSeat, packet) {
+    receive(/** @type {string} */ authorId, /** @type {number} */ fromSeat, /** @type {unknown} */ frame) {
+      const packet = /** @type {Partial<LivePacket & { v: unknown }> & { n: number, f: number } | null | undefined} checked here */ (frame);
       if (!packet || packet.v !== 1 || packet.s !== fromSeat || fromSeat === seat || !Number.isSafeInteger(packet.n) ||
           !Number.isSafeInteger(packet.f) || packet.f < 0) return [];
       let vectors;
@@ -369,7 +448,7 @@ export function createLiveLink({ profile, seat, now = () => Date.now(), maxBatch
         if (h.base < 0) h.contig = packet.f - 1;
         h.base = packet.f;
       }
-      const facts = vectors.map((v, i) => [fromSeat, packet.f + i, v]);
+      const facts = vectors.map((v, i) => /** @type {SimFact} */ ([fromSeat, packet.f + i, v]));
       for (const [, t] of facts) {
         h.have.add(t);
         if (t > h.latest) h.latest = t;
@@ -378,7 +457,7 @@ export function createLiveLink({ profile, seat, now = () => Date.now(), maxBatch
       for (const t of h.have) if (t <= h.contig) h.have.delete(t);
       return facts;
     },
-    forget(authorId) { acks.delete(authorId); },
+    forget(/** @type {string} */ authorId) { acks.delete(authorId); },
     /** Seats heard recently: their tick now (estimated) and their newest input. */
     peers() {
       const at = now();
@@ -393,13 +472,13 @@ export function createLiveLink({ profile, seat, now = () => Date.now(), maxBatch
  * inputs in (`active(k)`), standing for the idle ones before it, and one for the stretch's last
  * idle segment when it ends idle. A segment the seat already covers on the log (`covered(k)`, from
  * before a reload) is skipped. `[{ k, from }]`, oldest first: one fact, however long the stretch.
- * @param {any} from
- * @param {any} through
- * @param {any} active
- * @param {(...args: any[]) => any} [covered]
+ * @param {number} from
+ * @param {number} through
+ * @param {(k: number) => unknown} active
+ * @param {(k: number) => unknown} [covered]
  */
 export function seatFacts(from, through, active, covered = () => false) {
-  const facts = [];
+  const facts = /** @type {{ k: number, from: number }[]} */ ([]);
   let start = from;
   for (let k = from; k <= through; k++) {
     if (covered(k)) {
@@ -418,6 +497,9 @@ export function seatFacts(from, through, active, covered = () => false) {
  * The tape records to merge next (simulationLedger `merge`), or null: once there are `at` or
  * more, the oldest run of at least `run` consecutive records of one level, `most` of them at most.
  * Records of a level merge into one a level up, so a history of n tapes takes O(log n) records.
+ *
+ * @template {{ from: number, to: number, level?: number }} R
+ * @param {readonly R[]} records
  */
 export function tapeMerge(records, { at = 16, run = 8, most = 16 } = {}) {
   if (records.length < at) return null;
@@ -426,14 +508,17 @@ export function tapeMerge(records, { at = 16, run = 8, most = 16 } = {}) {
     while (j + 1 < records.length && (records[j + 1].level ?? 0) === (records[i].level ?? 0)) j++;
     if (j - i + 1 >= run) {
       const picked = records.slice(i, Math.min(j + 1, i + most));
-      return { from: picked[0].from, to: picked.at(-1).to, records: picked };
+      return { from: picked[0].from, to: /** @type {R} `run` of them or more */ (picked.at(-1)).to, records: picked };
     }
     i = j + 1;
   }
   return null;
 }
 
-/** Durable segments of a window's fold, oldest first: its sealed tail, then the open ones. */
+/**
+ * Durable segments of a window's fold, oldest first: its sealed tail, then the open ones.
+ * @param {Pick<SimState, 'tail' | 'open'>} sim
+ */
 export function foldSegments(sim) {
   return [...sim.tail, ...sim.open];
 }
@@ -443,23 +528,28 @@ export function foldSegments(sim) {
  * Self-contained (it is embedded in the window manager's reducer): `profiles` maps an app to its
  * ledger profile, `sha256(text)` is the reducer's hash. Every function returns { ok: true, ... }
  * or { ok: false, code }.
+ *
+ * @param {Readonly<Record<string, LedgerProfile>>} profiles
+ * @param {((data: string | Uint8Array) => string) | null} digestOf null where only `tapeText` and `indexNode` run
  */
-export function simulationLedger(profiles, sha256) {
+export function simulationLedger(profiles, digestOf) {
+  // Every fold that hashes is given one
+  const sha256 = /** @type {NonNullable<typeof digestOf>} */ (digestOf);
   const TAIL_MAX = 32, TAPE_MAX = 192, SNAPS_MAX = 24, MARKS_MAX = 32, IDLE = 15, INLINE_MAX = 48, RUNS_MAX = 16384;
   const OPEN_MAX = 64, MERGE_MAX = 32, LEVEL_MAX = 16;
-  const int = Number.isSafeInteger;
+  const int = /** @type {(value: unknown) => value is number} */ (Number.isSafeInteger);
   const FILE_RE = /^[A-Za-z0-9._-]{1,64}$/, HEX_RE = /^[0-9a-f]{1,64}$/, SHA_RE = /^[0-9a-f]{64}$/;
   /** A level-0 tape: the sealed segments with inputs in [from, to), as [k, perSeat], k ascending. */
-  const tapeText = (from, to, segments) => JSON.stringify(['chronolog-sim-tape/v2', from, to, segments]);
+  const tapeText = (/** @type {number} */ from, /** @type {number} */ to, /** @type {readonly SimSegment[]} */ segments) => JSON.stringify(['chronolog-sim-tape/v2', from, to, segments]);
   /** A tape record as the ledger keeps it (and as an index file lists it). */
-  const tapeRecord = r => ({ from: r.from, to: r.to, file: r.file, size: r.size, digest: r.digest,
+  const tapeRecord = (/** @type {TapeRecord} */ r) => ({ from: r.from, to: r.to, file: r.file, size: r.size, digest: r.digest,
     ...(r.content !== undefined && { content: r.content }), ...(r.level && { level: r.level, node: r.node }) });
   /** A merged tape (level n): the consecutive records it replaces, covering [from, to). */
-  const indexText = (from, to, records) => JSON.stringify(['chronolog-sim-tape-index/v1', from, to, records.map(tapeRecord)]);
+  const indexText = (/** @type {number} */ from, /** @type {number} */ to, /** @type {readonly TapeRecord[]} */ records) => JSON.stringify(['chronolog-sim-tape-index/v1', from, to, records.map(tapeRecord)]);
   /** The CAS root a content reference names: a public blob's hash, private content's manifest id. */
-  const contentRoot = c => {
+  const contentRoot = (/** @type {ContentRef | undefined} */ c) => {
     const root = typeof c === 'string' ? c : c?.profile === 'authored-content-v1' ? c.id : c?.hash;
-    return SHA_RE.test(root ?? '') ? root : null;
+    return SHA_RE.test(root ?? '') ? /** @type {string} it matched */ (root) : null;
   };
   /**
    * A merged tape's CAS node, `{ bytes, links }`: it links its index file (`content`) and what
@@ -467,17 +557,17 @@ export function simulationLedger(profiles, sha256) {
    * they hold. Its bytes are a fixed tag: the links say everything and the tag reveals nothing of a
    * private match. Null when a reference names no CAS root.
    */
-  function indexNode(content, records) {
+  function indexNode(/** @type {ContentRef | undefined} */ content, /** @type {readonly TapeRecord[]} */ records) {
     const links = [contentRoot(content), ...records.map(r => r.node ?? contentRoot(r.content))];
-    return links.every(Boolean) ? { bytes: 'chronolog-sim-tape-links/v1', links } : null;
+    return links.every(Boolean) ? { bytes: 'chronolog-sim-tape-links/v1', links: /** @type {string[]} every one is */ (links) } : null;
   }
   /**
    * Chronolog's CAS node hash (computeCasHash) of ASCII `bytes` linking `links`: SHA-256 of the
    * 'chronolog/cas/v1' domain prefix and canonical CBOR [bytes, sorted unique link hashes].
    */
-  function casHash(bytes, links) {
-    const out = [], domain = 'chronolog/cas/v1';
-    const head = (major, n) => n < 24 ? out.push(major << 5 | n) : n < 256 ? out.push(major << 5 | 24, n) : out.push(major << 5 | 25, n >> 8, n & 255);
+  function casHash(/** @type {string} */ bytes, /** @type {readonly string[]} */ links) {
+    const out = /** @type {number[]} */ ([]), domain = 'chronolog/cas/v1';
+    const head = (/** @type {number} */ major, /** @type {number} */ n) => n < 24 ? out.push(major << 5 | n) : n < 256 ? out.push(major << 5 | 24, n) : out.push(major << 5 | 25, n >> 8, n & 255);
     out.push(0, 0, 0, domain.length, ...[...domain].map(c => c.charCodeAt(0)), 0, 0x82);
     head(2, bytes.length);
     out.push(...[...bytes].map(c => c.charCodeAt(0)));
@@ -489,7 +579,12 @@ export function simulationLedger(profiles, sha256) {
     }
     return sha256(new Uint8Array(out));
   }
-  const fail = code => ({ ok: false, code });
+  const fail = (/** @type {string} */ code) => /** @type {LedgerRefusal} */ ({ ok: false, code });
+  /**
+   * @param {LedgerProfile} p
+   * @param {unknown} runs
+   * @returns {runs is SimRun[]}
+   */
   function validRuns(p, runs) {
     if (!Array.isArray(runs) || !runs.length || runs.length > p.segment || JSON.stringify(runs).length > RUNS_MAX) return false;
     let count = 0;
@@ -501,24 +596,36 @@ export function simulationLedger(profiles, sha256) {
     }
     return count === p.segment;
   }
-  function validContent(c) {
+  function validContent(/** @type {unknown} */ c) {
     if (c === undefined) return true;
     if (typeof c === 'string') return SHA_RE.test(c);
     return Boolean(c && typeof c === 'object' && !Array.isArray(c) && JSON.stringify(c).length <= 1024);
   }
-  function validPoint(point) {
-    return point && typeof point === 'object' && FILE_RE.test(point.file) && SHA_RE.test(point.digest) &&
-      int(point.size) && point.size >= 1 && point.size <= 4194304 && validContent(point.content);
+  /**
+   * @param {unknown} value
+   * @returns {value is SimPoint & { node?: string, length?: number, gzip?: boolean }}
+   */
+  function validPoint(value) {
+    const point = /** @type {Partial<SimPoint> | null | undefined} */ (value);
+    return Boolean(point && typeof point === 'object' && FILE_RE.test(/** @type {string} */ (point.file)) && SHA_RE.test(/** @type {string} */ (point.digest)) &&
+      int(point.size) && point.size >= 1 && point.size <= 4194304 && validContent(point.content));
   }
-  function open(app, origin = null) {
+  /** @returns {SimState | null} */
+  function open(/** @type {string} */ app, /** @type {SimOrigin | null} */ origin = null) {
     if (!profiles[app]) return null;
     const start = origin ? origin.to : 0;
     return { start, sealed: start, base: start, open: [], idle: [], tail: [], tape: [], snaps: [], marks: [], split: null, origin };
   }
-  const seated = (w, author) => (w.seats ?? []).some(s => s?.author === author);
+  const seated = (/** @type {SimWindow} */ w, /** @type {string} */ author) => (w.seats ?? []).some(s => s?.author === author);
   /** A holder that committed nothing for IDLE sealed segments has left its seat. */
-  const stale = (w, holder) => Boolean(w.sim && holder && (holder.last ?? holder.since ?? 0) + IDLE < w.sim.sealed);
+  const stale = (/** @type {SimWindow} */ w, /** @type {SimHolder | null | undefined} */ holder) => Boolean(w.sim && holder && (holder.last ?? holder.since ?? 0) + IDLE < w.sim.sealed);
 
+  /**
+   * @param {SimWindow} w
+   * @param {{ seat?: number, k?: number, from?: number, runs?: SimRun[], mark?: [number, string] } | null | undefined} a checked here
+   * @param {string} author
+   * @returns {LedgerFold}
+   */
   function input(w, a, author) {
     const p = profiles[w.appName], sim = w.sim;
     if (!p || !sim) return fail('wm:sim_missing');
@@ -531,23 +638,23 @@ export function simulationLedger(profiles, sha256) {
     if (p.limit !== null && (k + 1) * p.segment > p.limit) return fail('wm:sim_over');
     if (!validRuns(p, runs)) return fail('wm:sim_invalid');
     if (sim.tail.length >= TAIL_MAX) return fail('wm:sim_full');
-    const idleAt = (s, kk, list) => list.find(r => r[0] === s && kk >= r[1] && kk < r[2]);
-    let pending = sim.open.map(([kk, perSeat]) => [kk, perSeat.slice()]);
+    const idleAt = (/** @type {number} */ s, /** @type {number} */ kk, /** @type {SimState['idle']} */ list) => list.find(r => r[0] === s && kk >= r[1] && kk < r[2]);
+    let pending = sim.open.map(([kk, perSeat]) => /** @type {SimSegment} */ ([kk, perSeat.slice()]));
     let entry = pending.find(e => e[0] === k);
     if (entry?.[1][seat] || idleAt(seat, k, sim.idle)) return fail('wm:sim_duplicate');
     if (!entry) {
-      entry = [k, Array(p.seats).fill(null)];
+      entry = /** @type {SimSegment} */ ([k, Array(p.seats).fill(null)]);
       pending = [...pending, entry].sort((x, y) => x[0] - y[0]);
     }
     entry[1][seat] = runs;
     // The seat's idle stretch before k (its segments already sealed need no word)
     const from = Math.max(since, sim.sealed);
-    let idle = from < k ? [...sim.idle, [seat, from, k]] : sim.idle;
+    let idle = from < k ? [...sim.idle, /** @type {SimState['idle'][number]} */ ([seat, from, k])] : sim.idle;
     if (pending.length + idle.length > OPEN_MAX) return fail('wm:sim_ahead');
-    const seats = w.seats.slice();
+    const seats = /** @type {(SimHolder | null)[]} `holder` came from them */ (w.seats).slice();
     seats[seat] = { ...holder, last: Math.max(holder.last ?? -1, k) };
     // Where seat s's cover, unbroken from segment kk, ends (any seat's when s is null)
-    const covered = (s, kk) => {
+    const covered = (/** @type {number | null} */ s, /** @type {number} */ kk) => {
       for (;;) {
         const r = idle.find(r => (s === null || r[0] === s) && kk >= r[1] && kk < r[2]);
         if (r) { kk = r[2]; continue; }
@@ -567,19 +674,25 @@ export function simulationLedger(profiles, sha256) {
     }
     const tail = [...sim.tail, ...pending.filter(e => e[0] < sealed)];
     pending = pending.filter(e => e[0] >= sealed);
-    idle = idle.flatMap(([s, f, t]) => t > sealed ? [[s, Math.max(f, sealed), t]] : []);
+    idle = idle.flatMap(([s, f, t]) => t > sealed ? [/** @type {SimState['idle'][number]} */ ([s, Math.max(f, sealed), t])] : []);
     let { marks, split } = sim;
     if (Array.isArray(mark) && mark.length === 2 && int(mark[0]) && mark[0] % p.segment === 0 &&
         mark[0] > sim.start * p.segment && mark[0] <= sealed * p.segment && HEX_RE.test(mark[1])) {
       const [tick, digest] = mark;
       if (marks.some(m => m[0] === tick && m[1] !== digest) || sim.snaps.some(s => s.tick === tick && s.state !== digest))
         split = split === null ? tick : Math.min(split, tick);
-      marks = [...marks, [tick, digest, seat]].slice(-MARKS_MAX);
+      marks = [...marks, /** @type {SimMark} */ ([tick, digest, seat])].slice(-MARKS_MAX);
     }
     return { ok: true, w: { ...w, seats, sim: { ...sim, sealed, open: pending, idle, tail, marks, split } } };
   }
 
-  /** Compact the oldest inline sealed segments, those before segment `to`, into a level-0 tape file. */
+  /**
+   * Compact the oldest inline sealed segments, those before segment `to`, into a level-0 tape file.
+   * @param {SimWindow} w
+   * @param {{ from?: number, to?: number, point?: unknown } | null | undefined} a
+   * @param {string} author
+   * @returns {LedgerFold}
+   */
   function tape(w, a, author) {
     const p = profiles[w.appName], sim = w.sim;
     if (!p || !sim) return fail('wm:sim_missing');
@@ -599,6 +712,11 @@ export function simulationLedger(profiles, sha256) {
    * Merge the consecutive tape records covering [from, to) into one index file one level above the
    * highest of them. Sealed history never changes, so neither does what it reads back as. The write
    * names its CAS node (`point.node`, indexNode), so its history stays retained through the node.
+   *
+   * @param {SimWindow} w
+   * @param {{ from?: number, to?: number, point?: unknown } | null | undefined} a
+   * @param {string} author
+   * @returns {LedgerFold}
    */
   function merge(w, a, author) {
     const p = profiles[w.appName], sim = w.sim;
@@ -610,14 +728,24 @@ export function simulationLedger(profiles, sha256) {
     const records = sim.tape.slice(i, j + 1);
     const level = 1 + Math.max(...records.map(r => r.level ?? 0));
     if (level > LEVEL_MAX) return fail('wm:sim_invalid');
-    const text = indexText(from, to, records), node = indexNode(point.content, records);
+    // A record starts at `from` and one ends at `to`
+    const span = /** @type {{ from: number, to: number }} */ ({ from, to });
+    const text = indexText(span.from, span.to, records), node = indexNode(point.content, records);
     if (point.digest !== sha256(text) || point.size !== text.length) return fail('wm:sim_tape_mismatch');
     if (!node || point.node !== casHash(node.bytes, node.links)) return fail('wm:sim_tape_mismatch');
-    const merged = tapeRecord({ from, to, file: point.file, size: point.size, digest: point.digest, content: point.content, level, node: point.node });
+    const merged = tapeRecord({ ...span, file: point.file, size: point.size, digest: point.digest, content: point.content, level, node: point.node });
     return { ok: true, w: { ...w, sim: { ...sim, tape: [...sim.tape.slice(0, i), merged, ...sim.tape.slice(j + 1)] } } };
   }
 
-  /** `write` is the operation id of the write that recorded the snapshot (its preview's fact). */
+  /**
+   * `write` is the operation id of the write that recorded the snapshot (its preview's fact).
+   * @param {SimWindow} w
+   * @param {{ tick?: number, state?: string, point?: unknown } | null | undefined} a
+   * @param {string} author
+   * @param {number} at
+   * @param {unknown} write
+   * @returns {LedgerFold}
+   */
   function snapshot(w, a, author, at, write) {
     const p = profiles[w.appName], sim = w.sim;
     if (!p || !sim) return fail('wm:sim_missing');
@@ -628,10 +756,10 @@ export function simulationLedger(profiles, sha256) {
         point.length > 33554432 || typeof point.gzip !== 'boolean') return fail('wm:sim_invalid');
     if (tick <= (sim.snaps.at(-1)?.tick ?? -1)) return fail('wm:sim_stale');
     if (sim.marks.some(m => m[0] === tick && m[1] !== state)) return fail('wm:sim_mismatch');
-    const snaps = [...sim.snaps, { tick, state, file: point.file, size: point.size, length: point.length,
+    const snaps = [...sim.snaps, /** @type {SimSnapshot} */ ({ tick, state, file: point.file, size: point.size, length: point.length,
       digest: point.digest, gzip: point.gzip, time: at,
       ...(point.content !== undefined && { content: point.content }),
-      ...(typeof write === 'string' && write && { write }) }];
+      ...(typeof write === 'string' && write && { write }) })];
     while (snaps.length > SNAPS_MAX) {
       // Thin evenly: drop the snapshot whose neighbours are closest, never the first or the last
       let drop = 1;
@@ -642,9 +770,14 @@ export function simulationLedger(profiles, sha256) {
     return { ok: true, w: { ...w, sim: { ...sim, snaps } } };
   }
 
-  /** Where a fork of `src` at `tick` starts: a snapshot and the tape from it to `tick`. */
+  /**
+   * Where a fork of `src` at `tick` starts: a snapshot and the tape from it to `tick`.
+   * @param {SimWindow | null | undefined} src
+   * @param {unknown} tick
+   * @returns {LedgerRefusal | { ok: true, origin: SimOrigin }}
+   */
   function fork(src, tick) {
-    const p = profiles[src?.appName], sim = src?.sim;
+    const p = profiles[/** @type {string} no window reads no profile */ (src?.appName)], sim = src?.sim;
     if (!p || !sim) return fail('wm:sim_missing');
     if (!int(tick) || tick % p.segment || tick < sim.start * p.segment || tick > sim.sealed * p.segment)
       return fail('wm:sim_unsealed');
@@ -652,9 +785,9 @@ export function simulationLedger(profiles, sha256) {
     const own = sim.snaps.filter(s => s.tick <= tick).at(-1);
     const snap = own ?? sim.origin?.snap ?? null;
     const from = own ? own.tick / p.segment : sim.origin ? sim.origin.from : 0;
-    const parts = [];
+    const parts = /** @type {SimPart[]} */ ([]);
     let inline = 0;
-    const add = part => {
+    const add = (/** @type {SimPart} */ part) => {
       if (part.to <= from || part.from >= k) return;
       if (part.segs) {
         const lo = Math.max(part.from, from), hi = Math.min(part.to, k);
@@ -675,6 +808,10 @@ export function simulationLedger(profiles, sha256) {
    * like a fork's origin, `{ snap, from, to, parts }`, with tape files the taker staged from the
    * recording's inputs. Readers check every tape file against its digest and the snapshot against
    * its state; the new match continues the recording as saved, and says it came from one.
+   *
+   * @param {string} app
+   * @param {{ snap?: SimSnapshot | null, from?: number, to?: number, parts?: SimPart[] } | null | undefined} a checked here
+   * @returns {LedgerRefusal | { ok: true, origin: SimOrigin }}
    */
   function adopt(app, a) {
     const p = profiles[app];
@@ -711,6 +848,12 @@ export function simulationLedger(profiles, sha256) {
    *   someone who sat down since.
    * - Without `join`, `ready` sets the holder's own ready flag; only the holder may.
    * Returns `{ ok, w, slot }`: `w` is the window itself when nothing changes.
+   *
+   * @param {SimWindow | null | undefined} w
+   * @param {{ join?: boolean, client?: string, ready?: boolean, slot?: number, epoch?: number } | null | undefined} a checked here
+   * @param {string} author
+   * @param {boolean} [mayRelease]
+   * @returns {LedgerRefusal | { ok: true, w: SimWindow, slot: number }}
    */
   function seat(w, a, author, mayRelease) {
     const { join, client, ready } = a ?? {};
@@ -726,7 +869,7 @@ export function simulationLedger(profiles, sha256) {
     if (!w?.seats || typeof join !== 'boolean' || typeof client !== 'string' || !FILE_RE.test(client)) return fail('wm:invalid_seat');
     if (join && slot === undefined) {
       const own = w.seats.findIndex(s => s?.author === author);
-      if (own >= 0 && w.seats[own].client === client) return { ok: true, w, slot: own };
+      if (own >= 0 && /** @type {SimHolder} found by its author */ (w.seats[own]).client === client) return { ok: true, w, slot: own };
       slot = own >= 0 ? own : w.seats.findIndex(s => !s);
       if (slot < 0) return { ok: true, w, slot: -1 };
     }
@@ -740,7 +883,7 @@ export function simulationLedger(profiles, sha256) {
       if (!occupied) return { ok: true, w, slot };
       if (occupied.author !== author) {
         if (!mayRelease && !stale(w, occupied)) return fail('wm:seat_owner');
-        if (w.epoch !== a.epoch) return fail('wm:seat_changed');
+        if (w.epoch !== a?.epoch) return fail('wm:seat_changed');
       }
       seats[slot] = null;
     }

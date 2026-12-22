@@ -9,12 +9,27 @@ import { normalizeSelector } from '@tendriller/core/log-groups';
 import { readHistoryEvents } from '@tendriller/core/history-events';
 import { describeQueries, defaultQueryInput } from './page-export.mjs';
 
-function invocationFailure(error, signal) {
+/** @typedef {import('./agent.mjs').AttachedSession} AttachedSession */
+/** @typedef {{ id?: string, group: string, label?: string }} KeyGroup */
+/** @typedef {Parameters<typeof readHistoryEvents>[0]} HistorySource */
+/**
+ * What a command reads of the attachment it was given.
+ * @typedef {{ session: AttachedSession, page?: unknown, mode?: string, inspectConversationDelivery?: (declared: boolean | null) => Promise<import('./conversation-delivery.mjs').ConversationReport | undefined> }} SessionAttachment
+ * @typedef {import('./args.mjs').Flags} CommandOptions The command's flags.
+ * @typedef {{ code?: string, message?: string, name?: string, cause?: unknown, watch?: unknown, operation?: unknown, publication?: unknown, revision?: unknown }} FailureFields
+ */
+
+/** @param {unknown} value @returns {FailureFields | undefined} */
+const fields = value => /** @type {FailureFields | undefined} */ (value);
+
+/** @param {unknown} thrown @param {AbortSignal | undefined} signal */
+function invocationFailure(thrown, signal) {
+  const error = fields(thrown);
   // A watch classifies intentional cancellation itself; its remaining failures
   // carry primary read/output and cleanup evidence that must not be relabeled.
-  if (!signal?.aborted || signal.reason === error || error?.watch) return error;
-  const reason = signal.reason;
-  return Object.assign(new Error(reason?.message ?? 'Invocation interrupted', { cause: error }), {
+  if (!signal?.aborted || signal.reason === thrown || error?.watch) return thrown;
+  const reason = fields(signal.reason);
+  return Object.assign(new Error(reason?.message ?? 'Invocation interrupted', { cause: thrown }), {
     code: reason?.code ?? 'invocation_interrupted',
     ...(error?.operation ? { operation: error.operation } : {}),
     ...(error?.publication ? { publication: error.publication } : {}),
@@ -30,9 +45,12 @@ const ABORT_DETACH_GRACE_MS = 5000;
 /**
  * Attach to one page of the running agent program for one invocation. `open`
  * returns { session, control?, detach() }; detaching never stops the agent.
- * @param {any} open
- * @param {any} run
- * @param {{ signal?: AbortSignal, detachGraceMs?: any }} [options]
+ * @template {object} A What `open` yields: `{ session, detach() }`, checked here.
+ * @template R
+ * @param {(options: { signal?: AbortSignal }) => Promise<A>} open
+ * @param {(owned: A & { mode: 'attach' }) => R} run
+ * @param {{ signal?: AbortSignal, detachGraceMs?: number }} [options]
+ * @returns {Promise<Awaited<R>>}
  */
 export async function withSession(open, run, { signal, detachGraceMs = ABORT_DETACH_GRACE_MS } = {}) {
   if (typeof open !== 'function') throw Error('Supply the page attachment.');
@@ -40,11 +58,15 @@ export async function withSession(open, run, { signal, detachGraceMs = ABORT_DET
   let owned;
   try { owned = await open({ signal }); }
   catch (error) { throw invocationFailure(error, signal); }
-  const dispose = typeof owned?.detach === 'function' ? () => owned.detach()
-    : typeof owned?.session?.detach === 'function' ? () => owned.session.detach()
-      : typeof owned?.close === 'function' ? () => owned.close() : undefined;
-  if (!owned?.session || !dispose) throw Error('A page attachment must return { session, detach } with a local detach method; detaching must not stop the agent program.');
-  let closing, actionSettled;
+  const attachment = /** @type {{ session?: { detach?: () => unknown }, detach?: () => unknown, close?: () => unknown } | null | undefined} */ (owned);
+  const dispose = typeof attachment?.detach === 'function' ? () => attachment.detach?.()
+    : typeof attachment?.session?.detach === 'function' ? () => attachment.session?.detach?.()
+      : typeof attachment?.close === 'function' ? () => attachment.close?.() : undefined;
+  if (!attachment?.session || !dispose) throw Error('A page attachment must return { session, detach } with a local detach method; detaching must not stop the agent program.');
+  /** @type {Promise<unknown> | undefined} */
+  let closing;
+  /** @type {Promise<void> | undefined} */
+  let actionSettled;
   const close = () => closing ??= Promise.resolve().then(dispose);
   // Cancellation first lets the cooperative action finish releasing what it holds on the attachment (a view release is an
   // owner request, so detaching beneath it would turn a clean stop into a cleanup failure). Only an action that ignores the
@@ -52,6 +74,7 @@ export async function withSession(open, run, { signal, detachGraceMs = ABORT_DET
   const abort = () => {
     void (async () => {
       await Promise.resolve();
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
       let timer;
       const grace = new Promise(resolve => { timer = setTimeout(resolve, detachGraceMs); });
       try { await Promise.race([actionSettled ?? Promise.resolve(), grace]); } finally { clearTimeout(timer); }
@@ -59,10 +82,13 @@ export async function withSession(open, run, { signal, detachGraceMs = ABORT_DET
     })().catch(() => {});
   };
   signal?.addEventListener('abort', abort, { once: true });
-  let result, failure;
+  /** @type {Awaited<R> | undefined} */
+  let result;
+  /** @type {unknown} */
+  let failure;
   try {
     signal?.throwIfAborted();
-    const action = run({ ...owned, mode: 'attach' });
+    const action = run({ ...owned, mode: /** @type {const} */ ('attach') });
     actionSettled = Promise.resolve(action).then(() => {}, () => {});
     result = await action;
   } catch (error) {
@@ -73,63 +99,80 @@ export async function withSession(open, run, { signal, detachGraceMs = ABORT_DET
     catch (cleanupError) {
       if (!failure) failure = cleanupError;
       else {
-        if (!(failure instanceof Error) || !Object.isExtensible(failure)) failure = new Error('Application action failed', { cause: failure });
-        failure.cleanupError = cleanupError;
+        const failed = /** @type {Error & { cleanupError?: unknown }} */ (!(failure instanceof Error) || !Object.isExtensible(failure) ? new Error('Application action failed', { cause: failure }) : failure);
+        failed.cleanupError = cleanupError;
+        failure = failed;
       }
     }
   }
   if (failure) throw failure;
-  return result;
+  return /** @type {Awaited<R>} */ (result);
 }
 
+/** @param {unknown} value @param {string} description */
 const required = (value, description) => {
   if (typeof value !== 'string' || !value.length) throw Error(`Supply ${description}`);
   return value;
 };
+/** @param {string | undefined} value */
 export function jsonInput(value, description = 'JSON input') {
   if (value === undefined) throw Error(`Supply ${description}`);
   try { return JSON.parse(value); } catch { throw Error(`Invalid ${description}`); }
 }
+/** @param {unknown} value */
 const authorTime = value => {
   const ms = typeof value === 'string' && /^(?:0|[1-9][0-9]{0,15})$/u.test(value) ? Number(value) : NaN;
   if (!Number.isSafeInteger(ms)) throw Error('Author time must be a nonnegative integer of milliseconds (a safe integer)');
   return ms;
 };
+/** @param {CommandOptions} options */
 const identity = options => ({ operationId: required(options.operation, '--operation with a stable operation identity'),
   ...(options['author-time'] === undefined ? {} : { authorTimeMs: authorTime(options['author-time']) }) });
+/** @param {AttachedSession} session @param {string} id */
 async function inspection(session, id) {
   const operation = await session.operations.get(id);
   return operation === null ? null : operation.inspect();
 }
+/**
+ * @typedef {'materialized' | 'finalized'} WaitStage
+ * @typedef {Record<WaitStage, (options: { signal?: AbortSignal }) => Promise<unknown>> & { inspect(): Promise<unknown> }} SubmittedOperation
+ */
+/** @param {unknown} operation @param {CommandOptions} options @param {AbortSignal | undefined} signal */
 async function observe(operation, options, signal) {
+  const submitted = /** @type {SubmittedOperation} */ (operation);
   if (options.wait !== undefined) {
-    if (!['materialized', 'retained', 'finalized'].includes(options.wait)) throw Error('Use --wait materialized, retained, or finalized');
-    await operation[options.wait]({ signal });
+    const stage = options.wait;
+    if (stage !== 'materialized' && stage !== 'finalized') throw Error('Use --wait materialized or finalized');
+    await submitted[stage]({ signal });
   }
-  return operation.inspect();
+  return submitted.inspect();
 }
 
 /** The log's roles, from the words the CLI takes. */
+/** @type {Record<string, 'admin' | 'writer' | 'reader' | undefined>} */
 const ROLE = { administrator: 'admin', admin: 'admin', writer: 'writer', reader: 'reader' };
-const roleOf = member => ROLE[member.role] ?? (member.administrator ? 'admin' : member.writer === false ? 'reader' : 'writer');
+/** @param {{ role?: string, administrator?: boolean, writer?: boolean }} member */
+const roleOf = member => ROLE[member.role ?? ''] ?? (member.administrator ? 'admin' : member.writer === false ? 'reader' : 'writer');
 /** A write's options on the log: its stable id and, optionally, its author time. */
 const writeOptions = identity;
 /** One command to a topic's program (`{ command, arguments }`, as application routes send it). */
+/** @param {AttachedSession} session @param {string} topic @param {string} command @param {unknown} args @param {CommandOptions} options */
 const topicCommand = (session, topic, command, args, options) => session.submit({
   ...writeOptions(options),
   updates: [{ topic, command, input: { command, arguments: args } }],
 });
+/** @param {AttachedSession} session @param {string} name @param {unknown[]} args */
 const ownerCall = (session, name, ...args) => {
   if (typeof session.extensions?.call !== 'function') throw Object.assign(Error('This needs the page owner (tendril agent run).'), { code: 'OWNER_UNREACHABLE' });
-  return session.extensions.call(name, args);
+  return /** @type {Promise<unknown>} */ (session.extensions.call(name, args));
 };
 
 /**
  * Call one public command. Operation identities and exact retry semantics stay in Chronolog.
- * @param {any} owned
- * @param {any} command
- * @param {any} args
- * @param {Record<string, any>} [options]
+ * @param {SessionAttachment} owned
+ * @param {string} command
+ * @param {string[]} args
+ * @param {CommandOptions} [options]
  * @param {{ signal?: AbortSignal }} [options2]
  */
 export async function runSessionCommand(owned, command, args, options = {}, { signal } = {}) {
@@ -158,13 +201,13 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     const queryName = required(args[0], 'a query name');
     if (args[1] !== undefined) return session.query(queryName, jsonInput(args[1]));
     const desc = await Promise.resolve(session.describe?.() ?? null).catch(() => null);
-    const meta = describeQueries(desc).find(q => q.name === queryName);
+    const meta = describeQueries(desc).find((/** @type {{ name: string, inputSchema?: unknown }} */ q) => q.name === queryName);
     const inferred = meta ? defaultQueryInput(meta.inputSchema) : undefined;
     const primary = inferred === undefined ? {} : inferred;
     try {
       return await session.query(queryName, primary);
     } catch (error) {
-      const msg = String(error?.message ?? '');
+      const msg = String(fields(error)?.message ?? '');
       if (primary !== null && /expected null/iu.test(msg)) {
         return session.query(queryName, null);
       }
@@ -178,7 +221,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const operation = await session.command(required(args[0], 'a command name'), jsonInput(args[1]), metadata);
       return await observe(operation, options, signal);
     } catch (error) {
-      error.operation = await inspection(session, metadata.operationId).catch(() => null); throw error;
+      /** @type {{ operation?: unknown }} */ (error).operation = await inspection(session, metadata.operationId).catch(() => null); throw error;
     }
   }
   if (command === 'command-batch') {
@@ -189,6 +232,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       required(item.operationId, 'operationId on every command'); required(item.command, 'command name');
       if (item.authorTimestampMs !== undefined) authorTime(item.authorTimestampMs);
     }
+    /** @type {{ operationId: string, command: string, observation: unknown, error?: unknown, nextAction?: string }[]} */
     const results = [];
     for (const item of items) {
       if (signal?.aborted) break;
@@ -197,7 +241,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         results.push({ operationId: item.operationId, command: item.command, observation: await observe(operation, options, signal) });
       } catch (error) {
         results.push({ operationId: item.operationId, command: item.command, observation: await inspection(session, item.operationId).catch(() => null),
-          error: { code: error?.code ?? 'operation_uncertain', message: error?.message ?? String(error) }, nextAction: 'Inspect this original ID; exact retry never changes authored time or signed intent.' }); break;
+          error: { code: fields(error)?.code ?? 'operation_uncertain', message: fields(error)?.message ?? String(error) }, nextAction: 'Inspect this original ID; exact retry never changes authored time or signed intent.' }); break;
       }
     }
     return { results, complete: results.length === items.length && results.every(item => !item.error), nextIndex: results.length };
@@ -232,7 +276,8 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   if (command === 'blueprint') {
     const sub = required(args[0], 'blueprint subcommand: export');
     if (sub !== 'export') throw Error('Use blueprint export [out.json] [--title TEXT]');
-    const [described, bindings] = await Promise.all([session.describe().catch(() => null), ownerCall(session, 'log.bindings')]);
+    const [described, bindings] = await Promise.all([session.describe().catch(() => null),
+      /** @type {Promise<{ domains?: unknown, topics: Record<string, { module: unknown, export: unknown, imports: unknown }> }>} */ (ownerCall(session, 'log.bindings'))]);
     const bp = {
       format: 'tendriller-log-blueprint/v1',
       ...(options.title ? { title: options.title } : {}),
@@ -260,7 +305,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   if (command === 'sql') {
     const sub = required(args[0], 'sql subcommand: query, exec, migrate, migrate-file, rls, schema, tables, audit, conflicts or resolve-conflict');
     const topic = options.topic || 'sql';
-    const ask = (query, input) => session.query(topic, { query, arguments: input });
+    const ask = (/** @type {string} */ query, /** @type {unknown} */ input) => session.query(topic, { query, arguments: input });
     if (sub === 'schema' || sub === 'tables') return ask(sub, {});
     if (sub === 'audit') {
       return ask('audit', { ...(options.table ? { table: String(options.table) } : {}), ...(options.limit !== undefined ? { limit: Number(options.limit) } : {}) });
@@ -296,7 +341,14 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const filePath = required(args[2], 'an ES Module or TypeScript reducer file path');
       const usePack = Boolean(options.pack) || Boolean(options.verify) || /\.(?:ts|tsx|mts)$/u.test(filePath);
       const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/log-service');
-      let casUri, pkg = null, source = null, packedMeta;
+      /** @type {string} */
+      let casUri;
+      /** @type {{ specifier: string, ref: string, nodes: unknown[] } | null} */
+      let pkg = null;
+      /** @type {string | null} */
+      let source = null;
+      /** @type {{ builtins: unknown, diagnostics: unknown } | undefined} */
+      let packedMeta;
       if (usePack) {
         const { packReducers } = await import('@chronolog/pack');
         const { cwd, entry: packEntry } = packRoot(resolve(filePath));
@@ -319,6 +371,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         }
         casUri = `cas:sha256-${await new ContentAddressedStore({ store: new MemoryBytesStore() }).put(new TextEncoder().encode(source), [], 'public')}`;
       }
+      /** @type {Record<string, { module: string, export?: string }>} */
       const topics = {};
       if (typeof options.bind === 'string' && options.bind.trim()) {
         for (const entry of options.bind.split(',').map(s => s.trim()).filter(Boolean)) {
@@ -329,7 +382,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         }
       }
       const bound = await ownerCall(session, 'log.bind', { ...(source !== null ? { sources: { [specifier]: source } } : {}), ...(pkg ? { packages: [pkg] } : {}), topics });
-      return { specifier, casUri, packed: usePack, ...(packedMeta ? { package: packedMeta } : {}), ...bound };
+      return { specifier, casUri, packed: usePack, ...(packedMeta ? { package: packedMeta } : {}), .../** @type {object} */ (bound) };
     }
     throw Error('Use reducers inspect, or reducers publish <specifier> <file.mjs|.ts> [--pack] [--verify] [--skip-dry-run] [--bind topic=spec[:export],...]');
   }
@@ -382,8 +435,8 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   }
   if (command === 'groups') {
     const sub = args[0] ?? 'list';
-    const find = async ref => {
-      const all = await ownerCall(session, 'groups.status');
+    const find = async (/** @type {string} */ ref) => {
+      const all = /** @type {KeyGroup[]} */ (await ownerCall(session, 'groups.status'));
       const found = all.find(g => g.label === ref || g.group === ref || g.id === ref);
       if (!found) throw Error(`No key group ${ref}; this page has ${all.map(g => g.label).join(', ')}`);
       return found;
@@ -406,11 +459,12 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (sub === 'put') {
       const filePath = required(args[1], 'a file path to store in session.content');
       const bytes = new Uint8Array(readFileSync(filePath));
-      const visibility = options.visibility === 'public' ? 'public' : 'private';
+      const { visibility } = options;
+      if (visibility !== undefined && visibility !== 'public' && visibility !== 'private') throw Error('--visibility is public or private; without it the content is as open as the page');
       const mediaType = typeof options.type === 'string' && options.type.trim() ? options.type.trim() : 'application/octet-stream';
       const deduplicate = options['no-dedup'] !== true;
-      const ref = await session.content.put(bytes, { visibility, deduplicate, mediaType });
-      return { visibility, mediaType, bytes: bytes.byteLength, deduplicate, ref };
+      const ref = await session.content.put(bytes, { ...(visibility ? { visibility: /** @type {'public' | 'private'} checked above */ (visibility) } : {}), deduplicate, mediaType });
+      return { visibility: 'visibility' in ref ? ref.visibility : 'private', mediaType, bytes: bytes.byteLength, deduplicate, ref };
     }
     if (sub === 'get') {
       const rawTarget = required(args[1], 'a SHA-256 hex hash or JSON ContentReference/BlobReference');
@@ -430,11 +484,14 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   throw Error(`Unknown application command: ${command}`);
 }
 
+/** @typedef {(value: unknown) => unknown} Emit */
+/** @typedef {{ readonly kind?: string, readonly revision?: unknown, readonly events?: unknown, readonly cursor?: unknown, readonly hasMore?: boolean }} Delivered */
+
 /**
  * Stream disposable live signals (e.g. page dev/telemetry errors and diagnostics) as NDJSON.
- * @param {any} owned
- * @param {any} emit
- * @param {{ signal?: AbortSignal, topics?: any[], mode?: string }} [options]
+ * @param {SessionAttachment} owned
+ * @param {Emit} emit
+ * @param {{ signal?: AbortSignal, topics?: string[], mode?: string }} [options]
  */
 export async function watchSignals(owned, emit, { signal, topics = ['dev/telemetry', 'dev/error', 'dev/health'], mode = 'all' } = {}) {
   const session = owned.session;
@@ -446,22 +503,22 @@ export async function watchSignals(owned, emit, { signal, topics = ['dev/telemet
       await emit({
         topic: item.topic,
         authorId: item.authorId,
-        issuedAtMs: item.issuedAtMs,
-        ...(item.stream ? { stream: item.stream } : {}),
+        issuedAtMs: item.sentAtMs,
         payload: item.payload,
       });
       count++;
     }
   } catch (error) {
-    if (!(signal?.aborted && (error === signal.reason || error?.name === 'AbortError'))) throw error;
+    if (!(signal?.aborted && (error === signal.reason || fields(error)?.name === 'AbortError'))) throw error;
   }
-  return { mode: 'signals', topics, count, reason: signal?.reason?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
+  return { mode: 'signals', topics, count, reason: fields(signal?.reason)?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
 }
 
 // Subscribe before observing initial local state, so a quiet retained owner is
 // immediately useful and an invalidation during the first capture is not lost.
+/** @param {AttachedSession} session @param {AbortSignal | undefined} signal */
 async function* initialAndChanges(session, signal) {
-  const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
+  const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(item => item !== undefined));
   const changes = session.changes({ signal: lifetime })[Symbol.asyncIterator]();
   let pending = Promise.resolve(changes.next());
   pending.catch(() => {});
@@ -479,17 +536,23 @@ async function* initialAndChanges(session, signal) {
 
 /**
  * Pulling the next change is backpressure. Emitted cursors are not processing receipts.
- * @param {any} owned
- * @param {any} emit
- * @param {{ signal?: AbortSignal, events?: boolean, cursor?: any, topics?: any, limit?: any }} [options]
+ * @param {SessionAttachment} owned
+ * @param {Emit} emit
+ * @param {{ signal?: AbortSignal, events?: boolean, cursor?: unknown, topics?: string[], limit?: number }} [options]
  */
 export async function watchSession(owned, emit, { signal, events = false, cursor, topics, limit } = {}) {
   const session = owned.session;
-  let lastCursor = cursor ?? null, lastRevision = null, emitting = false, cancelledFailure;
-  const isInvocationCancellation = error => Boolean(signal?.aborted && (error === signal.reason ||
-    (error?.name === 'AbortError' && (error.cause === undefined || error.cause === signal.reason))));
+  /** @type {unknown} */
+  let lastCursor = cursor ?? null;
+  let emitting = false;
+  /** @type {unknown} */
+  let lastRevision = null;
+  /** @type {boolean | undefined} */
+  let cancelledFailure;
+  const isInvocationCancellation = (/** @type {unknown} */ error) => Boolean(signal?.aborted && (error === signal.reason ||
+    (fields(error)?.name === 'AbortError' && (fields(error)?.cause === undefined || fields(error)?.cause === signal.reason))));
   const progress = () => ({ mode: events ? 'events' : 'changes', cursor: lastCursor, revision: lastRevision });
-  const emitDelivered = async value => {
+  const emitDelivered = async (/** @type {Delivered} */ value) => {
     emitting = true;
     await emit(value);
     emitting = false;
@@ -506,7 +569,7 @@ export async function watchSession(owned, emit, { signal, events = false, cursor
       try {
         for (;;) {
           signal?.throwIfAborted();
-          const batch = await readHistoryEvents(session, { ...(lastCursor === null ? {} : { cursor: lastCursor }),
+          const batch = await readHistoryEvents(session, { ...(lastCursor === null ? {} : { cursor: /** @type {string} */ (lastCursor) }),
             ...(topics === undefined ? {} : { topics }), ...(limit === undefined ? {} : { limit }), ...(signal ? { signal } : {}) });
           if (batch.commands.length > 0) await emitDelivered({ kind: 'snapshot', revision: session.revision, events: batch.commands, cursor: batch.next, hasMore: batch.more });
           if (!batch.more) break;
@@ -523,10 +586,10 @@ export async function watchSession(owned, emit, { signal, events = false, cursor
     // Cleanup and independent read/output failures remain failures even if an
     // interruption arrives while those failures are being cleaned up.
     if (!(cancelledFailure ?? isInvocationCancellation(error))) {
-      /** @type {Error & { cleanupError?: any, watch?: any }} */
+      /** @type {Error & { cleanupError?: unknown, watch?: unknown }} */
       let failure = error instanceof Error && Object.isExtensible(error) ? error : new Error('Session watch failed', { cause: error });
       if (!emitting && owned.mode === 'attach' && session.signal?.aborted && error === session.signal.reason) {
-        const cause = session.signal.reason ?? failure;
+        const cause = /** @type {Error & { code?: string, status?: number }} */ (session.signal.reason ?? failure);
         failure = Object.assign(new Error(`Owner connection lost: ${cause?.message ?? 'OWNER_UNREACHABLE'}. Restart this attachment after the owner is available.`, { cause }), {
           code: cause?.code ?? 'OWNER_UNREACHABLE', ...(Number.isInteger(cause?.status) ? { status: cause.status } : {}),
           ...(failure.cleanupError ? { cleanupError: failure.cleanupError } : {}),
@@ -536,40 +599,46 @@ export async function watchSession(owned, emit, { signal, events = false, cursor
       throw failure;
     }
   }
-  return { ...progress(), reason: signal?.reason?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
+  return { ...progress(), reason: fields(signal?.reason)?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
 }
 
 /**
  * One combined change/event stream over several pages, with a cursor per page.
  * Each page attachment keeps its own backpressure; any page failure stops all.
- * @param {any} pages
- * @param {any} emit
- * @param {{ signal?: AbortSignal, events?: boolean, cursor?: Record<string, any>, topics?: any, limit?: any }} [options]
+ * @param {{ page: string | null, open: (options: { signal?: AbortSignal }) => Promise<SessionAttachment> }[]} pages
+ * @param {Emit} emit
+ * @param {{ signal?: AbortSignal, events?: boolean, cursor?: unknown, topics?: string[], limit?: number }} [options]
  */
 export async function watchPages(pages, emit, { signal, events = false, cursor = {}, topics, limit } = {}) {
   const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, ...(signal ? [signal] : [])]);
-  const cursors = Object.fromEntries(pages.map(({ page }) => [page, cursor?.[page] ?? null]));
+  const given = /** @type {Record<string, unknown>} */ (cursor);
+  /** @type {Record<string, unknown>} */
+  const cursors = Object.fromEntries(pages.map(({ page }) => [page, given?.[/** @type {string} */ (page)] ?? null]));
+  /** @type {Record<string, unknown>} */
   const revisions = {};
+  /** @type {Promise<unknown>} */
   let output = Promise.resolve();
-  const serialized = value => (output = output.then(() => emit(value)));
+  const serialized = (/** @type {unknown} */ value) => (output = output.then(() => emit(value)));
   const progress = () => ({ mode: events ? 'events' : 'changes', cursors: { ...cursors }, revisions: { ...revisions } });
   try {
-    await Promise.all(pages.map(({ page, open }) => withSession(open, owned => watchSession(owned, async value => {
+    await Promise.all(pages.map(({ page, open }) => withSession(open, owned => watchSession(owned, async delivered => {
+      const value = /** @type {Delivered} */ (delivered);
       await serialized({ page, ...value });
-      revisions[page] = value.revision ?? null;
-      if (events) cursors[page] = value.cursor;
-    }, { signal: lifetime, events, ...(cursors[page] === null ? {} : { cursor: cursors[page] }), topics, limit }), { signal: lifetime })
+      revisions[/** @type {string} */ (page)] = value.revision ?? null;
+      if (events) cursors[/** @type {string} */ (page)] = value.cursor;
+    }, { signal: lifetime, events, ...(cursors[/** @type {string} */ (page)] === null ? {} : { cursor: cursors[/** @type {string} */ (page)] }), topics, limit }), { signal: lifetime })
       .catch(error => { if (!stop.signal.aborted) stop.abort(error); throw Object.assign(error, { page }); })));
   } catch (error) {
-    /** @type {Error & { watch?: any }} */
+    /** @type {Error & { watch?: unknown }} */
     const failure = error instanceof Error && Object.isExtensible(error) ? error : new Error('Session watch failed', { cause: error });
     failure.watch = progress();
     throw failure;
   }
-  return { ...progress(), reason: signal?.reason?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
+  return { ...progress(), reason: fields(signal?.reason)?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
 }
 
 /** The nearest ancestor of `file` holding a package.json (else its directory), and `file` relative to it. */
+/** @param {string} file */
 export function packRoot(file) {
   let dir = dirname(file);
   for (let at = dir; ; at = dirname(at)) {

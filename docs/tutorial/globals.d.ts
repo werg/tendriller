@@ -1,43 +1,10 @@
 // Page globals the kit and templates share with the runtime shell (runtime/src/types.ts).
 import type {} from '@tendriller/core/browser';
+import type { PageConfiguration as ShippedPageConfiguration } from './shared/helpers/boot-fetch.mjs';
 
 declare global {
-  /**
-   * An element of the page's own markup, found by id or selector: an HTMLElement that may also be a
-   * form control or a link (value, checked, disabled, open, href, src, type, files). The markup is
-   * ours, so such a lookup is not checked against the element's tag.
-   */
-  /**
-   * The page's public `configuration.json`: what the host and the build state for the page. Fields
-   * a given page lacks are undefined; pages may carry more than these.
-   */
-  interface PageConfiguration {
-    applicationId: string;
-    pageId?: string;
-    serviceOrigin?: string;
-    page_url?: string;
-    homeUrl?: string;
-    /** The page's own parameters (`tendril.json` "params"). */
-    params?: Record<string, any>;
-    /** Declarative options for the page Worker (`tendril.json` "worker"). */
-    worker?: Record<string, any>;
-    privateLog?: boolean;
-    privateApp?: boolean;
-    /** `false` when the tab has no WebRTC. */
-    rtc?: boolean;
-    sandbox?: boolean;
-    paranoid?: boolean;
-    transitoryRoom?: boolean;
-    passkey?: any;
-    homeSetup?: any;
-    theme_color?: string;
-    optionalAnalysisPeer?: any;
-    /** An ephemeral page's deletion time. */
-    expiresAt?: number | null;
-    forkHandoff?: { requestId: string; sourceOrigin: string; parentLogId: string; parentUrl?: string; mode: 'closed' | 'open'; label: string; keepParentWriters?: boolean; lifetime?: 'ephemeral' | 'ad_hoc'; starter: 'clean' | 'state' | 'follow' };
-    forkReceiverPresent?: boolean;
-    [key: string]: any;
-  }
+  /** The page's public `configuration.json` (helpers/boot-fetch.mjs states it). */
+  interface PageConfiguration extends ShippedPageConfiguration {}
 
   /**
    * What the private-app loader (helpers/private-app-loader.mjs) exposes as `window.tendril.privateApp`
@@ -49,12 +16,12 @@ declare global {
     readonly treeRoot: string;
     readonly moduleBaseUrl: string;
     readonly params: Readonly<Record<string, unknown>>;
-    readonly configuration: Record<string, any> | null;
+    readonly configuration: Record<string, unknown> | null;
     /** The branches this device can read, newest release of each. */
     readonly available: readonly { readonly branch: string; readonly [key: string]: unknown }[];
     readonly files: readonly string[];
     readonly lazy: readonly string[];
-    readonly sharedModules: Record<string, any>;
+    readonly sharedModules: Record<string, unknown>;
     readAsset(path: string): Promise<Uint8Array | null>;
     assetUrl(path: string): Promise<string | null>;
     switchBranch(branch: string): void;
@@ -69,11 +36,8 @@ declare global {
     readonly connection?: { readonly saveData?: boolean; readonly effectiveType?: string };
   }
 
-  /** An element found by selector or id: the form-control properties its markup may give it, which a cast to the exact element type still fits. */
-  type PageElement = HTMLElement & {
-    value?: string; checked?: boolean; disabled?: boolean; open?: boolean; href?: string; src?: string;
-    type?: string; files?: FileList; name?: string; placeholder?: string; selectionStart?: number; selectionEnd?: number;
-  };
+  /** An element found by selector or id (helpers/page-element.mjs states it). */
+  type PageElement = import('./shared/helpers/page-element.mjs').PageElement;
 
   interface Window {
     /** The runtime's boot configuration, inlined in the page's document (runtime/src/types.ts `TendrilConfig`). */
@@ -113,7 +77,7 @@ declare global {
   }
 }
 
-declare module '@tendriller/core/contract' {
+declare module '../../contract/index-types.mjs' {
   interface RuntimeApi {
     /** Set by the private-app loader while an encrypted branch of the page runs. */
     privateApp?: PrivateAppApi;

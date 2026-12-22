@@ -4,7 +4,6 @@ import { readFile } from 'node:fs/promises';
 import { chromium, expect } from '@playwright/test';
 
 // Globals of the page under test, named only inside page.evaluate callbacks.
-/** @type {any} */
 var canvas, controls, ExitChoice, Files, frame, Game, promptView, release, sent, stats, writes;
 
 test('desktop canvases leave the history scrubber accessible', async () => {
@@ -87,7 +86,7 @@ test('revealing terminal history never takes rows away from the foreground job',
   assert.equal(await bar.isVisible(), false);
   const height = () => page.locator('#tty').evaluate(el => el.clientHeight);
   const before = await height();
-  await bar.evaluate((/** @type {any} */ el) => {
+  await bar.evaluate((/** @type {HTMLElement} */ el) => {
     el.querySelector('button').hidden = true;
     el.querySelector('span').textContent = 'Live · Step 2';
     el.hidden = false;
@@ -144,7 +143,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
   await page.setContent(html.replace(/<script[^>]*><\/script>/g,''));
   await page.evaluate(async url => {
     const { renderTasks } = await import(url);
-    const windows = /** @type {any[]} */ (Array.from({length:13}, (_,i)=>({id:'term'+i,kind:'terminal',title:'Terminal'})));
+    const windows = /** @type {{ id: string, kind: string, title: string, appName?: string }[]} */ (Array.from({length:13}, (_,i)=>({id:'term'+i,kind:'terminal',title:'Terminal'})));
     windows.splice(4,0,{id:'play',kind:'gui',appName:'freedoom',title:'Freedoom'});
     window.draw = reconnecting => renderTasks(document.querySelector('#window-tabs'),windows,{
       reconnecting, focused:window.choice, visibleIds:new Set(), minimized:new Set(),
@@ -154,7 +153,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
     window.draw(true);
   },tasks);
   const tabs = page.locator('#window-tabs .wtab');
-  const shape = () => tabs.evaluateAll(items => items.map((/** @type {any} */ el) =>
+  const shape = () => tabs.evaluateAll(items => items.map(item => /** @type {HTMLElement} */ (item)).map(el =>
     [el.textContent,el.querySelector('.app-icon')?.dataset.icon,el.offsetWidth]));
   const before = await shape();
   assert.equal(before.length,2);
@@ -377,13 +376,13 @@ test('Files has a valid tree when loading, empty and full, and names its editor'
   await row(/shared/u).focus();
   await page.keyboard.press('ArrowLeft');
   assert.equal(await page.getByRole('treeitem').count(),1,'Left closes the folder');
-  assert.equal(await page.evaluate(()=>(/** @type {any} */ (document.activeElement)).dataset.fePath),'/shared','which keeps the focus');
+  assert.equal(await page.evaluate(()=>(/** @type {HTMLElement} */ (document.activeElement)).dataset.fePath),'/shared','which keeps the focus');
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
-  assert.equal(await page.evaluate(()=>(/** @type {any} */ (document.activeElement)).dataset.fePath),'/shared/notes.txt','Right opens it, then goes in');
+  assert.equal(await page.evaluate(()=>(/** @type {HTMLElement} */ (document.activeElement)).dataset.fePath),'/shared/notes.txt','Right opens it, then goes in');
   assert.equal(await page.locator('.fe-node[tabindex="0"]').count(),1,'one Tab stop');
   await page.keyboard.press('ArrowLeft');
-  assert.equal(await page.evaluate(()=>(/** @type {any} */ (document.activeElement)).dataset.fePath),'/shared','Left goes to its folder');
+  assert.equal(await page.evaluate(()=>(/** @type {HTMLElement} */ (document.activeElement)).dataset.fePath),'/shared','Left goes to its folder');
   await page.addStyleTag({content:'.cm-scroller{height:100px;overflow:auto}'});
   assert.deepEqual(await findings(),[]);
 });
@@ -406,7 +405,7 @@ test('welcome action has readable contrast and window text actions do not render
       const blocks = [...bar.children].filter(button => {
         const before = getComputedStyle(button, '::before');
         return before.content !== 'none' && before.maskImage === 'none';
-      }).map((/** @type {any} */ button) =>button.dataset.action);
+      }).map(button => /** @type {HTMLElement} */ (button).dataset.action);
       const hex = rgb => '#' + rgb.match(/\d+/g).map(n=>Number(n).toString(16).padStart(2,'0')).join('');
       return { ink:hex(style.color), fill:hex(style.backgroundColor), blocks };
     },theme);

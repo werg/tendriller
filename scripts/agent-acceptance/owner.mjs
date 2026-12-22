@@ -29,9 +29,10 @@ export function ownerUrl(origin, value, publishedPageUrl) {
 
 /** Headless owner acts only on explicit, exact owner instructions, never model-generated scripts. */
 export class Owner {
-  constructor(/** @type {{ context: any, access: any, record?: (entry: any) => void, authorize?: (context: any, access: any) => Promise<any> }} */ { context, access, record = () => {}, authorize = authorizeReview }) {
+  constructor(/** @type {{ context: import('playwright-core').BrowserContext, access: Awaited<ReturnType<typeof readReviewAccess>>, record?: (entry: object) => void, authorize?: typeof authorizeReview }} */ { context, access, record = () => {}, authorize = authorizeReview }) {
     this.context = context; this.access = access; this.record = record; this.authorize = authorize;
-    this.page = /** @type {any} */ (undefined); this.actions = /** @type {any[]} */ ([]); this.pages = /** @type {any[]} */ ([]);
+    this.page = /** @type {import('playwright-core').Page | undefined} */ (undefined);
+    this.actions = /** @type {{ action: string, url: string, at: string }[]} */ ([]); this.pages = /** @type {import('playwright-core').Page[]} */ ([]);
   }
   async login() {
     this.page = await this.context.newPage();
@@ -49,7 +50,7 @@ export class Owner {
     else if (action === 'open-details') {
       const summary = page.locator('summary').filter({ hasText: input.name });
       if (await summary.count() !== 1 || (await summary.innerText()).trim() !== input.name) throw Error('Select one exact visible details summary');
-      if (!await summary.evaluate(node => node.parentElement.open)) await summary.click();
+      if (!await summary.evaluate(node => /** @type {HTMLDetailsElement} */ (node.parentElement).open)) await summary.click();
     }
     else if (action === 'open-link') {
       const href = await page.getByRole('link', { name: input.name, exact: true }).getAttribute('href');
@@ -93,7 +94,7 @@ export class Owner {
       fields: Object.fromEntries([...document.querySelectorAll('dt')].map(node => [node.textContent.trim(), node.nextElementSibling?.textContent.trim()])),
       links: [...document.querySelectorAll('a[href]')].map(node => ({ name: node.textContent.trim(), href: node.href })),
       inputs: [...document.querySelectorAll('input:not([type="hidden"]):not([type="password"]),textarea')].filter(node => node.name !== 'token').map(node => ({
-        id: node.id, name: node.name, label: [.../** @type {any} */ (node).labels ?? []].map(label => label.textContent.trim()).join(' '), value: node.value, disabled: node.disabled,
+        id: node.id, name: node.name, label: [.../** @type {HTMLInputElement} */ (node).labels ?? []].map(label => label.textContent.trim()).join(' '), value: node.value, disabled: node.disabled,
       })),
       proposals: [...document.querySelectorAll('pre')].map(node => node.textContent),
     }));

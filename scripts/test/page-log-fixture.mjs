@@ -69,7 +69,7 @@ export function memorySignalSockets(service) {
     }
     send(text) {
       if (this.readyState !== 1) throw new Error('InvalidStateError: the socket is not open');
-      const /** @type {any} */ message = decodeLogWire(String(text));
+      const message = /** @type {Parameters<typeof service.authorizeSignalWatch>[0] & { logId: string, relay?: number, args?: unknown[] }} */ (decodeLogWire(String(text)));
       if (this.#state === null) {
         service.authorizeSignalWatch(message).then(answer => {
           this.#state = { logId: message.logId, signerHex: answer.signerHex, signerId: answer.signerId, ring: answer.ring };
@@ -102,7 +102,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const signalSockets = memorySignalSockets(service);
-  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null;
   const fetch = async (input, init = {}) => {
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
@@ -120,6 +120,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
      * syncs when told to (`syncAll`, `app.sync()`), or every `syncIntervalMs`.
      */
     /**
+     * `any`: topic and group declarations are whatever each test's reducers read.
      * @param {{ account?: string | null, imports?: Record<string, string>, topics?: Record<string, any>, groups?: Record<string, any>,
      *   definition?: any, privateLog?: boolean, store?: any, syncIntervalMs?: number, peers?: any, fetchIce?: () => Promise<unknown>,
      *   gate?: { paused?: boolean, refused?: number }, requests?: string[], wrapFetch?: (f: any) => any }} [options]
@@ -138,7 +139,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
       } : fetch;
       const page = await openLogPage({
         // The host anchors the log (as a page's host does), with windows short enough for tests
-        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: wrapFetch(gated), signals: /** @type {any} */ (signalSockets.Socket), syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: wrapFetch(gated), signals: /** @type {typeof WebSocket} the stand-in above: only what a signal watch uses */ (/** @type {object} */ (signalSockets.Socket)), syncIntervalMs,
         ...(peers !== undefined ? { peers } : {}),
         // The page host's ICE policy (`peers/ice`): none here, unless a test gives one
         fetchIce: fetchIce ?? (async () => ({ iceServers: [], turnEnabled: false, sfuAvailable: false, expiresAtMs: Date.now() + 3_600_000 })),
@@ -177,8 +178,8 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
   };
 }
 
-/** The session a page's code sees over an opened page, with `definition` bound when given. */
+/** The session a page's code sees over an opened page, with `definition` bound when given. @returns {any} its methods depend on `definition` */
 export function pageClient(page, definition = null) {
-  const session = pageSession(page.app, { definition });
+  const session = /** @type {import('../../session/page-session.mjs').PageSession<import('@chronolog/peer-session/log-service').LogApplicationSession>} */ (pageSession(page.app, { definition }));
   return definition ? bindApplicationSession(session, definition) : session;
 }

@@ -5,6 +5,7 @@ import { chmodSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, wri
 import { join } from 'node:path';
 import { adminOrigin, adminRequest as serviceRequest, generateCredentialFiles, parseAdminArgs, runAdmin } from '../admin.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
 const ID = '9fedfdd7-780d-4006-87bd-7c793ead44e5';
@@ -22,17 +23,16 @@ function tokenFixture(t) {
 }
 // A read needs no body.
 const adminRequest = /** @type {(request: Partial<Parameters<typeof serviceRequest>[0]>, options?: Parameters<typeof serviceRequest>[1]) => ReturnType<typeof serviceRequest>} */ (serviceRequest);
-/** @returns {any} */
 function captured() {
-  const out = [], err = [];
-  return { out, err, stdout: text => out.push(text), stderr: text => err.push(text) };
+  const out = /** @type {string[]} */ ([]), err = /** @type {string[]} */ ([]);
+  return { out, err, stdout: (/** @type {string} */ text) => { out.push(text); return true; }, stderr: (/** @type {string} */ text) => { err.push(text); return true; } };
 }
 
 test('credential generation creates private separate files with hash-only config and bounded lifetime', async t => {
   const { tokenFile, configFile } = fixture(t);
   const output = captured();
   assert.equal(await runAdmin(['generate-credential', '--id', 'test-operator', '--scopes', 'analytics:read,premium:write',
-    '--expires-in-days', '90', '--token-file', tokenFile, '--config-file', configFile], { ...output, now: NOW }), 0);
+    '--expires-in-days', '90', '--token-file', tokenFile, '--config-file', configFile], fake({ ...output, now: NOW })), 0);
   const token = readFileSync(tokenFile, 'utf8').trim();
   assert.match(token, /^td_admin_[a-f0-9]{64}$/);
   const [record] = JSON.parse(readFileSync(configFile, 'utf8'));
@@ -110,7 +110,7 @@ test('grant sends a retained operation UUID and exact body once, without cookies
     assert(options.signal instanceof AbortSignal);
     return Response.json({ grant: { id: ID } }, { status: 201 });
   };
-  assert.equal(await runAdmin(argv, { ...output, fetchImpl, now: NOW }), 0);
+  assert.equal(await runAdmin(argv, fake({ ...output, fetchImpl, now: NOW })), 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, 'https://service.example/api/admin/v1/premium-grants');
   assert.deepEqual(JSON.parse(calls[0].options.body), { id: ID, accountId: 'account-123', plan: 'pro', expiresAt: Date.parse('2026-12-27T12:00:00Z'), reason: 'Manual test' });
@@ -125,7 +125,7 @@ test('grant without --expires-at sends expiresAt: null for never-expiring premiu
     calls.push({ url, options });
     return Response.json({ grant: { id: ID, expiresAt: null }, created: true }, { status: 201 });
   };
-  assert.equal(await runAdmin(argv, { ...output, fetchImpl, now: NOW }), 0);
+  assert.equal(await runAdmin(argv, fake({ ...output, fetchImpl, now: NOW })), 0);
   assert.equal(calls.length, 1);
   assert.deepEqual(JSON.parse(calls[0].options.body), { id: ID, accountId: 'account-123', plan: 'team', expiresAt: null, reason: 'Founding member' });
 });
@@ -141,7 +141,7 @@ test('read APIs encode bounded parameters and revoke uses only the named grant',
     ['analytics', ...common, '--from', '2026-11-20'],
     ['audit', ...common, '--limit', '10'],
     ['revoke', ...common, '--id', ID, '--reason', 'Testing complete'],
-  ]) assert.equal(await runAdmin(args, { ...output, fetchImpl, now: NOW }), 0);
+  ]) assert.equal(await runAdmin(args, fake({ ...output, fetchImpl, now: NOW })), 0);
   assert.equal(new URL(calls[0].url).searchParams.get('before'), 'opaque+/=cursor');
   assert.equal(new URL(calls[1].url).pathname, '/api/admin/v1/analytics');
   assert.equal(new URL(calls[2].url).search, '');
@@ -164,7 +164,7 @@ test('invalid commands fail before credential reads or network traffic', async (
     ['analytics', ...common, '--from', '2026-11-27', '--to', '2026-11-01'],
     ['audit', ...common, '--limit', '101'], ['grants', ...common],
   ]) {
-    assert.equal(await runAdmin(args, { ...output, now: NOW, fetchImpl: () => assert.fail('Must not fetch') }), 1);
+    assert.equal(await runAdmin(args, fake({ ...output, now: NOW, fetchImpl: () => assert.fail('Must not fetch') })), 1);
   }
   assert(!output.err.join('').includes('Cannot read'));
 });
@@ -197,7 +197,7 @@ test('redirects, network errors, oversized responses and timeouts fail without r
     async () => new Response('<html>Sign in</html>'),
   ]) {
     let calls = 0;
-    await assert.rejects(adminRequest(request, { fetchImpl: (/** @type {any[]} */ ...args) => { calls++; return /** @type {any} */ (fetchImpl)(...args); } }), (/** @type {any} */ error) => !error.message.includes(TOKEN));
+    await assert.rejects(adminRequest(request, { fetchImpl: (...args) => { calls++; return Reflect.apply(fetchImpl, undefined, args); } }), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => !error.message.includes(TOKEN));
     assert.equal(calls, 1);
   }
   let signal;
@@ -210,9 +210,9 @@ test('redirects, network errors, oversized responses and timeouts fail without r
 
 test('API error responses exit nonzero and reflected credentials are redacted', async t => {
   const { tokenFile } = tokenFixture(t), output = captured();
-  assert.equal(await runAdmin(['audit', '--server', 'https://service.example', '--token-file', tokenFile], {
+  assert.equal(await runAdmin(['audit', '--server', 'https://service.example', '--token-file', tokenFile], fake({
     ...output, fetchImpl: async () => Response.json({ error: { code: 'forbidden', message: TOKEN } }, { status: 403 }),
-  }), 1);
+  })), 1);
   assert.equal(output.out.length, 0);
   assert(output.err.join('').includes('forbidden'));
   assert(output.err.join('').includes('[redacted]'));
@@ -223,12 +223,12 @@ test('an expired grant timestamp can be retried unchanged to retrieve its origin
   const { tokenFile } = tokenFixture(t), output = captured();
   const expiresAt = '2026-11-20T00:00:00Z';
   assert.equal(await runAdmin(['grant', '--server', 'https://service.example', '--token-file', tokenFile, '--id', ID,
-    '--account-id', 'account-123', '--plan', 'pro', '--expires-at', expiresAt, '--reason', 'Manual test'], {
+    '--account-id', 'account-123', '--plan', 'pro', '--expires-at', expiresAt, '--reason', 'Manual test'], fake({
     ...output, now: NOW, fetchImpl: async (_url, options) => {
-      assert.equal(JSON.parse(options.body).expiresAt, Date.parse(expiresAt));
+      assert.equal(JSON.parse(String(options.body)).expiresAt, Date.parse(expiresAt));
       return Response.json({ grant: { id: ID, expiresAt: Date.parse(expiresAt) }, created: false });
     },
-  }), 0);
+  })), 0);
 });
 
 test('the request deadline also bounds a stalled response body and aborts its reader', async t => {
@@ -239,6 +239,6 @@ test('the request deadline also bounds a stalled response body and aborts its re
     fetchImpl: async (_url, options) => new Response(new ReadableStream({ start(controller) {
       options.signal.addEventListener('abort', () => { aborted = true; controller.error(new Error(TOKEN)); }, { once: true });
     } })),
-  }), (/** @type {any} */ error) => /timed out/.test(error.message) && !error.message.includes(TOKEN));
+  }), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => /timed out/.test(error.message) && !error.message.includes(TOKEN));
   assert(aborted);
 });

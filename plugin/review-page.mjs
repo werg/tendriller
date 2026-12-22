@@ -5,14 +5,30 @@ import { browserProfileId } from './support/browser-profile.mjs';
 import { mountDevices } from './support/devices-view.mjs';
 import { enableHostedMcp } from './support/hosted-mcp.mjs';
 import { deriveChecklist } from './review-domain.mjs';
-const $ = selector => document.querySelector(selector);
+/** An element review-index.html holds. @param {string} selector */
+const $ = selector => /** @type {HTMLElement} */ (document.querySelector(selector));
+const errorText = (/** @type {unknown} */ error) => /** @type {{ message?: string } | null | undefined} */ (error)?.message ?? String(error);
 const response = await fetch(new URL('./configuration.json', import.meta.url));
 if (!response.ok) throw Error('Public application configuration is unavailable');
 const configuration = await response.json(), profileId = browserProfileId(configuration.applicationId);
-let storage, viewId;
+/** @type {Storage} */
+let storage;
+/** @type {string} */
+let viewId;
 try { storage = localStorage; viewId = sessionStorage.getItem(`${profileId}:view`) || crypto.randomUUID(); sessionStorage.setItem(`${profileId}:view`, viewId); }
-catch { const map = new Map(); storage = { get length() { return map.size; }, key: i => [...map.keys()][i] ?? null, getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key) }; viewId = crypto.randomUUID(); }
-let attachment, session, live, devices, hostedMcp, canAuthor = false, items = [];
+catch { /** @type {Map<string, string>} */ const map = new Map(); storage = { get length() { return map.size; }, key: i => [...map.keys()][i] ?? null, getItem: key => map.get(key) ?? null, setItem: (key, value) => { map.set(key, value); }, removeItem: key => { map.delete(key); }, clear: () => map.clear() }; viewId = crypto.randomUUID(); }
+/** @type {Awaited<ReturnType<typeof openBrowserOwner>> | undefined} */
+let attachment;
+/** @type {{ close(): void, refresh(): Promise<unknown> } | undefined} */
+let live;
+/** @type {{ close(): void } | undefined} */
+let devices;
+/** @type {{ close(): void } | undefined} */
+let hostedMcp;
+let canAuthor = false;
+/** @type {import('./review-domain.mjs').ReviewItem[]} */
+let items = [];
+/** @type {Map<string, { li: HTMLElement, label: HTMLElement, button: HTMLButtonElement }>} */
 const nodes = new Map();
 function render() {
   for (const item of items) {
@@ -23,7 +39,7 @@ function render() {
       button.addEventListener('click', () => {
         button.disabled = true;
         // One stable ID per click: a retry is the same operation, never a second item event.
-        session.command('completeItem', { id: item.id }, { operationId: crypto.randomUUID() }).catch(error => { $('#view-error').hidden = false; $('#view-error').textContent = error.message ?? String(error); render(); });
+        attachment?.session.command('completeItem', { id: item.id }, { operationId: crypto.randomUUID() }).catch(error => { $('#view-error').hidden = false; $('#view-error').textContent = errorText(error); render(); });
       });
       li.append(label, button); node = { li, label, button }; nodes.set(item.id, node); $('#items').append(li);
     }
@@ -35,17 +51,20 @@ function render() {
 async function connect() {
   try {
     attachment = await openBrowserOwner({ workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, context: { viewId }, timeoutMs: 30_000 });
-    session = attachment.session;
+    const { session } = attachment;
     session.onStatus(status => { canAuthor = status.canAuthor; const node = $('#connection-status'); node.dataset.ready = status.canAuthor ? 'author' : ''; node.textContent = `${status.canAuthor ? 'Local signing and storage ready' : 'This browser is not admitted yet (see Devices and access)'} · ${status.connectedPeers} connected peers. Peer availability never gates saving.`; render(); });
-    window.tendril.application.install(/** @type {any} */ (createApplicationBackend(session)));
+    // The Worker serves this page's definition, so `describe()` always names it, and a page session always has `changes`
+    window.tendril.application.install(/** @type {Parameters<typeof window.tendril.application.install>[0]} */ (
+      createApplicationBackend(/** @type {Parameters<typeof createApplicationBackend>[0]} */ (session))));
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
     // Page options → An agent offers explicit owner opt-in for each linked OAuth client; nothing connects automatically.
     hostedMcp = enableHostedMcp({ runtime: window.tendril, session, label: 'Review checklist', signal: undefined });
-    live = createLiveView(session, deriveChecklist, { onError: /** @param {any} error */ error => { $('#view-error').hidden = false; $('#view-error').textContent = `View not current: ${error.message}. The last snapshot is retained.`; } });
-    live.subscribe(snapshot => { items = snapshot.value; $('#view-error').hidden = true; render(); });
-    try { await live.ready({ timeoutMs: 30_000 }); } catch { /* The error callback reports it; local authoring stays independent. */ }
+    const view = createLiveView(session, deriveChecklist, { onError: error => { $('#view-error').hidden = false; $('#view-error').textContent = `View not current: ${errorText(error)}. The last snapshot is retained.`; } });
+    live = view;
+    view.subscribe(snapshot => { items = snapshot.value; $('#view-error').hidden = true; render(); });
+    try { await view.ready({ timeoutMs: 30_000 }); } catch { /* The error callback reports it; local authoring stays independent. */ }
     window.tendril.ready();
-  } catch (error) { $('#connection-status').textContent = `Local session could not open: ${error.message}. Retain this browser profile.`; }
+  } catch (error) { $('#connection-status').textContent = `Local session could not open: ${errorText(error)}. Retain this browser profile.`; }
 }
 window.addEventListener('pagehide', event => { if (event.persisted) void attachment?.suspend().catch(() => {}); else { live?.close(); devices?.close(); hostedMcp?.close(); void attachment?.detach().catch(() => {}); } });
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().then(() => live?.refresh()).catch(() => {}); });

@@ -67,7 +67,7 @@ export const UNIFIED_EXECUTORS = {
         violations: checkLogProof({ slug: params.slug, capOk: capOk && infoOk }),
       };
     } catch (err) {
-      return { error: String(err?.message ?? err), violations: checkLogProof({ slug: params.slug, error: String(err?.message ?? err) }) };
+      return { error: String(/** @type {Error} */ (err)?.message ?? err), violations: checkLogProof({ slug: params.slug, error: String(/** @type {Error} */ (err)?.message ?? err) }) };
     }
   },
 
@@ -112,7 +112,7 @@ export const UNIFIED_EXECUTORS = {
       });
 
       const synced = await bobS.syncWithHost();
-      const converged = synced.pushedCount === 1 && (/** @type {any} */ (bobS.getEngine('team').getTopicState('notes')) ?? []).length === 1;
+      const converged = synced.pushedCount === 1 && (/** @type {unknown[] | undefined} */ (bobS.getEngine('team').getTopicState('notes')) ?? []).length === 1;
       sample(runtime, 'log.epochRewrap', Date.now() - started);
       return {
         rewrapped: bobS.rewrappedTotal,
@@ -120,7 +120,7 @@ export const UNIFIED_EXECUTORS = {
         violations: checkEpochRewrap({ slug: params.slug, rewrapped: bobS.rewrappedTotal, converged }),
       };
     } catch (err) {
-      return { error: String(err?.message ?? err), violations: checkEpochRewrap({ slug: params.slug, error: String(err?.message ?? err) }) };
+      return { error: String(/** @type {Error} */ (err)?.message ?? err), violations: checkEpochRewrap({ slug: params.slug, error: String(/** @type {Error} */ (err)?.message ?? err) }) };
     } finally {
       await srv.close();
     }

@@ -19,14 +19,17 @@ const SECRET_PATTERNS = [
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/u,
 ];
 
+/** @param {string} code @param {string} message */
 function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
+/** @param {Uint8Array} bytes */
 function sha256Hex(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+/** @param {string} root @param {string} [current] @param {{ path: string, full: string }[]} [out] */
 function walkSourceFiles(root, current = root, out = []) {
   for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     if (entry.isSymbolicLink()) continue;
@@ -48,7 +51,7 @@ function walkSourceFiles(root, current = root, out = []) {
  * Pack non-secret project source files into a deterministic tar.gz handoff archive.
  * Verifies zero private keys, device stores, or agent tokens enter the archive.
  */
-export function exportSourceHandoff(projectDir, outputPath, { nextCommand = 'copy the stopped workspace\'s private .tendriller/ folder and tendriller.json into an empty folder, unpack this archive there, npm ci, then tendril agent run' } = {}) {
+export function exportSourceHandoff(/** @type {string} */ projectDir, /** @type {string} */ outputPath, { nextCommand = 'copy the stopped workspace\'s private .tendriller/ folder and tendriller.json into an empty folder, unpack this archive there, npm ci, then tendril agent run' } = {}) {
   const root = resolve(projectDir);
   if (!existsSync(root) || !statSync(root).isDirectory()) throw fail('handoff_source_missing', `Project directory not found: ${root}`);
   const destination = resolve(outputPath);

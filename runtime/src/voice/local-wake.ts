@@ -5,6 +5,7 @@ import { MAX_WAKE_SAMPLES, PCM_RATE } from "./pcm";
 import { mediaRequestSettled } from "../sensors";
 import { SPEECH_LANGUAGES } from "./resources";
 import type { SharedSpeechWorker } from "./shared-worker";
+import type { SpeechReply } from "./resources";
 
 type SpeechResource = NonNullable<RuntimeArtifactFeatures["speech"]>;
 export interface LocalWakeSettings {
@@ -52,7 +53,7 @@ export class LocalWakeCapture {
   private inferenceAbort: AbortController | null = null;
   private requestSettled: Promise<void> = Promise.resolve();
   private requesting = false;
-  private pending = new Map<number, { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  private pending = new Map<number, { resolve(value: SpeechReply): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   private deadlines = new Set<() => void>();
   private nextId = 0;
   private sequence = 0;
@@ -110,7 +111,7 @@ export class LocalWakeCapture {
     } finally { if (timer !== undefined) clearTimeout(timer); if (cancel) this.deadlines.delete(cancel); }
   }
 
-  private call(action: string, data: Record<string, unknown>, timeout: number, transfer: Transferable[] = []): Promise<any> {
+  private call(action: string, data: Record<string, unknown>, timeout: number, transfer: Transferable[] = []): Promise<SpeechReply> {
     const worker = this.worker;
     if (!worker) return Promise.reject(new Error("The local speech worker is unavailable"));
     const id = ++this.nextId;
@@ -279,7 +280,7 @@ export class LocalWakeCapture {
     this.handlers.onState("transcribing", commandWindow ? "Transcribing your command on this device…" : "Checking the wake phrase on this device…");
     try {
       const budgetTimeout = Math.min(INFERENCE_MS, INFERENCE_BUDGET_MS - this.inferenceMs);
-      let result: any;
+      let result: SpeechReply;
       if (this.sharedWorker) {
         const pcm = new Float32Array(samples);
         const ac = new AbortController();

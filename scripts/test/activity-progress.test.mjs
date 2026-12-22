@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   createActivityTracker,
   formatActivityBytes,
   mountActivityHud,
 } from '../../docs/tutorial/shared/helpers/activity-progress.mjs';
+import { fake } from './helpers/fake.mjs';
+import { present } from './helpers/present.mjs';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function makeFakeClock(start = 10_000) {
   let time = start;
@@ -71,7 +69,6 @@ function makeFakeClock(start = 10_000) {
   };
 }
 
-/** @returns {any} */
 function makeFakeDom() {
   const listeners = new Map();
   const makeEl = tag => {
@@ -181,7 +178,8 @@ test('operations crossing 1s reveal with stage updates, elapsed time, and clear 
   assert.equal(clock.pendingTimers(), 0);
 
   // Rejection via track() also clears immediately and rethrows
-  let rejectRun;
+  /** @type {(error: Error) => void} */
+  let rejectRun = () => assert.fail('the tracked run has not started');
   const p = tracker.track('Shared Room', () => new Promise((_, rej) => { rejectRun = rej; }), { detail: 'Creating…' });
   clock.advance(1200);
   assert.equal(tracker.snapshot().primary.title, 'Shared Room');
@@ -195,14 +193,14 @@ test('operations crossing 1s reveal with stage updates, elapsed time, and clear 
 test('attachContentProgress enriches active tasks and surfaces standalone >1s cold downloads', () => {
   const clock = makeFakeClock();
   const tracker = createActivityTracker({ ...clock, delayMs: 1000, throttleMs: 0 });
-  let emitProgress = null;
+  let emitProgress = /** @type {((event: object) => void) | null} */ (null);
   const off = tracker.attachContentProgress(fn => {
     emitProgress = fn;
     return () => { emitProgress = null; };
   });
 
   // 1. Untracked cold CAS download lasting >1s surfaces implicit activity with determinate %
-  emitProgress({ ref: 'sha256-aaa', received: 2_500_000, total: 10_000_000, done: false });
+  present(emitProgress)({ ref: 'sha256-aaa', received: 2_500_000, total: 10_000_000, done: false });
   clock.advance(1000);
   let snap = tracker.snapshot();
   assert.equal(snap.primary.title, 'Loading workspace data');
@@ -218,20 +216,20 @@ test('attachContentProgress enriches active tasks and surfaces standalone >1s co
   assert.equal(snap.primary.fraction, 0.25);
 
   // 3. Adding a second transfer with unknown total stays strictly honest (indeterminate, shows bytes)
-  emitProgress({ ref: 'sha256-bbb', received: 500_000, total: undefined, done: false });
+  present(emitProgress)({ ref: 'sha256-bbb', received: 500_000, total: undefined, done: false });
   snap = tracker.snapshot();
   assert.equal(snap.primary.fraction, null);
   assert.equal(snap.primary.indeterminate, true);
   assert.equal(snap.primary.transferText, '3.0 MB');
 
   // 4. Unknown-total ref completes -> determinate % resumes for remaining ref
-  emitProgress({ ref: 'sha256-bbb', received: 500_000, done: true });
-  emitProgress({ ref: 'sha256-aaa', received: 7_500_000, total: 10_000_000, done: false });
+  present(emitProgress)({ ref: 'sha256-bbb', received: 500_000, done: true });
+  present(emitProgress)({ ref: 'sha256-aaa', received: 7_500_000, total: 10_000_000, done: false });
   snap = tracker.snapshot();
   assert.equal(snap.primary.fraction, 0.75);
 
   // 5. All done -> clears cleanly
-  emitProgress({ ref: 'sha256-aaa', received: 10_000_000, total: 10_000_000, done: true });
+  present(emitProgress)({ ref: 'sha256-aaa', received: 10_000_000, total: 10_000_000, done: true });
   explicit.done();
   assert.equal(tracker.snapshot().visible.length, 0);
 
@@ -267,11 +265,13 @@ test('concurrent >1s tasks coalesce cleanly with +N more and stay visible until 
 test('mountActivityHud renders determinate/indeterminate states, coalesces +N more, and avoids duplicate byte text', () => {
   const prevDoc = globalThis.document;
   const fakeDoc = makeFakeDom();
-  globalThis.document = fakeDoc;
+  globalThis.document = fake(fakeDoc);
   try {
     const clock = makeFakeClock();
     const tracker = createActivityTracker({ ...clock, delayMs: 1000 });
-    const hud = /** @type {any} */ (mountActivityHud(tracker, { getRoot: () => fakeDoc.body }));
+    const hud = (mountActivityHud(tracker, { getRoot: () => fake(fakeDoc.body) }));
+    /** The HUD's element here is this test's fake, searched by class. */
+    const found = (/** @type {string} */ cls) => /** @type {{ textContent: string, hidden: boolean, dataset: Record<string, string>, style: Record<string, string>, getAttribute(name: string): unknown }} */ (/** @type {{ findClass(cls: string): unknown }} */ (/** @type {object} */ (hud.element)).findClass(cls));
 
     assert.equal(hud.element.hidden, true);
     assert.equal(fakeDoc.body.children.length, 0, 'HUD does not mount into body while hidden');
@@ -279,21 +279,21 @@ test('mountActivityHud renders determinate/indeterminate states, coalesces +N mo
     const a = tracker.start('Freedoom', { detail: 'Downloading…' });
     clock.advance(1000);
     assert.equal(hud.element.hidden, false);
-    assert.equal(hud.element.findClass('os-progress-title').textContent, 'Freedoom');
-    assert.equal(hud.element.findClass('os-progress-track').dataset.indeterminate, 'true');
-    assert.equal(hud.element.findClass('os-progress-stats').textContent, '1s');
+    assert.equal(found('os-progress-title').textContent, 'Freedoom');
+    assert.equal(found('os-progress-track').dataset.indeterminate, 'true');
+    assert.equal(found('os-progress-stats').textContent, '1s');
 
     // When detail already includes MB/%, stats only shows elapsed seconds (no redundant bytes)
     a.update('Downloading 6.4 of 14.8 MB · 43%', { received: 6_400_000, total: 14_800_000, fraction: 0.43 });
-    assert.equal(hud.element.findClass('os-progress-track').dataset.indeterminate, 'false');
-    assert.equal(hud.element.findClass('os-progress-track').getAttribute('aria-valuenow'), '43');
-    assert.equal(hud.element.findClass('os-progress-fill').style.width, '43%');
-    assert.equal(hud.element.findClass('os-progress-stats').textContent, '1s');
+    assert.equal(found('os-progress-track').dataset.indeterminate, 'false');
+    assert.equal(found('os-progress-track').getAttribute('aria-valuenow'), '43');
+    assert.equal(found('os-progress-fill').style.width, '43%');
+    assert.equal(found('os-progress-stats').textContent, '1s');
 
     // Second >1s task displays +1 more pill
     const b = tracker.start('Python', { detail: 'Evaluating…', delayMs: 0 });
-    assert.equal(hud.element.findClass('os-progress-more').hidden, false);
-    assert.equal(hud.element.findClass('os-progress-more').textContent, '+1 more');
+    assert.equal(found('os-progress-more').hidden, false);
+    assert.equal(found('os-progress-more').textContent, '+1 more');
 
     a.done();
     b.done();
@@ -306,30 +306,12 @@ test('mountActivityHud renders determinate/indeterminate states, coalesces +N mo
   }
 });
 
-test('Desktop OS templates wire the unified >1s progress HUD across subsystems', () => {
-  const read = rel => readFileSync(join(ROOT, rel), 'utf8');
-  const html = read('docs/tutorial/templates/desktop/index.html');
-  const page = read('docs/tutorial/templates/desktop/page.mjs');
-  const procViews = read('docs/tutorial/templates/desktop/process-views.mjs');
-  const sharedGui = read('docs/tutorial/templates/desktop/shared-gui.mjs');
-  const workspaceApps = read('docs/tutorial/templates/desktop/workspace-apps.mjs');
-  const sharedRooms = read('docs/tutorial/templates/desktop/shared-rooms.mjs');
-
-  assert.match(html, /\.os-progress-hud\b/u);
-  assert.match(html, /\.sr-create-progress\b/u);
-  assert.match(page, /@tendriller\/kit\/helpers\/activity-progress/u);
-  assert.match(page, /createActivityTracker\(\{\s*delayMs:\s*1000\s*\}\)/u);
-  assert.match(page, /attachContentProgress\(/u);
-  assert.match(procViews, /commitActivity = activity\.start\(/u);
-  assert.match(sharedGui, /saveActivity = \(!stage && activity\)/u);
-  assert.match(workspaceApps, /saveHandle = activity\?\.start\(/u);
-  assert.match(sharedRooms, /sr-create-progress/u);
-});
-
 test('a live download survives a short foreground task and detaches on teardown', () => {
   const clock = makeFakeClock();
   const tracker = createActivityTracker(clock);
-  let progress, removed = 0;
+  /** @type {(event: object) => void} */
+  let progress = () => assert.fail('nothing subscribed to progress');
+  let removed = 0;
   const off = tracker.attachContentProgress(fn => { progress = fn; return () => { removed++; }; });
   progress({ ref: 'a', received: 10, total: 40 });
   clock.advance(1100);

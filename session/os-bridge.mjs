@@ -23,7 +23,34 @@ import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, res
 
 /** @typedef {Error & { operationId?: string, phase?: string }} OperationError An error that names the operation it ended and the phase it ended in. */
 
-let kernelCasPromise = null;
+/** @typedef {import('./os-bridge-types.mjs').OsSession} OsSession */
+/** @typedef {import('./os-bridge-types.mjs').OsBridgeOptions} OsBridgeOptions */
+/** @typedef {import('./os-bridge-types.mjs').OsReadView} OsReadView */
+/** @typedef {import('./os-bridge-types.mjs').OsBranch} OsBranch */
+/** @typedef {import('./os-bridge-types.mjs').OsOperation} OsOperation */
+/** @typedef {import('./os-bridge-types.mjs').OsWriteOutcome} OsWriteOutcome */
+/** @typedef {import('./os-bridge-types.mjs').OsRunMode} OsRunMode */
+/** @typedef {import('./os-bridge-types.mjs').OsRunOptions} OsRunOptions */
+/** @typedef {import('./os-bridge-types.mjs').OsRunState} OsRunState */
+/** @typedef {import('./os-bridge-types.mjs').OsRunResult} OsRunResult */
+/** @typedef {import('./os-bridge-types.mjs').OsCommandResult} OsCommandResult */
+/** @typedef {import('./os-bridge-types.mjs').VfsStat} VfsStat */
+/** @typedef {import('./os-bridge-types.mjs').VfsContent} VfsContent */
+/** @typedef {import('./os-bridge-types.mjs').VfsEntry} VfsEntry */
+/** @typedef {import('./os-bridge-types.mjs').VfsRevision} VfsRevision */
+/** @typedef {import('./os-bridge-types.mjs').VfsGuard} VfsGuard */
+/** @typedef {import('./os-bridge-types.mjs').VfsWriteOptions} VfsWriteOptions */
+/** @typedef {import('./os-bridge-types.mjs').OsFileEntry} OsFileEntry */
+/** @typedef {import('./os-bridge-types.mjs').ProcSubmitOptions} ProcSubmitOptions */
+/** @typedef {import('./os-bridge-types.mjs').ProcUpdate} ProcUpdate */
+/** @typedef {import('./os-bridge-types.mjs').ProcMessage} ProcMessage */
+/** @typedef {import('./os-bridge-types.mjs').ProcSpawn} ProcSpawn */
+/** @typedef {import('@chronolog/peer-session/log-service').LogSubmission} LogSubmission */
+/** @typedef {import('./sandbox-build.mjs').PageBuildSession} PageBuildSession */
+/** A caught value, as the bridge reads it. @typedef {{ readonly message?: string, readonly name?: string, readonly code?: string, readonly reason?: string, readonly outcome?: string, readonly phase?: string, readonly operationId?: string } | null | undefined} Caught */
+
+let /** @type {Promise<typeof import('@chronolog/peer-session/kernel')> | null} */ kernelCasPromise = null;
+/** @param {OsSession | null | undefined} session */
 async function ensureKernelCasAdapter(session) {
   if (!session?.cas) return;
   try {
@@ -33,6 +60,7 @@ async function ensureKernelCasAdapter(session) {
   } catch {}
 }
 
+/** @param {string | null | undefined} raw */
 function normalizeVfsPath(raw) {
   let p = String(raw || '/').trim();
   if (p.startsWith('/mnt/')) p = p.slice(4);
@@ -44,6 +72,7 @@ function normalizeVfsPath(raw) {
 const TEXT_DECODER = new TextDecoder();
 const TEXT_ENCODER = new TextEncoder();
 
+/** @param {string} b64 @returns {Uint8Array<ArrayBuffer>} */
 function base64ToBytes(b64) {
   if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64);
   if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(b64, 'base64'));
@@ -53,6 +82,7 @@ function base64ToBytes(b64) {
   return out;
 }
 
+/** @param {Uint8Array} bytes */
 function bytesToBase64(bytes) {
   if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
   if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
@@ -64,9 +94,12 @@ function bytesToBase64(bytes) {
   return btoa(bin);
 }
 
-/** Inline `page.mjs` into `index.html` for a self-contained iframe `srcdoc` preview. */
+/**
+ * Inline `page.mjs` into `index.html` for a self-contained iframe `srcdoc` preview.
+ * @param {{ readonly entries?: readonly { readonly path: string, readonly bytes: Uint8Array }[] } | null | undefined} built
+ */
 export function buildSelfContainedPreviewHtml(built) {
-  const byPath = new Map((built?.entries ?? []).map(e => [e.path, TEXT_DECODER.decode(e.bytes)]));
+  const byPath = new Map((built?.entries ?? []).map(e => /** @type {const} */ ([e.path, TEXT_DECODER.decode(e.bytes)])));
   const html = byPath.get('index.html') ?? '';
   const js = byPath.get('page.mjs') ?? '';
   if (!html) return '';
@@ -81,7 +114,10 @@ export function buildSelfContainedPreviewHtml(built) {
 /** Sandbox tokens a preview may keep; anything that lends it this page's origin or leaves the sandbox goes. */
 const PREVIEW_SANDBOX_ALLOWED = new Set(['allow-scripts', 'allow-forms', 'allow-modals', 'allow-pointer-lock', 'allow-popups', 'allow-downloads']);
 
-/** The `sandbox` attribute for a preview iframe: keeps `allow-scripts allow-forms` plus any other allowed tokens. */
+/**
+ * The `sandbox` attribute for a preview iframe: keeps `allow-scripts allow-forms` plus any other allowed tokens.
+ * @param {string | null} [requested]
+ */
 export function previewSandbox(requested = '') {
   const tokens = new Set(['allow-scripts', 'allow-forms']);
   for (const token of String(requested ?? '').toLowerCase().split(/\s+/u)) {
@@ -93,6 +129,7 @@ export function previewSandbox(requested = '') {
 /**
  * Ensure an opaque-origin `srcdoc` preview can resolve root-relative `/_tendril/sdk/*` module
  * imports against the host origin over CORS (without `<base href>`, `about:srcdoc` cannot resolve `/...`).
+ * @param {string | null | undefined} srcdoc @param {string | null} [origin]
  */
 export function withPreviewBaseHref(srcdoc, origin = typeof globalThis.location?.origin === 'string' ? globalThis.location.origin : null) {
   const html = String(srcdoc ?? '');
@@ -105,6 +142,8 @@ export function withPreviewBaseHref(srcdoc, origin = typeof globalThis.location?
 /**
  * Select only the optional cross-topic `applyFrom` targets a shell command may actually write.
  * Avoids waking unused QuickJS reducers (e.g. `mail`, `sudo`) on routine commands like `ls` or `cat`.
+ * @param {string | null | undefined} cmd @param {readonly string[] | null | undefined} writeTopics @param {string | null} [cwd]
+ * @returns {string[]}
  */
 export function selectWriteTopicsForCommand(cmd, writeTopics, cwd = null) {
   if (!Array.isArray(writeTopics) || writeTopics.length === 0) return [];
@@ -126,10 +165,10 @@ export function selectWriteTopicsForCommand(cmd, writeTopics, cwd = null) {
 
 /**
  * Create a bidirectional `chronolog-os` bridge bound to a Tendriller page `session`.
- * @param {any} session
- * @param {{ topic?: string, procTopic?: string, procTopicFor?: (...args: any[]) => any, vfsTopic?: string, writeTopics?: any[], domain?: string }} [options]
+ * @param {Partial<OsSession>} page
+ * @param {OsBridgeOptions} [options]
  */
-export function createOsBridge(session, {
+export function createOsBridge(page, {
   topic = 'os/desktop',
   procTopic = 'procs',
   procTopicFor = () => procTopic,
@@ -137,15 +176,16 @@ export function createOsBridge(session, {
   writeTopics = [],
   domain = 'os',
 } = {}) {
-  const blobCache = new Map(); // key: `${path}:${size}:${hash}` -> objectUrl
-  const activeUrls = new Set();
-  const knownDirs = new Set();
-  let directoryHead;
+  const session = /** @type {OsSession} */ (page); // A method it lacks fails the use that needs it
+  const blobCache = /** @type {Map<string, string>} */ (new Map()); // key: `${path}:${size}:${hash}` -> objectUrl
+  const activeUrls = /** @type {Set<string>} */ (new Set());
+  const knownDirs = /** @type {Set<string>} */ (new Set());
+  let /** @type {string | undefined} */ directoryHead;
   let activeWriteTopics = typeof session.session?.domainOfTopic === 'function'
-    ? writeTopics.filter(t => session.session.domainOfTopic(t) === domain)
+    ? writeTopics.filter(t => session.session?.domainOfTopic?.(t) === domain)
     : [...writeTopics];
 
-  const queryWithView = async (targetTopic, input) => {
+  const queryWithView = async (/** @type {string} */ targetTopic, /** @type {unknown} */ input) => {
     const view = await session.readView();
     try {
       return await view.query(targetTopic, input);
@@ -156,14 +196,14 @@ export function createOsBridge(session, {
 
   // A single lookup can stay in the worker. A bound route can shadow
   // a topic name, in which case only the pinned view reads that topic.
-  const canQueryTopic = name => typeof session.query === 'function' && !Object.hasOwn(session.definition?.queries ?? {}, name);
-  const singleQuery = (name, input) => canQueryTopic(name) ? session.query(name, input) : queryWithView(name, input);
+  const canQueryTopic = (/** @type {string} */ name) => typeof session.query === 'function' && !Object.hasOwn(session.definition?.queries ?? {}, name);
+  const singleQuery = (/** @type {string} */ name, /** @type {unknown} */ input) => canQueryTopic(name) ? session.query(name, input) : queryWithView(name, input);
 
   // Preserve the caller's id, even when a native owner scopes it for storage.
   /**
    * @param {string} operationId
-   * @param {(operationId: string) => Promise<any>} send
-   * @param {(result: any, operationId: string) => any} [accept]
+   * @param {(operationId: string) => Promise<OsOperation>} send
+   * @param {(result: OsWriteOutcome, operationId: string) => OsWriteOutcome} [accept]
    */
   const track = async (operationId, send, accept = result => result) => {
     let phase = 'submit';
@@ -171,7 +211,8 @@ export function createOsBridge(session, {
       const op = await send(operationId);
       phase = 'materialized';
       return accept(await op.materialized(), operationId);
-    } catch (error) {
+    } catch (caught) {
+      const error = /** @type {Caught} */ (caught);
       const fields = { operationId, phase: error?.phase ?? phase };
       if (error instanceof Error && Object.isExtensible(error) && (!(/** @type {OperationError} */ (error)).operationId || (/** @type {OperationError} */ (error)).operationId === operationId)) {
         throw Object.assign(error, fields);
@@ -181,9 +222,9 @@ export function createOsBridge(session, {
       });
     }
   };
-  const writeFileOperation = (command, input, id = 'vfs.' + crypto.randomUUID()) =>
+  const writeFileOperation = (/** @type {string} */ command, /** @type {unknown} */ input, id = 'vfs.' + crypto.randomUUID()) =>
     track(id, operationId => session.write(vfsTopic, command, input, { operationId }), acceptedWrite);
-  const acceptedWrite = done => {
+  const acceptedWrite = (/** @type {OsWriteOutcome} */ done) => {
     if (done?.outcome !== 'accepted') {
       const code = done?.rejectionCode ?? done?.outcome ?? 'unknown';
       throw Object.assign(Error('vfs_write_rejected:' + code), { code, reason: code, outcome: done?.outcome });
@@ -191,17 +232,19 @@ export function createOsBridge(session, {
     return done;
   };
   /**
-   * @param {{ expectedVersion?: any, expectedPageRoot?: any, expectedOpId?: any }} options
+   * @param {VfsRevision} options
+   * @returns {VfsGuard}
    */
   const guard = ({expectedVersion, expectedPageRoot, expectedOpId}) => {
-    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) throw Error('vfs:invalid_version');
+    if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) throw Error('vfs:invalid_version');
     return {expectedVersion, ...(expectedOpId === undefined ? {} : {expectedOpId}), onConflict:'reject', ...(expectedPageRoot === undefined ? {} : {expectedPageRoot})};
   };
-  const revision = entry => guard(entry === null ? {expectedVersion:0} :
+  const revision = (/** @type {Pick<VfsStat, 'version' | 'pageRoot' | 'opId'> | null} */ entry) => guard(entry === null ? {expectedVersion:0} :
     {expectedVersion:entry.version, expectedPageRoot:entry.pageRoot, expectedOpId:entry.opId});
 
   // Read one pinned revision. Drain sibling requests before releasing it even
   // if one fails. Older attachments expose only individual queries.
+  /** @template T @param {readonly (T | Promise<T>)[]} requests @returns {Promise<T[]>} */
   const collect = async requests => {
     const results = await Promise.allSettled(requests);
     return results.map(result => {
@@ -209,34 +252,34 @@ export function createOsBridge(session, {
       return result.value;
     });
   };
-  const readStats = async (view, paths) => {
-    const stats = [];
+  const readStats = async (/** @type {OsReadView} */ view, /** @type {readonly string[]} */ paths) => {
+    const stats = /** @type {(VfsStat | null)[]} */ ([]);
     for (let i = 0; i < paths.length; i += 16) {
       const requests = paths.slice(i, i + 16).map(path => ({
         topic: vfsTopic, input: { query: 'stat', arguments: { path } },
       }));
       if (typeof view.queryMany !== 'function') {
-        stats.push(...await collect(requests.map(async ({ topic, input }) => view.query(topic, input))));
+        stats.push(...await collect(requests.map(async ({ topic, input }) => /** @type {VfsStat | null} */ (await view.query(topic, input)))));
         continue;
       }
       const results = await view.queryMany(requests);
       if (results.length !== requests.length) throw Error('READ_VIEW_QUERY_COUNT_MISMATCH');
       for (const result of results) {
-        if (!result.ok) throw Object.assign(Error(result.message), { code: result.code, phase: 'read' });
-        stats.push(result.value);
+        if (result.ok !== true) throw Object.assign(Error(result.message), { code: result.code, phase: 'read' });
+        stats.push(/** @type {VfsStat | null} */ (result.value));
       }
     }
     return stats;
   };
 
-  const ensureParentDirs = async (vfsPaths, operationId) => {
+  const ensureParentDirs = async (/** @type {string | readonly string[]} */ vfsPaths, /** @type {string | undefined} */ operationId) => {
     const head = session.revision?.stateRoot;
     if (!head || head !== directoryHead) {
       knownDirs.clear();
       directoryHead = head;
     }
-    const list = Array.isArray(vfsPaths) ? vfsPaths : [vfsPaths];
-    const candidates = [];
+    const list = typeof vfsPaths === 'string' ? [vfsPaths] : vfsPaths;
+    const candidates = /** @type {string[]} */ ([]);
     const seen = new Set();
     for (const raw of list) {
       const clean = normalizeVfsPath(raw);
@@ -254,7 +297,7 @@ export function createOsBridge(session, {
       }
     }
     if (candidates.length === 0) return;
-    const missing = [];
+    const missing = /** @type {string[]} */ ([]);
     const view = await session.readView();
     try {
       const stats = await readStats(view, candidates);
@@ -286,8 +329,8 @@ export function createOsBridge(session, {
   // `push`: hand the batches to the page's host before resolving (others see them on arrival).
   // Nothing here waits for finality.
   /**
-   * @param {any} entries
-   * @param {{ push?: boolean, signal?: AbortSignal, operationId?: any }} [options]
+   * @param {readonly OsFileEntry[]} entries
+   * @param {{ readonly push?: boolean, readonly signal?: AbortSignal, readonly operationId?: string }} [options]
    */
   const writeFiles = async (entries, {push=false,signal,operationId}={}) => {
     signal?.throwIfAborted();
@@ -297,8 +340,8 @@ export function createOsBridge(session, {
     const rootId = operationId ?? 'vfs.batch.' + crypto.randomUUID();
     let index = 0;
     const batchId = () => index <= 1 ? rootId : rootId + '.' + index;
-    let last = null;
-    let remaining = normalized;
+    let /** @type {OsWriteOutcome | null} */ last = null;
+    let /** @type {OsFileEntry[]} */ remaining = normalized;
 
     // Fast CAS path for bulk writes and individual large files (>= 24 KiB):
     // uploads blobs in parallel, emits disjoint `writeTree` updates on fresh subtrees and O(1)
@@ -308,7 +351,7 @@ export function createOsBridge(session, {
       const putBlob = await resolveVfsBlobUploader(session, { domain });
       if (putBlob) {
         try {
-          const checkDirExists = async dirPath => {
+          const checkDirExists = async (/** @type {string} */ dirPath) => {
             const st = await session.query(vfsTopic, { query: 'stat', arguments: { path: dirPath } }).catch(() => null);
             return Boolean(st);
           };
@@ -330,7 +373,8 @@ export function createOsBridge(session, {
             }), acceptedWrite);
           }
           remaining = inlineEntries;
-        } catch (error) {
+        } catch (caught) {
+          const error = /** @type {Caught} */ (caught);
           if (signal?.aborted && error === signal.reason) throw error;
           const fields = { batchOperationId: rootId, operationId: batchId(), phase: error?.phase ?? 'sync' };
           if (error instanceof Error && Object.isExtensible(error)) throw Object.assign(error, fields);
@@ -356,19 +400,20 @@ export function createOsBridge(session, {
     const MAX_RAW_CHUNK = 30 * 1024;
     const MAX_BATCH_BYTES = 44 * 1024;
     const MAX_BATCH_FILES = 16;
-    const versions = new Map();
-    const expandEntry = ({ path, text, bytes, mediaType, expectedVersion, expectedPageRoot }) => {
+    const versions = /** @type {Map<string, number>} */ (new Map());
+    // Each entry names a version now: its own, or the one just read
+    const expandEntry = (/** @type {OsFileEntry & { expectedVersion: number }} */ { path, text, bytes, mediaType, expectedVersion, expectedPageRoot }) => {
       const base = versions.get(path) ?? expectedVersion;
-      const chunks = [];
+      const chunks = /** @type {ReturnType<typeof makeUpdate>[]} */ ([]);
       const rawBytes = bytes !== undefined
         ? (bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
         : TEXT_ENCODER.encode(String(text ?? ''));
       const mime = mediaType ?? (bytes !== undefined ? 'application/octet-stream' : 'text/plain');
-      const makeUpdate = (cmd, args) => {
+      const makeUpdate = (/** @type {'writeFile' | 'append'} */ cmd, /** @type {{ path: string, mediaType?: string, text?: string, base64?: string }} */ args) => {
         const check = guard({expectedVersion:base + chunks.length,
           expectedPageRoot: chunks.length || versions.has(path) ? undefined : expectedPageRoot});
         args = {...args, ...check};
-        const update = { topic: vfsTopic, command: cmd, input: { command: cmd, arguments: args } };
+        const update = { topic: vfsTopic, command: /** @type {string} */ (cmd), input: { command: cmd, arguments: args } };
         return { update, approxBytes: TEXT_ENCODER.encode(JSON.stringify(update)).byteLength + 1 };
       };
       if (rawBytes.byteLength <= MAX_RAW_CHUNK) {
@@ -397,14 +442,14 @@ export function createOsBridge(session, {
       return chunks;
     };
 
-    const updates = remaining.flatMap(entry => {
+    const updates = /** @type {(OsFileEntry & { expectedVersion: number })[]} */ (remaining).flatMap(entry => {
       const items = expandEntry(entry);
       versions.set(entry.path, (versions.get(entry.path) ?? entry.expectedVersion) + items.length);
       return items;
     });
     try {
       if (typeof session.submit === 'function') {
-        let batch = [];
+        let batch = /** @type {LogSubmission['updates'][number][]} */ ([]);
         let batchBytes = 0;
         const flush = async () => {
           if (batch.length === 0) return;
@@ -432,7 +477,8 @@ export function createOsBridge(session, {
         last = await writeFileOperation(update.command, update.input, batchId());
       }
       return last;
-    } catch (error) {
+    } catch (caught) {
+      const error = /** @type {Caught} */ (caught);
       if (signal?.aborted && error === signal.reason) throw error;
       const fields = { batchOperationId: rootId, operationId: batchId(), phase: error?.phase ?? 'sync' };
       if (error instanceof Error && Object.isExtensible(error)) throw Object.assign(error, fields);
@@ -440,13 +486,15 @@ export function createOsBridge(session, {
     }
   };
 
-  const file = rawPath => {
+  const file = (/** @type {string} */ rawPath) => {
     const path = normalizeVfsPath(rawPath);
-    const stat = () => singleQuery(vfsTopic, {query:'stat', arguments:{path}});
+    const stat = () => /** @type {Promise<VfsStat | null>} */ (singleQuery(vfsTopic, {query:'stat', arguments:{path}}));
+    /** @param {'utf8' | 'base64'} encoding @returns {Promise<VfsContent | null>} */
     const read = async (encoding, snapshot = false) => {
       const range = {query:'readRange', arguments:{path,encoding}};
-      const readable = res => typeof res?.text === 'string' || (encoding === 'base64' && typeof res?.base64 === 'string');
-      const hydrateCasRef = async res => {
+      const readable = (/** @type {VfsContent | null} */ res) => typeof res?.text === 'string' || (encoding === 'base64' && typeof res?.base64 === 'string');
+      const hydrateCasRef = async (/** @type {unknown} */ answer) => {
+        const res = /** @type {VfsContent | null} */ (answer);
         if (!res || readable(res) || res.pageRoot || typeof res.ref !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(res.ref)) {
           return res;
         }
@@ -474,13 +522,13 @@ export function createOsBridge(session, {
         // readRange omits the writing operation. Use this same read view
         // so a delete and recreate cannot silently change the snapshot.
         if (snapshot) {
-          const metadata = await view.query(vfsTopic, {query:'stat', arguments:{path}});
+          const metadata = /** @type {VfsStat | null} */ (await view.query(vfsTopic, {query:'stat', arguments:{path}}));
           return {...res, opId:metadata?.opId};
         }
         return res;
       } finally { view.release?.(); }
     };
-    const write = async (data, options) => {
+    const write = async (/** @type {{ text: string, mediaType: string } | { base64: string, mediaType: string }} */ data, /** @type {VfsWriteOptions} */ options) => {
       const check = options.expectedVersion === undefined ? revision(await stat()) : guard(options);
       const done = await writeFileOperation('writeFile', {
         command:'writeFile', arguments:{path, ...data, ...check},
@@ -491,21 +539,21 @@ export function createOsBridge(session, {
       path, stat,
       async readSnapshot() {
         const entry = await read('utf8', true);
-        return {text:entry?.text ?? null, ...revision(entry)};
+        return {text:entry?.text ?? null, ...revision(entry)}; // Pass it to `writeText` or `remove`
       },
       async readText() { return (await read('utf8'))?.text ?? null; },
       async readBytes() {
         const res = await read('base64');
         if (res === null) return null;
-        return typeof res.base64 === 'string' ? base64ToBytes(res.base64) : TEXT_ENCODER.encode(res.text);
+        return typeof res.base64 === 'string' ? base64ToBytes(res.base64) : TEXT_ENCODER.encode(res.text ?? '');
       },
-      writeText(text, options = {}) {
+      writeText(/** @type {string} */ text, /** @type {VfsWriteOptions} */ options = {}) {
         return write({text:String(text),mediaType:options.mediaType ?? 'text/plain'}, options);
       },
-      writeBytes(bytes, options = {}) {
+      writeBytes(/** @type {Uint8Array | ArrayBuffer | readonly number[]} */ bytes, /** @type {VfsWriteOptions} */ options = {}) {
         return write({base64:bytesToBase64(new Uint8Array(bytes)),mediaType:options.mediaType ?? 'application/octet-stream'}, options);
       },
-      async remove(options = {}) {
+      async remove(/** @type {VfsWriteOptions} */ options = {}) {
         const check = options.expectedVersion === undefined ? revision(await stat()) : guard(options);
         const {expectedVersion:version, expectedPageRoot:pageRoot, expectedOpId:opId} = check;
         const expected = version === 0 ? null : {version, ...(pageRoot != null && {pageRoot}), ...(opId != null && {opId})};
@@ -514,8 +562,10 @@ export function createOsBridge(session, {
     };
   };
 
-  const listDirWithView = async (view, dir) => {
-    const raw = await view.query(vfsTopic, { query: 'readdir', arguments: { path: dir } });
+  /** @returns {Promise<VfsEntry[]>} */
+  const listDirWithView = async (/** @type {OsReadView} */ view, /** @type {string} */ dir) => {
+    /** @typedef {readonly { readonly path?: string, readonly name?: string, readonly kind?: string, readonly size?: number, readonly hash?: string | null }[]} Listing */
+    const raw = /** @type {Listing & { readonly entries?: undefined } | { readonly entries?: Listing } | null} */ (await view.query(vfsTopic, { query: 'readdir', arguments: { path: dir } }));
     const entries = Array.isArray(raw) ? raw : (Array.isArray(raw?.entries) ? raw.entries : []);
     return entries
       .map(e => {
@@ -542,6 +592,7 @@ export function createOsBridge(session, {
       async walk(maxDepth = 4) {
         const view = await session.readView();
         try {
+          /** @param {string} cur @param {number} depth @returns {Promise<VfsEntry[]>} */
           const visit = async (cur, depth) => {
             if (depth > maxDepth) return [];
             const entries = await listDirWithView(view, cur);
@@ -552,7 +603,7 @@ export function createOsBridge(session, {
             const out = [];
             for (let i = 0; i < entries.length; i++) {
               out.push(entries[i]);
-              if (childLists[i]?.length) out.push(...childLists[i]);
+              out.push(...childLists[i] ?? []);
             }
             return out;
           };
@@ -562,7 +613,7 @@ export function createOsBridge(session, {
         }
       },
       /**
-       * @param {{ operationId?: any }} [options]
+       * @param {{ readonly operationId?: string }} [options]
        */
       async mkdir({ operationId } = {}) {
         await ensureParentDirs(`${dir}/_`, operationId);
@@ -571,7 +622,11 @@ export function createOsBridge(session, {
     };
   };
 
-  /** Auto mode submits only writes; a matching submit reuses the simulation's execution. */
+  /**
+   * Auto mode submits only writes; a matching submit reuses the simulation's execution.
+   * @param {string} cmd @param {OsRunOptions} [options]
+   * @returns {Promise<OsRunResult>}
+   */
   const run = async (cmd, {
     cwd = '/mnt/shared',
     env = null,
@@ -594,18 +649,20 @@ export function createOsBridge(session, {
     const envOpt = env && typeof env === 'object' && Object.keys(env).length > 0 ? { env } : {};
     /**
      * @param {string[]} topics
-     * @returns {Array<{ topic: string, command: string, input: Record<string, any> }>}
+     * @returns {{ topic: string, command: string, input: unknown }[]}
      */
     const buildUpdates = topics => [
       { topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(topics.length ? { writes: topics } : {}) } },
       ...[vfsTopic, ...topics].map(target => ({ topic: target, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
     ];
-    const isCrossDomainOrUnknown = err => /^(?:CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC)(?::|$)/u.test(String(err?.message ?? err));
-    const dropIncompatibleWriteTopics = err => {
-      const msg = String(err?.message ?? err);
+    const messageOf = (/** @type {unknown} */ err) => String(/** @type {Caught} */ (err)?.message ?? err);
+    const isCrossDomainOrUnknown = (/** @type {unknown} */ err) => /^(?:CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC)(?::|$)/u.test(messageOf(err));
+    const dropIncompatibleWriteTopics = (/** @type {unknown} */ err) => {
+      const msg = messageOf(err);
       const filtered = activeWriteTopics.filter(t => !msg.includes(t));
       activeWriteTopics = filtered.length < activeWriteTopics.length ? filtered : [];
     };
+    /** @returns {Promise<OsRunResult | { _retryWithAllWriteTopics: true }>} */
     const execute = async ({ forceAllWriteTopics = false } = {}) => {
       const selectedTopics = consume
         ? []
@@ -617,11 +674,12 @@ export function createOsBridge(session, {
         input:{command:'record', arguments:{stream:journal.stream}}});
       const attemptOpId = forceAllWriteTopics ? `${operationId}.w` : operationId;
       const submission = { domain, operationId: attemptOpId, authorTimeMs, updates };
+      /** @param {boolean} ok @param {OsCommandResult | null | undefined} out @param {string | null | undefined} reason @param {boolean} ephemeral @returns {OsRunResult} */
       const formatResult = (ok, out, reason, ephemeral) => {
         if (ok && !Number.isInteger(out?.exitCode)) throw Error('OS result missing exit code');
         const stdout = out?.stdout ?? '';
         const stderr = out?.stderr ?? '';
-        let parsed = null;
+        let /** @type {unknown} */ parsed = null;
         if (json && ok && stdout.trim()) {
           try { parsed = JSON.parse(stdout); } catch {}
         }
@@ -635,7 +693,7 @@ export function createOsBridge(session, {
           // What the run read: each drive path it looked up (`/mnt/…`) by content, null where
           // nothing was (wasm-os `result.reads`); `readsOver` instead when it read more than the OS keeps
           ...(out?.reads && typeof out.reads === 'object' ? { reads: out.reads } : {}),
-          ...(Number.isSafeInteger(out?.readsOver) ? { readsOver: out.readsOver } : {}),
+          ...(Number.isSafeInteger(out?.readsOver) ? { readsOver: out?.readsOver } : {}),
           reason: reason ?? null,
           ephemeral,
           json: parsed,
@@ -643,8 +701,8 @@ export function createOsBridge(session, {
         };
       };
 
-      const isModifying = (state, before) => {
-        if (isOsRunModifying(state, before)) return true;
+      const isModifying = (/** @type {OsRunState | undefined} */ state, /** @type {{ readonly count?: number } | null} */ before) => {
+        if (isOsRunModifying(/** @type {Parameters<typeof isOsRunModifying>[0]} */ (state), before)) return true;
         if (typeof before?.count === 'number' && state?.accounts && typeof state.accounts === 'object') {
           return Object.keys(state.accounts).length > before.count;
         }
@@ -652,6 +710,7 @@ export function createOsBridge(session, {
       };
 
       const abortError = () => signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      /** @template T @param {Promise<T>} promise @returns {Promise<T>} */
       const raceAbort = promise => {
         if (!signal) return promise;
         if (signal.aborted) {
@@ -674,17 +733,18 @@ export function createOsBridge(session, {
       if (signal?.aborted) throw abortError();
       if (mode !== 'commit') {
         const simulate = !branch && typeof session.simulate === 'function';
-        const ownedBranch = simulate ? null : branch ?? await session.branch({ domain, follow: false });
+        const openedBranch = simulate || branch ? null : await session.branch({ domain, follow: false });
+        const previewBranch = branch ?? openedBranch;
         try {
-          const before = mode === 'auto'
-            ? await raceAbort(ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : singleQuery(topic, { query: 'accountCount' }))
-            : null;
-          const res = simulate
-            ? await raceAbort(session.simulate({ ...submission, ...(signal ? { signal } : {}) }))
-            : await raceAbort(ownedBranch.submit({ updates, authorTimeMs, ...(signal ? { signal } : {}) }));
+          const before = /** @type {{ readonly count?: number } | null} */ (mode === 'auto'
+            ? await raceAbort(previewBranch ? previewBranch.query(topic, { query: 'accountCount' }) : singleQuery(topic, { query: 'accountCount' }))
+            : null);
+          const res = previewBranch
+            ? await raceAbort(previewBranch.submit({ updates, authorTimeMs, ...(signal ? { signal } : {}) }))
+            : await raceAbort(session.simulate({ ...submission, ...(signal ? { signal } : {}) }));
           const outcomes = res.outcomes ?? [];
           const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every(o => o.outcome === 'accepted'));
-          const state = res.states?.[topic];
+          const state = /** @type {OsRunState | undefined} */ (res.states?.[topic]);
           const reason = outcomes.find(o => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
             ?? outcomes.find(o => o.outcome !== 'accepted')?.reason;
           if (!accepted && reason === 'os:undeclared_write' && !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
@@ -694,14 +754,14 @@ export function createOsBridge(session, {
             return formatResult(accepted, accepted ? state?.results?.at(-1)?.result : null, reason, true);
           }
         } finally {
-          if (!branch && ownedBranch) {
-            try { await ownedBranch.close(); }
+          if (openedBranch) {
+            try { await openedBranch.close(); }
             catch (error) { console.warn('Closing OS preview branch failed', error); }
           }
         }
       }
 
-      let done, matched, op;
+      let /** @type {OsWriteOutcome | undefined} */ done, /** @type {{ readonly operationId?: string, readonly result?: OsCommandResult | null } | null | undefined} */ matched, /** @type {OsOperation | undefined} */ op;
       try {
         op = await raceAbort(session.submit({ ...submission, attest, ...(signal ? { signal } : {}) }));
         done = await raceAbort(op.materialized());
@@ -716,11 +776,12 @@ export function createOsBridge(session, {
           // this ID. Keep the caller's ID for submission and retries.
           const receiptId = session.scopeOperationId?.(attemptOpId) ?? attemptOpId;
           const lookup = { query: 'result', operationId: receiptId };
-          matched = await raceAbort(singleQuery(topic, lookup));
-          if (!Number.isInteger(matched?.result?.exitCode) || matched.operationId !== receiptId)
+          matched = /** @type {typeof matched} */ (await raceAbort(singleQuery(topic, lookup)));
+          if (!Number.isInteger(matched?.result?.exitCode) || matched?.operationId !== receiptId)
             throw Error('Committed OS result no longer retained.');
         }
-      } catch (cause) {
+      } catch (caught) {
+        const cause = /** @type {Caught} */ (caught);
         if (signal?.aborted || (!op && isCrossDomainOrUnknown(cause))) throw cause;
         const accepted = done?.outcome === 'accepted';
         throw Object.assign(Error((accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
@@ -735,8 +796,8 @@ export function createOsBridge(session, {
 
     const runWithFallback = async () => {
       const first = await execute({ forceAllWriteTopics: false });
-      if (first && '_retryWithAllWriteTopics' in first) return execute({ forceAllWriteTopics: true });
-      return first;
+      if (!('_retryWithAllWriteTopics' in first)) return first;
+      return /** @type {Promise<OsRunResult>} */ (execute({ forceAllWriteTopics: true })); // With every topic it never asks to retry
     };
 
     for (let attempt = 0; attempt <= writeTopics.length; attempt++) {
@@ -751,7 +812,7 @@ export function createOsBridge(session, {
   };
 
   /** Direct structured `/pkg/<bin>` invocation without manual shell quoting. */
-  const execBin = async (bin, argv = [], opts = {}) => {
+  const execBin = async (/** @type {string} */ bin, /** @type {readonly unknown[]} */ argv = [], /** @type {OsRunOptions} */ opts = {}) => {
     const cleanBin = String(bin).trim();
     if (!/^[A-Za-z0-9._/-]{1,80}$/u.test(cleanBin)) throw new Error(`Invalid binary name: ${cleanBin}`);
     const parts = [cleanBin, ...argv.map(arg => shellQuote(String(arg)))];
@@ -763,6 +824,7 @@ export function createOsBridge(session, {
    * provisionally locally in ~25ms and carry a signed claim for zero-exec sync to peers, rather
    * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
+  /** @param {readonly ProcUpdate[]} updates @param {ProcSubmitOptions} [options] */
   const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined } = {}) => {
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
     const done = await track(id, () => session.submit({
@@ -772,10 +834,10 @@ export function createOsBridge(session, {
       ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
       ...(assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
       attest,
-      updates,
+      updates: /** @type {LogSubmission['updates']} */ (updates),
     }));
     if (done.outcome !== 'accepted') {
-      const placeholder = code => code === 'ATOMIC_FACT_ROLLED_BACK' || code === 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE';
+      const placeholder = (/** @type {string} */ code) => code === 'ATOMIC_FACT_ROLLED_BACK' || code === 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE';
       let code = done.rejectionCode;
       if (!code || placeholder(code)) {
         const failed = done.outcomes?.find(item => item?.outcome !== 'accepted' && item?.reason && !placeholder(item.reason));
@@ -787,11 +849,11 @@ export function createOsBridge(session, {
   };
 
   const job = {
-    async list(rootPid) {
-      const res = await queryWithView(procTopicFor(rootPid), { query: 'list', arguments: {} });
+    async list(/** @type {string | undefined} */ rootPid = undefined) {
+      const res = /** @type {{ readonly procs?: Readonly<Record<string, unknown>> } | null} */ (await queryWithView(procTopicFor(rootPid), { query: 'list', arguments: {} }));
       return res?.procs ?? {};
     },
-    async spawn({ pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {}, attest = true }) {
+    async spawn(/** @type {ProcSpawn} */ { pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {}, attest = true }) {
       await procSubmit([{
         topic: procTopicFor(pid),
         command: 'spawn',
@@ -814,8 +876,8 @@ export function createOsBridge(session, {
       return pid;
     },
     /**
-     * @param {any} pid
-     * @param {{ kind?: string, data?: any, step?: boolean, attest?: boolean, operationId?: any, authorTimeMs?: any }} [options]
+     * @param {string} pid
+     * @param {ProcMessage & Pick<ProcSubmitOptions, 'attest' | 'operationId' | 'authorTimeMs'>} [options]
      */
     deliver: (pid, { kind = 'message', data, step = true, attest = true, operationId = null, authorTimeMs = undefined } = {}) => procSubmit([{
       topic: procTopicFor(pid),
@@ -825,6 +887,7 @@ export function createOsBridge(session, {
         arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step },
       },
     }], { attest, operationId, authorTimeMs }),
+    /** @param {string} pid @param {readonly ProcMessage[]} items @param {Pick<ProcSubmitOptions, 'attest' | 'operationId' | 'authorTimeMs'>} [options] */
     deliverBatch: (pid, items, { attest = true, operationId = null, authorTimeMs = undefined } = {}) => procSubmit(
       items.map(({ kind = 'message', data, step = true }) => ({
         topic: procTopicFor(pid),
@@ -836,56 +899,62 @@ export function createOsBridge(session, {
       })),
       { attest, operationId, authorTimeMs },
     ),
-    submitBatch: (updates, opts = {}) => procSubmit(updates, opts),
-    flushVfs: async pid => {
+    submitBatch: (/** @type {readonly ProcUpdate[]} */ updates, /** @type {ProcSubmitOptions} */ opts = {}) => procSubmit(updates, opts),
+    flushVfs: async (/** @type {string} */ pid) => {
       try {
         await procSubmit([{
           topic: vfsTopic,
           command: 'applyFrom',
           input: { command: 'applyFrom', arguments: { topic: procTopicFor(pid) } },
         }], { attest: false });
-      } catch (err) {
-        if (err?.outcome !== 'rejected' || err.code !== 'vfs:nothing_to_apply') throw err;
+      } catch (caught) {
+        const err = /** @type {Caught} */ (caught);
+        if (err?.outcome !== 'rejected' || err.code !== 'vfs:nothing_to_apply') throw caught;
       }
     },
-    step: (pid, { attest = true } = {}) => procSubmit([{
+    step: (/** @type {string} */ pid, /** @type {Pick<ProcSubmitOptions, 'attest'>} */ { attest = true } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'step',
       input: { command: 'step', arguments: { pid } },
     }], { attest }),
+    /** @param {string} pid @param {number} cols @param {number} rows @param {{ readonly step?: boolean } & Pick<ProcSubmitOptions, 'attest'>} [options] */
     resize: (pid, cols, rows, { step = true, attest = true } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'resize',
       input: { command: 'resize', arguments: { pid, cols, rows, step } },
     }], { attest }),
+    /** @param {string} pid @param {string} [sig] @param {{ readonly step?: boolean } & Pick<ProcSubmitOptions, 'attest'>} [options] */
     signal: (pid, sig = 'SIGINT', { step = true, attest = true } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: sig, step } },
     }], { attest }),
     /**
-     * @param {any} pid
-     * @param {any} childPid
-     * @param {{ fromStep?: any, fromCheckpointRoot?: any, attest?: boolean }} [options]
+     * @param {string} pid
+     * @param {string} childPid
+     * @param {{ readonly fromStep?: number, readonly fromCheckpointRoot?: string } & Pick<ProcSubmitOptions, 'attest'>} [options]
      */
     fork: (pid, childPid, { fromStep, fromCheckpointRoot, attest = true } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'fork',
       input: { command: 'fork', arguments: { pid, childPid, ...(fromStep !== undefined ? { fromStep } : {}), ...(fromCheckpointRoot !== undefined ? { fromCheckpointRoot } : {}) } },
     }], { attest }),
-    kill: (pid, { attest = true } = {}) => procSubmit([{
+    kill: (/** @type {string} */ pid, /** @type {Pick<ProcSubmitOptions, 'attest'>} */ { attest = true } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: 'SIGKILL' } },
     }], { attest }),
   };
 
-  /** Import a browser `File` or `Uint8Array` straight into CAS VFS. */
+  /**
+   * Import a browser `File` or `Uint8Array` straight into CAS VFS.
+   * @param {Blob | Uint8Array} input @param {string} destPath @param {{ readonly mediaType?: string | null }} [options]
+   */
   const importFile = async (input, destPath, { mediaType = null } = {}) => {
     const bytes = input instanceof Uint8Array
       ? input
       : new Uint8Array(await input.arrayBuffer());
-    const mime = mediaType || (typeof input?.type === 'string' && input.type) || 'application/octet-stream';
+    const mime = mediaType || ('type' in input && typeof input.type === 'string' && input.type) || 'application/octet-stream';
     await file(destPath).writeBytes(bytes, { mediaType: mime });
     return { path: normalizeVfsPath(destPath), bytes: bytes.byteLength, mediaType: mime };
   };
@@ -894,13 +963,15 @@ export function createOsBridge(session, {
    * Serve any VFS file directly into `<img>`/`<iframe>`/`<a>` via memoized `Blob` URL (zero server!).
    * A blob URL has this page's origin, so `.html` is served as text: VFS-authored HTML that should
    * render goes through `mountPreviewIframe(frame, { srcdoc })`, which sandboxes it.
+   * @param {string} vfsPath @param {{ readonly mime?: string | null }} [options]
    */
   const blobUrl = async (vfsPath, { mime = null } = {}) => {
     const clean = normalizeVfsPath(vfsPath);
     const st = await file(clean).stat();
     if (!st) return null;
     const key = `${clean}:${st.size ?? 0}:${st.pageRoot ?? st.version ?? st.hash ?? st.blobRef ?? ''}:${mime ?? ''}`;
-    if (blobCache.has(key)) return blobCache.get(key);
+    const cached = blobCache.get(key);
+    if (cached !== undefined) return cached;
     const bytes = await file(clean).readBytes();
     if (!bytes) return null;
     const inferred = mime
@@ -928,12 +999,12 @@ export function createOsBridge(session, {
 
   /**
    * Compile a Tendriller page directory inside `os/<name>` using `/pkg/tendril-build` (Oxc Wasm).
-   * @param {{ pageDir?: any, outDir?: any, minify?: boolean, lint?: boolean }} [options]
+   * @param {{ readonly pageDir?: string, readonly outDir?: string | null, readonly minify?: boolean, readonly lint?: boolean }} [options]
    */
   const buildPreview = async ({ pageDir, outDir = null, minify = true, lint = true } = {}) => {
     const { buildPageOnSandbox } = await import('./sandbox-build.mjs');
     const clean = String(pageDir || '/mnt/shared/app');
-    const built = await buildPageOnSandbox(session, {
+    const built = await buildPageOnSandbox(/** @type {PageBuildSession} */ (/** @type {unknown} */ (session)), {
       topic,
       domain,
       pageDir: clean,
@@ -943,7 +1014,7 @@ export function createOsBridge(session, {
       lint,
     });
     if (!built.ok) return built;
-    const byPath = new Map(/** @type {Array<{ path: string, bytes: Uint8Array }>} */ (built.entries ?? []).map(e => [e.path, TEXT_DECODER.decode(e.bytes)]));
+    const byPath = new Map((built.entries ?? []).map(e => /** @type {const} */ ([e.path, TEXT_DECODER.decode(e.bytes)])));
     const html = byPath.get('index.html') ?? '';
     const js = byPath.get('page.mjs') ?? '';
     const srcdoc = buildSelfContainedPreviewHtml(built);
@@ -955,9 +1026,9 @@ export function createOsBridge(session, {
    * staged (an agent's proposal included), so it must never run in this page's origin, where it could
    * reach the viewer's session, keys and storage: `allow-same-origin` (and top navigation or popups
    * that leave the sandbox) is removed from any `sandbox` the caller set, before `srcdoc` navigates.
-   * @param {any} iframe
-   * @param {any} built
-   * @param {{ origin?: any }} [options]
+   * @param {(Pick<HTMLIFrameElement, 'setAttribute' | 'srcdoc' | 'hidden'> & Partial<Pick<HTMLIFrameElement, 'getAttribute'>>) | null | undefined} iframe
+   * @param {{ readonly srcdoc?: string } | null | undefined} built
+   * @param {{ readonly origin?: string | null }} [options]
    */
   const mountPreviewIframe = (iframe, built, { origin } = {}) => {
     if (!iframe || !built?.srcdoc) return false;
@@ -967,15 +1038,19 @@ export function createOsBridge(session, {
     return true;
   };
 
-  const publishPreview = async ({ request, built, branch }) => {
+  const publishPreview = async (/** @type {Pick<Parameters<typeof import('./sandbox-build.mjs').publishSandboxBuild>[0], 'request' | 'built' | 'branch'>} */ { request, built, branch }) => {
     const { publishSandboxBuild } = await import('./sandbox-build.mjs');
-    return publishSandboxBuild({ request, session, built, branch });
+    return publishSandboxBuild({ request, session: /** @type {PageBuildSession} */ (/** @type {unknown} */ (session)), built, branch });
   };
 
-  /** Reactive hash-diff watcher over VFS paths (triggers only on real changes, 0 log writes). */
+  /**
+   * Reactive hash-diff watcher over VFS paths (triggers only on real changes, 0 log writes).
+   * @param {readonly string[]} paths @param {(changed: string[]) => unknown} callback
+   * @param {{ readonly onError?: (error: unknown) => unknown }} [options]
+   */
   const watch = (paths, callback, { onError = error => console.warn('VFS watch failed', error) } = {}) => {
     const targets = paths.map(normalizeVfsPath);
-    const seen = new Map();
+    const seen = /** @type {Map<string, string>} */ (new Map());
     let disposed = false;
     const check = async () => {
       if (disposed) return;
@@ -1015,11 +1090,16 @@ export function createOsBridge(session, {
     };
   };
 
+  /**
+   * @param {string} pkgName
+   * @param {{ readonly bytes?: Uint8Array | ArrayBuffer | null, readonly ref?: string | null, readonly description?: string, readonly operationId?: string }} [options]
+   */
   const installPackage = async (pkgName, { bytes = null, ref = null, description = '', operationId = 'os.installPkg.' + globalThis.crypto.randomUUID() } = {}) => {
     if (bytes && typeof session.extensions?.call === 'function') {
       try {
         return await session.extensions.call('os.installWasiTool', [{ name: pkgName, operationId, bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), description }]);
-      } catch (err) {
+      } catch (caught) {
+        const err = /** @type {Caught} */ (caught);
         if (err?.operationId || !/admin|not_found|unknown_method|forbidden|denied/iu.test(String(err?.message ?? err))) {
           if (err instanceof Error && Object.isExtensible(err)) {
             const failure = /** @type {OperationError} */ (err);

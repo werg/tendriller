@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { carrying } from '../../../scripts/test/helpers/present.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,6 +12,7 @@ import { generateBroadcastKeyPair, signBroadcastPayload } from '@tendriller/core
 import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, openWorkspace, syncWorkspaceBroadcasts } from '../lib/workspace.mjs';
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 test('workspace detects installed versions, verifies signed broadcasts, matches constraints, and persists acknowledgements', async t => {
   const dir = tempDir(t, 'tendriller-bc-ws-');
@@ -103,21 +105,21 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
   assert.equal(synced.active[0].id, upgradeNotice.payload.id);
 
   // Local stdio MCP exposes system_broadcasts tool so the agent decides how to act.
-  const mcpRes = await handleStdioMcpMessage({
+  const mcpRes = await handleStdioMcpMessage(fake({
     list: async () => [],
-    broadcasts: async (/** @type {any} */ { acknowledgeId } = {}) => acknowledgeId
-      ? acknowledgeWorkspaceBroadcast(workspace, acknowledgeId)
+    broadcasts: async ({ acknowledgeId } = {}) => acknowledgeId
+      ? { scope: 'host-local', ...await acknowledgeWorkspaceBroadcast(workspace, acknowledgeId) }
       : syncWorkspaceBroadcasts(workspace),
-  }, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'system_broadcasts', arguments: {} } });
+  }), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'system_broadcasts', arguments: {} } });
   assert.equal(mcpRes.result.structuredContent.active.length, 1);
 
   // Acknowledging removes it from active() without deleting history.
-  const ackRes = await handleStdioMcpMessage({
+  const ackRes = await handleStdioMcpMessage(fake({
     list: async () => [],
-    broadcasts: async (/** @type {any} */ { acknowledgeId } = {}) => acknowledgeId
-      ? acknowledgeWorkspaceBroadcast(workspace, acknowledgeId)
+    broadcasts: async ({ acknowledgeId } = {}) => acknowledgeId
+      ? { scope: 'host-local', ...await acknowledgeWorkspaceBroadcast(workspace, acknowledgeId) }
       : syncWorkspaceBroadcasts(workspace),
-  }, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'system_broadcasts', arguments: { acknowledgeId: upgradeNotice.payload.id } } });
+  }), { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'system_broadcasts', arguments: { acknowledgeId: upgradeNotice.payload.id } } });
   assert.equal(ackRes.result.structuredContent.acknowledged, true);
 
   const afterAck = await syncWorkspaceBroadcasts(workspace);
@@ -271,9 +273,9 @@ test('workspace MCP notices keep the release cut and host signature in separate 
     title: 'Host maintenance', summary: '', body: 'Local maintenance details', docs_url: null, action: null, match: null,
     dismissible: true, created_at: Date.now() - 1000, expires_at: null, superseded_by: null,
   }, privateKey);
-  const cut = /** @type {any} */ (await log.publish({ ['advisory/' + id]: {
+  const cut = carrying(await log.publish({ ['advisory/' + id]: {
     id, kind: 'security', severity: 'critical', title: 'Channel security release', body: 'Release notes', audiences: ['mcp'],
-  } }));
+  } }), 'viewRoot');
   let offline = false;
   let requests = 0;
   const fetcher = async (input, init) => {
@@ -289,7 +291,7 @@ test('workspace MCP notices keep the release cut and host signature in separate 
   const workspace = await openWorkspace({ root: dir, fetch: fetcher });
   const { workspaceBroadcastFeed } = await import('../lib/system-broadcasts.mjs');
   const pages = { list: async () => [], broadcasts: options => workspaceBroadcastFeed(workspace, { ...options, fetcher }) };
-  const call = (args = {}) => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call',
+  const call = (args = {}) => handleStdioMcpMessage(fake(pages), { jsonrpc: '2.0', id: 1, method: 'tools/call',
     params: { name: 'system_broadcasts', arguments: args } });
   const cli = fileURLToPath(new URL('../bin/tendril.mjs', import.meta.url));
   const run = promisify(execFile);
@@ -313,7 +315,7 @@ test('workspace MCP notices keep the release cut and host signature in separate 
 
   offline = true;
   const requestsBeforeInitialize = requests;
-  const init = await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 2, method: 'initialize' });
+  const init = await handleStdioMcpMessage(fake(pages), { jsonrpc: '2.0', id: 2, method: 'initialize' });
   assert.match(init.result.instructions, /Host-local.*Host maintenance/);
   assert.match(init.result.instructions, /Release channel.*Channel security release/);
   assert.equal(requests, requestsBeforeInitialize);

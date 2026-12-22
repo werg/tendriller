@@ -6,7 +6,7 @@ const bytes = value => typeof value === 'string' ? Buffer.byteLength(value) : va
 let pending = 0;
 const activity = () => process.send?.({ idleSoakActivity: 1, source: 'native', pending });
 const originalFetch = globalThis.fetch;
-globalThis.fetch = function (input, init = {}) {
+globalThis.fetch = /** @this {unknown} */ function (input, init = {}) {
   emit('requests', 1, classifyTransport(input));
   const signals = [AbortSignal.timeout(30000), init.signal, input instanceof Request ? input.signal : undefined].filter(Boolean);
   pending++; activity();
@@ -18,7 +18,7 @@ if (OriginalSocket) globalThis.WebSocket = new Proxy(OriginalSocket, {
   construct(Target, args) {
     const category = classifyTransport(args[0]);
     emit('requests', 1, category);
-    const socket = new Target(.../** @type {[any, any?]} */ (args)), send = socket.send;
+    const socket = new Target(.../** @type {[url: string | URL, protocols?: string | string[]]} */ (args)), send = socket.send;
     socket.send = function (value) { const result = send.call(this, value); emit('framesSent', 1, category); emit('bytesSent', bytes(value), category); return result; };
     socket.addEventListener('open', () => emit('socketsOpened', 1, category));
     socket.addEventListener('close', () => emit('socketsClosed', 1, category));

@@ -3,11 +3,16 @@ import { reportCard } from '@tendriller/kit/helpers/interaction';
 import { fingerprint } from './app-saves.mjs';
 
 const chunk = 24 * 1024;
-const file = (build, i, prefix = '/system') =>
+const file = (/** @type {string} */ build, /** @type {number} */ i, prefix = '/system') =>
   (prefix === '/shared/packages' ? '/shared/packages' : '/system') + '/pkg-' + build + '-' + i;
 const limit = 1024 * 1024;
-const valid = (n) => Number.isInteger(n) && n > 0 && n <= 256;
-export async function inspectPackage(bytes) {
+const valid = (/** @type {unknown} */ n) => Number.isInteger(n) && /** @type {number} */ (n) > 0 && /** @type {number} */ (n) <= 256;
+
+/** A package as `installPackage` records it. @typedef {{ name: string, build: string, title: string, bytes: number, prefix?: string, derivation?: Derivation | null }} InstalledPackage */
+/** A build receipt, as much of it as the shelf names. @typedef {{ drvHash?: string, authority?: unknown, engine?: string, rawDigest?: string, drv?: { language?: string, compiler?: { tool?: string } } }} Derivation */
+/** @typedef {ReturnType<typeof import('@tendriller/kit/helpers/interaction').reportCard>} ReportCard */
+/** @typedef {{ file(path: string): { readBytes(): Promise<Uint8Array | null | undefined> } }} PackageFiles the OS's files, as far as a package is read */
+export async function inspectPackage(/** @type {Uint8Array} */ bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length > limit) throw Error('Package exceeds 1 MiB.');
   const doc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   const { name, title, width, height, stateBytes, buttons, wasm } = doc;
@@ -25,7 +30,7 @@ export async function inspectPackage(bytes) {
     stateBytes + width * height * 4 > 65536 ||
     !Array.isArray(buttons) ||
     buttons.length > 8 ||
-    !buttons.every((b) => typeof b === 'string' && b.length && b.length <= 24) ||
+    !buttons.every((/** @type {unknown} */ b) => typeof b === 'string' && b.length && b.length <= 24) ||
     typeof wasm !== 'string'
   )
     throw Error('Invalid portable app manifest.');
@@ -49,7 +54,7 @@ export async function inspectPackage(bytes) {
     stateBytes,
     buttons,
     module,
-    build: await fingerprint(bytes),
+    build: await fingerprint(/** @type {Uint8Array<ArrayBuffer>} read from a file */ (bytes)),
     length: stateBytes + width * height * 4,
     ...(await packageProfile(doc)),
   };
@@ -59,7 +64,7 @@ export async function inspectPackage(bytes) {
 // the profile, as the packager writes them. The caller passes profileBuild
 // with the profile, so one measured for another build is ignored. It only
 // guides this browser's own proposals. See rebasePlan in the kit.
-async function packageProfile(doc) {
+async function packageProfile(/** @type {{ profile?: unknown, [field: string]: unknown }} */ doc) {
   if (doc.profile === undefined) return { profile: null, profileBuild: null };
   const { profile, ...rest } = doc;
   return { profile, profileBuild: await fingerprint(new TextEncoder().encode(JSON.stringify(rest) + '\n')) };
@@ -67,14 +72,14 @@ async function packageProfile(doc) {
 
 // What this app can do here: every portable window rewinds, forks and
 // verifies a step. Merging and commutation come from the profile.
-export function packageCard({ profile, profileBuild }) {
-  return reportCard({ build: profileBuild, profile, rewind: true, fork: true, verify: true });
+export function packageCard(/** @type {{ profile: unknown, profileBuild: string | null }} */ { profile, profileBuild }) {
+  return reportCard({ build: /** @type {string} */ (profileBuild), profile: /** @type {Parameters<typeof reportCard>[0]['profile']} */ (profile), rewind: true, fork: true, verify: true });
 }
-export function cardText(card) {
+export function cardText(/** @type {ReportCard} */ card) {
   return card.rows.map(([name, ok]) => name + ' ' + (ok ? '✓' : '–')).join(' · ') + '\n' + card.commutation;
 }
 
-export async function loadPackage(os, pkg) {
+export async function loadPackage(/** @type {PackageFiles} */ os, /** @type {InstalledPackage & { bytes: number }} */ pkg) {
   const bytes = new Uint8Array(pkg.bytes);
   const prefix = pkg.prefix === '/shared/packages' ? '/shared/packages' : '/system';
   for (let offset = 0; offset < bytes.length; offset += chunk) {
@@ -88,6 +93,12 @@ export async function loadPackage(os, pkg) {
   return { ...app, bytes };
 }
 
+/**
+ * @param {{ extensions: { call(name: string, args: unknown[]): Promise<unknown> } }} session
+ * @param {PackageFiles} os
+ * @param {InstalledPackage} pkg
+ * @param {unknown} admin
+ */
 export async function enablePackage(session, os, pkg, admin) {
   if (await session.extensions.call('compute.enabled', [pkg.build])) return;
   if (!admin) throw Error('A page administrator must enable this build for attested execution first.');
@@ -106,7 +117,7 @@ export async function enablePackage(session, os, pkg, admin) {
 }
 
 // A room may retain only the identifier of an older build receipt.
-export function packageLabel({build, bytes, derivation: receipt}) {
+export function packageLabel(/** @type {Pick<InstalledPackage, 'build' | 'bytes' | 'derivation'>} */ {build, bytes, derivation: receipt}) {
   const size = Math.max(1, Math.ceil(bytes / 1024)) + ' KiB';
   if (!receipt?.drvHash) return { text: build.slice(0, 8) + ' · ' + size, title: build };
   const kind = receipt.authority ? 'Native publisher' : receipt.drv ? 'Metered' : 'Build';
@@ -118,29 +129,41 @@ export function packageLabel({build, bytes, derivation: receipt}) {
   return { text, title };
 }
 
+/**
+ * The Apps drawer's installed packages. Returns a function that redraws it.
+ * @param {object} shelf
+ * @param {PackageFiles & { writeFiles(files: { path: string, bytes: Uint8Array }[]): Promise<unknown> }} shelf.os
+ * @param {{ extensions: { call(name: string, args: unknown[]): Promise<unknown> } }} shelf.session
+ * @param {(app: InstalledPackage & { id: string }) => unknown} shelf.launch
+ * @param {(name: string, args: Record<string, unknown>) => Promise<unknown>} shelf.command
+ * @param {() => unknown} shelf.admin
+ * @param {() => unknown} shelf.shared
+ * @param {() => Record<string, InstalledPackage>} shelf.packages
+ */
 export function packageShelf({ os, session, launch, command, admin, shared, packages }) {
-  const get = (id) => document.getElementById(id);
+  const get = (/** @type {string} */ id) => /** @type {PageElement} in index.html */ (document.getElementById(id));
   const list = get('room-packages'),
     picker = get('package-file'),
     note = get('package-note');
-  let signature,
-    working = false;
-  async function run(task) {
+  /** @type {string | undefined} */
+  let signature;
+  let working = false;
+  async function run(/** @type {() => unknown} */ task) {
     if (working) return;
     working = true;
     picker.disabled = true;
     try {
       note.textContent = 'Working…';
-      note.textContent = (await task()) || '';
+      note.textContent = /** @type {string | undefined} */ (await task()) || '';
     } catch (error) {
-      note.textContent = error.message;
+      note.textContent = /** @type {Error} */ (error).message;
     } finally {
       working = false;
       picker.disabled = false;
     }
   }
   picker.onchange = () => {
-    const selected = picker.files[0];
+    const selected = picker.files?.[0];
     picker.value = '';
     if (!selected) return;
     void run(async () => {

@@ -39,7 +39,7 @@ export function mount(root, ctx) {
   const refresh = async () => {
     if (ctx.signal.aborted || typeof session?.query !== 'function') return;
     try {
-      const state = await session.query('callState', { callId });
+      const state = (await session.query('callState', { callId }))?.value;
       if (ctx.signal.aborted) return;
       const items = (state?.notes ?? []).filter(n => n.kind !== 'note');
       notes.textContent = String(items.length);

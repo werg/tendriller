@@ -54,7 +54,7 @@ const cfToken = process.env.CLOUDFLARE_API_TOKEN || "";
 const polarToken = process.env.POLAR_ACCESS_TOKEN || "";
 const polarBase = polarServer === "sandbox" ? "https://sandbox-api.polar.sh" : "https://api.polar.sh";
 
-async function apiJson(url, /** @type {{ method?: string, token: string, body?: any }} */ { method = "GET", token, body }) {
+async function apiJson(url, /** @type {{ method?: string, token: string, body?: unknown }} */ { method = "GET", token, body }) {
   const res = await fetch(url, {
     method,
     headers: {

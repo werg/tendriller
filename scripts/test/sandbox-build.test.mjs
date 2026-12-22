@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fake } from './helpers/fake.mjs';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
@@ -58,7 +59,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     const b2 = await installSandboxBuilder(app, { topic: 'os/commons' });
     assert.equal(b2.alreadyPresent, true);
 
-    const /** @type {any} */ sdk = await installTendrillerSdkPackage(app, {
+    const sdk = await installTendrillerSdkPackage(app, {
       topic: 'os/commons',
       baseUrl: '/_runtime/v0.3',
     });
@@ -93,7 +94,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     };
 
     // 2. Preview build (isolated branch: shared VFS stays untouched, returns canonical chronolog-tree/v1 treeRoot!)
-    const /** @type {any} */ built = await buildPageOnSandbox(app, {
+    const built = await buildPageOnSandbox(app, {
       topic: 'os/commons',
       pageDir: '/mnt/demo',
       outDir: '/mnt/demo-dist',
@@ -130,7 +131,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     assert.ok(!pageText.includes(': string'));
 
     // 3. Determinism lint catches forbidden Math.random() in domain.mjs before building
-    const /** @type {any} */ badLint = await buildPageOnSandbox(app, {
+    const badLint = await buildPageOnSandbox(app, {
       topic: 'os/commons',
       pageDir: '/mnt/bad',
       outDir: '/mnt/bad-dist',
@@ -156,16 +157,18 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     assert.equal(committed.ok, true);
     assert.equal(committed.treeRoot, built.treeRoot, 'same inputs must derive byte-identical chronolog-tree/v1 treeRoot');
 
-    const /** @type {any} */ ast = await inspectPageAst(app, { topic: 'os/commons', path: '/mnt/app/page.tsx' });
-    assert.equal(ast.ok, true);
+    const inspected = await inspectPageAst(app, { topic: 'os/commons', path: '/mnt/app/page.tsx' });
+    const ast = /** @type {Omit<typeof inspected, 'ast'> & { ast: { symbols: { name: string, exported: boolean }[], imports: ({ source: string } | string)[] } }} the parser's answer */ (inspected);    assert.equal(ast.ok, true);
     assert.ok(ast.ast.symbols.some(s => s.name === 'boot' && s.exported === true));
-    assert.ok(ast.ast.imports.some(i => i.source === './helper.ts' || i === './helper.ts'));
+    assert.ok(ast.ast.imports.some(i => typeof i === 'string' ? i === './helper.ts' : i.source === './helper.ts'));
 
     // 5. Real MCP JSON-RPC 2.0 `tools/list` + `page_build` (both build and astPath modes!)
-    const fakePages = {
+    // A deliberately partial page workspace
+    const fakePages = /** @type {typeof fake<Parameters<typeof handleStdioMcpMessage>[0]>} */ (fake)({
       list: async () => [{ slug: 'commons', id: 'pg_commons' }],
-      open: async () => ({ session: app }),
-    };
+      // The local session answers history at once, the attached one by promise: `await` takes either
+      open: async () => ({ session: /** @type {import('../../tools/cli/lib/agent.mjs').AttachedSession} */ (/** @type {object} */ (app)), detach: async () => {} }),
+    });
     const listed = await handleStdioMcpMessage(fakePages, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     assert.ok(listed.result.tools.some(t => t.name === 'page_build'), 'MCP tools/list must advertise page_build');
 

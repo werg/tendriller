@@ -15,7 +15,7 @@ const { consumeNativeEvents } = await import('data:text/javascript;base64,' + Bu
 // A handled cursor names the event it follows: position 1, after `handled-event`
 const HANDLED = '1:handled-event';
 
-function fixture(/** @type {any} */ { failRead, failCommit, cancelOnAcquire, staleCursor, change } = {}) {
+function fixture(/** @type {{ failRead?: boolean, failCommit?: boolean, cancelOnAcquire?: boolean, staleCursor?: boolean, change?: boolean }} */ { failRead, failCommit, cancelOnAcquire, staleCursor, change } = {}) {
   const owner = new AbortController(), cancellation = new AbortController();
   let released = 0, observed = 0, cursor = HANDLED, committed = 0;
   const failure = Error('Retained failure');
@@ -54,7 +54,7 @@ function fixture(/** @type {any} */ { failRead, failCommit, cancelOnAcquire, sta
 for (const scenario of ['failRead', 'failCommit', 'cancelOnAcquire', 'staleCursor']) {
   test(`documented event consumer releases its captured view on ${scenario} without advancing handled work`, async () => {
     const f = fixture({ [scenario]: true });
-    await assert.rejects(f.run(), (/** @type {any} */ error) => scenario === 'staleCursor'
+    await assert.rejects(f.run(), (/** @type {Error & { code?: string }} */ error) => scenario === 'staleCursor'
       ? error.code === 'EVENT_CURSOR_STALE' : error === f.failure);
     assert.equal(f.released, 1); assert.equal(f.committed, 0);
     assert.equal(f.cursor, HANDLED);

@@ -42,8 +42,8 @@ async function rollbackMatches(spec, { ticks, late, inputs, seats = spec.seats }
   for (let t = ticks - late; t < ticks; t++) for (let s = 1; s < seats; s++) rb.receive(s, t, plan[t][s]);
   const boundary = Math.floor((ticks - late) / profile.segment) * profile.segment;
   // The log seals what every seat committed: the same inputs, as segment runs
-  const segments = Array.from({ length: boundary / profile.segment }, (_, k) => [k, Array.from({ length: seats }, (_, s) =>
-    encodeRuns(plan.slice(k * profile.segment, (k + 1) * profile.segment).map(v => v[s])))]);
+  const segments = Array.from({ length: boundary / profile.segment }, (_, k) => /** @type {const} */ ([k, Array.from({ length: seats }, (_, s) =>
+    encodeRuns(plan.slice(k * profile.segment, (k + 1) * profile.segment).map(v => v[s])))]));
   rb.durable({ sealed: boundary, segments });
   rb.advance(ticks);
   for (const vectors of plan) straight.tick({ inputs: vectors.map(v => named(profile, v)), render: false });
@@ -106,12 +106,12 @@ test('Freedoom lobby shows the initialized camera while the first real input sti
   t.after(() => hooks.deregister());
   let reply;
   const previous = globalThis.self;
-  globalThis.self = /** @type {any} */ ({ postMessage: (msg, transfer) => { reply = structuredClone(msg, { transfer }); } });
+  Object.assign(globalThis, { self: { postMessage: (msg, transfer) => { reply = structuredClone(msg, { transfer }); }} });
   t.after(() => { if (previous === undefined) delete globalThis.self; else globalThis.self = previous; });
   await import(new URL('sim/simulation-worker.mjs',desktop).href);
   async function send(op,args) {
     reply = null;
-    await /** @type {any} */ (self).onmessage({ data: { id: 1, op, ...args } });
+    await /** @type {{ onmessage(event: { data: unknown }): Promise<void> }} the worker installed it on the stand-in */ (/** @type {object} */ (self)).onmessage({ data: { id: 1, op, ...args } });
     assert.equal(reply.error,undefined);
     return reply.result;
   }

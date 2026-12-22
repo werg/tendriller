@@ -15,10 +15,10 @@ const PICKER = 'local-puzzles';
 // Warm a single small document at a time. Hover intent and keyboard focus
 // can nominate the next one. Never speculate on multi-part apps or engines.
 let warming = false;
-export function warmLocalApp(id) {
+export function warmLocalApp(/** @type {string} */ id) {
   const spec = catalog.find(app => app.id === id);
   if (!spec || spec.parts || spec.engine || warming || builtinIsReady(id)) return;
-  const manifest = globalThis.__TENDRIL__?.publication?.assets;
+  const manifest = /** @type {{ __TENDRIL__?: { publication?: { assets?: { path: string, size: number }[] } } }} */ (/** @type {unknown} */ (globalThis)).__TENDRIL__?.publication?.assets;
   const size = manifest?.find(asset=>asset.path===id+'.json')?.size ?? (!manifest && id==='fifteen' ? 180000 : 0);
   const eligible = () => canWarm({size, visible:!document.hidden,connection:navigator.connection});
   if (!eligible()) return;
@@ -31,18 +31,32 @@ export function warmLocalApp(id) {
   else setTimeout(warm, 50);
 }
 
+/** @typedef {import('./app-saves.mjs').SaveBranch} SaveBranch */
+/** A window with what an app copy adds to it. @typedef {import('./desktop-store.mjs').DesktopWindow & { branch?: SaveBranch, app?: import('./gui-catalog.mjs').CatalogApp, source?: unknown }} AppWindow */
+/** @typedef {(text: string) => unknown} Report */
+/** Opens an app in the Shared VM. @typedef {{ launch(app: import('./app-assets.mjs').BuiltinApp, tour: boolean | number[] | undefined, extra: undefined, options: { seed: unknown }): unknown }} SharedApps */
+/** @typedef {{ seed?: unknown, privately?: boolean }} LaunchOptions */
+
 /**
- * @param {{ page?: any, open?: any, close?: any, windows?: any, focus?: any, shared?: any, mergeRecovery?: any, progress?: any }} options
+ * @param {object} options
+ * @param {string | Promise<string>} options.page the page id saves are kept under
+ * @param {(id: string, title: string, kind: string, props: Record<string, unknown>) => unknown} options.open
+ * @param {(id: string) => unknown} options.close
+ * @param {() => AppWindow[]} options.windows
+ * @param {(win: AppWindow) => unknown} options.focus
+ * @param {(options: { force: boolean }) => SharedApps | null | undefined} [options.shared]
+ * @param {(saved: SaveBranch) => unknown} [options.mergeRecovery]
+ * @param {(title: string, task: (report: Report) => unknown) => Promise<unknown>} options.progress
  */
 export function connectLocalApps({page, open, close, windows, focus, shared, mergeRecovery, progress}) {
   /** @returns {PageElement} */
-  const get = id => /** @type {PageElement} */ (document.getElementById(id));
+  const get = (/** @type {string} */ id) => /** @type {PageElement} */ (document.getElementById(id));
   const status = get('local-app-status');
   const shelf = get('app-copies');
   const saves = appSaves(page);
 
   let copy = 0, renderId = 0;
-  function showError(error) {
+  function showError(/** @type {{ message: string }} */ error) {
     status.textContent = error.message;
   }
   async function refresh() {
@@ -61,13 +75,13 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
         resume.type = 'button';
         resume.dataset.resume = record.id;
         const label = document.createElement('strong');
-        label.textContent = record.title;
+        label.textContent = record.title ?? null;
         const step = document.createElement('small');
         step.textContent = record.entries.length + (record.entries.length === 1 ? ' point' : ' points') +
           ' · ' + new Date(record.updated).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
         resume.append(label, step);
-        resume.title = 'Resume ' + record.title + ' · ' + record.entries.at(-1).label;
-        resume.onclick = () => launch(record.app, record).catch(showError);
+        resume.title = 'Resume ' + record.title + ' · ' + /** @type {import('./app-saves.mjs').SaveEntry} a saved copy has a point */ (record.entries.at(-1)).label;
+        resume.onclick = () => launch(/** @type {string} a saved copy names its app */ (record.app), record).catch(showError);
         const discard = document.createElement('button');
         discard.type = 'button';
         discard.textContent = '×';
@@ -76,7 +90,7 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
         discard.onclick = async () => {
           if (windows().some(w => w.branch?.id === record.id)) return showError(Error('Close this window before deleting its history.'));
           if (!confirm('Delete all saved points for ' + record.title + ' on this device?')) return;
-          try { await saves.remove(record); await refresh(); } catch (error) { showError(error); }
+          try { await saves.remove(record); await refresh(); } catch (error) { showError(/** @type {Error} */ (error)); }
         };
         row.append(resume);
         if (record.recovery && record.recovery.format !== null && mergeRecovery) {
@@ -89,9 +103,9 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
             try {
               const saved = (await saves.list()).find(candidate => candidate.id === record.id);
               if (!saved) throw Error('This recovery is no longer available on this device.');
-              await mergeRecovery(saved);
+              await /** @type {NonNullable<typeof mergeRecovery>} the button shows only with it */ (mergeRecovery)(saved);
               status.textContent = 'Recovered edit merged into the shared window.';
-            } catch (error) { showError(error); }
+            } catch (error) { showError(/** @type {Error} */ (error)); }
             finally { merge.disabled = false; }
           };
           row.append(merge);
@@ -101,20 +115,22 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
       }
     } catch { showError(Error('Browser storage is unavailable. Checkpoints cannot be saved.')); }
   }
+  /** @type {Map<string, Promise<unknown>>} */
   const pending = new Map();
   // `replaces` names a window, the Puzzles picker, that the app takes over. `options.seed` opens
   // it with recorded steps (desktop-scenes.mjs); `options.privately` keeps it in this browser. `tour`
   // is true for the guided first open, or the moves a replay link plays.
   /**
    * @param {string} id
-   * @param {any} [record]
-   * @param {any} [source]
+   * @param {SaveBranch | null} [record]
+   * @param {{ branch: SaveBranch, index: number } | null} [source]
    * @param {boolean | number[]} [tour]
    * @param {string} [replaces]
-   * @param {{ seed?: any, privately?: boolean }} [options]
+   * @param {LaunchOptions} [options]
+   * @returns {Promise<unknown>}
    */
   function launch(id, record, source, tour = false, replaces, options = {}) {
-    if (pending.has(id)) return pending.get(id);
+    if (pending.has(id)) return /** @type {Promise<unknown>} */ (pending.get(id));
     const title = catalog.find(app=>app.id===id)?.title ?? id;
     const start = performance.now();
     const cached = builtinIsReady(id);
@@ -124,6 +140,16 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
     pending.set(id,run);
     return run.finally(()=>pending.delete(id));
   }
+  /**
+   * @param {string} id
+   * @param {SaveBranch | null | undefined} record
+   * @param {{ branch: SaveBranch, index: number } | null | undefined} source
+   * @param {boolean | number[]} tour
+   * @param {string | undefined} replaces
+   * @param {LaunchOptions} options
+   * @param {Report} report
+   * @param {() => void} onReady
+   */
   async function openApp(id, record, source, tour, replaces, {seed = null, privately = false}, report, onReady) {
     // Open shared when the desktop is in Shared mode; in Private mode every app (including
     // multi-seat games/simulations) runs locally in a usable private persisted instance.
@@ -139,7 +165,7 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
       return opened;
     }
     const existing = windows().find(w => w.isLocal && w.kind === 'local-app' &&
-      (record ? w.branch.id === record.id : !source && w.app.id === id && !w.source));
+      (record ? /** @type {SaveBranch} a local app window has its copy */ (w.branch).id === record.id : !source && /** @type {NonNullable<AppWindow['app']>} and its app */ (w.app).id === id && !w.source));
     if (existing && !tour) { focus(existing); if (replaces) close(replaces); return; }
     const app = await builtin(id,report);
     if (record && app.build !== record.build) throw Error('This copy needs its original build.');
@@ -148,21 +174,22 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
       id: (!source && !tour && preparedBranch(app)) || crypto.randomUUID(), app: id, build: app.build, entries: [],
       title: source ? soloTitle + ' · fork ' + (++copy) : tour ? 'Fifteen · guided replay' : soloTitle,
     };
-    const fork = (parent, index) => launch(id, null, {branch: parent, index}).catch(showError);
-    open('local-app-' + branch.id, branch.title, 'local-app', {app, branch, source, saves, refresh, fork, tour, seed, onReady, replaces});
+    const fork = (/** @type {SaveBranch} */ parent, /** @type {number} */ index) => launch(id, null, {branch: parent, index}).catch(showError);
+    open('local-app-' + branch.id, /** @type {string} a new or saved copy is titled */ (branch.title), 'local-app', {app, branch, source, saves, refresh, fork, tour, seed, onReady, replaces});
     get('sidebar').classList.remove('dock-open');
     get('dock-toggle').setAttribute('aria-expanded', 'false');
     get('computer-section').scrollIntoView({block:'start', behavior:'smooth'});
   }
   // Drawer launchers name their app by id and stay hidden until it is bundled.
-  for (const button of document.querySelectorAll('#sidebar button[data-app]')) {
+  for (const button of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('#sidebar button[data-app]'))) {
     const spec = catalog.find(app => app.id === button.dataset.app);
     if (!spec) continue;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
     let hover;
     button.onpointerenter = () => { hover = setTimeout(()=>warmLocalApp(spec.id),180); };
     button.onpointerleave = () => clearTimeout(hover);
     button.onfocus = () => warmLocalApp(spec.id);
-    button.querySelector('.app-name').textContent = spec.title;
+    /** @type {Element} each launcher has its name */ (button.querySelector('.app-name')).textContent = spec.title;
     if (spec.seats) {
       button.classList.add('sim-launch');
       button.title = 'Play solo in your Private VM, or multiplayer in a Shared VM.';
@@ -174,7 +201,7 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
     const picker = windows().find(w => w.id === PICKER);
     if (picker) { focus(picker); return; }
     open(PICKER, 'Puzzles', 'puzzles', {
-      choose: id => launch(id, null, null, false, PICKER),
+      choose: (/** @type {string} */ id) => launch(id, null, null, false, PICKER),
       warm: warmLocalApp,
     });
   }
@@ -183,26 +210,26 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
   puzzles.onclick = openPuzzles;
   puzzles.disabled = false;
   // The Puzzles card opens the picker, which is not an app: every game in it is
-  for (const card of document.querySelectorAll('[data-picker="puzzles"]')) {
+  for (const card of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('[data-picker="puzzles"]'))) {
     card.hidden = card.disabled = false;
     card.onclick = openPuzzles;
   }
-  for (const card of document.querySelectorAll('[data-studio]')) {
+  for (const card of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('[data-studio]'))) {
     const id = card.dataset.studio;
     if (!catalog.some(app => app.id === id)) continue;
     card.hidden = card.disabled = false;
     card.onclick = async () => {
       card.disabled = true;
       card.setAttribute('aria-busy','true');
-      const detail = card.querySelector('small');
+      const detail = /** @type {HTMLElement} each studio card has one */ (card.querySelector('small'));
       const caption = detail.textContent;
       detail.textContent = 'Opening…';
       try {
-        await launch(id);
+        await launch(/** @type {string} the catalog has it */ (id));
         detail.textContent = caption;
       } catch (error) {
-        detail.textContent = error.message;
-        showError(error);
+        detail.textContent = /** @type {Error} */ (error).message;
+        showError(/** @type {Error} */ (error));
       } finally {
         card.disabled = false;
         card.removeAttribute('aria-busy');
@@ -212,7 +239,7 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
   // Fifteen with three recorded moves: rewind or fork from the first click
   const demo = () => launch('fifteen', null, null, false, undefined, {seed: FIFTEEN_SEED}).catch(showError);
   // Play `moves` from the starting board. A replay link plays privately (desktop-links.mjs).
-  const watch = (moves = FIFTEEN_REPLAY, options = {}) => launch('fifteen', null, null, [...moves], undefined, options).catch(showError);
+  const watch = (/** @type {readonly number[]} */ moves = FIFTEEN_REPLAY, /** @type {LaunchOptions} */ options = {}) => launch('fifteen', null, null, [...moves], undefined, options).catch(showError);
   get('watch-history').onclick = () => watch();
   get('watch-history').disabled = false;
   get('try-history').onclick = demo;
@@ -220,8 +247,8 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
   get('app-copies-group').ontoggle = () => { if (get('app-copies-group').open) void refresh(); };
   get('sidebar').addEventListener('drawer:open', () => void refresh());
   void refresh();
-  return {demo,watch,openPuzzles,resume: record => launch(record.app, record),
-    open: (id, options) => launch(id, null, null, false, undefined, options),
-    setMergeRecovery(merge) { mergeRecovery = merge; void refresh(); },
+  return {demo,watch,openPuzzles,resume: (/** @type {SaveBranch} */ record) => launch(/** @type {string} a saved copy names its app */ (record.app), record),
+    open: /** @type {(id: string, options?: LaunchOptions) => ReturnType<typeof launch>} */ ((id, options) => launch(id, null, null, false, undefined, options)),
+    setMergeRecovery(/** @type {typeof mergeRecovery} */ merge) { mergeRecovery = merge; void refresh(); },
   };
 }

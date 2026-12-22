@@ -14,20 +14,46 @@ import { clearDaemonState, ensureAgentRunning, isAgentSocketReachable, leasesDir
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** @typedef {Awaited<ReturnType<Workspace['pages']>>[number]} ListedPage */
+/** @typedef {Awaited<ReturnType<Workspace['client']>>} Client */
+/** @typedef {Awaited<ReturnType<import('./workspace.mjs').PageModule['openPage']>>} PageOwner */
+/** @typedef {(event: Record<string, unknown>) => void} Report one JSON-safe event of the agent program */
+/** A browser's report from `tendril/page/error`, as kept in `page-errors.jsonl`.
+ * @typedef {{ id: string, at: number, receivedAt?: number, pageId?: string, slug?: string, context?: string, route?: string, version?: number, kind: string, message: string, [key: string]: unknown }} PageError */
+/**
+ * One page the agent program serves or is opening.
+ * @typedef {{ slug: string, state: 'opening' | 'running' | 'retrying' | 'awaiting_owner_init', failures: number, handle?: string | null, bio?: string | null,
+ *   lifetime?: AbortController, owner?: PageOwner, retryTimer?: NodeJS.Timeout, procTimers?: ReturnType<typeof createProcessTimers>,
+ *   stopChanges?: () => void, stopStatus?: () => unknown, stopPeerLinks?: () => unknown,
+ *   contentPinner?: { close(): unknown }, pageErrorCollector?: { close(): void } }} ServedPage
+ */
+/** Another of the page's agents, as the host lists it. @typedef {{ id?: string, handle?: string, bio?: string }} PeerAgent */
+/** @typedef {{ primary_agent_id: string | null, is_primary: boolean, agents: readonly PeerAgent[] }} RosterSnapshot */
+
 const PAGE_RETRY_MS = 1000, PAGE_MAX_RETRY_MS = 60_000;
-const safeCode = error => /^[A-Za-z0-9_]{1,96}$/u.test(error?.code ?? '') ? error.code : 'page_unavailable';
+const safeCode = (/** @type {unknown} */ error) => {
+  const code = /** @type {{ code?: unknown } | null | undefined} */ (error)?.code;
+  return /^[A-Za-z0-9_]{1,96}$/u.test(String(code ?? '')) ? /** @type {string} */ (code) : 'page_unavailable';
+};
 
 export const PAGE_ERROR_SIGNAL_TOPIC = 'tendril/page/error';
 const PAGE_ERRORS_FILE = 'page-errors.jsonl';
 const MAX_PAGE_ERRORS = 100;
 
-const clipStr = (value, max) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined);
+const clipStr = (/** @type {unknown} */ value, /** @type {number} */ max) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined);
 
-function normalizePageErrorPayload(raw, { pageId, slug, handle, authorId }) {
-  if (!raw || typeof raw !== 'object') return null;
+/**
+ * @param {unknown} payload what the signal carried
+ * @param {{ pageId: string, slug: string, handle?: string | null, authorId: unknown }} from
+ * @returns {PageError | null}
+ */
+function normalizePageErrorPayload(payload, { pageId, slug, handle, authorId }) {
+  if (!payload || typeof payload !== 'object') return null;
+  const raw = /** @type {Record<string, unknown>} */ (payload);
   const message = clipStr(raw.message, 500);
   if (!message) return null;
-  const kind = ['error', 'unhandledrejection', 'report'].includes(raw.kind) ? raw.kind : 'error';
+  const kind = ['error', 'unhandledrejection', 'report'].includes(/** @type {string} */ (raw.kind)) ? /** @type {string} */ (raw.kind) : 'error';
   return {
     id: clipStr(raw.id, 80) ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     at: Number.isFinite(Number(raw.at)) ? Number(raw.at) : Date.now(),
@@ -39,23 +65,24 @@ function normalizePageErrorPayload(raw, { pageId, slug, handle, authorId }) {
     kind,
     message,
     ...(clipStr(raw.source, 300) ? { source: clipStr(raw.source, 300) } : {}),
-    ...(Number.isInteger(raw.line) && raw.line > 0 ? { line: raw.line } : {}),
-    ...(Number.isInteger(raw.column) && raw.column > 0 ? { column: raw.column } : {}),
+    ...(Number.isInteger(raw.line) && /** @type {number} */ (raw.line) > 0 ? { line: raw.line } : {}),
+    ...(Number.isInteger(raw.column) && /** @type {number} */ (raw.column) > 0 ? { column: raw.column } : {}),
     ...(clipStr(raw.stack, 1500) ? { stack: clipStr(raw.stack, 1500) } : {}),
     ...(clipStr(raw.context, 200) ? { context: clipStr(raw.context, 200) } : {}),
     ...(clipStr(raw.route, 200) ? { route: clipStr(raw.route, 200) } : {}),
-    ...(Number.isInteger(raw.version) ? { version: raw.version } : {}),
+    ...(Number.isInteger(raw.version) ? { version: /** @type {number} */ (raw.version) } : {}),
     ...(clipStr(raw.publication, 128) ? { publication: clipStr(raw.publication, 128) } : {}),
     ...(clipStr(raw.branch, 64) ? { branch: clipStr(raw.branch, 64) } : {}),
     ...(clipStr(raw.userAgent, 180) ? { userAgent: clipStr(raw.userAgent, 180) } : {}),
   };
 }
 
-function pageErrorsPath(directory) {
+function pageErrorsPath(/** @type {string | null | undefined} */ directory) {
   return directory ? join(directory, PAGE_ERRORS_FILE) : null;
 }
 
-function loadErrorsFile(file) {
+/** @returns {PageError[]} */
+function loadErrorsFile(/** @type {string | null} */ file) {
   if (!file || !existsSync(file)) return [];
   try {
     return readFileSync(file, 'utf8')
@@ -68,9 +95,9 @@ function loadErrorsFile(file) {
   }
 }
 
-function appendPageError(directory, record) {
+function appendPageError(/** @type {string | null} */ directory, /** @type {PageError} */ record) {
   const file = pageErrorsPath(directory);
-  if (!file) return;
+  if (!directory || !file) return;
   try {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const existing = loadErrorsFile(file);
@@ -82,6 +109,7 @@ function appendPageError(directory, record) {
   } catch { /* best-effort diagnostic persistence */ }
 }
 
+/** @param {PageOwner['session']} session @param {string} authorId */
 async function isAdmittedErrorSender(session, authorId) {
   if (!authorId || typeof authorId !== 'string') return false;
   if (session?.identity?.publicKey && authorId === session.identity.publicKey) return true;
@@ -98,10 +126,10 @@ async function isAdmittedErrorSender(session, authorId) {
  * Subscribe to encrypted `tendril/page/error` ephemeral signals on a served page, persist a bounded
  * ring buffer in `.tendriller/pages/<id>/page-errors.jsonl`, and emit structured agent events so
  * coding agents automatically see browser runtime errors without per-app wiring.
- * @param {any} session
- * @param {{ directory?: any, pageId?: any, slug?: any, handle?: any, report?: (...args: any[]) => any, signal?: AbortSignal }} [options]
+ * @param {PageOwner['session']} session
+ * @param {{ directory?: string | null, pageId: string, slug: string, handle?: string | null, report?: Report, signal?: AbortSignal }} options
  */
-export function attachPageErrorCollector(session, { directory = null, pageId, slug, handle = null, report = () => {}, signal } = {}) {
+export function attachPageErrorCollector(session, { directory = null, pageId, slug, handle = null, report = () => {}, signal }) {
   if (!session?.signals?.subscribe) return { close() {} };
   const ac = new AbortController();
   const combined = signal ? AbortSignal.any([signal, ac.signal]) : ac.signal;
@@ -110,7 +138,7 @@ export function attachPageErrorCollector(session, { directory = null, pageId, sl
       const stream = session.signals.subscribe({ topics: [PAGE_ERROR_SIGNAL_TOPIC], signal: combined });
       for await (const msg of stream) {
         if (combined.aborted) break;
-        const authorId = msg?.authorId ?? msg?.author ?? null;
+        const authorId = msg?.authorId ?? /** @type {{ author?: string } | undefined} */ (msg)?.author ?? null;
         if (authorId && !(await isAdmittedErrorSender(session, authorId))) continue;
         const record = normalizePageErrorPayload(msg?.payload, { pageId, slug, handle, authorId });
         if (!record) continue;
@@ -138,10 +166,12 @@ export function attachPageErrorCollector(session, { directory = null, pageId, sl
 }
 
 /** Read recent browser-reported errors persisted for one page (or every page in the workspace). */
-export async function readPageErrors(workspace, slug = null, { limit = 50 } = {}) {
+/** @param {Workspace} workspace */
+export async function readPageErrors(workspace, /** @type {string | null} */ slug = null, { limit = 50 } = {}) {
   const max = Math.max(1, Math.min(200, Number(limit) || 50));
   const pages = await workspace.pages();
   const targets = slug ? pages.filter(p => p.slug === slug || p.id === slug) : pages;
+  /** @type {PageError[]} */
   const all = [];
   for (const page of targets) {
     const dir = workspace.paths?.pages ? join(workspace.paths.pages, page.id) : null;
@@ -154,9 +184,10 @@ export async function readPageErrors(workspace, slug = null, { limit = 50 } = {}
 }
 
 /** Clear persisted browser-reported errors for one page (or every page in the workspace). */
-export async function clearPageErrors(workspace, slug = null) {
+export async function clearPageErrors(/** @type {Workspace} */ workspace, /** @type {string | null} */ slug = null) {
   const pages = await workspace.pages();
   const targets = slug ? pages.filter(p => p.slug === slug || p.id === slug) : pages;
+  /** @type {string[]} */
   const cleared = [];
   for (const page of targets) {
     const file = pageErrorsPath(workspace.paths?.pages ? join(workspace.paths.pages, page.id) : null);
@@ -170,12 +201,13 @@ export async function clearPageErrors(workspace, slug = null) {
 
 const AWAITING_OWNER_INIT_CODES = new Set(['PAGE_LOG_MISSING', 'RECOVERY_OWNER_MUST_CREATE_LOG', 'browser_first_awaiting_owner']);
 const AWAITING_OWNER_INIT_POLL_MS = 15_000;
-const isAwaitingOwnerInit = error => Boolean(error && typeof error === 'object' && (error.awaitingOwnerInit === true || AWAITING_OWNER_INIT_CODES.has(safeCode(error))));
+const isAwaitingOwnerInit = (/** @type {unknown} */ error) => Boolean(error && typeof error === 'object' && (/** @type {{ awaitingOwnerInit?: unknown }} */ (error).awaitingOwnerInit === true || AWAITING_OWNER_INIT_CODES.has(safeCode(error))));
 
 /**
  * Run until the signal aborts (or, when `onDemand`, until all session leases clear + idleGraceMs). `report` receives one JSON-safe object per event.
- * @param {any} workspace
- * @param {{ signal?: AbortSignal, report?: (...args: any[]) => any, openOwnerSupervisor?: any, onDemand?: boolean, idleGraceMs?: number, leaseSweepMs?: number }} [options]
+ * @param {Workspace} workspace
+ * @param {{ signal?: AbortSignal, report?: Report, openOwnerSupervisor?: typeof import('@tendriller/core/native-owner').createNativeWorkspaceSupervisor,
+ *   onDemand?: boolean, idleGraceMs?: number, leaseSweepMs?: number }} [options]
  */
 export async function runAgent(workspace, {
   signal: callerSignal,
@@ -193,9 +225,9 @@ export async function runAgent(workspace, {
   const health = createAgentHealthTracker({
     label: `@${workspace.config.agent?.handle || 'agent'}`,
     workspaceRoot: workspace.root,
-    healthFilePath: workspace.paths?.agent ? join(workspace.paths.agent, 'health.json') : null,
+    healthFilePath: workspace.paths?.agent ? join(workspace.paths.agent, 'health.json') : undefined,
   });
-  const report = value => {
+  const report = (/** @type {Record<string, unknown>} */ value) => {
     try { health.observe(value); } catch {}
     rawReport(value);
   };
@@ -208,13 +240,14 @@ export async function runAgent(workspace, {
   const binding = await workspace.attachBinding({ create: true });
   const { createNativeWorkspaceSupervisor } = await import('@tendriller/core/native-owner');
   const supervisor = await (openOwnerSupervisor ?? createNativeWorkspaceSupervisor)({ directory: workspace.paths.owner,
-    workspaceId: workspace.config.agent.id.replace(/[^A-Za-z0-9_.:-]/gu, '_'), bindings: [binding], signal });
-  const pages = new Map(); // id -> { slug, state, owner?, retryTimer?, failures }
+    workspaceId: workspace.config.agent.id.replace(/[^A-Za-z0-9_.:-]/gu, '_'), bindings: [/** @type {NonNullable<typeof binding>} created */ (binding)], signal });
+  /** @type {Map<string, ServedPage>} by page id */
+  const pages = new Map();
   /**
    * Report a running page's changes until its session ends or the page stops (its session's
    * `changes()` coalesces, so a slow report never queues more than one change).
    */
-  const reportChanges = (entry, id, session, pageSignal) => {
+  const reportChanges = (/** @type {ServedPage} */ entry, /** @type {string} */ id, /** @type {PageOwner['session']} */ session, /** @type {AbortSignal} */ pageSignal) => {
     const feed = new AbortController();
     entry.stopChanges = () => feed.abort();
     void (async () => {
@@ -224,22 +257,29 @@ export async function runAgent(workspace, {
       } catch { /* the session's signal reports its own cause */ }
     })();
   };
-  let granted = null, participantGranted = null, stopping = false, rescanTimer;
+  /** @type {Set<string> | null} */
+  let granted = null;
+  /** @type {Set<string> | null} */
+  let participantGranted = null;
+  let stopping = false;
+  /** @type {NodeJS.Timeout | undefined} */
+  let rescanTimer;
   /** Pages the host archived (closed here, kept locally) and pages waiting for this agent to re-seed them. */
-  const archived = new Set(), reseeding = new Set();
-  const rosters = new Map(); // pageId -> { primary_agent_id, is_primary, agents, listeners: Set }
-  const ensureRosterEntry = pageId => {
+  const archived = /** @type {Set<string>} */ (new Set()), reseeding = /** @type {Set<string>} */ (new Set());
+  /** @type {Map<string, RosterSnapshot & { listeners: Set<(snapshot: RosterSnapshot) => unknown> }>} by page id */
+  const rosters = new Map();
+  const ensureRosterEntry = (/** @type {string} */ pageId) => {
     let r = rosters.get(pageId);
     if (!r) {
-      r = { primary_agent_id: null, is_primary: false, agents: [], listeners: new Set() };
+      r = { primary_agent_id: null, is_primary: false, agents: /** @type {readonly PeerAgent[]} */ ([]), listeners: /** @type {Set<(snapshot: RosterSnapshot) => unknown>} */ (new Set()) };
       rosters.set(pageId, r);
     }
     return r;
   };
-  const updatePageRoster = (pageId, data) => {
+  const updatePageRoster = (/** @type {string} */ pageId, /** @type {{ primary_agent_id?: string | null, is_primary?: unknown, agents?: unknown } | null | undefined} */ data) => {
     const entry = ensureRosterEntry(pageId);
     const primaryId = data?.primary_agent_id ?? null;
-    const agents = Array.isArray(data?.agents) ? data.agents : entry.agents;
+    const agents = Array.isArray(data?.agents) ? /** @type {PeerAgent[]} */ (data.agents) : entry.agents;
     const isPrimary = typeof data?.is_primary === 'boolean'
       ? data.is_primary
       : primaryId === workspace.config.agent.id;
@@ -252,14 +292,14 @@ export async function runAgent(workspace, {
     }
     return snap;
   };
-  const rosterHandleFor = pageId => {
+  const rosterHandleFor = (/** @type {string} */ pageId) => {
     const entry = ensureRosterEntry(pageId);
     return Object.freeze({
       get primaryAgentId() { return entry.primary_agent_id; },
       get isPrimary() { return entry.is_primary; },
       get agents() { return entry.agents; },
       snapshot: () => Object.freeze({ primary_agent_id: entry.primary_agent_id, is_primary: entry.is_primary, agents: Object.freeze([...entry.agents]) }),
-      onChange(fn) {
+      onChange(/** @type {(snapshot: RosterSnapshot) => unknown} */ fn) {
         entry.listeners.add(fn);
         return () => { entry.listeners.delete(fn); };
       },
@@ -270,6 +310,7 @@ export async function runAgent(workspace, {
     detectWorkspaceVersions(workspace.root, workspace.config.kit),
     readBroadcastState(workspace),
   ]);
+  /** @type {string | null} */
   let lastUpgradeNotice = null;
   let upgradingAdvisories = false;
   async function reportUpgradeAdvisories() {
@@ -286,12 +327,13 @@ export async function runAgent(workspace, {
     finally { upgradingAdvisories = false; }
   }
   void reportUpgradeAdvisories();
-  const broadcastListeners = new Set();
+  /** @typedef {Omit<import('./workspace.mjs').BroadcastState['items'][number], 'provenance'>} Broadcast */
+  const broadcastListeners = /** @type {Set<(item: unknown) => unknown>} */ (new Set());
   const broadcastCache = {
     lastSeq: broadcastState.lastSeq,
     acknowledged: new Set(broadcastState.acknowledged),
     trustedKeys: broadcastState.trustedKeys,
-    byId: new Map((broadcastState.items ?? []).map(item => [item.id, item])),
+    byId: new Map((broadcastState.items ?? []).map(item => /** @type {[string, Broadcast]} */ ([item.id, item]))),
   };
   const broadcastsHandle = Object.freeze({
     snapshot: () => {
@@ -303,19 +345,20 @@ export async function runAgent(workspace, {
         all: Object.freeze(all),
       });
     },
-    async acknowledge(id) {
+    async acknowledge(/** @type {string} */ id) {
       await acknowledgeWorkspaceBroadcast(workspace, id);
       broadcastCache.acknowledged.add(id);
       const existing = broadcastCache.byId.get(id);
       if (existing) broadcastCache.byId.set(id, { ...existing, acknowledged: true });
       return true;
     },
-    onBroadcast(fn) {
+    onBroadcast(/** @type {(item: unknown) => unknown} */ fn) {
       broadcastListeners.add(fn);
       return () => { broadcastListeners.delete(fn); };
     },
   });
 
+  /** @param {Parameters<Parameters<Client['hub']['broadcasts']>[0]>[0] | Awaited<ReturnType<Client['broadcasts']>>} batch */
   async function onHubBroadcasts(batch) {
     let trustedKeys = broadcastCache.trustedKeys;
     try {
@@ -324,6 +367,7 @@ export async function runAgent(workspace, {
     } catch {
       if (!trustedKeys.length && Array.isArray(batch.keys)) trustedKeys = batch.keys;
     }
+    /** @type {Broadcast[]} */
     const newlyVerified = [];
     for (const signed of batch.broadcasts ?? []) {
       const check = await verifyBroadcastSignature(signed, trustedKeys, { issuer: workspace.config.service });
@@ -353,7 +397,7 @@ export async function runAgent(workspace, {
       lastSeq: broadcastCache.lastSeq,
       acknowledged: [...broadcastCache.acknowledged],
       trustedKeys: broadcastCache.trustedKeys,
-      items: [...broadcastCache.byId.values()],
+      items: /** @type {import('./workspace.mjs').BroadcastState['items']} the next sync marks them host-local */ ([...broadcastCache.byId.values()]),
     }).catch(() => {});
     for (const item of newlyVerified) {
       report({
@@ -370,6 +414,7 @@ export async function runAgent(workspace, {
     }
   }
 
+  /** @type {Promise<void> | null} */
   let pullingConnections = null;
   async function syncPendingAgentConnections() {
     if (stopping || pullingConnections) return pullingConnections;
@@ -389,11 +434,12 @@ export async function runAgent(workspace, {
   }
 
   const hub = client.hub;
-  const stopEvents = hub.events(event => void onHubEvent(event).catch(() => {}));
-  const stopBroadcasts = hub.broadcasts?.(batch => void onHubBroadcasts(batch).catch(() => {})) ?? (() => {});
+  const stopEvents = hub.events((/** @type {HubEvent} */ event) => void onHubEvent(event).catch(() => {}));
+  const stopBroadcasts = hub.broadcasts?.((/** @type {Parameters<typeof onHubBroadcasts>[0]} */ batch) => void onHubBroadcasts(batch).catch(() => {})) ?? (() => {});
   hub.sendHello?.({ versions, lastBroadcastSeq: broadcastCache.lastSeq });
   // Periodically check `/api/broadcasts` with ETag (`304 Not Modified` when unchanged)
   // so long-lived sessions pick up manual operator advisories without waiting for a reconnect.
+  /** @type {string | null} */
   let broadcastEtag = null;
   const pollBroadcasts = async () => {
     if (stopping || signal?.aborted || typeof client.broadcasts !== 'function') return;
@@ -410,7 +456,7 @@ export async function runAgent(workspace, {
     void reportUpgradeAdvisories();
   }, 15 * 60_000);
   broadcastPollTimer.unref?.();
-  const stopStatus = hub.onStatus(status => {
+  const stopStatus = hub.onStatus((/** @type {Parameters<Parameters<Client['hub']['onStatus']>[0]>[0]} */ status) => {
     report({ hub: status.state, ...(status.retryInMs === undefined ? {} : { retryInMs: status.retryInMs }) });
     if (status.state === 'connected') {
       if (status.reconnected) {
@@ -448,9 +494,9 @@ export async function runAgent(workspace, {
     const listed = await workspace.pages();
     // A page registered since the last listing (page new while running) is not in
     // the cached grants yet; re-read them before treating it as ungranted.
-    if (remote || granted === null || listed.some(page => !granted.has(page.id))) {
+    if (remote || granted === null || listed.some(page => !granted?.has(page.id))) {
       try { await refreshGrants(); }
-      catch (error) { report({ state: 'grants_unavailable', code: safeCode(error), status: error.status ?? null }); }
+      catch (error) { report({ state: 'grants_unavailable', code: safeCode(error), status: /** @type {{ status?: number }} */ (error).status ?? null }); }
     }
     await Promise.all(listed.map(async page => {
       if (granted && !granted.has(page.id)) { await closePage(page.id, 'grant_missing'); return; }
@@ -472,7 +518,7 @@ export async function runAgent(workspace, {
             state: 'agent_handle_required',
             reason: resolved.reason,
             ...(resolved.handle ? { handle: resolved.handle } : {}),
-            ...(resolved.conflictWith ? { conflictWith: resolved.conflictWith } : {}),
+            ...('conflictWith' in resolved && resolved.conflictWith ? { conflictWith: resolved.conflictWith } : {}),
             next: `Choose a distinct, descriptive @handle for this page: tendril page handle ${page.slug} --handle <name>`,
           });
           return;
@@ -487,7 +533,8 @@ export async function runAgent(workspace, {
             runningEntry.bio = resolved.bio;
             report({ page: page.id, slug: page.slug, state: 'handle_updated', handle: resolved.handle });
           } catch (error) {
-            report({ page: page.id, slug: page.slug, state: 'handle_update_failed', code: error.code, message: error.message });
+            const { code, message } = /** @type {{ code?: string, message: string }} */ (error);
+            report({ page: page.id, slug: page.slug, state: 'handle_update_failed', code, message });
           }
         }
       }
@@ -496,11 +543,13 @@ export async function runAgent(workspace, {
     }));
     await Promise.all([...pages.keys()].filter(id => !listed.some(page => page.id === id)).map(id => closePage(id, 'unregistered')));
   }
-  function openPage(page) {
+  function openPage(/** @type {ListedPage} */ page) {
+    /** @type {ServedPage} */
     const entry = { slug: page.slug, state: 'opening', failures: 0 };
     pages.set(page.id, entry);
     void start(page.id, entry);
   }
+  /** @param {string} id @param {ServedPage} entry @returns {Promise<void>} */
   async function start(id, entry) {
     if (stopping || pages.get(id) !== entry) return;
     const lifetime = entry.lifetime = new AbortController();
@@ -516,7 +565,7 @@ export async function runAgent(workspace, {
           report({
             page: id, slug: entry.slug, state: 'agent_handle_required', reason: resolved.reason,
             ...(resolved.handle ? { handle: resolved.handle } : {}),
-            ...(resolved.conflictWith ? { conflictWith: resolved.conflictWith } : {}),
+            ...('conflictWith' in resolved && resolved.conflictWith ? { conflictWith: resolved.conflictWith } : {}),
             next: `Choose a distinct, descriptive @handle for this page: tendril page handle ${entry.slug} --handle <name>`,
           });
           return;
@@ -536,26 +585,27 @@ export async function runAgent(workspace, {
             entry.handle = pageHandle;
             entry.bio = pageBio;
           } catch (error) {
-            if (error?.code === 'agent_handle_in_use' || error?.code === 'invalid_agent_handle') throw error;
+            const { code, message } = /** @type {{ code?: string, message?: unknown }} */ (error);
+            if (code === 'agent_handle_in_use' || code === 'invalid_agent_handle') throw error;
             entry.handle = remoteSelf?.handle ?? null;
             entry.bio = remoteSelf?.bio ?? null;
-            report({ page: id, slug: entry.slug, state: 'handle_update_failed', code: safeCode(error), message: String(error.message).slice(0, 300) });
+            report({ page: id, slug: entry.slug, state: 'handle_update_failed', code: safeCode(error), message: String(message).slice(0, 300) });
           }
         }
       }
       const context = await workspace.pageContext(entry.slug, {
         signal: pageSignal,
-        report: value => report({ page: id, slug: entry.slug, ...value }),
+        report: (/** @type {Record<string, unknown>} */ value) => report({ page: id, slug: entry.slug, ...value }),
         roster: rosterHandleFor(id),
         broadcasts: broadcastsHandle,
       });
       // A `--browser-first` page leaves log creation to the owner's first browser; never let a
       // running agent (standing or on-demand) open and create its log beforehand.
       const initMarker = typeof context?.readPrivate === 'function'
-        ? await context.readPrivate('initialized.json', true).catch(() => null)
+        ? /** @type {{ creator?: string } | null} */ (await context.readPrivate('initialized.json', true).catch(() => null))
         : null;
       if (initMarker?.creator === 'browser' && typeof context?.host?.request === 'function') {
-        const pageInfo = await context.host.request('/log/page', { signal: pageSignal }).catch(() => null);
+        const pageInfo = /** @type {{ logId?: unknown } | null} */ (await context.host.request('/log/page', { signal: pageSignal }).catch(() => null));
         if (pageInfo && typeof pageInfo.logId !== 'string') {
           throw Object.assign(Error('Browser-first page awaits its owner browser to create the log.'), {
             code: 'browser_first_awaiting_owner',
@@ -571,7 +621,7 @@ export async function runAgent(workspace, {
       const profile = await supervisor.addPage(id, owner);
       entry.state = 'running'; entry.failures = 0;
       entry.procTimers = createProcessTimers({
-        pageId: id, app: owner.app, request: (path, options) => context.host.request(path, options),
+        pageId: id, app: owner.app, request: (/** @type {string} */ path, /** @type {Parameters<typeof context.host.request>[1]} */ options) => context.host.request(path, options),
         report: context.report, signal: pageSignal,
       });
       // The host copy was deleted and the page restored: opening the page gave the host its log
@@ -580,17 +630,19 @@ export async function runAgent(workspace, {
       if (reseeding.has(id) && owner.awaitingRestore) {
         report({ page: id, slug: entry.slug, state: 'reseed_waiting', next: 'This workspace cannot restore the page log (it lacks the whole history or the administrator role); open the page on a device that holds it.' });
       } else if (reseeding.has(id)) {
-        void reseedPublication(owner, { output: join(workspace.root, 'pages', entry.slug, 'dist'), signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) })
+        void reseedPublication(owner, { output: join(workspace.root, 'pages', entry.slug, 'dist'), signal: pageSignal, report: (/** @type {Record<string, unknown>} */ value) => report({ page: id, slug: entry.slug, ...value }) })
           .then(result => { reseeding.delete(id); report({ page: id, slug: entry.slug, state: 'reseeded', republished: result.republished }); },
-            error => report({ page: id, slug: entry.slug, state: 'reseed_failed', code: safeCode(error), message: String(error?.message ?? error).slice(0, 300) }));
+            error => report({ page: id, slug: entry.slug, state: 'reseed_failed', code: safeCode(error), message: String(/** @type {Error | undefined} */ (error)?.message ?? error).slice(0, 300) }));
       }
+      // Only a session opened with an application definition names one; a joined page without a scaffold has none
+      const { definition } = /** @type {{ definition?: import('@chronolog/peer-session/browser').ApplicationDefinition }} */ (/** @type {unknown} */ (owner.session));
       report({ page: id, slug: entry.slug, ...(entry.handle ? { handle: entry.handle } : {}), state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
-        definition: { id: owner.session.definition.id, version: owner.session.definition.version } });
+        ...(definition ? { definition: { id: definition.id, version: definition.version } } : {}) });
       // The page's direct links (the mesh's neighbours, groups and held links), as counts when they change
       // (none for a page module whose owner exposes no Chronolog application, like proc timers).
       const meshPeers = owner.app?.peers;
       if (meshPeers) {
-        const reportLinks = peerLinkReporter(value => report({ page: id, slug: entry.slug, ...value }));
+        const reportLinks = peerLinkReporter((/** @type {Record<string, unknown>} */ value) => report({ page: id, slug: entry.slug, ...value }));
         reportLinks(meshPeers.list());
         entry.stopPeerLinks = meshPeers.onChange(reportLinks);
       }
@@ -598,11 +650,12 @@ export async function runAgent(workspace, {
       // for a publisher that can only author control ops, which made agents report ready (and
       // commands fail with EPOCH_KEY_MISSING) before their page keys arrived. Deduplicate identical
       // status ticks so sync/reconnect cycles never spam stdout/journald.
+      /** @type {string | null} */
       let lastStatusKey = null;
-      entry.stopStatus = owner.session.onStatus(status => {
+      entry.stopStatus = owner.session.onStatus((/** @type {Parameters<Parameters<PageOwner['session']['onStatus']>[0]>[0]} */ status) => {
         const payload = {
           canAuthor: (status.canAuthorData ?? status.canAuthor) && status.keyState !== 'missing-keys',
-          ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
+          ...('canAuthorControl' in status && status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
           ...(status.keyState ? { keyState: status.keyState } : {}),
           database: status.database,
         };
@@ -612,8 +665,8 @@ export async function runAgent(workspace, {
         report({ page: id, slug: entry.slug, ...payload });
       });
       monitorConversationDelivery(owner.session, { root: workspace.root, pageId: id, slug: entry.slug,
-        declared: declaresConversation(owner.session.definition), signal: pageSignal,
-        report: value => report({ page: id, slug: entry.slug, ...value }) });
+        declared: declaresConversation(definition), signal: pageSignal,
+        report: (/** @type {Record<string, unknown>} */ value) => report({ page: id, slug: entry.slug, ...value }) });
       entry.contentPinner = attachAgentContentPinner(owner.session, { signal: pageSignal });
       // Automatically collect redacted browser runtime errors sent over `tendril/page/error`.
       entry.pageErrorCollector = attachPageErrorCollector(owner.session, {
@@ -625,7 +678,7 @@ export async function runAgent(workspace, {
         signal: pageSignal,
       });
       reportChanges(entry, id, owner.session, pageSignal);
-      await new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
+      await new Promise(/** @param {(value?: unknown) => void} resolve */ resolve => {
         if (owner.session.signal?.aborted || pageSignal.aborted) resolve();
         owner.session.signal?.addEventListener('abort', resolve, { once: true });
         pageSignal.addEventListener('abort', resolve, { once: true });
@@ -641,12 +694,12 @@ export async function runAgent(workspace, {
             slug: entry.slug,
             state: 'awaiting_owner_init',
             code: safeCode(error),
-            message: String(error?.message ?? error).slice(0, 300),
+            message: String(/** @type {Error | undefined} */ (error)?.message ?? error).slice(0, 300),
             next: 'Open this page in the owner’s browser to create its log and keys; this agent will attach automatically.',
           });
         }
       } else {
-        report({ page: id, slug: entry.slug, state: 'page_failed', code: safeCode(error), message: String(error?.message ?? error).slice(0, 300) });
+        report({ page: id, slug: entry.slug, state: 'page_failed', code: safeCode(error), message: String(/** @type {Error | undefined} */ (error)?.message ?? error).slice(0, 300) });
       }
       if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch { try { await entry.owner.close(); } catch {} } entry.owner = undefined; }
     }
@@ -666,7 +719,7 @@ export async function runAgent(workspace, {
     report({ page: id, slug: entry.slug, state: 'page_retry', retryInMs: ms });
     entry.retryTimer = setTimeout(() => { void start(id, entry); }, ms);
   }
-  async function closePage(id, reason) {
+  async function closePage(/** @type {string} */ id, /** @type {string} */ reason) {
     const entry = pages.get(id);
     if (!entry) return;
     pages.delete(id);
@@ -676,6 +729,8 @@ export async function runAgent(workspace, {
     try { if (entry.owner && !await supervisor.removePage(id)) await entry.owner.close(); } catch {}
     report({ page: id, slug: entry.slug, state: 'closed', reason });
   }
+  /** @typedef {Parameters<Parameters<Client['hub']['events']>[0]>[0]} HubEvent */
+  /** @param {HubEvent} event */
   async function onHubEvent(event) {
     report({ event: event.kind, page: event.page });
     if (event.kind === 'proc-deadline') {
@@ -693,13 +748,14 @@ export async function runAgent(workspace, {
         scheduleRescan(true);
       }
     } else if (event.kind === 'page-lifecycle') {
-      const lifecycle = event.data?.lifecycle;
+      const data = /** @type {{ lifecycle?: string, reseed?: string } | undefined} */ (event.data);
+      const lifecycle = data?.lifecycle;
       if (lifecycle === 'archived' || lifecycle === 'host_data_deleted') {
         archived.add(event.page);
         await closePage(event.page, lifecycle);
       } else {
         archived.delete(event.page);
-        if (event.data?.reseed === 'required') reseeding.add(event.page);
+        if (data?.reseed === 'required') reseeding.add(event.page);
         scheduleRescan();
       }
     } else if (event.kind === 'revoked' || event.kind === 'page-deleted') {
@@ -717,20 +773,22 @@ export async function runAgent(workspace, {
     // Watch the existing private parent, including when no page directory exists
     // yet. Registration discovers a page; `init` (initialized.json) lets the program open it.
     if (existsSync(workspace.paths.secret)) {
-      watcher = watchFiles(workspace.paths.secret, { recursive: true }, (_type, name) => {
+      watcher = watchFiles(workspace.paths.secret, { recursive: true }, (/** @type {string} */ _type, /** @type {string | Buffer | null} */ name) => {
         const file = String(name ?? '').split(/[\\/]/u).at(-1);
         if (file === 'page.json' || file === 'initialized.json') scheduleRescan();
       });
       watcher.on('error', () => {});
     }
     if (existsSync(workspace.root)) {
-      configWatcher = watchFiles(workspace.root, (_type, name) => {
+      configWatcher = watchFiles(workspace.root, (/** @type {string} */ _type, /** @type {string | Buffer | null} */ name) => {
         if (String(name ?? '') === 'tendriller.json') scheduleRescan();
       });
       configWatcher.on('error', () => {});
     }
   } catch { /* recursive watches are optional; restart or attach after initialization */ }
-  let leaseWatcher, leaseSweepTimer, idleTimer, leaseCheckRunning = false, leaseCheckAgain = false;
+  /** @type {NodeJS.Timeout | undefined} */
+  let idleTimer;
+  let leaseWatcher, leaseSweepTimer, leaseCheckRunning = false, leaseCheckAgain = false;
   async function evaluateLeases() {
     if (!onDemand || stopping || signal?.aborted) return;
     if (leaseCheckRunning) { leaseCheckAgain = true; return; }
@@ -805,17 +863,29 @@ export async function runAgent(workspace, {
 }
 
 /**
- * A page session reached through the owner daemon. What it answers depends on the terminal binding's grant,
- * so its methods are typed loosely.
- * @typedef {import('@tendriller/core/native-owner').NativeAttachedSession & import('@tendriller/core/native-owner').NativeOperationScope & Record<string, any>} AttachedSession
+ * The answers of a page's reducers and of its owner's extensions: only the caller knows their shape.
+ * `command` and `definition` are there on a page with an application definition. `endpoint` and
+ * `endpoints` are probed for, though no current owner's session provides either.
+ * @typedef {{
+ *   query(topic: string, input?: unknown): Promise<unknown>,
+ *   command: import('@chronolog/peer-session').BoundApplicationSession['command'],
+ *   readonly definition?: import('@chronolog/peer-session').ApplicationDefinition,
+ *   readonly endpoint?: { readonly capabilities?: readonly string[] },
+ *   endpoints?(): Promise<readonly (object | null)[]>,
+ *   readonly extensions: { call(name: string, args?: readonly unknown[]): Promise<unknown>, subscribe(listener: (message: unknown) => void): () => void },
+ * }} AttachedAnswers
+ *
+ * A page session reached through the owner daemon; which calls succeed depends on the terminal binding's grant.
+ * @typedef {import('@tendriller/core/native-owner').NativeAttachedSession & import('@tendriller/core/native-owner').NativeOperationScope
+ *   & Omit<import('@tendriller/core/native-owner').PageOwnerSession, 'query' | 'extensions'> & AttachedAnswers} AttachedSession
  */
 /**
  * The CLI attach path: authenticate to the local owner daemon and name one page.
  * If no daemon is running yet (or the page profile has not materialized yet), transparently
  * auto-starts `tendril agent run --on-demand` so callers never need a separate terminal.
- * @param {any} workspace
- * @param {any} ref
- * @param {{ signal?: AbortSignal, context?: any, autoStart?: any }} [options]
+ * @param {Workspace} workspace
+ * @param {string | undefined} ref a slug or page id; the only page when absent
+ * @param {{ signal?: AbortSignal, context?: Parameters<typeof import('@tendriller/core/native-owner').attachNativeSession>[0]['context'], autoStart?: boolean }} [options]
  * @returns {Promise<{ session: AttachedSession, control: import('@tendriller/core/native-owner').NativeControlProxy, mode: 'attach', transport: string, detach(): Promise<void> }>}
  */
 export async function attachPage(workspace, ref, { signal, context, autoStart = process.env.TENDRIL_NO_AUTO_AGENT !== '1' } = {}) {
@@ -853,9 +923,10 @@ export async function attachPage(workspace, ref, { signal, context, autoStart = 
 
   if (!binding) throw Object.assign(Error('Could not reach the local Tendriller owner daemon. Run `tendril agent run` to inspect startup diagnostics.'), { code: 'OWNER_UNREACHABLE' });
   if (!profile) throw Object.assign(Error(`Page ${page.slug} has not been opened by the local owner daemon yet. Ensure it is initialized, or inspect .tendriller/agent/on-demand.log.`), { code: 'OWNER_UNREACHABLE' });
-  const owned = await attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id,
+  // The owner's client, bound to the page's definition when it has one (`connectPageOwner`)
+  const owned = /** @type {Awaited<ReturnType<typeof attachPage>>} */ (await attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id,
     applicationId: profile.applicationId,
-    ...(context ? { context } : {}), signal });
+    ...(context ? { context } : {}), signal }));
   explainCapabilityDenials(owned.session, workspace.paths);
   return owned;
 }
@@ -865,16 +936,22 @@ export async function attachPage(workspace, ref, { signal, context, autoStart = 
  * attachment knows its own grant, so a denied request is rethrown naming the method, the capability this
  * terminal was not granted, and how to obtain it. Attachments are never elevated in place.
  */
+/**
+ * @template {{ request?: Function, endpoint?: { capabilities?: readonly string[] } }} S
+ * @param {S} session
+ * @param {{ attach: string, owner: string }} [paths]
+ * @returns {S}
+ */
 export function explainCapabilityDenials(session, paths) {
   const request = session?.request;
   if (typeof request !== 'function') return session;
   const known = ATTACH_POLICY.capabilities.filter(name => name !== 'publish');
-  const wrapped = async function (method, ...rest) {
+  const wrapped = async function (/** @type {unknown} */ method, /** @type {unknown[]} */ ...rest) {
     try { return await request.call(session, method, ...rest); }
     catch (error) {
-      if (error?.code !== 'ENDPOINT_CAPABILITY_FORBIDDEN') throw error;
+      if (/** @type {{ code?: string } | undefined} */ (error)?.code !== 'ENDPOINT_CAPABILITY_FORBIDDEN') throw error;
       const granted = session.endpoint?.capabilities ?? [], missing = known.filter(name => !granted.includes(name));
-      throw Object.assign(error, { method: String(method), granted, missingCapabilities: missing,
+      throw Object.assign(/** @type {Error} */ (error), { method: String(method), granted, missingCapabilities: missing,
         message: `ENDPOINT_CAPABILITY_FORBIDDEN: ${String(method)} needs ${missing.length ? (missing.length > 1 ? 'one of ' : '') + missing.map(name => `"${name}"`).join(', ') : 'a capability this terminal was not granted'}, which the agent program's terminal attachment lacks (granted: ${granted.join(', ') || 'none'}).`,
         hint: `The terminal binding keeps the policy it was created with and is never elevated in place. To obtain ${missing.length ? missing.map(name => `"${name}"`).join(' / ') : 'it'}, stop tendril agent run, delete ${paths ? relative(process.cwd(), paths.attach) || paths.attach : '.tendriller/agent/attach.json'} and the "local-terminal" entry in ${paths ? relative(process.cwd(), join(paths.owner, 'bindings.json')) || join(paths.owner, 'bindings.json') : '.tendriller/agent/owner/bindings.json'}, then start tendril agent run again so it creates the binding with the current policy.` });
     }

@@ -23,7 +23,7 @@ function harness({ supported = true, deferRequest = false } = {}) {
         this.releaseCalls++;
         if (this.released) return;
         this.released = true;
-        /** @type {any} */ (this).dispatchEvent(new Event('release'));
+        s.dispatchEvent(new Event('release'));
       },
     });
     sentinels.push(s);

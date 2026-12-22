@@ -1,3 +1,38 @@
+/**
+ * A quota or rate limit the host refused with, in one shape.
+ * @typedef {{
+ *   readonly code: string,
+ *   readonly message: string,
+ *   readonly kind: 'hard-quota' | 'rate-limit',
+ *   readonly transient: boolean,
+ *   readonly scope: 'account' | 'page' | 'principal' | 'global',
+ *   readonly metric: string | null,
+ *   readonly used: number | null,
+ *   readonly limit: number | null,
+ *   readonly resetsAt: string | null,
+ *   readonly retryAfterMs: number | null,
+ *   readonly actionUrl: string | null,
+ * }} ClassifiedLimit
+ */
+/**
+ * An account's approach to a daily quota, as `X-Tendril-Quota-Warning` states it.
+ * @typedef {{
+ *   readonly level: number,
+ *   readonly scope: string,
+ *   readonly metric: string,
+ *   readonly used: number,
+ *   readonly limit: number,
+ *   readonly pct: number,
+ *   readonly resetsAt: string | null,
+ *   readonly actionUrl: string,
+ * }} QuotaWarning
+ */
+/**
+ * What a notice is written from: a classified limit or a quota warning, whole or in part.
+ * @typedef {Partial<Omit<ClassifiedLimit, 'scope'>> & { readonly scope?: string, readonly level?: number, readonly pct?: number }} LimitNoticeInput
+ */
+/** @typedef {Headers | Record<string, string | null | undefined> | null | undefined} HeaderSource */
+
 /** Resource policy for page-code publication and its retained immutable bytes. */
 export const RESOURCE_LIMITS = Object.freeze({
   file_bytes: 8 * 1024 * 1024,
@@ -17,7 +52,10 @@ export const LIMIT_EVENT = 'tendril:limit';
 export const QUOTA_WARNING_EVENT = 'tendril:quota-warning';
 export const LIMIT_BROADCAST_CHANNEL = 'tendril:limits';
 
-/** Non-transient hard quota codes that must stop retry loops and surface immediately. */
+/**
+ * Non-transient hard quota codes that must stop retry loops and surface immediately.
+ * @type {ReadonlySet<string>}
+ */
 export const HARD_LIMIT_CODES = Object.freeze(new Set([
   'do_daily_quota_exceeded',
   'storage_quota_exceeded',
@@ -26,7 +64,10 @@ export const HARD_LIMIT_CODES = Object.freeze(new Set([
   'plan_limit_exceeded',
 ]));
 
-/** Short-lived burst/rate-limit codes that should back off cleanly and retry after Retry-After. */
+/**
+ * Short-lived burst/rate-limit codes that should back off cleanly and retry after Retry-After.
+ * @type {ReadonlySet<string>}
+ */
 export const TRANSIENT_LIMIT_CODES = Object.freeze(new Set([
   'page_rate_limited',
   'account_rate_limited',
@@ -36,6 +77,7 @@ export const TRANSIENT_LIMIT_CODES = Object.freeze(new Set([
   'GUEST_RATE_LIMITED',
 ]));
 
+/** @param {HeaderSource} headers @param {string} name @returns {string | null} */
 function headerGet(headers, name) {
   if (!headers) return null;
   if (typeof headers.get === 'function') return headers.get(name);
@@ -48,6 +90,7 @@ function headerGet(headers, name) {
   return null;
 }
 
+/** @param {HeaderSource} headers @param {number | null} [fallbackMs] */
 function parseRetryAfterMs(headers, fallbackMs = null) {
   const raw = headerGet(headers, 'Retry-After');
   if (raw != null) {
@@ -56,21 +99,26 @@ function parseRetryAfterMs(headers, fallbackMs = null) {
     const dateMs = Date.parse(raw);
     if (Number.isFinite(dateMs) && dateMs > Date.now()) return Math.max(0, dateMs - Date.now());
   }
-  return Number.isFinite(fallbackMs) && fallbackMs > 0 ? Math.round(fallbackMs) : null;
+  return fallbackMs !== null && Number.isFinite(fallbackMs) && fallbackMs > 0 ? Math.round(fallbackMs) : null;
 }
 
 /**
  * Classify a structured host error payload or thrown Error into a normalized limit descriptor,
  * or `null` when the failure is not a quota/rate limit.
+ * @param {unknown} input
+ * @param {{ status?: number, headers?: HeaderSource }} [options]
+ * @returns {ClassifiedLimit | null}
  */
-export function classifyLimitError(input, /** @type {{ status?: any, headers?: any }} */ { status, headers } = {}) {
+export function classifyLimitError(input, { status, headers } = {}) {
   if (!input && status !== 429 && status !== 402) return null;
-  const nested = input?.error && typeof input.error === 'object' ? input.error : null;
-  const source = nested ?? (input?.limit && typeof input.limit === 'object' ? input.limit : input) ?? {};
+  // Whatever the host or a thrown value carried: every field is checked where it is read.
+  const failure = /** @type {Record<string, unknown> | null | undefined} */ (input);
+  const nested = failure?.error && typeof failure.error === 'object' ? failure.error : null;
+  const source = /** @type {Record<string, unknown>} */ (nested ?? (failure?.limit && typeof failure.limit === 'object' ? failure.limit : failure) ?? {});
   const code = typeof source.code === 'string' && source.code
     ? source.code
-    : (typeof input?.code === 'string' && input.code ? input.code : null);
-  const httpStatus = typeof status === 'number' ? status : (typeof input?.status === 'number' ? input.status : null);
+    : (typeof failure?.code === 'string' && failure.code ? failure.code : null);
+  const httpStatus = typeof status === 'number' ? status : (typeof failure?.status === 'number' ? failure.status : null);
 
   const isHard = code !== null && HARD_LIMIT_CODES.has(code);
   const isRate = (code !== null && TRANSIENT_LIMIT_CODES.has(code)) || (!isHard && httpStatus === 429);
@@ -80,14 +128,14 @@ export function classifyLimitError(input, /** @type {{ status?: any, headers?: a
   const kind = isHard || httpStatus === 402 ? 'hard-quota' : 'rate-limit';
   const message = typeof source.message === 'string' && source.message
     ? source.message
-    : (typeof input?.message === 'string' && input.message
-      ? input.message
+    : (typeof failure?.message === 'string' && failure.message
+      ? failure.message
       : (kind === 'hard-quota' ? 'Daily page service quota reached.' : 'Too many requests. Try again shortly.'));
 
-  const retryAfterMs = parseRetryAfterMs(headers, Number(source.retryAfterMs ?? input?.retryAfterMs));
+  const retryAfterMs = parseRetryAfterMs(headers, Number(source.retryAfterMs ?? failure?.retryAfterMs));
   const used = Number.isFinite(Number(source.used)) ? Number(source.used) : null;
   const limit = Number.isFinite(Number(source.limit)) ? Number(source.limit) : null;
-  const scope = ['account', 'page', 'principal', 'global'].includes(source.scope)
+  const scope = source.scope === 'account' || source.scope === 'page' || source.scope === 'principal' || source.scope === 'global'
     ? source.scope
     : (effectiveCode === 'do_daily_quota_exceeded' || effectiveCode === 'account_rate_limited' ? 'account' : 'page');
   const metric = typeof source.metric === 'string' && source.metric ? source.metric : null;
@@ -109,7 +157,10 @@ export function classifyLimitError(input, /** @type {{ status?: any, headers?: a
   });
 }
 
-/** Serialize an 80%/95% quota warning into the `X-Tendril-Quota-Warning` header value. */
+/**
+ * Serialize an 80%/95% quota warning into the `X-Tendril-Quota-Warning` header value.
+ * @param {{ level: number, metric: string, used: number, limit: number, pct: number, resetsAt?: string | null, scope?: string, actionUrl?: string | null }} warning
+ */
 export function formatQuotaWarning({ level, metric, used, limit, pct, resetsAt, scope = 'account', actionUrl = '/_tendril/manage' }) {
   const parts = [
     `level=${Math.round(Number(level) || 80)}`,
@@ -124,9 +175,14 @@ export function formatQuotaWarning({ level, metric, used, limit, pct, resetsAt, 
   return parts.join('; ');
 }
 
-/** Parse an `X-Tendril-Quota-Warning` header value, or `null` if absent/invalid. */
+/**
+ * Parse an `X-Tendril-Quota-Warning` header value, or `null` if absent/invalid.
+ * @param {string | null | undefined} headerValue
+ * @returns {QuotaWarning | null}
+ */
 export function parseQuotaWarning(headerValue) {
   if (typeof headerValue !== 'string' || !headerValue.trim()) return null;
+  /** @type {Record<string, string | undefined>} */
   const pairs = {};
   for (const part of headerValue.split(';')) {
     const eq = part.indexOf('=');
@@ -154,6 +210,7 @@ export function parseQuotaWarning(headerValue) {
   });
 }
 
+/** @type {Readonly<Record<string, string | undefined>>} */
 const METRIC_LABELS = Object.freeze({
   do_daily_requests: 'daily page requests',
   do_daily_rows_read: 'daily storage reads',
@@ -161,8 +218,9 @@ const METRIC_LABELS = Object.freeze({
   storage_bytes: 'storage quota',
 });
 
+/** @param {string | null | undefined} resetsAt @param {number | null | undefined} retryAfterMs */
 function formatResetCountdown(resetsAt, retryAfterMs) {
-  let ms = retryAfterMs;
+  let ms = retryAfterMs ?? NaN;
   if ((!Number.isFinite(ms) || ms <= 0) && resetsAt) {
     const t = Date.parse(resetsAt);
     if (Number.isFinite(t)) ms = Math.max(0, t - Date.now());
@@ -175,15 +233,21 @@ function formatResetCountdown(resetsAt, retryAfterMs) {
   return rem > 0 ? `Resets in ~${hours}h ${rem}m (00:00 UTC).` : `Resets in ~${hours}h (00:00 UTC).`;
 }
 
-/** Human-readable copy for a hard quota limit or 80%/95% proactive warning. */
+/**
+ * Human-readable copy for a hard quota limit or 80%/95% proactive warning.
+ * @param {LimitNoticeInput | null | undefined} info
+ * @param {{ isOwner?: boolean, warning?: boolean }} [options]
+ * @returns {{ title: string, body: string, actionLabel: string | null, actionUrl: string | null }}
+ */
 export function formatLimitNotice(info, { isOwner = false, warning = false } = {}) {
-  const metricLabel = METRIC_LABELS[info?.metric] ?? 'daily service quota';
-  const count = Number.isFinite(info?.used) && Number.isFinite(info?.limit)
-    ? ` (${info.used.toLocaleString()} / ${info.limit.toLocaleString()})`
+  const metricLabel = METRIC_LABELS[info?.metric ?? ''] ?? 'daily service quota';
+  const used = info?.used ?? NaN, limit = info?.limit ?? NaN;
+  const count = Number.isFinite(used) && Number.isFinite(limit)
+    ? ` (${used.toLocaleString()} / ${limit.toLocaleString()})`
     : '';
   const reset = formatResetCountdown(info?.resetsAt, info?.retryAfterMs);
   if (warning) {
-    const pct = Number.isFinite(info?.pct) ? `${info.pct}%` : `${info?.level ?? 80}%`;
+    const pct = Number.isFinite(info?.pct) ? `${info?.pct}%` : `${info?.level ?? 80}%`;
     return {
       title: `Approaching ${metricLabel} limit (${pct})`,
       body: `This account has used ${pct} of its ${metricLabel}${count}. ${reset}`.trim(),
@@ -202,6 +266,7 @@ export function formatLimitNotice(info, { isOwner = false, warning = false } = {
   };
 }
 
+/** @param {string} type @param {ClassifiedLimit | QuotaWarning | null | undefined} detail */
 function broadcastLimit(type, detail) {
   if (!detail) return;
   try {
@@ -218,13 +283,19 @@ function broadcastLimit(type, detail) {
   } catch { /* BroadcastChannel unavailable. */ }
 }
 
-/** Notify the page runtime of a hard quota or limit hit (works from both tabs and Workers). */
+/**
+ * Notify the page runtime of a hard quota or limit hit (works from both tabs and Workers).
+ * @param {ClassifiedLimit | null | undefined} limit
+ */
 export function reportPlatformLimit(limit) {
   if (!limit || limit.kind !== 'hard-quota') return;
   broadcastLimit(LIMIT_EVENT, limit);
 }
 
-/** Notify the page runtime of an 80%/95% proactive quota warning (works from both tabs and Workers). */
+/**
+ * Notify the page runtime of an 80%/95% proactive quota warning (works from both tabs and Workers).
+ * @param {QuotaWarning | null | undefined} warning
+ */
 export function reportQuotaWarning(warning) {
   if (!warning) return;
   broadcastLimit(QUOTA_WARNING_EVENT, warning);

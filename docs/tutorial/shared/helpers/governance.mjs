@@ -12,24 +12,49 @@ const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;
 .tg-banner-badge{display:inline-flex;align-items:center;padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:700;background:var(--ds-surface-2);white-space:nowrap}
 .tg-banner p{margin:.25rem 0 0;font-size:.9rem;color:var(--ds-muted)}`;
 
+/** The page attachment, or anything that answers its owner methods. @typedef {{ readonly extensions?: { call?(method: string, args: unknown[]): Promise<unknown> } | null }} GovernedSession */
+/**
+ * @typedef {object} GovernanceInfo
+ * @property {'unknown' | 'paranoid' | 'attested'} mode
+ * @property {boolean | null} privateLog Null while unknown.
+ * @property {boolean} paranoid
+ * @property {boolean} canRead
+ * @property {boolean} canWrite
+ * @property {boolean} isAdmin
+ * @property {boolean} hostedMcpActive
+ * @property {boolean} deviatesFromDefaultPrivacy
+ * @property {'default' | 'info' | 'warn'} tone
+ * @property {string} badge
+ * @property {string} title
+ * @property {string} securityNote
+ */
+
+/** What everyone may do on a page opened to them (`admission.state`'s `access`). @type {Record<string, string>} */
+const OPEN_ACCESS = { read: 'Anyone can read', write: 'Anyone signed in can edit', 'write-anonymous': 'Anyone can edit' };
+
 /**
  * Describe this page's access model from its log: whether it has key groups (end-to-end
  * encrypted), whether it requires approval for every device (paranoid mode), this device's
  * role, and whether Hosted MCP is active. `session` is the page attachment (or anything with
  * `extensions.call`); a session without the admission extension reads as unknown.
+ * @param {GovernedSession | null | undefined} session
+ * @param {{ hostedMcpCount?: number }} [options]
+ * @returns {Promise<Readonly<GovernanceInfo>>}
  */
 export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
+  /** @type {import('@tendriller/core/log-admission').AdmissionState | null} */
   let state = null;
-  try { state = await session?.extensions?.call?.('admission.state', []) ?? null; } catch { state = null; }
+  try { state = /** @type {import('@tendriller/core/log-admission').AdmissionState | null} */ (await session?.extensions?.call?.('admission.state', []) ?? null); } catch { state = null; }
   const hostedActive = Number(hostedMcpCount) > 0;
   if (!state) return Object.freeze({
-    mode: 'unknown', privateLog: null, paranoid: false, canRead: false, canWrite: false, isAdmin: false, hostedMcpActive: hostedActive,
+    mode: /** @type {const} */ ('unknown'), privateLog: null, paranoid: false, canRead: false, canWrite: false, isAdmin: false, hostedMcpActive: hostedActive,
     deviatesFromDefaultPrivacy: false, tone: 'default', badge: 'Checking access', title: 'Checking who can open this page', securityNote: '',
   });
   const self = (state.members ?? []).find(m => m.self) ?? null;
-  const privateLog = state.privateLog !== false;
+  // The data is unencrypted exactly when the page could be opened to everyone (`admission.state`)
+  const privateLog = state.canOpenAccess !== true;
   const base = {
-    mode: state.paranoid ? 'paranoid' : 'attested',
+    mode: /** @type {'paranoid' | 'attested'} */ (state.paranoid ? 'paranoid' : 'attested'),
     privateLog,
     paranoid: Boolean(state.paranoid),
     canRead: state.phase === 'admitted',
@@ -38,14 +63,21 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
     hostedMcpActive: hostedActive,
   };
   if (privateLog && hostedActive) return Object.freeze({ ...base,
-    deviatesFromDefaultPrivacy: true, tone: 'info',
+    deviatesFromDefaultPrivacy: true, tone: /** @type {const} */ ('info'),
     badge: `Hosted MCP active (${hostedMcpCount})`,
     title: 'Private page, with your hosted assistant switched on',
     securityNote: 'Your data stays encrypted at rest. While your hosted assistant answers you, Tendriller’s servers unlock it in memory only (RAM during OAuth /mcp requests), so for that you trust Tendriller. Turn it off anytime in Page options → Agents & MCP → Hosted MCP.',
   });
+  const open = !privateLog && OPEN_ACCESS[state.access];
+  if (open) return Object.freeze({ ...base,
+    deviatesFromDefaultPrivacy: true, tone: /** @type {const} */ ('warn'),
+    badge: `Public · ${open}`,
+    title: `${open} this page`,
+    securityNote: 'This page is open to everyone and its data isn’t encrypted. Don’t put secrets here.',
+  });
   return Object.freeze({ ...base,
     deviatesFromDefaultPrivacy: !privateLog,
-    tone: privateLog ? 'default' : 'warn',
+    tone: /** @type {'default' | 'warn'} */ (privateLog ? 'default' : 'warn'),
     badge: privateLog ? (state.paranoid ? 'Private · Approval required' : 'Private · E2EE') : 'Unencrypted · Member-gated',
     title: privateLog ? 'Private page, end-to-end encrypted' : 'Members only, but not encrypted',
     securityNote: privateLog
@@ -69,7 +101,14 @@ export function hostedAgentCount(roster) {
  * opt-in Hosted MCP is active. It re-reads on every change the session reports.
  */
 /**
- * @param {{ root?: HTMLElement | null, session?: any, runtime?: any, getHostedMcpCount?: () => number, showDefault?: boolean }} options
+ * @param {{
+ *   root?: HTMLElement | null,
+ *   session?: (GovernedSession & { onChange?: (listener: () => void) => unknown }) | null,
+ *   runtime?: { readonly agents?: { snapshot?(): Parameters<typeof hostedAgentCount>[0], onChange?(listener: () => void): unknown } } | null,
+ *   getHostedMcpCount?: () => number,
+ *   showDefault?: boolean,
+ * }} options
+ * @returns {{ element?: HTMLElement, update: () => unknown, destroy: () => void }}
  */
 export function mountGovernanceBanner({ root, session, runtime = globalThis.window?.tendril, getHostedMcpCount, showDefault = false }) {
   if (!root || !session) return { update() {}, destroy() {} };
@@ -104,8 +143,8 @@ export function mountGovernanceBanner({ root, session, runtime = globalThis.wind
   };
 
   void update();
-  const off = typeof session.onChange === 'function' ? session.onChange(() => { void update(); }) : () => {};
-  const offAgents = typeof runtime?.agents?.onChange === 'function' ? runtime.agents.onChange(() => update()) : () => {};
+  const off = typeof session.onChange === 'function' ? /** @type {() => void} */ (session.onChange(() => { void update(); })) : () => {};
+  const offAgents = typeof runtime?.agents?.onChange === 'function' ? /** @type {() => void} */ (runtime.agents.onChange(() => update())) : () => {};
   return Object.freeze({
     element: el,
     update,

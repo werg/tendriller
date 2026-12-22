@@ -181,7 +181,7 @@ async function serve() {
       log(`Published ${publication.publicationId ?? publication.version ?? 'Desktop'} in ${Date.now() - start} ms. Reload the page.`);
       ready(url);
     } catch (error) {
-      console.error('Redeploy failed. Fix the source and try again.', error.stderr || error.message);
+      console.error('Redeploy failed. Fix the source and try again.', /** @type {import('node:child_process').ExecException} */ (error).stderr || /** @type {Error} */ (error).message);
     }
   }
 }

@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { join } from 'node:path';
 import { changePageLifecycle, listPages, purgeTransitoryRooms, reseedPublication } from '../lib/page-lifecycle.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -13,12 +14,12 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 function restoringWorkspace({ activeAfterMs, agentRunning = true }) {
   let clock = 0;
   const host = {
-    restore: async () => ({ lifecycle: 'restoring', reseed: 'required' }),
-    info: async () => ({ lifecycle: { lifecycle: clock >= activeAfterMs ? 'active' : 'restoring' } }),
+    restore: async () => ({ lifecycle: /** @type {const} */ ('restoring'), reseed: /** @type {const} */ ('required') }),
+    info: async () => ({ lifecycle: { lifecycle: clock >= activeAfterMs ? /** @type {const} */ ('active') : /** @type {const} */ ('restoring') } }),
   };
   return {
-    workspace: { page: async () => ({ id: 'p1', slug: 'notes' }), client: async () => ({ page: () => host }),
-      attachBinding: async () => agentRunning ? { id: 'local-terminal', token: 't' } : null },
+    workspace: /** @type {import('../lib/workspace.mjs').Workspace} */ (fake({ page: async () => ({ id: 'p1', slug: 'notes' }), client: async () => ({ page: () => host }),
+      attachBinding: async () => agentRunning ? { id: 'local-terminal', token: 't' } : null })),
     now: () => clock, pause: async ms => { clock += ms; },
   };
 }
@@ -31,12 +32,12 @@ test('page restore waits for the running agent to re-seed a page that takes 40 s
   const stuck = restoringWorkspace({ activeAfterMs: Infinity });
   const pending = await changePageLifecycle(stuck.workspace, 'restore', 'notes', { now: stuck.now, pause: stuck.pause });
   assert.equal(pending.lifecycle, 'restoring');
-  assert.match(pending.next, /re-seeding/);
+  assert.match(/** @type {{ next: string }} */ (pending).next, /re-seeding/);
   // No agent program: nothing to wait for
   const idle = restoringWorkspace({ activeAfterMs: 0, agentRunning: false });
   const unattended = await changePageLifecycle(idle.workspace, 'restore', 'notes', { now: idle.now, pause: idle.pause });
   assert.equal(unattended.lifecycle, 'restoring');
-  assert.match(unattended.next, /Start tendril agent run/);
+  assert.match(/** @type {{ next: string }} */ (unattended).next, /Start tendril agent run/);
 });
 
 // `tendril page publish` uploads from pages/<slug>/dist/, so a page published that way has no
@@ -76,7 +77,8 @@ test('re-seeding re-sends the page log release from the verified build output', 
 
 test('listPages passes scope=account with --all and purgeTransitoryRooms invokes page.purge_transitory_rooms', async () => {
   const calls = [];
-  const workspace = {
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const workspace = fake({
     pages: async () => [{ id: 'aaaaaaaaaaaa', slug: 'demo' }],
     page: async ref => {
       if (ref === 'demo') return { id: 'aaaaaaaaaaaa', slug: 'demo' };
@@ -104,7 +106,7 @@ test('listPages passes scope=account with --all and purgeTransitoryRooms invokes
         },
       },
     }),
-  };
+  });
 
   const listed = await listPages(workspace, { all: true });
   assert.equal(calls[0][0], 'list');
@@ -118,7 +120,7 @@ test('listPages passes scope=account with --all and purgeTransitoryRooms invokes
   const purgedBySlug = await purgeTransitoryRooms(workspace, 'demo');
   assert.deepEqual(calls[1], ['action', 'page.purge_transitory_rooms', { pageId: 'aaaaaaaaaaaa' }]);
   assert.equal(purgedBySlug.slug, 'demo');
-  assert.deepEqual(purgedBySlug.result.deleted, ['cccccccccccc']);
+  assert.deepEqual(/** @type {{ result: { deleted: string[] } }} */ (/** @type {unknown} */ (purgedBySlug)).result.deleted, ['cccccccccccc']);
 
   const purgedById = await purgeTransitoryRooms(workspace, 'bbbbbbbbbbbb');
   assert.deepEqual(calls[2], ['action', 'page.purge_transitory_rooms', { pageId: 'bbbbbbbbbbbb' }]);

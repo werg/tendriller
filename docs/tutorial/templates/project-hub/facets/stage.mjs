@@ -1,6 +1,7 @@
 // Hot-swappable custom facet canvas inside Project Hub.
 // Agents can update this module (or publish additional facets/*.mjs) to serve rich bespoke
 // interactive visualizations without rebuilding or reloading the page.
+/** @param {HTMLElement} container */
 export function mount(container) {
   const box = document.createElement('div');
   box.style.cssText = 'padding:18px;border-radius:12px;border:1px dashed var(--ds-line-strong);color:var(--ds-muted);font-size:.9rem;line-height:1.5';

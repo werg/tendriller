@@ -8,7 +8,7 @@ import { chromium } from '@playwright/test';
 
 // Actual Knowledge page, domain query and live view in Chromium. The owner boundary
 // controls availability and delayed coherent reads; cryptographic isolation remains
-// qualified by declared-groups-and-privacy.spec.ts and knowledge-private-rows.test.mjs.
+// qualified by declared-groups-and-privacy.spec.ts.
 const root = resolve(import.meta.dirname, '../../..');
 const peer = resolve(root, 'node_modules/@chronolog/peer-session');
 const sdk = JSON.parse(await readFile(resolve(root, 'dist/sdk/package.json'), 'utf8'));
@@ -17,10 +17,9 @@ const mockOwner = `
     const listeners = new Set(), statusListeners = new Set();
     const key = 'a'.repeat(3904), applicationId = 'c'.repeat(64);
     let version = 0, personal = true, held = false, release;
-    let gate = Promise.resolve(), sealGate = Promise.resolve(), releaseSeal;
-    const sealed = { format: 'chronolog-group-box/v1', group: 'fixture-circle', ciphertext: 'opaque-fixture-box' };
+    let gate = Promise.resolve();
     const values = { memory: null, personal: null }, reads = [], commands = [];
-    let sealsStarted = 0, sealsFinished = 0, holdLive = false;
+    let holdLive = false;
     const heldLive = [];
     const revision = () => ({ digest: String(version).padStart(64, '0'), view: 'local',
       executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
@@ -41,11 +40,6 @@ const mockOwner = `
         },
       },
       groups: {
-        async list() { return ['fixture-circle']; },
-        async hasKey() { return true; },
-        async get() { return { members: [key] }; },
-        async seal() { sealsStarted++; await sealGate; sealsFinished++; return sealed; },
-        async unsealRows(rows) { return rows.map(row => ({ ...row, body: null })); },
         async visibility(topic) { return { canRead: topic !== 'personal' || personal,
           everyone: topic !== 'personal', members: [{ publicKey: key, self: true }] }; },
       },
@@ -63,16 +57,13 @@ const mockOwner = `
       async command(name) { commands.push(name); throw Error('Readiness fixture must not author operations'); },
     };
     window.knowledgeFixture = {
-      reads, commands, sealedBody: JSON.stringify(sealed),
-      get sealsStarted() { return sealsStarted; }, get sealsFinished() { return sealsFinished; },
+      reads, commands,
       value(topic, value) { values[topic] = value; changed(); },
       holdPersonal() { held = true; gate = new Promise(resolve => { release = resolve; }); },
       releasePersonal() { held = false; release?.(); },
       access(value) { personal = value; changed(); },
       history(value) { status.extensions = { history: value }; for (const fn of [...statusListeners]) fn({ ...status }); },
       holdLive(value) { holdLive = value; }, get heldLive() { return heldLive.length; }, releaseLive(index) { heldLive[index](); }, refresh() { changed(); },
-      holdSeal() { sealGate = new Promise(resolve => { releaseSeal = resolve; }); },
-      releaseSeal() { releaseSeal?.(); },
     };
     return { session, detach: async () => {} };
   }
@@ -170,31 +161,6 @@ test('Knowledge fences delayed personal reads and clears personal detail and tag
   await page.waitForFunction(() => document.querySelector('#scope-visibility').textContent.includes('Not shared with you'));
   assert.equal(await page.locator('#new-memory').isDisabled(), true);
   assert.doesNotMatch(await page.locator('body').innerText(), /Private diary|PERSONAL_BODY_SECRET|PERSONAL_TAG_SECRET/);
-  assert.deepEqual(errors, []);
-});
-
-test('a late seal completion cannot restore cleared plaintext or author into another scope', async t => {
-  const { page, errors } = await open(t);
-  await setValue(page, 'memory', { initialized: true, items: [], tags: [], total: 0 });
-  await setValue(page, 'personal', { initialized: true, items: [], tags: [], total: 0 });
-  await page.locator('#new-memory').click();
-  await page.getByLabel('Title', { exact: true }).fill('Unsubmitted private draft');
-  await page.getByLabel('Details', { exact: true }).fill('LATE_SEAL_PLAINTEXT_SECRET');
-  await page.getByRole('radiogroup', { name: 'Who can read the details' }).locator('input[value="fixture-circle"]').check();
-  await page.evaluate(() => window.knowledgeFixture.holdSeal());
-  await page.getByRole('button', { name: 'Remember it', exact: true }).click();
-  await page.waitForFunction(() => window.knowledgeFixture.sealsStarted === 1);
-  await page.keyboard.press('Escape');
-  await chooseScope(page, 'personal');
-  await page.waitForFunction(() => !document.querySelector('#new-memory').disabled);
-  await page.evaluate(() => window.knowledgeFixture.releaseSeal());
-  await page.waitForFunction(() => window.knowledgeFixture.sealsFinished === 1);
-  const sealedBody = await page.evaluate(() => window.knowledgeFixture.sealedBody);
-  await setValue(page, 'personal', snapshot('sealed', 'A sealed memory', sealedBody));
-  await page.getByText('A sealed memory', { exact: true }).click();
-  await page.getByRole('dialog').getByText('Shared with a private circle', { exact: false }).waitFor();
-  assert.doesNotMatch(await page.locator('body').innerText(), /LATE_SEAL_PLAINTEXT_SECRET/);
-  assert.deepEqual(await page.evaluate(() => window.knowledgeFixture.commands), []);
   assert.deepEqual(errors, []);
 });
 

@@ -20,13 +20,43 @@
 // session apart (`members`). A call addresses the session in it, not the device; a tab does not
 // see its sibling in either list.
 
+/** @typedef {import('@chronolog/peer-session/log-service').LogApplicationSession['presence']} LogPresence Chronolog's own presence. */
+/** @typedef {ReturnType<LogPresence['list']>[number]} LogPresenceEntry One device's latest presence, as Chronolog's `app.presence` lists it. */
+/** @typedef {ReturnType<LogPresence['members']>[number]} LogPresenceMember One session's latest presence (a device's tabs and processes each publish their own). */
+/** @typedef {typeof PRESENCE_SECTIONS[number]} PresenceSection */
+/**
+ * The page's one presence (`session.presence` of a page session): this device's state in sections.
+ * @typedef {object} PagePresence
+ * @property {boolean} available
+ * @property {string} self This device's key.
+ * @property {number | null} ttlMs
+ * @property {(section: PresenceSection, value: unknown) => Promise<void>} set Replace this device's `section` (null removes it) and publish the merged state.
+ * @property {(name: PresenceSection) => unknown} section This device's own section, as last set here.
+ * @property {(section: PresenceSection, value: unknown) => boolean} fits Whether this device's state stays within 1 KiB with `section` set to `value`.
+ * @property {() => readonly LogPresenceEntry[]} entries Every other device's latest unexpired presence (offline ones until they expire).
+ * @property {() => readonly LogPresenceEntry[]} online Online devices other than this one.
+ * @property {(device: string) => LogPresenceEntry | undefined} get
+ * @property {() => readonly LogPresenceMember[]} members Each online session of the other devices: what a call or a transfer
+ *   addresses (its `session`). A view shows a device once (`entries`, whose state is the device's latest session's).
+ * @property {(listener: (entries: readonly LogPresenceEntry[]) => void) => () => void} onChange
+ */
+/**
+ * What `pagePresence` reads of a session: a log application session, its port client, or a page session.
+ * @typedef {{ readonly presence?: unknown, readonly publicKeyHex?: unknown, readonly identity?: { readonly publicKey?: unknown } | null }} PresenceSession
+ */
+
 export const PRESENCE_SECTIONS = Object.freeze(['who', 'activity', 'call', 'agent']);
 /** Chronolog's bound on one device's presence state, in bytes of its JSON. */
 export const MAX_PRESENCE_STATE_BYTES = 1024;
 
+/** @type {WeakMap<object, PagePresence>} */
 const instances = new WeakMap();
-const presenceError = (code, message) => Object.assign(Error(message), { code });
+const presenceError = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 // A log application session names its key `publicKeyHex` (its `identity.publicKey` is bytes); a page session `identity.publicKey`
+/**
+ * @param {PresenceSession | null | undefined} session
+ * @returns {string}
+ */
 const selfOf = session => typeof session?.publicKeyHex === 'string' ? session.publicKeyHex
   : typeof session?.identity?.publicKey === 'string' ? session.identity.publicKey : '';
 
@@ -35,11 +65,14 @@ const selfOf = session => typeof session?.publicKeyHex === 'string' ? session.pu
  * `set(section, value)` replaces this device's section (null removes it) and publishes the merged
  * state; `entries()`/`online()` are the other devices; `onChange(fn)` hears every change.
  * Without `session.presence` it is unavailable: the lists stay empty and `set` refuses.
+ * @param {PresenceSession | null | undefined} session
+ * @returns {PagePresence}
  */
 export function pagePresence(session) {
-  const source = session?.presence;
+  // Chronolog's own presence, complete in a log session, without `start` and `ttlMs` in its port client
+  const source = /** @type {(import('@chronolog/peer-session/log-service').RemoteLogApplication['presence'] & Partial<LogPresence>) | null | undefined} */ (session?.presence);
   // Already the page's presence (a page session wrapped again)
-  if (typeof source?.section === 'function') return source;
+  if (source && 'section' in source && typeof source.section === 'function') return /** @type {PagePresence} */ (/** @type {unknown} */ (source));
   if (!source || typeof source.set !== 'function' || typeof source.list !== 'function') {
     return Object.freeze({
       available: false, self: selfOf(session), ttlMs: null,
@@ -50,18 +83,22 @@ export function pagePresence(session) {
   const existing = instances.get(source);
   if (existing) return existing;
   const hasOwnerState = 'state' in source;
+  /** @param {unknown} value @returns {value is Record<string, unknown>} */
   const isPlainState = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  /** @type {Map<string, unknown>} */
   const sections = new Map();
-  let publishing = null;
+  let /** @type {Promise<void> | null} */ publishing = null;
   // When `source` exposes this device's live owner state (`LogPresenceApi.state` or attached
   // `RemoteLogApplicationSession.presence.state`), merge sections published by other processes
   // sharing the same native owner (such as an attached chat consumer announcing `agent`).
   const currentSections = () => {
+    /** @type {Map<string, unknown>} */
     const merged = new Map();
-    if (hasOwnerState && isPlainState(source.state)) {
+    const held = hasOwnerState ? source.state : null;
+    if (isPlainState(held)) {
       for (const name of PRESENCE_SECTIONS) {
-        if (Object.hasOwn(source.state, name) && source.state[name] !== null && source.state[name] !== undefined) {
-          merged.set(name, source.state[name]);
+        if (Object.hasOwn(held, name) && held[name] !== null && held[name] !== undefined) {
+          merged.set(name, held[name]);
         }
       }
     }
@@ -72,7 +109,7 @@ export function pagePresence(session) {
     return merged;
   };
   const state = (map = currentSections()) => map.size ? Object.fromEntries([...map].sort(([a], [b]) => a < b ? -1 : 1)) : null;
-  const bytesWith = (section, value) => {
+  const bytesWith = (/** @type {PresenceSection} */ section, /** @type {unknown} */ value) => {
     const next = currentSections();
     if (value === null || value === undefined) next.delete(section); else next.set(section, value);
     return new TextEncoder().encode(JSON.stringify(state(next))).byteLength;
@@ -97,11 +134,12 @@ export function pagePresence(session) {
     return publishing;
   };
   const self = selfOf(session);
+  /** @type {PagePresence} */
   const presence = Object.freeze({
     available: true,
     self,
     get ttlMs() { return source.ttlMs ?? null; },
-    /** Replace this device's `section` (null removes it) and publish. */
+    /** Replace this device's `section` (null removes it) and publish. @type {PagePresence['set']} */
     set(section, value) {
       if (!PRESENCE_SECTIONS.includes(section)) return Promise.reject(presenceError('PRESENCE_SECTION_UNKNOWN', `Unknown presence section "${section}"`));
       const bytes = bytesWith(section, value);
@@ -112,17 +150,17 @@ export function pagePresence(session) {
       return publish();
     },
     /** Whether this device's state would stay within Chronolog's 1 KiB with `section` set to `value`. */
-    fits: (section, value) => PRESENCE_SECTIONS.includes(section) && bytesWith(section, value) <= MAX_PRESENCE_STATE_BYTES,
+    fits: (/** @type {PresenceSection} */ section, /** @type {unknown} */ value) => PRESENCE_SECTIONS.includes(section) && bytesWith(section, value) <= MAX_PRESENCE_STATE_BYTES,
     /** This device's own section, as last set here or by another process sharing this owner. */
-    section: name => currentSections().get(name) ?? null,
+    section: (/** @type {PresenceSection} */ name) => currentSections().get(name) ?? null,
     /** Every other device's latest unexpired presence (offline ones until they expire). */
     entries: () => source.list().filter(entry => entry.device !== self),
     /** Online devices other than this one. */
     online: () => source.list().filter(entry => entry.online && entry.device !== self),
-    get: device => source.get?.(device),
+    get: (/** @type {string} */ device) => source.get?.(device),
     /** Each online session of the other devices (Chronolog's `presence.members()`). */
     members: () => source.members().filter(entry => entry.online && entry.device !== self),
-    onChange(listener) {
+    onChange(/** @type {Parameters<PagePresence['onChange']>[0]} */ listener) {
       // Listening takes part: this device publishes (an empty state at least) and hears the others
       source.start?.();
       return source.onChange(() => { try { listener(presence.entries()); } catch { /* A listener's failure is its own */ } });

@@ -6,22 +6,43 @@ import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 
 const executeFile = promisify(execFile);
-const failure = (code, message) => Object.assign(Error(message), { code });
+const failure = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 const MAX_FRAME = 1024 * 1024;
 
 /**
- * @param {{ remote: string, cwd: string, remoteAuthTokenEnv?: string, timeoutMs?: number, signal?: AbortSignal, execute?: (...args: any[]) => Promise<any>, WebSocketImpl?: any }} options
+ * The part of a `ws` socket this client uses.
+ * @typedef {object} CodexSocket
+ * @property {(event: string, listener: (data: Buffer) => void) => void} on
+ * @property {(event: string, listener: () => void) => void} once
+ * @property {(event: string, listener: () => void) => void} removeListener
+ * @property {(data: string) => void} send
+ * @property {() => void} terminate
+ */
+/** @typedef {{ maxPayload: number, handshakeTimeout: number, perMessageDeflate: boolean, createConnection?: () => import('node:net').Socket, headers?: Record<string, string> }} SocketSettings */
+/** @typedef {new (address: string, settings: SocketSettings) => CodexSocket} CodexSocketClass */
+/** @typedef {(file: string, args: string[], options: { cwd: string, shell: boolean, timeout: number, maxBuffer: number, signal?: AbortSignal }) => Promise<{ stdout: string | Buffer }>} Execute */
+/** @typedef {{ resolve: (result: unknown) => void, reject: (error: unknown) => void, timer: ReturnType<typeof setTimeout> }} Waiter */
+/**
+ * `request` rejects with a coded error (`CODEX_RPC_*`); after one, every later request rejects with it.
+ * @typedef {{ request: (method: string, params?: unknown) => Promise<unknown>, close: () => Promise<void> }} CodexRpc
+ */
+
+/**
+ * @param {{ remote: string, cwd: string, remoteAuthTokenEnv?: string, timeoutMs?: number, signal?: AbortSignal, execute?: Execute, WebSocketImpl?: CodexSocketClass }} options
+ * @returns {Promise<CodexRpc>}
  */
 export async function openCodexRpc({ remote, cwd, remoteAuthTokenEnv, timeoutMs = 30_000,
   signal, execute = executeFile, WebSocketImpl }) {
   signal?.throwIfAborted();
   let WebSocket = WebSocketImpl;
   if (!WebSocket) {
-    try { WebSocket = (await import('ws')).WebSocket; }
+    // @types/ws is not installed
+    try { WebSocket = /** @type {{ WebSocket: CodexSocketClass }} */ (/** @type {unknown} */ (await import(/** @type {string} */ ('ws')))).WebSocket; }
     catch {
       throw failure('CODEX_RPC_WS_REQUIRED', 'Codex App Server RPC requires the optional ws package (npm install --save-exact ws@8.21.0).');
     }
   }
+  /** @type {SocketSettings} */
   const settings = { maxPayload: MAX_FRAME, handshakeTimeout: timeoutMs, perMessageDeflate: false };
   let address = remote;
   if (remote.startsWith('unix://')) {
@@ -33,7 +54,7 @@ export async function openCodexRpc({ remote, cwd, remoteAuthTokenEnv, timeoutMs 
         cwd, shell: false, timeout: timeoutMs, maxBuffer: 64 * 1024, ...(signal ? { signal } : {}),
       });
       let daemon;
-      try { daemon = JSON.parse(result.stdout); } catch { /* fail closed below */ }
+      try { daemon = JSON.parse(String(result.stdout)); } catch { /* fail closed below */ }
       if (daemon?.status !== 'running') throw failure('CODEX_RPC_DAEMON_UNAVAILABLE', 'The selected Codex daemon is not confirmed running.');
       path = daemon.socketPath;
     }
@@ -62,9 +83,12 @@ export async function openCodexRpc({ remote, cwd, remoteAuthTokenEnv, timeoutMs 
   }
   signal?.throwIfAborted();
   const socket = new WebSocket(address, settings);
-  let ended, serial = 0;
+  /** @type {unknown} */
+  let ended;
+  let serial = 0;
+  /** @type {Map<unknown, Waiter>} */
   const pending = new Map();
-  const end = error => {
+  const end = (/** @type {unknown} */ error) => {
     if (ended) return;
     ended = error;
     for (const waiter of pending.values()) { clearTimeout(waiter.timer); waiter.reject(error); }
@@ -89,14 +113,14 @@ export async function openCodexRpc({ remote, cwd, remoteAuthTokenEnv, timeoutMs 
   });
   socket.on('error', () => end(failure('CODEX_RPC_TRANSPORT', 'The selected Codex endpoint could not be reached.')));
   socket.on('close', () => end(failure('CODEX_RPC_TRANSPORT', 'The selected Codex endpoint disconnected.')));
-  const abort = () => end(signal.reason);
+  const abort = () => end(signal?.reason);
   signal?.addEventListener('abort', abort, { once: true });
   const close = async () => {
     signal?.removeEventListener('abort', abort);
     end(failure('CODEX_RPC_CLOSED', 'Codex protocol connection closed.'));
     socket.terminate();
   };
-  const request = (method, params) => {
+  const request = (/** @type {string} */ method, /** @type {unknown} */ params) => {
     if (ended) return Promise.reject(ended);
     return new Promise((resolve, reject) => {
       const id = ++serial;
@@ -107,9 +131,10 @@ export async function openCodexRpc({ remote, cwd, remoteAuthTokenEnv, timeoutMs 
     });
   };
   try {
-    await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+    await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
       let timer;
-      const onAbort = () => { clean(); reject(signal.reason); };
+      const onAbort = () => { clean(); reject(signal?.reason); };
       const onError = () => { clean(); reject(failure('CODEX_RPC_TRANSPORT', 'Could not open the selected Codex endpoint.')); };
       const onOpen = () => { clean(); resolve(); };
       const clean = () => {
@@ -120,7 +145,7 @@ export async function openCodexRpc({ remote, cwd, remoteAuthTokenEnv, timeoutMs 
       signal?.addEventListener('abort', onAbort, { once: true });
       timer = setTimeout(onError, timeoutMs);
       if (signal?.aborted) onAbort();
-    });
+    }));
     signal?.throwIfAborted();
     if (ended) throw ended;
     await request('initialize', { clientInfo: { name: 'tendriller-codex-bridge', version: '1' },

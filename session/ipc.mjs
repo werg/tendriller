@@ -9,13 +9,32 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const fail = (code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
-const sha256 = value => createHash('sha256').update(value).digest('hex');
+/** @typedef {import('node:net').Socket} Socket */
+/** @typedef {import('node:net').Server} Server */
+/** @typedef {import('./log-primitives.mjs').Caught} Caught */
+/**
+ * What `endpoint.json` records: a socket or pipe address, or a loopback port with its token.
+ * @typedef {{ readonly version: 1, readonly pid?: number } & (
+ *   | { readonly transport: 'unix-socket' | 'windows-named-pipe', readonly address: string, readonly host?: undefined, readonly port?: undefined, readonly token?: undefined }
+ *   | { readonly transport: 'loopback-tcp', readonly host: '127.0.0.1', readonly port: number, readonly token: string, readonly address?: undefined }
+ * )} LocalIpcDescriptor
+ */
+/**
+ * @typedef {object} LocalIpcListener
+ * @property {Server} server
+ * @property {Readonly<LocalIpcDescriptor>} descriptor
+ * @property {(presented: unknown) => boolean} verifyLoopbackToken
+ * @property {() => Promise<void>} close
+ */
+
+const fail = (/** @type {string} */ code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+const sha256 = (/** @type {string} */ value) => createHash('sha256').update(value).digest('hex');
 
 export function isWindows() {
   return process.platform === 'win32';
 }
 
+/** @param {string} root */
 export function resolveUnixSocketPath(root) {
   const canonical = resolve(root);
   const direct = join(canonical, 'owner.sock');
@@ -24,10 +43,16 @@ export function resolveUnixSocketPath(root) {
   return join(runtimeBase, `td-${sha256(canonical).slice(0, 24)}.sock`);
 }
 
+/** @param {string} root */
 export function resolveWindowsPipePath(root) {
   return `\\\\.\\pipe\\tendriller-${sha256(resolve(root)).slice(0, 32)}`;
 }
 
+/**
+ * @param {string} root
+ * @param {string} name
+ * @param {unknown} data
+ */
 export async function writePrivateJsonAtomic(root, name, data) {
   const temporary = join(root, `.pending-${randomUUID()}.json`);
   const target = join(root, name);
@@ -50,6 +75,13 @@ export async function writePrivateJsonAtomic(root, name, data) {
   }
 }
 
+/**
+ * The JSON of one of this user's private files, or null when there is none.
+ * @param {string} root
+ * @param {string} name
+ * @param {number} [maxBytes]
+ * @returns {Promise<unknown>}
+ */
 export async function readPrivateJson(root, name, maxBytes = 131_072) {
   const path = join(root, name);
   try {
@@ -61,11 +93,15 @@ export async function readPrivateJson(root, name, maxBytes = 131_072) {
     if (stat.size > maxBytes) throw fail('IPC_METADATA_LIMIT', `Metadata exceeds limit: ${path}`);
     return JSON.parse(await readFile(path, 'utf8'));
   } catch (error) {
-    if (error.code === 'ENOENT') return null;
+    if (/** @type {Caught} */ (error)?.code === 'ENOENT') return null;
     throw error;
   }
 }
 
+/**
+ * @param {string} path
+ * @param {boolean} [create]
+ */
 export async function ensurePrivateDirectory(path, create = false) {
   const canonical = resolve(path);
   if (create) await mkdir(canonical, { recursive: true, mode: 0o700 });
@@ -82,8 +118,13 @@ export async function ensurePrivateDirectory(path, create = false) {
 /**
  * Listen on the best available cross-platform local IPC transport:
  * Unix domain socket (Linux/macOS), Windows named pipe (win32), or loopback TCP with 256-bit token fallback.
+ * @param {string} root
+ * @param {(socket: Socket) => void} onConnection
+ * @param {{ readonly preferredTransport?: 'auto' | 'loopback-tcp', readonly fence?: { readonly held: boolean } }} [options]
+ *   `fence`: the held Chronolog `openExclusiveSqliteFence` owner fence; listening without it throws `OWNER_FENCE_REQUIRED`.
+ * @returns {Promise<Readonly<LocalIpcListener>>}
  */
-export async function listenLocalIpc(root, onConnection, /** @type {{ preferredTransport?: string, fence?: any }} */ { preferredTransport = 'auto', fence } = {}) {
+export async function listenLocalIpc(root, onConnection, { preferredTransport = 'auto', fence } = {}) {
   // Only the holder of the exclusive SQLite owner fence may bind (and replace a stale socket).
   if (!fence?.held) throw fail('OWNER_FENCE_REQUIRED', 'Hold the exclusive owner fence (openExclusiveSqliteFence) before listening.');
   const transportOrder = preferredTransport === 'loopback-tcp'
@@ -94,9 +135,9 @@ export async function listenLocalIpc(root, onConnection, /** @type {{ preferredT
 
   let lastError;
   for (const kind of transportOrder) {
-    let server, boundAddress;
+    let /** @type {Server} */ server, /** @type {string | undefined} */ boundAddress;
     const cleanup = async () => {
-      if (server?.listening) await new Promise((/** @type {(value?: any) => void} */ done) => server.close(() => done()));
+      if (server?.listening) await new Promise((/** @type {(value: void) => void} */ done) => server.close(() => done()));
       if (boundAddress) await unlink(boundAddress).catch(() => {});
     };
     if (kind === 'unix-socket') {
@@ -105,7 +146,7 @@ export async function listenLocalIpc(root, onConnection, /** @type {{ preferredT
         const st = await lstat(address).catch(() => null);
         if (st?.isSocket() && fence.held) await unlink(address).catch(() => {});
         server = createServer(onConnection);
-        await new Promise((/** @type {(value?: any) => void} */ resolvePromise, reject) => {
+        await new Promise((/** @type {(value: void) => void} */ resolvePromise, reject) => {
           server.once('error', reject);
           server.listen(address, () => { server.removeListener('error', reject); resolvePromise(); });
         });
@@ -118,7 +159,7 @@ export async function listenLocalIpc(root, onConnection, /** @type {{ preferredT
           descriptor,
           verifyLoopbackToken: () => true,
           async close() {
-            await new Promise((/** @type {(value?: any) => void} */ done) => server.close(() => done()));
+            await new Promise((/** @type {(value: void) => void} */ done) => server.close(() => done()));
             await unlink(address).catch(() => {});
             await unlink(join(root, 'endpoint.json')).catch(() => {});
           },
@@ -131,7 +172,7 @@ export async function listenLocalIpc(root, onConnection, /** @type {{ preferredT
       const address = resolveWindowsPipePath(root);
       try {
         server = createServer(onConnection);
-        await new Promise((/** @type {(value?: any) => void} */ resolvePromise, reject) => {
+        await new Promise((/** @type {(value: void) => void} */ resolvePromise, reject) => {
           server.once('error', reject);
           server.listen(address, () => { server.removeListener('error', reject); resolvePromise(); });
         });
@@ -142,7 +183,7 @@ export async function listenLocalIpc(root, onConnection, /** @type {{ preferredT
           descriptor,
           verifyLoopbackToken: () => true,
           async close() {
-            await new Promise((/** @type {(value?: any) => void} */ done) => server.close(() => done()));
+            await new Promise((/** @type {(value: void) => void} */ done) => server.close(() => done()));
             await unlink(join(root, 'endpoint.json')).catch(() => {});
           },
         });
@@ -155,7 +196,7 @@ export async function listenLocalIpc(root, onConnection, /** @type {{ preferredT
         const loopbackToken = randomBytes(32).toString('hex');
         const expectedBuf = Buffer.from(loopbackToken, 'hex');
         server = createServer(onConnection);
-        await new Promise((/** @type {(value?: any) => void} */ resolvePromise, reject) => {
+        await new Promise((/** @type {(value: void) => void} */ resolvePromise, reject) => {
           server.once('error', reject);
           server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolvePromise(); });
         });
@@ -171,7 +212,7 @@ export async function listenLocalIpc(root, onConnection, /** @type {{ preferredT
             return timingSafeEqual(expectedBuf, Buffer.from(presented, 'hex'));
           },
           async close() {
-            await new Promise((/** @type {(value?: any) => void} */ done) => server.close(() => done()));
+            await new Promise((/** @type {(value: void) => void} */ done) => server.close(() => done()));
             await unlink(join(root, 'endpoint.json')).catch(() => {});
           },
         });
@@ -186,10 +227,12 @@ export async function listenLocalIpc(root, onConnection, /** @type {{ preferredT
 
 /**
  * Connect to the active local IPC endpoint recorded in `endpoint.json`.
+ * @param {string} root
+ * @returns {Promise<{ readonly socket: Socket, readonly descriptor: LocalIpcDescriptor }>}
  */
 export async function connectLocalIpc(root) {
   const canonical = await ensurePrivateDirectory(root, false);
-  const descriptor = await readPrivateJson(canonical, 'endpoint.json');
+  const descriptor = /** @type {LocalIpcDescriptor | null} */ (await readPrivateJson(canonical, 'endpoint.json'));
   if (!descriptor) throw fail('OWNER_UNREACHABLE', 'No local IPC endpoint is recorded; start the agent program first.');
   const socket = descriptor.transport === 'loopback-tcp'
     ? createConnection({ host: '127.0.0.1', port: descriptor.port })

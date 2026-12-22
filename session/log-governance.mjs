@@ -10,9 +10,22 @@
 import { isQuorumRequired } from './log-primitives.mjs';
 import { registersOf } from './log-grants.mjs';
 
-const refused = (code, message) => Object.assign(Error(message), { code });
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
+/** @typedef {Awaited<ReturnType<LogApplicationSession['propose']>>} LogProposalResult */
+/** @typedef {NonNullable<LogApplicationSession['quorum']>} GatedQuorum */
+/** @typedef {Omit<GatedQuorum, 'gated'>} QuorumConfig A quorum as the page states it: Chronolog gates `govern` when it names no `gated`. */
+/** @typedef {{ name?: (key: string) => string }} DescribeOptions How the reader names a device's key. */
+/** @typedef {{ threshold?: number | string, roles?: readonly string[], accounts?: readonly string[] }} QuorumInput What the quorum settings form gives (`quorumConfig`). */
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 
-/** Run `change()`; on a log whose quorum must approve it, propose it instead. Returns `{ applied }` or `{ proposed: { proposalId, applied } }`. */
+/**
+ * Run `change()`; on a log whose quorum must approve it, propose it instead. Returns `{ applied }` or `{ proposed: { proposalId, applied } }`.
+ * @template T
+ * @param {LogApplicationSession} app
+ * @param {() => T | Promise<T>} change
+ * @returns {Promise<{ applied: true, value: T } | { applied: false, proposed: LogProposalResult }>}
+ */
 export async function governed(app, change) {
   try {
     return { applied: true, value: await change() };
@@ -22,25 +35,33 @@ export async function governed(app, change) {
   }
 }
 
+/** @type {Readonly<Record<string, string>>} */
 const roleWord = { owner: 'owner', admin: 'administrator', courier: 'key courier', writer: 'writer', reader: 'reader' };
-const short = key => (typeof key === 'string' ? `${key.slice(0, 8)}…` : 'a device');
+const short = (/** @type {unknown} */ key) => (typeof key === 'string' ? `${key.slice(0, 8)}…` : 'a device');
 
 /**
  * Plain sentences for a proposal's assertions: a role moved from one to another (a grant and the
  * revokes `setGrant` pairs with it) reads as one change.
+ * @param {readonly AuthorityAssertion[]} assertions
+ * @param {DescribeOptions} [options]
  */
 export function describeAssertions(assertions, options) {
-  const granted = new Set(assertions.filter(a => a?.relation === 'grant').map(a => `${a.subject} ${a.target}`));
+  const granted = new Set(assertions.flatMap(a => (a?.relation === 'grant' ? [`${a.subject} ${a.target}`] : [])));
   return assertions.filter(a => !(a?.relation === 'revoke_grant' && granted.has(`${a.subject} ${a.target}`))).map(a => describeAssertion(a, options));
 }
 
-/** One plain sentence for a proposed assertion (the panel shows the exact assertions under Technical details). */
+/**
+ * One plain sentence for a proposed assertion (the panel shows the exact assertions under Technical details).
+ * @param {AuthorityAssertion} a
+ * @param {DescribeOptions} [options]
+ * @returns {string}
+ */
 export function describeAssertion(a, { name = key => short(key) } = {}) {
-  const role = r => roleWord[r] ?? r;
-  const subject = x => (x === '@anyone' ? 'anyone' : x === '@signed-in' ? 'signed-in accounts the page names no other way'
+  const role = (/** @type {string} */ r) => roleWord[r] ?? r;
+  const subject = (/** @type {string} */ x) => (x === '@anyone' ? 'anyone' : x === '@signed-in' ? 'signed-in accounts the page names no other way'
     : x?.startsWith('acct:') ? x.slice(5) : x?.startsWith('keyring:') ? `the ${x.slice(8)} keyrings` : x?.startsWith('org:') ? `members of ${x.slice(4)}`
       : x?.startsWith('grp:') ? `group ${x.slice(4)}` : x?.startsWith('pid:') ? `device ${x.slice(4, 12)}…` : x);
-  const where = t => (t === 'page' ? '' : t?.startsWith('keys:') ? ' on a key group' : t?.startsWith('topic:') ? ` on ${t.slice(6)}` : t?.startsWith('domain:') ? ` in ${t.slice(7)}` : ` on ${t}`);
+  const where = (/** @type {string} */ t) => (t === 'page' ? '' : t?.startsWith('keys:') ? ' on a key group' : t?.startsWith('topic:') ? ` on ${t.slice(6)}` : t?.startsWith('domain:') ? ` in ${t.slice(7)}` : ` on ${t}`);
   switch (a?.relation) {
     case 'admit': return `Let ${a.accountId ?? (a.keyringScope ? `a ${a.keyringScope} keyring` : name(a.principalHex))} in`;
     case 'revoke_device': return `Remove ${name(a.principalHex)}`;
@@ -62,7 +83,7 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'seal': return `Seal ${a.action ?? 'a setting'} for good`;
     case 'delegate': {
       const whose = a.alias === 'home' ? "Home's" : `${a.alias}'s`;
-      return a.delegation === null ? `Stop following ${whose} list of people` : `Let ${whose} list give roles up to ${role(a.delegation?.max)}`;
+      return a.delegation === null ? `Stop following ${whose} list of people` : `Let ${whose} list give roles up to ${role(a.delegation.max)}`;
     }
     default: return `Change ${a?.relation ?? 'governance'}`;
   }
@@ -78,7 +99,8 @@ const HOLDERS_OF_ROLE = { owner: 'holders:govern', admin: 'holders:admit' };
  * of the administrators (`roles: ['admin']`), or of the named `accounts` (the members of
  * `grp:approvers`). Changes that need `govern` wait for it. Returns `{ quorum, members }`:
  * `members`, the accounts `grp:approvers` must hold (null: the quorum counts by role).
- * @param {{ threshold?: any, roles?: any[], accounts?: any[] }} [options]
+ * @param {QuorumInput} [options]
+ * @returns {{ quorum: QuorumConfig, members: string[] | null }}
  */
 export function quorumConfig({ threshold, roles = ['owner'], accounts = [] } = {}) {
   const n = Number(threshold);
@@ -95,10 +117,14 @@ export function quorumConfig({ threshold, roles = ['owner'], accounts = [] } = {
  * Put the page under `input`'s quorum (`quorumConfig`), or lift it (`null`): `grp:approvers` is
  * brought in step with the named accounts in the same fact. Under a quorum the change is proposed
  * (resolves the proposal); otherwise an owner's device applies it (resolves null).
+ * @param {LogApplicationSession} app
+ * @param {QuorumInput | null} input
+ * @returns {Promise<LogProposalResult | null>}
  */
 export async function setPageQuorum(app, input) {
+  /** @type {AuthorityAssertion[]} */
   const assertions = [];
-  let quorum = null;
+  let /** @type {QuorumConfig | null} */ quorum = null;
   if (input !== null) {
     const config = quorumConfig(input);
     quorum = config.quorum;
@@ -110,14 +136,17 @@ export async function setPageQuorum(app, input) {
       for (const member of [...held].sort()) if (!want.has(member)) assertions.push({ relation: 'group_member', group: APPROVERS_GROUP, member, remove: true });
     }
   }
-  assertions.push({ relation: 'quorum', quorum });
+  assertions.push({ relation: 'quorum', quorum: /** @type {GatedQuorum | null} */ (quorum) });
   if (app.quorum) return app.propose(assertions);
   const res = await app.session.submitAuthority(assertions);
-  if (!res.ok) throw refused(res.code ?? 'QUORUM_REFUSED', `The quorum was refused: ${res.code}`);
+  if (res.ok !== true) throw refused(res.code ?? 'QUORUM_REFUSED', `The quorum was refused: ${res.code}`);
   return null;
 }
 
-/** `governance.*`: the log's quorum, its proposals, and endorsing or withdrawing them. */
+/**
+ * `governance.*`: the log's quorum, its proposals, and endorsing or withdrawing them.
+ * @param {LogApplicationSession} app
+ */
 export function governanceExtensions(app) {
   // This device approves under the quorum as the account the log binds its key to, or as its key
   const approves = () => {
@@ -142,13 +171,13 @@ export function governanceExtensions(app) {
     methods: {
       'governance.state': async () => { await app.sync().catch(() => {}); return state(); },
       /** Require `threshold` approvals (`{ threshold, roles?, accounts? }`), or lift the quorum (`null`). */
-      'governance.setQuorum': async input => {
+      'governance.setQuorum': async (/** @type {QuorumInput | null} */ input) => {
         const result = await setPageQuorum(app, input);
         return { proposed: result ?? null, state: state() };
       },
-      'governance.endorse': async proposalId => ({ result: await app.endorse(proposalId), state: state() }),
-      'governance.withdraw': async proposalId => { await app.withdrawProposal(proposalId); return state(); },
+      'governance.endorse': async (/** @type {string} */ proposalId) => ({ result: await app.endorse(proposalId), state: state() }),
+      'governance.withdraw': async (/** @type {string} */ proposalId) => { await app.withdrawProposal(proposalId); return state(); },
     },
-    access: { 'governance.state': 'read', 'governance.setQuorum': 'write', 'governance.endorse': 'write', 'governance.withdraw': 'write' },
+    access: /** @type {import('./log-primitives.mjs').OwnerAccess} */ ({ 'governance.state': 'read', 'governance.setQuorum': 'write', 'governance.endorse': 'write', 'governance.withdraw': 'write' }),
   };
 }

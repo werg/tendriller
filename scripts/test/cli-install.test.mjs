@@ -96,7 +96,7 @@ test('install.sh installs the verified binary for this platform and links git-re
 });
 
 test('install.sh installs nothing when the asset does not match SHA256SUMS or is not listed', { skip: !posix && `needs sh, curl, tar and sha256sum on a supported platform (${platform})` }, async t => {
-  for (const [sums, message] of /** @type {[(file: string, asset: any) => string, RegExp][]} */ ([
+  for (const [sums, message] of /** @type {[(file: string, asset: { sha256: string, size: number, url: string, file: string }) => string, RegExp][]} */ ([
     [(file) => `${'1'.repeat(64)}  ${file}\n`, /has SHA-256 [a-f0-9]{64}, but SHA256SUMS lists 1{64}; nothing was installed/],
     [() => `${'1'.repeat(64)}  some-other-file.tgz\n`, /SHA256SUMS lists no tendriller-sea-/],
   ])) {

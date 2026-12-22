@@ -3,9 +3,18 @@ import test from 'node:test';
 
 // A process window's history bar (scrubber.mjs) in a minimal DOM: hidden until asked for, shown by
 // itself while an earlier step is on screen, and hiding it returns to Live.
+/** The members the scrubber sets on an element; the handlers are the ones it installs.
+ * @typedef {{ tagName: string, children: FakeElement[], parent: FakeElement | null, root?: boolean, hidden: boolean, attrs: Record<string, string>,
+ *   classSet: Set<string>, textContent: string, value: string, focused: number, oninput(): void, onclick(): void, append(...kids: FakeElement[]): void,
+ *   setAttribute(name: string, value: unknown): void, getAttribute(name: string): string | null, focus(): void, closest(): null,
+ *   readonly isConnected: boolean, readonly classList: { toggle(name: string, on: boolean): unknown, add(name: string): unknown }, className: string }} FakeElement */
+
+/** A stand-in node where the module types a DOM element: it has only the members above. */
+const asElement = (/** @type {object} */ node) => /** @type {HTMLElement} */ (node);
+
 function fakeDocument() {
-  const make = tag => {
-    const el = {
+  const make = (/** @type {string} */ tag) => {
+    const el = /** @type {FakeElement} the handlers arrive when the scrubber mounts */ ({
       tagName: tag.toUpperCase(), children: [], parent: null, hidden: false, attrs: {}, classSet: new Set(),
       textContent: '', value: '', focused: 0,
       append(...kids) { for (const kid of kids) { kid.parent = el; el.children.push(kid); } },
@@ -17,20 +26,21 @@ function fakeDocument() {
       get classList() { return { toggle: (name, on) => (on ? el.classSet.add(name) : el.classSet.delete(name)), add: name => el.classSet.add(name) }; },
       set className(name) { el.classSet = new Set(String(name).split(/\s+/u).filter(Boolean)); },
       get className() { return [...el.classSet].join(' '); },
-    };
+    });
     return el;
   };
   return { createElement: make };
 }
 
 test('process history stays hidden until opened, shows for an earlier step, and hiding returns to Live', async () => {
-  globalThis.document = /** @type {any} */ (fakeDocument());
+  const dom = fakeDocument();
+  Object.assign(globalThis, { document: dom });
   try {
     const { mountProcessScrubber } = await import('../../docs/tutorial/templates/desktop/scrubber.mjs');
-    const /** @type {any} */ container = document.createElement('div');
+    const container = dom.createElement('div');
     container.root = true;
     const shown = [], selected = [];
-    const history = mountProcessScrubber(container, { render: proc => shown.push(proc.step), onSelect: step => selected.push(step?.step ?? null) });
+    const history = mountProcessScrubber(asElement(container), { render: proc => shown.push(proc.step), onSelect: step => selected.push(step?.step ?? null) });
     const [bar] = container.children;
     const [, range, live, close] = bar.children;
     assert.equal(history.available, false);
@@ -72,7 +82,7 @@ test('process history stays hidden until opened, shows for an earlier step, and 
     assert.equal(shown.at(-1), 4);
     assert.equal(close.attrs['aria-label'], 'Hide history');
 
-    const opened = mountProcessScrubber(container, { render() {}, open: true });
+    const opened = mountProcessScrubber(asElement(container), { render() {}, open: true });
     opened.update({ step: 2, stepHistory: [{ step: 1, stdout: 'a' }, { step: 2, stdout: 'b' }] });
     assert.equal(container.children[1].hidden, false, 'a scrubber mounted open shows its bar at once');
   } finally {
@@ -83,14 +93,15 @@ test('process history stays hidden until opened, shows for an earlier step, and 
 test('a step whose screen this device lacks says so: label and window agree on Live until the full history brings it back', async () => {
   // Regression: a step the full history did not hold showed "Step 1 of 3" while the window kept
   // the live screen, with nothing saying why
-  globalThis.document = /** @type {any} */ (fakeDocument());
+  const dom = fakeDocument();
+  Object.assign(globalThis, { document: dom });
   try {
     const { mountProcessScrubber } = await import('../../docs/tutorial/templates/desktop/scrubber.mjs');
-    const /** @type {any} */ container = document.createElement('div');
+    const container = dom.createElement('div');
     container.root = true;
     const shown = [];
     let loads = 0, held = [{ step: 2, stdout: 's2' }];
-    const scrubber = mountProcessScrubber(container, {
+    const scrubber = mountProcessScrubber(asElement(container), {
       open: true, render: proc => shown.push(proc.stdout),
       loadFullHistory: async () => { loads += 1; return { step: 3, stepHistory: held }; },
     });

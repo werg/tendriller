@@ -2,14 +2,25 @@ import {editorGrid} from './interaction-policy.mjs';
 
 // Keep choices local until the user acts. Check every answer against the
 // parsed editor frame. A different menu or destination belongs to Nano.
-export function nanoExit(host, terminal, send, transact) {
+/**
+ * What Nano's exit needs of the terminal widget's screen.
+ * @typedef {object} NanoTerminal
+ * @property {number} rows
+ * @property {{ active: { baseY: number, cursorY: number, getLine(y: number): { translateToString(trim?: boolean): string } | undefined } }} buffer
+ * @property {() => unknown} focus
+ * @property {(data: string, callback: () => void) => unknown} write
+ */
+/** @typedef {(data: string) => unknown} SendInput */
+/** Saves or discards as one checked operation; answers whether it took it over. @typedef {(action: 'save' | 'discard', name: string) => unknown} Transact */
+
+export function nanoExit(/** @type {HTMLElement} */ host, /** @type {NanoTerminal} */ terminal, /** @type {SendInput} */ send, /** @type {Transact | undefined} */ transact) {
   const panel = document.createElement('div');
   panel.className = 'nano-exit';
   panel.hidden = true;
   const title = document.createElement('strong');
   title.setAttribute('role','status');
   host.append(panel);
-  function show(text, ...choices) {
+  function show(/** @type {string} */ text, /** @type {string[][]} */ ...choices) {
     title.textContent = text;
     panel.replaceChildren(title);
     for (const [key,label] of choices) {
@@ -24,15 +35,17 @@ export function nanoExit(host, terminal, send, transact) {
   }
   const controller=nanoExitController(terminal,send,{
     transact,show,hide:()=>{ panel.hidden=true; },
-    afterFrame:callback=>terminal.write('',()=>{ if(host.isConnected) callback(); }),
+    afterFrame:(/** @type {() => void} */ callback)=>terminal.write('',()=>{ if(host.isConnected) callback(); }),
   });
   return {...controller,destroy(){ controller.reset(); panel.remove(); }};
 }
 
-export function nanoExitController(terminal,send,{show,hide,afterFrame,transact}) {
-  let typed = false, uncertain = false, phase = '', action = '', name = '', timer;
+export function nanoExitController(/** @type {NanoTerminal} */ terminal,/** @type {SendInput} */ send,/** @type {{ show: (text: string, ...choices: string[][]) => unknown, hide: () => unknown, afterFrame: (callback: () => void) => unknown, transact?: Transact }} */ {show,hide,afterFrame,transact}) {
+  let typed = false, uncertain = false, phase = '', action = '', name = '';
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
   const cancel = ['\x03','^C · Cancel'];
-  const row = i => {
+  const row = (/** @type {number} */ i) => {
     const b = terminal.buffer.active;
     return b.getLine(b.baseY+i)?.translateToString(true) ?? '';
   };
@@ -48,7 +61,7 @@ export function nanoExitController(terminal,send,{show,hide,afterFrame,transact}
     close();
     typed = uncertain = false;
   }
-  function input(data) {
+  function input(/** @type {string} */ data) {
     // A terminal can deliver adjacent keypresses in one read. Split only a
     // complete, recognized choice sequence on the editor's normal screen.
     if (data.length > 1 && !action && (
@@ -104,7 +117,7 @@ export function nanoExitController(terminal,send,{show,hide,afterFrame,transact}
     send('\x18');
     return true;
   }
-  function finish(key) {
+  function finish(/** @type {string} */ key) {
     reset();
     uncertain = true;
     send(key);
@@ -143,7 +156,7 @@ export function nanoExitController(terminal,send,{show,hide,afterFrame,transact}
 
 // Describe the interaction, not the resulting file. Only the guest can
 // choose the bytes, and the reducer checks the destination again at commit.
-export function editorExit(proc, action, name) {
+export function editorExit(/** @type {{ fileGuard?: { path: string } | null, argv?: string[] } | null | undefined} */ proc, /** @type {string} */ action, /** @type {string | null | undefined} */ name) {
   if (!proc?.fileGuard || !name || proc.argv?.[1] !== name || !['save','discard'].includes(action)) return null;
   /** @type {Array<{ data: string, expect: { status: string, lines?: string[], tail?: string, write?: string } }>} */
   const steps=[{data:'\x18',expect:{status:'stdin',lines:['Save modified buffer?', 'Y Yes', 'N No']}}];

@@ -4,7 +4,7 @@ export async function readWithAdmissionRetry(read, { deadlineMs = 15000, pauseMs
   for (;;) {
     try { return await read(); }
     catch (error) {
-      if (error.status !== 429 || Date.now() >= deadline) throw error;
+      if (/** @type {Error & { status?: number }} */ (error).status !== 429 || Date.now() >= deadline) throw error;
       await new Promise(done => setTimeout(done, pauseMs));
     }
   }

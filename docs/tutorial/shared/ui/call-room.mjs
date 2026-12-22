@@ -12,6 +12,17 @@ import { createMediaRoom } from '../media/call-room.mjs';
 import { adoptDesign, el, icon, avatar, toast, whatsThis, copyButton, mountSmartInput, localSuggestions, timeAgo } from './design.mjs';
 import { useStyle } from './foundation.mjs';
 
+/** @typedef {ReturnType<typeof createMediaRoom>} MediaRoom */
+/** @typedef {NonNullable<Parameters<typeof createMediaRoom>[0]>} MediaRoomOptions */
+/** @typedef {Readonly<import('../media/call-room.mjs').MediaRoomSnapshot>} Snapshot */
+/** @typedef {import('../media/call-room.mjs').RoomParticipant} RoomParticipant */
+/** The page session a call runs on; notes and saved captions need its `query` and `command`. @typedef {import('../media/call-room.mjs').RoomSession & { query?(name: string, input: unknown): unknown, command?(name: string, input: unknown): Promise<unknown> }} CallSession */
+/** @typedef {'note' | 'decision' | 'action'} NoteKind */
+/** A shared note as `callState.notes` holds it. @typedef {{ id: string, author: string, kind: NoteKind, text: string, atMs: number }} CallNote */
+/** @typedef {import('@tendriller/core/contract').MountFacetsOptions} MountFacetsOptions */
+/** @typedef {import('@tendriller/core/contract').MountedFacets} MountedFacets */
+/** @typedef {{ element: HTMLElement, update(snapshot: Snapshot): void, destroy(): void }} CallView */
+
 const STYLES = `
 .tr-call{display:grid;gap:14px;color:var(--ds-ink);min-width:0}
 .tr-call *{min-width:0}
@@ -121,7 +132,11 @@ function injectStyles() {
   useStyle('tr-call-styles', STYLES);
 }
 
-/** Render a clean single-active-tab handoff prompt when `openBrowserOwner` throws `TAB_ACTIVE_ELSEWHERE`. */
+/**
+ * Render a clean single-active-tab handoff prompt when `openBrowserOwner` throws `TAB_ACTIVE_ELSEWHERE`.
+ * @param {Element} container
+ * @param {{ message?: string, onTakeover?: () => unknown }} options
+ */
 export function renderTabTakeoverBanner(container, { message = 'This page is already open in another tab.', onTakeover }) {
   injectStyles();
   const button = el('button.ds-btn', { type: 'button' }, 'Use here');
@@ -131,12 +146,13 @@ export function renderTabTakeoverBanner(container, { message = 'This page is alr
   return box;
 }
 
+/** @type {readonly { id: NoteKind, label: string, mark: string }[]} */
 const KINDS = [{ id: 'note', label: 'Note', mark: '📝' }, { id: 'decision', label: 'Decision', mark: '✅' }, { id: 'action', label: 'Action', mark: '🎯' }];
-const clockTime = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const clockTime = (/** @type {number} */ ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 // An agent's label: its page member name, else `@handle` (see `room.labelFor`).
-const agentName = a => a.displayName || (a.handle ? `@${a.handle}` : 'Agent');
+const agentName = (/** @type {{ displayName?: string, handle?: string | null }} */ a) => a.displayName || (a.handle ? `@${a.handle}` : 'Agent');
 /**
- * @param {{ name?: any, iconName?: any, className?: string, pressed?: any, onClick?: any }} options
+ * @param {{ name: string, iconName: string, className?: string, pressed?: boolean, onClick: (event: MouseEvent) => unknown }} options
  */
 const ctl = ({ name, iconName, className = '', pressed, onClick }) => {
   const label = el('span.lbl', name);
@@ -144,9 +160,9 @@ const ctl = ({ name, iconName, className = '', pressed, onClick }) => {
   if (pressed !== undefined) button.setAttribute('aria-pressed', String(pressed));
   button.addEventListener('click', onClick);
   button.dataset.icon = iconName;
-  return Object.assign(button, { setLabel(text, iconNext) {
+  return Object.assign(button, { setLabel(/** @type {string} */ text, /** @type {string | undefined} */ iconNext = undefined) {
     if (label.textContent !== text) { label.textContent = text; button.title = text; }
-    if (iconNext && button.dataset.icon !== iconNext) { button.dataset.icon = iconNext; button.firstChild.replaceChildren(icon(iconNext)); }
+    if (iconNext && button.dataset.icon !== iconNext) { button.dataset.icon = iconNext; /** @type {Element} */ (button.firstChild).replaceChildren(icon(iconNext)); } // the icon ring
   } });
 };
 
@@ -154,7 +170,12 @@ const ctl = ({ name, iconName, className = '', pressed, onClick }) => {
  * Mount a complete video/audio conferencing experience onto `container`:
  * lobby with preview, adaptive video grid, screen share, per-person on-device captions,
  * shared notes/decisions/actions (when the domain has them), opt-in transcript saving, and honest agent disclosure.
- * @param {{ runtime?: any, session?: any, attachment?: any, container?: any, callId?: string, title?: string, transcription?: string, persistTranscript?: boolean, agentAudio?: string, allowSyntheticGesture?: boolean, stage?: boolean, notes?: boolean | 'auto', loadVoice?: any }} [options]
+ * @param {{
+ *   runtime?: Window['tendril'], session?: CallSession, attachment?: MediaRoomOptions['attachment'], container?: Element | null,
+ *   callId?: string, title?: string, transcription?: MediaRoomOptions['transcription'], persistTranscript?: boolean,
+ *   agentAudio?: MediaRoomOptions['agentAudio'], allowSyntheticGesture?: boolean, stage?: boolean | MountFacetsOptions,
+ *   notes?: boolean | 'auto', loadVoice?: MediaRoomOptions['loadVoice'],
+ * }} [options] `container` and `session` are required.
  */
 export async function mountCallRoom({
   runtime = globalThis.window?.tendril,
@@ -175,14 +196,15 @@ export async function mountCallRoom({
   injectStyles();
 
   let dismissedConnectivityTip = false;
+  /** @type {Map<string, Parameters<NonNullable<MediaRoomOptions['onAgentAudioRequest']>>[0]>} */
   const audioConsentPrompts = new Map();
-  let releaseReloadHold = null;
-  let updateNotice = null; // { kind: 'hot-swapped' | 'reload', version: number } | null
-  let sharedNotes = [];
+  /** @type {(() => void) | null} */ let releaseReloadHold = null;
+  /** @type {{ kind: 'hot-swapped' | 'reload', version: number } | null} */ let updateNotice = null;
+  /** @type {CallNote[]} */ let sharedNotes = [];
   // Shared notes need the call domain (`callNoteAdd` + `callState.notes`); 'auto' turns them on once a read shows them.
   let notesEnabled = notesOption === true;
 
-  const syncReloadHold = joined => {
+  const syncReloadHold = (/** @type {boolean} */ joined) => {
     if (joined && !releaseReloadHold && typeof runtime?.publication?.hold === 'function') {
       releaseReloadHold = runtime.publication.hold();
     } else if (!joined && releaseReloadHold) {
@@ -213,7 +235,9 @@ export async function mountCallRoom({
   const refreshDurable = async () => {
     if (typeof session?.query !== 'function') return;
     try {
-      const state = await session.query('callState', { callId });
+      const reply = /** @type {{ value?: { utterances?: import('../media/call-room.mjs').CallUtterance[], notes?: CallNote[] } | null } | null | undefined} */ (await session.query('callState', { callId }));
+      // A defined query answers `{ revision, value }`.
+      const state = reply?.value;
       if (state?.utterances) room.setDurableUtterances(state.utterances);
       if (Array.isArray(state?.notes) && notesOption !== false) {
         sharedNotes = state.notes;
@@ -231,8 +255,8 @@ export async function mountCallRoom({
 
   // Persistent hot-swappable stage/facet area: lives beside the call layer so
   // call UI refreshes never unmount or blink the active facet's Shadow DOM.
-  let facetsApi = null;
-  let stageShell = null;
+  /** @type {MountedFacets | null} */ let facetsApi = null;
+  /** @type {HTMLElement | null} */ let stageShell = null;
   if (stage && typeof runtime?.publication?.mountFacets === 'function') {
     const tabList = el('div.tr-stage-tabs', { role: 'tablist', 'aria-label': 'Shared views' });
     const copy = copyButton(() => (facetsApi ? facetsApi.url(facetsApi.current.id) : location.href), { label: 'Copy link to this view', copied: 'Link copied', className: 'ds-btn ghost sm' });
@@ -240,14 +264,14 @@ export async function mountCallRoom({
     stageShell = el('section.tr-stage-shell', { 'aria-label': 'Shared views' }, el('div.tr-stage-bar', tabList, copy), stageHost);
     root.append(stageShell);
 
-    const renderTabs = ({ current, facets }) => {
+    const renderTabs = (/** @type {Parameters<NonNullable<MountFacetsOptions['onChange']>>[0]} */ { current, facets }) => {
       tabList.replaceChildren(...facets.map(facet => el('button.tr-tab', {
         type: 'button', role: 'tab', 'aria-selected': String(facet.id === current.id), title: facet.description ?? '',
         onclick: () => { void facetsApi?.select(facet.id).catch(() => {}); },
       }, facet.title)));
     };
 
-    const stageOptions = typeof stage === 'object' ? stage : {};
+    const stageOptions = /** @type {MountFacetsOptions} */ (typeof stage === 'object' ? stage : {});
     try {
       facetsApi = await runtime.publication.mountFacets(stageHost, {
         ...stageOptions,
@@ -262,7 +286,7 @@ export async function mountCallRoom({
         },
         onChange: renderTabs,
         onError(error) {
-          stageHost.replaceChildren(el('div.tr-empty', el('span.tr-big', '🛠️'), el('b', 'This view couldn’t update'), el('span', error?.message ?? String(error))));
+          stageHost.replaceChildren(el('div.tr-empty', el('span.tr-big', '🛠️'), el('b', 'This view couldn’t update'), el('span', /** @type {{ message?: string } | null | undefined} */ (error)?.message ?? String(error))));
         },
       });
       renderTabs({ current: facetsApi.current, facets: facetsApi.list() });
@@ -272,7 +296,7 @@ export async function mountCallRoom({
     }
   }
 
-  let previewStream = null;
+  /** @type {MediaStream | null} */ let previewStream = null;
   const stopPreview = () => {
     for (const t of previewStream?.getTracks() ?? []) { try { t.stop(); } catch {} }
     previewStream = null;
@@ -281,6 +305,7 @@ export async function mountCallRoom({
   // ───────────────────────────────────────── lobby
   // Built once per visit to the lobby, then updated in place. You appear under your name on this page
   // (the one you chose as a member), or as "Anonymous · <alias>" without one.
+  /** @returns {CallView} */
   const buildLobby = () => {
     const wants = { audio: true, video: true };
     const face = el('div.tr-face');
@@ -295,12 +320,12 @@ export async function mountCallRoom({
     const check = el('button.ds-btn.sm.secondary.tr-check', { type: 'button' }, icon('camera'), el('span', previewStream ? 'Stop preview' : 'Check camera'));
     check.addEventListener('click', async event => {
       if (!allowSyntheticGesture && !event.isTrusted) return;
-      if (previewStream) { stopPreview(); video.srcObject = null; check.lastChild.textContent = 'Check camera'; paintTile(); return; }
+      if (previewStream) { stopPreview(); video.srcObject = null; /** @type {ChildNode} */ (check.lastChild).textContent = 'Check camera'; paintTile(); return; }
       try {
         previewStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-        video.srcObject = previewStream; check.lastChild.textContent = 'Stop preview'; wants.video = true; cam.setAttribute('aria-pressed', 'true'); paintTile();
+        video.srcObject = previewStream; /** @type {ChildNode} */ (check.lastChild).textContent = 'Stop preview'; wants.video = true; cam.setAttribute('aria-pressed', 'true'); paintTile();
       } catch (err) {
-        setStatus(`Your camera isn’t available (${err.message}). You can still join with audio.`, true);
+        setStatus(`Your camera isn’t available (${/** @type {Error} */ (err).message}). You can still join with audio.`, true);
       }
     });
     const mic = ctl({ name: 'Start with mic on', iconName: 'mic', className: 'toggle', pressed: true, onClick: () => {
@@ -314,9 +339,9 @@ export async function mountCallRoom({
     const you = el('p.tr-status');
     const here = el('div.tr-here', { 'aria-live': 'polite' });
     const status = el('p.tr-status', { role: 'status' });
-    const setStatus = (text, error = false) => { status.textContent = text; status.classList.toggle('err', error); };
+    const setStatus = (/** @type {string} */ text, error = false) => { status.textContent = text; status.classList.toggle('err', error); };
     const join = el('button.ds-btn.tr-join', { type: 'button' }, icon('camera'), 'Join call');
-    const doJoin = async event => {
+    const doJoin = async (/** @type {MouseEvent} */ event) => {
       join.disabled = true;
       stopPreview();
       setStatus('Joining…');
@@ -326,7 +351,7 @@ export async function mountCallRoom({
         if (!wants.video) room.setVideoEnabled(false);
       } catch (err) {
         join.disabled = false;
-        setStatus(`Couldn’t join: ${err.message}. Check that this browser may use your camera and microphone, then try again.`, true);
+        setStatus(`Couldn’t join: ${/** @type {Error} */ (err).message}. Check that this browser may use your camera and microphone, then try again.`, true);
       }
     };
     join.addEventListener('click', doJoin);
@@ -338,7 +363,7 @@ export async function mountCallRoom({
       join, status,
       el('p.tr-status', 'Video goes straight between devices when it can. ', whatsThis('Calls connect people’s devices directly, through TURN when a network needs it. Larger calls move to the page’s SFU when it has one. Captions are made on each person’s own device and reach everyone even when video cannot.', { title: 'How calls connect' }))));
     paintTile();
-    const update = next => {
+    const update = (/** @type {Snapshot} */ next) => {
       const youText = `You’ll appear as ${next.displayName}.`;
       if (you.textContent !== youText) you.textContent = youText;
       paintTile();
@@ -352,6 +377,7 @@ export async function mountCallRoom({
   };
 
   // ───────────────────────────────────────── in the call
+  /** @returns {CallView} */
   const buildActive = () => {
     const heading = el('h2', title);
     const count = el('span.tr-count');
@@ -363,8 +389,9 @@ export async function mountCallRoom({
 
     // Tiles are keyed by participant and kept: a re-render never recreates a <video>.
     const grid = el('div.tr-grid');
-    const tiles = new Map();
-    const tileFor = key => {
+    /** @typedef {{ tile: HTMLElement, video: HTMLVideoElement, label: HTMLElement, face: HTMLElement, faceName: string | null }} Tile */
+    /** @type {Map<string, Tile>} */ const tiles = new Map();
+    const tileFor = (/** @type {string} */ key) => {
       let t = tiles.get(key);
       if (!t) {
         const video = el('video', { autoplay: true, playsInline: true });
@@ -377,8 +404,8 @@ export async function mountCallRoom({
       return t;
     };
     /**
-     * @param {any} t
-     * @param {{ stream?: any, label?: any, name?: any, key?: any, speaking?: any, muted?: any, showVideo?: any, mirror?: any }} options
+     * @param {Tile} t
+     * @param {{ stream: MediaStream | null, label: string, name: string, key: string, speaking: boolean, muted: boolean, showVideo: boolean, mirror?: boolean }} options
      */
     const paintTile = (t, { stream, label, name, key, speaking, muted, showVideo, mirror }) => {
       if (t.video.srcObject !== stream) t.video.srcObject = stream;
@@ -402,30 +429,38 @@ export async function mountCallRoom({
     const panel = el('aside.tr-panel', head, feed, foot);
 
     // Shared notes composer: a kind, a line of text, and the conversation's last lines as one-click starting points.
-    let kind = 'note', ref = null;
+    /** @type {NoteKind} */ let kind = 'note';
+    /** @type {string | null} */ let ref = null;
     const kindButtons = KINDS.map(k => el('button.tr-kind', { type: 'button', 'aria-pressed': String(k.id === kind), onclick: () => { kind = k.id; for (const [i, b] of kindButtons.entries()) b.setAttribute('aria-pressed', String(KINDS[i].id === kind)); noteInput.input.placeholder = placeholderFor(); } }, `${k.mark} ${k.label}`));
     const placeholderFor = () => ({ note: 'Write a note for everyone', decision: 'What did you decide?', action: 'Who does what, by when?' })[kind];
     const composeBox = el('div');
     const noteInput = mountSmartInput(composeBox, { id: 'tr-note-text', placeholder: placeholderFor(), maxlength: 4000, field: 'call-note', chips: 'never',
-      providers: [localSuggestions(() => room.snapshot().transcript.slice(-6).reverse().map(u => ({ value: u.text, detail: u.displayName, utteranceId: u.utteranceId })))],
-      onPick: s => { noteInput.setValue(s.value); ref = s.utteranceId ?? null; },
+      providers: [localSuggestions(() => room.snapshot().transcript.slice(-6).reverse().map(u => ({ value: u.text, detail: u.displayName })), { detail: u => u.detail })],
+      // A suggestion carries its text only; the caption line it came from is found by it.
+      onPick: s => { noteInput.setValue(s.value); ref = [...room.snapshot().transcript].reverse().find(u => u.text.trim() === s.value)?.utteranceId ?? null; },
       onInput: () => { ref = null; },
       onSubmit: () => void addNote() });
     const add = el('button.ds-btn.sm', { type: 'button', onclick: () => void addNote() }, icon('plus'), 'Add');
     const compose = el('div.tr-compose', el('div.tr-kinds', ...kindButtons), el('div', { style: 'display:flex;gap:6px;align-items:start' }, el('div', { style: 'flex:1' }, composeBox), add));
+    /**
+     * @param {string} [text]
+     * @param {NoteKind} [noteKind]
+     * @param {string | null} [refUtteranceId]
+     */
     async function addNote(text = noteInput.input.value.trim(), noteKind = kind, refUtteranceId = ref) {
       if (!text) { noteInput.setError('Write something first, or pick a line from the conversation.'); return; }
       noteInput.setError(null);
       try {
-        await session.command('callNoteAdd', { callId, kind: noteKind, text: text.slice(0, 4000), ...(refUtteranceId ? { refUtteranceId } : {}) });
+        // Both are checked where the call is mounted: `room` needs the session, notes its `command`.
+        await /** @type {Required<CallSession>} */ (session).command('callNoteAdd', { callId, kind: noteKind, text: text.slice(0, 4000), ...(refUtteranceId ? { refUtteranceId } : {}) });
         if (text === noteInput.input.value.trim()) { noteInput.setValue(''); ref = null; }
-        toast(`${KINDS.find(k => k.id === noteKind).label} added for everyone`);
+        toast(`${/** @type {(typeof KINDS)[number]} */ (KINDS.find(k => k.id === noteKind)).label} added for everyone`);
         void refreshDurable();
-      } catch (error) { toast(`Couldn’t add that: ${error.message ?? error}`, { tone: 'danger' }); }
+      } catch (error) { toast(`Couldn’t add that: ${/** @type {Error} */ (error).message ?? error}`, { tone: 'danger' }); }
     }
 
     let feedSignature = '';
-    const paintPanel = snap => {
+    const paintPanel = (/** @type {Snapshot} */ snap) => {
       const tabList = [{ id: 'captions', label: 'Captions', icon: 'captions', n: snap.transcript.length }, ...(notesEnabled ? [{ id: 'notes', label: 'Notes', icon: 'list', n: sharedNotes.length }] : [])];
       if (!tabList.some(t => t.id === tab)) tab = 'captions';
       const tabsSig = tabList.map(t => `${t.id}${t.n}${t.id === tab}`).join();
@@ -458,7 +493,7 @@ export async function mountCallRoom({
             el('div.tr-utt-text', u.text),
             notesEnabled ? el('button.ds-btn.ghost.sm.tr-pin', { type: 'button', title: 'Turn this into an action item', onclick: () => void addNote(u.text, 'action', u.utteranceId) }, '🎯') : null))));
       } else {
-        const groups = KINDS.map(k => /** @type {[typeof k, any[]]} */ ([k, sharedNotes.filter(n => n.kind === k.id)])).filter(([, items]) => items.length);
+        const groups = KINDS.map(k => /** @type {[typeof k, CallNote[]]} */ ([k, sharedNotes.filter(n => n.kind === k.id)])).filter(([, items]) => items.length);
         feed.replaceChildren(...(sharedNotes.length === 0
           ? [el('div.tr-empty', el('span.tr-big', '📝'), el('b', 'Nothing noted yet'), el('span', 'Add a note, a decision or an action below. Everyone on this page sees it, during and after the call.'))]
           : groups.map(([k, items]) => el('div.tr-notes', el('div.tr-utt-meta', el('b', `${k.label}s`), el('span', String(items.length))),
@@ -472,7 +507,7 @@ export async function mountCallRoom({
     const camBtn = ctl({ name: 'Turn off camera', iconName: 'camera', className: 'toggle', pressed: true, onClick: () => room.setVideoEnabled(!room.snapshot().videoEnabled) });
     const screenBtn = ctl({ name: 'Share screen', iconName: 'screen', onClick: event => {
       if (room.snapshot().screenSharing) room.stopScreenShare();
-      else void room.startScreenShare(event).catch(error => { if (error?.name !== 'NotAllowedError') toast(`Couldn’t share your screen: ${error.message ?? error}`, { tone: 'danger' }); });
+      else void room.startScreenShare(event).catch((/** @type {Error} */ error) => { if (error?.name !== 'NotAllowedError') toast(`Couldn’t share your screen: ${error.message ?? error}`, { tone: 'danger' }); });
     } });
     const leaveBtn = ctl({ name: 'Leave call', iconName: 'hangup', className: 'danger', onClick: () => { void room.leave(); } });
     const controls = el('div.tr-controls', { role: 'toolbar', 'aria-label': 'Call controls' }, micBtn, camBtn, screenBtn, leaveBtn);
@@ -481,7 +516,7 @@ export async function mountCallRoom({
     const element = el('div.tr-call', bar, notices, main, controls);
 
     let pillSig = '', noticeSig = '';
-    const update = snap => {
+    const update = (/** @type {Snapshot} */ snap) => {
       const people = snap.humans.length + 1;
       count.textContent = `${people} ${people === 1 ? 'person' : 'people'}${snap.agents.length ? ` · ${snap.agents.length} ${snap.agents.length === 1 ? 'agent' : 'agents'}` : ''}`;
 
@@ -508,7 +543,7 @@ export async function mountCallRoom({
       const nextNoticeSig = JSON.stringify([showLinkTip, snap.sfuAvailable, snap.sfuStopped, snap.notice?.code, [...audioConsentPrompts.keys()], snap.namesKey]);
       if (nextNoticeSig !== noticeSig) {
         noticeSig = nextNoticeSig;
-        const dismiss = onClick => el('button.ds-btn.ghost.sm', { type: 'button', 'aria-label': 'Dismiss', onclick: onClick }, icon('close'));
+        const dismiss = (/** @type {() => unknown} */ onClick) => el('button.ds-btn.ghost.sm', { type: 'button', 'aria-label': 'Dismiss', onclick: onClick }, icon('close'));
         notices.replaceChildren(
           ...(snap.notice ? [el('div.tr-toast', { role: 'status', dataset: { tone: 'warn' } },
             el('span', icon('camera-off'), el('span', snap.notice.message)))] : []),
@@ -557,8 +592,9 @@ export async function mountCallRoom({
   };
 
   // The lobby and the call are each built once and then updated in place.
-  let active = null, activeJoined = null;
-  const render = snap => {
+  /** @type {CallView | null} */ let active = null;
+  /** @type {boolean | null} */ let activeJoined = null;
+  const render = (/** @type {Snapshot} */ snap) => {
     syncReloadHold(snap.joined);
     if (!active || activeJoined !== snap.joined) {
       active?.destroy();

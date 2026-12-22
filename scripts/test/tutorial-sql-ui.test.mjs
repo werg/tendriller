@@ -5,12 +5,13 @@ import { transferIntent, retryIntent, checkIntentSession } from '../../test/fixt
 import { buildPageDirectory, pageConfiguration } from '../../tools/cli/lib/page-derivation.mjs';
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const snapshot = () => ({ revision: { digest: 'reviewed', stateRoot: 'engine', evidence: 'reviewed' }, value: { stock: [{ id: 'source', units: 10 }, { id: 'destination', units: 0 }] } });
 const reference = { applicationId: 'app', author: 'device', operationId: 'op', opId: 'proposal' };
 function retained() { return { ...transferIntent(snapshot(), { from: 'source', to: 'destination', units: 2 }, 'op'), reference }; }
 function session(stored = false) {
-  const calls = [], inspection = { stored, operationId: 'op', opId: 'proposal', materialized: null, retained: [], finalized: false, excluded: false }, operation = { inspect: async () => inspection };
+  const calls = [], inspection = { stored, operationId: 'op', opId: 'proposal', materialized: null, finalized: false, excluded: false }, operation = { inspect: async () => inspection };
   return { applicationId: 'app', identity: { publicKey: 'device' }, calls, operations: { get: async id => { calls.push(['get', id]); return stored ? operation : null; }, retry: async id => { calls.push(['retry', id]); return operation; } }, command: async (...args) => { calls.push(['command', ...args]); return operation; } };
 }
 
@@ -43,8 +44,8 @@ test('Chronolog SQL page build is declarative via tendril.json, requires prepara
     'prepared.json': { applicationId: 'app', publisherKey: 'independent-publisher' },
   };
   const context = readPrivate => ({ readPrivate, signer: { publicKey: 'independent-publisher' }, page: { applicationId: 'app', pageUrl: 'https://page.example/', slug: 'stock' } });
-  const build = async readPrivate => buildPageDirectory(/** @type {any} */ ({ workspaceRoot: directory, pageDir: page, output, label: 'sql-page',
-    params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: await pageConfiguration(context(readPrivate)) } }));
+  const build = async readPrivate => buildPageDirectory(/** @type {typeof fake<Parameters<typeof buildPageDirectory>[0]>} */ (fake)({ workspaceRoot: directory, pageDir: page, output, label: 'sql-page',
+    params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: await pageConfiguration(/** @type {typeof fake<Parameters<typeof pageConfiguration>[0]>} */ (fake)(context(readPrivate))) } }));
   const retainedRecords = structuredClone(records);
   await build(async name => records[name]);
   assert.deepEqual(records, retainedRecords, 'a build never rewrites retained preparation');
@@ -68,7 +69,7 @@ test('Chronolog SQL page build is declarative via tendril.json, requires prepara
 test('lifecycle notifications contain async flush and error-reporter rejections, and unregister', async t => {
   const previous = { document: globalThis.document, window: globalThis.window };
   t.after(() => Object.assign(globalThis, previous));
-  globalThis.document = /** @type {any} */ (new EventTarget()); /** @type {any} */ (document).visibilityState = 'hidden'; globalThis.window = /** @type {any} */ (new EventTarget());
+  Object.assign(globalThis, { document: Object.assign(new EventTarget(), { visibilityState: 'hidden' }), window: new EventTarget() });
   let failures = 0;
   const unregister = registerLifecycleFlush(async () => { throw Error('flush failed'); }, { onError: async () => { failures++; throw Error('report failed'); } });
   document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('pagehide')); document.dispatchEvent(new Event('freeze'));
@@ -80,11 +81,16 @@ test('lifecycle notifications contain async flush and error-reporter rejections,
 test('local signing/storage readiness permits Save without peers, SQL readiness or a successful current view', async () => {
   const { createSubmissionState } = await import('../../docs/tutorial/shared/helpers/submission-state.mjs');
   const state = createSubmissionState(); state.update({ attached: true });
-  state.application({ canAuthor: true, phase: 'ready', database: 'opening', connectedPeers: 0, materializationError: 'query table missing' });
+  // Status members that say nothing about signing or storage
+  const unready = { canAuthor: true, phase: 'ready', database: 'opening', connectedPeers: 0, materializationError: 'query table missing' };
+  state.application(unready);
   assert.equal(state.snapshot.canSubmit, true);
   const finish = state.begin(); assert.equal(state.snapshot.canSubmit, false); finish(); assert.equal(state.snapshot.canSubmit, true);
-  state.application({ canAuthor: true, phase: 'awaiting-keys', database: 'ready', connectedPeers: 1 }); assert.equal(state.snapshot.canSubmit, false);
-  state.application({ canAuthor: false, phase: 'ready', database: 'ready', connectedPeers: 8 }); assert.equal(state.snapshot.canSubmit, false);
+  // Waiting for a page key: saves stay on this device until it comes, and the page says so
+  const waiting = { canAuthor: true, awaitingKeys: true, phase: 'ready', database: 'ready', connectedPeers: 1 };
+  state.application(waiting); assert.equal(state.snapshot.canSubmit, true); assert.match(state.snapshot.message, /waiting for the latest page key.*sent once the key arrives/u);
+  const barred = { canAuthor: false, phase: 'ready', database: 'ready', connectedPeers: 8 };
+  state.application(barred); assert.equal(state.snapshot.canSubmit, false);
 });
 
 test('the inventory declares one pinned program for SQL mutations and complete read projections', async () => {

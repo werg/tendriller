@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 const recipientId = key => createHash('sha256').update(key).digest('hex');
 import { createSignalRequests, serveSignalRequests, sendPieces, whenConnected, createAgentRpc, serveAgentRpc } from '../../docs/tutorial/shared/helpers/signal-request.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // Two sessions on one in-memory live-signal bus. `faults` lets a test drop or refuse
 // individual sends, as a slow phone link or a stalled relay would.
@@ -12,7 +13,7 @@ function bus(faults = {}, browserId = 'browser', nativeId = 'native') {
     // The public session identity is the signing public key; there is no separate device ID.
     identity: { publicKey: deviceId },
     // The current public session reports a connected-peer count; there is no nested participation object.
-    status: { connectedPeers: 1, connectionRevision: 1 }, onStatus() { return () => {}; },
+    status: { connectedPeers: 1, connectionRevision: 1 }, onStatus(/** @type {((status: { connectedPeers: number, connectionRevision: number }) => void) | undefined} */ _listener = undefined) { return () => {}; },
     signals: {
       async send(topic, payload) {
         sent.push({ from: deviceId, topic, payload });
@@ -22,7 +23,7 @@ function bus(faults = {}, browserId = 'browser', nativeId = 'native') {
         for (const subscriber of subscribers) if (subscriber.from !== deviceId && subscriber.topics.includes(topic))
           subscriber.push({ authorId: deviceId, topic, payload: structuredClone(payload) });
       },
-      subscribe({ topics, signal }) {
+      subscribe(/** @type {import('../../docs/tutorial/shared/helpers/signal-request.mjs').SubscribeOptions} */ { topics = [], signal = undefined } = {}) {
         const queue = [], waiters = [];
         const subscriber = { from: deviceId, topics, push(value) { const waiter = waiters.shift(); if (waiter) waiter({ value, done: false }); else queue.push(value); } };
         subscribers.add(subscriber);
@@ -81,7 +82,7 @@ async function until(predicate) {
   for (let attempt = 0; attempt < 1000; attempt++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 2)); }
   assert.fail('The expected protocol checkpoint was not reached');
 }
-async function fixture(t, /** @type {any} */ { faults, handle, cacheMs } = {}) {
+async function fixture(t, /** @type {{ faults?: Parameters<typeof bus>[0], handle?: Parameters<typeof serveSignalRequests>[1]['handle'], cacheMs?: number }} */ { faults, handle, cacheMs } = {}) {
   const f = bus(faults), stop = new AbortController();
   f.service = serveSignalRequests(f.native, { signal: stop.signal, handle: handle ?? (() => null), ...(cacheMs === undefined ? {} : { cacheMs }) });
   f.requests = createSignalRequests(f.browser, { peer: 'native', retryMs: 10 });
@@ -123,7 +124,7 @@ test('already-aborted and closed requests never install connectivity waits or se
 test('synchronous connectivity callbacks release their listener and respect pre-abort', async () => {
   const f = bus(); f.browser.status.connectedPeers = 0;
   let removed = 0;
-  /** @type {any} */ (f.browser.onStatus) = callback => { callback({ connectedPeers: 1, connectionRevision: 2 }); return () => removed++; };
+  f.browser.onStatus = callback => { assert.ok(callback); callback({ connectedPeers: 1, connectionRevision: 2 }); return () => removed++; };
   await whenConnected(f.browser, 'native'); assert.equal(removed, 1);
   assert.throws(() => whenConnected(f.browser, 'native', { signal: AbortSignal.abort(Error('stop')) }), /stop/);
 });
@@ -232,7 +233,7 @@ test('agent RPC preserves its pending bound across concurrent recipient hashing'
 
 test('terminal send failure rejects the service instead of silently abandoning replies', async () => {
   const f = bus(); f.native.signals.send = async () => { throw Object.assign(Error('broken'), { code: 'BROKEN_ROUTE' }); };
-  const checked = assert.rejects(serveSignalRequests(f.native, /** @type {any} */ ({ handle: () => 'answer' })), { code: 'BROKEN_ROUTE' });
+  const checked = assert.rejects(serveSignalRequests(f.native, ({ handle: () => 'answer' })), { code: 'BROKEN_ROUTE' });
   await f.browser.signals.send('app/request', { id: 'request', q: 'q' }); await checked;
 });
 
@@ -309,7 +310,7 @@ test('arbitrary thrown values yield bounded request errors without killing servi
 test('timed-out providers retain actual execution capacity until real settlement', async () => {
   const realTimeout = globalThis.setTimeout;
   // Scale only the service's fixed 30s deadlines, not caller waits or retry timers.
-  globalThis.setTimeout = /** @type {any} */ ((callback, ms, ...args) => realTimeout(callback, ms === 30_000 ? 5 : ms, ...args));
+  globalThis.setTimeout = fake((callback, ms, ...args) => realTimeout(callback, ms === 30_000 ? 5 : ms, ...args));
   const f = bus(), stop = new AbortController(), providers = []; let calls = 0;
   const service = serveSignalRequests(f.native, { signal: stop.signal, cacheMs: 0, handle: () => {
     calls++; return new Promise((resolve, reject) => providers.push({ resolve, reject }));
@@ -343,8 +344,9 @@ test('whenConnected waits on the session peer count and status stream, and relea
   // A count permits an attempt; replies still authenticate the named peer and request identity.
   await whenConnected({ status: { connectedPeers: 1 }, onStatus: () => () => {} }, 'native');
   // A nested participation controller is not part of the public session and is never consulted.
-  await assert.rejects(whenConnected({ participation: { status: { connectedPeers: ['native'] }, onStatus: () => () => {} },
-    status: { connectedPeers: 0 }, onStatus: () => () => {} }, 'native', { signal: deadlineSignal(20) }), { name: 'TimeoutError' });
+  const nested = { participation: { status: { connectedPeers: ['native'] }, onStatus: () => () => {} },
+    status: { connectedPeers: 0 }, onStatus: () => () => {} };
+  await assert.rejects(whenConnected(nested, 'native', { signal: deadlineSignal(20) }), { name: 'TimeoutError' });
 });
 
 test('generated replies fit a page log\'s relayed signals and arrive whole', { timeout: 30_000 }, async t => {
@@ -383,7 +385,8 @@ test('a finished send never cancels delivery the session is still completing', a
   const owner = new AbortController(), handed = [];
   // Sessions may resolve send() after local delivery while remote delivery continues on the given signal.
   const session = { signal: owner.signal, signals: { async send(_topic, _part, options) { handed.push(options.signal); return {}; } } };
-  await sendPieces(session, 'reply', [{ piece: 1 }, { piece: 2 }]);
+  // A session that only sends
+  await sendPieces(/** @type {typeof fake<Parameters<typeof sendPieces>[0]>} */ (fake)(session), 'reply', [{ piece: 1 }, { piece: 2 }]);
   assert.equal(handed.length, 2);
   assert.ok(handed.every(signal => !signal.aborted), 'closing the per-call deadline must not abort in-flight delivery');
   owner.abort();

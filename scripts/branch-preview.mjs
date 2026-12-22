@@ -102,7 +102,7 @@ export function cloudflareClient({ accountId, token, fetcher = fetch }) {
   if (!/^[a-f0-9]{32}$/.test(accountId ?? "") || !token) {
     throw new Error("Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in the staging Actions environment");
   }
-  return async function api(path, /** @type {{ method?: string, body?: any, missingCodes?: number[] }} */ { method = "GET", body, missingCodes = [] } = {}) {
+  return async function api(path, /** @type {{ method?: string, body?: unknown, missingCodes?: number[] }} */ { method = "GET", body, missingCodes = [] } = {}) {
     if (!path.startsWith("/accounts/") && !path.startsWith("/zones")) throw new Error("Invalid Cloudflare API path");
     const response = await fetcher(`https://api.cloudflare.com/client/v4${path}`, {
       method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },

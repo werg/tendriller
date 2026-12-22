@@ -240,8 +240,8 @@ const applicationProgram = {
 };
 `;
 
-const pid = { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' };
-const processCommand = (command, description, fields) => defineCommand({
+const pid = /** @type {const} */ ({ type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' });
+const processCommand = (/** @type {string} */ command, /** @type {string} */ description, /** @type {Record<string, import('@chronolog/peer-session').ApplicationInputSchema>} */ fields) => defineCommand({
   topic: 'procs', command, description,
   input: { type: 'object', properties: { pid, ...fields }, required: ['pid', ...Object.keys(fields)], additionalProperties: false },
 });

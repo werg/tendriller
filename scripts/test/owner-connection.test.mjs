@@ -58,7 +58,7 @@ test('connection status distinguishes waiting-keys, waiting-approval, removed an
     status: { canAuthor: false },
     onStatus(fn) { fn(this.status); return () => {}; },
     extensions: {
-      async call(name) { assert.equal(name, 'admission.state'); return { phase: 'waiting-keys', members: [{ self: true, writer: true }] }; },
+      async call(name) { assert.equal(name, 'admission.state'); return { phase: 'admitted', waitingForKeys: true, members: [{ self: true, writer: true }] }; },
       subscribe(fn) { emitAdmission = fn; return () => { unsubscribed++; }; },
     },
   };
@@ -111,14 +111,16 @@ test('a connected device still catching up says it is syncing existing records; 
 
 test('a fold waiting for an older key another member shares reads as a wait; another interruption does not', () => {
   const ready = { canAuthor: true, keyState: 'ready', extensions: { history: 'current' } };
-  const /** @type {any} */ waiting = describeAdmissionStatus({ ...ready, interruptedFolds: [{ domain: 'notes', reason: 'key-missing', missing: [], key: { group: 'g', epoch: 1 }, message: 'FOLD_INTERRUPTED: waiting for the key of group g epoch 1' }] });
+  // A fold as the session reports it
+  const fold = (/** @type {{ reason: string, key?: object, message: string }} */ more) => ({ domain: 'notes', missing: [], ...more });
+  const waiting = describeAdmissionStatus({ ...ready, interruptedFolds: [fold({ reason: 'key-missing', key: { group: 'g', epoch: 1 }, message: 'FOLD_INTERRUPTED: waiting for the key of group g epoch 1' })] });
   assert.equal(waiting.phase, 'connected', 'Save stays available while it waits');
   assert.equal(waiting.waitingForOlderKey, true);
   assert.equal(waiting.title, 'Waiting for access to older content from another member…');
   assert.doesNotMatch(waiting.title + waiting.detail, /fault|FOLD_INTERRUPTED|CONTENT_KEY_MISSING/);
   // Nearest other: a host fault or a pending derivation is no wait for a member
   for (const reason of ['host-fault', 'derivation-pending']) {
-    const /** @type {any} */ other = describeAdmissionStatus({ ...ready, interruptedFolds: [{ domain: 'notes', reason, missing: [], message: 'x' }] });
+    const other = describeAdmissionStatus({ ...ready, interruptedFolds: [fold({ reason, message: 'x' })] });
     assert.equal(other.waitingForOlderKey, undefined, reason);
     assert.match(other.title, /Local session ready/);
   }
@@ -147,9 +149,9 @@ test('a late initial snapshot cannot flash readiness, undo admission, or mask re
   const {controller} = fixture(t, async () => ({session}));
   await controller.start();
   assert.equal(controller.state.phase, 'opening');
-  emit('waiting-keys');
+  emit('waiting-approval');
   emit('admitted');
-  reply({phase:'waiting-keys'});
+  reply({phase:'waiting-approval'});
   await tick();
   assert.equal(controller.state.admissionPhase, 'admitted');
   emit('removed');
@@ -163,11 +165,11 @@ test('admission copy names an online approver and uses local progress without le
   const retrying = describeAdmissionStatus({ connectedPeers: 0 }, { phase: 'waiting-admission', error: 'discovery:invitation_failed internal-id' });
   assert.match(retrying.detail, /latest access check could not finish/);
   assert.doesNotMatch(retrying.detail, /invitation_failed|internal-id/);
-  const keys = describeAdmissionStatus({ phase: 'awaiting-keys', connectedPeers: 1 }, { phase: 'waiting-keys' });
-  assert.match(keys.detail, /approved/);
-  assert.match(keys.detail, /holds the key online/);
+  const keys = describeAdmissionStatus({ keyState: 'missing-keys', connectedPeers: 1 }, { phase: 'admitted', waitingForKeys: true });
+  assert.match(keys.detail, /admitted/);
+  assert.match(keys.detail, /holds the latest page key online/);
   assert.doesNotMatch(keys.detail, /No page device/);
-  const rotating = describeAdmissionStatus({ phase: 'awaiting-keys', canAuthor: true }, { phase: 'admitted' });
+  const rotating = describeAdmissionStatus({ keyState: 'missing-keys', canAuthor: true }, { phase: 'admitted' });
   assert.equal(rotating.admissionPhase, 'waiting-keys', 'control-log access cannot substitute for the current page key');
 });
 

@@ -32,6 +32,33 @@ import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
 import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
 
+/** @typedef {import('./log-page-types.mjs').PageLogInfo} PageLogInfo */
+/** @typedef {import('./log-page-types.mjs').PageTopicBinding} PageTopicBinding */
+/** @typedef {import('./log-page-types.mjs').PageTopics} PageTopics */
+/** @typedef {import('./log-page-types.mjs').PageBinding} PageBinding */
+/** @typedef {import('./log-page-types.mjs').OpenLogPageOptions} OpenLogPageOptions */
+/** @typedef {import('./log-page-types.mjs').OpenedLogPage} OpenedLogPage */
+/** @typedef {import('./log-page-types.mjs').PageDeriveSetting} PageDeriveSetting */
+/** @typedef {import('./log-page-types.mjs').PageRunSetting} PageRunSetting */
+/** @typedef {import('./log-page-types.mjs').PageStepFailure} PageStepFailure */
+/** @typedef {import('./log-page-types.mjs').PageBuilderPolicy} PageBuilderPolicy */
+/** @typedef {import('./log-page-types.mjs').PageInterface} PageInterface */
+/** @typedef {import('./log-page-types.mjs').SettlementTiming} SettlementTiming */
+/** @typedef {import('./log-page-types.mjs').SignIn} SignIn */
+/** @typedef {import('./log-page-types.mjs').Superseded} Superseded */
+/** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
+/** @typedef {import('./log-primitives.mjs').DomainLogGenesis} DomainLogGenesis */
+/** @typedef {import('./log-primitives.mjs').Caught} Caught */
+/** @typedef {import('./log-primitives.mjs').AuthorityRegisters['bindings'] extends ReadonlyMap<string, infer B> ? B : never} BindRegister A topic's binding as the log's authority holds it. */
+/** @typedef {import('./log-groups.mjs').GroupDeclaration} GroupDeclaration */
+/** @typedef {import('./log-groups.mjs').KeyGroupPolicy} KeyGroupPolicy */
+/** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
+/** @typedef {import('@chronolog/peer-session/log-service').OpenLogApplicationOptions} OpenLogApplicationOptions */
+/** @typedef {OpenLogApplicationOptions['derive']} DeriveOptions */
+/** @typedef {NonNullable<OpenLogApplicationOptions['sandbox']>} ReducerSandbox */
+/** @typedef {import('@chronolog/peer-session').BytesStore} BytesStore */
+/** What the last open learned. @typedef {{ readonly page: PageLogInfo, readonly genesis: DomainLogGenesis }} KeptPage */
+
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
 /** What the last open learned (the host's page info and the log's genesis), to open offline. */
@@ -41,12 +68,14 @@ const textEncoder = new TextEncoder();
 /**
  * The device's log identity in its store: made once, kept with the device's other state. It is the
  * device's keys alone; the account it signs in as is the page's (`openLogPage`'s `accountId`).
+ * @param {BytesStore} store
+ * @returns {Promise<LogPrincipalIdentity>}
  */
 export async function deviceLogIdentity(store) {
   const stored = await store.get(IDENTITY_KEY);
   if (stored) {
     // A device that kept an account with its keys (an earlier build) keeps only the keys
-    const { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey } = /** @type {any} */ (decodeLogWire(new TextDecoder().decode(stored)));
+    const { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey } = /** @type {LogPrincipalIdentity} */ (decodeLogWire(new TextDecoder().decode(stored)));
     return { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey };
   }
   const identity = createLogIdentity();
@@ -55,20 +84,27 @@ export async function deviceLogIdentity(store) {
 }
 
 /** A fetch that never reached the host (offline, DNS, reset), as opposed to a host's refusal. */
-const unreachable = error => error?.name === 'TypeError' || error?.name === 'NetworkError'
-  || /^LOG_SERVICE_UNREACHABLE/u.test(String(error?.message ?? '')) || [502, 503, 504].includes(error?.status)
+const unreachable = (/** @type {(Caught & { readonly name?: string, readonly status?: number }) | null | undefined} */ error) => error?.name === 'TypeError' || error?.name === 'NetworkError'
+  || /^LOG_SERVICE_UNREACHABLE/u.test(String(error?.message ?? '')) || [502, 503, 504].includes(error?.status ?? 0)
   || (typeof navigator !== 'undefined' && navigator.onLine === false);
 
 /** The host answered that it does not hold the log (its copy deleted, or its store lost). */
-const hostLost = error => /^LOG_NOT_FOUND/u.test(String(error?.message ?? ''));
+const hostLost = (/** @type {Caught | null | undefined} */ error) => /^LOG_NOT_FOUND/u.test(String(error?.message ?? ''));
+/** A caught error's code and message, bounded. @param {unknown} error @param {string} fallback */
+const failureOf = (error, fallback) => {
+  const { code, message } = /** @type {NonNullable<Caught>} */ (error ?? {});
+  return { code: String(code ?? message ?? fallback).split(':')[0].slice(0, 80), message: String(message ?? error).slice(0, 300) };
+};
 /** A sync error that is a write waiting for the page's new access keys: Chronolog keeps it and sends it once they exist. */
 const KEYS_UPDATING = /^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u;
 
 /** Whether a session can link peers: a link factory was given, or the realm has WebRTC. */
-const meshes = peers => peers !== false && Boolean(peers?.endpoint || peers?.createPeerConnection || typeof globalThis.RTCPeerConnection === 'function');
+const meshes = (/** @type {OpenLogPageOptions['peers']} */ peers) => peers !== false && Boolean(peers?.endpoint || peers?.createPeerConnection || typeof globalThis.RTCPeerConnection === 'function');
 
 /** The timing knobs of a settlement policy a caller may set (`openLogPage({ settlement })`). */
-const SETTLEMENT_TIMING = ['slackMs', 'intervalMs', 'maxFutureSkewMs'];
+const SETTLEMENT_TIMING = /** @type {const} */ (['slackMs', 'intervalMs', 'maxFutureSkewMs']);
+/** @param {SettlementTiming | null | undefined} given @param {(value: unknown) => boolean} takes @returns {SettlementTiming} */
+const settlementWindows = (given, takes) => Object.fromEntries(SETTLEMENT_TIMING.filter(k => takes(given?.[k])).map(k => [k, given?.[k]]));
 
 /**
  * The windows of a page log its host anchors (docs/TIME_AND_FINALITY.md). The host signs a statement
@@ -89,24 +125,27 @@ export const PAGE_HOST_SETTLEMENT = Object.freeze({ slackMs: 300_000, intervalMs
  * on an `owners` page it gets the info without the host's anchor key, so it never names the host.
  * A test host names shorter windows of its own (`settlementWindows`, server/src/log-anchors.ts
  * `testSettlementWindows`); a deployed host names none, and `timing` still overrides them.
+ * @param {Partial<PageLogInfo>} page @param {OpenLogPageOptions['settlement']} [timing]
+ * @returns {import('@chronolog/peer-session/log-service').SettlementPolicy}
  */
 export function pageSettlement(page, timing = {}) {
   if (typeof timing === 'function') {
     const { anchorKeyHex, ...withoutHost } = page ?? {};
     return timing(page?.finality === 'owners' ? withoutHost : page);
   }
-  const windows = Object.fromEntries(SETTLEMENT_TIMING.filter(k => timing?.[k] !== undefined).map(k => [k, timing[k]]));
+  const windows = settlementWindows(timing, value => value !== undefined);
   if (page?.finality === 'owners') return { ...DEFAULT_SETTLEMENT, ...windows };
   if (typeof page?.anchorKeyHex !== 'string') throw Object.assign(Error("This page's host named no anchoring key, so its log has no signer"), { code: 'PAGE_FINALITY_KEY_MISSING' });
-  const host = Object.fromEntries(SETTLEMENT_TIMING.filter(k => Number.isSafeInteger(page.settlementWindows?.[k])).map(k => [k, page.settlementWindows[k]]));
+  const host = settlementWindows(page.settlementWindows, Number.isSafeInteger);
   return notaryPolicy(page.anchorKeyHex, { ...PAGE_HOST_SETTLEMENT, ...host, ...windows });
 }
 
 /** The page waits for a device that holds its log's whole history to give the host its log back. */
-const awaitingRestore = logId => Object.assign(
+const awaitingRestore = (/** @type {string | undefined} */ logId) => Object.assign(
   Error("This page's host lost its log. It is waiting for a device or agent of an administrator that holds the page's history to open it and restore it."),
   { code: 'PAGE_LOG_AWAITING_RESTORE', logId });
 
+/** A host answer's JSON, or its refusal thrown with a code. @param {Response} response @returns {Promise<unknown>} */
 async function readJson(response) {
   const warningHeader = response.headers?.get?.(QUOTA_WARNING_HEADER);
   if (warningHeader) {
@@ -114,7 +153,8 @@ async function readJson(response) {
     if (warning) reportQuotaWarning(warning);
   }
   const text = await response.text();
-  let body;
+  /** @typedef {{ readonly code?: string, readonly message?: string }} HostError */
+  let /** @type {(HostError & { readonly error?: HostError | string }) | null} */ body;
   try { body = JSON.parse(text); } catch { body = null; }
   if (!response.ok) {
     const nested = body?.error && typeof body.error === 'object' ? body.error : null;
@@ -135,6 +175,20 @@ async function readJson(response) {
   return body;
 }
 
+
+/**
+ * How this device runs derivations, added to whom it believes (`pageDerive`): a run lane stops an
+ * aborted one-shot run at once (`createBrowserWasiRunLane` in a Worker, `createNodeWasiRunLane` in
+ * Node), and `processProofs` checks process proofs (its `loadVerifier` is called when a proof is
+ * first checked, never at open).
+ * @param {DeriveOptions | null | undefined} derive @param {PageRunSetting} [options]
+ * @returns {DeriveOptions | null | undefined}
+ */
+export function pageRunOptions(derive, { runLane, processProofs } = {}) {
+  if (!runLane && !processProofs) return derive;
+  return { ...(derive ?? { policy: { mode: 'execute' } }), ...(runLane ? { runLane } : {}), ...(processProofs ? { processProofs } : {}) };
+}
+
 /**
  * Whom a page device believes about derivations (machine runs, `chronolog:derive`), as
  * `LogApplicationSession.open({ derive })` takes it:
@@ -145,18 +199,9 @@ async function readJson(response) {
  *   no further than what that person may write anyway: the topics' own rules still check every
  *   write. Nothing has to stay on: no device runs commands for others.
  * Anything else is passed on as Chronolog's own `{ policy, attest? }`.
+ * @param {PageDeriveSetting} derive
+ * @returns {DeriveOptions | null}
  */
-/**
- * How this device runs derivations, added to whom it believes (`pageDerive`): a run lane stops an
- * aborted one-shot run at once (`createBrowserWasiRunLane` in a Worker, `createNodeWasiRunLane` in
- * Node), and `processProofs` checks process proofs (its `loadVerifier` is called when a proof is
- * first checked, never at open).
- */
-export function pageRunOptions(derive, /** @type {{ runLane?: any, processProofs?: any }} */ { runLane, processProofs } = {}) {
-  if (!runLane && !processProofs) return derive;
-  return { ...(derive ?? { policy: { mode: 'execute' } }), ...(runLane ? { runLane } : {}), ...(processProofs ? { processProofs } : {}) };
-}
-
 export function pageDerive(derive) {
   if (derive === undefined || derive === null || derive === 'execute') return null;
   if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, attest: 'own' };
@@ -164,9 +209,13 @@ export function pageDerive(derive) {
   throw Object.assign(Error(`derive must be 'execute', 'submitters' or { policy }, not ${JSON.stringify(derive)}`), { code: 'PAGE_LOG_DERIVE_INVALID' });
 }
 
-/** The page's log as its host knows it, and who the caller is to the page. */
-export async function fetchPageLog(base, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: doFetch = fetch, signal } = {}) {
-  return readJson(await doFetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) }));
+/**
+ * The page's log as its host knows it, and who the caller is to the page.
+ * @param {string | URL} base @param {{ readonly fetch?: typeof fetch, readonly signal?: AbortSignal }} [options]
+ * @returns {Promise<PageLogInfo>}
+ */
+export async function fetchPageLog(base, { fetch: doFetch = fetch, signal } = {}) {
+  return /** @type {PageLogInfo} */ (await readJson(await doFetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) })));
 }
 
 // The standard builders program: no writer supplies a replay verdict (Chronolog's has no `prove`).
@@ -174,8 +223,12 @@ export async function fetchPageLog(base, /** @type {{ fetch?: typeof fetch, sign
 const PAGE_BUILDERS_PROGRAM = `import { attestedBuilders } from 'chronolog/builders';
 export default attestedBuilders;`;
 
-// Only a final policy under the standard governance binding may authorize
-// a public cache hit. Check the live policy again before using a restored tree.
+/**
+ * Only a final policy under the standard governance binding may authorize
+ * a public cache hit. Check the live policy again before using a restored tree.
+ * @param {LogApplicationSession} app
+ * @returns {Promise<PageBuilderPolicy>}
+ */
 export async function readPageBuilderPolicy(app) {
   if (app.genesis.domains.some(domain => domainLabel(domain) !== 'public')) throw new Error('PAGE_COMPUTE_PRIVATE');
   // The policy is read from the domain's final state: a new device's checkpoint included
@@ -185,11 +238,11 @@ export async function readPageBuilderPolicy(app) {
   const binding = app.session.authority?.latest().registers.bindings.get(topic);
   if (binding?.module !== imports['page/builders'] || binding.exportName !== 'default' ||
       !sameStringMap(imports, binding.imports) || !sameStringMap({}, binding.builtins)) throw new Error('PAGE_BUILDERS_BINDING');
-  const result = await app.session.queryFinal(app.session.domainOfTopic(topic), topic, {});
+  const result = await app.session.queryFinal(/** @type {string} */ (app.session.domainOfTopic(topic)), topic, {});
   if (result.kind !== 'final') throw new Error('PAGE_BUILDERS_UNSETTLED');
   if (result.binding.programHash !== binding.programHash) throw new Error('PAGE_BUILDERS_BINDING');
-  const { builders, auditors, threshold, distrusted, challenges, requireAudit, quorum } = result.value;
-  const eligible = key => !Object.hasOwn(distrusted, key);
+  const { builders, auditors, threshold, distrusted, challenges, requireAudit, quorum } = /** @type {{ readonly builders: readonly string[], readonly auditors: readonly string[], readonly threshold: number, readonly distrusted: Readonly<Record<string, unknown>>, readonly challenges: Readonly<Record<string, { readonly status: string, readonly drvRef: string }>>, readonly requireAudit: boolean, readonly quorum: number }} */ (result.value);
+  const eligible = (/** @type {string} */ key) => !Object.hasOwn(distrusted, key);
   const trustedSigners = new Set(builders.filter(eligible));
   const trustedAuditors = new Set(auditors.filter(eligible));
   const disputed = new Set(Object.keys(challenges).filter(id => challenges[id].status !== 'claim-upheld'));
@@ -204,6 +257,8 @@ export const PAGE_SOURCE_TOPIC = 'source';
  * The domains of a new page log: the app's topics in one domain, encrypted under one key group
  * unless the page is public, and each declared group's topics in a domain of their own
  * (`g-<label>`), encrypted under the group's key group (`groupIds[label]`), public page or not.
+ * @param {{ readonly topics?: Readonly<Record<string, Pick<PageTopicBinding, 'domain'> & { readonly module?: unknown }>>, readonly privateLog: boolean, readonly group?: string, readonly groups?: Readonly<Record<string, GroupDeclaration>>, readonly groupIds?: Readonly<Record<string, string>> }} options
+ * @returns {NonNullable<Parameters<typeof createLog>[1]['domains']>[number][]}
  */
 export function pageLogDomains({ topics, privateLog, group, groups = {}, groupIds = {} }) {
   const names = Object.keys(topics ?? {}).sort();
@@ -213,16 +268,17 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
   const declared = Object.values(groups);
   for (const decl of declared) {
     for (const topic of decl.topics) {
-      if (topic !== PAGE_SOURCE_TOPIC && !Object.hasOwn(topics, topic)) throw Object.assign(Error(`groups.${decl.label} names topic ${topic}, which the page does not define`), { code: 'PAGE_LOG_GROUP_TOPIC_UNKNOWN' });
+      if (topic !== PAGE_SOURCE_TOPIC && !Object.hasOwn(topics ?? {}, topic)) throw Object.assign(Error(`groups.${decl.label} names topic ${topic}, which the page does not define`), { code: 'PAGE_LOG_GROUP_TOPIC_UNKNOWN' });
     }
   }
   const grouped = groupedTopics(groups);
   // A topic that names a `domain` folds apart from the app's topics: a fact it waits on (content
   // not fetched yet, a derivation awaiting attestation) stalls only that domain. It has the app
   // domain's key (none on a public page).
+  /** @type {Map<string, string[]>} */
   const named = new Map();
   for (const name of names) {
-    const domain = topics[name]?.domain;
+    const domain = topics?.[name]?.domain;
     if (domain === undefined) continue;
     if (typeof domain !== 'string' || !TOPIC_DOMAIN_RE.test(domain) || domain === 'app') {
       throw Object.assign(Error(`Topic ${name} names domain ${JSON.stringify(domain)}: a domain is 1–16 lowercase letters and digits, starting with a letter, other than app`), { code: 'PAGE_LOG_DOMAIN_INVALID' });
@@ -234,10 +290,10 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
   // first use: public on a public page, under the page's key on a private one — unless a declared
   // group explicitly owns `source`, in which case it folds in that group's domain only.
   const defaults = [...new Set([
-    ...names.filter(n => !grouped.has(n) && topics[n]?.domain === undefined),
+    ...names.filter(n => !grouped.has(n) && topics?.[n]?.domain === undefined),
     ...(grouped.has(PAGE_SOURCE_TOPIC) ? [] : [PAGE_SOURCE_TOPIC]),
   ])].sort();
-  const privacy = { content: privateLog ? { group } : 'public' };
+  const privacy = { content: privateLog ? { group } : /** @type {const} */ ('public') };
   return [
     { domain: 'app', privacy, isDefaultDomain: true, topics: defaults },
     ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, privacy, isDefaultDomain: false, topics: list.sort() })),
@@ -250,8 +306,11 @@ const TOPIC_DOMAIN_RE = /^[a-z][a-z0-9]{0,15}$/u;
 /**
  * Put the app's module sources and the standard modules into the content store and return the
  * import map (specifier -> `cas:sha256-…`) its bindings resolve through.
+ * @param {ContentAddressedStore} cas @param {Readonly<Record<string, string>>} [imports]
+ * @returns {Promise<Record<string, string>>}
  */
 export async function contentImports(cas, imports) {
+  /** @type {Record<string, string>} */
   const map = { ...(await seedStandardModules(cas)) };
   for (const [specifier, source] of Object.entries(imports ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (typeof source !== 'string') throw Object.assign(Error(`Import ${specifier} must be module source text`), { code: 'PAGE_LOG_IMPORT_INVALID' });
@@ -260,15 +319,19 @@ export async function contentImports(cas, imports) {
   return map;
 }
 
-/** Two string maps hold the same entries, whatever their key order (the log's register keeps its own order). */
+/**
+ * Two string maps hold the same entries, whatever their key order (the log's register keeps its own order).
+ * @param {Readonly<Record<string, string>> | null | undefined} a
+ * @param {Readonly<Record<string, string>> | null | undefined} b
+ */
 export function sameStringMap(a, b) {
-  const entries = r => Object.entries(r ?? {}).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+  const entries = (/** @type {Readonly<Record<string, string>> | null | undefined} */ r) => Object.entries(r ?? {}).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
   const left = entries(a), right = entries(b);
   return left.length === right.length && left.every(([k, v], i) => right[i][0] === k && right[i][1] === v);
 }
 
 /** JSON text with object keys sorted: equal configs, equal text. */
-const configText = value => JSON.stringify(value ?? null, (_key, v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+const configText = (/** @type {unknown} */ value) => JSON.stringify(value ?? null, (_key, v) => v !== null && typeof v === 'object' && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v);
 
 /**
@@ -282,10 +345,17 @@ const configText = value => JSON.stringify(value ?? null, (_key, v) => v !== nul
  * bound from the app's own map, and `$` topics by their own owners. Nothing when every binding is
  * current, so a second device that opens with the same build, or after the first one's rebind,
  * writes nothing.
+ * @param {ReadonlyMap<string, Partial<BindRegister>> | null | undefined} bindings
+ * @param {Readonly<Record<string, string>>} std
+ * @param {(topic: string) => boolean} [declared]
+ * @param {(topic: string) => string | null | undefined} [domainOf]
+ * @param {Superseded} [superseded]
+ * @returns {PageBinding[]}
  */
-export function standardUpgrades(bindings, std, declared = /** @type {(topic: string) => boolean} */ (() => false), domainOf = /** @type {(topic: string) => string | null} */ (() => null), superseded = knownSuperseded) {
+export function standardUpgrades(bindings, std, declared = () => false, domainOf = () => null, superseded = knownSuperseded) {
+  /** @type {PageBinding[]} */
   const out = [];
-  for (const [topic, have] of [...(bindings ?? new Map())].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+  for (const [topic, have] of [...(bindings ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (declared(topic) || topic.startsWith('$') || !have?.module) continue;
     const stale = Object.entries(have.imports ?? {}).filter(([specifier, ref]) =>
       specifier.startsWith('chronolog/') && typeof std[specifier] === 'string' && std[specifier] !== ref);
@@ -310,25 +380,29 @@ export function standardUpgrades(bindings, std, declared = /** @type {(topic: st
  * admin's device does this; others read the bindings from the log). A binding with the same
  * module, export, imports, builtins and config is left alone, so opening the page again writes
  * nothing. A topic's `config` is signed into its binding and is its program's `ctx.config`.
+ * @param {LogApplicationSession} app @param {PageTopicOptions} options
  */
 export async function bindPageTopics(app, options) {
   const binds = await pageTopicBindings(app, options);
   if (!binds.length) return 0;
   const results = await app.session.bindTopics(binds);
   for (const [i, res] of results.entries()) {
-    if (!res.ok) throw Object.assign(Error(`Binding ${binds[i].topic} was refused: ${res.code}`), { code: res.code });
+    if (res.ok !== true) throw Object.assign(Error(`Binding ${binds[i].topic} was refused: ${res.code}`), { code: res.code });
   }
   return binds.length;
 }
 
+/** @typedef {{ readonly cas: ContentAddressedStore, readonly imports?: Readonly<Record<string, string>>, readonly topics?: PageTopics, readonly superseded?: Superseded }} PageTopicOptions */
+/** @param {LogApplicationSession} app @param {PageTopicOptions} options @returns {Promise<PageBinding[]>} */
 async function pageTopicBindings(app, { cas, imports, topics, superseded = knownSuperseded }) {
   const map = await contentImports(cas, imports);
   const registers = app.session.authority?.latest().registers;
   const current = registers?.bindings ?? new Map();
-  const sealed = topic => registers?.isSealed?.('bind', topic) === true;
+  const sealed = (/** @type {string} */ topic) => registers?.isSealed?.('bind', topic) === true;
   // New topics follow the declared domain. Preserve existing placements on upgrades.
   const fallback = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? null;
-  const domainOf = topic => app.session.domainOfTopic(topic) ?? topics[topic]?.domain ?? fallback;
+  const domainOf = (/** @type {string} */ topic) => app.session.domainOfTopic(topic) ?? topics?.[topic]?.domain ?? fallback;
+  /** @type {PageBinding[]} */
   const binds = [];
   for (const [topic, spec] of Object.entries(topics ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     // Provisioners can reserve a domain slot for a package they bind after log creation.
@@ -359,6 +433,8 @@ const HOSTED_ACCOUNT = /^mcp:/u;
 /**
  * Give the page's owner account the owner grant on a log an agent opened before anyone claimed
  * the page (the host names the owner to the agent once someone claims it): it joins `grp:owners`.
+ * @param {LogApplicationSession} app @param {string | null | undefined} owner
+ * @returns {Promise<boolean>}
  */
 export async function syncOwnerRole(app, owner) {
   if (typeof owner !== 'string' || !owner || !app.can('admin')) return false;
@@ -376,6 +452,8 @@ export async function syncOwnerRole(app, owner) {
  * grant names (`syncAgentRoles`). It does so after linking the page to Home: following Home's list
  * is governance (`setDelegation`), which only an owner sets. Owning, it would govern, and so read every key group, those
  * declared `agents: false` too.
+ * @param {LogApplicationSession} app @param {string | null | undefined} owner
+ * @returns {Promise<void>}
  */
 export async function giveAwayAgentCreation(app, owner) {
   if (typeof owner !== 'string' || !owner) return;
@@ -385,10 +463,10 @@ export async function giveAwayAgentCreation(app, owner) {
   const regs = registersOf(app), subject = accountSubject(creator);
   if (!grantsTo(regs, subject).includes('owner') || accountRoleOf(regs, owner) !== 'owner') return;
   const res = await app.session.submitAuthority([
-    ...(grantsTo(regs, subject).includes('admin') ? [] : [{ relation: 'grant', subject, role: 'admin', target: PAGE }]),
+    ...(grantsTo(regs, subject).includes('admin') ? [] : [{ relation: /** @type {const} */ ('grant'), subject, role: 'admin', target: PAGE }]),
     { relation: 'revoke_grant', subject, role: 'owner', target: PAGE },
   ]);
-  if (!res.ok) throw Object.assign(Error(`Giving the page to its owner was refused: ${res.code}`), { code: res.code });
+  if (res.ok !== true) throw Object.assign(Error(`Giving the page to its owner was refused: ${res.code}`), { code: res.code });
 }
 
 /**
@@ -398,9 +476,12 @@ export async function giveAwayAgentCreation(app, owner) {
  * no person's device is online); a member's own (sponsored) agent is a writer only. A hosted MCP connection's account is a writer or a reader. Devices
  * of an agent or connection that is gone are removed (the host no longer attests them, so they
  * cannot come back) — except the log's creator, which only the creator can remove.
+ * @param {LogApplicationSession} app @param {PageLogInfo['agents']} agents @param {PageLogInfo['hosted']} [hosted]
+ * @returns {Promise<{ readonly granted: number, readonly removed: number }>}
  */
 export async function syncAgentRoles(app, agents, hosted = []) {
   if (!Array.isArray(agents) || !app.can('admit')) return { granted: 0, removed: 0 };
+  /** @type {Map<string, string[]>} */
   const want = new Map();
   for (const a of agents) {
     // `{ accountId, role }` from the host: a member's own (sponsored) agent is a writer
@@ -416,7 +497,8 @@ export async function syncAgentRoles(app, agents, hosted = []) {
   const regs = registersOf(app);
   // An agent that created the log keeps the owner grant its genesis gave it, until it gives the
   // page to its owner (`giveAwayAgentCreation`); only the creator may change that grant
-  const owning = accountId => accountId === app.genesis.creatorAccountId && grantsTo(regs, accountSubject(accountId)).includes('owner');
+  const owning = (/** @type {string} */ accountId) => accountId === app.genesis.creatorAccountId && grantsTo(regs, accountSubject(accountId)).includes('owner');
+  /** @type {AuthorityAssertion[]} */
   const assertions = [];
   for (const [accountId, roles] of [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (owning(accountId)) continue;
@@ -441,7 +523,7 @@ export async function syncAgentRoles(app, agents, hosted = []) {
   }
   if (assertions.length > 0) {
     const res = await app.session.submitAuthority(assertions);
-    if (!res.ok) throw Object.assign(Error(`Giving the page's agents their role was refused: ${res.code}`), { code: res.code });
+    if (res.ok !== true) throw Object.assign(Error(`Giving the page's agents their role was refused: ${res.code}`), { code: res.code });
   }
   let removed = 0;
   for (const member of await app.members()) {
@@ -457,9 +539,12 @@ export async function syncAgentRoles(app, agents, hosted = []) {
  * Keep account roles in step while the page runs (an admin's device does this): when a member's
  * account has no on-log role yet (a newly granted agent, or the owner of a page that was just
  * claimed), ask the host again (`refreshRoles`). Returns a stop function.
+ * @param {LogApplicationSession} app @param {() => unknown} refreshRoles
+ * @param {{ readonly delayMs?: number, readonly onError?: (error: unknown) => void }} [options]
+ * @returns {() => void}
  */
 export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError = () => {} } = {}) {
-  let timer = null, stopped = false;
+  let /** @type {ReturnType<typeof setTimeout> | null} */ timer = null, stopped = false;
   // Each account without a role is asked about once (a guest's account keeps the default role)
   const asked = new Set();
   const unroled = async () => {
@@ -478,13 +563,16 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
   const stopChange = app.onChange(schedule);
   const stopStatus = app.onStatus(schedule);
   schedule();
-  return () => { stopped = true; clearTimeout(timer); stopChange(); stopStatus(); };
+  return () => { stopped = true; if (timer) clearTimeout(timer); stopChange(); stopStatus(); };
 }
 
 
 /**
  * `sandbox` lent to a session that may be thrown away: its `dispose` does nothing until `keep()`,
  * when the session it was lent to becomes the sandbox's owner. Everything else is the sandbox's own.
+ * @template {ReducerSandbox} T
+ * @param {T} sandbox
+ * @returns {{ readonly sandbox: T, keep(): void }}
  */
 export function lendSandbox(sandbox) {
   let kept = false;
@@ -559,13 +647,15 @@ export function lendSandbox(sandbox) {
  *   holding the whole verified history gives the host its log back (`app.restoreHost()`, then
  *   `restored` in the result). Any other device that kept it opens offline with `awaitingRestore`
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
+ * @param {OpenLogPageOptions} options
+ * @returns {Promise<OpenedLogPage>}
  */
-export async function openLogPage(/** @type {{ base?: any, store?: any, imports?: any, topics?: any, privateLog?: boolean, builtins?: any, prefetch?: any, idlePrefetch?: any, residentTopics?: any, sandbox?: any, jetRegistry?: any, fetch?: typeof fetch, signal?: AbortSignal, syncIntervalMs?: any, settlement?: any, track?: any, identity?: any, pageInfo?: any, attest?: any, openLog?: any, signals?: any, definition?: any, stateDefinition?: any, inviteEmail?: any, homeSeal?: any, homeSource?: any, rosterSource?: any, groups?: any, forkSeed?: any, fetchName?: any, derive?: any, builders?: any, compute?: any, checkpoints?: any, deferInitialBindings?: boolean, deferHandover?: boolean, peers?: any, fetchIce?: any, presenceTtlMs?: any, topicAffinity?: any, now?: () => number, runLane?: any, processProofs?: any, casMaxCacheBytes?: any }} */ {
+export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
   deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
-} = {}) {
+}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An opt-in worker executes locally and publishes its own deferred claims.
   // An auditor recomputes without trusting a checkpoint or native accelerator.
@@ -579,25 +669,28 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
       !Number.isSafeInteger(builders.threshold ?? 1) || (builders.threshold ?? 1) < 1 ||
       (builders.threshold ?? 1) > new Set(builders.builders).size))
     throw Object.assign(Error('Choose a quorum of distinct builder signing keys.'), { code: 'PAGE_BUILDERS_INVALID' });
+  /** @type {DeriveOptions | null} */
   const policy = compute === undefined ? pageDerive(givenDerive) :
     { policy: { mode: 'execute' }, attest: compute === 'worker' ? 'deferred' : false };
   const derive = pageRunOptions(policy, { runLane, processProofs });
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
   // Chronolog marks hash-addressed public content GETs cacheable.
+  /** @type {typeof fetch} */
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
   // Bind a log invite to an email address on the host (`admission.invite` with an email binding)
-  const inviteEmail = givenInviteEmail ?? (async body => readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
+  const inviteEmail = givenInviteEmail ?? (async (/** @type {Parameters<import('./log-admission.mjs').InviteEmail>[0]} */ body) => /** @type {{ readonly link: string }} */ (await readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-  })));
+  }))));
   // Public pulls go as GETs the page's router answers from its edge cache (server/src/log-edge.ts)
   const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(signals !== undefined ? { signals } : {}) });
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
   const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
+  /** @param {DomainLogGenesis} targetGenesis @param {LogPrincipalIdentity} targetIdentity @param {boolean} anonCold @param {ReducerSandbox} [sandbox] */
   const openSessionInstance = (targetGenesis, targetIdentity, anonCold, sandbox = givenSandbox) => LogApplicationSession.open({
     genesis: targetGenesis, identity: targetIdentity, host, store,
-    ...(Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
+    ...(casMaxCacheBytes !== undefined && Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
     ...(anonCold ? { bootAuthenticated: false } : {}),
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',
@@ -605,7 +698,7 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     // storing and relaying what no link reaches. A Worker passes the tab's RTC `endpoint`, Node
     // a `createPeerConnection` (Werift), a window has RTCPeerConnection; a process with none of
     // them has no way to link, and `peers: false` keeps a session on the service alone
-    ...(meshes(peers) ? { peers: { ...peers, ice: ice.ice } } : {}),
+    ...(meshes(peers) ? { peers: { .../** @type {Exclude<OpenLogPageOptions['peers'], false>} */ (peers), ice: ice.ice } } : {}),
     ...(presenceTtlMs !== undefined ? { presence: { ttlMs: presenceTtlMs } } : {}),
     ...(topicAffinity !== undefined ? { topicAffinity } : {}),
     ...(builtins ? { builtins } : {}),
@@ -616,7 +709,7 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     ...(jetRegistry !== undefined ? {jetRegistry} : {}),
     ...(derive ? { derive } : {}),
     ...(compute === 'audit'
-      ? { auditMode: true, checkpoints: { trust: 'none', publishEvery: 0 } }
+      ? { auditMode: true, checkpoints: { trust: /** @type {const} */ ('none'), publishEvery: 0 } }
       : checkpoints
         ? { checkpoints: checkpoints.publishEvery === undefined && checkpoints.minIntervalMs === undefined ? { ...PAGE_CHECKPOINTS, ...checkpoints } : checkpoints }
         : { checkpoints: PAGE_CHECKPOINTS }),
@@ -627,18 +720,19 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
   // Start the network page lookup immediately while reading retained state + identity from IndexedDB.
   const pageLookup = (pageInfo ? pageInfo() : fetchPageLog(base, { fetch: doFetch, signal }));
   pageLookup.catch(() => {});
-  const keptAtOpen = store.get(PAGE_OPENED_KEY).then(kept => kept ? decodeLogWire(new TextDecoder().decode(kept)) : null).catch(() => null);
+  /** @type {Promise<KeptPage | null>} */
+  const keptAtOpen = store.get(PAGE_OPENED_KEY).then(kept => kept ? /** @type {KeptPage} */ (decodeLogWire(new TextDecoder().decode(kept))) : null).catch(() => null);
   const retained = () => keptAtOpen;
-  const storedIdentity = givenIdentity ? null : deviceLogIdentity(store);
-  storedIdentity?.catch(() => {});
+  const deviceIdentity = givenIdentity ? Promise.resolve(givenIdentity) : deviceLogIdentity(store);
+  deviceIdentity.catch(() => {});
   // The device's identity: its keys alone. The account it signs in as is the page's, which the
   // host names in its answer (`page.accountId`); the session never needs it to open.
-  const [kept, identity] = await Promise.all([keptAtOpen, givenIdentity ? Promise.resolve(givenIdentity) : storedIdentity]);
+  const [kept, identity] = await Promise.all([keptAtOpen, deviceIdentity]);
   // The warm open: a device that kept the page's log opens it from its store (IndexedDB restore,
   // fold snapshot install) while the host is asked for the page (`GET _tendril/log/page`), so the
   // two overlap. The session depends on nothing else the host says, so it is the page's one session
   // unless the host names another log: the page's log was replaced since this device kept it.
-  let warming = null;
+  let /** @type {{ logId: string, opening: Promise<LogApplicationSession>, keep(): void } | null} */ warming = null;
   if (kept?.genesis?.logId && !forkSeed && !((compute || builders) && kept.genesis.domains?.some(d => domainLabel(d) !== 'public'))) {
     // The page has one sandbox and a session's close disposes the one it was given: the warm
     // session borrows it, and owns it once it is the page's session
@@ -653,21 +747,22 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     await opening?.then(a => a.close().catch(() => {}), () => {});
   };
   // `accountId`: the account the host signs this device in as on the page, if any
-  let page, accountId = null, offlineGenesis = null;
-  let createdKeys = [];
-  let genesis, created = false, joined = false, seed = null, restoring = false, restored = null, restoreError = null;
+  let /** @type {PageLogInfo} */ page, /** @type {string | null} */ accountId = null, /** @type {DomainLogGenesis | null} */ offlineGenesis = null;
+  let /** @type {{ readonly group: string, readonly key: Uint8Array }[]} */ createdKeys = [];
+  let /** @type {DomainLogGenesis | undefined} */ genesis, created = false, joined = false, /** @type {import('./log-forks.mjs').ForkSeed | null} */ seed = null, restoring = false;
+  let /** @type {OpenedLogPage['restored'] | null} */ restored = null, /** @type {OpenedLogPage['restoreError'] | null} */ restoreError = null;
   try {
   try {
     page = await pageLookup;
   } catch (error) {
-    if (!unreachable(error) || !kept) throw error;
+    if (!unreachable(/** @type {Caught} */ (error)) || !kept) throw error;
     ({ page, genesis: offlineGenesis } = kept);
   }
   accountId = page.accountId || null;
   // `restoring`: the host lost the page's log (its host copy deleted, or its store lost) and this
   // device kept it: an administrator's device that holds the whole history gives it back
   // The log this device kept for the page, if it trusts this page's host for its sign-ins
-  const keptLog = async logId => {
+  const keptLog = async (/** @type {string | undefined} */ logId = undefined) => {
     const kept = (await retained())?.genesis ?? null;
     return kept && (logId === undefined || kept.logId === logId) && kept.logId !== page.deletedLogId
       && kept.trustedIssuers?.includes(page.issuerPublicKeyHex) ? kept : null;
@@ -677,14 +772,14 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
   } else if (page.logId) {
     if (typeof page.genesisWire === 'string' && page.genesisWire.length > 0) {
       try {
-        const inline = /** @type {any} */ (decodeLogWire(page.genesisWire));
+        const inline = /** @type {DomainLogGenesis | null} */ (decodeLogWire(page.genesisWire));
         if (inline && typeof inline === 'object' && inline.logId === page.logId) genesis = inline;
       } catch { /* fall back to genesisOf RPC */ }
     }
     if (!genesis) {
       try { genesis = await host.genesisOf(page.logId); } catch (error) {
-        const lost = hostLost(error);
-        const kept = unreachable(error) || lost ? await retained() : null;
+        const lost = hostLost(/** @type {Caught} */ (error));
+        const kept = unreachable(/** @type {Caught} */ (error)) || lost ? await retained() : null;
         if (kept?.genesis?.logId !== page.logId) throw lost ? awaitingRestore(page.logId) : error;
         genesis = kept.genesis;
         if (lost) restoring = true;
@@ -699,7 +794,7 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     try {
       genesis = await host.genesisOf(kept.logId);
     } catch (error) {
-      if (!hostLost(error)) throw error;
+      if (!hostLost(/** @type {Caught} */ (error))) throw error;
       genesis = kept;
       restoring = true;
     }
@@ -724,20 +819,22 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     // for the agent) and omit every group the agent will not hold from `initialGroups`. The agent
     // never generates, sees or caches an epoch key for those groups; Chronolog's `#rotateStale` on
     // the owner's first open mints epoch 1 locally.
-    const immediateHandover = Boolean(isAgentCreator && hasAgentExcludedGroup && !deferHandover && typeof page.owner === 'string' && page.owner && page.owner !== accountId);
+    const handover = isAgentCreator && accountId && hasAgentExcludedGroup && !deferHandover && typeof page.owner === 'string' && page.owner && page.owner !== accountId
+      ? { owner: page.owner, agent: accountId } : null;
+    const immediateHandover = handover !== null;
     const pageGrants = [
       ...grants,
-      ...(immediateHandover
-        ? [{ subject: OWNERS_GROUP, role: 'owner', target: 'page' }, { subject: accountSubject(accountId), role: 'admin', target: 'page' }]
+      ...(handover
+        ? [{ subject: OWNERS_GROUP, role: 'owner', target: 'page' }, { subject: accountSubject(handover.agent), role: 'admin', target: 'page' }]
         : (accountId ? [{ subject: accountSubject(accountId), role: 'owner', target: 'page' }] : [])),
     ];
     const policies = layout
       ? layout.policies
       : Object.values(groups).map(decl => ({ group: groupIds[decl.label], agents: decl.agents, policy: logGroupPolicy(decl, { pageGrants }) }));
-    const agentHoldsPolicy = p => {
+    const agentHoldsPolicy = (/** @type {{ readonly agents?: boolean, readonly policy: KeyGroupPolicy }} */ p) => {
       if (p.agents === false) return false;
       if (p.policy === null) return true;
-      return p.policy.some(g => g.subject === AGENTS_GROUP || g.subject === accountSubject(accountId));
+      return p.policy.some(g => g.subject === AGENTS_GROUP || (accountId !== null && g.subject === accountSubject(accountId)));
     };
     // The creator governs the page, so it keys the page's group and every declared group it holds.
     // With `immediateHandover`, the agent drops `owner` in the genesis fact itself and leaves every
@@ -752,7 +849,9 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     const info = () => Number.isSafeInteger(page.nowMs) && page.issuerPublicKeyHex
       ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
       : host.info();
-    const opener = /** @type {any} */ ({ info, openLog: openLog ?? (params => host.openLog(params)) });
+    // `createLog` asks the service for its clock and to open the log, nothing else
+    const opener = /** @type {import('@chronolog/peer-session/log-service').LogServiceApi} */ (/** @type {unknown} */ ({
+      info, openLog: openLog ?? ((/** @type {Parameters<typeof host.openLog>[0]} */ params) => host.openLog(params)) }));
     const domains = layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds });
     const initialPublicAccess = seed?.publicAccess
       ? publicAccessAssertions({
@@ -764,16 +863,17 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
       : page.room?.transitory === true
         ? publicAccessAssertions({ openRead: true, anyoneWrites: true, domains, includeDeciderGrant: false })
         : [];
+    /** @type {AuthorityAssertion[]} */
     const initialAuthority = [
       ...policies.flatMap(p => groupPolicyAssertions(p.group, p.policy)),
       ...initialPublicAccess,
-      ...(immediateHandover ? [
-        { relation: 'group_member', group: OWNERS_GROUP, member: accountSubject(page.owner) },
+      ...(handover ? /** @type {AuthorityAssertion[]} */ ([
+        { relation: 'group_member', group: OWNERS_GROUP, member: accountSubject(handover.owner) },
         { relation: 'grant', subject: OWNERS_GROUP, role: 'owner', target: PAGE },
-        { relation: 'group_member', group: AGENTS_GROUP, member: accountSubject(accountId) },
-        { relation: 'grant', subject: accountSubject(accountId), role: 'admin', target: PAGE },
-        { relation: 'revoke_grant', subject: accountSubject(accountId), role: 'owner', target: PAGE },
-      ] : []),
+        { relation: 'group_member', group: AGENTS_GROUP, member: accountSubject(handover.agent) },
+        { relation: 'grant', subject: accountSubject(handover.agent), role: 'admin', target: PAGE },
+        { relation: 'revoke_grant', subject: accountSubject(handover.agent), role: 'owner', target: PAGE },
+      ]) : []),
     ];
     // Include the creator's wrap key in genesis `initialAuthority` so boot never submits a
     // separate `wrap_key` authority fact + 3 follow-up `pullAfter` calls on a newly created log.
@@ -836,7 +936,7 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
           delete page.restoreLogId;
         } catch (error) {
           // The device keeps the page; the next open tries again
-          restoreError = { code: String(error?.code ?? error?.message ?? 'restore_failed').split(':')[0].slice(0, 80), message: String(error?.message ?? error).slice(0, 300) };
+          restoreError = failureOf(error, 'restore_failed');
           offlineGenesis = genesis;
         }
       } else {
@@ -844,9 +944,9 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
       }
     }
     // The name this person shows here (session/log-names.mjs): joins carry it, guests keep it
-    const fetchName = givenFetchName ?? (async body => readJson(await pageFetch(new URL('_tendril/log/name', base), body === undefined ? {} : {
+    const fetchName = givenFetchName ?? (async (/** @type {import('./log-names.mjs').PageNameChoiceInput | undefined} */ body) => /** @type {import('./log-names.mjs').PageNameInfo} */ (await readJson(await pageFetch(new URL('_tendril/log/name', base), body === undefined ? {} : {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-    })));
+    }))));
     let renewGuest = async () => {};
     const names = pageNames({ app, page, store, fetchName, renewGuest: () => renewGuest() });
     if (offlineGenesis) {
@@ -866,9 +966,9 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     };
     // The host's fresh sign-in attestation of this device for the signed-in account (a join, or a
     // guardian recovery request, session/log-recovery.mjs)
-    const signIn = async () => (attest ? attest(identity.publicKeyHex) : readJson(await pageFetch(new URL('_tendril/log/attest', base), {
+    const signIn = async () => (attest ? attest(identity.publicKeyHex) : /** @type {Awaited<ReturnType<SignIn>>} */ (await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
-    })));
+    }))));
     // A signed-in device that is no member yet asks for its attestation while it syncs: its join
     // (or its first guest write) takes it
     let early = !warm && !created && page.accountId && !page.invite && !app.isMember() ? signIn() : null;
@@ -884,13 +984,13 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     // The page's owner is never a guest: the host names it (`role: 'owner'`) even before the log does
     // (a page claimed while its agent runs). It joins, and an administrator's device seeing a member
     // without an account role gives the owner its role (`watchAccountRoles`).
-    let guestRenewal = null;
+    let /** @type {ReturnType<typeof setTimeout> | undefined} */ guestRenewal;
     const writesAsGuest = () => {
       const regs = registersOf(app);
       return page.role !== 'owner' && guestWritesOf(regs) !== null && accountRoleOf(regs, page.accountId) === null && orgGroupRolesOf(regs).size === 0;
     };
     renewGuest = async () => {
-      if (app.status.phase === 'closed' || app.isMember() || !writesAsGuest()) return;
+      if (app.status.phase === 'closed' || !page.accountId || app.isMember() || !writesAsGuest()) return;
       const signedIn = await attestation().catch(() => null);
       if (!signedIn) return;
       // A guest's writes carry a name only once it kept one here; otherwise it writes anonymously
@@ -901,7 +1001,8 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
       guestRenewal = setTimeout(() => { renewGuest(); }, Math.max(30_000, left - 120_000));
       guestRenewal.unref?.();
     };
-    if (!app.isMember() && page.accountId && !page.invite) {
+    const account = page.accountId;
+    if (!app.isMember() && account && !page.invite) {
       if (writesAsGuest()) {
         await renewGuest();
         // A guest whose account an administrator gives a role (say, the page's agent, for something
@@ -915,7 +1016,7 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
           joining = true;
           void (async () => {
             const displayName = await names.joinName();
-            await app.join({ accountId: page.accountId, attestation: await signIn(), ...(displayName !== undefined ? { displayName } : {}) });
+            await app.join({ accountId: account, attestation: await signIn(), ...(displayName !== undefined ? { displayName } : {}) });
           })().catch(() => {}).finally(() => { joining = false; if (app.isMember() || app.status.phase === 'closed') { stopNamed(); clearTimeout(guestRenewal); } });
         };
         const stopChange = app.onChange(joinOnceNamed), stopStatus = app.onStatus(joinOnceNamed);
@@ -923,14 +1024,14 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
       } else {
         // The join carries the name this person shows here (none when they stay anonymous)
         const displayName = await names.joinName();
-        await app.join({ accountId: page.accountId, attestation: await attestation(), ...(displayName !== undefined ? { displayName } : {}) });
+        await app.join({ accountId: account, attestation: await attestation(), ...(displayName !== undefined ? { displayName } : {}) });
         // A page that requires approval keeps the device as a join request until an admitter lets it in
         joined = app.isMember();
       }
     }
     // `superseded`: which standard program refs count as replaced (a test's history; default this
     // Chronolog's)
-    const bindTopics = async options => {
+    const bindTopics = async (/** @type {{ readonly superseded?: Superseded }} */ options = {}) => {
       if (!app.can('bind')) return;
       if (builders && Object.hasOwn(topics ?? {}, '$builders')) throw new Error('PAGE_BUILDERS_RESERVED');
       const superseded = typeof options?.superseded === 'function' ? options.superseded : undefined;
@@ -973,7 +1074,7 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     // Link a private page to the owner's Home, so a new device of the account opens it through Home.
     // The host's `log/page` answer names the stored seal's keyring and inbox (`homeSeal`): when the
     // log agrees with it, linking needs no request of its own
-    const homeSeal = givenHomeSeal ?? (async body => {
+    const homeSeal = givenHomeSeal ?? /** @type {import('./log-home-keyring.mjs').HomeSealRoute} */ (async (/** @type {import('./log-home-keyring.mjs').HomeSeal | undefined} */ body) => {
       const res = await pageFetch(new URL('_tendril/log/home-seal', base), body === undefined ? {} : {
         method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
       });
@@ -987,8 +1088,9 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     const homeSource = givenHomeSource ?? homeDelegationSource(base, pageFetch);
     const rosterSource = givenRosterSource ?? rosterDelegationSource(base, pageFetch);
     // A device that joined a moment ago links once its own keys arrive (it seals them to Home's keyring)
-    let linkRetry = null;
-    const linkHome = async info => {
+    let /** @type {Promise<void> | null} */ linkRetry = null;
+    const closed = () => app.status.phase === 'closed';
+    const linkHome = async (/** @type {PageLogInfo} */ info) => {
       if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource } : null;
@@ -998,9 +1100,9 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
       const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin });
       if ((await link())?.pending !== true || linkRetry) return;
       linkRetry = (async () => {
-        for (let tries = 0; tries < 200 && app.status.phase !== 'closed'; tries++) {
+        for (let tries = 0; tries < 200 && !closed(); tries++) {
           await new Promise(resolve => setTimeout(resolve, 3_000));
-          if (app.status.phase === 'closed' || (await link().catch(() => null))?.pending !== true) break;
+          if (closed() || (await link().catch(() => null))?.pending !== true) break;
         }
         linkRetry = null;
       })();
@@ -1019,17 +1121,19 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
     // or used up (they no longer carry the page keys). These write the page's authority one after
     // another; stating the app's definition to the host runs beside them. A step that fails is
     // reported (`background`, and a `log-page:background-failed` timeline mark), never thrown.
+    /** @type {PageStepFailure[]} */
     const failures = [];
+    /** @param {string} name @param {() => unknown} run */
     const step = async (name, run) => {
       try { await run(); } catch (error) {
         if (app.status.phase === 'closed') return;
-        const failure = { step: name, code: String(error?.code ?? error?.message ?? 'failed').split(':')[0].slice(0, 80), message: String(error?.message ?? error).slice(0, 300) };
+        const failure = { step: name, ...failureOf(error, 'failed') };
         failures.push(failure);
         mark('log-page:background-failed', failure);
       }
     };
     let handoverDeferred = Boolean(deferHandover);
-    const keepInStep = async info => {
+    const keepInStep = async (/** @type {PageLogInfo} */ info) => {
       if (info.agents) await step('agent-roles', () => syncAgentRoles(app, info.agents, info.hosted));
       if (info.owner) await step('owner-role', () => syncOwnerRole(app, info.owner));
       await step('home-link', () => linkHome(info));
@@ -1044,7 +1148,7 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
       // Best effort: an agent without the manage scope is refused, and hosted MCP then has none.
       // The host names the digest of the definition it holds (`definitionDigest`): the same one is not sent again
       const plain = interfaceOf(definition);
-      const state = stateDefinition ?? (async body => {
+      const state = stateDefinition ?? (async (/** @type {{ readonly definition: PageInterface }} */ body) => {
         const res = await pageFetch(new URL('_tendril/log/definition', base), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
         if (!res.ok) throw Object.assign(Error(`Stating the application definition failed (${res.status})`), { code: 'PAGE_DEFINITION_REFUSED' });
       });
@@ -1069,7 +1173,7 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
         await keepInStep(info);
       })(),
     ]).then(() => ({ failures: failures.slice() }));
-    let handoverDone = null;
+    let /** @type {Promise<void> | null} */ handoverDone = null;
     const finishHandover = async () => {
       handoverDeferred = false;
       return handoverDone ??= (async () => {
@@ -1101,18 +1205,24 @@ export async function openLogPage(/** @type {{ base?: any, store?: any, imports?
 /**
  * The digest the host keeps of a stated definition (server/src/log-definition.ts): SHA-256 of its
  * JSON, in hex, as the device sends it.
+ * @param {PageInterface} plain
  */
 async function definitionDigest(plain) {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', textEncoder.encode(JSON.stringify(plain))));
   return bytesHex(bytes);
 }
 
-/** The serializable interface of an application definition: its id, version, commands and queries. */
+/**
+ * The serializable interface of an application definition: its id, version, commands and queries.
+ * @param {unknown} definition
+ * @returns {PageInterface}
+ */
 export function interfaceOf(definition) {
-  const { id, version, commands, queries } = definition;
+  const { id, version, commands, queries } = /** @type {PageInterface} */ (definition);
   return JSON.parse(JSON.stringify({ id, version, commands, queries }));
 }
 
+/** @param {Uint8Array} bytes */
 function bytesHex(bytes) {
   let out = '';
   for (const b of bytes) out += b.toString(16).padStart(2, '0');

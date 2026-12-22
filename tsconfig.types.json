@@ -1,0 +1,7 @@
+// Writes the declarations @tendriller/core and @tendriller/kit ship, from their source
+// (scripts/lib/package-types.mjs). `npm run typecheck` checks that source; this only emits.
+{
+  "extends": "./tsconfig.strict.json",
+  "compilerOptions": { "noEmit": false, "noCheck": true, "declaration": true, "emitDeclarationOnly": true, "rootDir": ".", "outDir": ".build/types" },
+  "include": ["contract/*.mjs", "session/*.mjs", "docs/tutorial/shared/**/*.mjs", "docs/tutorial/*.d.ts", "scripts/types/node.d.ts"]
+}

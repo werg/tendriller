@@ -1,10 +1,19 @@
 import { normalizeReleaseChannelSource } from '../contract/release-channel.mjs';
 export { normalizeReleaseChannelSource } from '../contract/release-channel.mjs';
 
+/** @typedef {import('../contract/release-channel.mjs').ReleaseChannelSource} ReleaseChannelSource */
+/** @typedef {import('@chronolog/peer-session').ChannelCutSnapshot} ChannelCutSnapshot */
+/** @typedef {{ readonly fetcher?: typeof fetch, readonly signal?: AbortSignal, readonly store?: import('@chronolog/peer-session').BytesStore }} ReleaseChannelReadOptions */
+
 const KEY = /^[a-z0-9][a-z0-9._:/-]{0,127}\*?$/u;
+/** @param {string} code @param {string} message */
 const error = (code, message) => Object.assign(new Error(message), { code });
 
-export async function connectReleaseChannel(source, /** @type {{ fetcher?: typeof fetch, signal?: AbortSignal }} */ { fetcher = globalThis.fetch, signal } = {}) {
+/**
+ * @param {ReleaseChannelSource} source
+ * @param {Pick<ReleaseChannelReadOptions, 'fetcher' | 'signal'>} [options]
+ */
+export async function connectReleaseChannel(source, { fetcher = globalThis.fetch, signal } = {}) {
   const { connectLogService } = await import('@chronolog/peer-session/log-service');
   return connectLogService(source.logUrl, {
     fetch: (input, init = {}) => fetcher(input, {
@@ -18,8 +27,13 @@ export async function connectReleaseChannel(source, /** @type {{ fetcher?: typeo
   });
 }
 
-/** Read verified selective proofs. A cached cut still carries lastError and freshness diagnostics. */
-export async function readVerifiedReleaseChannel(source, /** @type {{ keys?: any, fetcher?: typeof fetch, signal?: AbortSignal, store?: any }} */ { keys, fetcher = globalThis.fetch, signal, store } = {}) {
+/**
+ * Read verified selective proofs. A cached cut still carries lastError and freshness diagnostics.
+ * @param {ReleaseChannelSource} source
+ * @param {ReleaseChannelReadOptions & { readonly keys?: readonly string[] }} [options] `keys` (exact, or a prefix ending in `*`) are required.
+ * @returns {Promise<ChannelCutSnapshot & { readonly cut: NonNullable<ChannelCutSnapshot['cut']> }>}
+ */
+export async function readVerifiedReleaseChannel(source, { keys, fetcher = globalThis.fetch, signal, store } = {}) {
   const pin = normalizeReleaseChannelSource(source);
   if (!pin) throw error('RELEASE_CHANNEL_REQUIRED', 'Configure a trusted release channel before requesting a cut.');
   if (!Array.isArray(keys) || keys.length === 0 || !keys.every(key => typeof key === 'string' && KEY.test(key))) {
@@ -49,7 +63,7 @@ export async function readVerifiedReleaseChannel(source, /** @type {{ keys?: any
     const snapshot = await handle.checkNow();
     signal?.throwIfAborted();
     if (!snapshot.cut) throw error('RELEASE_CHANNEL_UNAVAILABLE', snapshot.lastError ?? 'The release channel has no verified cut.');
-    return snapshot;
+    return { ...snapshot, cut: snapshot.cut };
   } finally {
     handle?.release();
     await pool.close();
@@ -57,7 +71,12 @@ export async function readVerifiedReleaseChannel(source, /** @type {{ keys?: any
   }
 }
 
-export async function readVerifiedReleaseEntry(source, /** @type {{ key?: any, [key: string]: any }} */ { key, ...options } = {}) {
+/**
+ * @param {ReleaseChannelSource} source
+ * @param {ReleaseChannelReadOptions & { readonly key?: string }} [options] `key` (exact) is required.
+ * @returns {Promise<{ readonly entry: import('@chronolog/peer-session').ReleaseChannelEntry, readonly cut: import('@chronolog/peer-session').ExportedViewCut }>}
+ */
+export async function readVerifiedReleaseEntry(source, { key, ...options } = {}) {
   if (typeof key !== 'string' || key.endsWith('*')) throw error('RELEASE_CHANNEL_KEYS_INVALID', 'Select an exact release key.');
   const snapshot = await readVerifiedReleaseChannel(source, { ...options, keys: [key] });
   if (snapshot.lastError) throw error('RELEASE_CHANNEL_UNAVAILABLE', snapshot.lastError);

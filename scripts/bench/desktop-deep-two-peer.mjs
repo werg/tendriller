@@ -316,7 +316,7 @@ async function waitTermText(peer, winId, regex, { timeout = 30_000, fromOffset =
     }, { id: winId, src: regex.source, flags: regex.flags, offset: fromOffset, prevText: beforeText, needle: afterNeedle, needPrompt: requirePromptAfter }, { timeout });
   } catch (err) {
     const tail = (await readTermText(peer, winId).catch(() => '')).slice(-320).replace(/\s+/gu, ' ');
-    throw new Error(`${err.message} [${peer.label} tail: ${tail}]`);
+    throw new Error(`${/** @type {Error} */ (err).message} [${peer.label} tail: ${tail}]`);
   }
 }
 
@@ -386,7 +386,7 @@ async function measure(name, actor, peer, fn, { budgetMs = targetMs } = {}) {
     }
     return entry;
   } catch (err) {
-    const msg = String(err?.message ?? err).split('\n')[0];
+    const msg = String(/** @type {Error} */ (err)?.message ?? err).split('\n')[0];
     const entry = { name, pass: false, failed: true, error: msg };
     report.results.push(entry);
     console.log(`[FAIL] ${name}: ${msg}`);
@@ -577,7 +577,7 @@ try {
     const f2 = `${dir}/copy.txt`;
     const fJson = `${dir}/info.json`;
 
-    const cliSteps = /** @type {any[][]} */ ([
+    const cliSteps = /** @type {[string, typeof peerA, typeof peerB, string, RegExp][]} */ ([
       // File & directory stack (6 stacked ops alternating A/B)
       ['cli.1_ls_cold', peerA, peerB, 'ls /mnt/shared', /apps|sales\.csv|README|demo|app/u],
       ['cli.2_mkdir_touch_write', peerA, peerB, `mkdir -p ${dir} && printf "cherry\\napple\\nbanana\\napple\\n" > ${f1} && stat ${f1} && echo MK_OK_${tag}`, new RegExp(`MK_OK_${tag}`, 'u')],
@@ -872,7 +872,7 @@ try {
           const note = await cellA.locator('.note').innerText().catch(() => '');
           const out = await cellA.locator('.outputs').innerText().catch(() => '');
           const banner = await fA.locator('.banner, #banner').innerText().catch(() => '');
-          throw new Error(`[cell=${cellId} actor=${actor.label} note=${JSON.stringify(note)} out=${JSON.stringify(out.slice(0, 120))} banner=${JSON.stringify(banner.slice(0, 120))}] ${String(err.message ?? err).split('\n')[0]}`);
+          throw new Error(`[cell=${cellId} actor=${actor.label} note=${JSON.stringify(note)} out=${JSON.stringify(out.slice(0, 120))} banner=${JSON.stringify(banner.slice(0, 120))}] ${String(/** @type {Error} */ (err).message ?? err).split('\n')[0]}`);
         }
         const actorMs = Math.round(performance.now() - t0);
         await fB.locator(`.cell[data-id="${cellId}"] .outputs`).filter({ hasText: expectRx }).waitFor({ timeout: 30_000 });
@@ -968,7 +968,7 @@ try {
             els: window.excalidrawAPI?.getSceneElements?.()?.length,
             tool: window.excalidrawAPI?.getAppState?.()?.activeTool?.type,
           })).catch(() => null);
-          throw new Error(`${err.message} [hist=${hist} before=${beforeCount} detail=${JSON.stringify(detail)} st=${JSON.stringify(st)}]`);
+          throw new Error(`${/** @type {Error} */ (err).message} [hist=${hist} before=${beforeCount} detail=${JSON.stringify(detail)} st=${JSON.stringify(st)}]`);
         }
         const actorMs = Math.round(performance.now() - t0);
         const newCount = await readHistoryCount(actor);

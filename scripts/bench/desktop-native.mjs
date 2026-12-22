@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { fake } from '../test/helpers/fake.mjs';
 
 const { values } = parseArgs({options:{
   transport:{type:'string',default:'p2p'}, budget:{type:'string'}, 'reader-root':{type:'string'}, keep:{type:'boolean'}, workers:{type:'string',default:'0'}, scenario:{type:'string',default:'all'}, workspace:{type:'string'}, page:{type:'string', default:'desktop'}, runs:{type:'string',default:'1'},
@@ -97,7 +98,7 @@ try {
       delay.enable();
       const start = performance.now();
       const seen = observers && wait(observers, operationId, start);
-      seen?.catch(error => { sample.peerMs = error.times; });
+      seen?.catch(error => { sample.peerMs = /** @type {Error & { times?: number[] }} */ (error).times; });
       let value;
       if (exercise) {
         value = await exercise(sample, start);
@@ -115,7 +116,7 @@ try {
       let times;
       try { times = await seen ?? []; }
       catch (error) {
-        sample.peerMs = error.times;
+        sample.peerMs = /** @type {Error & { times?: number[] }} */ (error).times;
         sample.readerTrace = await observers.traces();
         if (membership && sample.factId) sample.directReaders = (await observers.direct(sample.factId)).filter(Boolean).length;
         await checkpoint();
@@ -164,7 +165,7 @@ try {
           input:{command:'applyFrom',arguments:{topic}}})),
         { topic:'os/journals', command:'record', input:{command:'record', arguments:{stream}} },
       ];
-      await measure(/** @type {any} */ ({name,
+      await measure(fake({name,
         wait: (group, opId) => group.wait(opId, stream, expected),
         submit: operationId => s.submit({domain:'os', operationId, authorTimeMs:Date.now(), updates, attest:true}),
         verify: async operationId => checkShell(await s.query(topic, {query:'result', operationId}), operationId, expected),
@@ -209,8 +210,8 @@ try {
     if (results.budgetFailures.length) throw Error('Latency budget exceeded. '+results.budgetFailures.join(', '));
   }
 } catch (error) {
-  results.error = error.message;
-  console.error('Benchmark failed',error.message);
+  results.error = /** @type {Error} */ (error).message;
+  console.error('Benchmark failed',/** @type {Error} */ (error).message);
   process.exitCode = 1;
 } finally {
   delay.disable();

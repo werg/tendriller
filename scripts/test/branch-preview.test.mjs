@@ -63,7 +63,7 @@ test("preview config cannot carry staging resources, routes, or variables into d
   assert.deepEqual(config.migrations, [{ tag: `storage-${revision}`, new_sqlite_classes: Object.values(classes) }]);
   assert.throws(() => previewConfig(identity, { ...template, migrations: template.migrations.filter(step => step.tag !== `storage-${revision}`) }, dbId, account, runtimeId),
     /no migration that creates its bound Durable Object classes/);
-  assert.equal(/** @type {any} */ (config).exports, undefined, 'canonical tombstones cannot enter a fresh preview Worker');
+  assert.equal(Reflect.get(config, 'exports'), undefined, 'canonical tombstones cannot enter a fresh preview Worker');
   assert.ok(template.triggers.crons.length > 0, "staging has scheduled maintenance");
   assert.deepEqual(config.triggers, { crons: [] }, "preview never consumes account-wide cron quota");
   assert.ok(config.routes.every(r => identity.routes.includes(r.pattern) && !r.custom_domain));
@@ -142,8 +142,8 @@ test("Cloudflare permission errors fail instead of triggering resource recreatio
     assert.equal(options.headers.Authorization, "Bearer secret-token");
     return new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }), { status: 403 });
   } });
-  await assert.rejects(api(`/accounts/${account}/r2/buckets/example`, { missingCodes: [10006] }), error =>
-    /** @type {any} */ (error).message.includes("HTTP 403") && !/** @type {any} */ (error).message.includes("secret-token"));
+  await assert.rejects(api(`/accounts/${account}/r2/buckets/example`, { missingCodes: [10006] }), (/** @type {Error} */ error) =>
+    error.message.includes("HTTP 403") && !error.message.includes("secret-token"));
 });
 
 test("provisioning reuses the exact branch resources across pushes", async () => {

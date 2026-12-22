@@ -4,6 +4,8 @@ import { accessFeedback } from './access-feedback.mjs';
  * A Home page carries its reservation (`configuration.homeSetup`, `tendriller-home-setup/v1`).
  * Home governance is the page log's: roles, admission mode and approval scope, set on the log
  * after its first owner device opened it (no controller or threshold choice at setup).
+ * @param {import('./boot-fetch.mjs').PageConfiguration | null | undefined} configuration
+ * @returns {HomeReservation}
  */
 export function requireHomeSetup(configuration) {
   const setup=configuration?.homeSetup;
@@ -11,21 +13,42 @@ export function requireHomeSetup(configuration) {
   return setup;
 }
 
+/**
+ * The reservation of a Home page (`configuration.homeSetup`); `kind` is `organization` for a team's Home.
+ * @typedef {{ format: 'tendriller-home-setup/v1', kind?: string, [key: string]: unknown }} HomeReservation
+ */
+/**
+ * A device asking to join Home, or with `pageId` one of the account's pages.
+ * @typedef {object} DeviceRequest
+ * @property {string} publicKey
+ * @property {string | null} [accountId]
+ * @property {string | null} [pageId]
+ * @property {string | null} [pageTitle]
+ * @property {string | null} [accountRole]
+ * @property {boolean} [throughHome]
+ * @property {string | null} [role]
+ */
+
 let deviceApprovalOpen=false;
-const fingerprintOf = key => key.slice(0, 16).match(/.{4}/gu).join(' ');
+const fingerprintOf = (/** @type {string} */ key) => (key.slice(0, 16).match(/.{4}/gu) ?? []).join(' ');
 /**
  * Let a device that asked to join in, after the person compares its fingerprint: on Home's own log
  * (`admission.approve`) or, with `pageId`, on one of the account's pages, as that page's Home
  * keyring (`homePages.approve`). The device joins with its account's role on that log; on a page
  * that follows Home, a device of an account Home lists inherits (its role follows the list). Resolves
  * what the log answered (a proposal on a log under a quorum), or rejects when not approved.
+ * @param {import('@tendriller/core/page-session').PageSession} session
+ * @param {DeviceRequest} request
+ * @param {{ document?: Document }} [options]
+ * @returns {Promise<{ proposed: unknown } | { approved: true }>}
  */
 export async function approveHomeDevice(session, request, {document:doc=globalThis.document}={}) {
   if(deviceApprovalOpen)throw new Error('Review the pending device request in Home first.');
-  const {publicKey,accountId=null,pageId=null,pageTitle=null,accountRole=null,throughHome=false,role=undefined}=request??{};
+  const {publicKey,accountId=null,pageId=null,pageTitle=null,accountRole=null,throughHome=false,role=undefined}=request??/** @type {Partial<DeviceRequest>} */({});
   if(!/^[0-9a-f]{3904}$/u.test(publicKey??'') || (pageId!==null && !/^[a-z2-7]{12}$/u.test(pageId)))
     throw new Error('Invalid device authorization request.');
   deviceApprovalOpen=true;
+  /** @type {HTMLDialogElement | undefined} */
   let dialog;
   try {
     const title = pageTitle ? `Let this device open “${pageTitle}”?` : 'Let this device into your Home?';
@@ -44,7 +67,7 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
     explanation.textContent = `${accountId ? `${accountId} signed in on a new device` : 'A device'} and asks to join${joins}. Approve only a device you recognize: the code below must match the one it shows.`;
     explanation.style.margin = '0 0 .6rem';
     const code = doc.createElement('p');
-    code.textContent = fingerprintOf(publicKey);
+    code.textContent = fingerprintOf(/** @type {string} */ (publicKey)); // the test above refuses a missing key
     code.setAttribute('aria-label','Device code');
     code.style.cssText = 'margin:0 0 .75rem;font-size:1.15rem;letter-spacing:.06em;font-family:monospace';
     const status = doc.createElement('p'); status.setAttribute('role', 'status'); status.style.cssText = 'margin:.65rem 0;font-size:.88rem';
@@ -57,15 +80,16 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
     doc.body.append(dialog); dialog.showModal();
     return await new Promise((resolve,rejectPromise)=>{
       let settled=false;
-      const finish=(error,value)=>{if(settled)return;settled=true;session.signal?.removeEventListener('abort',cancel);error?rejectPromise(error):resolve(value);};
-      const cancel=()=>finish(new Error('Device authorization was not approved.'));
-      reject.addEventListener('click',cancel);dialog.addEventListener('cancel',event=>{event.preventDefault();cancel();});
+      const finish=(/** @type {Error|null} */ error,/** @type {{ proposed: unknown } | { approved: true }} */ value)=>{if(settled)return;settled=true;session.signal?.removeEventListener('abort',cancel);error?rejectPromise(error):resolve(value);};
+      const cancel=()=>finish(new Error('Device authorization was not approved.'), {approved:true});
+      const shown=/** @type {HTMLDialogElement} */(dialog);
+      reject.addEventListener('click',cancel);shown.addEventListener('cancel',event=>{event.preventDefault();cancel();});
       session.signal?.addEventListener('abort',cancel,{once:true});
       approve.addEventListener('click',async()=>{
         approve.disabled=true;
         try {
-          const answer = pageId ? await session.extensions.call('homePages.approve',[pageId,publicKey]) : await session.extensions.call('admission.approve',[publicKey]);
-          finish(null, answer?.proposed ? {proposed:answer.proposed} : {approved:true});
+          const answer = /** @type {{ proposed?: unknown } | true | null | undefined} */ (pageId ? await session.extensions.call('homePages.approve',[pageId,publicKey]) : await session.extensions.call('admission.approve',[publicKey]));
+          finish(null, typeof answer === 'object' && answer?.proposed ? {proposed:answer.proposed} : {approved:true});
         } catch(error) {status.textContent=accessFeedback(error);approve.disabled=false;}
       });
     });

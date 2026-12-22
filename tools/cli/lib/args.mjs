@@ -7,7 +7,7 @@
 // with the help text: every flag written bare in a `[...]` group there, and every flag the CLI reads
 // with `Boolean(flags…)`, must be listed; no flag documented with a value may be.
 
-export const BOOLEAN = new Set([
+const SWITCHES = /** @type {const} */ ([
   "follow", "timings", "tty", "stdin", "json", "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
   "check-network", "all", "ack-all", "check", "clear", "reassign", "swap", "writer", "admin", "inherit", "start-over",
   "open", "public", "latest", "pack", "verify", "skip-dry-run", "wasi", "no-schema", "include-private-programs", "no-dedup",
@@ -19,13 +19,47 @@ export const BOOLEAN = new Set([
   "publish-preview", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
   "cargo", "preview", "prune", "remove", "replace", "install", "no-build", "no-lint", "require-check", "use",
 ]);
+/** @type {Set<string>} */
+export const BOOLEAN = new Set(SWITCHES);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
 export const REPEATABLE = new Set(["param"]);
 
+// The flags that take a value: a string (the parser refuses one given without), except the repeatable `param`.
+const VALUES = /** @type {const} */ ([
+  "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "app", "arg",
+  "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "budget", "by", "caption",
+  "category", "cell", "channel", "cli", "close", "cmd", "code", "command", "context", "credential", "cursor",
+  "custody", "cwd", "data", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
+  "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "from", "github",
+  "goal", "group", "handle", "harness", "head", "history", "hold", "host", "icon", "id", "idle-grace", "input",
+  "kind", "kit", "label", "limit", "lock", "log-id", "machine", "max", "max-fact-bytes", "message", "meta",
+  "min-age-days", "min-entries", "name", "note", "notes", "operation", "operation-id", "operations", "options", "org",
+  "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "params", "path", "payload", "peers",
+  "per-account", "per-key", "per-log", "phase", "pid", "policies", "policy", "port", "prefix", "preset",
+  "preview-branch", "previous-kit", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
+  "read-groups", "read-keys", "read-links", "ref", "remote", "reply-to", "repo", "repos", "repro", "resolution",
+  "role", "room", "rooms", "runs", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
+  "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spec", "state", "status",
+  "subdomain", "summary", "table", "tag", "target-date", "template", "text", "theme-color", "tier", "timeout",
+  "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "upstream", "url",
+  "vfs-path", "visibility", "wait", "window", "window-ms", "workers", "workspace",
+]);
+/** @typedef {typeof VALUES[number]} ValueFlag */
+/** @typedef {typeof SWITCHES[number]} BooleanFlag */
+/**
+ * What `parseArgs` yields: a switch is a boolean, any other flag its text.
+ * @typedef {Partial<Record<BooleanFlag, boolean>> & Partial<Record<ValueFlag, string>> & { param?: string[] }} Flags
+ */
+/** @typedef {{ cmd: string | undefined, args: string[], flags: Flags }} CommandLine */
+
+/** @type {Record<string, string>} */
 const SHORT = { f: "file", h: "help", p: "pretty" };
 
+/** @param {string[]} argv @returns {CommandLine} */
 export function parseArgs(argv) {
+  /** @type {string[]} */
   const pos = [];
+  /** @type {Record<string, string | boolean | string[]>} */
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -53,7 +87,7 @@ export function parseArgs(argv) {
           if (i + 1 >= argv.length || argv[i + 1].startsWith("--") || /^-[a-zA-Z]$/.test(argv[i + 1])) throw new Error(`--${name} needs a value`);
           value = argv[++i];
         }
-        flags[name] = REPEATABLE.has(name) ? [...(flags[name] ?? []), value] : value;
+        flags[name] = REPEATABLE.has(name) ? [...(/** @type {string[] | undefined} */ (flags[name]) ?? []), value] : value;
       }
       continue;
     }
@@ -69,9 +103,19 @@ export function parseArgs(argv) {
     }
     pos.push(a);
   }
-  return { cmd: pos[0], args: pos.slice(1), flags };
+  return { cmd: pos[0], args: pos.slice(1), flags: /** @type {Flags} */ (flags) };
 }
 
+/**
+ * @overload @param {string} v @param {string} name @param {number} [dflt] @returns {number}
+ */
+/**
+ * @overload @param {string | undefined} v @param {string} name @param {number} dflt @returns {number}
+ */
+/**
+ * @overload @param {string | undefined} v @param {string} name @param {undefined} [dflt] @returns {number | undefined}
+ */
+/** @param {string | undefined} v @param {string} name @param {number} [dflt] */
 export function intFlag(v, name, dflt) {
   if (v === undefined) return dflt;
   const n = Number(v);

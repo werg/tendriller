@@ -148,13 +148,14 @@ export async function seedDesktopAssets(host, { root, directory }) {
   });
 }
 
+/** The starter kit's manifest, as far as the host reads it. @typedef {{ composition: { id: string, core: { source: string } } }} Kit */
 /**
  * Start the unchanged packed engine Worker (behind the test-only WebSocket
  * forwarding Worker) with isolated persistent storage. On first start the
  * account migrations run and a synthetic owner session plus an MCP OAuth grant
  * are seeded. `restart()` disposes and reopens the same storage (same OAuth key).
  */
-export async function startPackedHost(/** @type {{ root: string, engine: string, directory: string, kit?: any, port?: number, seed?: boolean, proxyScript?: string, oauthScopes?: string[], pageSettlement?: any, certificate?: { key: string, cert: string } }} */ { root, engine, directory, kit, port = DEFAULT_FIXTURE_PORT, seed = true,
+export async function startPackedHost(/** @type {{ root: string, engine: string, directory: string, kit?: Kit, port?: number, seed?: boolean, proxyScript?: string, oauthScopes?: string[], pageSettlement?: { slackMs?: number, intervalMs?: number }, certificate?: { key: string, cert: string } }} */ { root, engine, directory, kit, port = DEFAULT_FIXTURE_PORT, seed = true,
   // Callers may supply their own proxy (the bench counts frames, chaos tracks sockets); the
   // default proxy is dependency-free and gate-inert.
   proxyScript = FIRST_APP_WEBSOCKET_PROXY_WORKER,
@@ -164,7 +165,7 @@ export async function startPackedHost(/** @type {{ root: string, engine: string,
   // a run that checks the host settles a write passes them; others keep the default.
   pageSettlement,
   // `fixtureCertificate()` to serve instead of Miniflare's built-in one (which names only localhost).
-  certificate } = /** @type {any} */ ({})) {
+  certificate }) {
   const SERVICE = serviceOrigin(port);
   // Use the public runtime API directly: address-printing in the dev CLI needs
   // network-interface inspection that restricted execution hosts may disallow.
@@ -188,14 +189,14 @@ export async function startPackedHost(/** @type {{ root: string, engine: string,
     await writeFile(attestationKeyPath, attestationKey, { mode: 0o600 });
   }
   const engineModules = await packedEngineModules(join(engine, 'package'));
-  const options = () => ({ ...convertV4MiniflareOptions(/** @type {any} */ ({
+  const options = () => ({ ...convertV4MiniflareOptions(/** @type {Parameters<typeof convertV4MiniflareOptions>[0]} */ ({
     host: '127.0.0.1', port, https: true, cf: false, ...(certificate ? { httpsKey: certificate.key, httpsCert: certificate.cert } : {}),
     workers: [
       { name: 'first-app-network', modules: true, script: proxyScript,
         compatibilityDate: workerOptions.compatibilityDate, serviceBindings: { PACKED_HOST: 'first-app-packed-host' } },
       { ...workerOptions, name: 'first-app-packed-host',
         ...engineModules,
-        bindings: { .../** @type {any} */ (workerOptions.bindings), PUBLIC_BASE: SERVICE, PAGE_BASE_DOMAIN: 'pages.localhost',
+        bindings: { .../** @type {object} */ (workerOptions.bindings), PUBLIC_BASE: SERVICE, PAGE_BASE_DOMAIN: 'pages.localhost',
           OAUTH_SIGNING_JWK: JSON.stringify(oauthJwk), OAUTH_CONFIG_JSON: JSON.stringify(oauthConfiguration), HOST_ATTESTATION_KEY: attestationKey,
           ...(pageSettlement ? { TEST_PAGE_SETTLEMENT_JSON: JSON.stringify(pageSettlement) } : {}),
           ...(kit ? { SERVICE_SOURCE_COMMIT: kit.composition.core.source, SERVICE_COMPOSITION_ID: kit.composition.id } : {}) } },
@@ -221,8 +222,9 @@ export async function startPackedHost(/** @type {{ root: string, engine: string,
      * FILES bucket (it refuses a bucket in use). `copy: false` fills from this checkout every time
      * (a cold fill to measure). Returns `{ source, key, roots, ms }`.
      */
-    provideImages({ log = /** @type {(...args: any[]) => void} */ (() => {}), copy = true, timeoutMs = 1_800_000, env = process.env } = {}) {
-      const bucket = /** @type {any} */ (workerOptions.r2Buckets)?.FILES?.id ?? /** @type {any} */ (workerOptions.r2Buckets)?.FILES;
+    provideImages({ log = /** @type {(line: string) => void} */ (() => {}), copy = true, timeoutMs = 1_800_000, env = process.env } = {}) {
+      const buckets = /** @type {Record<string, string | { id?: string }> | undefined} */ (workerOptions.r2Buckets);
+      const bucket = /** @type {{ id?: string }} */ (buckets?.FILES)?.id ?? buckets?.FILES;
       const files = () => fixture.host.getR2Bucket('FILES', 'first-app-packed-host');
       const dispatch = (url, init) => fixture.host.dispatchFetch(url, init && { ...init, signal: undefined });
       return provideHostImages({
@@ -230,11 +232,11 @@ export async function startPackedHost(/** @type {{ root: string, engine: string,
         roots: async () => {
           const listed = await dispatch(`${SERVICE}/_tendril/shared/roots`);
           if (!listed.ok) throw Error(`SHARED_IMAGES_UNLISTED:${listed.status}`);
-          return /** @type {any} */ (await listed.json()).images;
+          return /** @type {{ images: string[] }} */ (await listed.json()).images;
         },
         // What the host's own records say of each root
         lacking: async roots => {
-          const { states } = await (await import('./fill-shared-images.mjs')).hostImageStates(SERVICE, { fetch: /** @type {any} */ (dispatch) });
+          const { states } = await (await import('./fill-shared-images.mjs')).hostImageStates(SERVICE, { fetch: /** @type {any} */ (dispatch) }); // Miniflare's Response is its own class, not the DOM's
           return roots.filter(root => states[root] !== 'complete');
         },
         bucketKeys: async () => {
@@ -316,12 +318,13 @@ async function syntheticWrapPublicKey() {
   return pair.publicKey;
 }
 
+/** One JSON line the agent program prints. @typedef {Record<string, unknown> & { event?: string }} AgentLine */
 /**
  * Spawn `tendril agent run` in a workspace. Its JSON stdout lines are appended
  * to `events` (bounded by `maxEvents`); `waitFor` resolves on the first event
  * since this start that matches. `stderr()` keeps the last 6,000 characters.
  */
-export function startAgentProgram(/** @type {{ cwd: string, preload: string, cli: string, env?: Record<string, string | undefined>, events: any[], maxEvents?: number, stderrLimit?: number, onLine?: (line: string) => void }} */ { cwd, preload, cli, env = {}, events, maxEvents = 2_000, stderrLimit = 6_000, onLine }) {
+export function startAgentProgram(/** @type {{ cwd: string, preload: string, cli: string, env?: Record<string, string | undefined>, events: AgentLine[], maxEvents?: number, stderrLimit?: number, onLine?: (line: string) => void }} */ { cwd, preload, cli, env = {}, events, maxEvents = 2_000, stderrLimit = 6_000, onLine }) {
   const child = spawn(process.execPath, ['--import', preload, cli, 'agent', 'run'], { cwd, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...env } });
   let stderr = '';

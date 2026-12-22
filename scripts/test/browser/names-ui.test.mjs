@@ -37,7 +37,7 @@ window.tendril = { qrSvg: renderQrSvg };`,
 
 const member = (publicKey, label, extra = {}) => ({ publicKey, label, reader: true, writer: true, administrator: false, subject: 'device', via: 'attested', ...extra });
 const admitted = {
-  phase: 'admitted', publicKey: SELF, wrapKey: 'c'.repeat(2368), subject: 'device', mode: 'attested', openRead: false, administrator: true,
+  phase: 'admitted', publicKey: SELF, wrapKey: 'c'.repeat(2368), subject: 'device', mode: 'attested', access: 'private', administrator: true,
   canAdmit: true, canWrite: true, ownerGrant: { reader: true, writer: true, administrator: true }, pending: [], invites: [], notices: [], error: null,
   members: [
     member(SELF, 'Ada Lovelace', { displayName: 'Ada Lovelace', self: true, administrator: true, via: 'creator', creator: true }),

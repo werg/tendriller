@@ -11,6 +11,7 @@ import {
   resolveVfsBlobUploader,
 } from '../../contract/vfs-write-tree.mjs';
 import { installNpmPackage } from '../../docs/tutorial/shared/helpers/pkg-registry.mjs';
+import { fake } from './helpers/fake.mjs';
 
 function fakePutBlob() {
   const store = new Map();
@@ -140,6 +141,7 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
     assert.equal(facts[0].updates.length, 1);
     const args = facts[0].updates[0].input.arguments;
     assert.equal(args.path, '/shared/page.mjs');
+    assert.ok('ref' in args);
     assert.equal(args.expectedVersion, 7);
     assert.equal(args.concurrency, 'strict-cas');
     assert.equal(args.size, bigText.length);
@@ -150,15 +152,15 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
 test('resolveVfsBlobUploader treats { group } privacy as private and avoids public content.put on private proxies', async () => {
   const privateProxy = {
     genesis: { domains: [{ domain: 'app', privacy: { content: { group: 'g1' } } }] },
-    content: { put: async () => ({ hash: '0'.repeat(64) }) },
+    content: { put: async () => ({ hash: '0'.repeat(64) }), get: async () => new Uint8Array() },
   };
-  assert.equal(await resolveVfsBlobUploader(privateProxy, { domain: 'app' }), null);
+  assert.equal(await resolveVfsBlobUploader(/** @type {typeof fake<Parameters<typeof resolveVfsBlobUploader>[0]>} */ (fake)((privateProxy)), { domain: 'app' }), null);
 
   const publicProxy = {
     genesis: { domains: [{ domain: 'app', privacy: { content: 'public' } }] },
-    content: { put: async () => ({ hash: 'a'.repeat(64) }) },
+    content: { put: async () => ({ hash: 'a'.repeat(64) }), get: async () => new Uint8Array() },
   };
-  const uploader = await resolveVfsBlobUploader(publicProxy, { domain: 'app' });
+  const uploader = await resolveVfsBlobUploader(/** @type {typeof fake<Parameters<typeof resolveVfsBlobUploader>[0]>} */ (fake)((publicProxy)), { domain: 'app' });
   assert.equal(typeof uploader, 'function');
   assert.deepEqual(await uploader(new Uint8Array([1, 2, 3])), { hash: 'a'.repeat(64) });
 });
@@ -174,11 +176,11 @@ test('installNpmPackage verifies SRI SHA-512 integrity, rejects tampered tarball
   const written = [];
   const fakeOs = {
     file() { return { async readSnapshot() { return { text: null, expectedVersion: 0 }; } }; },
-    async writeFiles(entries) { written.push(...entries); },
+    async writeFiles(entries) { written.push(...entries); return { outcome: 'accepted' }; },
   };
 
   // Valid SRI passes and includes the 240 KiB file!
-  const okRes = await installNpmPackage(fakeOs, 'biglib', {
+  const okRes = await installNpmPackage(/** @type {typeof fake<Parameters<typeof installNpmPackage>[0]>} */ (fake)(fakeOs), 'biglib', {
     targetDir: '/shared',
     fetchImpl: async url => {
       if (url.endsWith('/biglib/latest')) {
@@ -201,10 +203,10 @@ test('installNpmPackage verifies SRI SHA-512 integrity, rejects tampered tarball
   const tamperedTgz = Buffer.from(tgz);
   tamperedTgz[tamperedTgz.length - 1] ^= 0xff;
   await assert.rejects(
-    installNpmPackage({
+    installNpmPackage(/** @type {typeof fake<Parameters<typeof installNpmPackage>[0]>} */ (fake)({
       file() { return { async readSnapshot() { return { text: null, expectedVersion: 0 }; } }; },
-      async writeFiles(entries) { tamperedWritten.push(...entries); },
-    }, 'biglib', {
+      async writeFiles(entries) { tamperedWritten.push(...entries); return { outcome: 'accepted' }; },
+    }), 'biglib', {
       targetDir: '/shared',
       fetchImpl: async url => {
         if (url.endsWith('/biglib/latest')) {
@@ -247,7 +249,7 @@ test('os.writeFiles commits 220 flat files, overwrites existing dir without fuel
     assert.equal(bound.ok, true);
     await app.sync();
 
-    const os = createOsBridge(app, /** @type {any} */ ({ domain: 'app', osTopic: 'os/dev', vfsTopic: 'vfs' }));
+    const os = createOsBridge(app, { domain: 'app', topic: 'os/dev', vfsTopic: 'vfs' });
     await os.writeFiles([{ path: '/shared/keep.txt', text: 'sibling-intact' }]);
 
     // 1. Write 220 flat files into fresh dir
@@ -326,9 +328,9 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
       assert.match(bare.outcomes[0].reason, /^content:undeclared: [0-9a-f]{64}$/u);
       assert.ok(facts[0].hashes.includes(bare.outcomes[0].reason.slice('content:undeclared: '.length)));
 
-      const staged = await branch.submit(/** @type {any} */ ({ operationId: 'stage.branch', content: facts[0].hashes, updates: facts[0].updates }));
+      const staged = await branch.submit({ content: facts[0].hashes, updates: facts[0].updates });
       assert.equal(staged.accepted, true, JSON.stringify(staged.outcomes));
-      const /** @type {any} */ read = await branch.query('vfs', { query: 'stat', arguments: { path: '/mnt/src/f7.js' } });
+      const read = /** @type {import('../../session/os-bridge-types.mjs').VfsStat | null} */ (await branch.query('vfs', { query: 'stat', arguments: { path: '/mnt/src/f7.js' } }));
       assert.equal(read?.kind, 'file');
       // The parent log stays untouched until a publish
       assert.equal(await app.query('vfs', { query: 'stat', arguments: { path: '/mnt/src/f7.js' } }).catch(() => null), null);

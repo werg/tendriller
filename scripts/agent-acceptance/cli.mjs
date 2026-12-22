@@ -44,6 +44,9 @@ function version() {
   try { return execFileSync('codex', ['--version'], { encoding: 'utf8', timeout: 5000 }).trim(); }
   catch { throw Error('Install a qualified Codex CLI with app-server support'); }
 }
+/** The parsed command line: every option is a string but the two switches. `command` is added for `run`.
+ * @typedef {{ origin?: string, mode?: string, output?: string, 'release-root'?: string, access?: string, adapter?: string, 'observer-config'?: string,
+ *   model?: string, seconds?: string, input?: string, 'no-browser'?: boolean, help?: boolean, command?: string }} Values */
 function exactOrigin(value) {
   const url = new URL(value);
   if (url.protocol !== 'https:' || value !== url.origin) throw Error('Use an exact HTTPS service origin');
@@ -216,7 +219,7 @@ export async function run(values) {
         else throw Error('Unknown controller action');
         res.end(JSON.stringify(result));
       } catch (error) {
-        evidence.private('control-failure', { message: error.message });
+        evidence.private('control-failure', { message: /** @type {Error} */ (error).message });
         res.writeHead(409); res.end(JSON.stringify({ error: 'Control action failed; inspect private control-failure.jsonl and current status. No private diagnostics were published.' }));
       }
     });
@@ -229,7 +232,7 @@ export async function run(values) {
     console.log('Fresh agent running. Use status, owner, send, observe and stop with the private --output directory.');
     await done; return directory;
   } catch (error) {
-    evidence.private('failure', { code: error.code ?? 'harness-error', message: error.message });
+    evidence.private('failure', { code: /** @type {NodeJS.ErrnoException} */ (error).code ?? 'harness-error', message: /** @type {Error} */ (error).message });
     evidence.data.failure = prerequisiteFailure(error, values, host ? 'agent-runtime' : 'preflight-or-owner');
     await close(); throw Error('Acceptance run blocked; see the private report. Raw diagnostics withheld.');
   } finally { process.removeListener('SIGTERM', signal); process.removeListener('SIGINT', signal); }
@@ -261,7 +264,7 @@ export async function main() {
     ['no-browser', { type: 'boolean' }], ['help', { type: 'boolean' }],
   ]) });
   const command = positionals[0];
-  const values = /** @type {Record<string, any>} */ (parsed);
+  const values = /** @type {Values} */ (parsed);
   if (values.help || !command) { console.log(help); return; }
   if (['run', 'protocol-smoke'].includes(command)) { await run({ ...values, command }); return; }
   if (command === 'external-report') {

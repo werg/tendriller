@@ -1,3 +1,4 @@
+/// <reference path="../web-apis.d.ts" />
 // Pluggable on-device ASR engine abstraction & catalog.
 // Default engine: Streaming Cactus Whistle v4 (18.2 MB, 7 EU langs, universal single-thread WASM).
 // Optional zero-download accelerator: Browser-local SpeechRecognition (processLocally: true, desktop only).
@@ -64,25 +65,11 @@ export function resolveSpeechLanguage(
   throw new UnsupportedLanguageError(raw || primary || "unknown", SPEECH_LANGUAGES);
 }
 
-interface LocalSpeechRecognitionCtor {
-  new (): {
-    lang: string;
-    continuous: boolean;
-    interimResults: boolean;
-    processLocally?: boolean;
-    onresult: ((event: any) => void) | null;
-    onerror: ((event: any) => void) | null;
-    onend: (() => void) | null;
-    start(): void;
-    stop(): void;
-    abort(): void;
-  };
-  available?(options: { langs: string[]; processLocally: boolean }): Promise<string>;
-}
+type LocalSpeechRecognitionCtor = PageSpeechRecognitionConstructor;
 
 function getLocalSpeechRecognitionCtor(): LocalSpeechRecognitionCtor | null {
   if (typeof window === "undefined") return null;
-  const ctor = (window as unknown as { SpeechRecognition?: LocalSpeechRecognitionCtor }).SpeechRecognition;
+  const ctor = window.SpeechRecognition;
   if (!ctor || typeof ctor.available !== "function") return null;
   return ctor;
 }
@@ -133,12 +120,12 @@ export function startBrowserLocalStream(options: {
   let settled = false;
   let cancelled = false;
 
-  rec.onresult = (event: any) => {
+  rec.onresult = (event) => {
     if (settled || cancelled) return;
     let nextConfirmed = "";
     let nextPending = "";
     for (let i = 0; i < (event.results?.length ?? 0); i++) {
-      const result = event.results[i];
+      const result = event.results![i];
       const transcript = String(result?.[0]?.transcript ?? "").trim();
       if (!transcript) continue;
       if (result.isFinal) nextConfirmed = nextConfirmed ? `${nextConfirmed} ${transcript}` : transcript;
@@ -150,7 +137,7 @@ export function startBrowserLocalStream(options: {
     options.onPartial({ confirmed, pending, text });
   };
 
-  rec.onerror = (event: any) => {
+  rec.onerror = (event) => {
     if (settled || cancelled) return;
     settled = true;
     const code = String(event?.error || "recognition-error");

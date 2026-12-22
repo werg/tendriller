@@ -4,12 +4,21 @@
 const RESTORABLE_TOOL_KINDS = new Set(['terminal', 'file-explorer', 'live-preview', 'shared-browser', 'puzzles']);
 const MAX_SAVED_WINDOWS = 6;
 
+/** A private window as it is kept across reloads. @typedef {{ id: string, kind: string, title: string, appId?: string }} SavedWindow */
+/** @typedef {{ windows: SavedWindow[], focusedId: string | null }} SavedWindows */
+
 export const privateWindowsKey = (pathname = globalThis.location?.pathname ?? '/') =>
   `chronolog.desktop.privateWindows:${pathname || '/'}`;
 
-/** Extract a minimal, safe snapshot of open private windows for localStorage. */
+/**
+ * Extract a minimal, safe snapshot of open private windows for localStorage.
+ * @param {readonly (import('./desktop-store.mjs').DesktopWindow & { app?: { id?: string } })[] | null | undefined} windows
+ * @param {string | null} [focusedId]
+ * @returns {SavedWindows}
+ */
 export function serializePrivateWindows(windows, focusedId = null) {
   if (!Array.isArray(windows)) return { windows: [], focusedId: null };
+  /** @type {SavedWindow[]} */
   const list = [];
   const seen = new Set();
   for (const w of windows) {
@@ -37,12 +46,17 @@ export function serializePrivateWindows(windows, focusedId = null) {
   return { windows: list, focusedId: focused };
 }
 
-/** Validate raw parsed JSON from localStorage into a clean restore plan. */
+/**
+ * Validate raw parsed JSON from localStorage into a clean restore plan.
+ * @param {unknown} raw
+ * @returns {SavedWindows}
+ */
 export function parsePrivateWindows(raw) {
   if (!raw || typeof raw !== 'string') return { windows: [], focusedId: null };
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.windows)) return { windows: [], focusedId: null };
+    /** @type {SavedWindow[]} */
     const windows = [];
     const seen = new Set();
     for (const item of parsed.windows) {
@@ -77,14 +91,21 @@ export function parsePrivateWindows(raw) {
   }
 }
 
+/** @param {Pick<Storage, 'getItem'> | null} [storage] @param {string} [pathname] */
 export function loadSavedPrivateWindows(storage = globalThis.localStorage, pathname) {
   try {
-    return parsePrivateWindows(storage?.getItem?.(privateWindowsKey(pathname)));
+    return parsePrivateWindows(storage?.getItem?.(privateWindowsKey(pathname)) ?? null);
   } catch {
     return { windows: [], focusedId: null };
   }
 }
 
+/**
+ * @param {Parameters<typeof serializePrivateWindows>[0]} windows
+ * @param {string | null} [focusedId]
+ * @param {Pick<Storage, 'setItem' | 'removeItem'> | null} [storage]
+ * @param {string} [pathname]
+ */
 export function savePrivateWindows(windows, focusedId = null, storage = globalThis.localStorage, pathname) {
   try {
     const key = privateWindowsKey(pathname);
@@ -94,6 +115,7 @@ export function savePrivateWindows(windows, focusedId = null, storage = globalTh
   } catch {}
 }
 
+/** @param {Pick<Storage, 'removeItem'> | null} [storage] @param {string} [pathname] */
 export function clearSavedPrivateWindows(storage = globalThis.localStorage, pathname) {
   try { storage?.removeItem?.(privateWindowsKey(pathname)); } catch {}
 }

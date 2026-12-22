@@ -1,6 +1,8 @@
 import type { PhononTTS } from "phonon-tts";
 import type { Bus } from "../types";
 import type { VoicePreferencesApi, SpeechStatus, SpeechOutput } from "../../../contract/voice.mjs";
+import type { SpeechMediaSessionOptions } from "../../../contract/voice.mjs";
+export type { SpeechMediaSessionOptions } from "../../../contract/voice.mjs";
 export type { SpeechStatus, SpeechOutput } from "../../../contract/voice.mjs";
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -18,13 +20,6 @@ function waitFor<T>(task: Promise<T>, signal?: AbortSignal, timeoutMs = 0): Prom
     signal?.addEventListener("abort", abort, { once: true });
     if (timeoutMs) timer = setTimeout(() => { clean(); reject(new Error("Speech worker timed out")); }, timeoutMs);
   });
-}
-
-export interface SpeechMediaSessionOptions {
-  title?: string;
-  artist?: string;
-  artworkUrl?: string;
-  onPlay?: () => void;
 }
 
 /** Browser speech is immediate; neural English speech is an optional device preference. */

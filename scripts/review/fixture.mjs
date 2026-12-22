@@ -75,9 +75,9 @@ export function readFixtureHandle(project, slug = 'review') {
   const credential = JSON.parse(readFileSync(resolve(project, '.tendriller/agent/credential.json'), 'utf8'));
   const id = config.pages?.[slug]?.id ?? null;
   let page = {};
-  if (id !== null) try { page = JSON.parse(readFileSync(resolve(project, '.tendriller/pages', id, 'page.json'), 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (id !== null) try { page = JSON.parse(readFileSync(resolve(project, '.tendriller/pages', id, 'page.json'), 'utf8')); } catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error; }
   let intent = null;
-  try { intent = JSON.parse(readFileSync(resolve(project, '.tendriller/page-intents/' + slug + '/intent.json'), 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  try { intent = JSON.parse(readFileSync(resolve(project, '.tendriller/page-intents/' + slug + '/intent.json'), 'utf8')); } catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error; }
   return { id, service: credential.service, token: credential.token, signerPublicKey: credential.publicKey, intendedApplicationId: intent?.applicationId ?? null,
     api: id === null ? null : credential.service + '/api/agent/pages/' + id,
     ...(page.page_url ? { page_url: page.page_url, name: page.name, application: page.application } : {}) };
@@ -104,7 +104,7 @@ export async function cleanupFixturePage({ project, origin, creationAttempted, h
     const removePage = async url => {
       try { return (await remove(url)).ok; }
       catch (error) {
-        if (error?.name !== 'TimeoutError') throw error;
+        if (/** @type {Error} */ (error)?.name !== 'TimeoutError') throw error;
         const retry = await remove(url);
         return retry.ok || retry.status === 404;
       }

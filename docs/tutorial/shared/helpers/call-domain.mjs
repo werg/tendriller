@@ -54,14 +54,25 @@ export const callCommands = Object.freeze({
   }),
 });
 
+/** One transcript utterance; `seq` orders one author's within a millisecond. */
+/** @typedef {{ utteranceId: string, startedAtMs: number, author?: string, seq?: number | null }} Utterance */
+
+/** @param {Utterance} a @param {Utterance} b */
 export function compareUtterances(a, b) {
   if (a.startedAtMs !== b.startedAtMs) return a.startedAtMs - b.startedAtMs;
-  if (a.author !== b.author) return a.author < b.author ? -1 : 1;
+  if (a.author !== b.author) return /** @type {string} */ (a.author) < /** @type {string} */ (b.author) ? -1 : 1;
   return (a.seq ?? 0) - (b.seq ?? 0);
 }
 
-/** Merge durable utterances with ephemeral live utterances, deduplicating by utteranceId. */
+/**
+ * Merge durable utterances with ephemeral live utterances, deduplicating by utteranceId.
+ * @template {Utterance} T
+ * @param {readonly T[]} [durable]
+ * @param {readonly T[]} [live]
+ * @returns {(T & { persisted: boolean })[]}
+ */
 export function mergeUtterances(durable = [], live = []) {
+  /** @type {Map<string, T & { persisted: boolean }>} */
   const byId = new Map();
   for (const item of durable) byId.set(item.utteranceId, { ...item, persisted: true });
   for (const item of live) {
@@ -73,6 +84,8 @@ export function mergeUtterances(durable = [], live = []) {
 /**
  * Read one coherent materialized snapshot of persisted utterances and shared notes. Each carries its
  * author's key; label it with the page's member names (`helpers/member-names.mjs`).
+ * @param {{ query: (topic: string, request: { query: string, arguments: unknown }) => unknown }} view
+ * @param {{ callId?: string, sinceMs?: number, limit?: number } | null} [input]
  */
 export function readCallState(view, input = null) {
   return view.query('call', { query: 'callState', arguments: input ?? {} });

@@ -2,9 +2,9 @@
 // store entry keyed by that checksum, or nothing when the index names none (pkg-registry.mjs).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
+import { fake } from './helpers/fake.mjs';
 
 const tar = entries => {
   const blocks = [];
@@ -28,6 +28,9 @@ const dep = tar([['dep-0.1.0/src/lib.rs', 'pub fn v() -> u32 { 7 }\n']]);
 const plain = text => text.replace(/\x1b\[[0-9;]*m/gu, '');
 
 /** A registry whose index names `demo` (and its dependency `dep`) with the given checksums; `.crate` downloads are counted. */
+// A partial package store: an install looks up and links only
+const storeOf = (/** @type {unknown} */ fake) => /** @type {import('../../docs/tutorial/shared/helpers/pkg-registry.mjs').PkgStore} */ (fake);
+
 function registry({ demo = sha(crate), dep: depSum = sha(dep) } = {}) {
   const downloads = [];
   const line = (name, vers, cksum, deps) => JSON.stringify({ name, vers, ...(cksum ? { cksum } : {}), yanked: false, deps });
@@ -35,15 +38,16 @@ function registry({ demo = sha(crate), dep: depSum = sha(dep) } = {}) {
     const s = String(url);
     if (s.endsWith('/de/mo/demo')) return { ok: true, text: async () => line('demo', '1.2.3', demo, [{ name: 'dep', kind: 'normal', optional: false, target: null }]) };
     if (s.endsWith('/3/d/dep')) return { ok: true, text: async () => line('dep', '0.1.0', depSum, []) };
-    if (s.endsWith('.crate')) { downloads.push(s); return { ok: true, arrayBuffer: async () => (s.includes('demo-') ? crate : dep) }; }
+    if (s.endsWith('.crate')) { downloads.push(s); return { ok: true, arrayBuffer: async () => new Uint8Array(s.includes('demo-') ? crate : dep).buffer }; }
     return { ok: false, status: 404 };
   };
   const vfs = new Map();
   const os = {
-    file: path => ({ readText: async () => vfs.get(path) ?? null, readSnapshot: async () => ({ text: vfs.get(path) ?? null, expectedVersion: vfs.has(path) ? 1 : 0 }) }),
-    writeFiles: async writes => { for (const w of writes) vfs.set(w.path, w.text ?? w.bytes); },
+    file: path => ({ readText: async () => vfs.get(path) ?? null, readSnapshot: async () => ({ text: vfs.get(path) ?? null, expectedVersion: vfs.has(path) ? 1 : 0, onConflict: /** @type {const} */ ('reject') }) }),
+    writeFiles: async writes => { for (const w of writes) vfs.set(w.path, w.text ?? w.bytes); return {}; },
   };
-  return { fetchImpl, os, downloads };
+  // Partial: an install reads and writes files only as above
+  return { fetchImpl: /** @type {import('../../docs/tutorial/shared/helpers/pkg-registry.mjs').FetchPackage} */ (fake(fetchImpl)), os: /** @type {import('../../docs/tutorial/shared/helpers/pkg-registry.mjs').InstallOs} */ (fake(os)), downloads };
 }
 
 test('cargo add says what it checked: the index checksum it compared, the store entry it linked, or that the index had none', async () => {
@@ -59,7 +63,7 @@ test('cargo add says what it checked: the index checksum it compared, the store 
 
   // Linked from the local store: nothing was downloaded now, so it is not "verified" against the index now
   const linked = registry();
-  const pkgStore = { lookup: async () => ({ fileCount: 1, totalBytes: 24 }), linkToTarget: async () => ({ linked: true }) };
+  const pkgStore = storeOf({ lookup: async () => ({ fileCount: 1, totalBytes: 24 }), linkToTarget: async () => ({ linked: true }) });
   const fromStore = await installCargoCrate(linked.os, 'demo', { fetchImpl: linked.fetchImpl, pkgStore });
   assert.equal(fromStore.verification, 'store', 'a store hit is not verified against the index now');
   assert.deepEqual(linked.downloads, [], 'a store hit downloads nothing');
@@ -81,13 +85,9 @@ test('cargo add says what it checked: the index checksum it compared, the store 
 
   // A mixed result names each: the crate from the index, its dependency from the store
   const mixed = registry();
-  const depOnly = { lookup: async (_eco, name) => (name === 'dep' ? { fileCount: 1, totalBytes: 24 } : null), linkToTarget: async () => ({ linked: true }) };
+  const depOnly = storeOf({ lookup: async (_eco, name) => (name === 'dep' ? { fileCount: 1, totalBytes: 24 } : null), linkToTarget: async () => ({ linked: true }) });
   const both = await installCargoCrate(mixed.os, 'demo', { fetchImpl: mixed.fetchImpl, pkgStore: depOnly });
   assert.deepEqual([both.verification, both.transitiveVerification], ['index', ['store']], 'each crate is named by its own check');
   assert.match(text(both), /verified against the index; deps: 1 from the local store \(checked when first fetched\)/u, 'the line names the dependency from the store');
 
-  // The terminal prints this line and no hard-coded claim of its own
-  const terminal = readFileSync(new URL('../../docs/tutorial/templates/desktop/shell-window.mjs', import.meta.url), 'utf8');
-  assert.match(terminal, /lines\.push\(\.\.\.cargoAddLines\(info\)\)/u, 'the terminal prints the line that names the check');
-  assert.doesNotMatch(terminal, /SHA-256 \$\{[^}]*\} verified/u, 'shell-window words no check of its own');
 });

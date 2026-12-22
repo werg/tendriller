@@ -35,7 +35,7 @@ const builtin = name => proc.getBuiltinModule(name);
 try {
   installMLDSA65Module(new WebAssembly.Module(builtin('node:fs').readFileSync(new URL(import.meta.resolve('@chronolog/peer-session/mldsa65.wasm')))));
 } catch (error) {
-  if (!String(error?.message).startsWith('MLDSA65_ALREADY_LOADED')) throw error;
+  if (!String(/** @type {{ message?: unknown } | undefined} */ (error)?.message).startsWith('MLDSA65_ALREADY_LOADED')) throw error;
 }
 
 /** `node:sqlite` as the storage's SQL, with a transaction for each batch the service commits. */
@@ -254,10 +254,10 @@ function serveSignalSockets(server, host) {
         if (entry.state !== null) {
           let relay;
           try {
-            const decoded = /** @type {any} */ (decodeLogWire(text));
+            const decoded = /** @type {{ relay?: unknown, args?: unknown } | null} */ (decodeLogWire(text));
             relay = decoded?.relay;
-            if (typeof relay !== 'number' || !Number.isSafeInteger(relay) || !Array.isArray(decoded.args)) throw Error('not a relay');
-            const args = decoded.args;
+            const args = decoded?.args;
+            if (typeof relay !== 'number' || !Number.isSafeInteger(relay) || !Array.isArray(args)) throw Error('not a relay');
             if (args[0] !== entry.state.logId) {
               send(entry, { relayed: relay, error: 'SIGNAL_UNAUTHORIZED: not the log this socket listens to' });
               continue;
@@ -273,7 +273,7 @@ function serveSignalSockets(server, host) {
         entry.authorizing = true;
         (async () => {
           try {
-            const request = /** @type {any} */ (decodeLogWire(text));
+            const request = /** @type {Parameters<typeof host.service.authorizeSignalWatch>[0] & { logId: string }} the service checks it */ (decodeLogWire(text));
             const answer = await host.service.authorizeSignalWatch(request);
             if (entry.closed) return;
             entry.state = { logId: request.logId, signerHex: answer.signerHex, signerId: answer.signerId, ring: answer.ring };

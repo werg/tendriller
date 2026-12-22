@@ -18,22 +18,55 @@
 export const PRESENCE_LANE = 'presence';
 const MAX_LABEL = 48, MAX_TYPING = 160, MAX_CELL = 64, MAX_TAB = 32;
 
+/**
+ * One tab's state, as checked: `at` in 0..1 of the surface `on` names, `caret` as [row, col].
+ * @typedef {object} PresenceState
+ * @property {readonly [number, number] | null} [at]
+ * @property {'body' | 'canvas' | 'app' | null} [on]
+ * @property {readonly [number, number] | null} [caret]
+ * @property {string | null} [typing]
+ * @property {string | null} [cell]
+ */
+/** @typedef {PresenceState & { tab: string, n: number, label?: string | null, gone?: true }} PresencePayload */
+/** A frame of a window group's signals. @typedef {{ authorId?: string, payload?: unknown }} PresenceFrame */
+/** @typedef {Readonly<{ key: string, author: string, tab: string, label: string, initials: string, color: string, at: readonly [number, number] | null, on: 'body' | 'canvas' | 'app', caret: readonly [number, number] | null, typing: string | null, cell: string | null, seenAtMs: number }>} PresenceViewer */
+/**
+ * @typedef {object} HeldViewer
+ * @property {string} key
+ * @property {string} author
+ * @property {string} tab
+ * @property {number} n
+ * @property {number} seenAtMs
+ * @property {string | null} label
+ * @property {readonly [number, number] | null} at
+ * @property {readonly [number, number] | null} caret
+ * @property {string | null} typing
+ * @property {string | null} cell
+ * @property {'body' | 'canvas' | 'app' | null} on
+ */
+
 // What `at` is relative to: the window's body, the drawing surface (the first canvas) in it, or
 // the app that posted it (the window's presence target: its frame, or an element the app marks)
 const SURFACES = new Set(['body', 'canvas', 'app']);
-const finite01 = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
-const shortText = (value, limit) => typeof value === 'string' && value.length <= limit ? value : undefined;
+const finite01 = (/** @type {unknown} */ value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+const shortText = (/** @type {unknown} */ value, /** @type {number} */ limit) => typeof value === 'string' && value.length <= limit ? value : undefined;
 // Control and bidirectional-override characters never reach a label or a typing preview
-const clean = text => text.replace(/[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/gu, '');
+const clean = (/** @type {string} */ text) => text.replace(/[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/gu, '');
 
-/** A stable colour for device `author`, the same on every screen. */
+/**
+ * A stable colour for device `author`, the same on every screen.
+ * @param {string | null | undefined} author
+ */
 export function presenceColor(author) {
   let h = 0x811c9dc5;
-  for (const char of String(author ?? '')) h = Math.imul(h ^ char.codePointAt(0), 0x01000193) >>> 0;
+  for (const char of String(author ?? '')) h = Math.imul(h ^ /** @type {number} a character has one */ (char.codePointAt(0)), 0x01000193) >>> 0;
   return `hsl(${h % 360} 68% 42%)`;
 }
 
-/** One or two letters for an avatar: "Calm Otter 3f" -> "CO". */
+/**
+ * One or two letters for an avatar: "Calm Otter 3f" -> "CO".
+ * @param {string | null | undefined} label
+ */
 export function presenceInitials(label) {
   const words = String(label ?? '').trim().split(/\s+/u).filter(word => /^\p{L}/u.test(word));
   const letters = (words.length ? words : [String(label ?? '?')]).slice(0, 2).map(word => [...word][0] ?? '?');
@@ -43,24 +76,28 @@ export function presenceInitials(label) {
 /**
  * Checks one peer's payload. Returns its fields, or null when the frame is malformed. A field that
  * is absent stays absent; `null` clears it.
+ *
+ * @param {unknown} input
+ * @returns {PresencePayload | null}
  */
-export function readPresencePayload(payload) {
+export function readPresencePayload(input) {
+  const payload = /** @type {Record<string, unknown> | null | undefined} */ (input);
   if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.v !== 1) return null;
   const tab = shortText(payload.tab, MAX_TAB);
-  if (!tab || !/^[A-Za-z0-9_-]+$/u.test(tab) || !Number.isSafeInteger(payload.n) || payload.n < 0) return null;
+  if (!tab || !/^[A-Za-z0-9_-]+$/u.test(tab) || typeof payload.n !== 'number' || !Number.isSafeInteger(payload.n) || payload.n < 0) return null;
   if (payload.gone === true) return { tab, n: payload.n, gone: true };
-  const out = { tab, n: payload.n };
+  const out = /** @type {PresencePayload} */ ({ tab, n: payload.n });
   const label = shortText(payload.label, MAX_LABEL);
   if (payload.label !== undefined && label === undefined) return null;
   if (label !== undefined) out.label = clean(label).trim() || null;
   if (payload.at !== undefined) {
     if (payload.at === null) out.at = null;
-    else if (Array.isArray(payload.at) && payload.at.length === 2 && payload.at.every(finite01)) out.at = Object.freeze([payload.at[0], payload.at[1]]);
+    else if (Array.isArray(payload.at) && payload.at.length === 2 && payload.at.every(finite01)) out.at = /** @type {readonly [number, number]} */ (Object.freeze([payload.at[0], payload.at[1]]));
     else return null;
   }
   if (payload.caret !== undefined) {
     if (payload.caret === null) out.caret = null;
-    else if (Array.isArray(payload.caret) && payload.caret.length === 2 && payload.caret.every(x => Number.isSafeInteger(x) && x >= 0 && x <= 100_000)) out.caret = Object.freeze([payload.caret[0], payload.caret[1]]);
+    else if (Array.isArray(payload.caret) && payload.caret.length === 2 && payload.caret.every(x => Number.isSafeInteger(x) && x >= 0 && x <= 100_000)) out.caret = /** @type {readonly [number, number]} */ (Object.freeze([payload.caret[0], payload.caret[1]]));
     else return null;
   }
   if (payload.typing !== undefined) {
@@ -69,12 +106,12 @@ export function readPresencePayload(payload) {
     else return null;
   }
   if (payload.on !== undefined) {
-    if (payload.on === null || SURFACES.has(payload.on)) out.on = payload.on;
+    if (payload.on === null || SURFACES.has(/** @type {string} */ (payload.on))) out.on = /** @type {PresencePayload['on']} */ (payload.on);
     else return null;
   }
   if (payload.cell !== undefined) {
     if (payload.cell === null) out.cell = null;
-    else if (shortText(payload.cell, MAX_CELL) !== undefined && /^[A-Za-z0-9_.:,-]+$/u.test(payload.cell)) out.cell = payload.cell;
+    else if (shortText(payload.cell, MAX_CELL) !== undefined && /^[A-Za-z0-9_.:,-]+$/u.test(/** @type {string} */ (payload.cell))) out.cell = /** @type {string} */ (payload.cell);
     else return null;
   }
   return out;
@@ -85,23 +122,23 @@ export function readPresencePayload(payload) {
  * frames are ignored). A viewer's newest frame wins by its sequence `n`; an older frame that
  * arrives late is dropped. A viewer silent for `ttlMs` leaves at the next `prune()`. At most `max`
  * viewers are kept (the most recently heard).
- * @param {{ selfTab?: any, ttlMs?: number, max?: number, now?: (...args: any[]) => any }} [options]
+ * @param {{ selfTab?: string | null, ttlMs?: number, max?: number, now?: () => number }} [options]
  */
 export function createPresenceRoom({ selfTab = null, ttlMs = 15_000, max = 32, now = () => Date.now() } = {}) {
-  const viewers = new Map(); // `${author}/${tab}` -> entry
-  let cache = null;
+  const viewers = /** @type {Map<string, HeldViewer>} */ (new Map()); // `${author}/${tab}` -> entry
+  let cache = /** @type {readonly PresenceViewer[] | null} */ (null);
   const changed = () => { cache = null; return true; };
   return Object.freeze({
     /** Merge frame `{ authorId, payload }`; true when the room changed. */
-    apply(frame) {
+    apply(/** @type {PresenceFrame | null | undefined} */ frame) {
       const author = typeof frame?.authorId === 'string' && frame.authorId ? frame.authorId : null;
-      const read = author ? readPresencePayload(frame.payload) : null;
-      if (!read || read.tab === selfTab) return false;
+      const read = author ? readPresencePayload(frame?.payload) : null;
+      if (!author || !read || read.tab === selfTab) return false;
       const key = `${author}/${read.tab}`;
       const held = viewers.get(key);
       if (held && read.n <= held.n) return false;
       if (read.gone) return viewers.delete(key) ? changed() : false;
-      const next = {
+      const next = /** @type {HeldViewer} */ ({
         key, author, tab: read.tab, n: read.n, seenAtMs: now(),
         label: read.label !== undefined ? read.label : (held?.label ?? null),
         at: read.at !== undefined ? read.at : (held?.at ?? null),
@@ -109,10 +146,10 @@ export function createPresenceRoom({ selfTab = null, ttlMs = 15_000, max = 32, n
         typing: read.typing !== undefined ? read.typing : (held?.typing ?? null),
         cell: read.cell !== undefined ? read.cell : (held?.cell ?? null),
         on: read.on !== undefined ? read.on : (held?.on ?? null),
-      };
+      });
       viewers.delete(key);
       viewers.set(key, next);
-      while (viewers.size > max) viewers.delete(viewers.keys().next().value);
+      while (viewers.size > max) viewers.delete(/** @type {string} the room is over `max`, so it has a first */ (viewers.keys().next().value));
       return changed();
     },
     /** Drop viewers silent for `ttlMs`; true when any left. */
@@ -136,6 +173,13 @@ export function createPresenceRoom({ selfTab = null, ttlMs = 15_000, max = 32, n
 }
 
 /**
+ * What presence needs of a window group's `signals`.
+ * @typedef {object} PresenceSignals
+ * @property {(lane: string, payload: PresencePayload | { v: 1, tab: string, n: number }, options?: { force?: boolean, bypassAloneGate?: boolean }) => unknown} send
+ * @property {(options: { topics: string[], signal: AbortSignal }) => AsyncIterable<PresenceFrame>} subscribe
+ */
+
+/**
  * This tab's presence in a window: sends its state on `lane` of the window group's `signals`
  * (`joinWindowGroup(...).signals`) and merges the other viewers' (`list()`, `onChange(list)`).
  *
@@ -144,8 +188,20 @@ export function createPresenceRoom({ selfTab = null, ttlMs = 15_000, max = 32, n
  * - The state is sent again every `heartbeatMs` while it is set, so a viewer who keeps still stays
  *   listed; a viewer silent for `ttlMs` fades out.
  * - `clear()` sends that this tab left; `close()` also stops listening.
- * @param {any} signals
- * @param {{ tab?: any, label?: (...args: any[]) => any, lane?: any, viewers?: (...args: any[]) => any, onChange?: (...args: any[]) => any, signal?: AbortSignal, throttleMs?: number, heartbeatMs?: number, ttlMs?: number, now?: (...args: any[]) => any, setTimer?: (...args: any[]) => any, clearTimer?: (...args: any[]) => any }} [options]
+ * @param {PresenceSignals | null | undefined} signals
+ * @param {object} [options]
+ * @param {string} [options.tab] this tab's id (required)
+ * @param {string | (() => string | null | undefined)} [options.label]
+ * @param {string} [options.lane]
+ * @param {() => unknown} [options.viewers] whether someone else has the window open
+ * @param {(viewers: readonly PresenceViewer[]) => unknown} [options.onChange]
+ * @param {AbortSignal} [options.signal]
+ * @param {number} [options.throttleMs]
+ * @param {number} [options.heartbeatMs]
+ * @param {number} [options.ttlMs]
+ * @param {() => number} [options.now]
+ * @param {(run: () => void, ms: number) => ReturnType<typeof setTimeout>} [options.setTimer]
+ * @param {(timer: ReturnType<typeof setTimeout>) => void} [options.clearTimer]
  */
 export function attachLivePresence(signals, {
   tab, label = () => 'Visitor', lane = PRESENCE_LANE, viewers = () => 1, onChange = () => {}, signal,
@@ -156,11 +212,12 @@ export function attachLivePresence(signals, {
   if (typeof tab !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/u.test(tab)) throw new TypeError('Live presence needs this tab\'s id');
   const stop = new AbortController();
   const lifetime = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
+  const link = signals, id = tab;
   const room = createPresenceRoom({ selfTab: tab, ttlMs, now });
   const labelOf = () => clean(String((typeof label === 'function' ? label() : label) ?? 'Visitor')).slice(0, MAX_LABEL);
-  /** @type {{ at?: any, on?: any, caret?: any, typing?: any, cell?: any }} */
-  let state = {};
-  let n = 0, dirty = false, forceNext = false, lastSent = -Infinity, sendTimer = null, beatTimer = null, pruneTimer = null;
+  let state = /** @type {PresenceState} */ ({});
+  let n = 0, dirty = false, forceNext = false, lastSent = -Infinity;
+  let sendTimer = /** @type {ReturnType<typeof setTimeout> | null} */ (null), beatTimer = /** @type {ReturnType<typeof setTimeout> | null} */ (null), pruneTimer = /** @type {ReturnType<typeof setTimeout> | null} */ (null);
   const notify = () => { try { onChange(room.list()); } catch { /* A listener's failure is its own */ } };
   const hasState = () => Object.values(state).some(value => value !== null && value !== undefined);
   const hasViewers = () => Boolean(viewers() || room.size > 0);
@@ -181,9 +238,10 @@ export function attachLivePresence(signals, {
     const sendOptions = (force || room.size > 0)
       ? { ...(force ? { force: true } : {}), ...(room.size > 0 ? { bypassAloneGate: true } : {}) }
       : undefined;
+    const payload = { v: 1, tab: id, n: ++n, label: labelOf(), ...state };
     void Promise.resolve(sendOptions
-      ? signals.send(lane, { v: 1, tab, n: ++n, label: labelOf(), ...state }, sendOptions)
-      : signals.send(lane, { v: 1, tab, n: ++n, label: labelOf(), ...state })).catch(() => {});
+      ? link.send(lane, payload, sendOptions)
+      : link.send(lane, payload)).catch(() => {});
     scheduleBeat();
   }
   function schedule() {
@@ -205,7 +263,7 @@ export function attachLivePresence(signals, {
 
   const listening = (async () => {
     try {
-      for await (const frame of signals.subscribe({ topics: [lane], signal: lifetime })) {
+      for await (const frame of link.subscribe({ topics: [lane], signal: lifetime })) {
         const before = room.size;
         if (!room.apply(frame)) continue;
         notify();
@@ -230,22 +288,23 @@ export function attachLivePresence(signals, {
     if (beatTimer) { clearTimer(beatTimer); beatTimer = null; }
     if (had && hasViewers()) {
       const sendOptions = { force: true, ...(room.size > 0 ? { bypassAloneGate: true } : {}) };
-      void Promise.resolve(signals.send(lane, { v: 1, tab, n: ++n, gone: true }, sendOptions)).catch(() => {});
+      const gone = { v: /** @type {const} */ (1), tab: id, n: ++n, gone: true };
+      void Promise.resolve(link.send(lane, gone, sendOptions)).catch(() => {});
     }
   }
 
   return Object.freeze({
     /** Change this tab's state: any of `at` ([x, y] in 0..1), `caret` ([row, col]), `typing`, `cell`. */
-    set(partial) {
+    set(/** @type {Record<string, unknown> | null | undefined} */ partial) {
       if (lifetime.aborted || !partial || typeof partial !== 'object') return;
-      const next = { ...state };
+      const next = /** @type {Record<string, unknown>} */ ({ ...state });
       for (const field of ['at', 'on', 'caret', 'typing', 'cell']) if (field in partial) next[field] = partial[field] ?? null;
       if (typeof next.typing === 'string') next.typing = next.typing.slice(0, MAX_TYPING);
       // Checked as a peer would check it: a bad local value is dropped, not sent
       if (!readPresencePayload({ v: 1, tab, n: 0, ...next })) return;
       if (JSON.stringify(next) === JSON.stringify(state)) return;
       if ('at' in partial && next.at === null) forceNext = true;
-      state = next;
+      state = /** @type {PresenceState} just checked */ (next);
       dirty = true;
       schedule();
     },

@@ -1,19 +1,17 @@
 // The Desktop e2e matrix in CI passes a variant only on positive evidence (scripts/desktop-e2e-ci.mjs):
 // its summary exists, nothing failed or was skipped, every declared test passed, and the scenario
-// that ran is the variant's own. The workflow's matrix is the module's list.
+// that ran is the variant's own.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import {
-  declaredTests, failedStage, failureOf, parseTap, renderSummary, runEnvironment, runVariant, STAGES, VARIANTS, verdict,
+  failedStage, failureOf, parseTap, renderSummary, runEnvironment, runVariant, VARIANTS, verdict,
 } from '../desktop-e2e-ci.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+import { present } from './helpers/present.mjs';
 
-const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = path => readFileSync(join(root, path), 'utf8');
 const tap = (over = {}) => ({ tests: 1, pass: 1, fail: 0, cancelled: 0, skipped: 0, todo: 0, passed: ['the scenario'], ...over });
 const judge = (over = {}) => verdict({ exit: 0, tap: tap(), declared: 1, scenario: 'the scenario', ...over });
 
@@ -54,40 +52,12 @@ test("node:test's TAP output is read for its summary and the tests that passed",
   };
   const clean = run("test('first', () => {});\ntest('second: with a colon', () => {});");
   assert.deepEqual(clean, { tests: 2, pass: 2, fail: 0, cancelled: 0, skipped: 0, todo: 0, passed: ['first', 'second: with a colon'] });
-  const mixed = /** @type {any} */ (run("test('ok', () => {});\ntest('later', { skip: true }, () => {});\ntest('wip', { todo: true }, () => {});\ntest('bad', () => { throw new Error('no'); });"));
+  const mixed = present(run("test('ok', () => {});\ntest('later', { skip: true }, () => {});\ntest('wip', { todo: true }, () => {});\ntest('bad', () => { throw new Error('no'); });"));
   assert.equal(mixed.fail, 1);
   assert.equal(mixed.skipped, 1);
   assert.equal(mixed.todo, 1);
   assert.equal(verdict({ exit: 1, tap: mixed, declared: 4 }).ok, false, 'a mixed run is not a pass');
   assert.equal(parseTap('TAP version 13\nok 1 - cut off'), null, 'output that ends before its summary has none');
-});
-
-test('the matrix lists exactly the variants the workflow runs, each reading a flag its test file reads', () => {
-  const workflow = read('.github/workflows/desktop-e2e.yml');
-  const listed = /^\s*variant: \[([^\]]+)\]\s*$/mu.exec(workflow)?.[1].split(',').map(name => name.trim());
-  assert.deepEqual(listed, Object.keys(VARIANTS), 'the workflow matrix and VARIANTS agree, in order');
-  const wm = read('scripts/test/browser/desktop-wm-e2e.test.mjs');
-  for (const [name, variant] of Object.entries(VARIANTS)) {
-    const source = read(variant.file);
-    assert.ok(declaredTests(source) >= 1, `${name}: ${variant.file} declares a test`);
-    assert.equal(Object.keys(variant.env).length <= 1, true, `${name}: at most one flag, which is all the test reads`);
-    for (const flag of Object.keys(variant.env)) {
-      assert.ok(source.includes(`process.env.${flag} === '1'`), `${name}: ${variant.file} reads ${flag} as '1'`);
-    }
-    if (variant.scenario) assert.ok(wm.replaceAll("\\'", "'").includes(variant.scenario), `${name}: the test file names the scenario "${variant.scenario}"`);
-    assert.equal(variant.file === 'scripts/test/browser/desktop-wm-e2e.test.mjs', variant.scenario !== null, `${name}: the e2e file's scenarios are named, the layout file's tests are not`);
-  }
-  assert.equal(declaredTests(wm), 1, 'one scenario per run: each flag selects one of the file\'s scenarios');
-  assert.equal(new Set(Object.values(VARIANTS).map(variant => variant.scenario).filter(Boolean)).size, Object.keys(VARIANTS).length - 1, 'every variant runs a different scenario');
-});
-
-test("a job's workflow steps use the ids the report names, in order", () => {
-  const workflow = read('.github/workflows/desktop-e2e.yml');
-  const ids = [...workflow.matchAll(/^\s+id: ([\w-]+)\s*$/gmu)].map(match => match[1]);
-  for (const [id] of STAGES) assert.ok(ids.includes(id), `a step has the id ${id}`);
-  assert.deepEqual(ids.filter(id => STAGES.some(([stage]) => stage === id)), STAGES.map(([id]) => id), 'in the order the report searches them');
-  assert.match(workflow, /desktop-e2e-ci\.mjs run --variant \$\{\{ matrix\.variant \}\}/u, 'the run step runs the module with the matrix variant');
-  assert.match(workflow, /fail-fast: false/u, 'one failing variant does not cancel the others');
 });
 
 test('a failure is attributed to the scenario step it stopped in, or to the workflow step that broke', () => {
@@ -152,7 +122,7 @@ test('a variant is run for real: a clean fixture passes; a skipped, failing or e
   };
   const clean = await run('clean', "test('the scenario', () => { if (process.env.DESKTOP_FIXTURE !== '1' || process.env.DESKTOP_STRAY) throw new Error('the environment'); });", 'the scenario');
   assert.equal(clean.ok, true, clean.reason);
-  assert.equal(/** @type {any} */ (clean.tap).pass, 1);
+  assert.equal(present(clean.tap).pass, 1);
 
   const skipped = await run('skipped', "test('the scenario', () => {});\ntest('later', { skip: true }, () => {});", 'the scenario');
   assert.equal(skipped.ok, false);

@@ -28,11 +28,13 @@ export const KEY_BAR_KEYS = Object.freeze([
   { id: 'dash', label: '-', name: 'Dash' },
 ].map(key => Object.freeze(key)));
 
+/** @type {Record<string, string>} */
 const ARROWS = { up: 'A', down: 'B', right: 'C', left: 'D' };
+/** @type {Record<string, string>} */
 const TEXT = { pipe: '|', tilde: '~', slash: '/', dash: '-' };
 
 /** One character with Ctrl held, as a terminal sends it (Ctrl-C is 0x03, Ctrl-[ is Esc). */
-export function ctrlChar(ch) {
+export function ctrlChar(/** @type {string} */ ch) {
   if (ch === ' ' || ch === '@' || ch === '2') return '\x00';
   const code = ch.toUpperCase().charCodeAt(0);
   if (ch.length === 1 && code >= 0x40 && code < 0x7f) return String.fromCharCode(code & 0x1f);
@@ -50,6 +52,8 @@ export function ctrlChar(ch) {
  * The bytes a bar key sends. `appCursor` is the terminal's application cursor mode (`ESC [ ?1 h`,
  * set by full-screen programs like nano and less): arrows are `ESC O A` there and `ESC [ A`
  * otherwise. Ctrl on an arrow is the xterm modifier form `ESC [ 1 ; 5 A`; Alt prefixes Esc.
+ * @param {string} id
+ * @param {{ ctrl?: boolean, alt?: boolean, appCursor?: boolean }} [mods]
  */
 export function keySequence(id, { ctrl = false, alt = false, appCursor = false } = {}) {
   let out;
@@ -65,19 +69,24 @@ export function keySequence(id, { ctrl = false, alt = false, appCursor = false }
 }
 
 /** Typed text with latched modifiers: Ctrl applies to its first character, Alt prefixes Esc. */
-export function modifyText(text, { ctrl = false, alt = false } = {}) {
+export function modifyText(/** @type {string} */ text, { ctrl = false, alt = false } = {}) {
   if (!text) return text;
   const first = ctrl ? ctrlChar(text[0]) : text[0];
   return (alt ? '\x1b' : '') + first + text.slice(1);
 }
 
+/** @typedef {ReturnType<typeof import('@tendriller/kit/helpers/xterm-terminal').createTerminalWidget>} TerminalWidget */
+
+/** @type {WeakMap<Element, TerminalWidget>} */
 const targets = new WeakMap();
+/** @type {TerminalWidget | null} */
 let active = null;
+/** @type {Set<() => unknown>} */
 const listeners = new Set();
 const changed = () => { for (const listener of listeners) listener(); };
 
 /** Let the bar send to this terminal (a createTerminalWidget result) while it has focus. */
-export function registerTerminal(widget) {
+export function registerTerminal(/** @type {TerminalWidget | null | undefined} */ widget) {
   const el = widget?.el, terminal = widget?.terminal;
   if (!el || !terminal || targets.has(el)) return;
   targets.set(el, widget);
@@ -85,7 +94,7 @@ export function registerTerminal(widget) {
   el.addEventListener('focusout', () => queueMicrotask(changed));
 }
 
-function send(widget, data) {
+function send(/** @type {TerminalWidget | null} */ widget, /** @type {string} */ data) {
   if (!widget?.el?.isConnected) return false;
   widget.terminal.input(data, true);
   return true;
@@ -104,9 +113,10 @@ export function mountKeyBar({ doc = document, win = window } = {}) {
   bar.setAttribute('aria-label', 'Terminal keys');
   bar.hidden = true;
   const mods = { ctrl: false, alt: false };
+  /** @type {Map<string, HTMLButtonElement>} */
   const buttons = new Map();
   const paint = () => {
-    for (const id of ['ctrl', 'alt']) buttons.get(id).setAttribute('aria-pressed', String(mods[id]));
+    for (const id of ['ctrl', 'alt']) /** @type {HTMLButtonElement} made below */ (buttons.get(id)).setAttribute('aria-pressed', String(mods[/** @type {'ctrl' | 'alt'} */ (id)]));
   };
   const clear = () => { mods.ctrl = mods.alt = false; paint(); };
   for (const key of KEY_BAR_KEYS) {
@@ -122,7 +132,7 @@ export function mountKeyBar({ doc = document, win = window } = {}) {
     button.addEventListener('pointerdown', event => event.preventDefault());
     button.addEventListener('mousedown', event => event.preventDefault());
     button.addEventListener('click', () => {
-      if (key.modifier) { mods[key.id] = !mods[key.id]; paint(); return; }
+      if (key.modifier) { const id = /** @type {'ctrl' | 'alt'} */ (key.id); mods[id] = !mods[id]; paint(); return; }
       const appCursor = Boolean(active?.terminal?.modes?.applicationCursorKeysMode);
       if (send(active, keySequence(key.id, { ...mods, appCursor }))) navigator.vibrate?.(5);
       clear();
@@ -131,11 +141,11 @@ export function mountKeyBar({ doc = document, win = window } = {}) {
     bar.append(button);
   }
   // With Ctrl or Alt latched, the next key typed on the keyboard is modified instead.
-  const typed = event => {
-    if ((!mods.ctrl && !mods.alt) || !active?.el?.contains(event.target)) return;
+  const typed = (/** @type {KeyboardEvent | InputEvent} */ event) => {
+    if ((!mods.ctrl && !mods.alt) || !active?.el?.contains(/** @type {Node} */ (event.target))) return;
     let text = null;
-    if (event.type === 'keydown' && event.key?.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) text = event.key;
-    else if (event.type === 'beforeinput' && event.inputType === 'insertText' && event.data) text = event.data;
+    if (event.type === 'keydown') { const key = /** @type {KeyboardEvent} */ (event); if (key.key?.length === 1 && !key.ctrlKey && !key.metaKey && !key.altKey) text = key.key; }
+    else if (event.type === 'beforeinput') { const input = /** @type {InputEvent} */ (event); if (input.inputType === 'insertText' && input.data) text = input.data; }
     if (!text) return;
     event.preventDefault();
     event.stopPropagation();

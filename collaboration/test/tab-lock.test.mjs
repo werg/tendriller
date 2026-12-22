@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openBrowserOwner, TAB_OWNER_PROTOCOL } from '../../session/browser.mjs';
 import { serveBrowserOwner } from '../../session/worker.mjs';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 
 function createMockBrowserEnv() {
   const heldLocks = new Map(); // name -> { release }
@@ -77,12 +78,11 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
     constructor() {
       super();
       this.terminated = false;
-      const workerScope = /** @type {any} */ (new EventTarget());
-      workerScope.postMessage = (data, transfer) => {
+      const workerScope = Object.assign(new EventTarget(), { postMessage: (/** @type {unknown} */ data, /** @type {MessagePort[]=} */ transfer) => {
         if (!this.terminated) {
           queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: structuredClone(data), ports: transfer ?? [] })));
         }
-      };
+      } });
       this._scope = workerScope;
       const idx = opened.length;
       opened.push(null);
@@ -118,8 +118,8 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: env.locks } });
   Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL('https://app.example/notes/') });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} } });
-  globalThis.BroadcastChannel = /** @type {any} */ (env.MockBroadcastChannel);
-  globalThis.Worker = /** @type {any} */ (MockWorker);
+  globalThis.BroadcastChannel = fake(env.MockBroadcastChannel);
+  globalThis.Worker = fake(MockWorker);
 
   try {
     assert.equal(TAB_OWNER_PROTOCOL, 'tendriller/tab-owner');

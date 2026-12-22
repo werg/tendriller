@@ -17,6 +17,8 @@ export const SEA_CODESIGN_PIN_FILE = fileURLToPath(new URL('./sea-codesign.json'
 const fail = (code, message) => Object.assign(new Error(message), { code });
 export const macCpu = arch => ({ arm64: 'arm64', x64: 'x64' })[arch];
 
+/** @typedef {{ format: string, version: string, baseUrl: string, identifier: string, hosts: Record<string, { archive: string, sha256: string, member: string }> }} CodesignPin `scripts/sea-codesign.json` */
+/** @returns {Readonly<CodesignPin>} */
 export function readCodesignPin(file = SEA_CODESIGN_PIN_FILE) {
   const pin = JSON.parse(readFileSync(file, 'utf8'));
   if (pin.format !== 'tendriller-sea-codesign/v1' || !/^\d+\.\d+\.\d+$/u.test(pin.version ?? '') || !pin.baseUrl?.startsWith('https://github.com/') ||
@@ -52,7 +54,7 @@ export async function fetchPinnedCodesign(pin, /** @type {{ host?: string, cache
 }
 
 /** Re-sign `binary` (a Mach-O whose signature was removed by the SEA injection) ad hoc, in place, and verify the result. */
-export async function adhocSignMacho(binary, /** @type {{ arch?: string, pin?: any, cacheDirectory?: string, fetcher?: typeof fetch }} */ { arch, pin = readCodesignPin(), cacheDirectory, fetcher } = {}) {
+export async function adhocSignMacho(binary, /** @type {{ arch?: string, pin?: ReturnType<typeof readCodesignPin>, cacheDirectory?: string, fetcher?: typeof fetch }} */ { arch, pin = readCodesignPin(), cacheDirectory, fetcher } = {}) {
   const cpu = macCpu(arch);
   if (!cpu) throw fail('sea_platform_unknown', `No Mach-O CPU for ${arch}.`);
   if (process.platform === 'darwin') {

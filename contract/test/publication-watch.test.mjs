@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { watchPublicationUpdates, retryAfterMs, reconnectDelayMs, PUBLICATION_WATCH_STABLE_MS } from '../publication-watch.mjs';
+/** The handlers the watch assigns to its socket.
+ * @typedef {{ onclose?: (event: { code: number }) => void, onmessage?: (event: { data: string }) => void }} Handlers */
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function fixture(t, /** @type {{ fail?: boolean, signal?: AbortSignal, transport?: any, response?: any }} */ { fail = false, signal, transport, response = new Response(null, { status: 202, headers: { 'Tendril-Publication-Version': '0' } }) } = {}) {
+function fixture(t, /** @type {{ fail?: boolean, signal?: AbortSignal, transport?: (options: RequestInit) => unknown, response?: Pick<Response, 'type' | 'status' | 'headers'> }} */ { fail = false, signal, transport, response = new Response(null, { status: 202, headers: { 'Tendril-Publication-Version': '0' } }) } = {}) {
   const window = new EventTarget(), sockets = [], notices = [], statuses = []; let reads = 0, sends = 0;
   const globals = { window, navigator: { onLine: true }, location: new URL('https://page.example/s/key/_publications/1/'),
     WebSocket: class {
       constructor(url, protocols) { if (fail) { fail = false; throw Error('offline'); } this.url=url; assert.deepEqual(protocols,['tendriller.publication.v1']); sockets.push(this); }
       send() { sends++; }
-      close(code=1000) { /** @type {any} */ (this).onclose?.({code}); }
-      receive(current) { /** @type {any} */ (this).onmessage?.({data:JSON.stringify({type:'publication',version:1,current})}); }
+      close(code=1000) { /** @type {Handlers} */ (this).onclose?.({code}); }
+      receive(current) { /** @type {Handlers} */ (this).onmessage?.({data:JSON.stringify({type:'publication',version:1,current})}); }
     }, fetch: async (_url, options) => { reads++; assert.equal(options.method,'HEAD'); return transport ? transport(options) : response; } };
   const restorers=[];
   for (const [key,value] of Object.entries(globals)) { const descriptor=Object.getOwnPropertyDescriptor(globalThis,key); Object.defineProperty(globalThis,key,{value,configurable:true,writable:true}); restorers.push(()=>descriptor?Object.defineProperty(globalThis,key,descriptor):delete globalThis[key]); }
@@ -33,7 +35,7 @@ test('revoked and malformed watches are terminal and cannot restart after dispos
   assert.deepEqual(f.counts(),{reads:1,sends:0,sockets:1});assert(f.statuses.some(x=>x.state==='access_ended'));
 });
 test('an expired sign-in session ends the watch once, as session_expired, with no probing storm',async t=>{
-  for (const response of [new Response(null,{status:401}),{type:'opaqueredirect',status:0,headers:new Headers()}]) {
+  for (const response of [new Response(null,{status:401}),{type:/** @type {const} */ ('opaqueredirect'),status:0,headers:new Headers()}]) {
     t.mock.timers.enable({apis:['setTimeout']});const f=fixture(t,{response});f.sockets[0].receive(1);f.sockets[0].onclose({code:4003});await flush();
     f.window.dispatchEvent(new Event('online'));t.mock.timers.tick(48*3600000);await flush();
     assert.deepEqual(f.counts(),{reads:1,sends:0,sockets:1});

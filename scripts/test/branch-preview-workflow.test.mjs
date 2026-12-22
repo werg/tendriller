@@ -6,7 +6,7 @@ const sha = 'a'.repeat(40);
 const newerSha = 'b'.repeat(40);
 const branch = 'preview/live-previews';
 
-function fixture(/** @type {any} */ { eventName = 'workflow_run', latest = sha, run = {}, inputs = {}, ref = 'refs/heads/main', refError } = {}) {
+function fixture(/** @type {{ eventName?: string, latest?: string, run?: object, inputs?: Record<string, unknown>, ref?: string, refError?: unknown }} */ { eventName = 'workflow_run', latest = sha, run = {}, inputs = {}, ref = 'refs/heads/main', refError } = {}) {
   const calls = [];
   const outputs = {};
   const context = {

@@ -8,15 +8,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
-import { admissionExtensions as logAdmissionExtensions } from '../../session/log-admission.mjs';
-import { privateReleaseExtensions as logPrivateReleaseExtensions, resolveEncryptedBranch } from '../../session/private-publication.mjs';
+import { admissionExtensions } from '../../session/log-admission.mjs';
+import { privateReleaseExtensions, resolveEncryptedBranch } from '../../session/private-publication.mjs';
 import { inviteLinkHint } from '../../docs/tutorial/shared/helpers/access-feedback.mjs';
 import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
+import { fake } from './helpers/fake.mjs';
 
-// The extensions' methods answer `unknown`; these tests read their answers.
-/** @typedef {{ methods: Record<string, (...args: any[]) => any> }} Extensions */
-const admissionExtensions = /** @type {(...args: Parameters<typeof logAdmissionExtensions>) => Extensions} */ (logAdmissionExtensions);
-const privateReleaseExtensions = /** @type {(...args: Parameters<typeof logPrivateReleaseExtensions>) => Extensions} */ (logPrivateReleaseExtensions);
 
 /** Everything a device sends the host: each request's URL, headers and body, as text. */
 function recorded(fetch, sent) {
@@ -85,10 +82,10 @@ test('background invite cleanup and explicit withdrawal share a single key rotat
   let rotations = 0;
   let members = [{ keyringScope: 'invite:' + inviteId, principalHex: 'b'.repeat(64) }];
   const app = {
-    session: {}, can: () => true, members: async () => members, invites: () => [{ inviteId, revoked: true }],
+    session: {}, can: () => true, members: () => members, invites: () => [{ inviteId, revoked: true }],
     async removeMember() { rotations++; await Promise.resolve(); members = []; },
   };
-  await Promise.all([retireInviteKeyrings(app), retireRevokedInvite(app, inviteId)]);
+  await Promise.all([retireInviteKeyrings((fake(app))), retireRevokedInvite((fake(app)), inviteId)]);
   assert.equal(rotations, 1);
 });
 

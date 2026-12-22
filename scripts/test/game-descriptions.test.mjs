@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { describeDoom, describeLife, gameEvents, mountCanvasDescription, whoText } from '../../docs/tutorial/templates/desktop/game-descriptions.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const players = [
   { slot: 0, name: 'You', here: true, colourName: 'green' },
@@ -45,13 +46,13 @@ test('events: said once when they happen, not on every reading', () => {
 
 test('the canvas points to a description that follows the game, and events are announced', () => {
   const nodes = [];
-  const doc = /** @type {any} */ ({ hidden: false, createElement: tag => ({ tag, textContent: '', remove() { this.removed = true; } }) });
+  const doc = ({ hidden: false, createElement: tag => ({ tag, textContent: '', remove() { this.removed = true; } }) });
   const attrs = {};
   const canvas = { ownerDocument: doc, isConnected: true, hidden: false, after: node => nodes.push(node),
     setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: k => { delete attrs[k]; } };
   let state = { values: { generation: 1, alive: 3, paused: 0, speed: 2 } };
   const said = [];
-  const view = mountCanvasDescription(canvas, { kind: 'life', read: () => state, every: 1e6, say: text => said.push(text), doc });
+  const view = mountCanvasDescription(/** @type {HTMLCanvasElement} a partial one */ (fake(canvas)), { kind: 'life', read: () => state, every: 1e6, say: text => said.push(text), doc: fake(doc) });
   assert.equal(attrs['aria-describedby'], nodes[0].id);
   assert.match(nodes[0].textContent, /^Game of Life, generation 1, 3 live cells, running normal\./u);
   state = { values: { generation: 9, alive: 0, paused: 1, speed: 2 } };

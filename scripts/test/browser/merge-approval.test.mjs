@@ -33,7 +33,7 @@ test('a separate origin verifies a passkey for one exact merge and consumes the 
   t.after(() => app.close());
   await app.sync();
   const { methods } = sourceExtensions(app);
-  const repo = createSourceRepo({ identity: { publicKey: owner.publicKeyHex }, content: /** @type {any} */ (app.content),
+  const repo = createSourceRepo({ identity: { publicKey: owner.publicKeyHex }, content: (app.content),
     query: app.query.bind(app), submit: app.submit.bind(app), extensions: { call: async (name, args) => methods[name](...args) },
   }, { topic: 'repo.admin' });
   const config = { pageOrigin, origin, logId: genesis.logId, topics: ['repo.admin'], seed: randomBytes(32).toString('hex') };

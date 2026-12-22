@@ -13,6 +13,8 @@ import {
   stampInput, touchVector,
 } from '../../docs/tutorial/templates/desktop/sim-lobby.mjs';
 import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
+import { present } from './helpers/present.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const ADA = 'a1b2'.padEnd(64, '0'), BOB = '3f00'.padEnd(64, '1'), CY = 'ffee'.padEnd(64, '2'), DEE = '0042'.padEnd(64, '3');
 const holder = (author, client = 'tab', extra = {}) => ({ author, client, since: 0, last: null, ready: false, ...extra });
@@ -143,8 +145,8 @@ test('the connection readout reports the link and the engine as they are', () =>
 test('the Life feed says who paused, stamped and set the speed, once per input however often it arrives', () => {
   const seats = [holder(ADA), holder(BOB)];
   const feed = lifeActivity({ seats: () => seats, labels: () => labels, limit: 4 });
-  const facts = [[0, 10, [5, 0, 0, 0, 0]], [1, 11, [11, 4, 5, 1, 0]], [1, 12, [1, 3, 3, 4, 4]], [0, 13, [10, 1, 0, 0, 0]],
-    [1, 14, [0, 0, 0, 0, 0]], [0, 15, [10, 3, 0, 0, 0]]];
+  const facts = /** @type {[number, number, number[]][]} */ ([[0, 10, [5, 0, 0, 0, 0]], [1, 11, [11, 4, 5, 1, 0]], [1, 12, [1, 3, 3, 4, 4]], [0, 13, [10, 1, 0, 0, 0]],
+    [1, 14, [0, 0, 0, 0, 0]], [0, 15, [10, 3, 0, 0, 0]]]);
   assert.equal(feed.add(facts), 4);
   assert.equal(feed.add(facts), 0, 'a repeated live frame or a sealed copy adds nothing');
   assert.deepEqual(feed.entries().map(e => [e.tick, e.colour, e.text]), [
@@ -160,14 +162,15 @@ test('the Life feed says who paused, stamped and set the speed, once per input h
 });
 
 test('touch input stays inside every field\'s bounds and adds to the keys', () => {
-  const doom = simulations.find(s => s.id === 'freedoom');
-  assert.deepEqual(doom.fields.map(f => f[0]), ['forward', 'side', 'turn', 'use', 'fire']);
-  assert.deepEqual(touchVector(doom.fields, doom.touch, { stick: [0, -1] }), [25, 0, 0, 0, 0]);
-  assert.deepEqual(touchVector(doom.fields, doom.touch, { stick: [0.5, 0.1] }), [0, 12, 0, 0, 0]);
-  assert.deepEqual(touchVector(doom.fields, doom.touch, { stick: [-3, 3], held: [['turn', 1], ['fire', 1]] }), [-25, -24, 820, 0, 1]);
-  assert.deepEqual(touchVector(doom.fields, doom.touch, { held: [['turn', -1], ['turn', -1], ['use', -1]] }), [0, 0, -820, 0, 0]);
+  const doom = present(simulations.find(s => s.id === 'freedoom'));
+  const fields = doom.fields;
+  assert.deepEqual(fields.map(f => f[0]), ['forward', 'side', 'turn', 'use', 'fire']);
+  assert.deepEqual(touchVector(fields, doom.touch, { stick: [0, -1] }), [25, 0, 0, 0, 0]);
+  assert.deepEqual(touchVector(fields, doom.touch, { stick: [0.5, 0.1] }), [0, 12, 0, 0, 0]);
+  assert.deepEqual(touchVector(fields, doom.touch, { stick: [-3, 3], held: [['turn', 1], ['fire', 1]] }), [-25, -24, 820, 0, 1]);
+  assert.deepEqual(touchVector(fields, doom.touch, { held: [['turn', -1], ['turn', -1], ['use', -1]] }), [0, 0, -820, 0, 0]);
   // The touch buttons name only fields and directions the profile has
-  for (const [field, sign] of doom.touch.buttons) assert.ok(doom.fields.some(f => f[0] === field) && Math.abs(/** @type {any} */ (sign)) === 1);
+  for (const [field, sign] of doom.touch.buttons) assert.ok(doom.fields.some(f => f[0] === field) && typeof sign === 'number' && Math.abs(sign) === 1);
 });
 
 async function lifeEngine(seats) {
@@ -194,7 +197,7 @@ test('a stamp lands on exactly the cells its preview shows: centred, turned and 
   engine.tick({ inputs: [{ ...idle, op: ops.pause }, { ...idle, op: ops.clear }] });
   // A gun centred on (50, 30): its box is (32, 26)-(67, 34)
   assert.deepEqual(stampInput('gun', 50, 30, 0, W, H), [11, 32, 26, 0, 0]);
-  engine.tick({ inputs: [idle, input(/** @type {any} */ (stampInput('gun', 50, 30, 0, W, H)))] });
+  engine.tick({ inputs: [idle, input(fake(stampInput('gun', 50, 30, 0, W, H)))] });
   const gun = sorted(stampCells('gun', 50, 30, 0, W, H));
   assert.equal(gun.length, 36);
   assert.deepEqual(gun.slice(0, 5), [[56, 26], [54, 27], [56, 27], [44, 28], [45, 28]]);
@@ -202,7 +205,7 @@ test('a stamp lands on exactly the cells its preview shows: centred, turned and 
   // Turned upside down and mirrored (3) next to the corner, so it wraps on both axes
   engine.tick({ inputs: [{ ...idle, op: ops.clear }, idle] });
   assert.deepEqual(stampInput('gun', 2, 1, 3, W, H), [11, 80, 61, 3, 0]);
-  engine.tick({ inputs: [input(/** @type {any} */ (stampInput('gun', 2, 1, 3, W, H))), idle] });
+  engine.tick({ inputs: [input(fake(stampInput('gun', 2, 1, 3, W, H))), idle] });
   const wrapped = sorted(stampCells('gun', 2, 1, 3, W, H));
   assert.deepEqual(cellsOf(engine, W), wrapped);
   assert.deepEqual(wrapped.slice(0, 4), [[2, 0], [3, 0], [5, 0], [9, 0]]);
@@ -210,7 +213,7 @@ test('a stamp lands on exactly the cells its preview shows: centred, turned and 
   for (const name of Object.keys(LIFE_STAMPS).filter(n => LIFE_STAMPS[n].cells)) {
     for (let facing = 0; facing < 4; facing++) {
       engine.tick({ inputs: [{ ...idle, op: ops.clear }, idle] });
-      engine.tick({ inputs: [idle, input(/** @type {any} */ (stampInput(name, 40, 20, facing, W, H)))] });
+      engine.tick({ inputs: [idle, input(fake(stampInput(name, 40, 20, facing, W, H)))] });
       assert.deepEqual(cellsOf(engine, W), sorted(stampCells(name, 40, 20, facing, W, H)), name + ' facing ' + facing);
     }
   }

@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from '../../scripts/lib/esbuild.mjs';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 
 const bundle = await build({
   stdin: {
@@ -69,7 +70,7 @@ test('status reports the attention dot once per change', () => {
 
 test('a page that asks for names itself gets no runtime name notice', async () => {
   const hadDocument = 'document' in globalThis;
-  globalThis.document ??= /** @type {any} */ ({});
+  globalThis.document ??= fake({});
   try {
     const { api, view } = mod.createHostUi();
     api.configure({ nameNotice: 'page' });

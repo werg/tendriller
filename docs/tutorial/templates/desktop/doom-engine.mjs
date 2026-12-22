@@ -339,7 +339,7 @@ function emscriptenCapture(config = {}) {
   }
   const held = code => host.held.includes(code)
   const modifier = prefix => held(prefix + 'Left') || held(prefix + 'Right')
-  function keyEvent(type, /** @type {{ key?: any, code?: any, keyCode?: any, location?: any, charCode?: number, repeat?: boolean }} */ { key, code, keyCode: legacy, location, charCode = 0, repeat = false }) {
+  function keyEvent(type, /** @type {{ key?: string, code?: string, keyCode?: number, location?: number, charCode?: number, repeat?: boolean }} */ { key, code, keyCode: legacy, location, charCode = 0, repeat = false }) {
     dispatch(type, 160, (p, v) => {
       v.setFloat64(p, host.frame * frameMs, true)
       v.setUint32(p + 8, location, true)
@@ -441,7 +441,7 @@ function emscriptenCapture(config = {}) {
 
   function instantiateWasm(imports, receiveInstance) {
     WebAssembly.compile(binary).then(async module => {
-      /** @type {Record<string, Record<string, any>>} */
+      /** @type {Record<string, Record<string, Function>>} */
       const linked = {}
       for (const entry of WebAssembly.Module.imports(module)) {
         if (entry.kind !== 'function') fail(`${entry.module}.${entry.name} must be a function import`)
@@ -862,7 +862,7 @@ function command(input) {
 // whose view frame() shows; the simulation is the same for every seat.
 /**
  * @typedef {object} CreateEngineOptions
- * @property {any} [wad]
+ * @property {Uint8Array} [wad]
  * @property {number} [seat]
  * @property {number} [seats]
  * @property {number} [episode]
@@ -904,7 +904,7 @@ export async function createEngine(/** @type {CreateEngineOptions} */ { wad, sea
   return {
     get tic() { return tic },
     width, height, ticRate,
-    tick(/** @type {{ inputs?: any, render?: boolean }} */ { inputs, render = true } = {}) {
+    tick(/** @type {{ inputs?: unknown, render?: boolean }} */ { inputs, render = true } = {}) {
       if (!Array.isArray(inputs) || inputs.length !== seats) throw new TypeError(`Each tic needs ${seats} inputs`)
       const commands = Array.from({ length: 4 }, (_, i) => i < seats ? command(inputs[i]) : [0, 0, 0, 0]).flat()
       tic = capture.frame([], () => runtime._chronolog_tick(...commands, render ? seat : -1))

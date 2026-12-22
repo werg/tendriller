@@ -40,7 +40,21 @@
 // as a download, a paste or an MCP result unchanged. Evidence is per device: each device verifies
 // for itself, and no device writes a verdict into a log for others to trust.
 
-const refused = (code, message) => Object.assign(Error(message), { code });
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').DomainLogGenesis} DomainLogGenesis */
+/** @typedef {import('./log-primitives.mjs').Caught} Caught */
+/** @typedef {import('./log-observations-types.mjs').ObservationExportDeclaration} ObservationExportDeclaration */
+/** @typedef {import('./log-observations-types.mjs').ObservationConnectionDeclaration} ObservationConnectionDeclaration */
+/** @typedef {import('./log-observations-types.mjs').ObservationsDeclaration} ObservationsDeclaration */
+/** @typedef {import('./log-observations-types.mjs').ObservationProjection} ObservationProjection */
+/** @typedef {import('./log-observations-types.mjs').ObservationVerdict} ObservationVerdict */
+/** @typedef {import('./log-observations-types.mjs').ObservationState} ObservationState */
+/** @typedef {import('./log-observations-types.mjs').SharedObservation} SharedObservation */
+/** @typedef {import('./log-observations-types.mjs').FollowedObservations} FollowedObservations */
+/** @typedef {import('./log-observations-types.mjs').ObservationMethods} ObservationMethods */
+/** @typedef {import('./log-observations-types.mjs').ObservationExtensions} ObservationExtensions */
+
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 const HEX64 = /^[0-9a-f]{64}$/u;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const FOLLOW_INTERVAL_MS = 60_000;
@@ -48,7 +62,11 @@ const ATTEST_WINDOW_MS = 1_500;
 const OUTBOX_TOPIC = 'chronolog.outbox';
 const library = () => import('@chronolog/peer-session/log-service');
 
-/** A page address as the follower reads it: `https://…/` with its trailing slash. */
+/**
+ * A page address as the follower reads it: `https://…/` with its trailing slash.
+ * @param {string | URL} raw
+ * @returns {string}
+ */
 export function observationPageUrl(raw) {
   let url;
   try { url = new URL(String(raw ?? '')); } catch { throw refused('OBSERVATION_PAGE_INVALID', 'A source page is named by its https:// address.'); }
@@ -64,43 +82,58 @@ export function observationPageUrl(raw) {
  * Normalize a declared export (`{ name, domain?, topic, path? }` or `{ name, domain?, topic, query }`)
  * to `{ name, domain, projection }`. `domain` defaults to the domain that holds `topic`.
  * `evidence: 'proof'` (a page program only) declares a proved export: it is never shared by replay.
+ * @param {LogApplicationSession} app
+ * @param {ObservationExportDeclaration} raw
+ * @returns {Awaited<ReturnType<LogApplicationSession['observations']['defineExport']>>}
  */
 export function normalizeObservationExport(app, raw) {
   if (!raw || typeof raw !== 'object' || !NAME.test(String(raw.name ?? ''))) throw refused('OBSERVATION_EXPORT_INVALID', 'An export has a name (letters, digits, . _ -) and a projection.');
-  const projection = raw.projection ?? (Object.hasOwn(raw, 'query')
+  // `topic` is checked below, and Chronolog checks the projection when the export is defined
+  const projection = raw.projection ?? /** @type {ObservationProjection} */ (Object.hasOwn(raw, 'query')
     ? { kind: 'query', topic: raw.topic, input: raw.query ?? null }
     : { kind: 'json-path', topic: raw.topic, path: Array.isArray(raw.path) ? raw.path : [] });
   // A proved program names no topic of its own: `topic` (or `domain`) says which domain it covers
   const topic = projection?.kind === 'page-sequence' ? raw.topic : projection?.topic;
   if (!projection || (typeof topic !== 'string' && typeof raw.domain !== 'string')) throw refused('OBSERVATION_EXPORT_INVALID', `Export ${raw.name} names no topic.`);
-  const domain = typeof raw.domain === 'string' ? raw.domain : app.session.domainOfTopic(topic);
+  const domain = typeof raw.domain === 'string' ? raw.domain : topic === undefined ? null : app.session.domainOfTopic(topic);
   if (!domain || !app.genesis.domains.some(d => d.domain === domain)) throw refused('OBSERVATION_EXPORT_DOMAIN', `Topic ${topic} is in none of this page's domains.`);
   if (raw.evidence !== undefined && raw.evidence !== 'proof') throw refused('OBSERVATION_EXPORT_INVALID', `Export ${raw.name}: evidence is 'proof' or unset.`);
   return { name: raw.name, domain, projection, ...(raw.evidence === 'proof' ? { evidence: 'proof' } : {}) };
 }
 
-/** A declared export's recipients: `'*'`, `'self'` (this page's own log) or page log ids. */
+/**
+ * A declared export's recipients: `'*'`, `'self'` (this page's own log) or page log ids.
+ * @param {LogApplicationSession} app
+ * @param {string | readonly string[] | null | undefined} to
+ * @returns {'*' | string[] | null}
+ */
 function consentTargets(app, to) {
   if (to === undefined || to === null) return null;
   if (to === '*') return '*';
-  const list = (Array.isArray(to) ? to : [to]).map(t => t === 'self' ? app.genesis.logId : String(t));
+  const list = /** @type {readonly string[]} */ (Array.isArray(to) ? to : [to]).map(t => t === 'self' ? app.genesis.logId : String(t));
   if (list.length === 0 || list.some(t => !HEX64.test(t))) throw refused('OBSERVATION_CONSENT_INVALID', 'Consent names page log ids (64 hex), self or *.');
   return [...new Set(list)].sort();
 }
 
-/** The first public domain of the page's log (where an outbox can live), or null on a private page. */
+/**
+ * The first public domain of the page's log (where an outbox can live), or null on a private page.
+ * @param {{ readonly domains: readonly { readonly domain: string, readonly isDefaultDomain?: boolean, readonly privacy?: { readonly content: unknown } }[] }} genesis
+ * @returns {string | null}
+ */
 export function publicDomainOf(genesis) {
-  const open = d => d.privacy?.content === 'public';
+  const open = (/** @type {{ readonly privacy?: { readonly content: unknown } }} */ d) => d.privacy?.content === 'public';
   return genesis.domains.find(d => open(d) && d.isDefaultDomain)?.domain ?? genesis.domains.find(open)?.domain ?? null;
 }
 
+/** @param {Awaited<ReturnType<LogApplicationSession['observations']['verify']>>} verdict @returns {ObservationVerdict} */
 const plainVerdict = verdict => JSON.parse(JSON.stringify({
   id: verdict.id, source: verdict.source, domain: verdict.domain, projection: verdict.projection, result: verdict.result,
   coverage: { count: verdict.coverage.count, digest: verdict.coverage.digest }, evidence: verdict.evidence, consent: verdict.consent ?? null,
 }));
-const isPublicDomain = (genesis, domain) => genesis.domains.find(d => d.domain === domain)?.privacy?.content === 'public';
-const evidenceOption = options => ['proof', 'replay', 'attested'].includes(options?.evidence) ? { evidence: options.evidence } : {};
-const quorumOption = quorum => quorum === undefined || quorum === null ? {} : { quorum: Number(quorum) };
+const isPublicDomain = (/** @type {DomainLogGenesis} */ genesis, /** @type {string} */ domain) => genesis.domains.find(d => d.domain === domain)?.privacy?.content === 'public';
+/** @param {{ readonly evidence?: 'proof' | 'replay' | 'attested' } | null | undefined} options */
+const evidenceOption = options => options?.evidence && ['proof', 'replay', 'attested'].includes(options.evidence) ? { evidence: options.evidence } : {};
+const quorumOption = (/** @type {number | null | undefined} */ quorum) => quorum === undefined || quorum === null ? {} : { quorum: Number(quorum) };
 
 /**
  * The owner extensions for observations. `declared` (a template's `observations` declaration:
@@ -109,20 +142,32 @@ const quorumOption = quorum => quorum === undefined || quorum === null ? {} : { 
  * administrator installs the outbox. A declared export may carry `to` (its consent), `quorum` (how
  * many members attest it) and `deliver` (where this page's devices deliver it by themselves, at
  * most once per `attestWindowMs` after a change). Returns `{ methods, access, subscribe, ready, close }`.
+ * @param {LogApplicationSession} app
+ * @param {object} [options]
+ * @param {ObservationsDeclaration | null} [options.declared]
+ * @param {Pick<import('@chronolog/peer-session').BytesStore, 'get' | 'put'> | null} [options.store] The device store the session was
+ *   opened over (connections keep their page address there).
+ * @param {typeof fetch} [options.fetch] The fetch a follower reads source pages with (credentials are always omitted).
+ * @param {number} [options.followIntervalMs] How often a follower polls its source page (default 60 000 ms; 0: only on `observations.follow`).
+ * @param {(() => Promise<Uint8Array>) | null} [options.verifier] Returns the pinned sequence verifier's bytes.
+ * @param {number} [options.attestWindowMs]
+ * @returns {ObservationExtensions}
  */
 export function observationExtensions(app, { declared = null, store = null, fetch: doFetch = globalThis.fetch, followIntervalMs = FOLLOW_INTERVAL_MS, verifier = null, attestWindowMs = ATTEST_WINDOW_MS } = {}) {
   if (!app?.observations || !app?.outbox) {
     // A session without page observations (a stand-in in a test, an older pin): nothing to serve
     return { methods: {}, access: {}, subscribe: () => () => {}, ready: Promise.resolve(), close: async () => {} };
   }
+  /** @type {Map<string, { source: string, page: string, handle: Awaited<ReturnType<LogApplicationSession['observations']['follow']>> }>} */
   const followers = new Map();
+  /** @type {Set<(message: { readonly topic: 'observations' }) => void>} */
   const listeners = new Set();
   let closed = false;
   const changed = () => { for (const listener of listeners) { try { listener({ topic: 'observations' }); } catch { /* A listener's failure is its own. */ } } };
   const stopChanges = app.observations.onChange(changed);
   // The pinned sequence verifier (`verifier`: a function returning its bytes), loaded once when a
   // proof first needs it; the session refuses any other bytes
-  let verifierLoaded = null;
+  let /** @type {Promise<void> | null} */ verifierLoaded = null;
   const useVerifier = () => (verifierLoaded ??= (async () => {
     if (typeof verifier !== 'function') return;
     await app.observations.useVerifier(await verifier());
@@ -131,19 +176,20 @@ export function observationExtensions(app, { declared = null, store = null, fetc
   // Where each connection's source page lives, kept in the device's store beside the session's
   // own state (`store`; in memory when none is given)
   const pagesKey = `tendriller/${app.genesis.logId}/observation-pages`;
-  let memory = {};
+  let /** @type {Record<string, string>} */ memory = {};
+  /** @returns {Promise<Record<string, string>>} */
   const pages = async () => {
     if (!store) return { ...memory };
     const raw = await store.get(pagesKey).catch(() => null);
     return raw ? JSON.parse(new TextDecoder().decode(raw)) : {};
   };
-  const setPages = async value => {
+  const setPages = async (/** @type {Record<string, string>} */ value) => {
     if (!store) { memory = { ...value }; return; }
     await store.put(pagesKey, new TextEncoder().encode(JSON.stringify(value)));
   };
 
   /** Follow `name`'s source page: read its log with a throwaway key and take its deliveries to this page. */
-  const follow = async name => {
+  const follow = async (/** @type {string} */ name) => {
     const connection = (await app.observations.connections()).find(c => c.name === name);
     const page = (await pages())[name];
     if (!connection || !page) throw refused('OBSERVATION_NOT_FOLLOWED', `Connection ${name} names no source page to follow.`);
@@ -170,7 +216,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
     return { name, delivered: null, rejected: [...handle.rejected].map(([certificate, error]) => ({ certificate, error })) };
   };
 
-  const connect = async input => {
+  const connect = async (/** @type {ObservationConnectionDeclaration} */ input) => {
     if (!input || typeof input !== 'object') throw refused('OBSERVATION_CONNECTION_INVALID', 'A connection names a source log, a projection and optionally its page.');
     if (!NAME.test(String(input.name ?? '')) || !HEX64.test(String(input.source ?? ''))) {
       throw refused('OBSERVATION_CONNECTION_INVALID', 'A connection has a name and the source page\'s 64-hex log id.');
@@ -189,6 +235,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
     return { ...connection, page };
   };
 
+  /** @type {ObservationMethods} */
   const methods = {
     'observations.exports': () => app.observations.exports(),
     'observations.defineExport': spec => app.observations.defineExport(normalizeObservationExport(app, spec)),
@@ -275,12 +322,14 @@ export function observationExtensions(app, { declared = null, store = null, fetc
   // domain's result is delivered as a replay, unless the export is a proved one (`evidence:
   // 'proof'`): its replay is refused by name, so it waits for its proof. Nothing here waits for a
   // proof or finality: a result goes out as soon as it is checkable.
+  /** @type {Map<string, ObservationExportDeclaration>} */
   const handled = new Map();
-  const attestable = () => [...handled.values()].filter(e => (Number.isSafeInteger(e?.quorum) && e.quorum > 0) || e?.deliver !== undefined);
-  const topicOf = raw => raw.topic ?? raw.projection?.topic;
+  const needsQuorum = (/** @type {ObservationExportDeclaration} */ e) => typeof e?.quorum === 'number' && Number.isSafeInteger(e.quorum) && e.quorum > 0;
+  const attestable = () => [...handled.values()].filter(e => needsQuorum(e) || e?.deliver !== undefined);
+  const topicOf = (/** @type {ObservationExportDeclaration} */ raw) => raw.topic ?? (raw.projection && 'topic' in raw.projection ? raw.projection.topic : undefined);
   // At most one run per window after a change (a sync reports every topic, so a trailing debounce
   // would never fire while syncs keep coming)
-  let attestTimer = null, attestRun = Promise.resolve();
+  let /** @type {ReturnType<typeof setTimeout> | null} */ attestTimer = null, attestRun = Promise.resolve();
   const attestSoon = () => {
     if (closed || attestTimer !== null || attestable().length === 0) return;
     attestTimer = setTimeout(() => { attestTimer = null; attestRun = attestRun.then(attestAll).catch(() => {}); }, attestWindowMs);
@@ -290,30 +339,31 @@ export function observationExtensions(app, { declared = null, store = null, fetc
   // them when the outbox lives there: the outbox alone is no change of it (else each delivery
   // would call for the next). A key-group domain's attested result changes with its members'
   // attestations, which are outbox facts.
-  const outboxOnly = fact => fact.parts.every(part => part.kind === 'command' && part.topic === OUTBOX_TOPIC);
-  const heldKey = (spec, open) => [spec.domain, ...(open ? [] : [app.session.domainOfTopic?.(OUTBOX_TOPIC)])].filter(Boolean).map(domain => {
+  const outboxOnly = (/** @type {import('./log-primitives.mjs').SignedFact} */ fact) => fact.parts.every(part => part.kind === 'command' && part.topic === OUTBOX_TOPIC);
+  const heldKey = (/** @type {{ readonly domain: string }} */ spec, /** @type {boolean} */ open) => [spec.domain, ...(open ? [] : [app.session.domainOfTopic?.(OUTBOX_TOPIC)])].filter(domain => domain !== null && domain !== undefined).map(domain => {
     const held = app.session.heldFacts(domain);
     const facts = held === null || !open ? held : held.filter(fact => !outboxOnly(fact));
     return `${domain}:${facts === null ? 'none' : `${facts.length}:${facts.at(-1)?.commandId ?? ''}`}`;
   }).join('|');
-  const concerns = (raw, topics) => {
-    let open;
+  const concerns = (/** @type {ObservationExportDeclaration} */ raw, /** @type {readonly string[]} */ topics) => {
+    let /** @type {boolean} */ open;
     try { open = isPublicDomain(app.genesis, normalizeObservationExport(app, raw).domain); } catch { return false; }
     return topics.some(topic => topic === OUTBOX_TOPIC ? !open : topicOf(raw) === undefined || topic === topicOf(raw));
   };
   // An export whose facts are unchanged since its last complete run is skipped
+  /** @type {Map<string, string>} */
   const attestedAt = new Map();
   // What this device delivered last, per export and recipient: the statement its members signed (a
   // delivery's own certificate changes with every delivery, for it carries a replay of the outbox),
   // or, for a replay, the facts it covered. Kept in the device's store, so opening the page again
   // delivers nothing it delivered before.
   const deliveredKey = `tendriller/${app.genesis.logId}/observation-delivered`;
-  let delivered = null;
+  let /** @type {Promise<Record<string, string>> | null} */ delivered = null;
   const deliveredMarks = () => (delivered ??= (async () => {
     const raw = store ? await store.get(deliveredKey).catch(() => null) : null;
     return raw ? JSON.parse(new TextDecoder().decode(raw)) : {};
   })());
-  const remember = async (id, mark) => {
+  const remember = async (/** @type {string} */ id, /** @type {string} */ mark) => {
     const marks = await deliveredMarks();
     marks[id] = mark;
     if (store) await store.put(deliveredKey, new TextEncoder().encode(JSON.stringify(marks))).catch(() => {});
@@ -329,7 +379,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
       // A proved export of a public domain waits for its proof (a replay is refused by name, and a
       // public domain has no members' standing to attest); a key-group domain delivers only what
       // its members attest, so without a declared quorum there is nothing to deliver
-      if (open ? spec.evidence === 'proof' : !(Number.isSafeInteger(raw.quorum) && raw.quorum > 0)) { attestedAt.set(spec.name, key); continue; }
+      if (open ? spec.evidence === 'proof' : !needsQuorum(raw)) { attestedAt.set(spec.name, key); continue; }
       let mark = key;
       if (!open) {
         // Not a member of the domain (no key, or no facts held yet): nothing to attest from this device
@@ -346,7 +396,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
           // met, until another member's attestation changes the outbox
           await app.outbox.send(spec.name, target, { evidence });
           await remember(id, mark);
-        } catch (error) { if (!/quorum_not_met/u.test(String(error?.message))) complete = false; }
+        } catch (error) { if (!/quorum_not_met/u.test(String(/** @type {Caught} */ (error)?.message))) complete = false; }
       }
       if (complete) attestedAt.set(spec.name, key);
     }
@@ -409,7 +459,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
       closed = true;
       stopChanges();
       stopAttesting();
-      clearTimeout(attestTimer);
+      if (attestTimer !== null) clearTimeout(attestTimer);
       await attestRun.catch(() => {});
       listeners.clear();
       await Promise.all([...followers.values()].map(f => f.handle.stop().catch(() => {})));

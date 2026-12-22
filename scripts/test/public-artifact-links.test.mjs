@@ -12,7 +12,8 @@ const KEY = 'sm52ockeh7tliyqt3ohmtdbxx7';
 const OWNER_LINK = `https://ensrzcalrhz7.pages.example/s/${KEY}/`;
 const BARE = 'https://ensrzcalrhz7.pages.example/';
 
-const context = (pageUrl = OWNER_LINK) => ({
+// A deliberately partial command context: what configuring and publishing a release read
+const context = (pageUrl = OWNER_LINK) => /** @type {Parameters<typeof pageConfiguration>[0]} */ ({
   readPrivate: async name => ({ 'prepared.json': { applicationId: 'app', publisherKey: 'publisher' } })[name] ?? null,
   signer: { publicKey: 'publisher' },
   service: 'https://service.example',
@@ -38,7 +39,7 @@ test('a built release names only the bare page address: no public artifact carri
   await writeFile(join(page, 'index.html'), '<html>Notes</html>');
   await writeFile(join(page, 'page.mjs'), 'document.title = "Notes";\n');
   await writeFile(join(page, 'worker.mjs'), 'self.ready = true;\n');
-  await buildPageDirectory(/** @type {any} */ ({ workspaceRoot: directory, pageDir: page, output, label: 'notes',
+  await buildPageDirectory(({ workspaceRoot: directory, pageDir: page, output, label: 'notes',
     params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration } }));
 
   const published = await files(output);
@@ -51,8 +52,8 @@ test('a built release names only the bare page address: no public artifact carri
   assert.doesNotThrow(() => refuseLinkKey(published, OWNER_LINK));
 
   // The owner's browser, opened at its own link, still addresses the page through that link.
-  assert.equal(pageApiBase(configuration, /** @type {any} */ ({ href: `${OWNER_LINK}#notes` })), OWNER_LINK);
-  assert.equal(pageApiBase(configuration, /** @type {any} */ ({ href: `${BARE}notes` })), BARE);
+  assert.equal(pageApiBase(configuration, ({ href: `${OWNER_LINK}#notes` })), OWNER_LINK);
+  assert.equal(pageApiBase(configuration, ({ href: `${BARE}notes` })), BARE);
 });
 
 test('a configuration or release that would name a keyed page link is refused before publishing', async () => {
@@ -80,7 +81,7 @@ test('building a release in memory checks the owner link and waits for setup bef
   t.after(() => hooks.deregister());
   const { preparePagePublisher } = await import('../../docs/tutorial/shared/publish.mjs');
   const events = [];
-  const page = { ...context(), host: { async request(path, { body }) {
+  const page = { ...context(), host: { async request(path, /** @type {any} the publisher's probe always has a body */ { body }) {
     assert.equal(path, '/log/assets');
     events.push(body.have ? 'probe' : 'upload');
     return { missing: body.have };

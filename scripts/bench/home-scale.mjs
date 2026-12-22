@@ -49,6 +49,10 @@ import { followHomeDelegation, homeDelegationGrants, watchHomeDelegation } from 
 import { homeRoster } from '../../session/log-home.mjs';
 import { homeGuardianExtensions } from '../../session/log-home-guardians.mjs';
 import { homeSealSlot } from '../test/helpers/home-seal.mjs';
+import { fake } from '../test/helpers/fake.mjs';
+
+/** A service's methods by name, as the HTTP handler calls them. */
+const methods = (/** @type {object} */ service) => /** @type {Record<string, (...args: unknown[]) => Promise<unknown>>} */ (service);
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const { values } = parseArgs({
@@ -149,7 +153,7 @@ async function homeRosterCost(n) {
     const res = await app.session.submitAuthority(people.slice(i, i + 40).flatMap(accountId => [
       { relation: 'admit', principalHex: createLogIdentity().publicKeyHex, role: 'writer', accountId },
     ]));
-    if (!res.ok) throw new Error(`admit refused: ${/** @type {any} */ (res).code}`);
+    if (!res.ok) throw new Error(`admit refused: ${/** @type {{ code?: string }} */ (res).code}`);
   }
   await app.sync();
   const runs = [];
@@ -184,9 +188,9 @@ async function pageOpen() {
   const owner = 'acct:owner';
   const sequencer = createLogIdentity();
   const service = new LogService({ identity: sequencer, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler({ call: (m, a) => /** @type {any} */ (service)[m](...a) }, { prefix: '/_tendril/log' });
-  const homeRoute = createLogServiceHandler({ call: (m, a) => /** @type {any} */ (home.api)[m](...a) }, { prefix: '/_tendril/log/home' });
-  const rosterRoute = createLogServiceHandler({ call: (m, a) => /** @type {any} */ (home.api)[m](...a) }, { prefix: '/_tendril/log/roster' });
+  const handler = createLogServiceHandler({ call: (m, a) => methods(service)[m](...a) }, { prefix: '/_tendril/log' });
+  const homeRoute = createLogServiceHandler({ call: (m, a) => methods(home.api)[m](...a) }, { prefix: '/_tendril/log/home' });
+  const rosterRoute = createLogServiceHandler({ call: (m, a) => methods(home.api)[m](...a) }, { prefix: '/_tendril/log/roster' });
   const central = createLogIdentity();
   const inbox = bytesToHex(createLogIdentity().wrapPublicKey);
   let logId = null, definition = null;
@@ -246,7 +250,7 @@ async function guardians(k) {
     const group = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
     const genesis = await createLog(service, { creator: owner, creatorAccountId: `owner-${i}`, domains: [{ domain: 'home', privacy: { content: { group } }, isDefaultDomain: true, topics: ['homeAccess'] }], initialGroups: [groupEpoch(group, generateEpochKey())] });
     const homeId = `home${String.fromCharCode(97 + (i % 26))}${'abcdefg'.slice(0, 7)}${String.fromCharCode(97 + Math.floor(i / 26) % 26)}`.slice(0, 12);
-    services.set(homeId, createLogServiceHandler({ call: (m, a) => /** @type {any} */ (service)[m](...a) }, { prefix: `/_tendril/account/guarding/${homeId}/log` }));
+    services.set(homeId, createLogServiceHandler({ call: (m, a) => methods(service)[m](...a) }, { prefix: `/_tendril/account/guarding/${homeId}/log` }));
     homes.push({ homeId, owner: `owner-${i}@example.com`, acceptedAt: i, logId: genesis.logId, listed: false, pending: 0 });
   }
   const { service } = countedService();
@@ -269,8 +273,8 @@ async function guardians(k) {
     },
   };
   const ext = homeGuardianExtensions(app, {
-    links: () => ({ '36edb4ddf7fe57c6a3afebc49219e834fab2ac0b8650ed5388219a5b0b33de10': { secret } }),
-    accessHolder: () => {}, route,
+    links: () => ({ '36edb4ddf7fe57c6a3afebc49219e834fab2ac0b8650ed5388219a5b0b33de10': fake({ secret }) }),
+    accessHolder: () => {}, route: /** @type {Parameters<typeof homeGuardianExtensions>[1]['route']} */ (route),
   });
   const t0 = performance.now();
   const status = await ext.methods['homeGuardians.status']();

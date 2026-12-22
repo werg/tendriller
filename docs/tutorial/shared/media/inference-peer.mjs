@@ -10,14 +10,15 @@ import { createCliLifetime } from '../cli-lifetime.mjs';
 import { servePeerInference } from './inference-service.mjs';
 import { validDeviceId } from './inference-protocol.mjs';
 
+/** @typedef {{ session: object, detach(): unknown }} AttachedPeer The attached session is the page's, as `InferenceSession`. */
 // The exported runner never owns the embedding process.
-const attachRunning = async (page, options) => {
+const attachRunning = async (/** @type {string | undefined} */ page, /** @type {{ signal?: AbortSignal }} */ options) => {
   const [{ attachPage }, { workspace }] = await Promise.all([import('@tendriller/tools/workspace'), import('../local.mjs')]);
   return attachPage(await workspace(), page, options);
 };
 /**
- * @param {{ args?: any, signal?: AbortSignal, attach?: any }} [options]
- * @param {{ onOwned?: any, onClosed?: any }} [options2]
+ * @param {{ args?: string[], signal?: AbortSignal, attach?: (page: string | undefined, options: { signal?: AbortSignal }) => Promise<AttachedPeer> }} [options]
+ * @param {{ onOwned?: () => unknown, onClosed?: () => unknown }} [lifetime]
  */
 export async function runInference({ args = process.argv.slice(2), signal, attach = attachRunning } = {}, { onOwned, onClosed } = {}) {
   signal?.throwIfAborted();
@@ -31,12 +32,14 @@ export async function runInference({ args = process.argv.slice(2), signal, attac
   const provider = await import(providerUrl);
   if (typeof provider.createInferenceProvider !== 'function') throw Error('The chosen native provider must export createInferenceProvider(options).');
   const infer = await provider.createInferenceProvider({ model: values.model, maxOutputTokens: Number(values['max-output-tokens']) });
-  let owned, service;
+  /** @type {AttachedPeer | undefined} */ let owned;
+  /** @type {ReturnType<typeof servePeerInference> | undefined} */ let service;
   try {
     owned = await attach(values.page, { signal }); onOwned?.();
-    service = servePeerInference({ session: owned.session, allowedDevices, maxRequests, infer, signal,
+    const session = /** @type {import('./inference-client.mjs').InferenceSession} */ (owned.session);
+    service = servePeerInference({ session, allowedDevices, maxRequests, infer, signal,
       onStatus: status => console.log(JSON.stringify({ inference: status })) });
-    console.log(`Credential-protected inference peer: ${owned.session.identity.publicKey}`);
+    console.log(`Credential-protected inference peer: ${session.identity.publicKey}`);
     console.log('Requests and suggestions are visible to application readers. Provider credentials remain in this native process.');
     console.log('Suggestions require page review and a separate declared command. Ctrl-C detaches this peer; the agent program keeps running. Restart explicitly renews this process budget.');
     await service.done;

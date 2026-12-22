@@ -17,7 +17,7 @@ export function describeLocalReadiness(status) {
     phase: status?.phase ?? 'unknown', database: status?.database ?? 'unknown',
     canAuthor: status?.canAuthor === true, materializationError: status?.materializationError ?? null,
     // Informational only. Unseen remote bodies/keys do not block local authoring.
-    awaitingKeys: status?.phase === 'awaiting-keys', pendingOperations: status?.pendingOperations ?? 0,
+    awaitingKeys: status?.awaitingKeys === true, pendingOperations: status?.pendingOperations ?? 0,
     ready: !closed && !failed && status?.canAuthor === true,
   };
 }

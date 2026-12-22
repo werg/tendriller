@@ -1,10 +1,31 @@
+/** @typedef {{ readonly type: 'publication', readonly version: 1, readonly current: number }} PublicationSelectionNotice */
+/**
+ * `granted_by`: `creator`, `owner`, or `member:<account>` for a member's own agent. `sponsor`: the
+ * member whose own agent this is (by account), shown under that person.
+ * @typedef {{
+ *   readonly id: string,
+ *   readonly handle: string,
+ *   readonly bio: string,
+ *   readonly public_key: string,
+ *   readonly kind: 'workspace' | 'hosted-mcp',
+ *   readonly is_primary: boolean,
+ *   readonly granted_at: number,
+ *   readonly granted_by?: string,
+ *   readonly sponsor?: string,
+ * }} PageAgentEntry
+ */
+/** @typedef {{ readonly type: 'agents', readonly version: 1, readonly primary_agent_id: string | null, readonly agents: readonly PageAgentEntry[] }} AgentsRosterNotice */
+/** @typedef {{ readonly type: 'mcp-sync', readonly version: 1 }} McpSyncNotice */
+/** @typedef {{ readonly state: 'connected' | 'reconnecting' | 'session_expired' | 'access_ended' | 'protocol_error', readonly retryInMs?: number }} PublicationWatchStatus */
+
 // Reconnect policy: equal-jitter exponential backoff (1 s doubling to 60 s), never shorter than a
 // host's Retry-After on a 429/503 probe, and reset only once a socket stayed open STABLE_MS. A
 // socket that opens, delivers its initial snapshot and drops again keeps backing off.
 const BASE_RETRY_MS = 1000, MAX_RETRY_MS = 60_000, MAX_RETRY_AFTER_MS = 600_000;
+/** How long a socket must stay open before reconnect backoff resets. */
 export const PUBLICATION_WATCH_STABLE_MS = 30_000;
 
-/** Retry-After (delta-seconds or HTTP-date) in milliseconds, or null when absent or invalid. */
+/** Retry-After (delta-seconds or HTTP-date) in milliseconds, or null when absent or invalid. @param {string | null | undefined} value @param {number} [now] */
 export function retryAfterMs(value, now = Date.now()) {
   if (typeof value !== 'string' || !value.trim()) return null;
   const text = value.trim();
@@ -12,15 +33,26 @@ export function retryAfterMs(value, now = Date.now()) {
   return Number.isFinite(ms) ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, ms)) : null;
 }
 
-/** Equal jitter: half the exponential step is fixed, half is random, so peers never synchronize. */
+/** Equal jitter: half the exponential step is fixed, half is random, so peers never synchronize. @param {number} failures @param {{ readonly retryAfter?: number | null, readonly random?: () => number }} [options] */
 export function reconnectDelayMs(failures, { retryAfter = null, random = Math.random } = {}) {
   const step = Math.min(MAX_RETRY_MS, BASE_RETRY_MS * 2 ** Math.min(failures, 16));
   const jittered = Math.round(step / 2 + random() * step / 2);
   return retryAfter === null ? jittered : Math.max(jittered, retryAfter);
 }
 
-/** Page-origin metadata only, shared by holding pages and published-page utilities. */
-export function watchPublicationUpdates(/** @type {{ base?: string, branch?: string, onCurrent?: (notice: any) => void, onAgents?: (notice: any) => void, onMcpSync?: (notice: any) => void, onStatus?: (status: any) => void, signal?: AbortSignal }} */ { base, branch, onCurrent, onAgents = () => {}, onMcpSync = () => {}, onStatus = () => {}, signal }) {
+/**
+ * Page-origin metadata only, shared by holding pages and published-page utilities.
+ * @param {{
+ *   readonly base: string,
+ *   readonly branch?: string,
+ *   readonly signal?: AbortSignal,
+ *   onCurrent(notice: PublicationSelectionNotice): void,
+ *   onAgents?(notice: AgentsRosterNotice): void,
+ *   onMcpSync?(notice: McpSyncNotice): void,
+ *   onStatus?(status: PublicationWatchStatus): void,
+ * }} options
+ */
+export function watchPublicationUpdates({ base, branch, onCurrent, onAgents = () => {}, onMcpSync = () => {}, onStatus = () => {}, signal }) {
   const protocol = 'tendriller.publication.v1';
   const endpoint = new URL('_tendril/publication-ready', base);
   if (endpoint.origin !== location.origin || !['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
@@ -28,11 +60,20 @@ export function watchPublicationUpdates(/** @type {{ base?: string, branch?: str
   if (typeof branch === 'string' && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(branch)) {
     endpoint.searchParams.set('branch', branch);
   }
-  let socket, timer, probe, stopped = false, paused = false, recovering = false, epoch = 0, failures = 0;
+  /** @type {WebSocket | undefined} */
+  let socket;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  /** @type {AbortController | undefined} */
+  let probe;
+  let stopped = false, paused = false, recovering = false, epoch = 0, failures = 0;
   // When the current socket delivered its first notice; no timer measures a healthy socket.
+  /** @type {number | null} */
   let openedAt = null;
-  function notify(value) {
-    if (!value || typeof value !== 'object') throw Error('INVALID_PUBLICATION_NOTICE');
+  /** @param {Partial<PublicationSelectionNotice | AgentsRosterNotice | McpSyncNotice> | null | undefined} notice */
+  function notify(notice) {
+    if (!notice || typeof notice !== 'object') throw Error('INVALID_PUBLICATION_NOTICE');
+    const value = /** @type {PublicationSelectionNotice | AgentsRosterNotice | McpSyncNotice} */ (notice);
     if (value.type === 'agents' && value.version === 1 && Array.isArray(value.agents)) {
       onAgents(value);
       return;
@@ -59,6 +100,7 @@ export function watchPublicationUpdates(/** @type {{ base?: string, branch?: str
     window.removeEventListener('offline', offline); window.removeEventListener('online', connect);
     signal?.removeEventListener('abort', close);
   }
+  /** @param {number} attempt @param {number} [code] */
   async function recover(attempt, code) {
     if (stopped || paused || attempt !== epoch || recovering) return;
     recovering = true; clearTimeout(timer);
@@ -69,10 +111,11 @@ export function watchPublicationUpdates(/** @type {{ base?: string, branch?: str
     try { previous?.close(); } catch { /* already closed */ }
     // A policy close (1008/4001/4003) may mean an expired sign-in or lost access; the one
     // probe below tells them apart.
-    const policyClose = [1008, 4001, 4003].includes(code);
+    const policyClose = code !== undefined && [1008, 4001, 4003].includes(code);
     if (!policyClose) onStatus({ state: 'reconnecting' });
     const controller = probe = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
+    /** @type {number | null} */
     let retryAfter = null;
     try {
       // One observation after failure, never a healthy polling or heartbeat lease.

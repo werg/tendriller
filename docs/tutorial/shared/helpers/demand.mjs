@@ -26,6 +26,52 @@
 //   prefetchOnIntent(button, () => loadApp(), { bytes: 180_000 });
 import { factCounts, sessionDemand } from './demand-session.mjs';
 
+/** @typedef {import('./demand-session.mjs').DemandSession} DemandSession */
+/** @typedef {import('./demand-session.mjs').DemandBackend} DemandBackend */
+/** @typedef {import('./demand-session.mjs').PageLease} PageLease */
+/** @typedef {import('./demand-session.mjs').Costs} Costs */
+/** @typedef {import('@chronolog/peer-session').DemandTarget} DemandTarget */
+/** @typedef {'never' | 'always' | { sample: number, seed?: string }} VerifyPolicy */
+/** @typedef {{ saveData?: boolean, effectiveType?: string }} Connection `navigator.connection`, as read here. */
+/** @typedef {{ visible: boolean, interacting: boolean }} ViewState */
+/**
+ * One view of a page and what its user does with it.
+ * @typedef {object} DemandView
+ * @property {string} id
+ * @property {DemandTarget | null} target
+ * @property {Record<string, unknown>} meta
+ * @property {ViewState} state
+ * @property {boolean} visible On screen, on a shown page.
+ * @property {boolean} interacting
+ * @property {(next?: Partial<ViewState>) => DemandView} set
+ * @property {(more?: { target?: DemandTarget | null, [meta: string]: unknown }) => DemandView} update
+ * @property {(point?: { id?: unknown } | null) => boolean} executes
+ * @property {(fn: () => unknown) => () => void} onVerify
+ * @property {() => Promise<{ session: unknown, apps: unknown[] }>} verify
+ * @property {() => unknown} attestation
+ * @property {(open: () => unknown) => () => void} materialize
+ * @property {(fn: (state: ViewState) => void) => () => void} on
+ * @property {() => void} refresh
+ * @property {() => void} close
+ */
+/**
+ * The page's demand (`createDemand`).
+ * @typedef {object} Demand
+ * @property {(id: string, options?: { target?: DemandTarget | null, [meta: string]: unknown }) => DemandView} view
+ * @property {(id: string) => DemandView | null} get
+ * @property {(test?: (view: DemandView) => unknown) => DemandView[]} views
+ * @property {(key?: string) => Set<unknown>} shown
+ * @property {() => Costs | Promise<Costs>} costs
+ * @property {(target: DemandTarget) => unknown} attestation
+ * @property {(target: DemandTarget) => Promise<unknown>} verify
+ * @property {(factId: string) => Promise<ReturnType<typeof factCounts>>} factAttestation
+ * @property {(target: DemandTarget) => Promise<unknown>} checkProof
+ * @property {() => Promise<readonly unknown[]>} evidence
+ * @property {(fn: (view: DemandView) => void) => () => void} onChange
+ * @property {(fn: () => void) => () => void} onChecked
+ * @property {() => void} close
+ */
+
 export { costsSince, COST_COUNTERS, factCounts, sessionDemand } from './demand-session.mjs';
 
 const VERIFY_KEY = 'tendril.verify.v1';
@@ -37,11 +83,14 @@ export const PREFETCH_MAX_BYTES = 512 * 1024;
 /**
  * Chronolog's verification policy from a setting: `never` (show signed steps, run none again),
  * `always`, or `sample` / `{ sample: n }` (about one in n).
+ * @param {unknown} value
+ * @returns {VerifyPolicy | null}
  */
 export function parseVerifyPolicy(value) {
   if (value === 'never' || value === 'always') return value;
   if (value === 'sample') return { sample: DEFAULT_SAMPLE };
-  if (value && typeof value === 'object' && Number.isSafeInteger(value.sample) && value.sample >= 1) return { sample: value.sample, ...(typeof value.seed === 'string' ? { seed: value.seed } : {}) };
+  const given = /** @type {{ sample?: unknown, seed?: unknown } | null} */ (typeof value === 'object' ? value : null);
+  if (given && typeof given.sample === 'number' && Number.isSafeInteger(given.sample) && given.sample >= 1) return { sample: given.sample, ...(typeof given.seed === 'string' ? { seed: given.seed } : {}) };
   const n = /^sample:(\d+)$/u.exec(String(value ?? ''))?.[1];
   return n && Number(n) >= 1 ? { sample: Number(n) } : null;
 }
@@ -49,6 +98,8 @@ export function parseVerifyPolicy(value) {
 /**
  * How this device checks others' steps: its own choice, else the page's (`data-verify` on the
  * document, from the page's `verify` parameter), else `never`.
+ * @param {{ storage?: Pick<Storage, 'getItem'> | null, root?: HTMLElement | null }} [options]
+ * @returns {VerifyPolicy}
  */
 export function verifyPolicy({ storage = globalThis.localStorage, root = globalThis.document?.documentElement } = {}) {
   let mine = null;
@@ -56,13 +107,22 @@ export function verifyPolicy({ storage = globalThis.localStorage, root = globalT
   return parseVerifyPolicy(mine) ?? parseVerifyPolicy(root?.dataset?.verify) ?? 'never';
 }
 
+/**
+ * Keep this device's choice.
+ * @param {unknown} policy
+ * @param {{ storage?: Pick<Storage, 'setItem'> | null }} [options]
+ */
 export function setVerifyPolicy(policy, { storage = globalThis.localStorage } = {}) {
   const parsed = parseVerifyPolicy(policy);
   if (!parsed) throw new TypeError('Unknown verification policy');
   try { storage?.setItem(VERIFY_KEY, typeof parsed === 'string' ? parsed : `sample:${parsed.sample}`); } catch { /* The choice lasts for this page only. */ }
 }
 
-/** Whether `policy` alone has this device run `point` (a step with an `id`) again. Stable per step. */
+/**
+ * Whether `policy` alone has this device run `point` (a step with an `id`) again. Stable per step.
+ * @param {{ id?: unknown } | null | undefined} point
+ * @param {VerifyPolicy | null} [policy]
+ */
 export function policyPicks(point, policy = verifyPolicy()) {
   if (policy === 'always') return true;
   if (!policy || typeof policy !== 'object') return false;
@@ -71,29 +131,35 @@ export function policyPicks(point, policy = verifyPolicy()) {
   return hash % policy.sample === 0;
 }
 
-/** The user asked to save data, or the link is slow 2G. */
-export function savesData(connection = globalThis.navigator?.connection) {
-  return Boolean(connection?.saveData) || ['slow-2g', '2g'].includes(connection?.effectiveType);
+/** `navigator.connection`, where the browser has it. @returns {Connection | undefined} */
+const linkNow = () => /** @type {(Navigator & { connection?: Connection }) | undefined} */ (globalThis.navigator)?.connection;
+
+/** The user asked to save data, or the link is slow 2G. @param {Connection | null | undefined} [connection] */
+export function savesData(connection = linkNow()) {
+  return Boolean(connection?.saveData) || ['slow-2g', '2g'].includes(/** @type {string} */ (connection?.effectiveType));
 }
 
 /**
  * Whether a prefetch of `bytes` may start: a known size within `maxBytes`, a shown page, no data saver.
- * @param {{ bytes?: any, visible?: boolean, connection?: any, maxBytes?: any }} [options]
+ * @param {{ bytes?: number, visible?: boolean, connection?: Connection | null, maxBytes?: number }} [options]
  */
-export function canPrefetch({ bytes, visible = !globalThis.document?.hidden, connection = globalThis.navigator?.connection, maxBytes = PREFETCH_MAX_BYTES } = {}) {
-  return visible && !savesData(connection) && Number.isSafeInteger(bytes) && bytes > 0 && bytes <= Math.min(maxBytes, PREFETCH_MAX_BYTES);
+export function canPrefetch({ bytes, visible = !globalThis.document?.hidden, connection = linkNow(), maxBytes = PREFETCH_MAX_BYTES } = {}) {
+  return visible && !savesData(connection) && typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes > 0 && bytes <= Math.min(maxBytes, PREFETCH_MAX_BYTES);
 }
 
 /**
  * Start `load` once, when the user shows intent: a pointer resting on one of `elements` for
  * `delayMs`, or keyboard focus. Skipped when `canPrefetch` refuses `bytes`. Returns `stop()`.
- * @param {any} elements
- * @param {any} load
- * @param {{ bytes?: any, delayMs?: number, maxBytes?: any, connection?: any }} [options]
+ * @param {EventTarget | null | undefined | readonly (EventTarget | null | undefined)[]} elements
+ * @param {() => unknown} load
+ * @param {{ bytes?: number, delayMs?: number, maxBytes?: number, connection?: Connection | null }} [options]
+ * @returns {() => void}
  */
 export function prefetchOnIntent(elements, load, { bytes, delayMs = 180, maxBytes, connection } = {}) {
-  const targets = (Array.isArray(elements) ? elements : [elements]).filter(Boolean);
-  let started = false, timer = null;
+  const targets = /** @type {EventTarget[]} */ ((Array.isArray(elements) ? elements : [elements]).filter(Boolean));
+  let started = false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
   const start = () => {
     clearTimeout(timer);
     if (started || !canPrefetch({ bytes, maxBytes, ...(connection !== undefined ? { connection } : {}) })) return;
@@ -103,7 +169,7 @@ export function prefetchOnIntent(elements, load, { bytes, delayMs = 180, maxByte
   };
   const enter = () => { clearTimeout(timer); timer = setTimeout(start, delayMs); };
   const leave = () => clearTimeout(timer);
-  const listeners = [['pointerenter', enter], ['pointerleave', leave], ['focus', start]];
+  const listeners = /** @type {const} */ ([['pointerenter', enter], ['pointerleave', leave], ['focus', start]]);
   for (const el of targets) for (const [type, fn] of listeners) el.addEventListener(type, fn);
   function stop() {
     clearTimeout(timer);
@@ -115,7 +181,8 @@ export function prefetchOnIntent(elements, load, { bytes, delayMs = 180, maxByte
 /**
  * The page's views and what their user does with them. `session` (or a function giving it) gives the leases, Verify,
  * attestation and costs (`sessionDemand`); `policy()` the verification policy, read at each check.
- * @param {{ session?: any, document?: Document, policy?: (...args: any[]) => any, pageVisible?: (...args: any[]) => any }} [options]
+ * @param {{ session?: DemandSession | (() => DemandSession | null | undefined) | null, document?: Document, policy?: () => VerifyPolicy, pageVisible?: () => boolean }} [options]
+ * @returns {Demand}
  */
 export function createDemand({
   session = null,
@@ -125,18 +192,24 @@ export function createDemand({
 } = {}) {
   // `session` may be a function, for a page whose session opens after its views exist.
   const sessionOf = typeof session === 'function' ? session : () => session;
-  let bound, cached = null;
+  /** @type {DemandSession | null | undefined} */
+  let bound;
+  /** @type {Readonly<DemandBackend> | null} */
+  let cached = null;
   const backend = () => {
     const current = sessionOf() ?? null;
     if (!cached || current !== bound) { bound = current; cached = sessionDemand(current); }
     return cached;
   };
+  /** @type {Map<string, DemandView>} */
   const views = new Map();
+  /** @type {Set<(view: DemandView) => void>} */
   const watchers = new Set();
-  const notify = view => { for (const fn of watchers) fn(view); };
+  const notify = (/** @type {DemandView} */ view) => { for (const fn of watchers) fn(view); };
   // A Verify or proof check is done, whatever it found: what this browser has checked may have changed
+  /** @type {Set<() => void>} */
   const checkedWatchers = new Set();
-  const afterCheck = work => Promise.resolve(work()).finally(() => {
+  const afterCheck = (/** @type {() => unknown} */ work) => Promise.resolve(work()).finally(() => {
     for (const fn of [...checkedWatchers]) {
       try { fn(); } catch (error) { reportError(error); }
     }
@@ -144,7 +217,7 @@ export function createDemand({
   const onPage = () => { for (const view of views.values()) view.refresh(); };
   document?.addEventListener?.('visibilitychange', onPage);
 
-  const sameTarget = (a, b) => {
+  const sameTarget = (/** @type {DemandTarget | null} */ a, /** @type {DemandTarget | null} */ b) => {
     if (a === b) return true;
     if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
     return a.topic === b.topic && a.domain === b.domain && a.factId === b.factId;
@@ -152,40 +225,52 @@ export function createDemand({
 
   /**
    * @param {string} id
-   * @param {{ target?: any, [meta: string]: any }} [options]
+   * @param {{ target?: DemandTarget | null, [meta: string]: unknown }} [options]
+   * @returns {DemandView}
    */
   function view(id, { target = null, ...meta } = {}) {
-    if (views.has(id)) return views.get(id).update({ target, ...meta });
+    const known = views.get(id);
+    if (known) return known.update({ target, ...meta });
+    /** @type {ViewState} */
     const state = { visible: false, interacting: false };
-    let closed = false, lease = null;
-    const listeners = new Set(), materializers = new Map(), verifiers = new Set();
+    let closed = false;
+    /** @type {(PageLease & { acting?: boolean }) | null} */
+    let lease = null;
+    /** @type {Set<(state: ViewState) => void>} */
+    const listeners = new Set();
+    /** @type {Map<object, { open: () => unknown, close: (() => void) | null }>} */
+    const materializers = new Map();
+    /** @type {Set<() => unknown>} */
+    const verifiers = new Set();
     const shown = () => state.visible && pageVisible();
     // A lease while shown or acted on; acting on it once it is held.
     const syncLease = () => {
       const wanted = !closed && target !== null && (shown() || state.interacting);
-      if (wanted && !lease) lease = backend().observe(target);
+      if (wanted && !lease) lease = backend().observe(/** @type {DemandTarget} */ (target));
       if (lease && wanted && state.interacting) lease.act();
       if (lease && wanted && !state.interacting && lease.acting) lease.observe?.();
       if (lease && !wanted) { lease.release(); lease = null; }
     };
-    const start = key => {
+    const start = (/** @type {object} */ key) => {
       const entry = materializers.get(key);
       if (!entry || entry.close) return;
       try {
         const close = entry.open();
         // An async `open` closes once it has opened.
-        entry.close = typeof close === 'function' ? close
-          : typeof close?.then === 'function' ? () => void close.then(fn => typeof fn === 'function' && fn(), () => {})
+        const later = /** @type {{ then?: unknown } | null | undefined} */ (close);
+        entry.close = typeof close === 'function' ? /** @type {() => void} */ (close)
+          : typeof later?.then === 'function' ? () => void /** @type {PromiseLike<unknown>} */ (close).then(fn => typeof fn === 'function' && fn(), () => {})
             : () => {};
       } catch (error) { entry.close = null; reportError(error); }
     };
-    const stopOne = key => {
+    const stopOne = (/** @type {object} */ key) => {
       const entry = materializers.get(key);
       const close = entry?.close;
       if (!close) return;
       entry.close = null;
       try { close(); } catch (error) { reportError(error); }
     };
+    /** @type {DemandView} */
     const handle = {
       id,
       get target() { return target; },
@@ -198,7 +283,7 @@ export function createDemand({
       set(next = {}) {
         if (closed) return handle;
         const before = { ...state };
-        for (const key of ['visible', 'interacting']) if (key in next) state[key] = Boolean(next[key]);
+        for (const key of /** @type {const} */ (['visible', 'interacting'])) if (key in next) state[key] = Boolean(next[key]);
         if (before.visible !== state.visible || before.interacting !== state.interacting) handle.refresh();
         return handle;
       },
@@ -269,7 +354,7 @@ export function createDemand({
     get: id => views.get(id) ?? null,
     /**
      * Every view, or those matching `test(view)`.
-     * @param {(...args: any[]) => any} [test]
+     * @param {(view: DemandView) => unknown} [test]
      */
     views: (test = () => true) => [...views.values()].filter(test),
     /** The `meta[key]` of each visible view (the pids of the windows on screen, say). */
@@ -308,6 +393,7 @@ export function createDemand({
   };
 }
 
+/** @param {unknown} error */
 function reportError(error) {
   if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
   else console.error(error);

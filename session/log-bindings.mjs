@@ -6,13 +6,37 @@
 import { domainLabel } from './log-primitives.mjs';
 import { bindPageTopics, contentImports } from './log-page.mjs';
 
-const refused = (code, message) => Object.assign(Error(message), { code });
-const SPECIFIER = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._/-]{0,127}$/u;
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-page.mjs').PageTopicBinding} PageTopicBinding */
+/** @typedef {{ readonly hash?: string, readonly bytes: Uint8Array | ArrayLike<number>, readonly links?: readonly string[] }} PackedNode An encoded CAS node under its hash, or bytes and links. */
+/** @typedef {{ readonly specifier: string, readonly ref: string, readonly nodes: readonly PackedNode[] }} PackedPackage A package as `@chronolog/pack` packs it. */
+/**
+ * What `log.bind` takes: modules by specifier, packed packages, and each topic's module.
+ * @typedef {object} BindLogTopicsInput
+ * @property {Readonly<Record<string, string>>} [sources]
+ * @property {readonly PackedPackage[]} [packages]
+ * @property {Readonly<Record<string, PageTopicBinding>>} [topics]
+ */
+/**
+ * @typedef {object} TopicBinding
+ * @property {string} domain
+ * @property {string} module
+ * @property {string} export
+ * @property {Readonly<Record<string, string>>} imports
+ * @property {string} programHash
+ * @property {unknown} [config]
+ */
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
+const SPECIFIER = /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
 const CAS_REF = /^cas:sha256-[0-9a-f]{64}$/u;
 
-/** The log's bindings and sealed actions, as the devices of the page see them. */
+/**
+ * The log's bindings and sealed actions, as the devices of the page see them.
+ * @param {LogApplicationSession} app
+ */
 export function logBindings(app) {
   const registers = app.session.authority?.latest().registers;
+  /** @type {Record<string, TopicBinding>} */
   const topics = {};
   for (const [topic, b] of [...(registers?.bindings ?? new Map())].sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))) {
     topics[topic] = { domain: b.domain, module: b.module, export: b.exportName, imports: b.imports, programHash: b.programHash,
@@ -30,6 +54,8 @@ export function logBindings(app) {
  * (`{ specifier, ref, nodes: [{ hash, bytes }] }`, encoded CAS nodes as `@chronolog/pack` returns them) go into the log's content first; `topics`
  * names each topic's module by specifier (`{ module, export? }`). A topic the log does not have yet
  * is bound into its default domain.
+ * @param {LogApplicationSession} app
+ * @param {BindLogTopicsInput} [input]
  */
 export async function bindLogTopics(app, { sources = {}, packages = [], topics = {} } = {}) {
   if (!app.can('bind')) throw refused('LOG_BIND_DENIED', 'Binding topics needs the bind capability (an admin of the page)');
@@ -57,13 +83,16 @@ export async function bindLogTopics(app, { sources = {}, packages = [], topics =
   return { bound, topics: logBindings(app).topics };
 }
 
-/** The `log.*` owner extensions. */
+/**
+ * The `log.*` owner extensions.
+ * @param {LogApplicationSession} app
+ */
 export function bindingExtensions(app) {
   return {
     methods: {
       'log.bindings': () => logBindings(app),
-      'log.bind': params => bindLogTopics(app, params),
+      'log.bind': (/** @type {BindLogTopicsInput} */ params) => bindLogTopics(app, params),
     },
-    access: { 'log.bindings': 'read', 'log.bind': 'write' },
+    access: /** @type {import('./log-primitives.mjs').OwnerAccess} */ ({ 'log.bindings': 'read', 'log.bind': 'write' }),
   };
 }

@@ -4,20 +4,26 @@ import { INFERENCE_TOPICS, INFERENCE_LIMITS, normalizeEvidenceType, digestPatter
 // browser is applying catch-up changes. Retry only preparation of the same
 // reviewed bytes, never the signal or provider call after dispatch.
 const CACHE_BACKOFF_MS = [80, 240, 720, 2160];
-function cachePause(ms, signal) {
-  return new Promise((resolve, reject) => {
-    const finish = (callback, value) => {
+function cachePause(/** @type {number} */ ms, /** @type {AbortSignal} */ signal) {
+  return new Promise(/** @param {(value?: undefined) => void} resolve */ (resolve, reject) => {
+    const finish = /** @type {<V>(callback: (value: V) => void, value: V) => void} */ ((callback, value) => {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
       callback(value);
-    };
+    });
     const onAbort = () => finish(reject, signal.reason);
-    const timer = setTimeout(() => finish(resolve), ms);
+    const timer = setTimeout(() => finish(resolve, undefined), ms);
     signal.addEventListener('abort', onAbort, { once: true });
     if (signal.aborted) onAbort();
   });
 }
 
+/**
+ * @param {InferenceSession['content']} content
+ * @param {Uint8Array} bytes
+ * @param {string} mediaType
+ * @param {AbortSignal} signal
+ */
 async function prepareInferenceContent(content, bytes, mediaType, signal) {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
@@ -25,33 +31,54 @@ async function prepareInferenceContent(content, bytes, mediaType, signal) {
       // Analysis is permission to send bytes to the chosen worker. The put stores them on this
       // device and the page's log service; Save later promotes that same reference.
       return await abortable(content.put(bytes, { mediaType, signal }), signal);
-    } catch (error) {
+    } catch (cause) {
+      const error = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (cause);
       signal.throwIfAborted();
-      if (error?.code !== 'CONTENT_CACHE_CONTENTION' && error?.message !== 'CONTENT_CACHE_CONTENTION') throw error;
+      if (error?.code !== 'CONTENT_CACHE_CONTENTION' && error?.message !== 'CONTENT_CACHE_CONTENTION') throw cause;
       if (attempt === CACHE_BACKOFF_MS.length) {
-        throw Object.assign(new Error('This device is still syncing photo storage. Nothing was sent for analysis. Try again in a moment.', { cause: error }), { code: 'CONTENT_CACHE_CONTENTION' });
+        throw Object.assign(new Error('This device is still syncing photo storage. Nothing was sent for analysis. Try again in a moment.', { cause }), { code: 'CONTENT_CACHE_CONTENTION' });
       }
       await cachePause(CACHE_BACKOFF_MS[attempt], signal);
     }
   }
 }
 
+/** @typedef {import('./inference-protocol.mjs').EvidenceReference} EvidenceReference */
+/**
+ * The page session, as far as analysis uses it.
+ * @typedef {object} InferenceSession
+ * @property {{ readonly publicKey: string }} identity
+ * @property {string} applicationId
+ * @property {string} [logId]
+ * @property {{
+ *   put(bytes: Uint8Array, options: { mediaType: string, signal: AbortSignal }): Promise<unknown>,
+ *   get(reference: EvidenceReference, options: { signal: AbortSignal }): Promise<Uint8Array | null>,
+ * }} content
+ * @property {{
+ *   send(topic: string, payload: import('@tendriller/core/signals').SignalPayload, options?: import('@tendriller/core/signals').SignalSendOptions): Promise<unknown>,
+ *   subscribe(options?: import('@tendriller/core/signals').SignalSubscribeOptions): AsyncIterable<{ readonly topic: string, readonly scope: string, readonly authorId: string, readonly payload: unknown }>,
+ * }} signals
+ */
+/** What a person chose to share: the evidence bytes, their digest and the task context. @typedef {{ id: string, sha256: string, blob: Blob, context: unknown }} InferenceCandidate */
+
 /**
  * Browser-side analysis adapter for createReviewedInput({ analyze }). No HTTP
  * backend, credential, command dispatch or automatic repeat of a provider
  * request. Only call analyze after the person chooses to share this evidence
  * with the named provider.
+ * @param {{ session: InferenceSession, workerDeviceId: string, prompt: string, maxEvidenceBytes?: number, timeoutMs?: number }} options
  */
 export function createPeerInferenceClient({ session, workerDeviceId, prompt,
   maxEvidenceBytes = INFERENCE_LIMITS.evidenceBytes, timeoutMs = 45_000 }) {
   if (!validDeviceId(workerDeviceId) || !validDeviceId(session.identity.publicKey) || typeof prompt !== 'string' || !prompt.trim() || prompt.length > INFERENCE_LIMITS.promptCharacters
     || !Number.isSafeInteger(maxEvidenceBytes) || maxEvidenceBytes < 1 || maxEvidenceBytes > INFERENCE_LIMITS.evidenceBytes
     || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) throw inferenceError('invalid');
-  let active = null, closed = false, phase = 'idle';
+  /** @type {AbortController | null} */ let active = null;
+  let closed = false, phase = /** @type {'idle' | 'preparing' | 'staging' | 'sending' | 'awaiting-reply' | 'complete'} */ ('idle');
   return {
     get phase() { return phase; },
     /**
-     * @param {{ candidate?: any, signal?: AbortSignal }} [options]
+     * @param {{ candidate?: InferenceCandidate, signal?: AbortSignal }} [options]
      */
     async analyze({ candidate, signal } = {}) {
       if (closed) throw inferenceError('closed');
@@ -65,10 +92,14 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
       const lifetime = signal ? AbortSignal.any([owner.signal, signal]) : owner.signal;
       const deadline = setTimeout(() => owner.abort(inferenceError('deadline')), timeoutMs);
       const requestId = crypto.randomUUID();
-      let reference = null, dispatched = false, iterator, workerFingerprint, recipientFingerprint;
+      /** @type {unknown} */ let reference = null;
+      let dispatched = false;
+      /** @type {AsyncIterator<{ readonly scope: string, readonly authorId: string, readonly payload: unknown }> | undefined} */ let iterator;
+      /** @type {string | undefined} */ let workerFingerprint;
+      /** @type {string | undefined} */ let recipientFingerprint;
       const cancelRemote = () => {
         if (!dispatched) return;
-        void session.signals.send(INFERENCE_TOPICS.cancel, { workerFingerprint, requestId },
+        void session.signals.send(INFERENCE_TOPICS.cancel, { workerFingerprint: /** @type {string} */ (workerFingerprint), requestId }, // set before dispatch
           { ttlMs: 5000, signal: AbortSignal.timeout(2000) }).catch(() => {});
       };
       lifetime.addEventListener('abort', cancelRemote, { once: true });
@@ -78,20 +109,21 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
         // Pull the reply subscription before asynchronous content preparation.
         // The page Worker registers this stream before its later send request.
         iterator = session.signals.subscribe({ topics: [INFERENCE_TOPICS.reply], mode: 'all', signal: lifetime })[Symbol.asyncIterator]();
+        const replies = iterator;
         const response = (async () => {
           for (;;) {
-            const next = await iterator.next();
+            const next = await replies.next();
             if (next.done) throw lifetime.reason ?? inferenceError('unavailable');
             const item = next.value;
             if (item.authorId !== workerDeviceId || item.scope !== session.applicationId) continue;
-            let reply;
+            /** @type {{ recipientFingerprint?: unknown, requestId?: unknown, candidateId?: unknown, sha256?: unknown, contentId?: unknown, kind?: unknown, code?: string, suggestion?: unknown } | null} */ let reply;
             try { reply = jsonCopy(item.payload, INFERENCE_LIMITS.wireBytes); } catch { continue; }
             if (!reply || reply.recipientFingerprint !== recipientFingerprint
               || reply.requestId !== requestId || reply.candidateId !== captured.id || reply.sha256 !== captured.sha256
-              || !reference || reply.contentId !== reference.id) continue;
-            if (reply.kind === 'error') throw inferenceError(reply.code);
+              || !reference || reply.contentId !== /** @type {EvidenceReference} */ (reference).id) continue;
+            if (reply.kind === 'error') throw inferenceError(/** @type {string} */ (reply.code)); // an unknown code has the generic message
             if (reply.kind !== 'suggestion' || !reply.suggestion || typeof reply.suggestion !== 'object' || Array.isArray(reply.suggestion)) continue;
-            return jsonCopy(reply.suggestion, INFERENCE_LIMITS.suggestionBytes);
+            return /** @type {Record<string, unknown>} */ (jsonCopy(reply.suggestion, INFERENCE_LIMITS.suggestionBytes));
           }
         })();
         // A subscription failure while staging must not become an unhandled
@@ -107,8 +139,8 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
         phase = 'staging';
         reference = await prepareInferenceContent(session.content, bytes, mediaType, lifetime);
         lifetime.throwIfAborted();
-        const request = jsonCopy({ workerFingerprint, requestId, candidateId: captured.id,
-          sha256: captured.sha256, reference, context: captured.context, prompt }, INFERENCE_LIMITS.wireBytes);
+        const request = /** @type {import('@tendriller/core/signals').SignalPayload} */ (jsonCopy({ workerFingerprint, requestId, candidateId: captured.id,
+          sha256: captured.sha256, reference, context: captured.context, prompt }, INFERENCE_LIMITS.wireBytes));
         phase = 'sending';
         dispatched = true;
         await abortable(session.signals.send(INFERENCE_TOPICS.request, request, { ttlMs: 30_000, signal: lifetime }), lifetime);

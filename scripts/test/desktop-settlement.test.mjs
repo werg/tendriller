@@ -9,6 +9,7 @@ import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { fake } from './helpers/fake.mjs';
 
 const ROOT = join(import.meta.dirname, '../..');
 const SHARED = join(ROOT, 'docs/tutorial/shared');
@@ -39,7 +40,6 @@ registerHooks({
 const { pageSettlement } = await import('../../session/log-page.mjs');
 const { osSettlement } = await import('../../docs/tutorial/shared/helpers/os-settlement.mjs');
 
-/** @returns {any} */
 function context() {
   const saved = {};
   return {
@@ -53,25 +53,24 @@ function context() {
 test('an agent-created and a browser-created Desktop log carry the same settlement, Chronolog OS\'s', async () => {
   opened.length = 0;
   const setup = await import('../../docs/tutorial/templates/desktop/setup.mjs');
-  await assert.rejects(/** @type {any} */ (setup).initializePage(context()), { code: 'stub_stopped' });
+  await assert.rejects(setup.initializePage(fake(context())), { code: 'stub_stopped' });
   const agent = await import('../../docs/tutorial/templates/desktop/agent.mjs');
-  await assert.rejects(agent.openPage(context()), { code: 'stub_stopped' });
+  await assert.rejects(agent.openPage(fake(context())), { code: 'stub_stopped' });
   const desktopManifest = JSON.parse(readFileSync(join(ROOT, 'docs/tutorial/templates/desktop/tendril.json'), 'utf8'));
   assert.equal(desktopManifest.worker?.settlement, 'os', 'Desktop tendril.json declares settlement: "os" for the universal browser Worker');
   opened.push(['browser', { settlement: desktopManifest.worker.settlement === 'os' ? osSettlement : undefined }]);
   assert.deepEqual(opened.map(([who]) => who), ['agent', 'agent', 'browser']);
   assert.deepEqual(opened.map(([, options]) => options.syncIntervalMs), [0, undefined, undefined],
     'only the one-shot setup session disables periodic polling');
-  /** @type {any[]} */
   const pages = [
     { anchorKeyHex: 'ab'.repeat(32) },
     { anchorKeyHex: 'ab'.repeat(32), settlementWindows: { slackMs: 2_000, intervalMs: 0 } },
-    { finality: 'owners', anchorKeyHex: 'ab'.repeat(32) },
+    { finality: /** @type {const} */ ('owners'), anchorKeyHex: 'ab'.repeat(32) },
   ];
   for (const page of pages) {
-    const expected = pageSettlement(page, osSettlement);
+    const expected = pageSettlement(fake(page), osSettlement);
     // Not the default a page without its own policy gets
-    if (page.finality !== 'owners') assert.notDeepEqual(pageSettlement(page, undefined), expected);
-    for (const [who, options] of opened) assert.deepEqual(pageSettlement(page, options.settlement), expected, `${who}: ${JSON.stringify(page)}`);
+    if (page.finality !== 'owners') assert.notDeepEqual(pageSettlement(fake(page), undefined), expected);
+    for (const [who, options] of opened) assert.deepEqual(pageSettlement(fake(page), options.settlement), expected, `${who}: ${JSON.stringify(page)}`);
   }
 });

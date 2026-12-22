@@ -19,7 +19,7 @@ const TEXT_DECODER = new TextDecoder();
 const MAX_SINGLE_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_PACKAGE_BYTES = 8 * 1024 * 1024;
 
-function bytesToBase64(bytes) {
+function bytesToBase64(/** @type {Uint8Array} */ bytes) {
   if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -28,7 +28,7 @@ function bytesToBase64(bytes) {
   return globalThis.btoa(binary);
 }
 
-async function verifyNpmIntegrity(bytes, integrity) {
+async function verifyNpmIntegrity(/** @type {Uint8Array<ArrayBuffer>} */ bytes, /** @type {unknown} */ integrity) {
   if (typeof integrity !== 'string' || !integrity.trim() || !globalThis.crypto?.subtle) return;
   for (const token of integrity.trim().split(/\s+/u)) {
     const alg = token.startsWith('sha512-') ? 'SHA-512' : token.startsWith('sha256-') ? 'SHA-256' : null;
@@ -42,11 +42,12 @@ async function verifyNpmIntegrity(bytes, integrity) {
   }
 }
 
+/** @param {Uint8Array} bytes @param {CompressionFormat} format */
 async function decompressStream(bytes, format) {
   const ds = new DecompressionStream(format);
   const writer = ds.writable.getWriter();
-  const writeDone = writer.write(bytes).then(() => writer.close());
-  const chunks = [];
+  const writeDone = writer.write(/** @type {Uint8Array<ArrayBuffer>} never shared memory */ (bytes)).then(() => writer.close());
+  const chunks = /** @type {Uint8Array[]} */ ([]);
   const reader = ds.readable.getReader();
   let total = 0;
   for (;;) {
@@ -65,12 +66,17 @@ async function decompressStream(bytes, format) {
   return out;
 }
 
-/** Minimal POSIX USTAR tar reader (handles prefix + PAX/longlink names). */
+/** A file of an archive. @typedef {{ name: string, bytes: Uint8Array }} ArchiveFile */
+
+/**
+ * Minimal POSIX USTAR tar reader (handles prefix + PAX/longlink names).
+ * @param {Uint8Array} bytes
+ */
 export function parseTar(bytes) {
-  const files = [];
+  const files = /** @type {ArchiveFile[]} */ ([]);
   let offset = 0;
-  let nextLongName = null;
-  const readStr = (start, len) => {
+  let nextLongName = /** @type {string | null} */ (null);
+  const readStr = (/** @type {number} */ start, /** @type {number} */ len) => {
     let end = start;
     const max = Math.min(bytes.length, start + len);
     while (end < max && bytes[end] !== 0) end++;
@@ -112,7 +118,10 @@ export function parseTar(bytes) {
   return files;
 }
 
-/** Minimal ZIP reader (Central Directory + Stored/Deflate via native `DecompressionStream`). */
+/**
+ * Minimal ZIP reader (Central Directory + Stored/Deflate via native `DecompressionStream`).
+ * @param {Uint8Array} bytes
+ */
 export async function parseZip(bytes) {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
@@ -122,7 +131,7 @@ export async function parseZip(bytes) {
   if (eocd < 0) throw new Error('Invalid ZIP/wheel archive (missing EOCD)');
   const totalEntries = dv.getUint16(eocd + 10, true);
   let cdOff = dv.getUint32(eocd + 16, true);
-  const files = [];
+  const files = /** @type {ArchiveFile[]} */ ([]);
 
   for (let idx = 0; idx < totalEntries && cdOff + 46 <= bytes.length; idx++) {
     if (dv.getUint32(cdOff, true) !== 0x02014b50) break;
@@ -152,7 +161,7 @@ export async function parseZip(bytes) {
 
 // ── 1. npm (JS / ESM) with bounded transitive dependency resolution ────────
 
-function parseNpmSpec(raw) {
+function parseNpmSpec(/** @type {unknown} */ raw) {
   const clean = String(raw ?? '').trim();
   if (!clean) throw new Error('Package name required (e.g. marked or zod@3.24.2)');
   if (clean.startsWith('@')) {
@@ -163,7 +172,7 @@ function parseNpmSpec(raw) {
   return at > 0 ? { name: clean.slice(0, at), version: clean.slice(at + 1) } : { name: clean, version: 'latest' };
 }
 
-function normalizeNpmRange(range) {
+function normalizeNpmRange(/** @type {unknown} */ range) {
   const s = String(range ?? '').trim();
   if (!s || s === '*' || s === 'latest') return 'latest';
   // npm registry accepts exact versions cleanly; strip simple ^ or ~ prefixes for direct metadata lookup
@@ -171,20 +180,25 @@ function normalizeNpmRange(range) {
   return exact ? exact[1] : 'latest';
 }
 
+/** What a registry's version document says, as far as an install reads it. @typedef {{ version?: string, dist?: { tarball?: string, integrity?: string }, exports?: unknown, module?: unknown, main?: unknown, dependencies?: Record<string, unknown> }} NpmMeta */
+
+/** @param {NpmMeta | null | undefined} pkgJson @param {ReadonlySet<string>} filePaths */
 function resolveNpmEntry(pkgJson, filePaths) {
+  /** @param {unknown} exp @returns {string | null} */
   const pickExport = exp => {
     if (!exp) return null;
     if (typeof exp === 'string') return exp;
     if (typeof exp === 'object') {
-      return pickExport(exp.import) || pickExport(exp.module) || pickExport(exp.default) || pickExport(exp.browser) || pickExport(exp.require);
+      const by = /** @type {Record<string, unknown>} */ (exp);
+      return pickExport(by.import) || pickExport(by.module) || pickExport(by.default) || pickExport(by.browser) || pickExport(by.require);
     }
     return null;
   };
-  const candidates = [];
+  const candidates = /** @type {string[]} */ ([]);
   if (pkgJson?.exports) {
-    const rootExp = typeof pkgJson.exports === 'string' || !('.' in pkgJson.exports)
+    const rootExp = typeof pkgJson.exports === 'string' || !('.' in /** @type {object} */ (pkgJson.exports))
       ? pkgJson.exports
-      : pkgJson.exports['.'];
+      : /** @type {Record<string, unknown>} */ (pkgJson.exports)['.'];
     const p = pickExport(rootExp);
     if (p) candidates.push(p);
   }
@@ -204,20 +218,29 @@ function resolveNpmEntry(pkgJson, filePaths) {
   return null;
 }
 
-function isUsefulNpmFile(rel) {
+function isUsefulNpmFile(/** @type {string} */ rel) {
   if (!rel || rel.includes('..') || rel.startsWith('/')) return false;
   if (/\.(?:map|d\.ts|d\.mts|d\.cts|png|jpg|gif|woff2?|ttf|eot|pdf|zip|umd\.js|min\.js|cjs)$/iu.test(rel)) return false;
   if (/^(?:test|tests|__tests__|docs|examples|benchmark|benchmarks)\//iu.test(rel)) return false;
   return /\.(?:m?js|json)$/iu.test(rel);
 }
 
+/** A page's OS handle, as far as an install writes. @typedef {Pick<ReturnType<typeof import('@tendriller/core/os-bridge').createOsBridge>, 'file' | 'writeFiles'>} InstallOs */
+/** The local package store (`createSharedPkgStore`); each method is used when it is there. @typedef {Partial<ReturnType<typeof import('@tendriller/core/pkg-store').createSharedPkgStore>>} PkgStore */
+/** @typedef {{ path: string, text: string, mediaType: string }} InstallWrite */
+/** @typedef {(url: string, init?: RequestInit) => Promise<Response>} FetchPackage */
+/** @typedef {{ name: string, version: string, depth: number, direct: boolean }} NpmRequest */
+/** @typedef {{ name: string, version: string, entry: string | null, bytes: number, integrity: string | null, direct: boolean }} NpmInstalled */
+/** @typedef {{ name: string, version: string, entry: string | null, fileCount: number, totalBytes: number, integrity: string | null, transitive: string[] }} NpmInstall */
+
 /**
  * Install an npm package (and its bounded transitive JS/ESM dependencies) from `registry.npmjs.org`
  * straight into Chronolog CAS VFS under `${targetDir}/node_modules/<name>` and update
  * `package.json`, `package-lock.json`, and `.chronolog/js-modules.json`.
- * @param {any} os
- * @param {any} spec
- * @param {{ targetDir?: string, maxDepth?: number, maxPackages?: number, onProgress?: (...args: any[]) => any, fetchImpl?: any, pkgStore?: any }} [options]
+ * @param {InstallOs} os
+ * @param {string} spec `name` or `name@version`
+ * @param {{ targetDir?: string, maxDepth?: number, maxPackages?: number, onProgress?: (message: string) => unknown, fetchImpl?: FetchPackage, pkgStore?: PkgStore | null }} [options]
+ * @returns {Promise<NpmInstall>}
  */
 export async function installNpmPackage(os, spec, {
   targetDir = '/shared',
@@ -241,14 +264,14 @@ export async function installNpmPackage(os, spec, {
   const lock = (lockBase.text === null ? null : JSON.parse(lockBase.text))
     ?? { name: 'chronolog-workspace', lockfileVersion: 3, packages: {} };
 
-  const writes = [];
-  const visited = new Set();
-  const queue = [{ name: rootParsed.name, version: rootParsed.version, depth: 0, direct: true }];
-  const installed = [];
+  const writes = /** @type {InstallWrite[]} */ ([]);
+  const visited = /** @type {Set<string>} */ (new Set());
+  const queue = /** @type {NpmRequest[]} */ ([{ name: rootParsed.name, version: rootParsed.version, depth: 0, direct: true }]);
+  const installed = /** @type {NpmInstalled[]} */ ([]);
   let totalBytes = 0;
 
-  const fetchNpm = url => fetchImpl(url, { credentials: 'omit' });
-  const resolveOnePackage = async next => {
+  const fetchNpm = (/** @type {string} */ url) => fetchImpl(url, { credentials: 'omit' });
+  const resolveOnePackage = async (/** @type {NpmRequest} */ next) => {
     const lookupVer = normalizeNpmRange(next.version);
     onProgress(`Resolving npm:${next.name}@${lookupVer}…`);
     let metaRes = await fetchNpm(`https://registry.npmjs.org/${encodeURIComponent(next.name)}/${encodeURIComponent(lookupVer)}`);
@@ -259,7 +282,7 @@ export async function installNpmPackage(os, spec, {
       if (next.direct) throw new Error(`npm registry returned ${metaRes.status} for ${next.name}@${next.version}`);
       return null;
     }
-    const meta = await metaRes.json();
+    const meta = /** @type {NpmMeta} */ (await metaRes.json());
     const resolvedVersion = meta.version || lookupVer;
     const tarballUrl = meta.dist?.tarball;
     const integrity = meta.dist?.integrity ?? '';
@@ -292,7 +315,7 @@ export async function installNpmPackage(os, spec, {
   };
 
   while (queue.length > 0 && installed.length < maxPackages) {
-    const wave = [];
+    const wave = /** @type {NpmRequest[]} */ ([]);
     while (queue.length > 0 && wave.length < 4 && installed.length + wave.length < maxPackages) {
       const candidate = queue.shift();
       if (!candidate || visited.has(candidate.name)) continue;
@@ -307,17 +330,17 @@ export async function installNpmPackage(os, spec, {
       if (!itemRes) continue;
       const { next, meta, resolvedVersion, tarballUrl, rawEntries, cachedHit } = itemRes;
       const baseDir = `${rootTarget}/node_modules/${next.name}`;
-      const filePaths = new Set();
+      const filePaths = /** @type {Set<string>} */ (new Set());
       let pkgBytes = 0;
       let pkgFiles = 0;
 
-      const pkgWrites = [];
+      const pkgWrites = /** @type {InstallWrite[]} */ ([]);
       if (cachedHit) {
         pkgBytes = cachedHit.totalBytes ?? 0;
         pkgFiles = cachedHit.fileCount ?? 0;
         totalBytes += pkgBytes;
       } else {
-        for (const item of rawEntries) {
+        for (const item of /** @type {ArchiveFile[]} a package the store did not link was downloaded */ (rawEntries)) {
           const rel = item.name.replace(/^[^/]+\//u, '');
           if (!isUsefulNpmFile(rel)) continue;
           if (item.bytes.byteLength > MAX_SINGLE_FILE_BYTES) continue;
@@ -403,8 +426,9 @@ export async function installNpmPackage(os, spec, {
 
 /**
  * Install all dependencies declared in `${targetDir}/package.json`.
- * @param {any} os
- * @param {{ targetDir?: string, onProgress?: (...args: any[]) => any, fetchImpl?: any }} [options]
+ * @param {InstallOs} os
+ * @param {{ targetDir?: string, onProgress?: (message: string) => unknown, fetchImpl?: FetchPackage }} [options]
+ * @returns {Promise<{ installed: NpmInstall[], message?: string }>}
  */
 export async function installNpmFromManifest(os, { targetDir = '/shared', onProgress = () => {}, fetchImpl = globalThis.fetch } = {}) {
   const pkgPath = `${targetDir.replace(/\/+$/u, '')}/package.json`;
@@ -413,7 +437,7 @@ export async function installNpmFromManifest(os, { targetDir = '/shared', onProg
   const parsed = JSON.parse(text);
   const deps = Object.entries(parsed.dependencies ?? {});
   if (deps.length === 0) return { installed: [], message: 'No dependencies declared in package.json.' };
-  const results = [];
+  const results = /** @type {NpmInstall[]} */ ([]);
   for (const [name, ver] of deps) {
     results.push(await installNpmPackage(os, `${name}@${normalizeNpmRange(ver)}`, { targetDir, onProgress, fetchImpl }));
   }
@@ -422,7 +446,7 @@ export async function installNpmFromManifest(os, { targetDir = '/shared', onProg
 
 // ── 2. Rust / Cargo (crates.io FOD vendoring into /shared/vendor) ──────────
 
-export function cratesIndexPath(name) {
+export function cratesIndexPath(/** @type {string} */ name) {
   const lower = String(name ?? '').trim().toLowerCase();
   if (!/^[a-z0-9_-]+$/u.test(lower)) throw new Error(`Invalid Cargo crate name: ${name}`);
   if (lower.length === 1) return `1/${lower}`;
@@ -431,7 +455,7 @@ export function cratesIndexPath(name) {
   return `${lower.slice(0, 2)}/${lower.slice(2, 4)}/${lower}`;
 }
 
-function parseCargoSpec(raw) {
+function parseCargoSpec(/** @type {unknown} */ raw) {
   const clean = String(raw ?? '').trim();
   if (!clean) throw new Error('Crate name required (e.g. itoa, ryu@1.0.20, or fastrand)');
   const at = clean.indexOf('@');
@@ -441,6 +465,12 @@ function parseCargoSpec(raw) {
   return { name, version };
 }
 
+/** A line of the crates.io index. @typedef {{ name: string, vers: string, cksum?: string, yanked?: boolean, deps?: CrateDependency[] }} CrateIndexLine */
+/** @typedef {{ name: string, package?: string, kind?: string, optional?: boolean, target?: string }} CrateDependency */
+/** A crate's version as resolved. @typedef {{ name: string, version: string, cksum: string | null, deps: CrateDependency[] }} CrateResolved */
+/** A `Cargo.lock` package. @typedef {{ name: string, version: string, cksum: string | null, deps: string[] }} LockedCrate */
+
+/** @param {string} name @param {string | null} version @param {FetchPackage} fetchImpl @returns {Promise<CrateResolved>} */
 async function resolveCrateIndexEntry(name, version, fetchImpl) {
   const idxPath = cratesIndexPath(name);
   const ghUrl = `https://raw.githubusercontent.com/rust-lang/crates.io-index/master/${idxPath}`;
@@ -450,8 +480,8 @@ async function resolveCrateIndexEntry(name, version, fetchImpl) {
       .split('\n')
       .map(l => l.trim())
       .filter(Boolean)
-      .map(l => { try { return JSON.parse(l); } catch { return null; } })
-      .filter(Boolean);
+      .map(l => { try { return /** @type {CrateIndexLine} */ (JSON.parse(l)); } catch { return null; } })
+      .filter(line => line !== null);
     const active = lines.filter(e => !e.yanked);
     const picked = version
       ? (active.find(e => e.vers === version) ?? lines.find(e => e.vers === version))
@@ -468,7 +498,7 @@ async function resolveCrateIndexEntry(name, version, fetchImpl) {
   // Fallback to crates.io REST API
   const apiRes = await fetchImpl(`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`);
   if (!apiRes.ok) throw new Error(`crates.io returned ${apiRes.status} for ${name}`);
-  const data = await apiRes.json();
+  const data = /** @type {{ crate?: { name?: string }, versions?: { num: string, checksum?: string, yanked?: boolean }[] }} */ (await apiRes.json());
   const versions = Array.isArray(data.versions) ? data.versions : [];
   const picked = version
     ? versions.find(v => v.num === version)
@@ -482,7 +512,7 @@ async function resolveCrateIndexEntry(name, version, fetchImpl) {
   };
 }
 
-function upsertCargoTomlDep(tomlText, name, version) {
+function upsertCargoTomlDep(/** @type {string} */ tomlText, /** @type {string} */ name, /** @type {string} */ version) {
   const base = tomlText && tomlText.trim()
     ? tomlText
     : [
@@ -506,9 +536,9 @@ function upsertCargoTomlDep(tomlText, name, version) {
   return `${base.trimEnd()}\n\n[dependencies]\n${depLine}\n`;
 }
 
-function buildCargoLock(entries) {
+function buildCargoLock(/** @type {ReadonlyMap<string, LockedCrate>} */ entries) {
   // Byte order, as Cargo writes it, and the same in every browser locale (not localeCompare).
-  const byCode = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+  const byCode = (/** @type {string} */ x, /** @type {string} */ y) => (x < y ? -1 : x > y ? 1 : 0);
   const sorted = [...entries.values()].sort((a, b) => byCode(a.name, b.name) || byCode(a.version, b.version));
   const blocks = [
     '# This file is automatically @generated by Chronolog Cargo FOD vendorer.',
@@ -531,8 +561,8 @@ function buildCargoLock(entries) {
   return blocks.join('\n');
 }
 
-function parseCargoLockPackages(lockText) {
-  const map = new Map();
+function parseCargoLockPackages(/** @type {string} */ lockText) {
+  const map = /** @type {Map<string, LockedCrate>} */ (new Map());
   if (!lockText) return map;
   const parts = lockText.split('[[package]]').slice(1);
   for (const part of parts) {
@@ -557,13 +587,18 @@ const VENDORED_CARGO_CONFIG = [
   '',
 ].join('\n');
 
+/** How a crate's download was checked. @typedef {'none' | 'store' | 'index'} CrateVerification */
+/** @typedef {{ name: string, version: string, sha256: string, vendorDir: string, direct: boolean, verification: CrateVerification }} CrateInstalled */
+/** @typedef {{ name: string, version: string, sha256: string, vendorDir: string, fileCount: number, totalBytes: number, transitive: string[], verification: CrateVerification, transitiveVerification: CrateVerification[] }} CrateInstall */
+
 /**
  * Fetch and vendor a Rust crate (plus bounded normal transitive dependencies) from crates.io
  * into `${targetDir}/vendor/<name>-<version>/`, verifying exact SHA-256 checksums (Nix FOD),
  * and updating `Cargo.toml`, `Cargo.lock`, and `.cargo/config.toml` inside shared CAS VFS.
- * @param {any} os
- * @param {any} spec
- * @param {{ targetDir?: string, maxDepth?: number, maxPackages?: number, onProgress?: (...args: any[]) => any, fetchImpl?: any, pkgStore?: any }} [options]
+ * @param {InstallOs} os
+ * @param {string} spec `name` or `name@version`
+ * @param {{ targetDir?: string, maxDepth?: number, maxPackages?: number, onProgress?: (message: string) => unknown, fetchImpl?: FetchPackage, pkgStore?: PkgStore | null }} [options]
+ * @returns {Promise<CrateInstall>}
  */
 export async function installCargoCrate(os, spec, {
   targetDir = '/shared',
@@ -585,10 +620,10 @@ export async function installCargoCrate(os, spec, {
   const existingLock = lockBase.text ?? '';
   const lockMap = parseCargoLockPackages(existingLock);
 
-  const writes = [];
-  const visited = new Set();
-  const queue = [{ ...rootParsed, depth: 0, direct: true }];
-  const installed = [];
+  const writes = /** @type {InstallWrite[]} */ ([]);
+  const visited = /** @type {Set<string>} */ (new Set());
+  const queue = /** @type {{ name: string, version: string | null, depth: number, direct: boolean }[]} */ ([{ ...rootParsed, depth: 0, direct: true }]);
+  const installed = /** @type {CrateInstalled[]} */ ([]);
   let totalBytes = 0;
 
   while (queue.length > 0 && installed.length < maxPackages) {
@@ -638,7 +673,7 @@ export async function installCargoCrate(os, spec, {
 
       const tarBytes = await decompressStream(gzBytes, 'gzip');
       const rawEntries = parseTar(tarBytes);
-      const crateWrites = [];
+      const crateWrites = /** @type {InstallWrite[]} */ ([]);
       let crateBytes = 0;
 
       for (const item of rawEntries) {
@@ -696,7 +731,7 @@ export async function installCargoCrate(os, spec, {
       direct: next.direct,
       // What was compared with the index's checksum: a download (a mismatch threw above), a store
       // entry keyed by it, or nothing when the index names none
-      verification: !resolved.cksum ? 'none' : linkedFromStore ? 'store' : 'index',
+      verification: /** @type {CrateVerification} */ (!resolved.cksum ? 'none' : linkedFromStore ? 'store' : 'index'),
     });
 
     if (next.depth < maxDepth) {
@@ -742,7 +777,7 @@ export function cargoCheckText({ sha256 = '', verification = 'none', transitiveV
   const own = verification === 'index' ? `SHA-256 ${sha} verified against the index`
     : verification === 'store' ? `SHA-256 ${sha}, from the local store (checked when first fetched)`
       : 'index has no checksum: not verified';
-  const count = how => transitiveVerification.filter(v => (how === 'none' ? v !== 'index' && v !== 'store' : v === how)).length;
+  const count = (/** @type {string} */ how) => transitiveVerification.filter(v => (how === 'none' ? v !== 'index' && v !== 'store' : v === how)).length;
   const deps = /** @type {Array<[number, string]>} */ ([[count('index'), 'verified against the index'], [count('store'), 'from the local store (checked when first fetched)'],
     [count('none'), 'not verified: the index has no checksum']]).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
   return deps.length ? `${own}; deps: ${deps.join(', ')}` : own;
@@ -763,8 +798,9 @@ export function cargoAddLines(info) {
 
 /**
  * Vendor all crates declared under `[dependencies]` in `${targetDir}/Cargo.toml`.
- * @param {any} os
- * @param {{ targetDir?: string, onProgress?: (...args: any[]) => any, fetchImpl?: any }} [options]
+ * @param {InstallOs} os
+ * @param {{ targetDir?: string, onProgress?: (message: string) => unknown, fetchImpl?: FetchPackage }} [options]
+ * @returns {Promise<{ installed: CrateInstall[] }>}
  */
 export async function installCargoFromManifest(os, {
   targetDir = '/shared',
@@ -775,7 +811,7 @@ export async function installCargoFromManifest(os, {
   const text = await os.file(tomlPath).readText();
   if (!text) throw new Error(`No ${tomlPath} found. Run \`cargo add <crate>\` first.`);
   const section = /\[dependencies\]([\s\S]*?)(?:\n\[|$)/u.exec(text)?.[1] ?? '';
-  const specs = [];
+  const specs = /** @type {string[]} */ ([]);
   for (const line of section.split('\n')) {
     const clean = line.split('#')[0].trim();
     const m = /^([A-Za-z][A-Za-z0-9_-]*)\s*=\s*"([^"]+)"/u.exec(clean);
@@ -785,7 +821,7 @@ export async function installCargoFromManifest(os, {
     }
   }
   if (specs.length === 0) return { installed: [] };
-  const installed = [];
+  const installed = /** @type {CrateInstall[]} */ ([]);
   for (const s of specs) {
     installed.push(await installCargoCrate(os, s, { targetDir, onProgress, fetchImpl }));
   }

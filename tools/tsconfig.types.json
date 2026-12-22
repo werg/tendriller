@@ -1,0 +1,7 @@
+// Writes the declarations @tendriller/tools ships, from its source (scripts/lib/package-types.mjs).
+{
+  "extends": "../tsconfig.strict.json",
+  "compilerOptions": { "noEmit": false, "noCheck": true, "declaration": true, "emitDeclarationOnly": true, "rootDir": "..", "outDir": "../.build/tools-types" },
+  "include": ["../docs/tutorial/*.d.ts", "../scripts/types/node.d.ts"],
+  "files": ["preview/lib/preview.mjs", "cli/lib/pack.mjs", "cli/lib/runtime-bundle.mjs", "cli/lib/session.mjs", "cli/lib/workspace.mjs", "cli/lib/page-publish.mjs", "cli/lib/source-git.mjs"]
+}

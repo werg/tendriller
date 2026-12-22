@@ -41,7 +41,7 @@ export async function osImage(/** @type {{ exceptions?: string }} */ { exception
     await os.storeOsImageBuilds?.(cas, { exceptions });
     return { cas, ref: root.ref, builds: Array.isArray(root.builds) ? root.builds : [] };
   } catch (error) {
-    if (String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) return null;
+    if (String(/** @type {Error} */ (error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) return null;
     throw error;
   }
 }

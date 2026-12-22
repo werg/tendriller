@@ -72,7 +72,7 @@ export function loadReleaseEntries(root) {
     try {
       raw = JSON.parse(readFileSync(full, 'utf8'));
     } catch (error) {
-      throw new Error(`Invalid JSON in releases/entries/${file}: ${error.message}`);
+      throw new Error(`Invalid JSON in releases/entries/${file}: ${/** @type {Error} */ (error).message}`);
     }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new Error(`releases/entries/${file} must contain a JSON object`);

@@ -15,9 +15,12 @@
 import { openDialog } from './desktop-design.mjs';
 
 const ORDER = ['Ctrl', 'Alt', 'Shift', 'Meta'];
+/** @type {Record<string, string>} */
 const PUNCT = { '/': 'Slash', '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight', ',': 'Comma', '.': 'Period', ';': 'Semicolon', '`': 'Backquote' };
+/** @type {Record<string, string>} */
 const NAMES = { Slash: '/', Minus: '−', Equal: '=', BracketLeft: '[', BracketRight: ']', Comma: ',', Period: '.', Semicolon: ';', Backquote: '`',
   ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Escape: 'Esc', Enter: 'Enter', Space: 'Space', Tab: 'Tab' };
+/** @type {Record<string, string>} */
 const MAC = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Meta: '⌘' };
 // What the browser keeps for itself or a page must never take: tabs, windows, quitting, devtools.
 const RESERVED = new Set(['Ctrl+KeyW', 'Ctrl+KeyT', 'Ctrl+KeyN', 'Ctrl+KeyQ', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Ctrl+Shift+KeyW',
@@ -28,7 +31,7 @@ const RESERVED = new Set(['Ctrl+KeyW', 'Ctrl+KeyT', 'Ctrl+KeyN', 'Ctrl+KeyQ', 'C
 export const isMacPlatform = (nav = globalThis.navigator) =>
   /Mac|iPhone|iPad/u.test(nav?.userAgentData?.platform ?? nav?.platform ?? '');
 
-function keyCode(key) {
+function keyCode(/** @type {string} */ key) {
   if (/^[a-z]$/iu.test(key)) return 'Key' + key.toUpperCase();
   if (/^[0-9]$/u.test(key)) return 'Digit' + key;
   if (PUNCT[key]) return PUNCT[key];
@@ -37,11 +40,11 @@ function keyCode(key) {
 }
 
 /** Normalise a combo: `'Alt+Shift+m'` → `'Alt+Shift+KeyM'`; `Mod` becomes Meta on a Mac, Ctrl elsewhere. */
-export function parseCombo(combo, { mac = isMacPlatform() } = {}) {
+export function parseCombo(/** @type {string} */ combo, { mac = isMacPlatform() } = {}) {
   const parts = String(combo).split('+');
   // '+' itself is not a key here; '=' with Shift is.
   if (parts.some(p => !p)) throw new TypeError(`Bad combo "${combo}"`);
-  const key = keyCode(parts.pop());
+  const key = keyCode(/** @type {string} split yields one part at least */ (parts.pop()));
   const mods = new Set();
   for (const raw of parts) {
     const mod = raw === 'Mod' ? (mac ? 'Meta' : 'Ctrl') : raw === 'Option' ? 'Alt' : raw === 'Cmd' ? 'Meta' : raw;
@@ -52,20 +55,28 @@ export function parseCombo(combo, { mac = isMacPlatform() } = {}) {
 }
 
 /** The combo a keydown event presses, in parseCombo's form. */
-export function comboOf(event) {
+export function comboOf(/** @type {KeyboardEvent} */ event) {
   const mods = [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Meta'].filter(Boolean);
   return [...mods, event.code].join('+');
 }
 
 /** How a combo reads to people: `Alt+Shift+M`, or `⌥⇧M` on a Mac. */
-export function keyLabel(combo, { mac = isMacPlatform() } = {}) {
+export function keyLabel(/** @type {string} */ combo, { mac = isMacPlatform() } = {}) {
   const parts = parseCombo(combo, { mac }).split('+');
-  const key = parts.pop();
+  const key = /** @type {string} */ (parts.pop());
   const name = NAMES[key] ?? key.replace(/^Key|^Digit/u, '');
   return mac ? parts.map(m => MAC[m]).join('') + name : [...parts, name].join('+');
 }
 
-const editable = target => Boolean(target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable=true], .xterm'));
+const editable = (/** @type {EventTarget | null} */ target) => Boolean(/** @type {Element | null} */ (target)?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable=true], .xterm'));
+
+/**
+ * One shortcut: see `createShortcuts`. `combos` are its keys, parsed.
+ * @typedef {{ id: string, keys: readonly string[], label: string, group?: string, run(event: KeyboardEvent): unknown, within?: Element | null, when?: () => boolean, hidden?: boolean }} ShortcutDef
+ */
+/** @typedef {ShortcutDef & { group: string, within: Element | null, combos: string[] }} Shortcut */
+/** @typedef {ReturnType<typeof createShortcuts>} Shortcuts */
+/** @typedef {{ group: string, items: { id: string, label: string, keys: string[] }[] }} ShortcutGroup */
 
 /**
  * A shortcut registry. `register(def)` returns `unregister()`; it throws on a key another
@@ -79,17 +90,19 @@ const editable = target => Boolean(target?.closest?.('input, textarea, select, [
  * - `when`: active only while it returns true.
  */
 export function createShortcuts({ mac = isMacPlatform() } = {}) {
+  /** @type {Map<string, Shortcut>} */
   const defs = new Map();
+  /** @type {Set<() => unknown>} */
   const listeners = new Set();
   const changed = () => { for (const fn of listeners) fn(); };
-  function register(def) {
+  function register(/** @type {ShortcutDef} */ def) {
     const { id, keys, label, run, within = null } = def;
     if (!id || typeof run !== 'function' || !label || !Array.isArray(keys) || !keys.length) throw new TypeError('A shortcut needs id, keys, label and run');
     if (defs.has(id)) throw new Error(`Shortcut "${id}" is already registered`);
     const combos = keys.map(k => parseCombo(k, { mac }));
     for (const combo of combos) {
       if (RESERVED.has(combo)) throw new Error(`${keyLabel(combo, { mac })} belongs to the browser`);
-      if (!within && !/(^|\+)(Ctrl|Alt|Meta)\+/u.test(combo) && !/^F\d/u.test(combo.split('+').pop())) {
+      if (!within && !/(^|\+)(Ctrl|Alt|Meta)\+/u.test(combo) && !/^F\d/u.test(/** @type {string} */ (combo.split('+').pop()))) {
         throw new Error(`${keyLabel(combo, { mac })} needs Ctrl, Alt or ⌘ to be a desktop-wide shortcut`);
       }
       for (const other of defs.values()) {
@@ -103,13 +116,13 @@ export function createShortcuts({ mac = isMacPlatform() } = {}) {
     return () => { if (defs.get(id)?.run === run) { defs.delete(id); changed(); } };
   }
   /** The shortcut a keydown event triggers, or null. */
-  function match(event) {
+  function match(/** @type {KeyboardEvent} */ event) {
     const combo = comboOf(event);
     let global = null;
     for (const def of defs.values()) {
       if (!def.combos.includes(combo) || (def.when && !def.when())) continue;
       if (def.within) {
-        if (def.within.isConnected !== false && def.within.contains?.(event.target)) return def;
+        if (def.within.isConnected !== false && def.within.contains?.(/** @type {Node} */ (event.target))) return def;
       } else global ??= def;
     }
     // Global keys never steal a plain keystroke from a text field or terminal.
@@ -117,7 +130,7 @@ export function createShortcuts({ mac = isMacPlatform() } = {}) {
     return global;
   }
   /** Run the matching shortcut; returns true when one ran (the event is then consumed). */
-  function handle(event) {
+  function handle(/** @type {KeyboardEvent} */ event) {
     if (event.defaultPrevented || event.isComposing || event.repeat && !event.code.startsWith('Arrow')) return false;
     const def = match(event);
     if (!def) return false;
@@ -127,21 +140,23 @@ export function createShortcuts({ mac = isMacPlatform() } = {}) {
     return true;
   }
   /** Shortcuts to show: `[{ group, items: [{ id, label, keys: [label…] }] }]`, global first, then the focused window's. */
+  /** @param {{ focus?: Element | null }} [options] @returns {ShortcutGroup[]} */
   function list({ focus = globalThis.document?.activeElement } = {}) {
+    /** @type {Map<string, ShortcutGroup['items']>} */
     const groups = new Map();
     for (const def of defs.values()) {
       if (def.hidden || (def.when && !def.when())) continue;
       if (def.within && !(def.within.isConnected !== false && (!focus || def.within.contains?.(focus)))) continue;
       if (!groups.has(def.group)) groups.set(def.group, []);
-      groups.get(def.group).push({ id: def.id, label: def.label, keys: def.combos.map(c => keyLabel(c, { mac })) });
+      /** @type {ShortcutGroup['items']} */ (groups.get(def.group)).push({ id: def.id, label: def.label, keys: def.combos.map(c => keyLabel(c, { mac })) });
     }
     return [...groups].map(([group, items]) => ({ group, items }));
   }
   return {
     register, match, handle, list, mac,
-    has: id => defs.has(id),
-    keysOf: id => defs.get(id)?.combos.map(c => keyLabel(c, { mac })) ?? [],
-    onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    has: (/** @type {string} */ id) => defs.has(id),
+    keysOf: (/** @type {string} */ id) => defs.get(id)?.combos.map(c => keyLabel(c, { mac })) ?? [],
+    onChange(/** @type {() => unknown} */ fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
 }
 
@@ -165,22 +180,23 @@ export const DESKTOP_KEYS = Object.freeze([
 ]);
 
 /** Register DESKTOP_KEYS with `actions[id]` as run; ids without an action are skipped. */
-export function registerDesktopKeys(registry, actions) {
-  const offs = DESKTOP_KEYS.filter(def => actions[def.id]).map(def => registry.register({ ...def, run: actions[def.id] }));
+export function registerDesktopKeys(/** @type {Shortcuts} */ registry, /** @type {Partial<Record<string, ShortcutDef['run']>>} */ actions) {
+  const offs = DESKTOP_KEYS.filter(def => actions[def.id]).map(def => registry.register({ ...def, run: /** @type {ShortcutDef['run']} filtered above */ (actions[def.id]) }));
   return () => { for (const off of offs) off(); };
 }
 
+/** @type {Shortcuts | null} */
 let shared = null;
 /** The page's registry, listening on the window in the capture phase (so keys work inside a terminal). */
-export function desktopShortcuts(target = globalThis.window) {
+export function desktopShortcuts(/** @type {Window | undefined} */ target = globalThis.window) {
   if (shared) return shared;
-  shared = createShortcuts();
-  target?.addEventListener?.('keydown', event => { shared.handle(event); }, true);
+  const registry = shared = createShortcuts();
+  target?.addEventListener?.('keydown', event => { registry.handle(event); }, true);
   return shared;
 }
 
 /** The help overlay: every shortcut that works right now, grouped, in a dialog. */
-export function showShortcutHelp(registry, { doc = document } = {}) {
+export function showShortcutHelp(/** @type {Shortcuts} */ registry, { doc = document } = {}) {
   const focus = doc.activeElement;
   const body = registry.list({ focus }).map(({ group, items }) => {
     const section = doc.createElement('section');

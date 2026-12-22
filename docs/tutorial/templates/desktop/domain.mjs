@@ -1346,6 +1346,7 @@ export const topics = Object.freeze({
 
 // Only the provisioner's initial binding opts a room into collaborative close.
 // A URL, a command payload or a new UI on an existing room cannot turn it on.
+/** @param {{ demoMode?: unknown } | null | undefined} params */
 export function desktopInitialTopics(params) {
   return params?.demoMode === true
     ? { ...topics, wm: { ...topics.wm, initialState: { format: WM_FORMAT, demoMode: true } } }

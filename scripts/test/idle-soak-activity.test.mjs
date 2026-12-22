@@ -8,6 +8,7 @@ import { requestStop } from '../idle-soak/run.mjs';
 import { classifyTransport, transportCategories } from '../idle-soak/classification.mjs';
 import { startBrowser } from '../idle-soak/browser.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 const config = { hours: 48 };
 
 test('classification uses only path and returns a fixed category without retaining private URL components', () => {
@@ -92,15 +93,15 @@ test('interrupted diagnostic counts are retained exactly and older checkpoints a
 });
 
 test('browser emits fixed path categories for requests and every socket/frame counter, never URLs or payloads', async () => {
-  const dir=ownedTempDir('idle-activity-browser-'), context=/** @type {any} */ (new EventEmitter()), events=[];
-  context.pages=()=>[]; context.newPage=async()=>{const page=/** @type {any} */ (new EventEmitter());page.goto=async()=>{};context.emit('page',page);return page;};
+  const dir=ownedTempDir('idle-activity-browser-'), context=/** @type {EventEmitter & Record<string, Function>} */ (new EventEmitter()), events=[];
+  context.pages=()=>[]; context.newPage=async()=>{const page=Object.assign(new EventEmitter(),{goto:async()=>{}});context.emit('page',page);return page;};
   const adapter=join(dir,'adapter.mjs'); writeFileSync(adapter,'export async function ready(){};export async function reconnect(){};');
   let browser;
   try {
-    browser=await startBrowser({adapter},event=>events.push(event),/** @type {any} */ ({chromium:{},launchContext:async()=>({context,close:async()=>{}})}));
+    browser=await startBrowser({adapter},event=>events.push(event),fake({chromium:{},launchContext:async()=>({context,close:async()=>{}})}));
     const request={url:()=> 'https://example.test/_tendril/info?token=SECRET_TOKEN',resourceType:()=> 'fetch'};
     context.emit('request',request); context.emit('requestfinished',request);
-    const page=await context.newPage(), socket=/** @type {any} */ (new EventEmitter());socket.url=()=> 'wss://example.test/_tendril/publication-ready?key=SECRET_KEY';
+    const page=await context.newPage(), socket=Object.assign(new EventEmitter(),{url:()=> 'wss://example.test/_tendril/publication-ready?key=SECRET_KEY'});
     page.emit('websocket',socket);socket.emit('framesent',{payload:'SECRET_PAYLOAD'});socket.emit('framereceived',{payload:Buffer.from('SECRET_PAYLOAD')});socket.emit('close');
     assert.equal(events.find(x=>x.kind==='requests').category,'control');
     const traffic=events.filter(x=>x.kind!=='activity'&&x.kind!=='requests'); assert.equal(traffic.length,6);

@@ -5,9 +5,13 @@
  * is one (a guest opens the page through its own link, never the owner's). A visitor who opened a
  * public page at its bare address talks to that address: its page session belongs to it, while the
  * owner's keyed link answers that visitor as anonymous. Without an HTTP(S) location (Node), `page_url`.
+ * @param {{ page_url?: string }} configuration The page's `configuration.json`, which states `page_url`.
+ * @param {{ href: string } | null} [location]
+ * @returns {string}
  */
 export function pageApiBase(configuration, location = globalThis.location) {
-  const configured = new URL(configuration.page_url);
+  const configured = new URL(/** @type {string} */ (configuration.page_url));
+  /** @type {URL | null} */
   let here = null;
   try { here = location ? new URL(location.href) : null; } catch {}
   if (!here || !/^https?:$/u.test(here.protocol)) return configured.href;

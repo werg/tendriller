@@ -2,13 +2,15 @@
 // Agent chip, window activity badges, and participant list rendering for Chronolog Desktop.
 import { createIcon } from './desktop-icons.mjs';
 
+/** Someone in the live presence list, as far as it is drawn here. @typedef {{ kind?: string, label?: string | null, phase?: unknown, summary?: string | null, path?: unknown }} Participant */
+
 const WORKING = new Set(['busy', 'running', 'committing', 'dispatching', 'analyzing', 'reviewing', 'loading', 'starting',
   'capturing', 'submitted', 'editing', 'writing', 'working']);
 const WAITING = new Set(['listening', 'idle', 'ready', 'online', 'done', 'stored', 'prepared', 'captured']);
 const TROUBLE = new Set(['error', 'blocked', 'uncertain', 'offline']);
 
 /** One word for what an agent is doing: working, listening, needs attention, or its own phase. */
-export function agentActivityWord(person = {}) {
+export function agentActivityWord(/** @type {Participant} */ person = {}) {
   const phase = String(person.phase ?? '').toLowerCase();
   if (WORKING.has(phase)) return 'working';
   if (WAITING.has(phase)) return 'listening';
@@ -17,7 +19,7 @@ export function agentActivityWord(person = {}) {
 }
 
 /** The Desktop's one noun is "Shared VM": agents' own summaries still say "Room Chat". */
-export function sharedVmWords(text) {
+export function sharedVmWords(/** @type {unknown} */ text) {
   return String(text ?? '')
     .replace(/\bRoom Chat\b/gu, 'chat')
     .replace(/\broom chat\b/gu, 'chat')
@@ -26,7 +28,7 @@ export function sharedVmWords(text) {
 }
 
 /** What an agent is doing in a sentence fragment: its summary, else its phase and path. */
-export function agentDetail(person = {}) {
+export function agentDetail(/** @type {Participant} */ person = {}) {
   if (person.summary) return sharedVmWords(person.summary);
   return person.path ? `${agentActivityWord(person)} · ${person.path}` : agentActivityWord(person);
 }
@@ -35,6 +37,15 @@ export function agentDetail(person = {}) {
  * Update the status bar's agent chip (shown only while an agent is here), its popover list, the
  * Follow toggle, and per-window agent badges from the live presence list.
  * `chip` is the button, `textEl` its label, `listEl` the popover's list, `followBtn` the toggle.
+ * @param {object} options
+ * @param {Participant[]} options.people
+ * @param {boolean} options.sharedScope
+ * @param {boolean} options.followAgent
+ * @param {Map<string, { agentBadge?: HTMLElement | null }>} options.mounted by window id
+ * @param {HTMLElement | null} [options.chip]
+ * @param {HTMLElement | null} [options.textEl]
+ * @param {HTMLElement | null} [options.listEl]
+ * @param {HTMLElement | null} [options.followBtn]
  */
 export function renderAgentPresenceBar({
   people,
@@ -101,7 +112,7 @@ export function renderAgentPresenceBar({
 }
 
 /** Render the people and agents in this Shared VM (the session popover's list). */
-export function renderPresenceListEl(container, people) {
+export function renderPresenceListEl(/** @type {HTMLElement | null | undefined} */ container, /** @type {Participant[]} */ people) {
   if (!container) return;
   if (!people.length) {
     container.textContent = 'Just you so far';

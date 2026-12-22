@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { alreadyTold, describeWrite, followRefusals, mountRefusals, refusalLog, refusalTrayLabel, refusalWords } from '../../docs/tutorial/templates/desktop/refused-writes.mjs';
 import { submitProcessWindow, writeRefusal } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
 import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 const forkSubmission = {
@@ -17,8 +18,9 @@ function fakeSession(outcomes) {
   let n = 0;
   const session = {
     publicKeyHex: 'bob',
-    query: async () => 'read',
-    async submit(submission) {
+    query: async (_topic, _input) => 'read',
+    // `options`: what `followRefusals` takes beside the submission, never passed on
+    async submit(submission, _options = undefined) {
       const { materialized, finalized } = outcomes(submission);
       let decide;
       const verdict = new Promise(resolve => { decide = () => resolve(finalized); });
@@ -34,6 +36,11 @@ const fakeDocument = () => {
   const node = tag => ({ tag, children: [], dataset: {}, textContent: '', hidden: false, append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; } });
   return { createElement: node, node };
 };
+// Deliberately partial DOM elements: only the members the tray touches
+const element = (/** @type {object} */ fake) => /** @type {HTMLElement} */ (fake);
+const trayButton = (/** @type {object} */ fake) => /** @type {HTMLButtonElement} */ (fake);
+/** A toast is shown and forgotten: nothing reads its handle. */
+const shown = () => /** @type {ReturnType<typeof import('../../docs/tutorial/templates/desktop/desktop-design.mjs').toast>} */ ({});
 const text = node => [node.textContent, ...(node.children ?? []).map(text)].join(' ');
 
 test('a fork this device showed and the service then refused is told once, with its reason, and stays in the tray', async () => {
@@ -46,7 +53,8 @@ test('a fork this device showed and the service then refused is told once, with 
   const doc = fakeDocument();
   const button = doc.node('button'), count = doc.node('b'), list = doc.node('ul');
   const toasts = [];
-  mountRefusals({ log, button, count, list, doc: /** @type {any} */ (doc), toast: (message, options) => toasts.push({ message, options }) });
+  mountRefusals({ log, button: trayButton(button), count: element(count), list: element(list), doc: fake(doc),
+    toast: (message, options) => { toasts.push({ message, options }); return shown(); } });
   assert.equal(button.hidden, true, 'no refusal, no tray entry');
 
   const op = await followed.submit(forkSubmission);
@@ -163,8 +171,9 @@ test('the tray counter says what it counts, and Clear empties it without a toast
   const button = { ...doc.node('button'), popoverTargetElement: pop, setAttribute(name, value) { attrs[name] = value; } };
   const count = doc.node('b'), list = doc.node('ul'), clear = doc.node('button');
   const toasts = [];
-  mountRefusals({ log, button, count, list, clear, doc: /** @type {any} */ (doc), toast: message => toasts.push(message) });
-  log.add({ id: 'op-1', label: 'Open “Files”', title: 'Refused.', next: '', code: 'UNAUTHORIZED' });
+  mountRefusals({ log, button: trayButton(button), count: element(count), list: element(list), clear: element(clear), doc: fake(doc),
+    toast: message => { toasts.push(message); return shown(); } });
+  log.add({ id: 'op-1', label: 'Open “Files”', late: false, title: 'Refused.', next: '', code: 'UNAUTHORIZED' });
   assert.equal(button.hidden, false);
   assert.equal(attrs['aria-label'], '1 change refused: show which and why');
   clear.onclick();
@@ -223,7 +232,7 @@ test('a refusal its caller expects is not told: closing a window whose process i
   try {
     await submitShared([update('wm', 'closeWindow', { id: 'term' }), update('proc-tree/sh', 'signal', { pid: 'sh', signal: 'SIGKILL' })], { expected: denied });
   } catch (error) {
-    assert.equal(denied(error.message), true);
+    assert.equal(denied(/** @type {Error} */ (error).message), true);
     assert.equal(alreadyTold(error), false, 'not told, so a caller that rethrows it still reports it');
     await submitShared([update('wm', 'closeWindow', { id: 'term' })]);
     closed.push('term');

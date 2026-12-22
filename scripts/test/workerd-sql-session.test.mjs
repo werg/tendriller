@@ -126,12 +126,16 @@ async function serveInWorkerd(t, name, source) {
     await rm(entry, { force: true });
   }
   await writeFile(join(out, 'wasm-assets.json'), JSON.stringify([...wasm].sort()));
-  const host = new Miniflare({ ...convertV4MiniflareOptions(/** @type {any} */ ({ workers: [{ name, ...await packedEngineModules(out),
+  const host = new Miniflare({ ...convertV4MiniflareOptions(({ workers: [{ name, ...await packedEngineModules(out),
     compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }] })),
   resourceTmpPath: join(directory, 'tmp'), enableDevRegistry: false, logRequests: false });
   t.after(() => host.dispose());
   return { host, out };
 }
+
+/** What ENTRY's Worker answers with.
+ * @typedef {{ environment: { importMetaUrl: string | null, node: string }, error?: string, outcomes: string[], mainBeforePublishCount: number,
+ *   items: unknown[], bigNoteLen: number, ftsHits: string[], privateCasOk: boolean, branchedAccepted: boolean }} EntryReport */
 
 const SIGN_ONLY = install => `
 ${install ? "import './server/src/mldsa65.ts';" : ''}
@@ -145,9 +149,9 @@ export default {
 `;
 
 test('workerd signs only after the Worker installs the ML-DSA-65 module', { timeout: 120_000 }, async t => {
-  const /** @type {any} */ bare = await (await serveInWorkerd(t, 'mldsa-bare', SIGN_ONLY(false))).host.dispatchFetch('http://mldsa-bare/');
+  const bare = await (await serveInWorkerd(t, 'mldsa-bare', SIGN_ONLY(false))).host.dispatchFetch('http://mldsa-bare/');
   assert.equal(bare.status, 500);
-  assert.match((await bare.json()).error, /Wasm code generation disallowed/);
+  assert.match(/** @type {{ error: string }} */ (await bare.json()).error, /Wasm code generation disallowed/);
   const installed = await (await serveInWorkerd(t, 'mldsa-installed', SIGN_ONLY(true))).host.dispatchFetch('http://mldsa-installed/');
   assert.deepEqual({ status: installed.status, body: await installed.json() }, { status: 200, body: { signer: 'object' } });
 });
@@ -155,7 +159,7 @@ test('workerd signs only after the Worker installs the ML-DSA-65 module', { time
 test('a page-log SQL reducer session runs in workerd from the engine-style bundle', { timeout: 120_000 }, async t => {
   const { host, out } = await serveInWorkerd(t, 'workerd-sql', ENTRY);
   const response = await host.dispatchFetch('http://workerd-sql/');
-  const /** @type {any} */ body = await response.json();
+  const body = /** @type {EntryReport} */ (await response.json());
   // The conditions that broke it: workerd reports Node, and a bundled module has no URL.
   assert.deepEqual({ url: body.environment.importMetaUrl, node: typeof body.environment.node }, { url: null, node: 'string' });
   assert.equal(response.status, 200, body.error);

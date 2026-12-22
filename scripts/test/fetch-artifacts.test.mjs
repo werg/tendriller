@@ -35,7 +35,7 @@ test('fetches each artifact once into the cache by its SHA-256, and places it ve
 test('refuses a download whose SHA-256 differs from the manifest, and keeps nothing of it', async t => {
   const where = await setup(t);
   await assert.rejects(fetchArtifacts({ ...where, fetchImpl: serving(new TextEncoder().encode('tampered')) }),
-    (/** @type {any} */ error) => error.code === 'ARTIFACT_FETCH_FAILED' && /SHA-256/u.test(error.message));
+    (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.code === 'ARTIFACT_FETCH_FAILED' && /SHA-256/u.test(error.message));
   await assert.rejects(readFile(join(where.cache, `${sha}.tgz`)), { code: 'ENOENT' });
   await assert.rejects(readFile(join(where.target, entry.file)), { code: 'ENOENT' });
 });

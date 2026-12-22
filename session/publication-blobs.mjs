@@ -3,17 +3,28 @@
 // records remain verifiable and the page log's content (this device's store, else the
 // log service) still serves a retained blob's exact SHA-256 verified bytes.
 
+/** @typedef {import('./publication-blobs-types.mjs').PublicationFileDescriptor} PublicationFileDescriptor */
+/** @typedef {import('./publication-blobs-types.mjs').PublicationReleaseLike} PublicationReleaseLike */
+/** @typedef {import('./publication-blobs-types.mjs').PublicationTreeMirror} PublicationTreeMirror */
+/** @typedef {import('./publication-blobs-types.mjs').BlobCapableSession} BlobCapableSession */
+/** @typedef {import('./publication-blobs-types.mjs').RetainPublicationBlobsResult} RetainPublicationBlobsResult */
+/** @typedef {import('./publication-blobs-types.mjs').RecoverPublicationAssetOptions} RecoverPublicationAssetOptions */
+/** @typedef {import('./publication-blobs-types.mjs').RecoveredPublicationAsset} RecoveredPublicationAsset */
+/** @typedef {import('./publication-blobs-types.mjs').RecoveredPublicationFile} RecoveredPublicationFile */
+/** @typedef {import('./publication-blobs-types.mjs').RecoverPublicationResult} RecoverPublicationResult */
+/** @typedef {import('./publication-blobs-types.mjs').PinnableContentRef} PinnableContentRef */
+
 const HEX_SHA256 = /^[0-9a-f]{64}$/u;
 
-async function sha256Hex(bytes) {
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+async function sha256Hex(/** @type {Uint8Array} */ bytes) {
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
   let hex = '';
   for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
   return hex;
 }
 
 // A file's `hash` is the SHA-256 of its bytes (`@tendriller/core/publication`).
-const matchesHash = async (bytes, expectedHash) => (await sha256Hex(bytes)) === expectedHash;
+const matchesHash = async (/** @type {Uint8Array} */ bytes, /** @type {string} */ expectedHash) => (await sha256Hex(bytes)) === expectedHash;
 
 const CAS_REF = /^cas:sha256-([0-9a-f]{64})$/u;
 
@@ -21,8 +32,12 @@ const CAS_REF = /^cas:sha256-([0-9a-f]{64})$/u;
  * Each path's CAS blob ref in a release (`{ files, treeRoot }`): what the page log's content
  * addresses its bytes by. The tree node comes from the session's CAS (`session.cas`), else from
  * `mirror` (a `@chronolog/peer-session/mirror` client of the host's CAS mirror). Empty when unknown.
+ * @param {BlobCapableSession | null | undefined} session
+ * @param {PublicationReleaseLike} release
+ * @param {{ mirror?: PublicationTreeMirror }} [options]
+ * @returns {Promise<Map<string, string>>}
  */
-export async function releaseBlobRefs(session, release, /** @type {{ mirror?: any }} */ { mirror } = {}) {
+export async function releaseBlobRefs(session, release, { mirror } = {}) {
   const root = CAS_REF.exec(release?.treeRoot ?? '')?.[1];
   if (!root) return new Map();
   const { ContentAddressedStore, MemoryBytesStore, decodeTreeNode } = await import('@chronolog/peer-session/kernel');
@@ -40,6 +55,7 @@ export async function releaseBlobRefs(session, release, /** @type {{ mirror?: an
   catch { return new Map(); }
 }
 
+/** @param {PublicationFileDescriptor} file @param {unknown} bytes */
 async function verifyAsset(file, bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength !== file.size || !(await matchesHash(bytes, file.hash))) {
     throw Object.assign(new Error(`Publication asset verification failed for ${file.path ?? file.hash}`), {
@@ -48,6 +64,7 @@ async function verifyAsset(file, bytes) {
   }
 }
 
+/** @param {string} value */
 function decodeBase64(value) {
   if (typeof value !== 'string') throw new TypeError('Expected base64 string');
   if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(value, 'base64'));
@@ -55,6 +72,7 @@ function decodeBase64(value) {
   return Uint8Array.from(binary, ch => ch.charCodeAt(0));
 }
 
+/** @param {unknown} value */
 function toBytes(value) {
   if (value instanceof Uint8Array) return value;
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
@@ -63,6 +81,7 @@ function toBytes(value) {
   throw new TypeError('Expected Uint8Array, ArrayBuffer, or base64 string');
 }
 
+/** @param {PublicationFileDescriptor} file */
 function checkFile(file) {
   if (!file || typeof file !== 'object' || typeof file.hash !== 'string' || !HEX_SHA256.test(file.hash) ||
       !Number.isSafeInteger(file.size) || file.size < 0) {
@@ -73,8 +92,12 @@ function checkFile(file) {
 /**
  * Retain verified publication asset blobs as the page log's content (`session.content.put` +
  * `pin`), so historical versions stay recoverable if the host later prunes them.
+ * @param {BlobCapableSession | null | undefined} session
+ * @param {readonly { readonly hash: string, readonly bytes: Uint8Array | ArrayBuffer | string, readonly type?: string }[]} assets
+ * @param {{ pin?: boolean, signal?: AbortSignal }} [options]
+ * @returns {Promise<RetainPublicationBlobsResult>}
  */
-export async function retainPublicationBlobs(session, assets, /** @type {{ pin?: boolean, signal?: AbortSignal }} */ { pin = true, signal } = {}) {
+export async function retainPublicationBlobs(session, assets, { pin = true, signal } = {}) {
   if (typeof session?.content?.put !== 'function') {
     return { supported: false, retained: 0, skipped: Array.isArray(assets) ? assets.length : 0 };
   }
@@ -104,6 +127,10 @@ export async function retainPublicationBlobs(session, assets, /** @type {{ pin?:
   return { supported: true, retained, skipped };
 }
 
+/**
+ * @param {RecoverPublicationAssetOptions['fetchHost']} fetchHost
+ * @param {PublicationFileDescriptor} file @param {AbortSignal} [signal]
+ */
 async function resolveHostBytes(fetchHost, file, signal) {
   if (typeof fetchHost !== 'function') return null;
   const result = await fetchHost(file, { signal });
@@ -126,6 +153,10 @@ async function resolveHostBytes(fetchHost, file, signal) {
  * on 404/miss fall back to the page log's content by the file's CAS blob ref (`blob`, from the
  * release's treeRoot: `releaseBlobRefs`). Every byte returned is verified against the file's
  * SHA-256 `hash`.
+ * @param {BlobCapableSession | null | undefined} session
+ * @param {PublicationFileDescriptor} file
+ * @param {RecoverPublicationAssetOptions} [options]
+ * @returns {Promise<RecoveredPublicationAsset | null>}
  */
 export async function recoverPublicationAsset(session, file, options = {}) {
   checkFile(file);
@@ -166,6 +197,10 @@ export async function recoverPublicationAsset(session, file, options = {}) {
  * Recover every file of a release (`{ files, treeRoot }`), trying the host first and falling
  * back to the page log's content (addressed through `treeRoot`; pass the host's CAS `mirror`
  * when the tree node is not local) for files the host has pruned.
+ * @param {BlobCapableSession | null | undefined} session
+ * @param {PublicationReleaseLike} release
+ * @param {Omit<RecoverPublicationAssetOptions, 'blob'> & { readonly mirror?: PublicationTreeMirror }} [options]
+ * @returns {Promise<RecoverPublicationResult>}
  */
 export async function recoverPublication(session, release, options = {}) {
   const manifestFiles = release?.files;
@@ -179,7 +214,9 @@ export async function recoverPublication(session, release, options = {}) {
     if (!uniqueByHash.has(file.hash)) uniqueByHash.set(file.hash, file);
   }
 
+  /** @type {Map<string, RecoveredPublicationAsset>} */
   const recoveredByHash = new Map();
+  /** @type {PublicationFileDescriptor[]} */
   const missing = [];
   let fromHost = 0, fromPeers = 0;
 
@@ -223,18 +260,20 @@ export async function recoverPublication(session, release, options = {}) {
   };
 }
 
+/** @param {unknown} value @param {Map<string, PinnableContentRef>} out */
 function collectContentRefs(value, out, depth = 0) {
   if (depth > 8 || value === null || value === undefined || typeof value !== 'object') return;
   if (Array.isArray(value)) {
     for (const item of value) collectContentRefs(item, out, depth + 1);
     return;
   }
-  if (value.profile === 'authored-content-v1' && typeof value.id === 'string' && HEX_SHA256.test(value.id)) {
-    out.set(`priv:${value.id}`, value);
+  const { profile, id, hash } = /** @type {{ readonly profile?: unknown, readonly id?: unknown, readonly hash?: unknown }} */ (value);
+  if (profile === 'authored-content-v1' && typeof id === 'string' && HEX_SHA256.test(id)) {
+    out.set(`priv:${id}`, /** @type {PinnableContentRef} */ (value));
     return;
   }
-  if (value.profile === 'chronolog-blob-v2' && typeof value.hash === 'string' && HEX_SHA256.test(value.hash)) {
-    out.set(`pub:${value.hash}`, value);
+  if (profile === 'chronolog-blob-v2' && typeof hash === 'string' && HEX_SHA256.test(hash)) {
+    out.set(`pub:${hash}`, /** @type {PinnableContentRef} */ (value));
     return;
   }
   for (const v of Object.values(value)) collectContentRefs(v, out, depth + 1);
@@ -251,8 +290,11 @@ function collectContentRefs(value, out, depth = 0) {
  * exceed `maxBytes` the oldest pins are released (and `pruneCache` evicts them where the content
  * store offers it). Each scan fetches at most `maxRefsPerScan` new references and schedules a
  * follow-up scan for the rest.
+ * @param {BlobCapableSession | null | undefined} session
+ * @param {{ maxBytes?: number, maxRefsPerScan?: number, signal?: AbortSignal }} [options]
+ * @returns {Readonly<{ scanNow(): Promise<{ readonly pinned: number, readonly unpinned: number }>, close(): void }>}
  */
-export function attachAgentContentPinner(session, /** @type {{ maxBytes?: number, maxRefsPerScan?: number, signal?: AbortSignal }} */ {
+export function attachAgentContentPinner(session, {
   maxBytes = 128 * 1024 * 1024,
   maxRefsPerScan = 32,
   signal,
@@ -260,28 +302,36 @@ export function attachAgentContentPinner(session, /** @type {{ maxBytes?: number
   if (!session || typeof session.content?.get !== 'function' || typeof session.content?.pin !== 'function' || typeof session.readView !== 'function') {
     return Object.freeze({ scanNow: async () => ({ pinned: 0, unpinned: 0 }), close() {} });
   }
+  const content = /** @type {Pick<Required<NonNullable<BlobCapableSession['content']>>, 'get' | 'pin'> & NonNullable<BlobCapableSession['content']>} */ (session.content);
+  /** @type {Map<string, Map<string, PinnableContentRef>>} */
   const refsByTopic = new Map(); // topic -> Map<key, ref>
+  /** @type {Map<string, { ref: PinnableContentRef, bytes: number }>} */
   const pinned = new Map(); // key -> { ref, bytes }, insertion order = pin age
+  /** @type {Set<string>} */
   const unavailable = new Set(); // keys the log service could not supply; retried when back online
+  /** @type {Set<string>} */
   const evicted = new Set(); // keys released over budget; never re-pinned while referenced
   let pinnedBytes = 0;
+  /** @type {Set<string> | null} */
   let dirty = null; // null = every application topic
+  /** @typedef {{ readonly pinned: number, readonly unpinned: number }} ScanResult */
+  /** @type {Promise<ScanResult> | null} */
   let inFlight = null;
   let queued = false;
   let closed = false;
 
-  const referenced = key => { for (const refs of refsByTopic.values()) if (refs.has(key)) return true; return false; };
-  const unpin = async key => {
+  const referenced = (/** @type {string} */ key) => { for (const refs of refsByTopic.values()) if (refs.has(key)) return true; return false; };
+  const unpin = async (/** @type {string} */ key) => {
     const entry = pinned.get(key);
     if (!entry) return;
     pinned.delete(key);
     pinnedBytes -= entry.bytes;
-    if (typeof session.content.unpin === 'function') await session.content.unpin(entry.ref).catch(() => {});
+    if (typeof content.unpin === 'function') await content.unpin(entry.ref).catch(() => {});
   };
 
   const scan = async () => {
     let pinnedCount = 0, unpinnedCount = 0, remaining = false;
-    const view = await session.readView();
+    const view = await /** @type {Required<BlobCapableSession>} */ (session).readView();
     try {
       const topics = dirty === null ? [...view.topics] : [...dirty].filter(name => view.topics.includes(name));
       if (dirty === null) for (const name of [...refsByTopic.keys()]) if (!topics.includes(name)) refsByTopic.delete(name);
@@ -303,9 +353,9 @@ export function attachAgentContentPinner(session, /** @type {{ maxBytes?: number
         if (pinned.has(key) || unavailable.has(key) || evicted.has(key)) continue;
         if (processed >= maxRefsPerScan) { remaining = true; break outer; }
         processed++;
-        const bytes = await session.content.get(ref, { cache: true, ...(signal ? { signal } : {}) }).catch(() => null);
+        const bytes = await content.get(ref, { cache: true, ...(signal ? { signal } : {}) }).catch(() => null);
         if (bytes === null) { unavailable.add(key); continue; }
-        await session.content.pin(ref).catch(() => {});
+        await content.pin(ref).catch(() => {});
         pinned.set(key, { ref, bytes: bytes.byteLength });
         pinnedBytes += bytes.byteLength;
         pinnedCount++;
@@ -318,7 +368,7 @@ export function attachAgentContentPinner(session, /** @type {{ maxBytes?: number
         evicted.add(key);
         unpinnedCount++;
       }
-      if (typeof session.content.pruneCache === 'function') await session.content.pruneCache({ maxBytes }).catch(() => {});
+      await content.store?.pruneCache({ maxBytes }).catch(() => {});
     }
     if (remaining) queued = true;
     return { pinned: pinnedCount, unpinned: unpinnedCount };
@@ -327,7 +377,7 @@ export function attachAgentContentPinner(session, /** @type {{ maxBytes?: number
   // A scan requested while one runs resolves after one follow-up scan that starts
   // later, so its caller always observes state at least as new as its request.
   const idle = { pinned: 0, unpinned: 0 };
-  let followUp = null;
+  let /** @type {Promise<ScanResult> | null} */ followUp = null;
   const run = () => {
     inFlight = scan().catch(() => idle).finally(() => {
       inFlight = null;

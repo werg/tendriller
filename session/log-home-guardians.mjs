@@ -18,16 +18,57 @@ import { bytesToHex, deriveLogPrincipal, hexToBytes } from '@chronolog/peer-sess
 import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
 import { recoveryStatus, setGuardians } from './log-recovery.mjs';
 
+
+/** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
+/** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
+/** @typedef {import('./log-primitives.mjs').Caught} Caught */
+/**
+ * An invitation or a contact, as the host lists it to the Home's owner. Its keys are named once it
+ * accepted and published them.
+ * @typedef {object} GuardianContact
+ * @property {string} id
+ * @property {string} label
+ * @property {string | null} email
+ * @property {'invited' | 'accepted'} state
+ * @property {number} createdAt
+ * @property {number} expiresAt
+ * @property {number | null} acceptedAt
+ * @property {string} [publicKeyHex]
+ * @property {string} [wrapKeyHex]
+ */
+/**
+ * A Home this account guards, as the host reads it (`logId` null: unreachable).
+ * @typedef {object} GuardedHome
+ * @property {string} homeId
+ * @property {string | null} owner
+ * @property {number} acceptedAt
+ * @property {string | null} logId
+ * @property {boolean} [listed] Whether its log names this contact.
+ * @property {number | null} [pending] How many recovery requests its log holds.
+ */
+/**
+ * @typedef {object} GuardianOverview
+ * @property {readonly GuardianContact[]} contacts
+ * @property {readonly { readonly id: string, readonly from: string | null, readonly label: string, readonly createdAt: number, readonly expiresAt: number }[]} incoming
+ * @property {readonly GuardedHome[]} guarding
+ * @property {{ readonly publicKeyHex: string } | null} key
+ */
+/** @typedef {import('./log-home-guardians-types.mjs').GuardianAnswers} GuardianAnswers */
+/** @typedef {ReturnType<typeof homeGuardianRoutes>} HomeGuardianRoutes */
+
 /** The reserved `homeAccess` entry holding the guardian secret: its log id is SHA-256("tendriller/home-guardian/v1"). */
 export const HOME_GUARDIAN_ENTRY = '36edb4ddf7fe57c6a3afebc49219e834fab2ac0b8650ed5388219a5b0b33de10';
 export const HOME_GUARDIAN_PAGE = 'home-guardian';
 /** The HKDF `info` of an account's guardian key. */
 export const GUARDIAN_INFO = 'tendriller/guardian/v1';
 const HOME_ID = /^[a-z2-7]{12}$/u;
-const refused = (code, message) => Object.assign(new Error(message), { code });
-const wipe = identity => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(new Error(message), { code });
+const wipe = (/** @type {LogPrincipalIdentity} */ identity) => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
 
-/** The guardian identity a 32-byte secret (64 hex) derives; the caller wipes it. */
+/**
+ * The guardian identity a 32-byte secret (64 hex) derives; the caller wipes it.
+ * @param {string} secretHex
+ */
 export function guardianIdentity(secretHex) {
   const secret = hexToBytes(secretHex);
   try { return deriveLogPrincipal(secret, GUARDIAN_INFO); } finally { secret.fill(0); }
@@ -37,16 +78,22 @@ export function guardianIdentity(secretHex) {
  * The host's trusted-contact routes on Home's origin, as Home's Worker calls them:
  * `json(path, body?, method?)` reads (GET) or writes; `logUrl(homeId)` is a guarded Home's log for
  * `connectLogService`.
+ * @param {string | URL} base
  */
 export function homeGuardianRoutes(base, fetcher = globalThis.fetch) {
-  const doFetch = (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init });
-  const url = path => new URL(`_tendril/account/${path}`, base).href;
+  const doFetch = (/** @type {string} */ input, /** @type {RequestInit} */ init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init });
+  const url = (/** @type {string} */ path) => new URL(`_tendril/account/${path}`, base).href;
   return {
     fetch: doFetch,
-    logUrl: homeId => {
+    logUrl: (/** @type {string} */ homeId) => {
       if (!HOME_ID.test(homeId ?? '')) throw refused('HOME_GUARDIAN_HOME_INVALID', 'Unknown Home.');
       return url(`guarding/${homeId}/log`);
     },
+    /**
+     * @template {keyof GuardianAnswers} K
+     * @param {K} path @param {unknown} [body] @param {'GET' | 'POST' | 'PUT'} [method]
+     * @returns {Promise<GuardianAnswers[K]>}
+     */
     async json(path, body, method = body === undefined ? 'GET' : 'POST') {
       const response = await doFetch(url(path), body === undefined && method === 'GET' ? {} : {
         method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}),
@@ -62,10 +109,13 @@ export function homeGuardianRoutes(base, fetcher = globalThis.fetch) {
  * Home's trusted-contact methods (`homeGuardians.*` as the owner, `homeGuardian.*` as a contact).
  * `links()` is Home's access directory, `accessHolder()` refuses unless this device holds it,
  * `route` is `homeGuardianRoutes(base)` (null: no host, everything refuses).
+ * @param {LogApplicationSession} app
+ * @param {{ links: () => import('./log-home.mjs').HomeLinks, accessHolder: () => void, route: HomeGuardianRoutes | null }} options
  */
 export function homeGuardianExtensions(app, { links, accessHolder, route }) {
   const requireRoute = () => {
     if (!route) throw refused('HOME_GUARDIANS_UNAVAILABLE', 'Trusted contacts are not available here.');
+    return route;
   };
   /** This account's guardian identity: its secret made once in the access directory and its public keys published. */
   async function ownGuardian({ publish = false } = {}) {
@@ -90,24 +140,26 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
   }
 
   // --- The Homes this account guards: each one's log, opened as this account's guardian key ---
+  /** @type {Map<string, Promise<{ session: LogApplicationSession, identity: LogPrincipalIdentity, close: () => Promise<void> }>>} */
   const guarded = new Map();
   app.signal?.addEventListener('abort', () => { for (const open of guarded.values()) void open.then(g => g.close()).catch(() => {}); guarded.clear(); }, { once: true });
-  function guardedSession(home) {
-    requireRoute();
-    let open = guarded.get(home.homeId);
+  function guardedSession(/** @type {Pick<GuardedHome, 'homeId' | 'logId'>} */ { homeId, logId }) {
+    const guardedRoute = requireRoute();
+    if (!logId) throw refused('HOME_GUARDIAN_UNAVAILABLE', 'That Home cannot be reached right now. Try again later.');
+    let open = guarded.get(homeId);
     if (!open) {
       open = (async () => {
         const identity = await ownGuardian();
-        const host = connectLogService(route.logUrl(home.homeId), { fetch: route.fetch, signals: false });
+        const host = connectLogService(guardedRoute.logUrl(homeId), { fetch: guardedRoute.fetch, signals: false });
         try {
           // On this device's clock (the Home session's): the approval's author time is what the
           // recovery delay is measured against
-          const session = await LogApplicationSession.open({ genesis: await host.genesisOf(home.logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, now: () => app.session.nowMs() });
+          const session = await LogApplicationSession.open({ genesis: await host.genesisOf(logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, now: () => app.session.nowMs() });
           return { session, identity, close: async () => { await session.close().catch(() => {}); wipe(identity); } };
         } catch (error) { wipe(identity); throw error; }
       })();
-      open.catch(() => guarded.delete(home.homeId));
-      guarded.set(home.homeId, open);
+      open.catch(() => guarded.delete(homeId));
+      guarded.set(homeId, open);
     }
     return open;
   }
@@ -116,6 +168,7 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
    * host's word). The host names the Homes with a pending recovery request (`pending`); only those
    * are opened, so a contact of many Homes lists them in one request. A Home without one shows
    * whether its log names this contact as the host read it: nothing there to approve.
+   * @param {GuardedHome} home
    */
   async function guardedView(home) {
     if (!home.logId) return { ...home, listed: false, requests: [] };
@@ -132,15 +185,16 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
     })) : [];
     return { ...home, listed, ...(g ? { threshold: g.threshold, delayMs: g.delayMs } : {}), requests };
   }
-  const findGuarded = async homeId => {
-    const { guarding } = await route.json('guardians');
+  const findGuarded = async (/** @type {string} */ homeId) => {
+    const { guarding } = await requireRoute().json('guardians');
     const home = (guarding ?? []).find(h => h.homeId === homeId);
     if (!home) throw refused('HOME_GUARDIAN_NOT_CONTACT', 'You are not a trusted contact of that Home.');
     return home;
   };
 
   /** The accepted contacts with published keys, by contact id, from the host. */
-  const acceptedContacts = async () => (await route.json('guardians')).contacts.filter(c => c.state === 'accepted' && c.publicKeyHex && c.wrapKeyHex);
+  const acceptedContacts = async () => (await requireRoute().json('guardians')).contacts
+    .flatMap(({ publicKeyHex, wrapKeyHex, ...c }) => (c.state === 'accepted' && publicKeyHex && wrapKeyHex ? [{ ...c, publicKeyHex, wrapKeyHex }] : []));
 
   return {
     methods: {
@@ -150,26 +204,24 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
        * invitations addressed to this account and the Homes it guards (requests from their logs).
        */
       'homeGuardians.status': async ({ guarding = true } = {}) => {
-        requireRoute();
-        const data = await route.json('guardians');
+        const data = await requireRoute().json('guardians');
         const recovery = recoveryStatus(app);
         const onLog = new Set(recovery.guardians?.contacts.map(c => c.publicKey) ?? []);
         const contacts = (data.contacts ?? []).map(c => ({ ...c, onLog: Boolean(c.publicKeyHex && onLog.has(c.publicKeyHex)) }));
-        const homes = guarding ? await Promise.all((data.guarding ?? []).map(home => guardedView(home).catch(error => ({ ...home, listed: null, requests: [], error: error?.code ?? 'unreachable' })))) : data.guarding ?? [];
+        const homes = guarding ? await Promise.all((data.guarding ?? []).map(home => guardedView(home).catch(error => ({ ...home, listed: null, requests: [], error: /** @type {Caught} */ (error)?.code ?? 'unreachable' })))) : data.guarding ?? [];
         return { contacts, incoming: data.incoming ?? [], guarding: homes, recovery, helper: data.key ?? null };
       },
       /** Invite a contact (an email binds the invitation to that address); returns the link to share. */
-      'homeGuardians.invite': async ({ email = null, label = '' } = {}) => {
-        requireRoute();
-        return route.json('guardians/invite', { ...(email ? { email } : {}), ...(label ? { label } : {}) });
+      'homeGuardians.invite': async (/** @type {{ email?: string | null, label?: string }} */ { email = null, label = '' } = {}) => {
+        return requireRoute().json('guardians/invite', { ...(email ? { email } : {}), ...(label ? { label } : {}) });
       },
       /** Withdraw an invitation or drop a contact (Home's guardians change only with `homeGuardians.setup`). */
-      'homeGuardians.remove': async id => { requireRoute(); return route.json('guardians/remove', { id }); },
+      'homeGuardians.remove': async (/** @type {string} */ id) => { return requireRoute().json('guardians/remove', { id }); },
       /**
        * Name the accepted contacts `ids` (all accepted ones by default) as Home's guardians, any
        * `threshold` of them together (two of three by default), with `delayMs` (a day by default).
        * The recovered device gets this device's role (administrator for an owner) and the account.
-       * @param {{ ids?: any, threshold?: any, delayMs?: any }} [options]
+       * @param {{ ids?: readonly string[] | null, threshold?: number, delayMs?: number }} [options]
        */
       'homeGuardians.setup': async ({ ids = null, threshold, delayMs } = {}) => {
         requireRoute();
@@ -189,7 +241,7 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
         return recoveryStatus(app);
       },
       /** Cancel a recovery request: the defence against a request that is not the owner's (as `recovery.cancel`). */
-      'homeGuardians.cancel': async device => { await app.cancelRecovery(device); return recoveryStatus(app); },
+      'homeGuardians.cancel': async (/** @type {string} */ device) => { await app.cancelRecovery(device); return recoveryStatus(app); },
       /** Make (once) and publish this account's guardian key, so others can name it as a trusted contact. */
       'homeGuardian.ensure': async () => {
         requireRoute();
@@ -197,30 +249,30 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
         try { return { publicKeyHex: identity.publicKeyHex }; } finally { wipe(identity); }
       },
       /** Agree to be a trusted contact (an invitation by `id`, or a link's `token`). */
-      'homeGuardian.accept': async ({ id = null, token = null } = {}) => {
-        requireRoute();
+      'homeGuardian.accept': async (/** @type {{ id?: string | null, token?: string | null }} */ { id = null, token = null } = {}) => {
+        const contacts = requireRoute();
         wipe(await ownGuardian({ publish: true }));
-        return route.json('guardians/accept', { ...(id ? { id } : {}), ...(token ? { token } : {}) });
+        return contacts.json('guardians/accept', { ...(id ? { id } : {}), ...(token ? { token } : {}) });
       },
-      'homeGuardian.decline': async id => { requireRoute(); return route.json('guardians/decline', { id }); },
+      'homeGuardian.decline': async (/** @type {string} */ id) => { return requireRoute().json('guardians/decline', { id }); },
       /** Stop guarding a Home (its owner sees the contact gone and chooses again). */
-      'homeGuardian.leave': async homeId => { requireRoute(); return route.json('guardians/leave', { homeId }); },
+      'homeGuardian.leave': async (/** @type {string} */ homeId) => { return requireRoute().json('guardians/leave', { homeId }); },
       /**
        * Approve a recovery request on a Home this account guards, after comparing its match code
        * with the person: reseal this account's share to the requesting device. Refused before the
        * Home's delay has passed (`AUTHORITY_RECOVERY_DELAY`).
        */
-      'homeGuardian.approve': async (homeId, device) => {
+      'homeGuardian.approve': async (/** @type {string} */ homeId, /** @type {string} */ device) => {
         requireRoute();
         const { session, identity } = await guardedSession(await findGuarded(homeId));
         await session.approveRecovery(device, identity);
         return guardedView(await findGuarded(homeId));
       },
     },
-    access: {
+    access: /** @type {OwnerAccess} */ ({
       'homeGuardians.status': 'read', 'homeGuardians.invite': 'write', 'homeGuardians.remove': 'write', 'homeGuardians.setup': 'write',
       'homeGuardians.clear': 'write', 'homeGuardians.cancel': 'write',
       'homeGuardian.ensure': 'write', 'homeGuardian.accept': 'write', 'homeGuardian.decline': 'write', 'homeGuardian.leave': 'write', 'homeGuardian.approve': 'write',
-    },
+    }),
   };
 }

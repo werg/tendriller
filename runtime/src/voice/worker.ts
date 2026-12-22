@@ -4,14 +4,32 @@
 import { RUNTIME_FEATURES } from "../../resources.mjs";
 import { matchWakePhrase } from "./wakeword";
 
-declare const createCactus: (options: Record<string, unknown>) => Promise<any>;
+/** The members of the Emscripten engine this worker calls. */
+interface CactusEngine {
+  HEAPU8: Uint8Array;
+  _malloc(bytes: number): number;
+  _free(pointer: number): void;
+  _cactus_load(pointer: number, bytes: bigint): number;
+  _cactus_stream_transcribe_process?: unknown;
+  _cactus_stream_transcribe_stop?: unknown;
+  ccall(name: string, returns: "number", types: string[], args: unknown[]): number;
+  UTF8ToString(pointer: number): string;
+}
+declare const createCactus: (options: Record<string, unknown>) => Promise<CactusEngine>;
 
 const MODEL_CACHE_NAME = "tendril-models-v1";
 const LANGUAGES = new Set<string>(RUNTIME_FEATURES.speech.languages);
 
-let engine: any = null;
+let engine: CactusEngine | null = null;
 let busy = false;
-const scope = self as any;
+interface SpeechWorkerScope {
+  location?: { href: string };
+  caches?: CacheStorage;
+  postMessage(message: unknown): void;
+  importScripts(...urls: string[]): void;
+  onmessage: ((event: MessageEvent) => unknown) | null;
+}
+const scope = self as Window & typeof globalThis as SpeechWorkerScope;
 
 interface ActiveStream {
   sessionId: string;
@@ -158,23 +176,24 @@ function validateSamples(buffer: unknown, maxSeconds: number): Float32Array {
 }
 
 function runBatchTranscribe(samples: Float32Array, language: string): string {
+  const cactus = engine!; // loaded: requests are refused before that
   let pcmPtr = 0, outPtr = 0;
   try {
-    pcmPtr = engine._malloc(samples.byteLength);
-    outPtr = engine._malloc(65536);
+    pcmPtr = cactus._malloc(samples.byteLength);
+    outPtr = cactus._malloc(65536);
     if (!pcmPtr || !outPtr) throw new Error("Could not allocate transcription memory");
-    engine.HEAPU8.set(new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), pcmPtr);
-    const code = engine.ccall(
+    cactus.HEAPU8.set(new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), pcmPtr);
+    const code = cactus.ccall(
       "cactus_transcribe",
       "number",
       ["number", "number", "string", "string", "number", "number", "number"],
       [pcmPtr, samples.length, language, null, 0, outPtr, 65536],
     );
     if (code < 0) throw new Error("On-device speech recognition failed");
-    return String(JSON.parse(engine.UTF8ToString(outPtr)).text ?? "").trim().slice(0, 8192);
+    return String(JSON.parse(cactus.UTF8ToString(outPtr)).text ?? "").trim().slice(0, 8192);
   } finally {
-    if (pcmPtr) { engine.HEAPU8.fill(0, pcmPtr, pcmPtr + samples.byteLength); engine._free(pcmPtr); }
-    if (outPtr) { engine.HEAPU8.fill(0, outPtr, outPtr + 65536); engine._free(outPtr); }
+    if (pcmPtr) { cactus.HEAPU8.fill(0, pcmPtr, pcmPtr + samples.byteLength); cactus._free(pcmPtr); }
+    if (outPtr) { cactus.HEAPU8.fill(0, outPtr, outPtr + 65536); cactus._free(outPtr); }
     samples.fill(0);
   }
 }
@@ -187,18 +206,19 @@ function hasNativeStreaming(): boolean {
 
 function stopNativeStreamSafe(): string {
   if (!hasNativeStreaming()) return "";
+  const cactus = engine!; // loaded: requests are refused before that
   let outPtr = 0;
   try {
-    outPtr = engine._malloc(65536);
+    outPtr = cactus._malloc(65536);
     if (!outPtr) return "";
-    const code = engine.ccall("cactus_stream_transcribe_stop", "number", ["number", "number"], [outPtr, 65536]);
+    const code = cactus.ccall("cactus_stream_transcribe_stop", "number", ["number", "number"], [outPtr, 65536]);
     if (code < 0) return "";
-    const parsed = JSON.parse(engine.UTF8ToString(outPtr));
+    const parsed = JSON.parse(cactus.UTF8ToString(outPtr));
     return String(parsed?.text ?? "").trim();
   } catch {
     return "";
   } finally {
-    if (outPtr) { engine.HEAPU8.fill(0, outPtr, outPtr + 65536); engine._free(outPtr); }
+    if (outPtr) { cactus.HEAPU8.fill(0, outPtr, outPtr + 65536); cactus._free(outPtr); }
   }
 }
 

@@ -8,8 +8,11 @@ import { unpackTarGz } from '@tendriller/core/archive';
 import { CLI_PLATFORMS } from '@tendriller/core/onboarding';
 import { readWorkspaceReleaseChannel } from './release-channels.mjs';
 
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const failure = (code, message, exit = 1) => Object.assign(new Error(message), { code, exit });
+/** @typedef {NonNullable<ReturnType<typeof import('@chronolog/peer-session').parseReleaseChannelEntry>> & { executable?: unknown }} ChannelEntry the parser keeps the fields it does not know */
+/** @typedef {import('./release-channels.mjs').CutStore} CutStore */
+
+const sha256 = (/** @type {Uint8Array} */ bytes) => createHash('sha256').update(bytes).digest('hex');
+const failure = (/** @type {string} */ code, /** @type {string} */ message, exit = 1) => Object.assign(new Error(message), { code, exit });
 /** The release assets are well under this (the release bounds each executable asset at 64 MiB compressed). */
 const MAX_ASSET_BYTES = 128 * 1024 * 1024;
 const RELEASE_CHANNELS = new Set(['dev', 'staging', 'production']);
@@ -26,6 +29,7 @@ export function normalizeReleaseChannel(raw = 'production') {
   return name;
 }
 
+/** @param {ChannelEntry | null} entry @param {{ service: string | undefined, platform: string, channel: string }} target */
 function resolveChannelEntry(entry, { service, platform, channel }) {
   if (!entry || typeof entry !== 'object') {
     throw failure('upgrade_binary_unavailable', `No release-channel entry for shell/tendril-cli/${platform} on channel/${channel}.`);
@@ -36,7 +40,7 @@ function resolveChannelEntry(entry, { service, platform, channel }) {
   const expectedSha256 = typeof entry.sha256 === 'string' && /^[a-f0-9]{64}$/iu.test(entry.sha256)
     ? entry.sha256.toLowerCase()
     : null;
-  const urls = (Array.isArray(entry.urls) ? entry.urls : []).filter(url => {
+  const urls = (Array.isArray(entry.urls) ? entry.urls : []).filter((/** @type {string} */ url) => {
     try { return ['http:', 'https:'].includes(new URL(url).protocol); }
     catch { return false; }
   });
@@ -52,15 +56,16 @@ function resolveChannelEntry(entry, { service, platform, channel }) {
     expectedSha256,
     asset,
     urls,
-    executable: typeof entry.executable === 'string' && entry.executable ? entry.executable : CLI_PLATFORMS[platform],
+    executable: typeof entry.executable === 'string' && entry.executable ? entry.executable : CLI_PLATFORMS[/** @type {keyof typeof CLI_PLATFORMS} checked by the caller */ (platform)],
   };
 }
 
 /**
  * Resolve a platform release from a pinned release log.
- * @param {any} service
- * @param {any} platform
- * @param {{ channel?: any, releaseSource?: any, workspace?: any, store?: any, fetcher?: any, signal?: AbortSignal }} [options]
+ * @param {string | undefined} service
+ * @param {string} platform
+ * @param {{ channel?: string, releaseSource?: import('./release-channels.mjs').ReleaseChannelSource | null, workspace?: import('./release-channels.mjs').ChannelWorkspace | null,
+ *   store?: CutStore, fetcher?: typeof fetch, signal?: AbortSignal }} [options]
  */
 export async function binaryReleaseFor(service, platform, { channel, releaseSource = null, workspace, store, fetcher = globalThis.fetch, signal } = {}) {
   if (!Object.hasOwn(CLI_PLATFORMS, platform)) throw failure('upgrade_binary_platform', `There is no tendril binary for ${platform}.`);
@@ -75,7 +80,7 @@ export async function binaryReleaseFor(service, platform, { channel, releaseSour
   const viewName = `channel/${normalizedChannel}`;
   const snapshot = await readWorkspaceReleaseChannel({ ...releaseSource, viewName, authPolicy: 'quorum' },
     { workspace, keys: [key], fetcher, signal, store }).catch(error => {
-    throw failure('upgrade_binary_unverified', `Could not verify ${viewName} from the configured release log (${error.message}).`);
+    throw failure('upgrade_binary_unverified', `Could not verify ${viewName} from the configured release log (${/** @type {{ message?: string }} */ (error).message}).`);
   });
   if (snapshot.lastError || snapshot.staleChannel) throw failure('upgrade_binary_unverified', `Could not verify a current cut for ${viewName}.`);
   if (snapshot.cut.auth.kind !== 'quorum') {
@@ -88,7 +93,7 @@ export async function binaryReleaseFor(service, platform, { channel, releaseSour
   return resolveChannelEntry(entry, { service, platform, channel: normalizedChannel });
 }
 
-export async function downloadReleaseAsset(fetcher, url, signal, what, kind = 'binary') {
+export async function downloadReleaseAsset(/** @type {typeof fetch} */ fetcher, /** @type {string} */ url, /** @type {AbortSignal | undefined} */ signal, /** @type {string} */ what, kind = 'binary') {
   const response = await fetcher(url, { redirect: 'follow', signal });
   if (!response.ok) throw failure(`upgrade_${kind}_download_failed`, `Could not download ${what} from ${url} (HTTP ${response.status}).`);
   const length = Number(response.headers?.get?.('content-length') ?? 0);
@@ -107,7 +112,8 @@ export async function downloadReleaseAsset(fetcher, url, signal, what, kind = 'b
  * Replace `executable` (this binary) with the release-channel binary for `platform`. `check`
  * reports without changing anything. Returns `{ upgraded, current, version, channel, path, service, sha256 }`.
  * Any archive whose SHA-256 differs from the channel entry, or that holds no executable, changes nothing and throws.
- * @param {{ service?: any, executable?: any, platform?: string, channel?: any, releaseSource?: any, workspace?: any, store?: any, check?: boolean, fetcher?: any, signal?: AbortSignal }} [options]
+ * @param {{ service?: string, executable?: string, platform?: string, channel?: string, releaseSource?: import('./release-channels.mjs').ReleaseChannelSource | null,
+ *   workspace?: import('./release-channels.mjs').ChannelWorkspace | null, store?: CutStore, check?: boolean, fetcher?: typeof fetch, signal?: AbortSignal }} [options]
  */
 export async function upgradeBinary({ service, executable = process.execPath, platform = `${process.platform}-${process.arch}`,
   channel, releaseSource = null, workspace, store, check = false, fetcher = globalThis.fetch, signal } = {}) {
@@ -160,8 +166,9 @@ export async function upgradeBinary({ service, executable = process.execPath, pl
   } catch (error) {
     try { if (aside) await rename(aside, executable); }
     finally { await rm(staged, { force: true }).catch(() => {}); }
-    if (error?.code === 'EACCES' || error?.code === 'EPERM') {
-      throw failure('upgrade_binary_permission', `Cannot replace ${executable} (${error.code}). Rerun the install command for this service, or run tendril upgrade as the user who installed it.`);
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw failure('upgrade_binary_permission', `Cannot replace ${executable} (${code}). Rerun the install command for this service, or run tendril upgrade as the user who installed it.`);
     }
     throw error;
   }

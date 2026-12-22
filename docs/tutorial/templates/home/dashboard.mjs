@@ -18,35 +18,170 @@ const loadHomeRecovery = () => import('@tendriller/kit/helpers/home-recovery');
 const loadDiagnosticsPanel = () => import('@tendriller/kit/helpers/diagnostics-panel');
 const loadUpstreamUpgrade = () => import('@tendriller/kit/helpers/upstream-upgrade');
 
+// What the account and team APIs answer (server/src/home-account-api.ts), as far as Home reads it.
+/**
+ * @typedef {object} PageSummary A page's own summary; missing when the page was unreachable.
+ * @property {string} [name]
+ * @property {string} [subdomain]
+ * @property {boolean} [subdomain_paused]
+ * @property {boolean} [subdomain_semantic]
+ * @property {string} [bare_url]
+ * @property {string} [page_url]
+ * @property {string} [open_url]
+ * @property {string} [fallback_bare_url]
+ * @property {string} [fallback_page_url]
+ * @property {string} [icon_url]
+ * @property {string} [visibility]
+ * @property {boolean} [open_writers]
+ * @property {boolean} [open_readers]
+ * @property {number} [version]
+ * @property {number} [agents]
+ * @property {number} [bytes]
+ * @property {boolean} [paranoid]
+ * @property {{ hasUpdate?: boolean, paranoid?: boolean, latestVersion?: string, latestRev?: number | null }} [upstream]
+ * @property {boolean} [held]
+ * @property {number} [guests_waiting]
+ * @property {string} [log_id]
+ * @property {{ id?: string }} [application]
+ * @property {{ summary?: string }} [last_activity]
+ */
+/**
+ * @typedef {object} AccountPage
+ * @property {string} id
+ * @property {string} [name]
+ * @property {string} [slug]
+ * @property {PageSummary | null} [summary]
+ * @property {boolean | number} [pinned]
+ * @property {string} [lifetime]
+ * @property {number} [expires_at]
+ * @property {string} [lifecycle]
+ * @property {string} [state]
+ * @property {number} [bytes]
+ * @property {string[]} [grants]
+ * @property {number} [last_active_at]
+ * @property {number} [created_at]
+ */
+/** @typedef {{ slug: string, name: string, role?: string, my_role?: string, description?: string | null, home_log_id?: string | null, home_tendril_id?: string | null, home_open_url?: string | null, directory_url: string, member_count?: number }} Team */
+/** @typedef {{ account_id: string, email?: string | null, role: string, joined_at: number }} Member */
+/** @typedef {{ id: string, expected_email?: string | null, label?: string | null, role: string, expires_at: number }} Invite */
+/** @typedef {{ path: string, tendril_id: string, name?: string | null, kind: string, open_url: string, directory_url: string }} Route A `/@team/path` shortcut. */
+/** @typedef {{ id: string, name?: string | null, bare_url?: string, open_url?: string, is_home?: boolean, last_active_at?: number }} TeamPage */
+/** @typedef {{ team?: Team, members?: Member[], invites?: Invite[], routes?: Route[], pages?: TeamPage[] }} TeamDetail */
+/** @typedef {{ id: string, handle: string, bio?: string | null, delegation?: string | null, grants: number, created_at?: number }} Agent */
+/** @typedef {{ activePages?: number | null, storageBytes?: number | null, agents?: number | null, mcpCallsPerMonth?: number | null }} Limits */
+/** @typedef {{ activePages?: { used: number }, storageBytes?: number, activeStorageBytes?: number, archivedStorageBytes?: number, agents?: number, mcpCalls?: number }} Usage */
+/**
+ * @typedef {object} Account
+ * @property {string} id
+ * @property {string | null} [accessMode]
+ * @property {string | null} [email]
+ * @property {string} planName
+ * @property {string} [planId]
+ * @property {boolean} [unlimitedHost]
+ * @property {boolean} [inGracePeriod]
+ * @property {number | null} [graceUntil]
+ * @property {boolean} [defaultParanoid]
+ * @property {boolean} [autoDeleteArchived]
+ * @property {boolean} [subdomainAllowed]
+ * @property {number} [subdomainUsed]
+ * @property {number | null} [subdomainLimit]
+ * @property {string[]} [linkedProviders]
+ * @property {{ github?: boolean, google?: boolean }} [providersConfigured]
+ * @property {Limits} [limits]
+ * @property {Usage} [usage]
+ */
+/**
+ * @typedef {object} Billing
+ * @property {boolean} [checkoutLive]
+ * @property {boolean} [portalLive]
+ * @property {boolean} [unlimitedHost]
+ * @property {boolean} [serviceUnlimited]
+ * @property {string} [billingPlan]
+ * @property {{ allowed?: boolean, enabled?: boolean, spendCapCents?: number | null, overageCents?: number }} [payg]
+ */
+/**
+ * @typedef {object} AccountOverview `account/overview`.
+ * @property {string} [serviceOrigin]
+ * @property {string} [pageBaseDomain]
+ * @property {Account} account
+ * @property {Billing | null} [billing]
+ * @property {{ severity?: string, title?: string, summary?: string, body?: string, docs_url?: string }[]} [broadcasts]
+ * @property {{ kind: string, tendril_id?: string | null, reason?: string, created_at: number }[]} [notices]
+ * @property {{ page_id: string, name?: string | null, url: string, kind: string, count: number, updated_at: number }[]} [attention]
+ * @property {{ label: string, action: string, description?: string, reviewUrl: string }[]} [pendingActions]
+ * @property {{ account?: { id: string } | null, orgs?: { scope: string, display_name?: string, bare_url: string }[] }} [homes]
+ * @property {Team[]} [teams]
+ * @property {{ scope: string, display_name?: string, can_manage?: boolean }[]} [verifiedOrgs]
+ * @property {AccountPage[]} [pages]
+ * @property {number} [pagesTotal]
+ * @property {string | null} [pagesNextCursor]
+ * @property {AccountPage[]} [archived]
+ * @property {number} [archivedTotal]
+ * @property {string | null} [archivedNextCursor]
+ * @property {(AccountPage & { open_url?: string })[]} [shared]
+ * @property {Agent[]} [agents]
+ * @property {Record<string, string[]>} [grants]
+ * @property {string} [starterPrompt]
+ */
+/**
+ * @typedef {object} DomainsData `account/domains`.
+ * @property {{ subdomain: string, tendril_id: string, bare_url: string }[]} [subdomains]
+ * @property {{ limit?: number | null }} [subdomain_quota]
+ * @property {{ hostname: string, tendril_id: string, status: string, verification_txt_name: string, verification_txt_value: string }[]} [domains]
+ * @property {boolean} [custom_domain_allowed]
+ * @property {string} [fallback_origin]
+ */
+/**
+ * @typedef {object} ConnectionsData `account/connections`.
+ * @property {{ label?: string, page_id: string, handle: string, client_id: string }[]} [mcpPages]
+ * @property {{ connections?: { id: string, provider?: string, label?: string }[] }} [external]
+ * @property {{ id: string, clientId: string, scope?: string, delegation?: string, active?: boolean }[]} [oauthClients]
+ */
+
+/** A link as Home's `directory` query answers it (./domain.mjs). @typedef {{ id: string, slug: string, title: string, url: string, origin: string, log_id: string, folder: string, notes: string, pinned: number, updated_at: number }} DirectoryLink */
+/** One card of the page list: a directory link, an account or team page, or both. @typedef {DirectoryLink & { openUrl: string, encryptedLink: DirectoryLink | null, accountPage: AccountPage | null, isCurrentHome: boolean }} MergedPage */
+/** A template's `template.json`, with its name as the collection's `id`. @typedef {{ id: string, name: string, title?: string, description?: string, icon?: string, tags?: string[], version?: string | number, choose?: string[] }} Template */
+/** @typedef {Awaited<ReturnType<typeof openHome>>} OpenHome */
+/** @typedef {Parameters<Parameters<typeof observeAdmission>[1]>[0]} AdmissionState */
+/** @typedef {typeof import('@tendriller/kit/helpers/diagnostics-panel')} DiagnosticsModule */
+
+/** @param {unknown} error */
+const messageOf = error => /** @type {{ message?: string } | null | undefined} */ (error)?.message;
+/** @param {unknown} error */
+const codeOf = error => /** @type {{ code?: string } | null | undefined} */ (error)?.code;
+
 adoptDesign(document);
 
-let session = null;
+let session = /** @type {OpenHome['session'] | null} */ (null);
 let responder = null;
-let configuration = null;
-let pageStorage = null;
+let configuration = /** @type {OpenHome['configuration'] | null} */ (null);
+let pageStorage = /** @type {OpenHome['pageStorage'] | null} */ (null);
 let scopeParam = 'account';
-let admissionState = null;
-let cachedLinks = [];
-let cachedFolders = [];
-let cachedTemplates = [];
-let enrolledChildren = [];
-let accountOverview = null;
-let teamOverview = null;
-let billingData = null;
-let domainsData = null;
-let connectionsData = null;
-let mergedPages = [];
+let admissionState = /** @type {AdmissionState | null} */ (null);
+let cachedLinks = /** @type {DirectoryLink[]} */ ([]);
+let cachedFolders = /** @type {string[]} */ ([]);
+let cachedTemplates = /** @type {Template[]} */ ([]);
+let enrolledChildren = /** @type {{ logId: string, pageId: string, origin: string }[]} */ ([]);
+let accountOverview = /** @type {AccountOverview | null} */ (null);
+let teamOverview = /** @type {TeamDetail | null} */ (null);
+let billingData = /** @type {Billing | null} */ (null);
+let domainsData = /** @type {DomainsData | null} */ (null);
+let connectionsData = /** @type {ConnectionsData | null} */ (null);
+let mergedPages = /** @type {MergedPage[]} */ ([]);
 let activeTab = 'pages';
-let activePagesCursor = null;
-let archivedPagesCursor = null;
-let upstreamBanner = null;
+let activePagesCursor = /** @type {string | null} */ (null);
+let archivedPagesCursor = /** @type {string | null} */ (null);
+let upstreamBanner = /** @type {ReturnType<typeof import('@tendriller/kit/helpers/upstream-upgrade').mountUpstreamUpdateBanner> | null} */ (null);
 
 // Eagerly mounted Devices & Access and Native Authority hosts so #invite=, #admit=, and
 // controller governance stay neatly inside systemSheet instead of appending raw cards to body.
 const eagerDevicesHost = el('div');
-let latestDiagnosticsStatus = null;
-let activeDiagnosticsHandle = null;
+let latestDiagnosticsStatus = /** @type {import('@tendriller/core/page-session').PageStatus | null} */ (null);
+let activeDiagnosticsHandle = /** @type {ReturnType<DiagnosticsModule['mountDiagnosticsPanel']> | null} */ (null);
+/** @param {import('@tendriller/core/page-session').PageStatus} status */
+const diagnosticsPatch = ({ phase, canAuthor, connectedPeers }) => ({ localOwnerStatus: 'open', sessionStatus: { phase, canAuthor, connectedPeers } });
 
+/** @param {unknown} n */
 function fmtBytes(n) {
   const v = Number(n) || 0;
   if (v < 1024) return `${v} B`;
@@ -55,16 +190,19 @@ function fmtBytes(n) {
   return `${(v / 1073741824).toFixed(2)} GB`;
 }
 
+/** @param {unknown} cents */
 function fmtDollars(cents) {
   return `$${((Number(cents) || 0) / 100).toFixed(2)}`;
 }
 
+/** @param {unknown} subdomain @param {unknown} tendrilId */
 function isSemanticPageSubdomain(subdomain, tendrilId) {
   if (typeof subdomain !== 'string' || typeof tendrilId !== 'string' || !/^[a-z2-7]{12}$/u.test(tendrilId)) return false;
   const suffix = `-${tendrilId.slice(0, 4)}`;
   return subdomain.endsWith(suffix) && subdomain.length >= suffix.length + 2;
 }
 
+/** @param {AccountPage | null | undefined} accountPage */
 function isSubdomainPaused(accountPage) {
   const s = accountPage?.summary;
   if (!s?.subdomain) return false;
@@ -73,6 +211,7 @@ function isSubdomainPaused(accountPage) {
   return accountOverview?.account?.subdomainAllowed === false;
 }
 
+/** @param {AccountPage | null | undefined} accountPage @param {string} [fallbackUrl] */
 function effectivePageUrl(accountPage, fallbackUrl = '') {
   const s = accountPage?.summary;
   if (!s) return fallbackUrl;
@@ -82,6 +221,7 @@ function effectivePageUrl(accountPage, fallbackUrl = '') {
   return s.bare_url || s.page_url || fallbackUrl;
 }
 
+/** @param {AccountPage | null | undefined} accountPage @param {string} [fallbackUrl] */
 function effectiveOpenUrl(accountPage, fallbackUrl = '') {
   const s = accountPage?.summary;
   if (!s) return fallbackUrl;
@@ -91,6 +231,7 @@ function effectiveOpenUrl(accountPage, fallbackUrl = '') {
   return s.open_url || s.bare_url || s.page_url || fallbackUrl;
 }
 
+/** @param {MergedPage} item */
 function openPageDirect(item) {
   const dest = item.openUrl || item.url;
   if (!dest || dest === '#') {
@@ -106,6 +247,7 @@ function openPageDirect(item) {
   }
 }
 
+/** @param {string | null} [value] */
 function serviceOriginUrl(value = accountOverview?.serviceOrigin || configuration?.serviceOrigin) {
   const raw = String(value || '').trim().replace(/\/+$/u, '');
   if (!raw) return '';
@@ -119,17 +261,19 @@ const AVATAR_PALETTE = [
   ['#1f8c5e', '#145c3f'], ['#e07a45', '#b4542a'], ['#3a7bd5', '#24569e'], ['#8b5cf6', '#6334c9'],
   ['#d4a017', '#9c7208'], ['#d6456b', '#a12a4b'], ['#0f9fa6', '#0a6f74'], ['#5b6b2f', '#3c4a1a'],
 ];
+/** @param {MergedPage} item @returns {HTMLElement | SVGSVGElement} */
 function pageCardFallback(item) {
   if (item.isCurrentHome) return icon('home');
   const seed = String(item.id || item.title || 'T');
   let h = 0;
-  for (const ch of seed) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  for (const ch of seed) h = (h * 31 + /** @type {number} */ (ch.codePointAt(0))) >>> 0;
   const [a, b] = AVATAR_PALETTE[h % AVATAR_PALETTE.length];
   const letter = ([...String(item.title || 'T').trim()][0] || 'T').toUpperCase();
   return el('span.home-avatar', { style: `--av1:${a};--av2:${b}` }, letter);
 }
 // Account icon URLs are service-root capabilities. Resolve them against the service,
 // since Home runs on its own page origin; never interpret an image URL as an emoji.
+/** @param {MergedPage} item */
 function pageCardIcon(item) {
   if (item.isCurrentHome) return icon('home');
   const raw = item.accountPage?.summary?.icon_url;
@@ -145,10 +289,11 @@ function pageCardIcon(item) {
     height: 32,
     loading: 'lazy',
     referrerpolicy: 'no-referrer',
-    onerror: event => event.currentTarget.replaceWith(pageCardFallback(item)),
+    onerror: event => /** @type {HTMLElement} */ (event.currentTarget).replaceWith(pageCardFallback(item)),
   });
 }
 
+/** @param {Parameters<typeof icon>[0]} [fallback] @param {number} [size] */
 function brandIconNode(fallback = 'home', size = 34) {
   const src = document.querySelector('link[rel="icon"]')?.getAttribute('href');
   if (!src) return icon(fallback);
@@ -157,7 +302,7 @@ function brandIconNode(fallback = 'home', size = 34) {
     alt: '',
     width: size,
     height: size,
-    onerror: event => event.currentTarget.replaceWith(icon(fallback)),
+    onerror: event => /** @type {HTMLElement} */ (event.currentTarget).replaceWith(icon(fallback)),
   });
 }
 
@@ -206,8 +351,9 @@ function syncThemeToggle() {
 syncThemeToggle();
 themeMq?.addEventListener?.('change', () => { if (!document.documentElement.dataset.theme) syncThemeToggle(); });
 
+/** @param {string} origin */
 function buildShellMenu(origin) {
-  /** @type {Array<string | Record<string, any>>} */
+  /** @type {import('@tendriller/kit/ui/design').MenuItem[]} */
   const items = [
     { section: 'This Home' },
     { label: 'Devices & access', hint: 'Invite people, add your phone, passkeys', icon: 'devices', run: () => systemSheet.open('devices') },
@@ -244,7 +390,7 @@ const shell = mountAppShell(document.body, {
 // pre-JS #boot placeholder immediately so the two never stack on screen.
 document.getElementById('boot')?.remove();
 
-const systemTitles = { devices: 'Devices & access', access: 'Access to connected pages', governance: 'Approvals for access changes', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' };
+const systemTitles = /** @type {Record<string, string>} */ ({ devices: 'Devices & access', access: 'Access to connected pages', governance: 'Approvals for access changes', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' });
 const systemSheet = mountSheet({
   path: '/system',
   title: id => systemTitles[id] || 'Home settings',
@@ -261,7 +407,8 @@ const systemSheet = mountSheet({
     }
     if (id === 'access') {
       // Each of the account's pages, managed as the page's Home keyring (homePages.*)
-      const handle = mountConnectedPageAccess(session, { root: body, pages: connectedPages, onApprove: request => approveHomeDevice(session, request) });
+      const opened = session;
+      const handle = mountConnectedPageAccess(opened, { root: body, pages: connectedPages, onApprove: (/** @type {Parameters<typeof approveHomeDevice>[1]} */ request) => approveHomeDevice(opened, request) });
       return () => handle.close();
     }
     if (id === 'governance') {
@@ -269,19 +416,19 @@ const systemSheet = mountSheet({
       return () => handle.close();
     }
     if (id === 'forks') {
-      const handle = mountPageForks({ root: body, session, configuration });
+      const handle = mountPageForks({ root: body, session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
       return () => handle?.close?.();
     }
     if (id === 'diagnostics') {
       let closed = false;
-      let handle = null;
+      let handle = /** @type {typeof activeDiagnosticsHandle} */ (null);
       body.append(el('p.ds-muted', 'Loading diagnostics…'));
       void loadDiagnosticsPanel().then(({ mountDiagnosticsPanel }) => {
         if (closed) return;
         body.replaceChildren();
         handle = mountDiagnosticsPanel(body);
         activeDiagnosticsHandle = handle;
-        if (latestDiagnosticsStatus) handle.update(latestDiagnosticsStatus);
+        if (latestDiagnosticsStatus) handle.update(diagnosticsPatch(latestDiagnosticsStatus));
       }).catch(() => {});
       return () => {
         closed = true;
@@ -313,12 +460,12 @@ const pageSheet = mountSheet({
         onclick: async () => {
           keepBtn.disabled = true;
           try {
-            await accountPost('./_tendril/account/pages/bulk', { action: 'keep', ids: [item.accountPage.id] });
+            await accountPost('./_tendril/account/pages/bulk', { action: 'keep', ids: [/** @type {AccountPage} */ (item.accountPage).id] });
             toast(`Kept “${item.title}” permanently`);
             await refreshAccountOverview();
             pageSheet.close();
           } catch (err) {
-            toast(err?.message || 'Could not keep page', { tone: 'danger' });
+            toast(messageOf(err) || 'Could not keep page', { tone: 'danger' });
             keepBtn.disabled = false;
           }
         },
@@ -336,19 +483,19 @@ const pageSheet = mountSheet({
         type: 'button',
         dataset: { action: 'start-over' },
         onclick: async () => {
-          if (!(await confirmInPlace(startOverBtn, {
+          if (!(await confirmInPlace(/** @type {HTMLElement} */ (startOverBtn), {
             message: `Start “${item.title}” over with a new, empty log? Its old data is gone unless a device or agent that kept this page comes back, and once you start over it can no longer be put back as this page's log (such a device keeps its own copy).`,
             confirmLabel: 'Start over', cancelLabel: 'Keep waiting',
           }))) return;
           startOverBtn.disabled = true;
           try {
-            const { results } = await accountPost('./_tendril/account/pages/bulk', { action: 'start_over', ids: [item.accountPage.id] });
+            const { results } = await accountPost('./_tendril/account/pages/bulk', { action: 'start_over', ids: [/** @type {AccountPage} */ (item.accountPage).id] });
             if (results?.[0]?.ok === false) throw new Error(results[0].error?.message || 'Could not start the page over');
             toast(`“${item.title}” starts over with a new log the next time you open it`);
             await refreshAccountOverview();
             pageSheet.close();
           } catch (err) {
-            toast(err?.message || 'Could not start the page over', { tone: 'danger' });
+            toast(messageOf(err) || 'Could not start the page over', { tone: 'danger' });
             startOverBtn.disabled = false;
           }
         },
@@ -390,7 +537,7 @@ const pageSheet = mountSheet({
         ],
         async onSubmit(values) {
           const linkId = item.encryptedLink?.id || item.accountPage?.id || item.id;
-          await session.command('upsertLink', {
+          await /** @type {OpenHome['session']} */ (session).command('upsertLink', {
             id: linkId,
             slug: item.slug || '',
             title: String(values.title).trim(),
@@ -423,7 +570,7 @@ const pageSheet = mountSheet({
         item.accountPage.pinned ? 'Pinned' : null,
       ].filter(Boolean);
       stack.append(el('div.sheet-kv', el('small', 'Page status'), el('strong', metaBits.join(' · ') || 'Active')));
-      if (s?.guests_waiting > 0) {
+      if (s?.guests_waiting && s.guests_waiting > 0) {
         stack.append(el('div.sheet-kv',
           el('small', 'Pending requests'),
           el('p', { style: 'margin:0' }, `${s.guests_waiting} ${s.guests_waiting === 1 ? 'person is' : 'people are'} waiting for approval.`),
@@ -472,7 +619,7 @@ const pageSheet = mountSheet({
                 await refreshAccountOverview();
               } catch (err) {
                 cb.checked = !cb.checked;
-                toast(err?.message || 'Could not update agent access', { tone: 'danger' });
+                toast(messageOf(err) || 'Could not update agent access', { tone: 'danger' });
               } finally { cb.disabled = false; }
             },
           });
@@ -509,22 +656,22 @@ const pageSheet = mountSheet({
             if (domainsData) void refreshDomainsData();
             pageSheet.close();
           } catch (err) {
-            subStatus.textContent = err?.message || 'Could not update subdomain';
+            subStatus.textContent = messageOf(err) || 'Could not update subdomain';
           } finally { saveSubBtn.disabled = false; }
         },
       }, 'Save');
       const clearSubBtn = curSub ? el('button.ds-btn.ghost.sm', {
         type: 'button',
         onclick: async () => {
-          clearSubBtn.disabled = true;
+          /** @type {HTMLButtonElement} */ (clearSubBtn).disabled = true;
           try {
             await accountPost(`./_tendril/account/t/${pid}/subdomain`, { subdomain: null });
             toast('Named subdomain removed');
             await refreshAccountOverview();
             pageSheet.close();
           } catch (err) {
-            toast(err?.message || 'Could not remove subdomain', { tone: 'danger' });
-            clearSubBtn.disabled = false;
+            toast(messageOf(err) || 'Could not remove subdomain', { tone: 'danger' });
+            /** @type {HTMLButtonElement} */ (clearSubBtn).disabled = false;
           }
         },
       }, 'Remove') : null;
@@ -541,7 +688,7 @@ const pageSheet = mountSheet({
       const pinBtn = el('button.ds-btn.secondary.sm', {
         type: 'button',
         onclick: async () => {
-          const action = item.accountPage.pinned ? 'unpin' : 'pin';
+          const action = item.accountPage?.pinned ? 'unpin' : 'pin';
           await accountPost('./_tendril/account/pages/bulk', { action, ids: [pid] });
           toast(action === 'pin' ? 'Pinned page' : 'Unpinned page');
           await refreshAccountOverview();
@@ -560,7 +707,7 @@ const pageSheet = mountSheet({
             if (created.open_url || created.page_url) window.open(created.open_url || created.page_url, '_blank', 'noopener');
             pageSheet.close();
           } catch (err) {
-            toast(err?.message || 'Could not fork page', { tone: 'danger' });
+            toast(messageOf(err) || 'Could not fork page', { tone: 'danger' });
             forkBtn.disabled = false;
           }
         },
@@ -585,23 +732,23 @@ const pageSheet = mountSheet({
         type: 'button',
         dataset: { action: 'delete-page' },
         onclick: async () => {
-          if (!(await confirmInPlace(inlineDelBtn, { message: `Delete “${item.title}” permanently from the host? Your devices keep their local copy.`, confirmLabel: 'Delete permanently', cancelLabel: 'Keep' }))) return;
+          if (!(await confirmInPlace(/** @type {HTMLElement} */ (inlineDelBtn), { message: `Delete “${item.title}” permanently from the host? Your devices keep their local copy.`, confirmLabel: 'Delete permanently', cancelLabel: 'Keep' }))) return;
           inlineDelBtn.disabled = true;
           try {
             await accountPost(`./_tendril/account/t/${pid}/delete`, {});
             if (item.encryptedLink) {
-              await session.command('removeLink', { id: item.encryptedLink.id }).catch(() => {});
+              await /** @type {OpenHome['session']} */ (session).command('removeLink', { id: item.encryptedLink.id }).catch(() => {});
             }
             pageSheet.close();
             toast(`Deleted “${item.title}”`);
             await Promise.all([refreshAccountOverview(), renderDirectory()]);
           } catch (err) {
-            toast(err?.message || 'Could not delete page', { tone: 'danger' });
+            toast(messageOf(err) || 'Could not delete page', { tone: 'danger' });
             inlineDelBtn.disabled = false;
           }
         },
       }, icon('trash'), el('span', 'Delete page'));
-      manageRow.append(pinBtn, forkBtn, archiveBtn, settingsLink, appealLink, inlineDelBtn);
+      manageRow.append(pinBtn, forkBtn, archiveBtn, ...(settingsLink ? [settingsLink] : []), ...(appealLink ? [appealLink] : []), inlineDelBtn);
       stack.append(el('div.sheet-kv', el('small', 'Manage page'), manageRow));
 
       // Share & create guest/display invite link directly from Home
@@ -631,13 +778,13 @@ const pageSheet = mountSheet({
             inviteOut.hidden = false;
             inviteOut.replaceChildren(
               el('code', link || 'Invite created'),
-              link ? copyButton(link, { label: 'Copy invite' }) : null,
+              ...(link ? [copyButton(link, { label: 'Copy invite' })] : []),
             );
             inviteLabelIn.value = '';
             inviteEmailIn.value = '';
             toast('Share invite link created');
           } catch (err) {
-            toast(err?.message || 'Could not create invite link', { tone: 'danger' });
+            toast(messageOf(err) || 'Could not create invite link', { tone: 'danger' });
           } finally { inviteBtn.disabled = false; }
         },
       }, icon('link'), el('span', 'Create invite link'));
@@ -672,7 +819,7 @@ const pageSheet = mountSheet({
               toast(res?.route?.directory_url ? `Moved to ${res.route.directory_url}` : `Transferred to @${teamSel.value}`);
               await refreshAccountOverview();
             } catch (err) {
-              toast(err?.message || 'Could not transfer page', { tone: 'danger' });
+              toast(messageOf(err) || 'Could not transfer page', { tone: 'danger' });
             } finally { transferBtn.disabled = false; }
           },
         }, 'Transfer to team');
@@ -702,14 +849,14 @@ const pageSheet = mountSheet({
               actBody.textContent = 'No recent activity recorded.';
               return;
             }
-            actBody.replaceChildren(...events.slice(0, 15).map(ev =>
+            actBody.replaceChildren(...events.slice(0, 15).map((/** @type {{ summary?: string, kind: string, ts: number }} */ ev) =>
               el('div', { style: 'padding:.35rem 0;border-bottom:1px solid var(--ds-line)' },
                 el('strong', { style: 'display:block;font-size:.85rem' }, ev.summary || ev.kind),
                 el('small.ds-muted', new Date(ev.ts).toLocaleString()),
               ),
             ));
           } catch (err) {
-            actBody.textContent = err?.message || 'Could not load activity.';
+            actBody.textContent = messageOf(err) || 'Could not load activity.';
           }
         },
       }, el('summary', 'Recent page activity'), actBody);
@@ -728,8 +875,8 @@ const pageSheet = mountSheet({
       const removeBtn = el('button.ds-btn.danger.secondary', {
         type: 'button',
         onclick: async () => {
-          if (!(await confirmInPlace(removeBtn, { message: `Remove “${item.title}” from your Home directory?`, confirmLabel: 'Unlink', cancelLabel: 'Keep' }))) return;
-          await session.command('removeLink', { id: item.encryptedLink.id });
+          if (!(await confirmInPlace(/** @type {HTMLElement} */ (removeBtn), { message: `Remove “${item.title}” from your Home directory?`, confirmLabel: 'Unlink', cancelLabel: 'Keep' }))) return;
+          await /** @type {OpenHome['session']} */ (session).command('removeLink', { id: /** @type {DirectoryLink} */ (item.encryptedLink).id });
           pageSheet.close();
           toast(`Unlinked “${item.title}”`);
           await renderDirectory();
@@ -742,10 +889,10 @@ const pageSheet = mountSheet({
       const delBtn = el('button.ds-btn.danger.secondary', {
         type: 'button',
         onclick: async () => {
-          if (!(await confirmInPlace(delBtn, { message: `Delete “${item.title}” permanently from the host? Your devices keep their local copy.`, confirmLabel: 'Delete', cancelLabel: 'Keep' }))) return;
-          await accountPost(`./_tendril/account/t/${item.accountPage.id}/delete`, {});
+          if (!(await confirmInPlace(/** @type {HTMLElement} */ (delBtn), { message: `Delete “${item.title}” permanently from the host? Your devices keep their local copy.`, confirmLabel: 'Delete', cancelLabel: 'Keep' }))) return;
+          await accountPost(`./_tendril/account/t/${item.accountPage?.id}/delete`, {});
           if (item.encryptedLink) {
-            await session.command('removeLink', { id: item.encryptedLink.id }).catch(() => {});
+            await /** @type {OpenHome['session']} */ (session).command('removeLink', { id: item.encryptedLink.id }).catch(() => {});
           }
           pageSheet.close();
           toast(`Deleted “${item.title}”`);
@@ -801,15 +948,15 @@ const addSheet = mountSheet({
     const inviteAgentBtn = scopeParam === 'account' ? el('button.ds-btn.secondary.sm', {
       type: 'button',
       onclick: async () => {
-        inviteAgentBtn.disabled = true;
+        /** @type {HTMLButtonElement} */ (inviteAgentBtn).disabled = true;
         try {
           const issued = await accountPost('./_tendril/account/agents/join', {});
           joinOut.hidden = false;
           joinOut.replaceChildren(el('pre', issued.blurb || issued.code || ''), copyButton(issued.blurb || issued.code || '', { label: 'Copy invite' }));
           toast('Agent invitation ready');
         } catch (err) {
-          toast(err?.message || 'Could not create agent invite', { tone: 'danger' });
-        } finally { inviteAgentBtn.disabled = false; }
+          toast(messageOf(err) || 'Could not create agent invite', { tone: 'danger' });
+        } finally { /** @type {HTMLButtonElement} */ (inviteAgentBtn).disabled = false; }
       },
     }, icon('plus'), el('span', 'Create agent join code')) : null;
 
@@ -847,6 +994,7 @@ const addSheet = mountSheet({
         }
         const originVal = parsed.origin;
         const id = `link-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        if (!session) throw new Error('Your Home is still opening.');
         await session.command('upsertLink', {
           id,
           title: String(values.title).trim(),
@@ -871,7 +1019,7 @@ const addSheet = mountSheet({
 // Pill sub-navigation bar matching Tendriller Dashboard (.subnav)
 const navBar = el('nav.home-nav', { 'aria-label': 'Home sections' });
 const tabList = el('div.home-tablist', { role: 'tablist', 'aria-label': 'Home sections' });
-const tabButtons = {};
+const tabButtons = /** @type {Record<string, HTMLElement>} */ ({});
 const pagesTabCount = el('span.home-tab-count', { hidden: true }, '0');
 for (const [id, label, ic] of [
   ['pages', 'Pages', 'home'],
@@ -920,7 +1068,7 @@ const unlockWrap = el('div.home-card-stack', { hidden: true });
 const teamWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
 const feedbackWrap = el('div.home-card-stack', { hidden: true });
-let feedbackPanel = null;
+let feedbackPanel = /** @type {ReturnType<typeof import('./feedback-triage.mjs').createFeedbackTriagePanel> | null} */ (null);
 let feedbackChecked = false;
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
@@ -1012,6 +1160,7 @@ function renderHero() {
     );
   }
 
+  /** @param {{ value: string, cap?: string, label: string, hint?: string, ratio?: number | null, onClick?: (() => void) | null }} tile */
   const statTile = ({ value, cap = '', label, hint = '', ratio = null, onClick = null }) => {
     const pct = ratio == null ? null : Math.min(100, Math.round(ratio * 100));
     const barCls = ratio != null && ratio >= 0.95 ? 'danger' : ratio != null && ratio >= 0.8 ? 'warn' : '';
@@ -1026,13 +1175,13 @@ function renderHero() {
 
   const stats = el('div.home-stats');
   if (acct) {
-    const activeUsed = usage.active_pages ?? accountOverview.pagesTotal ?? mergedPages.length;
+    const activeUsed = usage.activePages?.used ?? accountOverview?.pagesTotal ?? mergedPages.length;
     const activeCap = limits.activePages ?? null;
-    const storageUsed = usage.storageBytes ?? usage.storage_bytes ?? 0;
-    const archivedStorageBytes = usage.archivedStorageBytes ?? (accountOverview.archived ?? []).reduce((sum, p) => sum + (p.bytes ?? 0), 0);
+    const storageUsed = usage.storageBytes ?? 0;
+    const archivedStorageBytes = usage.archivedStorageBytes ?? (accountOverview?.archived ?? []).reduce((sum, p) => sum + (p.bytes ?? 0), 0);
     const activeStorageBytes = usage.activeStorageBytes ?? Math.max(0, storageUsed - archivedStorageBytes);
     const storageCap = limits.storageBytes ?? null;
-    const agentsUsed = usage.agents ?? accountOverview.agents?.length ?? 0;
+    const agentsUsed = usage.agents ?? accountOverview?.agents?.length ?? 0;
     const agentsCap = limits.agents ?? null;
     const unlockCount = enrolledChildren.length;
     stats.append(
@@ -1050,10 +1199,10 @@ function renderHero() {
         ratio: storageCap ? storageUsed / storageCap : null,
         onClick: () => {
           if (archivedStorageBytes > 0) {
-            const panel = extraPagesSlot.querySelector('.home-archived-disclosure');
+            const panel = /** @type {HTMLElement | null} */ (extraPagesSlot.querySelector('.home-archived-disclosure'));
             if (panel) {
               panel.dataset.open = 'true';
-              const body = panel.querySelector('.home-archived-body');
+              const body = /** @type {HTMLElement | null} */ (panel.querySelector('.home-archived-body'));
               const btn = panel.querySelector('.home-archived-toggle');
               if (body) body.hidden = false;
               if (btn) btn.setAttribute('aria-expanded', 'true');
@@ -1118,6 +1267,7 @@ function renderHero() {
 refreshSiteChrome();
 renderHero();
 
+/** @param {string} next */
 function switchTab(next) {
   activeTab = next;
   for (const [id, btn] of Object.entries(tabButtons)) btn.setAttribute('aria-selected', String(id === next));
@@ -1127,12 +1277,13 @@ function switchTab(next) {
     releasesWrap.textContent = 'Opening release dashboard…';
     void import('./release-report.mjs')
       .then(({ mountTeamReleases }) => mountTeamReleases(releasesWrap, scopeParam.slice(5), pageApiUrl('./_tendril/team/releases')))
-      .catch(error => { releasesWrap.textContent = error.message; });
+      .catch(error => { releasesWrap.textContent = messageOf(error) ?? ''; });
   }
   repositoriesWrap.hidden = next !== 'repositories';
-  if (next === 'repositories' && session) void import('./repositories.mjs')
-    .then(({ renderRepositories }) => renderRepositories(repositoriesWrap, session))
-    .catch(error => { repositoriesWrap.textContent = error.message; });
+  const opened = session;
+  if (next === 'repositories' && opened) void import('./repositories.mjs')
+    .then(({ renderRepositories }) => renderRepositories(repositoriesWrap, opened))
+    .catch(error => { repositoriesWrap.textContent = messageOf(error) ?? ''; });
   templatesWrap.hidden = next !== 'templates';
   unlockWrap.hidden = next !== 'unlock';
   teamWrap.hidden = next !== 'team';
@@ -1146,12 +1297,12 @@ function switchTab(next) {
         .then(({ createFeedbackTriagePanel }) => {
           feedbackPanel = createFeedbackTriagePanel({
             basePath: `${origin}/api/admin/feedback`,
-            fetchJson: async url => {
+            fetchJson: async (/** @type {string} */ url) => {
               const r = await fetch(url, { credentials: 'include', headers: { Accept: 'application/json' } });
               if (!r.ok) throw new Error(`HTTP ${r.status}`);
               return r.json();
             },
-            patchJson: async (url, body) => {
+            patchJson: async (/** @type {string} */ url, /** @type {unknown} */ body) => {
               const r = await fetch(url, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) });
               if (!r.ok) throw new Error(`HTTP ${r.status}`);
               return r.json();
@@ -1161,7 +1312,7 @@ function switchTab(next) {
           feedbackWrap.replaceChildren(feedbackPanel.element);
           void feedbackPanel.refresh();
         })
-        .catch(error => { feedbackWrap.textContent = error.message; });
+        .catch(error => { feedbackWrap.textContent = messageOf(error) ?? ''; });
     } else if (feedbackPanel) {
       void feedbackPanel.refresh();
     }
@@ -1176,12 +1327,13 @@ function switchTab(next) {
   }
 }
 
+/** @param {MergedPage} item */
 function pageCardBadge(item) {
   const s = item.accountPage?.summary;
   if (item.isCurrentHome) return { text: 'This Home', tone: 'accent' };
   if (s?.held) return { text: 'Held', tone: 'danger' };
   if (item.accountPage?.lifetime === 'ephemeral') return { text: '24h Tryout', tone: 'warn' };
-  if (s?.guests_waiting > 0) return { text: `${s.guests_waiting} waiting`, tone: 'warn' };
+  if (s?.guests_waiting && s.guests_waiting > 0) return { text: `${s.guests_waiting} waiting`, tone: 'warn' };
   if (item.log_id) return { text: 'Instant unlock', tone: 'ok' };
   if (item.accountPage && !s) return { text: 'Unavailable', tone: 'warn' };
   const vis = s?.visibility ?? (s?.open_writers ? 'public-write' : s?.open_readers ? 'public-read' : null);
@@ -1191,6 +1343,7 @@ function pageCardBadge(item) {
   return null;
 }
 
+/** @param {MergedPage} item */
 function pageCardTags(item) {
   const tags = [item.folder || 'General'];
   if (item.accountPage?.pinned) tags.push('Pinned');
@@ -1208,10 +1361,10 @@ function pageCardTags(item) {
 }
 
 let bulkSelectMode = false;
-const selectedPageIds = new Set();
+const selectedPageIds = /** @type {Set<string>} */ (new Set());
 
 function manageableAccountPages() {
-  return mergedPages.filter(p => p.accountPage && !p.isCurrentHome);
+  return /** @type {(MergedPage & { accountPage: AccountPage })[]} */ (mergedPages.filter(p => p.accountPage && !p.isCurrentHome));
 }
 
 const selectModeBtn = el('button.ds-btn.secondary.sm.home-select-btn', {
@@ -1224,12 +1377,12 @@ const selectModeBtn = el('button.ds-btn.secondary.sm.home-select-btn', {
 const bulkBar = el('div.home-bulk-bar', { hidden: true, role: 'region', 'aria-label': 'Bulk page actions' });
 
 function syncCardSelectionAttrs() {
-  for (const a of pagesWrap.querySelectorAll('.ds-item[data-ds-item]')) {
+  for (const a of /** @type {NodeListOf<HTMLElement>} */ (pagesWrap.querySelectorAll('.ds-item[data-ds-item]'))) {
     const id = a.dataset.dsItem;
     const item = mergedPages.find(p => p.id === id);
     const selectable = Boolean(item?.accountPage && !item?.isCurrentHome);
     a.dataset.selectable = String(selectable);
-    a.dataset.selected = String(bulkSelectMode && selectable && selectedPageIds.has(item.accountPage.id));
+    a.dataset.selected = String(bulkSelectMode && selectable && selectedPageIds.has(/** @type {AccountPage} */ (item?.accountPage).id));
   }
 }
 
@@ -1252,7 +1405,7 @@ function syncSelectionDom() {
   bulkBar.hidden = false;
   const count = selectedPageIds.size;
   const allSelected = manageable.length > 0 && count === manageable.length;
-  const runBulk = async (action, btn) => {
+  const runBulk = async (/** @type {string} */ action, /** @type {HTMLButtonElement} */ btn) => {
     const ids = [...selectedPageIds];
     if (!ids.length) return;
     if (action === 'delete') {
@@ -1271,11 +1424,11 @@ function syncSelectionDom() {
       bulkSelectMode = false;
       await Promise.all([refreshAccountOverview(), renderDirectory()]);
     } catch (err) {
-      toast(err?.message || 'Bulk action failed', { tone: 'danger' });
+      toast(messageOf(err) || 'Bulk action failed', { tone: 'danger' });
       btn.disabled = false;
     }
   };
-  const mkAction = (label, action, tone = 'secondary') => {
+  const mkAction = (/** @type {string} */ label, /** @type {string} */ action, tone = 'secondary') => {
     const b = el(`button.ds-btn.${tone}.sm`, {
       type: 'button',
       disabled: count === 0,
@@ -1306,6 +1459,7 @@ function syncSelectionDom() {
   );
 }
 
+/** @param {MergedPage} item */
 function togglePageSelection(item) {
   if (!item?.accountPage || item.isCurrentHome) return;
   const id = item.accountPage.id;
@@ -1315,6 +1469,7 @@ function togglePageSelection(item) {
   syncSelectionDom();
 }
 
+/** @param {boolean} next */
 function toggleBulkSelectMode(next) {
   bulkSelectMode = Boolean(next);
   if (!bulkSelectMode) selectedPageIds.clear();
@@ -1327,7 +1482,7 @@ document.addEventListener('keydown', ev => {
 });
 
 const linksCollection = mountCollection(pagesWrap, {
-  items: null,
+  items: /** @type {MergedPage[] | null} */ (null),
   href: item => item.openUrl || item.url || pageSheet.href(item.id),
   onOpen: (item, ev) => {
     ev.preventDefault();
@@ -1343,7 +1498,7 @@ const linksCollection = mountCollection(pagesWrap, {
   },
   toCard: item => {
     const selectable = Boolean(item.accountPage && !item.isCurrentHome);
-    const isSelected = bulkSelectMode && selectable && selectedPageIds.has(item.accountPage.id);
+    const isSelected = bulkSelectMode && selectable && selectedPageIds.has(/** @type {AccountPage} */ (item.accountPage).id);
     return {
       title: item.title,
       subtitle: item.notes || (item.url ? item.url.replace(/^https?:\/\//i, '').replace(/\/+$/, '') : '') || 'Temporarily unreachable',
@@ -1358,7 +1513,7 @@ const linksCollection = mountCollection(pagesWrap, {
             ariaLabel: isSelected ? `Deselect ${item.title}` : `Select ${item.title}`,
             dataset: { action: 'toggle-select-page' },
             run: () => togglePageSelection(item),
-          } : null)
+          } : undefined)
         : {
             icon: 'more',
             label: `Manage ${item.title}`,
@@ -1375,7 +1530,7 @@ const linksCollection = mountCollection(pagesWrap, {
     { id: 'unlock', label: 'Instant unlock', test: item => Boolean(item.log_id) },
     { id: 'tryouts', label: '24h Tryouts', test: item => item.accountPage?.lifetime === 'ephemeral' },
   ],
-  search: { placeholder: 'Search pages, folders, or notes…', fields: item => [item.title, item.folder, item.notes, item.url, item.accountPage?.summary?.subdomain].filter(Boolean) },
+  search: { placeholder: 'Search pages, folders, or notes…', fields: item => [item.title, item.folder, item.notes, item.url, item.accountPage?.summary?.subdomain ?? ''].filter(Boolean) },
   sorts: [
     { id: 'recent', label: 'Recently updated', compare: (a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0) },
     { id: 'title', label: 'Title A–Z', compare: (a, b) => String(a.title).localeCompare(String(b.title)) },
@@ -1399,9 +1554,9 @@ if (pagesListEl && typeof MutationObserver !== 'undefined') {
 pagesWrap.append(extraPagesSlot);
 
 const publishHint = el('code', 'tendril template publish <name> --to account');
-const copyPublishBtn = copyButton(() => publishHint.textContent, { label: 'Copy command' });
+const copyPublishBtn = copyButton(() => publishHint.textContent ?? '', { label: 'Copy command' });
 const templatesCollection = mountCollection(templatesWrap, {
-  items: null,
+  items: /** @type {Template[] | null} */ (null),
   href: tpl => templateSheet.href(tpl.name),
   toCard: tpl => ({
     title: tpl.title || tpl.name,
@@ -1410,7 +1565,7 @@ const templatesCollection = mountCollection(templatesWrap, {
     tags: tpl.tags ?? [],
     badge: { text: `v${tpl.version}`, tone: 'accent' },
   }),
-  search: { placeholder: 'Search templates in this library…', fields: tpl => [tpl.name, tpl.title, tpl.description].filter(Boolean) },
+  search: { placeholder: 'Search templates in this library…', fields: tpl => [tpl.name, tpl.title ?? '', tpl.description ?? ''].filter(Boolean) },
   noun: ['template', 'templates'],
   empty: {
     icon: '🧩',
@@ -1433,7 +1588,10 @@ const bridgeStatusSlot = el('span', badge('Checking…', 'neutral'));
 const rollbackControlSlot = el('div');
 const trustedContactsSlot = el('section.ds-card', { id: 'trusted-contacts' }, el('div.ds-section-head', el('strong', 'Trusted contacts')));
 /** Home's owner methods (session/log-home.mjs, session/log-recovery.mjs). */
-const homeCall = (name, ...args) => session.extensions.call(name, args);
+const homeCall = (/** @type {string} */ name, /** @type {unknown[]} */ ...args) => {
+  if (!session?.extensions) throw new Error('Your Home is still opening.');
+  return session.extensions.call(name, args);
+};
 
 const updatesSheet = mountSheet({
   path: '/updates',
@@ -1537,6 +1695,7 @@ async function refreshTrustedContacts() {
   await mountTrustedContacts(host, homeCall, { onChange: () => void refreshAccountOverview() });
 }
 
+/** @param {MergedPage} item @param {string} label */
 function connectPageButton(item, label) {
   // A page connects itself: its administrator's tab offers "Connect to Home" and asks this Home
   const button = el('button.ds-btn.secondary.sm', {type:'button', dataset:{action:'enroll-home-unlock'}, onclick:() => {
@@ -1548,7 +1707,7 @@ function connectPageButton(item, label) {
   return button;
 }
 
-const ATTENTION_TEXT = { ask: 'A decision waits for you', mention: 'You were mentioned', reply: 'You have a reply' };
+const ATTENTION_TEXT = /** @type {Record<string, string>} */ ({ ask: 'A decision waits for you', mention: 'You were mentioned', reply: 'You have a reply' });
 
 function renderTopNotices() {
   if (!accountOverview) { noticesBannerSlot.replaceChildren(); return; }
@@ -1573,7 +1732,7 @@ function renderTopNotices() {
       el('div.home-bounce-actions', el('button.ds-btn.sm', { type: 'button', onclick: () => switchTab('account') }, 'Open Billing')),
     ));
   }
-  const activeUsed = acct?.usage?.active_pages ?? accountOverview.pagesTotal ?? 0;
+  const activeUsed = acct?.usage?.activePages?.used ?? accountOverview.pagesTotal ?? 0;
   const activeCap = acct?.limits?.activePages ?? null;
   if (!acct?.unlimitedHost && activeCap !== null && activeUsed >= activeCap) {
     cards.push(el('div.home-bounce-card',
@@ -1608,6 +1767,7 @@ function renderTopNotices() {
   noticesBannerSlot.replaceChildren(...cards);
 }
 
+/** @param {string} label @param {string} usedText @param {string} capText @param {number | null} ratio */
 function meterRow(label, usedText, capText, ratio) {
   const pct = ratio == null ? 0 : Math.min(100, Math.round(ratio * 100));
   const tone = ratio != null && ratio >= 0.95 ? 'danger' : ratio != null && ratio >= 0.8 ? 'warn' : '';
@@ -1644,6 +1804,7 @@ async function refreshConnectionsData() {
   } catch { /* optional in standalone mock */ }
 }
 
+/** @param {string} accountId @param {string} origin */
 function accountDeletionPanel(accountId, origin) {
   const confirmation = el('input.ds-input', { type: 'text', placeholder: 'Type DELETE to confirm', 'aria-label': 'Type DELETE to confirm account deletion' });
   const submit = el('button.ds-btn.danger.sm', {
@@ -1659,7 +1820,7 @@ function accountDeletionPanel(accountId, origin) {
         toast('Account deleted. Redirecting…');
         location.href = origin || '/';
       } catch (err) {
-        toast(err?.message || 'Could not delete account', { tone: 'danger' });
+        toast(messageOf(err) || 'Could not delete account', { tone: 'danger' });
         submit.disabled = false;
       }
     },
@@ -1683,12 +1844,12 @@ function renderAccountTab() {
   const usage = acct.usage ?? {};
 
   // 1. Usage & Quotas card
-  const activeUsed = usage.active_pages ?? accountOverview.pagesTotal ?? accountOverview.pages?.length ?? 0;
-  const storageUsed = usage.storageBytes ?? usage.storage_bytes ?? 0;
-  const archivedStorageBytes = usage.archivedStorageBytes ?? (accountOverview.archived ?? []).reduce((sum, p) => sum + (p.bytes ?? 0), 0);
+  const activeUsed = usage.activePages?.used ?? accountOverview.pagesTotal ?? accountOverview.pages?.length ?? 0;
+  const storageUsed = usage.storageBytes ?? 0;
+  const archivedStorageBytes = usage.archivedStorageBytes ?? (accountOverview?.archived ?? []).reduce((sum, p) => sum + (p.bytes ?? 0), 0);
   const activeStorageBytes = usage.activeStorageBytes ?? Math.max(0, storageUsed - archivedStorageBytes);
-  const agentsUsed = usage.agents ?? accountOverview.agents?.length ?? 0;
-  const ratio = (u, c) => (c == null || c === 0 ? null : u / c);
+  const agentsUsed = usage.agents ?? accountOverview?.agents?.length ?? 0;
+  const ratio = (/** @type {number} */ u, /** @type {number | null | undefined} */ c) => (c == null || c === 0 ? null : u / c);
   const freeAllArchivedBtnAccount = archivedStorageBytes > 0 ? (() => {
     const b = el('button.ds-btn.secondary.sm', {
       type: 'button',
@@ -1705,7 +1866,7 @@ function renderAccountTab() {
           toast(`Freed ${fmtBytes(res.freedBytes ?? archivedStorageBytes)} across ${res.freedCount ?? 'archived'} ${res.freedCount === 1 ? 'page' : 'pages'}`);
           await refreshAccountOverview();
         } catch (err) {
-          toast(err?.message || 'Could not free archived host copies', { tone: 'danger' });
+          toast(messageOf(err) || 'Could not free archived host copies', { tone: 'danger' });
           b.disabled = false;
         }
       },
@@ -1737,27 +1898,27 @@ function renderAccountTab() {
 
   // 2. Billing & Plan card (live checkout, portal, PAYG right inside Home!)
   const bInfo = billingData ?? accountOverview.billing;
-  const startCheckout = async (plan, interval, btn) => {
+  const startCheckout = async (/** @type {string} */ plan, /** @type {string} */ interval, /** @type {HTMLButtonElement} */ btn) => {
     btn.disabled = true;
     try {
       const res = await accountPost('./_tendril/account/billing/checkout', { plan, interval });
       if (res.url) location.href = res.url;
     } catch (err) {
-      toast(err?.message || 'Could not start checkout', { tone: 'danger' });
+      toast(messageOf(err) || 'Could not start checkout', { tone: 'danger' });
       btn.disabled = false;
     }
   };
-  const openPortal = async btn => {
+  const openPortal = async (/** @type {HTMLButtonElement} */ btn) => {
     btn.disabled = true;
     try {
       const res = await accountPost('./_tendril/account/billing/portal', {});
       if (res.url) location.href = res.url;
     } catch (err) {
-      toast(err?.message || 'Could not open billing portal', { tone: 'danger' });
+      toast(messageOf(err) || 'Could not open billing portal', { tone: 'danger' });
       btn.disabled = false;
     }
   };
-  const billingBody = [];
+  const billingBody = /** @type {HTMLElement[]} */ ([]);
   if (bInfo?.unlimitedHost) {
     billingBody.push(el('p.ds-muted', { style: 'margin:0' },
       bInfo.serviceUnlimited && !bInfo.checkoutLive
@@ -1767,7 +1928,7 @@ function renderAccountTab() {
   } else {
     if (bInfo?.checkoutLive) {
       const curPlan = bInfo.billingPlan || acct.planId;
-      const planBtn = (plan, interval, text) => {
+      const planBtn = (/** @type {string} */ plan, /** @type {string} */ interval, /** @type {string} */ text) => {
         const b = el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => void startCheckout(plan, interval, b) }, text);
         return b;
       };
@@ -1807,7 +1968,7 @@ function renderAccountTab() {
             toast('Pay-as-you-go settings saved');
             await refreshBillingData();
           } catch (err) {
-            toast(err?.message || 'Could not save pay-as-you-go settings', { tone: 'danger' });
+            toast(messageOf(err) || 'Could not save pay-as-you-go settings', { tone: 'danger' });
           } finally { savePaygBtn.disabled = false; }
         },
       }, 'Save overage');
@@ -1839,14 +2000,14 @@ function renderAccountTab() {
   );
 
   // 3. Custom Domains & Named Subdomains card
-  const domNodes = [];
+  const domNodes = /** @type {HTMLElement[]} */ ([]);
   if (domainsData) {
     const subs = domainsData.subdomains ?? [];
     if (subs.length) {
       domNodes.push(el('div', { style: 'display:grid;gap:.4rem' },
         el('small.ds-muted', `Named subdomains (${subs.length}${domainsData.subdomain_quota?.limit != null ? ` / ${domainsData.subdomain_quota.limit}` : ''})`),
         ...subs.map(s => el('div.home-code-row',
-          el('a', { href: s.bare_url, target: '_blank', rel: 'noopener', style: 'flex:1 1 12rem;font-weight:600' }, `${s.subdomain}.${accountOverview.pageBaseDomain}`),
+          el('a', { href: s.bare_url, target: '_blank', rel: 'noopener', style: 'flex:1 1 12rem;font-weight:600' }, `${s.subdomain}.${accountOverview?.pageBaseDomain}`),
           el('small.ds-muted', s.tendril_id),
         )),
       ));
@@ -1865,7 +2026,7 @@ function renderAccountTab() {
                 toast(res.status === 'active' ? `${d.hostname} verified!` : (res.last_error || 'Still waiting for DNS propagation.'));
                 await refreshDomainsData();
               } catch (err) {
-                toast(err?.message || 'Verification failed', { tone: 'danger' });
+                toast(messageOf(err) || 'Verification failed', { tone: 'danger' });
                 vBtn.disabled = false;
               }
             },
@@ -1873,7 +2034,7 @@ function renderAccountTab() {
           const delBtn = el('button.ds-btn.ghost.sm', {
             type: 'button',
             onclick: async () => {
-              if (!(await confirmInPlace(delBtn, { message: `Remove custom domain ${d.hostname}?`, confirmLabel: 'Remove', cancelLabel: 'Keep' }))) return;
+              if (!(await confirmInPlace(/** @type {HTMLElement} */ (delBtn), { message: `Remove custom domain ${d.hostname}?`, confirmLabel: 'Remove', cancelLabel: 'Keep' }))) return;
               await accountPost('./_tendril/account/domains/delete', { hostname: d.hostname });
               toast(`Removed ${d.hostname}`);
               await refreshDomainsData();
@@ -1885,7 +2046,7 @@ function renderAccountTab() {
               el('div.ds-muted', { style: 'font-size:.82rem' },
                 d.status === 'active'
                   ? `Active · bound to ${d.tendril_id}`
-                  : `CNAME → ${domainsData.fallback_origin} · TXT ${d.verification_txt_name} = ${d.verification_txt_value}`,
+                  : `CNAME → ${domainsData?.fallback_origin} · TXT ${d.verification_txt_name} = ${d.verification_txt_value}`,
               ),
             ),
             badge(d.status, d.status === 'active' ? 'ok' : 'warn'),
@@ -1910,7 +2071,7 @@ function renderAccountTab() {
             hostIn.value = '';
             await refreshDomainsData();
           } catch (err) {
-            toast(err?.message || 'Could not add custom domain', { tone: 'danger' });
+            toast(messageOf(err) || 'Could not add custom domain', { tone: 'danger' });
           } finally { addDomBtn.disabled = false; }
         },
       }, 'Connect domain');
@@ -1941,12 +2102,12 @@ function renderAccountTab() {
         joinOut.replaceChildren(el('pre', issued.blurb || issued.code || ''), copyButton(issued.blurb || issued.code || '', { label: 'Copy invite' }));
         toast('Agent join invitation created');
       } catch (err) {
-        toast(err?.message || 'Could not create join code', { tone: 'danger' });
+        toast(messageOf(err) || 'Could not create join code', { tone: 'danger' });
       } finally { addAgentBtn.disabled = false; }
     },
   }, icon('plus'), el('span', 'Add agent'));
 
-  const delegationSelect = (current, onChange) => {
+  const delegationSelect = (/** @type {string} */ current, /** @type {(value: string) => Promise<unknown>} */ onChange) => {
     const sel = el('select.ds-input', {
       style: 'width:auto;padding:.2rem .45rem;font-size:.82rem',
       'aria-label': 'Delegation mode',
@@ -1955,7 +2116,7 @@ function renderAccountTab() {
         try { await onChange(sel.value); }
         catch (err) {
           sel.value = current || 'scoped';
-          toast(err?.message || 'Could not update delegation', { tone: 'danger' });
+          toast(messageOf(err) || 'Could not update delegation', { tone: 'danger' });
         } finally { sel.disabled = false; }
       },
     },
@@ -1977,7 +2138,7 @@ function renderAccountTab() {
       const revBtn = el('button.ds-btn.ghost.sm', {
         type: 'button',
         onclick: async () => {
-          if (!(await confirmInPlace(revBtn, { message: `Revoke @${ag.handle}? To also rotate page encryption keys, remove it inside each page’s Devices & access.`, confirmLabel: 'Revoke', cancelLabel: 'Keep' }))) return;
+          if (!(await confirmInPlace(/** @type {HTMLElement} */ (revBtn), { message: `Revoke @${ag.handle}? To also rotate page encryption keys, remove it inside each page’s Devices & access.`, confirmLabel: 'Revoke', cancelLabel: 'Keep' }))) return;
           await accountPost(`./_tendril/account/agents/${ag.id}/revoke`, {});
           toast(`Revoked @${ag.handle}`);
           await refreshAccountOverview();
@@ -2021,7 +2182,7 @@ function renderAccountTab() {
   );
 
   // 5. Connections (Hosted MCP, External OAuth, OAuth Clients)
-  const connNodes = [];
+  const connNodes = /** @type {HTMLElement[]} */ ([]);
   if (connectionsData) {
     const mcpPages = connectionsData.mcpPages ?? [];
     const extList = connectionsData.external?.connections ?? [];
@@ -2039,7 +2200,7 @@ function renderAccountTab() {
           const rBtn = el('button.ds-btn.ghost.sm', {
             type: 'button',
             onclick: async () => {
-              if (!(await confirmInPlace(rBtn, { message: `Disconnect ${c.provider || c.id}?`, confirmLabel: 'Disconnect', cancelLabel: 'Keep' }))) return;
+              if (!(await confirmInPlace(/** @type {HTMLElement} */ (rBtn), { message: `Disconnect ${c.provider || c.id}?`, confirmLabel: 'Disconnect', cancelLabel: 'Keep' }))) return;
               await accountPost(`./_tendril/account/connections/external/${c.id}/revoke`, {});
               toast('Connection removed');
               await refreshConnectionsData();
@@ -2061,7 +2222,7 @@ function renderAccountTab() {
           const rBtn = el('button.ds-btn.ghost.sm', {
             type: 'button',
             onclick: async () => {
-              if (!(await confirmInPlace(rBtn, { message: `Revoke ${g.clientId}?`, confirmLabel: 'Revoke', cancelLabel: 'Keep' }))) return;
+              if (!(await confirmInPlace(/** @type {HTMLElement} */ (rBtn), { message: `Revoke ${g.clientId}?`, confirmLabel: 'Revoke', cancelLabel: 'Keep' }))) return;
               await accountPost(`./_tendril/account/oauth-clients/${encodeURIComponent(g.id)}/revoke`, {});
               toast('OAuth client revoked');
               await refreshConnectionsData();
@@ -2120,7 +2281,7 @@ function renderAccountTab() {
         teamDescIn.value = '';
         await refreshAccountOverview();
       } catch (err) {
-        toast(err?.message || 'Could not create team', { tone: 'danger' });
+        toast(messageOf(err) || 'Could not create team', { tone: 'danger' });
       } finally { createTeamBtn.disabled = false; }
     },
   }, icon('plus'), el('span', 'Create team'));
@@ -2144,7 +2305,7 @@ function renderAccountTab() {
                   await refreshAccountOverview();
                   if (res.open_url || res.bare_url) window.open(res.open_url || res.bare_url, '_blank', 'noopener');
                 } catch (err) {
-                  toast(err?.message || 'Could not create Org Home', { tone: 'danger' });
+                  toast(messageOf(err) || 'Could not create Org Home', { tone: 'danger' });
                   createOrgBtn.disabled = false;
                 }
               },
@@ -2172,7 +2333,7 @@ function renderAccountTab() {
                 el('div', { style: 'display:flex;align-items:center;gap:.45rem;flex-wrap:wrap' },
                   el('strong', tm.name),
                   badge(`/@${tm.slug}`, 'info'),
-                  badge(tm.role, 'neutral'),
+                  badge(/** @type {string} */ (tm.role), 'neutral'),
                   badge(tm.home_log_id ? 'Ready' : 'Setup needed', tm.home_log_id ? 'ok' : 'warn'),
                   el('span.ds-muted', { style: 'font-size:.82rem' }, `${tm.member_count} member${tm.member_count === 1 ? '' : 's'}`),
                 ),
@@ -2213,7 +2374,7 @@ function renderAccountTab() {
         toast(paranoidToggle.checked ? 'New pages default to Paranoid mode' : 'Default Paranoid mode turned off');
       } catch (err) {
         paranoidToggle.checked = !paranoidToggle.checked;
-        toast(err?.message || 'Could not save setting', { tone: 'danger' });
+        toast(messageOf(err) || 'Could not save setting', { tone: 'danger' });
       }
     },
   });
@@ -2228,7 +2389,7 @@ function renderAccountTab() {
         toast('Saved archival retention preference');
       } catch (err) {
         autoDelToggle.checked = !autoDelToggle.checked;
-        toast(err?.message || 'Could not save setting', { tone: 'danger' });
+        toast(messageOf(err) || 'Could not save setting', { tone: 'danger' });
       }
     },
   });
@@ -2308,7 +2469,7 @@ function renderAccountTab() {
 function renderExtraPageSections() {
   syncSelectionDom();
   if (!accountOverview) { extraPagesSlot.replaceChildren(); return; }
-  const nodes = [];
+  const nodes = /** @type {HTMLElement[]} */ ([]);
 
   if (activePagesCursor) {
     const moreBtn = el('button.ds-btn.secondary.sm', {
@@ -2316,13 +2477,13 @@ function renderExtraPageSections() {
       onclick: async () => {
         moreBtn.disabled = true;
         try {
-          const next = await accountGet(`./_tendril/account/overview?cursor=${encodeURIComponent(activePagesCursor)}`);
-          accountOverview.pages = [...(accountOverview.pages ?? []), ...(next.pages ?? [])];
+          const next = await accountGet(`./_tendril/account/overview?cursor=${encodeURIComponent(/** @type {string} */ (activePagesCursor))}`);
+          /** @type {AccountOverview} */ (accountOverview).pages = [...(accountOverview?.pages ?? []), ...(next.pages ?? [])];
           activePagesCursor = next.pagesNextCursor || null;
           rebuildMergedPages();
           renderExtraPageSections();
         } catch (err) {
-          toast(err?.message || 'Could not load more pages', { tone: 'danger' });
+          toast(messageOf(err) || 'Could not load more pages', { tone: 'danger' });
           moreBtn.disabled = false;
         }
       },
@@ -2366,7 +2527,7 @@ function renderExtraPageSections() {
       const freeBtn = !hostDeleted && pageBytes > 0 ? el('button.ds-btn.ghost.sm', {
         type: 'button',
         onclick: async () => {
-          if (!(await confirmInPlace(freeBtn, { message: `Free ${fmtBytes(pageBytes)} host copy of “${p.name || p.id}”? Devices keep their local copy.`, confirmLabel: 'Free host copy', cancelLabel: 'Keep' }))) return;
+          if (!(await confirmInPlace(/** @type {HTMLElement} */ (freeBtn), { message: `Free ${fmtBytes(pageBytes)} host copy of “${p.name || p.id}”? Devices keep their local copy.`, confirmLabel: 'Free host copy', cancelLabel: 'Keep' }))) return;
           await accountPost('./_tendril/account/pages/bulk', { action: 'delete_host_data', ids: [p.id] });
           toast(`Freed host copy for “${p.name || p.id}”`);
           await refreshAccountOverview();
@@ -2375,7 +2536,7 @@ function renderExtraPageSections() {
       const delBtn = el('button.ds-btn.ghost.sm', {
         type: 'button',
         onclick: async () => {
-          if (!(await confirmInPlace(delBtn, { message: `Delete “${p.name || p.id}” permanently?`, confirmLabel: 'Delete', cancelLabel: 'Keep' }))) return;
+          if (!(await confirmInPlace(/** @type {HTMLElement} */ (delBtn), { message: `Delete “${p.name || p.id}” permanently?`, confirmLabel: 'Delete', cancelLabel: 'Keep' }))) return;
           await accountPost(`./_tendril/account/t/${p.id}/delete`, {});
           toast(`Deleted “${p.name || p.id}”`);
           await refreshAccountOverview();
@@ -2396,15 +2557,15 @@ function renderExtraPageSections() {
     const moreArchBtn = archivedPagesCursor ? el('button.ds-btn.ghost.sm', {
       type: 'button',
       onclick: async () => {
-        moreArchBtn.disabled = true;
+        /** @type {HTMLButtonElement} */ (moreArchBtn).disabled = true;
         try {
-          const next = await accountGet(`./_tendril/account/overview?acursor=${encodeURIComponent(archivedPagesCursor)}`);
-          accountOverview.archived = [...(accountOverview.archived ?? []), ...(next.archived ?? [])];
+          const next = await accountGet(`./_tendril/account/overview?acursor=${encodeURIComponent(/** @type {string} */ (archivedPagesCursor))}`);
+          /** @type {AccountOverview} */ (accountOverview).archived = [...(accountOverview?.archived ?? []), ...(next.archived ?? [])];
           archivedPagesCursor = next.archivedNextCursor || null;
           renderExtraPageSections();
         } catch (err) {
-          toast(err?.message || 'Could not load more archived pages', { tone: 'danger' });
-          moreArchBtn.disabled = false;
+          toast(messageOf(err) || 'Could not load more archived pages', { tone: 'danger' });
+          /** @type {HTMLButtonElement} */ (moreArchBtn).disabled = false;
         }
       },
     }, 'Load more archived') : null;
@@ -2429,19 +2590,19 @@ function renderExtraPageSections() {
       type: 'button',
       dataset: { action: 'free-archived-host-data' },
       onclick: async () => {
-        if (!(await confirmInPlace(freeAllBtn, {
+        if (!(await confirmInPlace(/** @type {HTMLElement} */ (freeAllBtn), {
           message: `Free ${fmtBytes(archivedStorageBytes)} of archived host copies? Devices keep their local copies.`,
           confirmLabel: `Free ${fmtBytes(archivedStorageBytes)}`,
           cancelLabel: 'Keep',
         }))) return;
-        freeAllBtn.disabled = true;
+        /** @type {HTMLButtonElement} */ (freeAllBtn).disabled = true;
         try {
           const res = await accountPost('./_tendril/account/pages/bulk', { action: 'free_archived_host_data' });
           toast(`Freed ${fmtBytes(res.freedBytes ?? archivedStorageBytes)} from archived pages — devices keep their copies`);
           await refreshAccountOverview();
         } catch (err) {
-          toast(err?.message || 'Could not free archived host copies', { tone: 'danger' });
-          freeAllBtn.disabled = false;
+          toast(messageOf(err) || 'Could not free archived host copies', { tone: 'danger' });
+          /** @type {HTMLButtonElement} */ (freeAllBtn).disabled = false;
         }
       },
     }, `Free archived host copies (${fmtBytes(archivedStorageBytes)})`) : null;
@@ -2511,7 +2672,7 @@ function rebuildMergedPages() {
       existing.url = bareUrl || existing.url;
       existing.openUrl = openUrl || existing.openUrl;
       existing.isCurrentHome = Boolean(isCurrentHome);
-      if (route && !existing.notes) existing.notes = `/@${teamOverview.team.slug}/${route.path}`;
+      if (route && !existing.notes) existing.notes = `/@${/** @type {Team} */ (teamOverview?.team).slug}/${route.path}`;
     } else {
       byId.set(p.id, {
         id: p.id,
@@ -2521,7 +2682,7 @@ function rebuildMergedPages() {
         openUrl,
         origin,
         log_id: '',
-        folder: isCurrentHome ? 'Team Home' : (route ? `/@${teamOverview.team.slug}/${route.path}` : 'Team'),
+        folder: isCurrentHome ? 'Team Home' : (route ? `/@${/** @type {Team} */ (teamOverview?.team).slug}/${route.path}` : 'Team'),
         notes: route ? route.directory_url : '',
         pinned: isCurrentHome ? 1 : 0,
         updated_at: p.last_active_at || 0,
@@ -2559,7 +2720,7 @@ function rebuildMergedPages() {
     const buttonSlot = el('span');
     const selectPage = () => {
       const item = candidates.find(row => row.id === select.value);
-      buttonSlot.replaceChildren(connectPageButton(item, 'Connect to Home'));
+      buttonSlot.replaceChildren(connectPageButton(/** @type {MergedPage} */ (item), 'Connect to Home'));
     };
     select.addEventListener('change', selectPage);
     selectPage();
@@ -2574,8 +2735,8 @@ async function refreshAccountOverview() {
     if (!res.ok) return;
     accountOverview = await res.json();
     updateAccessSetup();
-    activePagesCursor = accountOverview.pagesNextCursor || null;
-    archivedPagesCursor = accountOverview.archivedNextCursor || null;
+    activePagesCursor = accountOverview?.pagesNextCursor || null;
+    archivedPagesCursor = accountOverview?.archivedNextCursor || null;
     tabButtons.account.hidden = false;
     if (!feedbackChecked) {
       feedbackChecked = true;
@@ -2599,11 +2760,11 @@ async function refreshAccountOverview() {
 }
 
 /**
- * @param {any} container
- * @param {any} detail
- * @param {{ apiBase?: any, onRefresh?: any, onDeleted?: any }} [options]
+ * @param {HTMLElement} container
+ * @param {TeamDetail | null | undefined} detail
+ * @param {{ apiBase: string, onRefresh?: () => unknown, onDeleted?: () => unknown }} options
  */
-function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDeleted } = {}) {
+function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDeleted }) {
   const tm = detail?.team;
   if (!tm) {
     container.replaceChildren(el('p.ds-muted', 'Team details unavailable.'));
@@ -2623,7 +2784,7 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
       el('div', { style: 'display:flex;align-items:center;gap:.45rem;flex-wrap:wrap' },
         el('strong', tm.name),
         badge(`/@${tm.slug}`, 'info'),
-        badge(tm.my_role, 'neutral'),
+        badge(/** @type {string} */ (tm.my_role), 'neutral'),
         badge(tm.home_log_id ? 'Home set up' : 'Home setup needed', tm.home_log_id ? 'ok' : 'warn'),
       ),
       el('div', { style: 'display:flex;gap:.4rem;flex-wrap:wrap' },
@@ -2641,15 +2802,16 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
       'aria-label': `Role for ${mem.email || mem.account_id}`,
       style: 'width:auto;min-height:2rem;padding:.2rem 1.8rem .2rem .55rem;font-size:.82rem',
       onchange: async () => {
-        roleSel.disabled = true;
+        const select = /** @type {HTMLSelectElement} */ (roleSel);
+        select.disabled = true;
         try {
-          await accountPost(`${apiBase}/members`, { accountId: mem.account_id, role: roleSel.value });
-          toast(`Updated role to ${roleSel.value}`);
+          await accountPost(`${apiBase}/members`, { accountId: mem.account_id, role: select.value });
+          toast(`Updated role to ${select.value}`);
           await onRefresh?.();
         } catch (err) {
-          roleSel.value = mem.role;
-          toast(err?.message || 'Could not update role', { tone: 'danger' });
-        } finally { roleSel.disabled = false; }
+          select.value = mem.role;
+          toast(messageOf(err) || 'Could not update role', { tone: 'danger' });
+        } finally { select.disabled = false; }
       },
     },
       ...(isOwner ? [el('option', { value: 'owner', selected: mem.role === 'owner' }, 'Owner')] : []),
@@ -2660,15 +2822,15 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
     const removeBtn = canEditRole ? el('button.ds-btn.ghost.sm', {
       type: 'button',
       onclick: async () => {
-        if (!(await confirmInPlace(removeBtn, { message: `Remove ${mem.email || mem.account_id} from @${tm.slug}?`, confirmLabel: 'Remove', cancelLabel: 'Keep' }))) return;
-        removeBtn.disabled = true;
+        if (!(await confirmInPlace(/** @type {HTMLElement} */ (removeBtn), { message: `Remove ${mem.email || mem.account_id} from @${tm.slug}?`, confirmLabel: 'Remove', cancelLabel: 'Keep' }))) return;
+        /** @type {HTMLButtonElement} */ (removeBtn).disabled = true;
         try {
           await accountPost(`${apiBase}/members/${encodeURIComponent(mem.account_id)}`, {}, 'DELETE');
           toast('Removed team member');
           await onRefresh?.();
         } catch (err) {
-          toast(err?.message || 'Could not remove member', { tone: 'danger' });
-          removeBtn.disabled = false;
+          toast(messageOf(err) || 'Could not remove member', { tone: 'danger' });
+          /** @type {HTMLButtonElement} */ (removeBtn).disabled = false;
         }
       },
     }, 'Remove') : null;
@@ -2706,13 +2868,13 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
           });
           const link = res?.invite?.invite_url || '';
           invOut.hidden = false;
-          invOut.replaceChildren(el('code', link), link ? copyButton(link, { label: 'Copy invite' }) : null);
+          invOut.replaceChildren(el('code', link), ...(link ? [copyButton(link, { label: 'Copy invite' })] : []));
           invEmail.value = '';
           invLabel.value = '';
           toast('Team invite link created — share it with your teammate');
           await onRefresh?.();
         } catch (err) {
-          toast(err?.message || 'Could not create invite link', { tone: 'danger' });
+          toast(messageOf(err) || 'Could not create invite link', { tone: 'danger' });
         } finally { createInvBtn.disabled = false; }
       },
     }, icon('link'), el('span', 'Create invite link'));
@@ -2741,7 +2903,7 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
                 toast('Invite revoked');
                 await onRefresh?.();
               } catch (err) {
-                toast(err?.message || 'Could not revoke invite', { tone: 'danger' });
+                toast(messageOf(err) || 'Could not revoke invite', { tone: 'danger' });
                 revBtn.disabled = false;
               }
             },
@@ -2769,14 +2931,14 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
       const delBtn = canAdmin ? el('button.ds-btn.ghost.sm', {
         type: 'button',
         onclick: async () => {
-          delBtn.disabled = true;
+          /** @type {HTMLButtonElement} */ (delBtn).disabled = true;
           try {
             await accountPost(`${apiBase}/routes/${encodeURIComponent(r.path)}`, {}, 'DELETE');
             toast(`Removed shortcut /@${tm.slug}/${r.path}`);
             await onRefresh?.();
           } catch (err) {
-            toast(err?.message || 'Could not unmount route', { tone: 'danger' });
-            delBtn.disabled = false;
+            toast(messageOf(err) || 'Could not unmount route', { tone: 'danger' });
+            /** @type {HTMLButtonElement} */ (delBtn).disabled = false;
           }
         },
       }, 'Remove shortcut') : null;
@@ -2813,7 +2975,7 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
           pathIn.value = '';
           await onRefresh?.();
         } catch (err) {
-          toast(err?.message || 'Could not mount route', { tone: 'danger' });
+          toast(messageOf(err) || 'Could not mount route', { tone: 'danger' });
         } finally { mountBtn.disabled = false; }
       },
     }, 'Add shortcut');
@@ -2838,22 +3000,22 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
           toast('Saved team settings');
           await onRefresh?.();
         } catch (err) {
-          toast(err?.message || 'Could not save team settings', { tone: 'danger' });
+          toast(messageOf(err) || 'Could not save team settings', { tone: 'danger' });
         } finally { saveBtn.disabled = false; }
       },
     }, 'Save settings');
     const delTeamBtn = isOwner ? el('button.ds-btn.danger.sm', {
       type: 'button',
       onclick: async () => {
-        if (!(await confirmInPlace(delTeamBtn, { message: `Delete team @${tm.slug}? Subsidiary pages will safely return to personal ownership.`, confirmLabel: 'Delete team', cancelLabel: 'Keep' }))) return;
-        delTeamBtn.disabled = true;
+        if (!(await confirmInPlace(/** @type {HTMLElement} */ (delTeamBtn), { message: `Delete team @${tm.slug}? Subsidiary pages will safely return to personal ownership.`, confirmLabel: 'Delete team', cancelLabel: 'Keep' }))) return;
+        /** @type {HTMLButtonElement} */ (delTeamBtn).disabled = true;
         try {
           await accountPost(apiBase === './_tendril/team' ? './_tendril/team' : apiBase, {}, 'DELETE');
           toast(`Deleted team @${tm.slug}`);
           await onDeleted?.();
         } catch (err) {
-          toast(err?.message || 'Could not delete team', { tone: 'danger' });
-          delTeamBtn.disabled = false;
+          toast(messageOf(err) || 'Could not delete team', { tone: 'danger' });
+          /** @type {HTMLButtonElement} */ (delTeamBtn).disabled = false;
         }
       },
     }, 'Delete team') : null;
@@ -2882,7 +3044,7 @@ const teamSheet = mountSheet({
           onDeleted: async () => { teamSheet.close(); await refreshAccountOverview(); },
         });
       } catch (err) {
-        host.replaceChildren(el('p.ds-muted', err?.message || 'Could not load team details.'));
+        host.replaceChildren(el('p.ds-muted', messageOf(err) || 'Could not load team details.'));
       }
     };
     void load();
@@ -2917,25 +3079,27 @@ async function refreshTeamOverview() {
 /** The account's pages Home lists in its access sheet (its own pages with a log, Home aside). */
 function connectedPages() {
   return mergedPages.filter(p => p.accountPage?.id && !p.isCurrentHome && p.accountPage.summary?.log_id)
-    .map(p => ({ id: p.accountPage.id, title: p.title, url: p.url }));
+    .map(p => ({ id: /** @type {AccountPage} */ (p.accountPage).id, title: p.title, url: p.url }));
 }
 
 /** An invite on a page's log from Home: its link carries the page keys; a page Home does not manage says how to invite. */
+/** @param {MergedPage} item @param {string} pid @param {{ role: string, email: string | null }} invitee */
 async function pageLogInvite(item, pid, { role, email }) {
+  if (!session?.extensions) throw new Error('Your Home is still opening.');
   try {
-    const invite = await session.extensions.call('homePages.invite', [pid, { role, ...(email ? { email } : {}) }]);
-    const link = invite.link ?? Object.assign(new URL(item.url || item.accountPage?.summary?.page_url), { hash: invite.fragment }).href;
+    const invite = /** @type {{ link?: string, fragment: string, carriesKeys?: boolean }} */ (await session.extensions.call('homePages.invite', [pid, { role, ...(email ? { email } : {}) }]));
+    const link = invite.link ?? Object.assign(new URL(item.url || /** @type {string} */ (item.accountPage?.summary?.page_url)), { hash: invite.fragment }).href;
     return { url: link, carriesKeys: invite.carriesKeys };
   } catch (error) {
-    if (['HOME_PAGE_UNLINKED', 'HOME_PAGE_PARANOID', 'HOME_PAGE_LINK_OUTDATED', 'HOME_ACCESS_REQUIRED'].includes(error?.code)) {
-      throw Object.assign(Error(`${error.message} Or invite from the page itself: Devices & access.`), { code: error.code });
+    if (['HOME_PAGE_UNLINKED', 'HOME_PAGE_PARANOID', 'HOME_PAGE_LINK_OUTDATED', 'HOME_ACCESS_REQUIRED'].includes(codeOf(error) ?? '')) {
+      throw Object.assign(Error(`${messageOf(error)} Or invite from the page itself: Devices & access.`), { code: codeOf(error) });
     }
     throw error;
   }
 }
 
 let inboxEnsured = false;
-let directoryRead;
+let directoryRead = /** @type {Promise<void> | undefined} */ (undefined);
 let directoryChanged = false;
 function renderDirectory() {
   directoryChanged = true;
@@ -2951,30 +3115,32 @@ function renderDirectory() {
 }
 
 async function readDirectory() {
-  if (!session) return;
+  const opened = session;
+  if (!opened) return;
   try {
     let holdsAccess = false;
     const [{value}, entries] = await Promise.all([
-      session.query('directory', {}),
+      /** @type {Promise<{ value?: unknown }>} */ (opened.query('directory', {})),
       (async () => {
-        const visibility = await session.groups?.visibility?.('homeAccess').catch(() => null);
+        const visibility = /** @type {{ canRead?: boolean, everyone?: boolean } | null | undefined} */ (await opened.groups?.visibility?.('homeAccess').catch(() => null));
         holdsAccess = Boolean(visibility?.canRead && !visibility.everyone);
         // No access rows yet (the group's topic has no state) is an empty list
-        return holdsAccess ? ((await session.query('homeAccess', {query:'list',arguments:{}}))?.value ?? []) : [];
+        const answer = holdsAccess ? await opened.query('homeAccess', {query:'list',arguments:{}}) : null;
+        return /** @type {typeof enrolledChildren} */ (/** @type {{ value?: unknown } | null} */ (answer)?.value ?? []);
       })(),
     ]);
     // Home's own inbox key is kept in the same directory; it is not a page
     enrolledChildren = entries.filter(row => row.pageId !== 'home-inbox');
-    if (holdsAccess && !inboxEnsured && session.extensions?.call) {
+    if (holdsAccess && !inboxEnsured && opened.extensions?.call) {
       // Publish Home's inbox key, so the account's private pages link to Home on their own
       inboxEnsured = true;
-      void session.extensions.call('homeInbox.ensure', []).catch(error => { inboxEnsured = false; console.warn('Home inbox key', error); });
+      void opened.extensions.call('homeInbox.ensure', []).catch((/** @type {unknown} */ error) => { inboxEnsured = false; console.warn('Home inbox key', error); });
     }
-    const active = new Set(entries.filter(row => !row.pending).map(row => row.origin + '/' + row.logId));
-    cachedLinks = (value?.links ?? []).map(item => ({...item,
+    const active = new Set(entries.map(row => row.origin + '/' + row.logId));
+    cachedLinks = (/** @type {{ links?: DirectoryLink[] } | null} */ (value)?.links ?? []).map(item => ({...item,
       log_id:active.has(item.origin + '/' + item.log_id) ? item.log_id : '',
     }));
-    cachedFolders = value?.folders ?? [];
+    cachedFolders = /** @type {{ folders?: string[] } | null} */ (value)?.folders ?? [];
     rebuildMergedPages();
     const ready = active.size;
     bridgeStatusSlot.replaceChildren(badge(ready ? `${ready} ready` : 'None enrolled yet', ready ? 'ok' : 'neutral'));
@@ -2984,7 +3150,7 @@ async function readDirectory() {
   }
 }
 
-let templateRead;
+let templateRead = /** @type {Promise<void> | undefined} */ (undefined);
 function renderTemplates() {
   if (!session) return Promise.resolve();
   templateRead ??= readTemplates().finally(() => { templateRead = undefined; });
@@ -2998,9 +3164,10 @@ async function readTemplates() {
     const { createSourceRepo } = await import('@tendriller/core/source');
     const repo = createSourceRepo(session);
     let tree = await repo.tree(undefined, { limit: 5000 });
-    const commit = tree.commitSha;
+    // An empty library has no commit, and then no file to read
+    const commit = /** @type {string} */ (tree.commitSha);
     const files = [...tree.files];
-    const cursors = new Set();
+    const cursors = /** @type {Set<string>} */ (new Set());
     while (tree.cursor) {
       if (cursors.has(tree.cursor)) throw new Error('Template tree pagination repeated a cursor.');
       cursors.add(tree.cursor);
@@ -3009,7 +3176,7 @@ async function readTemplates() {
       files.push(...tree.files);
     }
     const manifests = files.filter(f => /^templates\/[a-z][a-z0-9-]{0,47}\/template\.json$/u.test(f.path));
-    const found = [];
+    const found = /** @type {Omit<Template, 'id'>[]} */ ([]);
     // Keep requests bounded, pinned to one commit and in tree order even if reads
     // complete out of order. Reopening the tab shares this pending load.
     for (let offset = 0; offset < manifests.length; offset += 4) {
@@ -3018,13 +3185,15 @@ async function readTemplates() {
         return JSON.parse(new TextDecoder().decode(read.bytes));
       })));
     }
-    cachedTemplates = found;
-    templatesCollection.setItems(found);
+    // Each card needs its own `id`: without one the collection draws every card as the current one
+    cachedTemplates = found.map(template => ({ ...template, id: template.name }));
+    templatesCollection.setItems(cachedTemplates);
   } catch (error) {
-    templatesCollection.setError({ title: 'Could not read template library', detail: String(error?.message || error), retry: () => void renderTemplates() });
+    templatesCollection.setError({ title: 'Could not read template library', detail: String(messageOf(error) || error), retry: () => void renderTemplates() });
   }
 }
 
+/** @param {string} [reason] */
 function recoveryHref(reason = 'locked') {
   const origin = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').replace(/\/+$/u, '');
   if (!origin) return pageApiUrl(`./_tendril/recovery?reason=${encodeURIComponent(reason)}`);
@@ -3039,7 +3208,7 @@ function offerOrganizationApprovals() {
   if (configuration?.homeSetup?.kind !== 'organization') return;
   const key = `tendril:home-approvals-offer:${configuration?.page_url ?? ''}`;
   try { if (localStorage.getItem(key)) return; } catch {}
-  const dismiss = value => { try { localStorage.setItem(key, value); } catch {} setupSlot.replaceChildren(); };
+  const dismiss = (/** @type {string} */ value) => { try { localStorage.setItem(key, value); } catch {} setupSlot.replaceChildren(); };
   setupSlot.replaceChildren(el('strong', 'Who approves access changes?'),
     el('p.ds-muted', { style: 'margin:0' }, 'Each manager can change who has access on their own. You can require several managers to approve instead, for example 2 of 3. You can change this later in Home settings.'),
     el('div.home-bounce-actions',
@@ -3055,10 +3224,10 @@ function updateAccessSetup() {
   }
   const ready = admissionState?.phase === 'admitted' && admissionState.administrator;
   const start = () => {
-    void loadHomeRecovery().then(({ openHomeRecoveryDialog }) => openHomeRecoveryDialog({mode:'setup', enabled:admissionState.homeRecoveryEnabled, configuration, session, logId:admissionState.logId,
-      onComplete:async method => {
+    void loadHomeRecovery().then(({ openHomeRecoveryDialog }) => openHomeRecoveryDialog({mode:'setup', enabled:admissionState?.homeRecoveryEnabled, configuration: /** @type {OpenHome['configuration']} */ (configuration), session: /** @type {OpenHome['session']} */ (session), logId:admissionState?.logId,
+      onComplete:async (/** @type {string} */ method) => {
         await accountPost('./_tendril/account/access/complete', {method});
-        accountOverview.account.accessMode = 'unified';
+        /** @type {AccountOverview} */ (accountOverview).account.accessMode = 'unified';
         setupSlot.replaceChildren();
       },
     }));
@@ -3068,24 +3237,29 @@ function updateAccessSetup() {
       : el('p.ds-muted', 'Recovery setup will be ready when this device has Home access.'));
 }
 
+/** @param {'setup' | 'settings' | 'open'} mode */
 function manageHomeRecovery(mode) {
   if (scopeParam !== 'account' || !session) return;
   return loadHomeRecovery().then(({ openHomeRecoveryDialog }) =>
-    openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled, configuration, session, logId:admissionState?.logId}));
+    openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled, configuration: /** @type {OpenHome['configuration']} */ (configuration), session: /** @type {OpenHome['session']} */ (session), logId:admissionState?.logId}));
 }
 
+/** Whether this device is in Home but holds no key for some of it yet. @param {AdmissionState | null | undefined} state */
+const waitsForKeys = state => state?.phase === 'admitted' && state.waitingForKeys;
 /** A device that lost access asks Home's trusted contacts (resumes a request already on the log). */
-let contactsRecovery = null;
+let contactsRecovery = /** @type {ReturnType<typeof mountRecoveryRequest> | null} */ (null);
 const contactsRecoveryHost = el('div');
+/** @param {AdmissionState} state */
 function renderContactsRecovery(state) {
   contactsRequestSlot.replaceChildren(...(scopeParam === 'account' ? recoveryRequestNotices(state?.recovery, homeCall) : []));
-  const waiting = scopeParam === 'account' && state?.recovery && ['waiting-admission', 'waiting-keys'].includes(state.phase);
+  const waiting = scopeParam === 'account' && state?.recovery && (state.phase === 'waiting-admission' || waitsForKeys(state));
   if (!waiting) { contactsRecovery?.stop(); contactsRecovery = null; return null; }
   contactsRecovery ??= mountRecoveryRequest(contactsRecoveryHost, homeCall, { onRecovered: () => void renderDirectory() });
   return contactsRecoveryHost;
 }
 /** A `#guardian-invite=<token>` link: accept it once this device holds Home's keys. */
 let guardianInviteToken = /(?:^#|&)guardian-invite=([A-Za-z0-9_-]{16,96})/u.exec(location.hash)?.[1] ?? null;
+/** @param {AdmissionState} state */
 function acceptGuardianInvite(state) {
   if (!guardianInviteToken || scopeParam !== 'account' || state?.phase !== 'admitted') return;
   const token = guardianInviteToken;
@@ -3093,16 +3267,17 @@ function acceptGuardianInvite(state) {
   history.replaceState(null, '', location.pathname + location.search);
   void homeCall('homeGuardian.accept', { token })
     .then(() => { toast('You are now a trusted contact: you can help them get back into their Home.'); switchTab('unlock'); })
-    .catch(error => toast(`Couldn’t accept the invitation: ${error?.message ?? error}`, { tone: 'danger' }));
+    .catch((/** @type {unknown} */ error) => toast(`Couldn’t accept the invitation: ${messageOf(error) ?? error}`, { tone: 'danger' }));
 }
 
+/** @param {AdmissionState} state */
 function renderAdmissionRecoveryBanner(state) {
   admissionState = state;
   updateAccessSetup();
   acceptGuardianInvite(state);
   const contacts = renderContactsRecovery(state);
   const phase = state?.phase;
-  if (!['waiting-admission','waiting-approval','waiting-keys','removed'].includes(phase)) {
+  if (!['waiting-admission','waiting-approval','removed'].includes(phase) && !waitsForKeys(state)) {
     recoveryBannerSlot.replaceChildren();
     rebuildMergedPages();
     return;
@@ -3123,7 +3298,7 @@ function renderAdmissionRecoveryBanner(state) {
       el('button.ds-btn.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('devices'), el('span', 'Devices & passkeys')),
       el('a.ds-btn.secondary.sm', { href: recoveryHref('locked'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Recover or replace Home')),
     ),
-    contacts,
+    ...(contacts ? [contacts] : []),
   );
   rebuildMergedPages();
 }
@@ -3146,14 +3321,14 @@ const slowBootTimer = setTimeout(() => {
 const earlyOverviewPromise = refreshAccountOverview();
 
 try {
-  ({configuration, pageStorage, session} = await openHome(({attempt, delayMs}) => {
+  ({configuration, pageStorage, session} = await openHome((/** @type {{ attempt: number, delayMs: number }} */ {attempt, delayMs}) => {
     shell.setSubtitle(`Reconnecting (attempt ${attempt}, retrying in ${Math.max(1, Math.round(delayMs / 1000))}s)…`);
   }));
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
   scopeParam = configuration?.params?.scope || 'account';
   tabButtons.releases.hidden = !scopeParam.startsWith('team:');
-  document.getElementById('personal-home-recovery').hidden = scopeParam !== 'account';
+  /** @type {HTMLElement} */ (document.getElementById('personal-home-recovery')).hidden = scopeParam !== 'account';
   const bootTeamSlug = configuration?.params?.teamSlug || (scopeParam.startsWith('team:') ? scopeParam.slice('team:'.length) : '');
   shell.setSubtitle(
     scopeParam === 'account'
@@ -3172,14 +3347,14 @@ try {
 
   session.onStatus?.(st => {
     latestDiagnosticsStatus = st;
-    activeDiagnosticsHandle?.update?.(st);
+    activeDiagnosticsHandle?.update(diagnosticsPatch(st));
   });
 
   // Eagerly mount Devices & Access so #invite=, #admit=, and pending approval attention fire right away.
   mountDevices({
     root: eagerDevicesHost,
     session,
-    storage: pageStorage,
+    storage: pageStorage.storage,
     pageUrl: configuration?.page_url ? pageApiBase(configuration) : location.href,
     configuration,
     onHomeRecovery: async () => {
@@ -3238,14 +3413,14 @@ try {
 } catch (err) {
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
-  const missing = err?.code === 'boot_resource_missing';
-  const unreserved = err?.code === 'HOME_NATIVE_ROOT_REQUIRED';
+  const missing = codeOf(err) === 'boot_resource_missing';
+  const unreserved = codeOf(err) === 'HOME_NATIVE_ROOT_REQUIRED';
   const origin = unreserved && serviceOriginUrl(document.querySelector('meta[name="tendriller-service-origin"]')?.getAttribute('content'));
-  const detail = unreserved ? err.message : missing
+  const detail = unreserved ? /** @type {string} */ (messageOf(err)) : missing
     ? 'This version of Home is missing a required file. Reload to check for an update. If this continues, share the technical details with the service operator.'
     : accessFeedback(err, 'Home could not finish opening. Try again or reconnect an existing device through Home recovery.');
   shell.setSubtitle('Could not connect');
-  shell.setSync({ kind: 'attention', label: 'Unavailable', detail });
+  shell.setSync({ kind: 'attention', label: 'Unavailable', detail, pending: 0 });
   addButton.disabled = true;
   // No directory query can finish without a session. Remove the skeleton,
   // placeholder counts and controls that would act on an unopened directory.
@@ -3254,7 +3429,7 @@ try {
   recoveryBannerSlot.replaceChildren(
     el('strong', 'Could not start your Home'),
     el('p.ds-muted', { style: 'margin:0' }, detail),
-    el('details', el('summary', 'Technical details'), el('pre', {style:'white-space:pre-wrap;overflow-wrap:anywhere'}, String(err?.message || err || 'Startup failed.'))),
+    el('details', el('summary', 'Technical details'), el('pre', {style:'white-space:pre-wrap;overflow-wrap:anywhere'}, String(messageOf(err) || err || 'Startup failed.'))),
     el('div.home-bounce-actions',
       el('button.ds-btn.sm', { type: 'button', onclick: () => location.reload() }, 'Reload'),
       ...(origin ? [el('a.ds-btn.sm', {href: new URL('/home', origin).href}, 'Open Personal Home')] : []),

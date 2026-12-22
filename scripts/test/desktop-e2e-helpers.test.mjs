@@ -50,9 +50,9 @@ test('the screen\'s last rows go into a failure, and a wait that times out says 
     };
     return locator;
   };
-  await assert.rejects(waitForOutputLine(fake('one\r\ntwo\r\nshared:/home$ echo done'), 'done', { timeout: 50 }), (/** @type {any} */ error) => {
+  await assert.rejects(waitForOutputLine(fake('one\r\ntwo\r\nshared:/home$ echo done'), 'done', { timeout: 50 }), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => {
     assert.match(error.message, /No output row done within 50 ms; the screen's last rows:\none\ntwo\nshared:\/home\$ echo done\nTimeout exceeded/u);
-    assert.equal(error.cause.message, 'Timeout exceeded');
+    assert.equal(/** @type {Error} */ (error.cause).message, 'Timeout exceeded');
     return true;
   });
   assert.equal(hasOutputLine('x\ndone\ny', 'done'), true);

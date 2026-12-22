@@ -14,8 +14,8 @@ import {buildAndPublishWorkspacePage,buildWorkspacePage,copyTemplateToPage,initi
 import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from '@tendriller/kit/local';
 const sourceModule=async(slug,name)=>import(pathToFileURL(join((await pageSource(workspaceRoot,slug)).directory,name)).href);
 /**
- * @param {any} slug
- * @param {{ template?: string, name?: any, icon?: any, "theme-color"?: any, "agent-handle"?: any, "agent-bio"?: any, handle?: any, bio?: any }} [options]
+ * @param {string} slug
+ * @param {{ template?: string, name?: string, icon?: unknown, "theme-color"?: unknown, "agent-handle"?: string, "agent-bio"?: string, handle?: string, bio?: string }} [options]
  */
 export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor,'agent-handle':agentHandleOpt,'agent-bio':agentBioOpt,handle,bio}={}) {
  requireSlug(slug);

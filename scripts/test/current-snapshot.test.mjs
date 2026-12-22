@@ -11,7 +11,7 @@ function fixture(t, { history = 'catching-up', value = [], digest = 'empty', pen
   let current = { value, digest }, shown;
   const source = {
     status: { pendingOperations: pending, extensions: { history } },
-    onStatus(listener) { statuses.add(listener); return () => statuses.delete(listener); },
+    onStatus(/** @type {(status: import('@chronolog/peer-session').ReactiveStatus & { pendingOperations?: number }) => void} */ listener) { statuses.add(listener); return () => statuses.delete(listener); },
     onChange(listener) { changes.add(listener); return () => changes.delete(listener); },
     readView(options) {
       const captured = current, revision = { digest: captured.digest, eventsFrom: 0, evidence: 'unchanged' };
@@ -23,7 +23,7 @@ function fixture(t, { history = 'catching-up', value = [], digest = 'empty', pen
     },
   };
   const barrier = currentSnapshotReads(source);
-  const live = createLiveView(barrier, view => view.query());
+  const live = createLiveView(barrier, view => /** @type {typeof view & { query(): unknown }} */ (view).query());
   live.subscribe(snapshot => { shown = snapshot; painted.push({ value: snapshot.value, state: zeroRecordState(barrier.historyFor(snapshot)).kind }); });
   t.after(() => live.close());
   return {
@@ -146,6 +146,6 @@ test('a first nonempty reply remains visible until an unchanged revision certifi
   const current = await refreshed;
   assert.equal(current, f.shown);
   assert.equal(f.barrier.historyFor(current), 'current');
-  assert.deepEqual(current.value, ['kept']);
+  assert.deepEqual(/** @type {{ value?: unknown }} */ (current).value, ['kept']);
   assert.equal(f.reads.length, 2);
 });
