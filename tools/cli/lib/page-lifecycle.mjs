@@ -106,6 +106,9 @@ const PAGE_ID_RE = /^[a-z2-7]{12}$/u;
 /**
  * `tendril page purge-rooms <slug|pageId>`: permanently delete all anonymous ephemeral
  * transitory shared rooms forked from this page via `POST /api/agent/actions` (`page.purge_transitory_rooms`).
+ * @param {any} workspace
+ * @param {string} ref
+ * @param {{ signal?: AbortSignal }} [options]
  */
 export async function purgeTransitoryRooms(workspace, ref, { signal } = {}) {
   let pageId;
