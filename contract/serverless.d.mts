@@ -33,8 +33,8 @@ export interface TransactionalBytesStore {
   entries?(): Promise<readonly ServerlessStorageEntry[]>;
 }
 export type ServerlessOwnerLock = <T>(applicationId: string, work: () => Promise<T>, options: {readonly signal: AbortSignal}) => Promise<T>;
-/** The four independent operation facts. `stored` is the default and waits for nothing. */
-export type ServerlessOperationFact = 'stored' | 'materialized' | 'retained' | 'finalized';
+/** The three independent operation facts. `stored` is the default and waits for nothing. */
+export type ServerlessOperationFact = 'stored' | 'materialized' | 'finalized';
 /** Subset of the session's operation inspection that the adapter reads. */
 export interface ServerlessSessionInspection {
   readonly applicationId: string;
@@ -49,7 +49,6 @@ export interface ServerlessSessionInspection {
     readonly rejectionCode: string | null;
     readonly revision: {readonly digest: string; readonly stateRoot?: string; readonly evidence: string};
   } | null;
-  readonly retained: readonly {readonly payload: {readonly peer: string; readonly storageId: string}}[];
   readonly finalized: boolean;
   readonly excluded: boolean;
 }
@@ -57,7 +56,6 @@ export interface ServerlessSessionInspection {
 export interface ServerlessOperationHandle {
   inspect(): ServerlessSessionInspection | Promise<ServerlessSessionInspection>;
   materialized(options?: {readonly signal?: AbortSignal; readonly timeoutMs?: number}): Promise<unknown>;
-  retained(options?: {readonly signal?: AbortSignal; readonly timeoutMs?: number}): Promise<unknown>;
   finalized(options?: {readonly signal?: AbortSignal; readonly timeoutMs?: number}): Promise<unknown>;
 }
 /** Plain-data operation facts returned over HTTP. */
@@ -74,7 +72,6 @@ export interface ServerlessOperationFacts {
     readonly rejectionCode: string | null;
     readonly revision: {readonly digest: string | null; readonly stateRoot: string | null; readonly evidence: string | null} | null;
   } | null;
-  readonly retained: readonly {readonly peer: string | null; readonly storageId: string | null}[];
   readonly finalized: boolean;
   readonly excluded: boolean;
 }

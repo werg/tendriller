@@ -17,6 +17,9 @@ import {
 } from '@tendriller/kit/helpers/provisional-proc';
 import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
 
+/** Whether a coprocessor stopped with work left: its step budget ran out on a yielded process. */
+export const coprocessorPaused = (/** @type {{ event?: string } | null | undefined} */ status) => status?.event === 'budget';
+
 /**
  * @param {{ allowOrdered?: any, previewUntilDone?: (...args: any[]) => any, getDraftReads?: any, draftCache?: any, session?: any, pageId?: any, tabId?: any, shortWho?: any, canWrite?: any, isFocused?: any, procOf?: any, jobFor?: any, refreshFor?: any, scrubberFor?: any, previewProvisional?: any, resolveConflict?: any, simulateSubmission?: any, processStorage?: any, activity?: any }} options
  */
@@ -152,7 +155,7 @@ export function desktopProcessViews({
       allowOrdered,
       holdForBarrier,
       /**
-       * @param {{ operationId?: any, [key: string]: any }} options
+       * @param {Omit<import('@chronolog/wasm-os/proc-interactions').PlanProcOperationOptions, 'id' | 'scope' | 'pid' | 'read' | 'simulate' | 'includePreview'> & { operationId: string }} options
        * @param {{ signal?: AbortSignal, onProgress?: any }} [options2]
        */
       prepareOperation: async ({ operationId: id, ...attempt }, { signal, onProgress } = {}) => {
@@ -163,7 +166,7 @@ export function desktopProcessViews({
             ...attempt, id, topic, scope: session.applicationId, pid: win.pid,
             // The reducer checks this exact process and its launch-time file.
             // Reading a fresh full desktop snapshot here would add no authority.
-            read: checked ? () => ({ proc: procOf(win) }) :
+            read: checked ? async () => ({ proc: procOf(win) }) :
               attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache, topic) : read,
             simulate: input => {
               onProgress?.({ stage: 'executing', detail: `Running ${procLabel}…` });
@@ -763,7 +766,7 @@ export function desktopProcessViews({
             return { stepped: true, yielded: next?.status === 'yielded', proc: next };
           },
           onStatus: st => {
-            if (st?.state === 'exhausted' || (st?.state === 'idle' && procOf(win)?.status === 'yielded' && st?.steps >= 128)) {
+            if (coprocessorPaused(st)) {
               const plain = friendlyError('COPROCESSOR_EXHAUSTED');
               showCoprocNotice(plain ? `${plain.title} ${plain.next}` : 'Paused after step budget. Click Continue or Stop.', { canContinue: true });
             }
@@ -771,7 +774,7 @@ export function desktopProcessViews({
           onError: (err, op) => {
             console.warn('[process coprocessor]', win.pid, op, err);
             const plain = friendlyError(err);
-            const msg = plain ? `${plain.title} ${plain.next}` : `Background step failed: ${err?.message ?? err}`;
+            const msg = plain ? `${plain.title} ${plain.next}` : `Background step failed: ${/** @type {Error | undefined} */ (err)?.message ?? err}`;
             showCoprocNotice(msg, { canContinue: procOf(win)?.status === 'yielded' });
           },
         });

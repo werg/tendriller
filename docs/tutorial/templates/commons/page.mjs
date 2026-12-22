@@ -21,7 +21,7 @@ const node = (tag, props = {}, ...children) => {
   return el;
 };
 const FILE_NAME = /^[A-Za-z0-9._-]{1,120}$/;
-/** @typedef {{ driveOutput?: { commands?: unknown[] }, staged?: { topics?: object }, results?: Array<{ result?: { exitCode?: number, stdout?: string, stderr?: string, cwd?: string } }> }} OsSimState What a simulated OS command leaves: its drive output, its staged writes and its results. */
+/** @typedef {{ driveOutput?: { commands?: unknown[] }, staged?: { topics?: object }}} OsSimState What a simulated OS command leaves: its drive output and its staged writes. */
 const COMMONS = 'commons';
 const SOURCE_TOPIC = 'source/commons';
 const OUTPUT_LINES = 14;
@@ -459,9 +459,7 @@ async function boot() {
           const reason = submitted.outcomes.find(o => o.outcome !== 'accepted')?.reason ?? 'refused';
           entry.error = explain({ code: String(reason).split(': ')[0], message: reason });
         } else {
-          const vmState = submitted.states?.[topic];
-          const latest = Array.isArray(vmState?.results) ? vmState.results[vmState.results.length - 1] : null;
-          entry.result = latest?.result ?? null;
+          entry.result = submitted.outcomes[0]?.result?.result ?? null;
           const moved = splitCwd(entry.result).cwd;
           if (moved) localStorage.setItem(cwdKey(name), moved);
         }
@@ -494,8 +492,7 @@ async function boot() {
               ?? 'refused';
             run.error = explain({ code: String(reason).split(': ')[0], message: reason });
           } else {
-            const latest = Array.isArray(simState?.results) ? simState.results[simState.results.length - 1] : null;
-            run.ephemeralResult = latest?.result ?? { exitCode: 0, stdout: '', stderr: '' };
+            run.ephemeralResult = sim.outcomes[0]?.result?.result ?? { exitCode: 0, stdout: '', stderr: '' };
             const moved = splitCwd(run.ephemeralResult).cwd;
             if (moved) localStorage.setItem(cwdKey(name), moved);
           }

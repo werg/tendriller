@@ -130,3 +130,19 @@ test('vfsCopyStorage and topicCopyStorage round-trip copy overrides cleanly', as
   await topicStore.resetAll();
   assert.deepEqual(await topicStore.load(), {});
 });
+
+test('an unreadable copy file refuses an edit instead of dropping the other overrides', async () => {
+  let stored = JSON.stringify({ format: INLINE_COPY_FORMAT, entries: { 'hero.title': 'Kept' } });
+  let readable = false;
+  const store = vfsCopyStorage({
+    file: () => ({
+      async readText() { if (!readable) throw new Error('vfs:unreadable_file'); return stored; },
+      async writeText(text) { stored = text; },
+    }),
+  });
+  await assert.rejects(store.load(), /vfs:unreadable_file/);
+  await assert.rejects(store.set('hero.lede', 'New'), /vfs:unreadable_file/);
+  await assert.rejects(store.reset('hero.title'), /vfs:unreadable_file/);
+  readable = true;
+  assert.deepEqual(await store.load(), { 'hero.title': 'Kept' });
+});

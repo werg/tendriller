@@ -223,18 +223,15 @@ const detail = mountSheet({
           if (!inspection) return;
           steps.dataset.outcome = inspection.materialized?.outcome ?? '';
           steps.dataset.stored = String(Boolean(inspection.stored));
-          steps.dataset.retainedBy = inspection.retained.map(item => item.signer).filter(signer => signer !== session.identity.publicKey).join(' ');
           steps.dataset.finalized = String(Boolean(inspection.finalized));
-          const others = inspection.retained.filter(item => item.signer !== session.identity.publicKey).length;
           // The page's signers (its owners' devices, or its host with host finality) accept each note
           // with anchors: accepted means every device will count it; final means nothing can come before it
           const accepted = Boolean(inspection.finalized) || inspection.status === 'accepted' || inspection.status === 'final';
           steps.dataset.status = inspection.status ?? '';
-          const shared = others > 0 || accepted;
           const row = (key, done, text) => el('li', { dataset: { step: key, done: String(done) } }, el('span.dot', done ? '✓' : ''), el('span', text));
           steps.replaceChildren(
             row('stored', inspection.stored, inspection.stored ? 'Saved on this device' : 'Not saved on this device yet'),
-            row('shared', shared, others > 0 ? `Reached ${others} other ${others === 1 ? 'device' : 'devices'}` : shared ? 'Accepted for everyone on this page' : 'Waiting for the page’s owners to accept it'),
+            row('shared', accepted, accepted ? 'Accepted for everyone on this page' : 'Waiting for the page’s owners to accept it'),
             ...(inspection.finalized ? [row('final', true, 'Final')] : []),
             ...(inspection.excluded ? [el('li', { dataset: { step: 'excluded', done: 'false' } }, icon('alert'), el('span', 'This edit arrived too late to count. Your words are kept in Needs attention.'))] : []),
             ...(inspection.materialized?.outcome === 'rejected' ? [el('li', { dataset: { step: 'rejected', done: 'false' } }, icon('alert'), el('span', 'Another edit landed first.'))] : []));

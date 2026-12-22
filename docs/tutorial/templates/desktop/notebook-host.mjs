@@ -507,7 +507,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       const lastFetch = parseKernelFrames(proc.stdout ?? proc.stdoutDelta)
         .findLast(frame => frame.type === 'progress' && frame.event === 'fetch' && typeof frame.url === 'string');
       if (lastFetch) {
-        waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? lastFetch.url);
+        waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? /** @type {string} */ (lastFetch.url));
       }
     }
     const { streams, activeCell } = (isYielded || isHttp || isPipe) ? extractLiveStreams(proc) : { streams: [], activeCell: null };
@@ -656,7 +656,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
             const lastFetch = parseKernelFrames(proc.stdout ?? proc.stdoutDelta)
               .findLast(frame => frame.type === 'progress' && frame.event === 'fetch' && typeof frame.url === 'string');
             const waiting = lastFetch
-              ? decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? lastFetch.url)
+              ? decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? /** @type {string} */ (lastFetch.url))
               : null;
             onProgress?.({ requests: waiting ? 1 : 0, wheels: [], bytes: 0, waiting, failed: [], waitingForOtherOwner: true });
           }
@@ -748,7 +748,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
 
   // A shared kernel template is forked only when an administrator booted it as a template with the
   // kernel's own argv, env and cwd (the process tree marks it `sharedTemplate`).
-  const kernelBoot = kernelUpdates.spawn({ pid: 'tpl-python-kernel', descriptorRef: 'cas:sha256-' })[0].input.arguments;
+  const kernelBoot = /** @type {{ argv: string[], env: Record<string, string>, cwd: string }} a spawn names all three */ (/** @type {unknown} */ (kernelUpdates.spawn({ pid: 'tpl-python-kernel', descriptorRef: 'cas:sha256-' })[0].input.arguments));
   function isCleanTemplateProc(proc, descriptorRef) {
     return isCleanTemplateProcess(proc, {
       descriptorRef,

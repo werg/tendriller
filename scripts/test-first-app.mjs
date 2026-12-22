@@ -573,15 +573,14 @@ try {
     }
     const operationId=sqlBrowser?await second.page.locator('#op-id').inputValue():await noteOperation(second.page,'Long allowed note');
     if(!sqlBrowser){await second.page.locator('#notes a.ds-item').filter({hasText:'Long allowed note'}).first().click();await expect(second.page.locator('#receipt')).toHaveAttribute('data-operation-id',operationId);}
-    await expect.poll(()=>second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()).retained.length,operationId),{timeout:30000}).toBeGreaterThan(0);
     const actual=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),operationId),visible=await second.page.locator(sqlBrowser?'#result':'#receipt').innerText();
-    report.ux_second_pass.selected_operation={operationId,actual:{authorTimestampMs:actual.authorTimestampMs,opId:actual.opId,stored:actual.stored,materialized:actual.materialized?.outcome,retained:actual.retained.length,finalized:actual.finalized,excluded:actual.excluded},visible};
+    report.ux_second_pass.selected_operation={operationId,actual:{authorTimestampMs:actual.authorTimestampMs,opId:actual.opId,stored:actual.stored,materialized:actual.materialized?.outcome,finalized:actual.finalized,excluded:actual.excluded},visible};
     if(sqlBrowser){report.ux_second_pass.sql_new_transfer={operationId:actual.operationId,opId:actual.opId,authorTimestampMs:actual.authorTimestampMs,outcome:actual.materialized?.outcome};assert(BigInt(actual.authorTimestampMs)>=BigInt(report.ux_second_pass.sql_grant.authorTimestampMs),'The genuinely new transfer is authored after the actual grant; the original retry keeps its earlier time');}
     await screenshot(second.page,'ux-phone-facts-before');
-    if(sqlBrowser){for(const evidence of actual.retained.filter(row=>row.signer!==secondKey))await expect(second.page.locator('#result')).toContainText(evidence.signer,{timeout:3000});await expect(second.page.locator('#result')).toContainText(actual.materialized.outcome);}
-    else{const others=actual.retained.filter(row=>row.signer!==secondKey).length;await expect(second.page.locator('#receipt [data-step="shared"]')).toHaveAttribute('data-done',String(others>0||actual.finalized===true),{timeout:3000});if(others)await expect(second.page.locator('#receipt [data-step="shared"]')).toContainText(`Reached ${others} other`);await expect(second.page.locator('#receipt')).toHaveAttribute('data-outcome',actual.materialized.outcome);}
+    if(sqlBrowser)await expect(second.page.locator('#result')).toContainText(actual.materialized.outcome);
+    else{await expect(second.page.locator('#receipt [data-step="shared"]')).toHaveAttribute('data-done',String(actual.finalized===true||['accepted','final'].includes(actual.status)),{timeout:3000});await expect(second.page.locator('#receipt')).toHaveAttribute('data-outcome',actual.materialized.outcome);}
     assert.equal(await second.page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Phone long content must not horizontally overflow');
-    uxPassed('selected operation visible independent facts agree with its actual authenticated peer retention without pressing Inspect');
+    uxPassed('selected operation visible independent facts agree with its authenticated inspection without pressing Inspect');
     await screenshot(second.page,'ux-phone-after');
   }
   // Page data syncs through the page's log service (no browser-to-browser data path): both
@@ -599,7 +598,7 @@ try {
   });
   passed('the second browser holds the first browser\'s write, which the page log service settled');
   const selectedOperation = await page.evaluate(async id => { const operation = await window.tendril.application.backend.operations.get(id); return operation ? operation.inspect() : null; }, originalOperation);
-  assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, retained: selectedOperation.retained.length, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
+  assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
   // The page's log service settles every write: the final wait resolves with the settled outcome
   const settled = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).finalized()).outcome, originalOperation);
   assert.equal(settled, 'accepted'); passed('the page log settles the browser\'s write: its final wait resolves with the settled outcome');

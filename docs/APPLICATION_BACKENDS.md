@@ -70,7 +70,7 @@ Native agents use the session directly. Browser code owns its session in a Worke
 | --- | --- |
 | `submit({updates,operationId?,authorTimestampMs?})` | Sign and durably store one authored operation; success means stored locally, not executed or delivered |
 | `operations.get(operationId)`, `.retry(operationId)` | Inspect or exactly retry the retained signed intent |
-| `operations.subscribe({operationId})` | Observe stored, materialized, retained and finalized state changes |
+| `operations.subscribe({operationId})` | Observe stored, materialized and finalized state changes |
 | `readView()` | Capture one coherent materialized revision for query and event reads |
 | `changes()` | Coalesced `materialized`, `finalized` and `dependency` invalidations with revised proposal IDs |
 | `status`, `onStatus(...)` | Session phase, database state, pending dependencies, `canAuthor` and connected peers |
@@ -80,7 +80,7 @@ The adapter derives SQL query availability from the session's materializer capab
 
 ## Outcomes and reads
 
-A `stored` operation retains its signed intent locally, with its operation ID, `opId` and author timestamp. A `materialized` operation records an accepted or rejected outcome, and rejection code at one revision. Rejected operations still keep their signed intent. A missing body, key or authority predecessor is a pending dependency, not a rejection. `finalized()` resolves with the outcome once an anchor statement from the log's settlement signers covers the write (or `rejected` with `late` if no signer took it within the window), and that outcome can differ from the provisional one. It is an [opt-in hook](APP_PATTERNS.md#finality-is-an-opt-in-hook) for genuine transactions; ordinary flows use `materialized()`. `retained()` always resolves to an empty list on the page log: anchor statements, not peer retention, make a write final. The facts are independent.
+A `stored` operation retains its signed intent locally, with its operation ID, `opId` and author timestamp. A `materialized` operation records an accepted or rejected outcome, and rejection code at one revision. Rejected operations still keep their signed intent. A missing body, key or authority predecessor is a pending dependency, not a rejection. `finalized()` resolves with the outcome once an anchor statement from the log's settlement signers covers the write (or `rejected` with `late` if no signer took it within the window), and that outcome can differ from the provisional one. It is an [opt-in hook](APP_PATTERNS.md#finality-is-an-opt-in-hook) for genuine transactions; ordinary flows use `materialized()`. Anchor statements make a write final. The facts are independent.
 
 A read view captures a `local` (or, with finality, `final`) view and a revision `{digest, stateRoot, historyDigest, view, orderLength}`. Read query results and events from that view, then release it. Query results arrive as `{applicationId, revision, value}`. Coalesced change notifications tell a consumer to capture another view; they are not a replay log. An event cursor is consumer delivery progress bound to its revision and must be committed atomically with the consumer's own work.
 

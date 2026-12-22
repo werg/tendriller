@@ -8,7 +8,7 @@ export function receiptState(row) {
   const publication = row.excluded ? 'excluded' : row.status==='refused' ? 'refused'
     : row.finalized ? 'finalized' : row.status==='accepted' ? 'accepted'
     : row.status==='provisional' ? 'pending'
-    : row.retained?.length ? 'retained' : row.pending ? 'pending' : 'unconfirmed';
+    : row.pending ? 'pending' : 'unconfirmed';
   return {local:row.materialized?.outcome ?? 'pending', publication, status:row.status, opId:row.opId};
 }
 

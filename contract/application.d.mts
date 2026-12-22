@@ -30,7 +30,6 @@ export interface ApplicationOperationInspection {
   readonly stored: boolean;
   readonly pending: 'dependency' | 'key' | null;
   readonly materialized: MaterializedApplicationOperation | null;
-  readonly retained: readonly unknown[];
   readonly finalized: boolean;
   readonly excluded: boolean;
 }
@@ -41,7 +40,6 @@ export interface ApplicationOperation {
   readonly stored: boolean;
   inspect(): ApplicationOperationInspection | Promise<ApplicationOperationInspection>;
   materialized(options?: ApplicationWaitOptions): Promise<MaterializedApplicationOperation>;
-  retained(options?: ApplicationWaitOptions): Promise<readonly unknown[]>;
   finalized(options?: ApplicationWaitOptions): Promise<MaterializedApplicationOperation>;
 }
 export interface ApplicationOperations {

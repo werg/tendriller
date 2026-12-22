@@ -211,7 +211,7 @@ test('Stop ends acquisition immediately and orders its marker after the admitted
 const opId = 'f'.repeat(64);
 const facts = (operationId, materialized = { opId, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }) => ({
   applicationId: app, author: browser, authorTimestampMs: '1', opId, operationId, stored: true, pending: null,
-  materialized, retained: [], finalized: false, excluded: false,
+  materialized, finalized: false, excluded: false,
 });
 /** Fact-only notifications: one subscriber per bound operation, released by abort or iterator.return(). */
 function factHub() {
@@ -285,7 +285,7 @@ for (const signedBeforeLoss of [false, true]) test(`review journal survives view
   assert.deepEqual(retries, [], 'An original that was never signed has nothing to retry through operations.retry.');
   const retained = JSON.parse(entries.get(key));
   assert.equal(retained.operationId, original.options.operationId); assert.deepEqual(retained.input, original.input); assert.equal(retained.opId, opId);
-  assert.match($('#observation-result').textContent, /Stored locally: true\. Materialized: accepted \(revisable\)\. Retained by peers: 0\. Finalized: false\. Excluded: false\./);
+  assert.match($('#observation-result').textContent, /Stored locally: true\. Materialized: accepted \(revisable\)\. Finalized: false\. Excluded: false\./);
   assert.equal($('#observation-review').readOnly, false, 'Local durable acknowledgment releases the editor; the original stays inspectable.');
 });
 
@@ -343,7 +343,7 @@ test('corrupt localStorage drafts are ignored and Retry of a signed original use
   assert.match($('#observation-result').textContent, /Stored locally: true\. Materialized: rejected \(INVALID_REVIEWED_OBSERVATION\) \(revisable\)\./);
 });
 
-test('peer retention and finality update the pending operation without a materialization change and release the subscription on close', async t => {
+test('finality updates the pending operation without a materialization change and release the subscription on close', async t => {
   const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
   track.capabilities = async () => ({ capabilities: { location: { available: false, permission: 'unknown' } } });
   const key = `observation-pending:${app}:${browser}`, operationId = 'op-facts';
@@ -358,23 +358,21 @@ test('peer retention and finality update the pending operation without a materia
   let closed = false; t.after(async () => { if (!closed) await controls.close(); });
   assert.equal(hub.active, 1, 'The retained pending operation is observed for fact-only changes.');
   $('#observation-inspect').click();
-  await until(() => /Retained by peers: 0\. Finalized: false/.test($('#observation-result').textContent));
+  await until(() => /Finalized: false/.test($('#observation-result').textContent));
   assert.equal(inspections, 1);
-  // Signed<RetentionStatement>: the authenticated retaining peer is payload.peer (== signer). Own retention is not peer evidence.
-  const row = peer => ({ payload: { applicationId: app, opId, author: browser, envelopeDigest: 'e'.repeat(64), peer, storageId: `storage-${peer.slice(0, 1)}` }, signer: peer, signature: '0'.repeat(6618) });
-  hub.publish(operationId, { ...facts(operationId), retained: [row(browser), row(native)], finalized: true });
-  await until(() => /Retained by peers: 1\. Finalized: true\./.test($('#observation-result').textContent));
+  hub.publish(operationId, { ...facts(operationId), finalized: true });
+  await until(() => /Finalized: true\./.test($('#observation-result').textContent));
   assert.equal(inspections, 1, 'The update came from the authenticated notification, not another explicit read.');
   assert.ok(changeListener, 'The materialization listener is registered but was never fired.');
   assert.equal(commands.length, 0); assert.equal(JSON.parse(entries.get(key)).operationId, operationId);
   assert.match($('#observation-result').textContent, /Materialized: accepted \(revisable\)/);
   // Another operation's or application's facts are never shown.
-  hub.publish('other-operation', { ...facts('other-operation'), finalized: false, retained: [] });
-  hub.publish(operationId, { ...facts(operationId), applicationId: 'f'.repeat(64), finalized: false, retained: [] });
-  await sleep(15); assert.match($('#observation-result').textContent, /Retained by peers: 1\. Finalized: true\./);
+  hub.publish('other-operation', { ...facts('other-operation'), finalized: false });
+  hub.publish(operationId, { ...facts(operationId), applicationId: 'f'.repeat(64), finalized: false });
+  await sleep(15); assert.match($('#observation-result').textContent, /Finalized: true\./);
   closed = true; await controls.close();
   assert.equal(hub.active, 0, 'Close releases the fact subscription.');
-  hub.publish(operationId, { ...facts(operationId), retained: [], finalized: false });
+  hub.publish(operationId, { ...facts(operationId), finalized: false });
   await sleep(15); assert.match($('#observation-result').textContent, /Finalized: true/, 'No update is applied after close.');
 });
 

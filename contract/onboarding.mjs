@@ -113,7 +113,7 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
     delivery: {
       primary: 'A signed live browser-first application with offline durable authoring and verified convergence with an admitted peer.',
       start: 'Initiate provisioning early, prepare and publish the first signed UI before asking for sign-in, without requiring a native participant. Do not stop to ask for a claimed reply.',
-      evidence: ['page_url', 'application_id', 'publication_receipt', 'independent_offline_authoring', 'peer_convergence_and_retention', 'revisable_materialization_and_optional_finality', 'same-device_reopen', 'running_process_and_resume_instructions', 'agent_receive_route_and_verification'],
+      evidence: ['page_url', 'application_id', 'publication_receipt', 'independent_offline_authoring', 'peer_convergence', 'revisable_materialization_and_optional_finality', 'same-device_reopen', 'running_process_and_resume_instructions', 'agent_receive_route_and_verification'],
       blocked: 'Name the exact missing authorization, artifact or execution capability and finish the available setup. A ZIP, static preview or parallel backend is not the requested connected app.',
     },
     authorization: {

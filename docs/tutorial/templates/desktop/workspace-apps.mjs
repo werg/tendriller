@@ -25,7 +25,10 @@ const loadCodeEditor = () => (codeEditorModulePromise ??= import('@tendriller/ki
 /** A read-only comparison. Keep the last meaningful change through duplicate refreshes. */
 export function workspaceComparison(before, after, previous = null) {
   if (!before) return { phase: 'baseline', changes: [] };
-  const { changes, schema } = diffSurface(before, after);
+  const diff = diffSurface(before, after);
+  // Two path surfaces differ by entry
+  const changes = /** @type {Extract<typeof diff.changes[number], { key: unknown }>[]} */ (diff.changes);
+  const { schema } = diff;
   if (schema) return { phase: 'schema', changes: [] };
   if (!changes.length) return previous ?? { phase: 'baseline', changes: [] };
   return { phase: 'changes', changes: changes.map(({ key, before, after }) => ({

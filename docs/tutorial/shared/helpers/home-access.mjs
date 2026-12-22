@@ -1,12 +1,15 @@
 // Home's control over access, on the page logs (docs/design/HOME_KEYRING.md):
 // - `mountCentralAccess`: Home's own central access (the host as a key courier), on or off;
-// - `mountConnectedPageAccess`: who holds access to each of the account's pages, join requests,
+// - `mountConnectedPageAccess`: who holds access to each of the account's pages, agents asking to
+//   publish and read one (helpers/agent-asks-view.mjs), join requests,
 //   removing devices, central access per page, whether the page follows Home's list of people,
 //   acting as each page's Home keyring (`homePages.*`);
 // - `mountGovernance`: roles by default, or "require N of M approvers", and the proposals waiting.
 // Every view calls the Home Worker's owner methods through `session.extensions.call`.
 import { branded } from './brand.mjs';
 import { accessFeedback } from './access-feedback.mjs';
+import { mountAgentAsks } from './agent-asks-view.mjs';
+export { mountAgentAsks };
 
 const ROLE_WORDS = { owner: 'Owner', admin: 'Administrator', 'courier': 'Key courier', writer: 'Can edit', reader: 'Can read' };
 const KEYRING_WORDS = { home: 'Your Home', central: 'Central access (host)', invite: 'Invite link', recovery: 'Home recovery code', account: 'Passkey', page: 'Passkey' };
@@ -108,9 +111,9 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
  * decline join requests, remove devices, invite, turn central access on or off. Changes on a page
  * under a quorum become proposals.
  * @param {any} session
- * @param {{ root?: any, pages?: any, document?: Document, onApprove?: any }} [options]
+ * @param {{ root?: any, pages?: any, document?: Document, onApprove?: any, agentName?: (accountId: string) => string | null }} [options]
  */
-export function mountConnectedPageAccess(session, { root, pages, document: doc = globalThis.document, onApprove } = {}) {
+export function mountConnectedPageAccess(session, { root, pages, document: doc = globalThis.document, onApprove, agentName } = {}) {
   const h = dom(doc);
   const section = h('section.ds-card', { 'aria-label': 'Connected page access', style: 'display:grid;gap:.75rem;overflow-wrap:anywhere' });
   const list = h('div', { style: 'display:grid;gap:.6rem' });
@@ -129,7 +132,10 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
     const details = h('details', { dataset: { page: page.id } }, h('summary', h('strong', page.title || page.id)));
     const body = h('div', { style: 'display:grid;gap:.5rem;margin-top:.5rem' });
     const feedback = h('p', { role: 'status', style: 'margin:0;font-size:.88rem' });
-    details.append(body, feedback);
+    const agents = h('div');
+    details.append(agents, body, feedback);
+    const asks = mountAgentAsks({ root: agents, title: page.title || page.id, agentName, list: () => call('homePages.asks', page.id),
+      answer: (ask, allow) => call('homePages.answerAsk', page.id, ask.group, ask.member, allow) });
     let loaded = false;
     async function load() {
       body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'Loading…'));
@@ -148,6 +154,8 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
           : 'This page is not linked to your Home yet. Open it once on a device that manages it; it links itself.'),
         page.url ? h('a.ds-btn.secondary.sm', { href: page.url, target: '_blank', rel: 'noopener' }, 'Open the page') : null);
       }
+      // Agents asking to publish and read one of its private areas
+      if (managed) void asks.refresh();
       // Central access
       const central = access.central ?? { state: 'unavailable' };
       const centralOn = central.state === 'on';

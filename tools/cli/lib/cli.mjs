@@ -246,9 +246,9 @@ Chronolog OS (shared Desktop, same --workspace and --page as other commands, or 
 
 Page application session (attaches to tendril agent run; --page <slug|id>):
   self | endpoints | doctor | describe | status --page P | query <name> [json]
-  command <name> <json> --operation ID [--author-time MS] [--wait materialized|retained|finalized]
-  command-batch <json-array> [--wait materialized|retained|finalized]
-  operation <id> | retry <id> [--wait materialized|retained|finalized]
+  command <name> <json> --operation ID [--author-time MS] [--wait materialized|finalized]
+  command-batch <json-array> [--wait materialized|finalized]
+  operation <id> | retry <id> [--wait materialized|finalized]
   events [--cursor CURSOR] [--topics JSON] [--limit N]
   watch [--events [--cursor CURSOR] [--topics JSON] [--limit N]]   Without --page: every running page, cursors per page
   logs [--topics JSON] [--latest]
@@ -2356,6 +2356,10 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   if (args.length < min || args.length > max) throw invalid(`Invalid arguments for ${cmd}; see --help`);
   if (cmd === 'watch' && !flags.events && ['cursor', 'topics', 'limit'].some(name => flags[name] !== undefined))
     throw invalid('watch --cursor, --topics and --limit require --events');
+  if (['command','command-batch','retry'].includes(cmd) && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
+    throw invalid('Use --wait materialized or finalized.');
+  if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
+    throw invalid('Use --wait local, synced, accepted, finalized or observed.');
   const osUsesDesktopTarget = cmd === 'os' && (
     flags.context !== undefined || flags.project !== undefined || flags.url !== undefined ||
     (!flags.page && !(args[0] === 'snapshot' && args[1]) && !flags.workspace && !(args[0] === 'pkg' && ['scaffold-nix', 'build-nix', 'add'].includes(args[1]) && !flags.install))
@@ -2368,9 +2372,6 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   if ((cmd === 'os' || sessionUsesDesktopTarget) && flags.url !== undefined && (flags.page !== undefined || flags.workspace !== undefined))
     throw invalid('Use either --url or a workspace page.');
   if (recovery && flags.url) throw invalid('Operation recovery needs the original workspace. Select a workspace or project context.');
-  if (cmd==='exec' && flags.wait==='retained') throw invalid('Desktop logs have no retention receipts. Use --wait accepted, finalized or observed.');
-  if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
-    throw invalid('Use --wait local, synced, accepted, finalized or observed.');
   if (cmd==='shell' && flags.wait!==undefined && flags.wait!=='observed')
     throw invalid('Use shell --wait observed to check each shell command against a second reader.');
   if (cmd==='shell' && flags.close && (flags.timings || flags.wait)) throw invalid('Use --close WINDOW by itself.');
@@ -2567,7 +2568,17 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
           ...(flags.topics === undefined ? {} : { topics: jsonInput(flags.topics, 'topic array JSON') }),
           mode: flags.latest ? 'latest' : 'all', signal: lifetime.signal,
         });
-        else completedResult = await runSessionCommand(owned, cmd === 'status' ? 'status' : cmd, args, flags, { signal: lifetime.signal });
+        else {
+          try { completedResult = await runSessionCommand(owned, cmd === 'status' ? 'status' : cmd, args, flags, { signal: lifetime.signal }); } catch (error) {
+            // Only a member who governs the page lets anyone into a group: ask them
+            if (cmd !== 'groups' || args[0] !== 'add-member' || !flags.page || attach || !/AUTHORITY_UNAUTHORIZED/u.test(`${error?.code} ${error?.message}`)) throw error;
+            const { askToJoinGroup } = await import('./page-groups.mjs');
+            const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
+            // An agent asks for itself only
+            if (args[2] !== 'agents' && args[2] !== `account:agent:${workspace.config.agent.id}`) throw error;
+            throw await askToJoinGroup(workspace, flags.page, owned.session, args[1], error, { signal: lifetime.signal });
+          }
+        }
       }, { signal: lifetime.signal });
       if (cmd === 'watch' && !combined) console.error(jsonText({ watch: completedResult }));
       else if (cmd === 'logs') console.error(jsonText({ logs: completedResult }));

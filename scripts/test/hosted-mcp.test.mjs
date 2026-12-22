@@ -60,7 +60,8 @@ test('disconnectHostedMcpGrant deletes the sealed seed, then removes the account
     calls.push(`${init.method ?? 'GET'} ${String(url).replace('https://page.example/p/', '')}`);
     return new Response(JSON.stringify({ disconnected: true }), { status: 200 });
   };
-  const session = { extensions: { async call(name, accountId) { calls.push(`${name} ${accountId}`); return {}; } } };
+  // The arguments travel as one array, as a Chronolog owner client takes them
+  const session = { extensions: { async call(name, args) { assert.ok(Array.isArray(args)); calls.push(`${name} ${args.join(' ')}`); return {}; } } };
   await disconnectHostedMcpGrant({ runtime: runtimeFor(), session, grantId: 'og_test_grant', fetchImpl });
   assert.deepEqual(calls, ['DELETE _tendril/mcp/og_test_grant', 'admission.removeAccount mcp:og_test_grant']);
 });
