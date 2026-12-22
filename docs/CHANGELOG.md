@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-22-namlu-spaces"></a>
+
+### 2026-12-22 · [Feature] Namlu Spaces for pages and agents
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-namlu-spaces` · Changelog only
+
+Pages and agents can use shared Postgres databases on Namlu, and a service can offer Sign in with Namlu.
+
+Pages use the namlu kit helper; agents use tendril namlu with their workspace key. Space data is online only.
+
+Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
+
 <a id="2026-12-16-team-release-setup"></a>
 
 ### 2026-12-16 · [Feature] Manage releases in Team Home

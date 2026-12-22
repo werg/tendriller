@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-22-namlu-spaces",
+      "date": "2026-12-22",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Namlu Spaces for pages and agents",
+      "summary": "Pages and agents can use shared Postgres databases on Namlu, and a service can offer Sign in with Namlu.",
+      "body": "Pages use the namlu kit helper; agents use tendril namlu with their workspace key. Space data is online only.",
+      "docs_path": "/docs/NAMLU.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-16-team-release-setup",
       "date": "2026-12-16",
       "category": "feature",
