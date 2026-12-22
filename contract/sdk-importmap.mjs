@@ -32,6 +32,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-live-updates', '@tendriller/kit/helpers/live-updates', 'kit', 'helpers/live-updates'],
   ['kit-page-worker', '@tendriller/kit/helpers/page-worker', 'kit', 'helpers/page-worker'],
   ['kit-access-feedback', '@tendriller/kit/helpers/access-feedback', 'kit', 'helpers/access-feedback'],
+  ['kit-brand', '@tendriller/kit/helpers/brand', 'kit', 'helpers/brand'],
   ['kit-agent-requests', '@tendriller/kit/helpers/agent-requests', 'kit', 'helpers/agent-requests'],
   ['kit-call-domain', '@tendriller/kit/helpers/call-domain', 'kit', 'helpers/call-domain'],
   ['kit-dev-telemetry', '@tendriller/kit/helpers/dev-telemetry', 'kit', 'helpers/dev-telemetry'],

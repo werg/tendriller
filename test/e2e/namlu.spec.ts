@@ -35,7 +35,7 @@ async function namluServer(namlu: any) {
     res.on("close", () => controller.abort());
     const headers: Record<string, string> = {};
     for (const name of ["authorization", "content-type"]) if (req.headers[name]) headers[name] = String(req.headers[name]).split(";")[0]!;
-    const response: Response = await namlu.fetch(url.href, { method: req.method, headers, body: await readBody(req), signal: controller.signal });
+    const response: Response = await namlu.fetch(`${SERVICE}${url.pathname}${url.search}`, { method: req.method, headers, body: await readBody(req), signal: controller.signal });
     const type = response.headers.get("content-type") ?? "application/json";
     res.writeHead(response.status, { ...cors, "content-type": type, "cache-control": "no-store" });
     if (type === "text/event-stream") {
