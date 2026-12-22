@@ -59,6 +59,7 @@ async function personFetch({ service, accounts, page }) {
 }
 
 const lastJson = text => { for (const line of String(text).trim().split('\n').reverse()) { try { return JSON.parse(line); } catch { /* not a result */ } } return null; };
+const wholeJson = text => { try { return JSON.parse(text); } catch { return null; } };
 
 test('an agent hears its page from creation, through the service when its network refuses the page host', { timeout: 280_000 }, async t => {
   const directory = ownedTempDir('tlisten-'), app = join(directory, 'workspace'), engine = join(directory, 'engine');
@@ -70,15 +71,15 @@ test('an agent hears its page from creation, through the service when its networ
   const preload = await confinedPreload(directory), cli = join(root, 'tools/cli/bin/tendril.mjs');
   // No harness of the machine running the test, no proxy, no workspace of its own
   const clean = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE|CODEX_|ANTIGRAVITY_|TENDRIL)|_proxy$/iu.test(name))), TENDRIL_NO_AUTO_AGENT: '0' };
-  const tendril = async (args, env = {}) => {
-    const child = spawn(process.execPath, ['--import', preload, cli, ...args], { cwd: app, env: { ...clean, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const tendril = async (args, env = {}, program = cli) => {
+    const child = spawn(process.execPath, ['--import', preload, program, ...args], { cwd: app, env: { ...clean, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
-    return { code, stderr, result: lastJson(stdout), error: lastJson(stderr)?.error };
+    return { code, stderr, result: lastJson(stdout) ?? wholeJson(stdout), error: lastJson(stderr)?.error };
   };
-  const ok = async (args, env) => { const run = await tendril(args, env); assert.equal(run.code, 0, `${args.join(' ')}: ${run.stderr}`); return run.result; };
+  const ok = async (args, env = {}, program = cli) => { const run = await tendril(args, env, program); assert.equal(run.code, 0, `${args.join(' ')}: ${run.stderr}`); return run.result; };
   let person = null;
   t.after(async () => {
     await person?.app.close().catch(() => {});
@@ -89,10 +90,12 @@ test('an agent hears its page from creation, through the service when its networ
   });
 
   await cp(join(root, 'dist/kit'), join(app, 'node_modules/@tendriller/kit'), { recursive: true });
+  await cp(join(root, 'dist/tools'), join(app, 'node_modules/@tendriller/tools'), { recursive: true });
   await symlink(join(root, 'dist/sdk'), join(app, 'node_modules/@tendriller/core'));
-  for (const name of ['@chronolog', '@jitl', 'esbuild', '@esbuild']) await symlink(join(root, 'node_modules', name), join(app, 'node_modules', name));
+  for (const name of ['@chronolog', '@jitl', 'esbuild', 'esbuild-wasm', '@esbuild']) await symlink(join(root, 'node_modules', name), join(app, 'node_modules', name));
   await cp(join(root, 'docs/tutorial/shared'), join(app, 'shared'), { recursive: true });
   await cp(join(root, 'docs/tutorial/templates'), join(app, 'templates'), { recursive: true });
+  await cp(join(root, 'docs/tutorial/setup.mjs'), join(app, 'setup.mjs'));
   await ok(['workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'note-keeper']);
   const published = async id => (await jsonFile(join(app, '.tendriller/agent/credential.json')).then(credential =>
     fetch(`${host.service}/api/agent/pages/${id}/release`, { headers: { Authorization: `Bearer ${credential.token}` } }))).json();
@@ -149,4 +152,15 @@ test('an agent hears its page from creation, through the service when its networ
   // A page that wants no agent says so, and nothing is started for it
   const quiet = await ok(['page', 'new', 'poster', '--template', 'notes', '--name', 'Poster', '--agent-handle', 'poster-maker', '--passive']);
   assert.deepEqual([quiet.listening.state, quiet.listening.reason, quiet.conversationDelivery.conversationWake], ['opted-out', 'passive', 'opted-out']);
+
+  // The starter's `npm run` steps create a page the same way, and each may be repeated
+  const starter = args => ok(args, {}, join(app, 'setup.mjs'));
+  await starter(['new', 'steps', '--template', 'notes', '--name', 'Steps', '--agent-handle', 'step-keeper']);
+  const first = await starter(['init', 'steps']), again = await starter(['init', 'steps']);
+  assert.deepEqual([first.listening.state, first.listening.confirmed, first.resumed], ['open', true, undefined]);
+  assert.match(first.next, /^Run `tendril listen steps --timeout 45` now/u);
+  assert.deepEqual([again.resumed, again.creator, again.listening.confirmed], [true, first.creator, true]);
+  await starter(['deploy', 'steps']);
+  await starter(['new', 'leaflet', '--template', 'notes', '--name', 'Leaflet', '--agent-handle', 'leaflet-maker', '--passive']);
+  assert.deepEqual((({ state, reason, next }) => [state, reason, next])((await starter(['init', 'leaflet'])).listening), ['opted-out', 'passive', undefined]);
 });
