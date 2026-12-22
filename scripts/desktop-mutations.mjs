@@ -569,10 +569,31 @@ export const sites = [
         'checkProof: target => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true }),', 'a proof check ended'],
       ['Promise.resolve(work()).finally(() => {', 'Promise.resolve(work()).then(() => {', "Verify's answer is passed on"],
     ]],
+  // DESKTOP_A11Y's axe-core run: a window title keeps 4.5:1 on its title bar in every state (an unfocused one was dimmed with
+  // opacity, 3.86:1 in the light theme), and the audit reads the page only once it has stopped moving
+  ['scripts/test/desktop-design.test.mjs', 'a window title keeps 4.5:1 on its title bar in every state: focused or not, in both themes, with and without more contrast',
+    'docs/tutorial/templates/desktop/index.html', [
+      ['.wm-window:not(.focused) .wm-title { color: var(--deck-muted); }', '.wm-window:not(.focused) :is(.wm-title, .wm-titlebar .app-icon) { opacity: .62; }', 'an unfocused title is not dimmed with opacity'],
+      ['.wm-window:not(.focused) .wm-title { color: var(--deck-muted); }', '.wm-window:not(.focused) .wm-title { color: var(--deck-line-strong); }', "an unfocused window's title keeps 4.5:1 on its title bar"],
+      ['background: linear-gradient(var(--deck-surface), var(--deck-surface-2));', 'background: linear-gradient(var(--deck-surface), var(--mint));', "a focused window's title keeps 4.5:1 on its title bar"],
+      ['.welcome-bar .wm-title { flex: 0 1 auto; color: var(--deck-ink); }', '.welcome-bar .wm-title { flex: 0 1 auto; color: var(--deck-subtle); }', 'the Welcome title is the plain ink'],
+    ]],
+  ['scripts/test/desktop-a11y-audit.test.mjs', 'the audit waits for the animations that end, leaves the ones that never end, and paints two frames before it reads',
+    'scripts/test/browser/desktop-a11y-audit.mjs', [
+      ['Number.isFinite(animation.effect?.getComputedTiming().endTime));', 'true);', 'it says what it waited for'],
+      ['requestAnimationFrame(() => requestAnimationFrame(resolve))', 'requestAnimationFrame(resolve)', 'two frames are painted after the last animation'],
+    ]],
+  ['scripts/test/desktop-a11y-audit.test.mjs', 'axe runs only after the page has settled, and a contrast finding says which colours axe read',
+    'scripts/test/browser/desktop-a11y-audit.mjs', [
+      ['const { waited, left } = await settle(target);', 'const { waited, left } = { waited: [], left: 0 };', 'axe runs after the page has settled'],
+      ['${Number(data.contrastRatio).toFixed(2)}:1', '${Number(data.contrastRatio).toFixed(0)}:1', 'the finding is logged with the colours axe read'],
+    ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/templates/verified-poll', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
-  'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs', 'scripts/desktop-e2e-ci.mjs'];
+  'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs', 'scripts/desktop-e2e-ci.mjs',
+  // The design test's contrast helper and the audit it and its test read
+  'docs/tutorial/shared/ui', 'scripts/test/browser/desktop-a11y-audit.mjs'];
 // The committed counts the list above must still satisfy (scripts/lib/mutation-ledger.mjs):
 // node scripts/desktop-mutations.mjs --update-inventory records the list's current counts
 export const inventory = 'scripts/desktop-mutations.inventory.json';

@@ -1082,7 +1082,10 @@
     }
     .wm-titlebar:active { cursor: grabbing; }
     .wm-window:not(.focused) .wm-titlebar { background: var(--deck-surface-2); }
-    .wm-window:not(.focused) :is(.wm-title, .wm-titlebar .app-icon) { opacity: .62; }
+    /* An unfocused window is quieter by colour, not by opacity: opacity .62 left its title at 3.86:1 on --deck-surface-2 in the
+       light theme. --deck-muted on --deck-surface-2 is a tested text pair, so it holds 4.5:1 in both themes and under more contrast. */
+    .wm-window:not(.focused) .wm-title { color: var(--deck-muted); }
+    .wm-window:not(.focused) .wm-titlebar .app-icon { opacity: .62; }
     .wm-titlebar .app-icon { --s: 20px; margin-right: 4px; }
     .wm-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 650 13px var(--sans); letter-spacing: -.01em; margin: 0; }
     .wm-badge { display: inline-flex; align-items: center; gap: 5px; margin-right: 4px; font: 600 11px var(--sans); color: var(--deck-muted); white-space: nowrap; }
