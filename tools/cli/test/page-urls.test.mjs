@@ -134,29 +134,29 @@ test('page access exposes bare_url and public guidance for public modes, and omi
     },
   };
 
-  const priv = await pageAdmission(workspace, 'access', 'board', undefined, {}, undefined, fakeAttach);
+  const priv = await pageAdmission(workspace, 'access', 'board', undefined, {}, undefined, /** @type {any} */ (fakeAttach));
   assert.equal(priv.access, 'private');
   assert.equal(priv.bare_url, undefined);
   assert.equal(priv.next, undefined);
 
-  const setAnon = await pageAdmission(workspace, 'access', 'board', 'write-anonymous', {}, undefined, fakeAttach);
+  const setAnon = await pageAdmission(workspace, 'access', 'board', 'write-anonymous', {}, undefined, /** @type {any} */ (fakeAttach));
   assert.equal(setAnon.access, 'write-anonymous');
   assert.equal(setAnon.confirmed, true);
   assert.equal(setAnon.bare_url, 'https://board.pages.test/');
   assert.match(setAnon.next, /Share bare_url \(https:\/\/board\.pages\.test\/\) with visitors/);
   assert.match(setAnon.next, /Never share keyed page_url publicly/);
 
-  const readBack = await pageAdmission(workspace, 'access', 'board', undefined, {}, undefined, fakeAttach);
+  const readBack = await pageAdmission(workspace, 'access', 'board', undefined, {}, undefined, /** @type {any} */ (fakeAttach));
   assert.equal(readBack.access, 'write-anonymous');
   assert.equal(readBack.bare_url, 'https://board.pages.test/');
   assert.match(readBack.next, /open_url/);
 
-  const setRead = await pageAdmission(workspace, 'access', 'board', 'read', {}, undefined, fakeAttach);
+  const setRead = await pageAdmission(workspace, 'access', 'board', 'read', {}, undefined, /** @type {any} */ (fakeAttach));
   assert.equal(setRead.access, 'read');
   assert.equal(setRead.bare_url, 'https://board.pages.test/');
   assert.match(setRead.next, /public \(read\) page/);
 
-  const backToPrivate = await pageAdmission(workspace, 'access', 'board', 'private', {}, undefined, fakeAttach);
+  const backToPrivate = await pageAdmission(workspace, 'access', 'board', 'private', {}, undefined, /** @type {any} */ (fakeAttach));
   assert.equal(backToPrivate.access, 'private');
   assert.equal(backToPrivate.confirmed, true);
   assert.equal(backToPrivate.bare_url, undefined);
@@ -248,7 +248,7 @@ test('CLI page new (without template) and page info expose bare_url and clear pu
   assert.doesNotMatch(priv.next, /Share bare_url/);
 
   // Invalid --access fails cleanly
-  await assert.rejects(tendril(['page', 'new', 'bad', '--handle', 'other', '--access', 'everyone']), err => err.code === 64);
+  await assert.rejects(tendril(['page', 'new', 'bad', '--handle', 'other', '--access', 'everyone']), (/** @type {any} */ err) => err.code === 64);
 
   // `tendril page info <slug>` exposes bare_url even when host omits it and page_url is redacted
   const infoRedacted = JSON.parse((await tendril(['page', 'info', 'gallery'])).stdout);

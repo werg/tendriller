@@ -49,10 +49,10 @@ test('a message larger than a frame travels as fragments under flow control and 
   createNativeFrames(receiver, value => values.push(value), error => { throw error; }, { maxFrame: 1024 });
   const big = { bytes: new Uint8Array(10_000).map((_, i) => i % 251), text: 'x'.repeat(5_000), n: 9223372036854775807n };
   // The socket reports a full buffer after every write: nothing more is written until it drains.
-  let accepting = true; sender.write = frame => { sender.writes.push(frame); accepting = false; return false; };
+  sender.write = frame => { sender.writes.push(frame); return false; };
   out.send(big); out.send({ after: 1 });
   assert.equal(sender.writes.length, 1, 'one fragment, then the writer waits for drain');
-  while (sender.writes.length < 100 && (sender.emit('drain'), true)) { if (sender.writes.length === (sender.__seen ?? 0)) break; sender.__seen = sender.writes.length; }
+  while (sender.writes.length < 100 && (sender.emit('drain'), true)) { if (sender.writes.length === (/** @type {any} */ (sender).__seen ?? 0)) break; /** @type {any} */ (sender).__seen = sender.writes.length; }
   for (const frame of sender.writes) { assert.ok(frame.length <= 1024 + 4); receiver.emit('data', frame); }
   assert.deepEqual(values, [big, { after: 1 }], 'fragments reassemble exactly, and later messages keep their order behind them');
   const headers = sender.writes.map(frame => frame.readUInt32BE(0)), flagged = headers.filter(header => (header & 0x80000000) !== 0).length;

@@ -11,10 +11,14 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
-import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
+import { admissionExtensions as admissionExtensionsImpl, pageOwnerExtensions as pageOwnerExtensionsImpl } from '../../session/log-admission.mjs';
 import { homeExtensions, homeGuardianRoutes } from '../../session/log-home.mjs';
 import { HOME_GUARDIAN_ENTRY, guardianIdentity } from '../../session/log-home-guardians.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
+// The extension's methods answer `unknown`; these tests read their answers.
+const pageOwnerExtensions = /** @type {(...args: any[]) => { methods: Record<string, (...args: any[]) => any> }} */ (pageOwnerExtensionsImpl);
+// The extension's methods answer `unknown`; these tests read their answers.
+const admissionExtensions = /** @type {(...args: any[]) => { methods: Record<string, (...args: any[]) => any> }} */ (admissionExtensionsImpl);
 
 const DAY = 24 * 60 * 60 * 1000;
 const PAGE = 'https://notes.test/';
@@ -24,7 +28,7 @@ const LOG_METHODS = new Set(['info', 'genesisOf', 'boot', 'pullAfter', 'getLates
 function pageHost(clock, { owner }) {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore(), now: () => clock.now });
-  const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
   let logId = null, homeInbox = null;
   const homeSeal = homeSealSlot();
   const fetchAs = account => async (input, init = {}) => {
@@ -274,7 +278,7 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   const pagePhone = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: pageHostA.fetchAs('acct:owner'), now: () => clock.now });
   const unlocked = await admissionExtensions(pagePhone.app).methods['admission.keyring.unlock'](secret);
   assert.equal(unlocked.state.waitingForKeys, false);
-  assert.deepEqual(pagePhone.app.topic('notes').map(n => n.text), ['private']);
+  assert.deepEqual(/** @type {any[]} */ (pagePhone.app.topic('notes')).map(n => n.text), ['private']);
 
   for (const s of [pagePhone, tablet, ana, ben]) await s.app.close();
   chris.signingSeed.fill(0); chris.wrapSecretKey.fill(0);

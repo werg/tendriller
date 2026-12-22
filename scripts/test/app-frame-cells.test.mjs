@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 
 const listeners = [];
 const frames = [];
-globalThis.window = { addEventListener: (type, fn) => type === 'message' && listeners.push(fn), removeEventListener: (type, fn) => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); } };
-globalThis.location ??= { origin: 'https://desktop.test' };
-globalThis.MutationObserver = class { observe() {} disconnect() {} };
-globalThis.document = {
+/** @type {any} */ (globalThis).window = { addEventListener: (type, fn) => type === 'message' && listeners.push(fn), removeEventListener: (_type, fn) => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); } };
+/** @type {any} */ (globalThis).location ??= { origin: 'https://desktop.test' };
+/** @type {any} */ (globalThis).MutationObserver = class { observe() {} disconnect() {} };
+/** @type {any} */ (globalThis).document = {
   documentElement: { dataset: {} },
   createElement() {
     const frame = { dataset: {}, style: {}, attributes: {}, contentWindow: {}, addEventListener() {}, setAttribute(k, v) { this.attributes[k] = v; }, remove() {} };

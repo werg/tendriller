@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.mjs';
-import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
+import { defineApplication } from '@chronolog/peer-session';
 import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import { pageClient, pageLogHost } from '../../scripts/test/page-log-fixture.mjs';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
@@ -61,7 +61,7 @@ function createFakeDom() {
       }
     }
     remove() {
-      if (this.parentNode) this.parentNode.removeChild(this);
+      if (/** @type {any} */ (this).parentNode) /** @type {any} */ (this).parentNode.removeChild(this);
     }
     removeChild(child) {
       const idx = this.children.indexOf(child);
@@ -230,14 +230,14 @@ test('built-in chat routes through the page log agentMessage command, reads repl
     // Normalize VM-realm objects/arrays across Node's vm.runInNewContext boundary.
     command: (name, input, opts) => session.command(name, JSON.parse(JSON.stringify(input)), opts ? JSON.parse(JSON.stringify(opts)) : undefined),
   };
-  const mounted = mountModal({
+  const mounted = mountModal(/** @type {any} */ ({
     backend,
     roster: {
       primary_agent_id: 'ag_1',
       agents: [{ id: 'ag_1', handle: 'atlas', bio: 'Helper', public_key: agentIdentity.publicKey, kind: 'workspace', is_primary: true }],
       live: {},
     },
-  });
+  }));
   t.after(() => mounted.controller.dispose());
   mounted.controller.onOpen();
   await flush();
@@ -310,7 +310,7 @@ test('built-in chat respects custom reducer topic mapping declared via agentMess
     // Normalize VM-realm objects/arrays across Node's vm.runInNewContext boundary.
     command: (name, input, opts) => session.command(name, JSON.parse(JSON.stringify(input)), opts ? JSON.parse(JSON.stringify(opts)) : undefined),
   };
-  const mounted = mountModal({ backend });
+  const mounted = mountModal(/** @type {any} */ ({ backend }));
   t.after(() => mounted.controller.dispose());
   mounted.controller.onOpen();
   await flush();
@@ -374,7 +374,7 @@ test('built-in chat preserves exact operationId across failures and reload, keep
   };
 
   const sessionStorageMap = new Map();
-  const first = mountModal({ backend, sessionStorageMap });
+  const first = mountModal(/** @type {any} */ ({ backend, sessionStorageMap }));
   first.controller.onOpen();
   await flush();
 
@@ -392,7 +392,7 @@ test('built-in chat preserves exact operationId across failures and reload, keep
 
   // Simulate reload with retained pending send in sessionStorage; retry must reuse exact operationId.
   shouldFail = false;
-  const reloaded = mountModal({ backend, sessionStorageMap });
+  const reloaded = mountModal(/** @type {any} */ ({ backend, sessionStorageMap }));
   t.after(() => reloaded.controller.dispose());
   reloaded.controller.onOpen();
   await flush(20);
@@ -432,9 +432,9 @@ test('built-in chat preserves a draft and guards click and Enter until this brow
     backend.status = { ...backend.status, ...state };
     for (const listener of listeners) listener(backend.status);
   };
-  const mounted = mountModal({ backend,
+  const mounted = mountModal(/** @type {any} */ ({ backend,
     diagnostics: { report: (error, context) => errors.push({ error, context }) },
-  });
+  }));
   const { controller, textarea, sendBtn, pageSendNotice, statusStrip, sessionStorageMap } = mounted;
   t.after(() => controller.dispose());
   controller.onOpen();
@@ -488,14 +488,14 @@ test('chat presence distinguishes online, busy, stopped, offline, and unknown ho
     operations: { get: () => null, retry: async () => null, async *subscribe() {} },
     submit: async () => ({ id: '1', operationId: '1', stored: true }),
   };
-  const mounted = mountModal({
+  const mounted = mountModal(/** @type {any} */ ({
     backend,
     roster: {
       primary_agent_id: 'ag_1',
       agents: [{ id: 'ag_1', handle: 'atlas', bio: '', public_key: agentKey, kind: 'workspace', is_primary: true }],
       live: {},
     },
-  });
+  }));
   t.after(() => mounted.controller.dispose());
 
   // No live signal -> unknown (not offline)
@@ -533,7 +533,7 @@ test('the Assistant is disabled before anyone types when the page declares no ag
   const definition = defineApplication({ id: 'no-chat', version: '1', commands: {}, queries: {} });
   const { session } = await openChatPage(t, definition, 'notes');
   for (const [role, expected] of [['owner', /does not declare agentMessage.*agentRequestCommands.*BUILD_AN_APP/s], ['guest', /not available on this page/]]) {
-    const mounted = mountModal({ backend: mountedBackend(session), roster: { viewer: { role, handle: 'v' } } });
+    const mounted = mountModal(/** @type {any} */ ({ backend: mountedBackend(session), roster: { viewer: { role, handle: 'v' } } }));
     t.after(() => mounted.controller.dispose());
     mounted.controller.onOpen();
     await flush();
@@ -541,7 +541,7 @@ test('the Assistant is disabled before anyone types when the page declares no ag
     assert.equal(mounted.textarea.disabled, true, 'the composer is off before any message is typed');
     assert.equal(mounted.sendBtn.disabled, true);
     assert.equal(noticeOf(mounted).hidden, false);
-    assert.match(noticeOf(mounted).textContent, expected);
+    assert.match(noticeOf(mounted).textContent, /** @type {any} */ (expected));
     assert.match(mounted.textarea.placeholder, /unavailable/);
     // A voice transcript is kept, never sent into the failing command, and says why.
     mounted.controller.toggleDockVoice();
@@ -553,7 +553,7 @@ test('the Assistant is disabled when the standard pipe is declared but the page 
   const definition = defineApplication({ id: 'unbound-chat', version: '1', commands: { ...agentRequestCommands }, queries: { ...agentRequestQueries } });
   // The pipe's program serves the topic `notes`: the log has no `agent/message`
   const { session } = await openChatPage(t, definition, 'notes');
-  const mounted = mountModal({ backend: mountedBackend(session) });
+  const mounted = mountModal(/** @type {any} */ ({ backend: mountedBackend(session) }));
   t.after(() => mounted.controller.dispose());
   mounted.controller.onOpen();
   for (let i = 0; i < 40 && !mounted.textarea.disabled; i++) { await flush(5); await new Promise(r => setTimeout(r, 25)); }
@@ -569,7 +569,7 @@ test('hideTalkPill hides the floating chat pill when the page has no conversatio
   const { session } = await openChatPage(t, definition, 'notes');
 
   // 1. No chat pipe and no agents: nothing to talk to
-  const hiddenModal = mountModal({ backend: mountedBackend(session), roster: { agents: [] } });
+  const hiddenModal = mountModal(/** @type {any} */ ({ backend: mountedBackend(session), roster: { agents: [] } }));
   t.after(() => hiddenModal.controller.dispose());
   hiddenModal.controller.onOpen();
   await flush();
@@ -578,10 +578,10 @@ test('hideTalkPill hides the floating chat pill when the page has no conversatio
   // 2. A page with the conversation configures its title and a sign-in notice that disables the composer
   const chatDefinition = defineApplication({ id: 'room-chat-notice', version: '1', commands: { ...agentRequestCommands }, queries: { ...agentRequestQueries } });
   const room = await openChatPage(t, chatDefinition);
-  const roomModal = mountModal({
+  const roomModal = mountModal(/** @type {any} */ ({
     backend: mountedBackend(room.session), roster: { agents: [] },
     configure: { title: 'Room Chat', notice: { message: 'Sign in to join the room chat.', actionLabel: 'Sign in', actionUrl: 'https://tendriller.dev/auth/page?tendril=abc', disableComposer: true } },
-  });
+  }));
   t.after(() => roomModal.controller.dispose());
   roomModal.controller.onOpen();
   await flush();
@@ -631,11 +631,11 @@ test('built-in chat shows a direct Sign in CTA for anonymous open-public visitor
     query: (...args) => session.query(...args),
     extensions: session.extensions,
   };
-  const mounted = mountModal({
+  const mounted = mountModal(/** @type {any} */ ({
     backend,
     roster: { viewer: { role: 'guest', handle: 'guest' }, agents: [{ id: 'ag1', handle: 'steward', public_key: 'a'.repeat(64) }] },
     local: { signInUrl: 'https://tendriller.dev/auth/page?tendril=guest1' },
-  });
+  }));
   t.after(() => mounted.controller.dispose());
   mounted.controller.onOpen();
   await flush();
@@ -656,10 +656,10 @@ test('built-in chat shows a direct Sign in CTA for anonymous open-public visitor
 test('on a page without an application backend, chat settings open and the handle can be set', () => {
   // As the runtime's application API is there: reading `backend` before one is installed throws
   const application = { available: false, get backend() { throw new Error("Install this page's selected application backend before accessing application data"); } };
-  const { controller } = mountModal({ application, roster: {
+  const { controller } = mountModal(/** @type {any} */ ({ application, roster: {
     primary_agent_id: 'ag_1',
     agents: [{ id: 'ag_1', handle: 'e2e-agent', bio: '', public_key: 'a'.repeat(64), kind: 'workspace', is_primary: true }],
-  } });
+  } }));
   controller.onOpen();
   const settings = controller.headerExtra.findAll(el => el.getAttribute('aria-label') === 'Voice and chat settings')[0];
   settings.dispatch('click');
@@ -682,10 +682,10 @@ test('anonymous room visitors show their resolved name or per-device anon alias 
   const selfHex = typeof session.publicKeyHex === 'string'
     ? session.publicKeyHex
     : Buffer.from(session.identity.publicKey).toString('hex');
-  const mounted = mountModal({
+  const mounted = mountModal(/** @type {any} */ ({
     backend: mountedBackend(session),
     roster: { viewer: { role: 'guest', handle: 'guest' }, people: [], agents: [] },
-  });
+  }));
   t.after(() => mounted.controller.dispose());
   mounted.controller.onOpen();
   await flush();

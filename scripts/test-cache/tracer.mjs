@@ -263,7 +263,7 @@ function activate() {
     write({ t: 's', id, cmd: [file, ...(args ?? []).slice(0, 8)].join(' ').slice(0, 200) });
     return id;
   };
-  const ChildProcess = childProcess.ChildProcess;
+  const ChildProcess = /** @type {any} */ (childProcess.ChildProcess);
   const spawnMethod = ChildProcess.prototype.spawn;
   ChildProcess.prototype.spawn = function (options) {
     guard(() => {

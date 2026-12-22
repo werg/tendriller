@@ -16,7 +16,7 @@ import { execSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { fixtureBrowserOptions } from '../first-app-fixture.mjs';
+import { fixtureBrowserOptions, localCertificatePin } from '../first-app-fixture.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -406,7 +406,7 @@ const report = {
 };
 console.log(`=== CHRONOLOG OS DEEP ${PEER_COUNT}-PEER (+LATECOMER) USAGE SUITE | seed=${seed} | target=${targetMs}ms ===`);
 
-async function measure(name, actor, observers, fn, { budgetMs = targetMs } = {}) {
+async function measure(name, actor, _observers, fn, { budgetMs = targetMs } = {}) {
   const beforeA = await actor.capture();
   const t0 = performance.now();
   try {
@@ -457,7 +457,7 @@ async function runTermAll(actor, observers, winId, line, expectRegex, { timeout 
   };
 }
 
-const launchOpts = isLocal ? fixtureBrowserOptions() : {};
+const launchOpts = isLocal ? fixtureBrowserOptions({ certificatePin: await localCertificatePin(Number(baseUrl.port || 443)), port: Number(baseUrl.port || 443) }) : {};
 const browser = await chromium.launch(launchOpts);
 const peers = [];
 for (let i = 0; i < PEER_COUNT; i++) {
@@ -489,7 +489,7 @@ try {
   // =========================================================================
   if (!sharedRoomUrl) {
     console.log(`\n=== GROUP 1: Private-First UX Invariants, Persistence & Room Creation ===`);
-    await measure('ux.1_private_landing_and_polish', p1, [], async t0 => {
+    await measure('ux.1_private_landing_and_polish', p1, [], async () => {
       const b = await gotoAndReady(p1, baseUrl.href, { dismissWelcome: false });
       const check = await p1.page.evaluate(() => {
         const mode = document.documentElement.dataset.osMode;
@@ -593,7 +593,7 @@ try {
   // 2. N-PEER CONCURRENT JOIN, PRESENCE & LIVE THEME CONVERGENCE
   // =========================================================================
   console.log(`\n=== GROUP 2: ${PEER_COUNT}-Peer Concurrent Shared Room Join & Sync (${sharedRoomUrl}) ===`);
-  await measure(`room.2_join_${PEER_COUNT}_peers_concurrent`, p1, peers.slice(1), async t0 => {
+  await measure(`room.2_join_${PEER_COUNT}_peers_concurrent`, p1, peers.slice(1), async () => {
     const boots = await Promise.all(peers.map(p => gotoAndReady(p, sharedRoomUrl)));
     const modes = await Promise.all(peers.map(p => p.page.evaluate(() => document.documentElement.dataset.osMode)));
     if (modes.some(m => m !== 'shared')) throw new Error(`Expected all shared, got ${modes.join(',')}`);
@@ -1052,7 +1052,7 @@ try {
   // =========================================================================
   if (want('reconnect')) {
     console.log(`\n=== GROUP 12: Reload Recovery (P2) & Cold Latecomer Peer (P${PEER_COUNT + 1}) [RSS=${sampleChildRssMiB()}MiB] ===`);
-    await measure('reconnect.1_peer2_hard_reload_converges', p2, [], async t0 => {
+    await measure('reconnect.1_peer2_hard_reload_converges', p2, [], async () => {
       const b = await gotoAndReady(p2, sharedRoomUrl);
       const st = await p2.page.evaluate(() => ({
         mode: document.documentElement.dataset.osMode,
@@ -1073,7 +1073,7 @@ try {
     }
     peers.length = Math.min(peers.length, 2);
     latecomerPeer = await openPeer(browser, `P${PEER_COUNT + 1}_late`);
-    await measure(`reconnect.2_cold_latecomer_P${PEER_COUNT + 1}_converges`, latecomerPeer, [], async t0 => {
+    await measure(`reconnect.2_cold_latecomer_P${PEER_COUNT + 1}_converges`, latecomerPeer, [], async () => {
       const b = await gotoAndReady(latecomerPeer, sharedRoomUrl);
       const st = await latecomerPeer.page.evaluate(() => ({
         mode: document.documentElement.dataset.osMode,

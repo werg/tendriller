@@ -20,29 +20,29 @@ test('two public builder signatures and an independently reviewed tree restore a
     publicKey: id.publicKeyHex, privateKey: await importSigningPrivateKey(id.signingSeed, false),
   })));
   const trustedSigners = builders.map(id => id.publicKey);
-  const options = { mirror, readPolicy: async () => ({ threshold: 2, trustedSigners, requireAudit: false }) };
-  const one = await buildPureRuntimePage(job, { ...options, signer: builders[0] });
+  const options = /** @type {any} */ ({ mirror, readPolicy: async () => ({ threshold: 2, trustedSigners, requireAudit: false }) });
+  const one = await buildPureRuntimePage(/** @type {any} */ (job), { ...options, signer: builders[0] });
   assert.equal(one.cacheHit, false);
   const review = { ...options, expectedTreeRoot: one.treeRoot };
   const missing = { ...job, wasm: { compiler: wasm.compiler, build: () => { throw Error('rebuild'); } } };
-  await assert.rejects(buildPureRuntimePage(missing, review), /rebuild/);
-  const two = await buildPureRuntimePage(job, { ...review, signer: builders[1] });
+  await assert.rejects(buildPureRuntimePage(/** @type {any} */ (missing), review), /rebuild/);
+  const two = await buildPureRuntimePage(/** @type {any} */ (job), { ...review, signer: builders[1] });
   assert.equal(one.drvRef, two.drvRef);
-  const hit = await buildPureRuntimePage(missing, review);
+  const hit = await buildPureRuntimePage(/** @type {any} */ (missing), review);
   assert.equal(hit.cacheHit, true);
   assert.equal(hit.treeRoot, one.treeRoot);
   for (const [name, bytes] of one.built) assert.deepEqual(Buffer.from(hit.built.get(name)), Buffer.from(bytes));
   let policyReads = 0;
-  await assert.rejects(buildPureRuntimePage(missing, { ...review, readPolicy: async () => ({
+  await assert.rejects(buildPureRuntimePage(/** @type {any} */ (missing), { ...review, readPolicy: async () => ({
     threshold: 2, trustedSigners, disputedDerivations: ++policyReads === 1 ? [] : [one.drvRef],
   }) }), /rebuild/);
   assert.equal(policyReads, 2, 'a dispute arriving during restore forces an independent build');
   const different = { ...missing, configuration: { applicationId: 'another' } };
-  await assert.rejects(buildPureRuntimePage(different, review), /rebuild/);
+  await assert.rejects(buildPureRuntimePage(/** @type {any} */ (different), review), /rebuild/);
   let reads = 0;
-  await assert.rejects(buildPureRuntimePage(missing, { ...review, readPolicy: async () => ({
+  await assert.rejects(buildPureRuntimePage(/** @type {any} */ (missing), { ...review, readPolicy: async () => ({
     threshold: 2, trustedSigners: ++reads === 1 ? trustedSigners : trustedSigners.slice(1),
   }) }), /rebuild/);
-  await assert.rejects(buildPureRuntimePage(missing, { ...review,
+  await assert.rejects(buildPureRuntimePage(/** @type {any} */ (missing), { ...review,
     readPolicy: async () => ({ threshold: 2, trustedSigners, requireAudit: true }) }), /rebuild/);
 });

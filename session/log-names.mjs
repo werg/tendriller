@@ -130,7 +130,7 @@ export function pageNames({ app, page, store, fetchName, renewGuest }) {
    * what the line showed), `{ choice: 'page', name }` (this page only) or `{ choice: 'anonymous' }`.
    * A member's device puts it on the log at once; a guest's later writes carry it.
    */
-  const choose = async ({ choice, name } = {}) => {
+  const choose = async (/** @type {{ choice?: any, name?: string }} */ { choice, name } = {}) => {
     if (agent) throw refused('PAGE_NAME_AGENT', 'An agent appears under its handle');
     if (!['account', 'page', 'anonymous'].includes(choice)) throw refused('PAGE_NAME_CHOICE', "Choose 'account', 'page' or 'anonymous'");
     const trimmed = typeof name === 'string' ? name.trim() : undefined;

@@ -32,8 +32,8 @@ No Cloudflare account or production credentials are needed. See docs/LOCAL_HOST.
 
 async function availablePort(port) {
   const server = createServer();
-  await new Promise((done, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', done); });
-  await new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
+  await new Promise((/** @type {(value?: unknown) => void} */ done, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', done); });
+  await new Promise((/** @type {(value?: unknown) => void} */ done, reject) => server.close(error => error ? reject(error) : done()));
 }
 
 async function certificate(port) {
@@ -78,7 +78,7 @@ setGlobalDispatcher(new LocalAgent({ connect: {
 `;
 }
 
-export async function startDevHost({ release, state, port = 8790, artifacts, signal, fetcher, openBrowser = false, headless = false, fillImages = true }) {
+export async function startDevHost(/** @type {{ release?: any, state?: any, port?: number, artifacts?: any, signal?: AbortSignal, fetcher?: typeof fetch, openBrowser?: boolean, headless?: boolean, fillImages?: boolean }} */ { release, state, port = 8790, artifacts, signal, fetcher, openBrowser = false, headless = false, fillImages = true }) {
   let filler = null;
   if (!/^[a-f0-9]{40}$/.test(release ?? '')) throw Error('--release requires a full 40-character source commit SHA.');
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('--port must be an integer between 1024 and 65535.');
@@ -136,7 +136,7 @@ export async function startDevHost({ release, state, port = 8790, artifacts, sig
     const compatibilityDate = '2026-11-01';
     stage = 'runtime startup';
     const engineModules = await packedEngineModules(engine);
-    host = new Miniflare({ ...convertV4MiniflareOptions({
+    host = new Miniflare({ ...convertV4MiniflareOptions(/** @type {any} */ ({
       host: '127.0.0.1', port, https: true, cf: false,
       workers: [
         { name: 'dev-host-network', modules: true, script: FIRST_APP_WEBSOCKET_PROXY_WORKER,
@@ -155,7 +155,7 @@ export async function startDevHost({ release, state, port = 8790, artifacts, sig
             TEST_ACCESS_JSON: JSON.stringify({ accountId, tokenSha256: digest(token), expiresAt }), HOST_ATTESTATION_KEY: attestationKey.trim() },
         },
       ],
-    }), resourcePersistencePath: join(directory, 'storage'), resourceTmpPath: join(directory, 'tmp'),
+    })), resourcePersistencePath: join(directory, 'storage'), resourceTmpPath: join(directory, 'tmp'),
     enableDevRegistry: false, logRequests: false });
     const listening = await host.ready;
     if (Number(listening.port) !== port) throw Error('The requested local port was unavailable.');

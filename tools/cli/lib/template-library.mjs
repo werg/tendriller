@@ -7,7 +7,7 @@
 // unless `--force` is passed.
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { unpackTarGz } from '@tendriller/core/archive';
 import { DEFAULT_GLOBAL_TEMPLATE_CATALOG } from '@tendriller/core/onboarding';
@@ -76,7 +76,7 @@ function validateCatalogUrl(raw) {
 }
 
 /** Resolve the global catalog URL from env override, service `/.well-known/tendriller.json`, or default. */
-export async function resolveGlobalCatalogUrl({ serviceOrigin, fetcher = globalThis.fetch, signal } = {}) {
+export async function resolveGlobalCatalogUrl(/** @type {{ serviceOrigin?: string, fetcher?: typeof fetch, signal?: AbortSignal }} */ { serviceOrigin, fetcher = globalThis.fetch, signal } = {}) {
   if (process.env.TENDRIL_TEMPLATE_CATALOG_URL?.trim()) {
     return validateCatalogUrl(process.env.TENDRIL_TEMPLATE_CATALOG_URL.trim());
   }
@@ -98,7 +98,7 @@ export async function resolveGlobalCatalogUrl({ serviceOrigin, fetcher = globalT
 }
 
 /** Fetch and validate a static HTTP(S) `tendriller-template-catalog/v1` index. */
-export async function fetchHttpTemplateCatalog(catalogUrl, { fetcher = globalThis.fetch, signal } = {}) {
+export async function fetchHttpTemplateCatalog(catalogUrl, /** @type {{ fetcher?: typeof fetch, signal?: AbortSignal }} */ { fetcher = globalThis.fetch, signal } = {}) {
   const checkedUrl = validateCatalogUrl(catalogUrl);
   const res = await fetcher(checkedUrl, {
     headers: { Accept: 'application/json' },
@@ -132,7 +132,7 @@ export async function fetchHttpTemplateCatalog(catalogUrl, { fetcher = globalThi
 }
 
 /** Download and hash-verify one template archive from an HTTP(S) catalog, returning `{ entry, files: Map<relPath, Uint8Array>, catalogUrl }`. */
-export async function downloadHttpTemplate(catalogUrl, name, { fetcher = globalThis.fetch, signal } = {}) {
+export async function downloadHttpTemplate(catalogUrl, name, /** @type {{ fetcher?: typeof fetch, signal?: AbortSignal }} */ { fetcher = globalThis.fetch, signal } = {}) {
   if (!NAME.test(name)) throw failure('template_unknown', `Invalid template name "${name}".`);
   const catalog = await fetchHttpTemplateCatalog(catalogUrl, { fetcher, signal });
   const entry = catalog.templates.find(item => item.name === name);
@@ -182,7 +182,7 @@ async function sourceTree(repo, ref) {
 }
 
 /** List templates stored under `templates/<name>/template.json` inside a Tendril page's `chronolog/source` repo. */
-export async function listSourceLibraryTemplates(repo, { ref } = {}) {
+export async function listSourceLibraryTemplates(repo, /** @type {{ ref?: string }} */ { ref } = {}) {
   const tree = await sourceTree(repo, ref);
   const manifests = (tree.files ?? []).filter(file => /^templates\/[a-z][a-z0-9-]{0,47}\/template\.json$/u.test(file.path));
   const out = [];
@@ -207,7 +207,7 @@ export async function listSourceLibraryTemplates(repo, { ref } = {}) {
 }
 
 /** Read all files of `templates/<name>/*` from a Tendril page's `chronolog/source` repo. */
-export async function readSourceLibraryTemplate(repo, name, { ref } = {}) {
+export async function readSourceLibraryTemplate(repo, name, /** @type {{ ref?: string }} */ { ref } = {}) {
   if (!NAME.test(name)) throw failure('template_unknown', `Invalid template name "${name}".`);
   const tree = await sourceTree(repo, ref);
   const prefix = `templates/${name}/`;
@@ -242,7 +242,7 @@ async function collectLocalTemplateFiles(dir, prefix = '', out = new Map()) {
 }
 
 /** Publish a local template (from repo, workspace, or builtin) into a Tendril library's `chronolog/source`. */
-export async function publishTemplateToSourceLibrary(repo, workspaceRoot, name, { repoRoot, ref, message, author } = {}) {
+export async function publishTemplateToSourceLibrary(repo, workspaceRoot, name, /** @type {{ repoRoot?: string, ref?: string, message?: string, author?: any }} */ { repoRoot, ref, message, author } = {}) {
   const template = await loadTemplate(workspaceRoot, name, { repoRoot });
   const localFiles = await collectLocalTemplateFiles(template.directory);
   if (!localFiles.has(TEMPLATE_FILE)) {
@@ -278,7 +278,7 @@ export async function publishTemplateToSourceLibrary(repo, workspaceRoot, name, 
   };
 }
 
-function targetTemplatesRoot(workspaceRoot, { repoRoot } = {}) {
+function targetTemplatesRoot(workspaceRoot, /** @type {{ repoRoot?: string }} */ { repoRoot } = {}) {
   if (repoRoot) {
     const resolved = detectRepoRoot(resolve(repoRoot)) ?? resolve(repoRoot);
     return { scope: 'repo', dir: join(resolved, '.tendriller', 'templates'), repoRoot: resolved };
@@ -316,7 +316,7 @@ export async function detectLocalTemplateEdits(templateDir) {
  * Atomically write a verified template file map into `<workspace>/templates/<name>` (or repo `.tendriller/templates/<name>`)
  * along with `.template-source.json` provenance. Refuses to clobber unmanaged directories or locally edited files unless `force`.
  */
-export async function writeInstalledTemplate(workspaceRoot, name, files, provenance, { repoRoot, force = false } = {}) {
+export async function writeInstalledTemplate(workspaceRoot, name, files, provenance, /** @type {{ repoRoot?: string, force?: boolean }} */ { repoRoot, force = false } = {}) {
   if (!NAME.test(name)) throw failure('template_invalid', 'Invalid template name.');
   const target = targetTemplatesRoot(workspaceRoot, { repoRoot });
   const state = join(target.dir, '.install', name);
@@ -401,7 +401,7 @@ async function installLocked(target, state, workspaceRoot, name, files, provenan
 }
 
 /** Describe all configured template sources for `tendril template sources`. */
-export async function describeTemplateSources(workspaceRoot, { repoRoot, serviceOrigin, homeInfo, fetcher, signal } = {}) {
+export async function describeTemplateSources(workspaceRoot, /** @type {{ repoRoot?: string, serviceOrigin?: string, homeInfo?: any, fetcher?: typeof fetch, signal?: AbortSignal }} */ { repoRoot, serviceOrigin, homeInfo, fetcher, signal } = {}) {
   const sources = [];
   if (repoRoot) {
     const resolved = detectRepoRoot(resolve(repoRoot)) ?? resolve(repoRoot);
@@ -423,7 +423,7 @@ export async function describeTemplateSources(workspaceRoot, { repoRoot, service
 }
 
 /** Search templates across local + remote sources with optional query string. */
-export async function searchTemplates({
+export async function searchTemplates(/** @type {{ workspaceRoot?: string, repoRoot?: string, from?: string, query?: string, serviceOrigin?: string, openSourceLibrary?: (target: any, fn: any) => Promise<any>, homeInfo?: any, fetcher?: typeof fetch, signal?: AbortSignal }} */ {
   workspaceRoot,
   repoRoot,
   from = 'all',
@@ -499,7 +499,7 @@ export async function searchTemplates({
 }
 
 /** List installed library-tracked templates in `<workspace>/templates` (or repo `.tendriller/templates`). */
-export async function listTrackedInstalledTemplates(workspaceRoot, { repoRoot } = {}) {
+export async function listTrackedInstalledTemplates(workspaceRoot, /** @type {{ repoRoot?: string }} */ { repoRoot } = {}) {
   const target = targetTemplatesRoot(workspaceRoot, { repoRoot });
   const out = [];
   for (const name of await installedTemplateNames(target.dir)) {

@@ -123,7 +123,7 @@ test('Codex and Antigravity hooks format startup context natively and release le
 
 test('hooks-config generates local and portable configs for Claude, Codex, Antigravity, and all', async t => {
   const ws = await workspace(t);
-  const config = harnessHooksConfig(ws, { harness: 'claude', cli: '/opt/tendril.mjs', eager: true });
+  const config = /** @type {any} */ (harnessHooksConfig(ws, { harness: 'claude', cli: '/opt/tendril.mjs', eager: true }));
   assert.deepEqual(Object.keys(config.hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'SessionEnd']);
   assert.equal(config.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
   assert.match(config.hooks.SessionStart[0].hooks[0].command, /^node "\/opt\/tendril\.mjs" --workspace ".+" session hook session-start --eager$/);
@@ -132,7 +132,7 @@ test('hooks-config generates local and portable configs for Claude, Codex, Antig
   assert.equal(config.env.TENDRIL_WORKSPACE, ws.root);
   assert.throws(() => harnessHooksConfig(ws, { harness: 'claude' }), { code: 'tendril_cli_missing' });
 
-  const allPortable = harnessHooksConfig(ws, { harness: 'all', portable: true });
+  const allPortable = /** @type {any} */ (harnessHooksConfig(ws, { harness: 'all', portable: true }));
   assert.equal(allPortable.claude.file, '.claude/settings.json');
   assert.equal(allPortable.codex.file, '.codex/hooks.json');
   assert.equal(allPortable.antigravity.file, '.agents/hooks.json');

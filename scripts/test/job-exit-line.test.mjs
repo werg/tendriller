@@ -5,7 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { exitedWithStatus } from './browser/job-exit.mjs';
+import { exitedWithStatus as exitedWithStatusImpl } from './browser/job-exit.mjs';
+// A status is a number or a pattern.
+const exitedWithStatus = /** @type {(program: string, status?: number | string) => ReturnType<typeof exitedWithStatusImpl>} */ (exitedWithStatusImpl);
 
 // A job's id as shell-window.mjs's startJob makes it
 const jobId = program => `${program}-${crypto.randomUUID()}`;

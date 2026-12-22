@@ -88,7 +88,7 @@ const DIGEST = sha(BYTES);
 const READS = { '/mnt/shared': { kind: 'dir', contentRef: null, size: 0 }, '/mnt/shared/hello.c': { kind: 'file', contentRef: 'cas:sha256-' + 'a'.repeat(64), size: 3 }, '/mnt/shared/hello': null };
 const SOURCE = JSON.stringify([['cc', 'hello.c', '-o', 'hello'], 'img', ['/mnt/shared', '/mnt/shared/hello.c']]);
 const claim = (signerHex, hex, atMs = 1) => ({ signerHex, outputRoot: `cas:sha256-${hex}`, atMs });
-async function compiled(builds, { line = 'cc hello.c -o hello', result = { accepted: true, exitCode: 0, reads: READS }, module = null } = {}) {
+async function compiled(builds, /** @type {{ line?: string, result?: any, module?: any }} */ { line = 'cc hello.c -o hello', result = { accepted: true, exitCode: 0, reads: READS }, module = null } = {}) {
   const heard = [];
   let imageReads = 0;
   const note = module?.compileNote ?? compileNote;
@@ -136,9 +136,9 @@ test('a line that is one compile with a read set is recorded as a build; the not
 test('nearest refusals: no read set or only its count, a line that does more than compile, a failed compile, or a session without builds record no build', async () => {
   const builds = programBuilds();
   const ok = { accepted: true, exitCode: 0 };
-  for (const [line, result] of [['cc hello.c -o hello', ok], ['cc hello.c -o hello', { ...ok, readsOver: 70 }],
+  for (const [line, result] of /** @type {[string, any][]} */ ([['cc hello.c -o hello', ok], ['cc hello.c -o hello', { ...ok, readsOver: 70 }],
     ['cc hello.c -o hello && ./hello', { ...ok, reads: READS }], ['cc a.c -o a && cc b.c -o b', { ...ok, reads: READS }],
-    ['cc $CFLAGS hello.c -o hello', { ...ok, reads: READS }], ['cc hello.c -o hello', { ...ok, exitCode: 1, reads: READS }]]) {
+    ['cc $CFLAGS hello.c -o hello', { ...ok, reads: READS }], ['cc hello.c -o hello', { ...ok, exitCode: 1, reads: READS }]])) {
     const { heard } = await compiled(builds, { line, result });
     assert.deepEqual(heard, [], line);
   }
@@ -210,7 +210,7 @@ test('every claim guard holds, and each guard mutation is caught by its designat
     for (const [label, holds] of Object.entries(GUARDS)) if (!(await holds(mod))) out.push(label);
     return out;
   };
-  assert.deepEqual(await failing(await import(NOTE)), [], 'the module as shipped keeps every guard');
+  assert.deepEqual(await failing(await import(NOTE.href)), [], 'the module as shipped keeps every guard');
   const source = await readFile(NOTE, 'utf8');
   for (const [from, to, designated] of MUTANTS) {
     assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);

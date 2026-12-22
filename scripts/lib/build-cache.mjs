@@ -34,7 +34,7 @@ export function buildCacheEnabled(env = process.env) {
  *            data: () => json, replay: data => void } — side effects a plugin has beyond esbuild's
  * outputs (files it copies, callbacks it makes) are declared through inputs/outputs/data/replay.
  */
-export function createBuildCache({ root, scripts = [], enabled = buildCacheEnabled(), dir = resolve(root, process.env.TENDRILLER_BUILD_CACHE_DIR || '.cache/build'), keep = 2 } = {}) {
+export function createBuildCache(/** @type {{ root?: string, scripts?: string[], enabled?: boolean, dir?: string, keep?: number }} */ { root, scripts = [], enabled = buildCacheEnabled(), dir = resolve(root, process.env.TENDRILLER_BUILD_CACHE_DIR || '.cache/build'), keep = 2 } = {}) {
   const stats = { hits: 0, misses: 0, uncached: 0 };
   const base = join(dir, 'esbuild');
   const relativize = value => {

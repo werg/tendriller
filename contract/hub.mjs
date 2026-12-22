@@ -93,7 +93,7 @@ class HubStream extends EventTarget {
 
 /** Lazily connected; reconnects with backoff while streams or event listeners need it.
  * Streams fail closed (1006) when the connection is lost so callers' own retry logic reopens them. */
-export function createAgentHub({ service, token, WebSocket: Socket = globalThis.WebSocket, probe,
+export function createAgentHub(/** @type {{ service?: any, token?: string, WebSocket?: any, probe?: any, retryMs?: any, maxRetryMs?: any, pingMs?: any, openTimeoutMs?: any, keepAlive?: boolean, versions?: any, lastBroadcastSeq?: any }} */ { service, token, WebSocket: Socket = globalThis.WebSocket, probe,
   retryMs = HUB_LIMITS.retryMs, maxRetryMs = HUB_LIMITS.maxRetryMs, pingMs = HUB_LIMITS.pingMs,
   openTimeoutMs = HUB_LIMITS.openTimeoutMs, keepAlive = false, versions, lastBroadcastSeq } = {}) {
   let url;
@@ -272,7 +272,7 @@ export function createAgentHub({ service, token, WebSocket: Socket = globalThis.
       return () => { broadcastListeners.delete(listener); scheduleIdle(); };
     },
     /** Update client versions and optional broadcast cursor sent on connect (or immediately if open). */
-    sendHello({ versions: nextVersions, lastBroadcastSeq: nextSeq } = {}) {
+    sendHello(/** @type {{ versions?: any, lastBroadcastSeq?: any }} */ { versions: nextVersions, lastBroadcastSeq: nextSeq } = {}) {
       if (nextVersions !== undefined) currentVersions = nextVersions;
       if (Number.isSafeInteger(nextSeq) && nextSeq >= 0) broadcastCursor = nextSeq;
       if (socket?.readyState === OPEN) {

@@ -533,29 +533,29 @@ export const MEDIA_ACTIONS = Object.freeze({
   'media.leave': {
     weight: 0,
     description: 'Click "Leave call".',
-    pre: model => callTabsWhere(model, (profile, call) => call.joined).length > 0,
-    plan: (rng, model) => pickCall(rng, model, (profile, call) => call.joined),
+    pre: model => callTabsWhere(model, (_profile, call) => call.joined).length > 0,
+    plan: (rng, model) => pickCall(rng, model, (_profile, call) => call.joined),
     effect(model, params) { const profile = profileById(model, params.profile); if (profile?.call) leaveCall(model, profile, 'leave'); },
   },
   'media.camera': {
     weight: 0,
     description: 'Toggle the camera of a joined participant ("Turn off camera" / "Turn on camera").',
-    pre: model => callTabsWhere(model, (profile, call) => call.joined).length > 0,
-    plan: (rng, model) => pickCall(rng, model, (profile, call) => call.joined),
+    pre: model => callTabsWhere(model, (_profile, call) => call.joined).length > 0,
+    plan: (rng, model) => pickCall(rng, model, (_profile, call) => call.joined),
     effect(model, params) { const call = profileById(model, params.profile)?.call; if (call?.joined) call.camera = !call.camera; },
   },
   'media.mic': {
     weight: 0,
     description: 'Toggle the microphone of a joined participant ("Mute mic" / "Unmute mic").',
-    pre: model => callTabsWhere(model, (profile, call) => call.joined).length > 0,
-    plan: (rng, model) => pickCall(rng, model, (profile, call) => call.joined),
+    pre: model => callTabsWhere(model, (_profile, call) => call.joined).length > 0,
+    plan: (rng, model) => pickCall(rng, model, (_profile, call) => call.joined),
     effect(model, params) { const call = profileById(model, params.profile)?.call; if (call?.joined) call.mic = !call.mic; },
   },
   'media.screen': {
     weight: 0,
     description: 'Start or stop screen sharing (headless fake capture).',
-    pre: model => callTabsWhere(model, (profile, call) => call.joined).length > 0,
-    plan: (rng, model) => pickCall(rng, model, (profile, call) => call.joined),
+    pre: model => callTabsWhere(model, (_profile, call) => call.joined).length > 0,
+    plan: (rng, model) => pickCall(rng, model, (_profile, call) => call.joined),
     effect(model, params, result) { const call = profileById(model, params.profile)?.call; if (call?.joined && result?.screen !== undefined) call.screen = result.screen; },
   },
   'media.reload': {
@@ -744,19 +744,19 @@ export function undeliveredWithoutTab(model) {
   return out;
 }
 
-export function eligibleActions(model, registry = ACTIONS, { exclude = [] } = {}) {
+export function eligibleActions(model, /** @type {Record<string, any>} */ registry = ACTIONS, { exclude = [] } = {}) {
   return Object.entries(registry).filter(([name, action]) => !exclude.includes(name) && action.weight > 0 && action.pre(model))
     .map(([name, action]) => ({ name, action, weight: action.weight }));
 }
 
 /** Draw the next action for this model. Throws if nothing is eligible (wait always is). */
-export function chooseAction(rng, model, context, registry = ACTIONS, options = {}) {
+export function chooseAction(rng, model, context, /** @type {Record<string, any>} */ registry = ACTIONS, options = {}) {
   const choice = rng.weighted(eligibleActions(model, registry, options));
   return { name: choice.name, params: choice.action.plan(rng, model, context) };
 }
 
 /** Apply an entry's effect. Returns false (and leaves the model unchanged) if its precondition fails. */
-export function applyEntry(model, entry, result, registry = ACTIONS) {
+export function applyEntry(model, entry, /** @type {any} */ result = undefined, /** @type {Record<string, any>} */ registry = ACTIONS) {
   const action = registry[entry.name];
   if (!action) throw Error(`Unknown chaos action: ${entry.name}`);
   if (!action.pre(model) || !paramsStillValid(model, entry)) return false;

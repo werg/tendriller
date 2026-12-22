@@ -25,3 +25,5 @@ export declare function serveBrowserOwner(options: (BrowserOwnerConfiguration | 
   wake(): void;
   close(): Promise<void>;
 };
+/** Posts `{ type: 'alive', elapsedMs }` every `intervalMs` until the returned stop is called. */
+export declare function startOpenHeartbeat(post: (message: any) => void, options?: { readonly intervalMs?: number; readonly limitMs?: number; readonly now?: () => number }): () => void;

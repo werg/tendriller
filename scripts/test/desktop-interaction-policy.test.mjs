@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  draftPaths, canvasInputPolicy, terminalInputPolicy, terminalPreviewBarrier, viewInputPolicy,
+  draftPaths, canvasInputPolicy, terminalInputPolicy as terminalInputPolicyImpl, terminalPreviewBarrier, viewInputPolicy,
 } from '../../docs/tutorial/templates/desktop/interaction-policy.mjs';
+// The policy reads only what each case gives it.
+const terminalInputPolicy = /** @type {(...args: any[]) => ReturnType<typeof terminalInputPolicyImpl>} */ (terminalInputPolicyImpl);
 
 const draft = { barrier: false, flushVfs: false };
 const commit = { barrier: true, flushVfs: false };
@@ -59,7 +61,7 @@ test('Nano dependencies follow the working directory inside the mounted drive', 
 });
 
 test('Nano offers a local exit choice only in a modified editing buffer', async () => {
-  const {nanoEditor} = await import('../../docs/tutorial/templates/desktop/interaction-policy.mjs');
+  const {nanoEditor} = /** @type {any} */ (await import('../../docs/tutorial/templates/desktop/interaction-policy.mjs'));
   const editor = {header:' GNU nano 9.3   notes.txt  Modified ', prompt:'', footer:'^X Exit  ^R Read File', cursor:2,rows:24};
   assert.equal(nanoEditor(editor),true);
   assert.equal(nanoEditor({...editor,header:' GNU nano 9.3   notes.txt'}),false);
@@ -69,7 +71,7 @@ test('Nano offers a local exit choice only in a modified editing buffer', async 
 });
 
 test('only echo-enabled canonical editing can postpone running a terminal preview', () => {
-  const input = (data, tty = {echo:true}, appName = 'python') => terminalInputPolicy({appName, data, tty});
+  const input = (data, /** @type {any} */ tty = {echo:true}, appName = 'python') => terminalInputPolicy({appName, data, tty});
   for (const appName of ['python','bc','/bin/python3','cat','custom-repl']) {
     for (const data of ['4',' + 2','\x7f','4+3\x7f2']) assert.deepEqual(input(data,{echo:true},appName),{...draft,deferPreview:true});
   }
@@ -93,7 +95,7 @@ test('both terminal front ends predict only on a recognized editor screen',async
 });
 
 test('coalesced save keys use the same guarded interaction as individual keys',async()=>{
-  const {nanoExitController}=await import('../../docs/tutorial/templates/desktop/nano-exit.mjs');
+  const {nanoExitController}=/** @type {any} */ (await import('../../docs/tutorial/templates/desktop/nano-exit.mjs'));
   const lines=[' GNU nano 9.3   notes.txt  Modified','','','','^G Help','^X Exit'];
   const term={rows:6,buffer:{active:{baseY:0,cursorY:1,getLine:i=>({translateToString:()=>lines[i]})}}};
   for (const chunks of [['\x18','y','\r'],['\x18y','\r'],['\x18','Y\r'],['\x18y\r']]) {

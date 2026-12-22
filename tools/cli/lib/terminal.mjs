@@ -14,7 +14,7 @@ const update = (topic,command,args) => ({topic,command,input:{command,arguments:
 const clean = value => stripVTControlCharacters(String(value)).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/gu,'');
 const output = (stream,text) => { if (text) stream.write(stream.isTTY ? clean(text.replaceAll('\r\n','\n')) : text); };
 
-export async function openDesktopUrl(url,{signal,local,readOnly}={}) {
+export async function openDesktopUrl(url,/** @type {{ signal?: AbortSignal, local?: any, readOnly?: boolean }} */ {signal,local,readOnly}={}) {
   const base = new URL(desktopUrl(url));
   const [{openLogPage},{pageSession},{MemoryBytesStore,createBuiltinRuntime,sqliteProvider,machineProvider}] = await Promise.all([
     import('@tendriller/core/log-page'),
@@ -141,7 +141,7 @@ export async function runLine(session,options,stream,tracking) {
   }
 }
 
-export async function terminalCommand(session,cmd,args,flags,{signal,reader,attachMs,readerSetupMs,job=commandJob,input=process.stdin,out=process.stdout,err=process.stderr}={}) {
+export async function terminalCommand(session,cmd,args,flags,/** @type {{ signal?: AbortSignal, reader?: any, attachMs?: number, readerSetupMs?: number, job?: typeof commandJob, input?: NodeJS.ReadStream, out?: NodeJS.WriteStream, err?: NodeJS.WriteStream }} */ {signal,reader,attachMs,readerSetupMs,job=commandJob,input=process.stdin,out=process.stdout,err=process.stderr}={}) {
   let cwd = flags.cwd ?? '/mnt/shared';
   const json = value => out.write(JSON.stringify(value,null,flags.pretty?2:0)+'\n');
   const print = result => {

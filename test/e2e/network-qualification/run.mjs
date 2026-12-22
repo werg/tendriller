@@ -36,7 +36,7 @@ async function labNode() {
   const target = resolve(cacheDirectory, `node-v${pin.version}-${platform}`);
   console.error(`The lab needs an official Linux Node (${own} ${process.platform === 'linux' ? 'loads a shared libnode' : 'is not a Linux build'}); using the pinned Node v${pin.version}.`);
   // The kept archive is checked against its pinned SHA-256 on every run, and the binary taken from it
-  const binary = await fetchPinnedNode(pin, platform, { cacheDirectory });
+  const binary = await fetchPinnedNode(pin, platform, /** @type {any} */ ({ cacheDirectory }));
   await mkdir(cacheDirectory, { recursive: true });
   await writeFile(`${target}.tmp`, binary, { mode: 0o755 });
   await chmod(`${target}.tmp`, 0o755);

@@ -5,8 +5,8 @@ const compiled = await build({ entryPoints: [new URL("../src/voice/preferences.t
 const { createPreferences } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
 function environment() {
   const saved = new Map();
-  globalThis.window = new EventTarget();
-  globalThis.localStorage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) };
+  globalThis.window = /** @type {any} */ (new EventTarget());
+  globalThis.localStorage = /** @type {any} */ ({ getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) });
   return { saved, event(key, value) { window.dispatchEvent(Object.assign(new Event("storage"), { key, newValue: value })); } };
 }
 test("voice settings are page-local and muted by default, without presentation vocabulary", () => {
@@ -35,6 +35,6 @@ test("invalid changes are atomic; unavailable storage preserves current visit se
   assert.throws(() => preferences.update({ language: "not a language" }), RangeError);
   assert.equal(preferences.get().audio, false); assert.equal(env.saved.size, 0);
   env.saved.set("tendril:voice:B:preferences", "{bad"); assert.equal(createPreferences("B").get().audio, false);
-  globalThis.localStorage = { getItem() { throw Error("unavailable"); }, setItem() { throw Error("unavailable"); } };
+  globalThis.localStorage = /** @type {any} */ ({ getItem() { throw Error("unavailable"); }, setItem() { throw Error("unavailable"); } });
   const memory = createPreferences("C"); memory.update({ audio: true }); assert.equal(memory.get().audio, true);
 });

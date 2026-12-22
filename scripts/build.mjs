@@ -8,7 +8,7 @@ import { createBuildCache, buildCacheEnabled } from "./lib/build-cache.mjs";
 import { assertNoCompiler, noContinuationCompiler } from "./lib/no-compiler.mjs";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, lstatSync, readdirSync, copyFileSync, rmSync, symlinkSync, watch, writeFileSync, readFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -672,7 +672,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     const resolved = kind === "core" ? resolvePkgExport(sdkDir, sdkPkg, subpath)
       : kind === "kit" ? resolvePkgExport(kitDir, kitPkg, subpath)
       : kind === "wasm-os" ? resolvePkgExport(wasmOsDir, wasmOsPkg, subpath)
-      : join(peerSessionDir, subpath);
+      : join(peerSessionDir, /** @type {string} */ (subpath));
     if (!resolved) throw new Error(`Unresolved shared SDK entry "${bundleName}" (${kind}:${subpath}).`);
     return [bundleName, resolved];
   }));

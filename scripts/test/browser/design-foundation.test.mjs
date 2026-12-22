@@ -64,10 +64,10 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
   const base = `http://127.0.0.1:${server.address().port}/ui/showcase.html`;
-  const open = async (t2, { width = 1280, colorScheme = 'light', url = base } = {}) => {
+  const open = async (t2, /** @type {{ width?: number, colorScheme?: 'light' | 'dark', url?: string }} */ { width = 1280, colorScheme = 'light', url = base } = {}) => {
     const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme });
     const page = await context.newPage(), errors = [];
-    page.setDefaultTimeout(5000); page.on('pageerror', error => errors.push(error.message));
+    page.setDefaultTimeout(5000); page.on('pageerror', (/** @type {any} */ error) => errors.push(error.message));
     t2.after(async () => { assert.deepEqual(errors, []); await context.close(); });
     await page.goto(url); await page.locator('.ds-appbar').waitFor();
     return page;
@@ -87,9 +87,9 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
   await t.test('a throwing boot deep link stays recoverable and does not interrupt the app', async t2 => {
     const page = await open(t2, { url: base + '#/broken/devices' });
     await page.evaluate(async () => {
-      const { mountSheet, el } = await import('/ui/design.mjs');
+      const { mountSheet, el } = await import(/** @type {any} */ ('/ui/design.mjs'));
       const failures = [];
-      window.tendril = { errors: { report: (error, context) => failures.push({ error: error.message, context }) } };
+      window.tendril = /** @type {any} */ ({ errors: { report: (error, context) => failures.push({ error: error.message, context }) } });
       window.sheetFailures = failures;
       let first = true;
       mountSheet({
@@ -126,8 +126,8 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
   await t.test('when updating an open sheet throws, focus stays inside the error panel', async t2 => {
     const page = await open(t2, { url: base + '#/update-failure/detail' });
     await page.evaluate(async () => {
-      const { mountSheet, el } = await import('/ui/design.mjs');
-      window.tendril = { errors: { report() {} } };
+      const { mountSheet, el } = await import(/** @type {any} */ ('/ui/design.mjs'));
+      window.tendril = /** @type {any} */ ({ errors: { report() {} } });
       window.updateSheet = mountSheet({
         path: '/update-failure', title: 'Update detail',
         render(_id, _body, sheet) {
@@ -209,7 +209,7 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     await page.keyboard.type('paprika');
     assert.equal(await page.locator('a.ds-item').count(), 1);
     await page.keyboard.press('ArrowDown');
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.dsItem), 'paprika');
+    assert.equal(await page.evaluate(() => (/** @type {any} */ (document.activeElement)).dataset.dsItem), 'paprika');
     await search.fill('zzz');
     assert.equal(await page.getByRole('heading', { name: 'Nothing matches “zzz”' }).isVisible(), true);
     await page.getByRole('button', { name: 'Show everything' }).click();
@@ -220,7 +220,7 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     await page.locator('a.ds-item').first().focus();
     await page.keyboard.press('ArrowRight');
     assert.equal(await page.evaluate(() => document.activeElement.matches('a.ds-item')), true);
-    assert.notEqual(await page.evaluate(() => document.activeElement.dataset.dsItem), await page.locator('a.ds-item').first().getAttribute('data-ds-item'));
+    assert.notEqual(await page.evaluate(() => (/** @type {any} */ (document.activeElement)).dataset.dsItem), await page.locator('a.ds-item').first().getAttribute('data-ds-item'));
     await page.getByRole('radio', { name: 'Empty' }).check();
     assert.equal(await page.getByRole('heading', { name: 'The pantry is empty' }).isVisible(), true);
     assert.equal(await page.getByRole('button', { name: 'Eggs' }).isVisible(), true);
@@ -267,7 +267,7 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
   await t.test('renderValue keeps raw data inside the Developer details disclosure', async t2 => {
     const page = await open(t2);
     const result = await page.evaluate(async () => {
-      const { renderValue } = await import('./design.mjs');
+      const { renderValue } = await import(/** @type {any} */ ('./design.mjs'));
       const node = renderValue({ title: 'Restock', placedAt: new Date().toISOString(), author: 'ab'.repeat(32), receipt: 'cd'.repeat(20), nested: { deep: { deeper: { deepest: 1 } } },
         list: [{ a: 1 }, { b: '{"x":1}' }], operationId: 'op-123', $revision: 4, flags: [true, false] });
       document.body.append(node);
@@ -283,7 +283,7 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     assert.match(result.after, /"operationId": "op-123"/);
   });
 
-  for (const [width, colorScheme] of [[390, 'light'], [390, 'dark'], [1280, 'dark']]) {
+  for (const [width, colorScheme] of /** @type {[number, 'light' | 'dark'][]} */ ([[390, 'light'], [390, 'dark'], [1280, 'dark']])) {
     await t.test(`${width}px ${colorScheme}: no horizontal overflow, readable text`, async t2 => {
       const page = await open(t2, { width, colorScheme });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);

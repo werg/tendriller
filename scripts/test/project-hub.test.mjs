@@ -20,7 +20,7 @@ const definition = defineApplication({
 async function fixture(t, { agentMember = false } = {}) {
   const host = pageLogHost();
   t.after(() => host.close());
-  const page = await host.open({ account: agentMember ? 'agent:hub' : undefined, imports: projectHubImports, topics: projectHubTopics, definition, sql: true });
+  const page = await host.open(/** @type {any} */ ({ account: agentMember ? 'agent:hub' : undefined, imports: projectHubImports, topics: projectHubTopics, definition, sql: true }));
   const session = pageClient(page, definition);
   const settle = async operation => operation.materialized({ signal: AbortSignal.timeout(10_000) });
   return { session, settle };
@@ -33,11 +33,11 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   await settle(await hub.project({ name: 'Tendriller Stack', description: 'Multi-repo coding command center', primaryRepo: 'tendriller', defaultHarness: 'codex' }));
   await settle(await hub.repos.upsert('tendriller', { name: 'tendriller', path: '/home/werg/tendriller', role: 'primary', defaultBranch: 'main' }));
   await settle(await hub.repos.upsert('chronolog', { name: 'chronolog', path: '/home/werg/chronolog', role: 'linked', defaultBranch: 'main' }));
-  await settle(await hub.machines.report('devbox-1', {
+  await settle(await hub.machines.report('devbox-1', /** @type {any} */ ({
     hostname: 'devbox-1', os: 'linux', arch: 'x64', cpuPct: 31.4, memUsedMb: 12400, memTotalMb: 32768, diskPct: 48,
     loadAvg: '1.42 1.18 0.95', harnesses: ['claude-code', 'codex', 'antigravity'],
     processes: [{ pid: 4120, name: 'vitest', cpu: 22.1, memMb: 640 }], runnerOnline: true,
-  }));
+  })));
   await settle(await hub.sessions.upsert('s-auth', {
     handle: 'claude-auth', harness: 'claude-code', machineId: 'devbox-1', repoId: 'tendriller',
     worktreePath: '/home/werg/tendriller-wt/auth', gitBranch: 'feat/auth-handles', uiBranch: 'conv-auth',
@@ -92,11 +92,11 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   const action = await hub.actions.request('start_review', payload, { targetMachine });
   assert.equal((await settle(action.op)).outcome, 'accepted');
   assert.equal((await settle(await hub.actions.claim(action.id, targetMachine, 'claim-1'))).rejectionCode, 'action_runner_required');
-  await settle(await hub.actions.update(action.id, 'cancelled'));
+  await settle(await /** @type {any} */ (hub.actions).update(action.id, 'cancelled'));
   assert.equal((await hub.view()).hostActions.find(item => item.id === action.id).status, 'cancelled');
 
   for (const [decision, status] of [['approve', 'queued'], ['deny', 'cancelled']]) {
-    const proposed = await hub.actions.proposeReview('Review auth?', payload, { targetMachine });
+    const proposed = await hub.actions.proposeReview('Review auth?', payload, /** @type {any} */ ({ targetMachine }));
     assert.equal((await settle(proposed.op)).outcome, 'accepted');
     assert.equal((await hub.view()).hostActions.find(item => item.id === proposed.id).status, 'awaiting_approval');
     // The approval is an ask in the conversation: a person's answer queues or cancels the review
@@ -115,7 +115,7 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   // Non-destructive scan_worktrees IS allowed from an agent.
   const allowedScan = await agentHub.actions.request('scan_worktrees', { repoId: 'tendriller' });
   assert.equal((await agentFx.settle(allowedScan.op)).outcome, 'accepted');
-  const agentReview = await agentHub.actions.proposeReview('Review auth?', payload, { targetMachine });
+  const agentReview = await agentHub.actions.proposeReview('Review auth?', payload, /** @type {any} */ ({ targetMachine }));
   assert.equal((await agentFx.settle(agentReview.op)).outcome, 'accepted');
   const agentAsk = askItems((await agentFx.session.query('agentFeed', null)).value).find(item => item.id === agentReview.id);
   const attemptedApproval = await agentFx.session.command('agentDecide', { ...agentAsk.ref, decision: 'approve' });
@@ -236,6 +236,6 @@ test('branch-safe SPA router preserves confidential #~<branch>/... prefixes and 
   assert.equal(parseRouteHash('#invite=deadbeef').reserved, 'invite');
   assert.equal(formatRouteHash('/widgets/soak', { branch: 'review-42', query: { window: '1h' } }), '#~review-42/widgets/soak?window=1h');
   assert.equal(formatRouteHash('/worktrees'), '#/worktrees');
-  assert.equal(branchRouteUrl('conv-auth', '/overview', { runtime: { identity: { base: 'https://tendriller.dev/t/abc/' } } }), 'https://tendriller.dev/t/abc/~conv-auth/#/overview');
-  assert.equal(branchRouteUrl('secret-rev', '/plans/rfc', { runtime: { privateApp: { available: [{ branch: 'secret-rev' }] } } }), '#~secret-rev/plans/rfc');
+  assert.equal(branchRouteUrl('conv-auth', '/overview', { runtime: /** @type {any} */ ({ identity: /** @type {any} */ ({ base: 'https://tendriller.dev/t/abc/' }) }) }), 'https://tendriller.dev/t/abc/~conv-auth/#/overview');
+  assert.equal(branchRouteUrl('secret-rev', '/plans/rfc', { runtime: /** @type {any} */ ({ privateApp: /** @type {any} */ ({ available: [{ branch: 'secret-rev' }] }) }) }), '#~secret-rev/plans/rfc');
 });

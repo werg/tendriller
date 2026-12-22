@@ -44,3 +44,5 @@ export function advance(
   id: string;
   proof?: Record<string, unknown>;
 };
+/** A release manifest's entries, source commit, digest and version, checked for `product`. */
+export declare function candidate(text: string, product: string): { entries: any[]; source: string; digest: string; version: string };

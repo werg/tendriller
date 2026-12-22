@@ -25,7 +25,7 @@ test('transport causes retain only known codes through nested aggregate and caus
 });
 
 test('cycles, primitives, unknown codes and malformed values cannot escape the bounded formatter', () => {
-  const cycle = network('UND_ERR_SOCKET'); cycle.cause = cycle; cycle.errors = [cycle, cycle];
+  const cycle = /** @type {any} */ (network('UND_ERR_SOCKET')); cycle.cause = cycle; cycle.errors = [cycle, cycle];
   assert.deepEqual(transportCauseSummary(cycle), { codes: ['UND_ERR_SOCKET'], truncated: false });
   const revoked = Proxy.revocable({}, {}); revoked.revoke();
   for (const value of [null, undefined, 'ECONNRESET', 12, true, Symbol('private'), revoked.proxy,

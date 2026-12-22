@@ -89,6 +89,7 @@ if (values['os-release']) {
   });
   if (!relRes.ok) throw new Error(`Failed to fetch GitHub release ${tag}: HTTP ${relRes.status}`);
   const rel = await relRes.json();
+  /** @type {[string, RegExp, string][]} */
   const assetMap = [
     ['@chronolog/wasm-os', /^chronolog-wasm-os-(\d+\.\d+\.\d+(?:-[^/]+)?)\.tgz$/u, 'chronolog-wasm-os-'],
     ['@chronolog/wasm-os-tools', /^chronolog-wasm-os-tools-(\d+\.\d+\.\d+(?:-[^/]+)?)\.tgz$/u, 'chronolog-wasm-os-tools-'],

@@ -29,7 +29,7 @@ export function readCodesignPin(file = SEA_CODESIGN_PIN_FILE) {
 }
 
 /** The pinned signing tool's executable for this host, downloaded and cached only once the archive hashes to the pin. */
-export async function fetchPinnedCodesign(pin, { host = `${process.platform}-${process.arch}`, cacheDirectory, fetcher = globalThis.fetch } = {}) {
+export async function fetchPinnedCodesign(pin, /** @type {{ host?: string, cacheDirectory?: string, fetcher?: typeof fetch }} */ { host = `${process.platform}-${process.arch}`, cacheDirectory, fetcher = globalThis.fetch } = {}) {
   const entry = pin.hosts[host];
   if (!entry) throw fail('sea_codesign_unavailable', `No pinned ad-hoc signing tool for ${host}; build the darwin executables on macOS (codesign) or on ${Object.keys(pin.hosts).join(' / ')}.`);
   const target = join(cacheDirectory, `rcodesign-${entry.sha256.slice(0, 16)}`);
@@ -52,7 +52,7 @@ export async function fetchPinnedCodesign(pin, { host = `${process.platform}-${p
 }
 
 /** Re-sign `binary` (a Mach-O whose signature was removed by the SEA injection) ad hoc, in place, and verify the result. */
-export async function adhocSignMacho(binary, { arch, pin = readCodesignPin(), cacheDirectory, fetcher } = {}) {
+export async function adhocSignMacho(binary, /** @type {{ arch?: string, pin?: any, cacheDirectory?: string, fetcher?: typeof fetch }} */ { arch, pin = readCodesignPin(), cacheDirectory, fetcher } = {}) {
   const cpu = macCpu(arch);
   if (!cpu) throw fail('sea_platform_unknown', `No Mach-O CPU for ${arch}.`);
   if (process.platform === 'darwin') {

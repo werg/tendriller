@@ -34,7 +34,7 @@ const now = Date.now();
 let worker;
 
 function run(args) {
-  return new Promise((resolve, reject) => {
+  return new Promise((/** @type {(value?: unknown) => void} */ resolve, reject) => {
     const child = spawn("npx", ["wrangler", ...args], { stdio: "inherit" });
     child.once("error", reject);
     child.once("exit", code => code === 0 ? resolve() : reject(new Error(`wrangler ${args[0]} exited ${code}`)));

@@ -4,7 +4,6 @@ import { readFile } from 'node:fs/promises';
 import { createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
-import { join } from 'node:path';
 import { importWasmOsModule, resolveWasmArtifact } from '../lib/wasm-os-runtime.mjs';
 const { createOs, runOnOs } = await importWasmOsModule('os.mjs');
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
@@ -43,7 +42,7 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
       }
       throw Error(name);
     } },
-    query: (...args) => app.query(...args),
+    query: (...args) => /** @type {any} */ (app).query(...args),
     publishRelease: async release => calls.push(['release', release]),
   };
   const pages = {

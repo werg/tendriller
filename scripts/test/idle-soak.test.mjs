@@ -27,9 +27,9 @@ test('48h virtual time proves timers only, never real duration or provider billi
 });
 test('quiet healthy setup watch uses no requests or heartbeat for 48 virtual hours',async t=>{
   t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
-  let opens=0,requests=0,changes=0,sends=0; const ws=new EventTarget();
+  let opens=0,requests=0,changes=0,sends=0; const ws=/** @type {any} */ (new EventTarget());
   ws.send=()=>sends++;ws.close=()=>ws.dispatchEvent(Object.assign(new Event('close'),{code:1000}));
-  const watcher=watchApplicationSetup({page:{socket(){throw Error('unused');},request(){requests++;throw Error();}},onChange:()=>changes++,openSocket:()=>{opens++;return ws;}});
+  const watcher=watchApplicationSetup({page:{socket(){throw Error('unused');},request(){requests++;throw Error();}},onChange:()=>{changes++;},openSocket:()=>{opens++;return ws;}});
   ws.dispatchEvent(new Event('open'));t.mock.timers.tick(48*HOUR);await flush();
   assert.deepEqual({opens,requests,changes,sends},{opens:1,requests:0,changes:0,sends:0});await watcher.close();
 });
@@ -43,7 +43,7 @@ test('active retry has attempt and wall deadline bounds',async()=>{
 });
 test('active cancellation aborts a hung operation and no retry remains',async()=>{
   const stop=new AbortController();let calls=0;
-  const result=boundedActive(()=>{calls++;return new Promise(()=>{});},{signal:stop.signal});await flush();stop.abort();await assert.rejects(result);assert.equal(calls,1);
+  const result=boundedActive(()=>{calls++;return new Promise(()=>{});},/** @type {any} */ ({signal:stop.signal}));await flush();stop.abort();await assert.rejects(result);assert.equal(calls,1);
 });
 test('unobserved model/wakeup counts are null and arbitrary credential events rejected',()=>{
   const s=newState(config);assert.equal(record(s,{source:'native',kind:'token',count:1}),false);
@@ -60,6 +60,7 @@ test('private checkpoint roundtrips atomically and rejects world-readable creden
 });
 function schema() {
   const input={name:'Filters',inputFields:['scriptName','namespaceId','datetime_geq','datetime_lt'].map(name=>({name}))};
+  /** @type {any[]} */
   const types=[input, {name:'AccountSettings',fields:['workersInvocationsAdaptive','durableObjectsInvocationsAdaptiveGroups','durableObjectsPeriodicGroups','durableObjectsStorageGroups'].map(name=>({name,type:{name:'Settings'},args:[]}))}];
   for(const name of ['workersInvocationsAdaptive','durableObjectsInvocationsAdaptiveGroups','durableObjectsPeriodicGroups','durableObjectsStorageGroups']) {
     types.push({name:name+'Root',fields:[{name,type:{name:name+'Group'},args:[{name:'filter',type:{name:'Filters'}}]}]},
@@ -92,11 +93,11 @@ test('real provider numbers retain units, expose overrun and chunk windows hourl
   assert.equal(reads,8);assert.equal(r[0].values['sum.duration'],2);assert.equal(r[0].fields.find(x=>x.name==='duration').description,'GB*s');assert(r[0].overruns.some(x=>x.counter==='sum.duration'));assert.equal(r[3].values['max.storedBytes'],42);
 });
 test('residency changes are observed; reconnect requires adapter proof and records elapsed wall time',async()=>{
-  const dir=ownedTempDir('soak-browser-');let visibility='visible',offline=[],proofs=0;const created=[];
-  class Page extends EventEmitter{async close(){} async goto(){} async bringToFront(){visibility=this.cover?'hidden':'visible';}async waitForFunction(_fn,value){assert.equal(visibility,value);}async evaluate(){return visibility;}}
-  const ctx=new EventEmitter();ctx.pages=()=>[];ctx.newPage=async()=>{const p=new Page();p.cover=created.length===0;created.push(p);ctx.emit('page',p);return p;};ctx.setOffline=async value=>offline.push(value);ctx.close=async()=>{};
+  const dir=ownedTempDir('soak-browser-');let visibility='visible',offline=[];const created=[];
+  class Page extends EventEmitter{/** @type {boolean|undefined} */ cover; async close(){} async goto(){} async bringToFront(){visibility=this.cover?'hidden':'visible';}async waitForFunction(_fn,value){assert.equal(visibility,value);}async evaluate(){return visibility;}}
+  const ctx=/** @type {any} */ (new EventEmitter());ctx.pages=()=>[];ctx.newPage=async()=>{const p=new Page();p.cover=created.length===0;created.push(p);ctx.emit('page',p);return p;};ctx.setOffline=async value=>offline.push(value);ctx.close=async()=>{};
   const adapter=join(dir,'adapter.mjs');writeFileSync(adapter,`export const settled=[]; export async function ready(){}; export async function settle({page}){const state=await page.evaluate(()=>document.visibilityState);settled.push(state);if(state!=='visible')throw Error('hidden interaction');} export async function reconnect(){return true;}`);
-  try{const browser=await startBrowser({...config,adapter},()=>{}, {chromium:{},launchContext:async()=>({context:ctx,close:async()=>{}})});assert.deepEqual(await browser.phase('closed'),{observed:'closed'});assert.deepEqual(await browser.phase('background'),{observed:'hidden'});await browser.settle();assert.deepEqual(browser.adapter.settled,['visible']);assert.deepEqual(await browser.phase('foreground'),{observed:'visible'});await browser.settle();assert.deepEqual(browser.adapter.settled,['visible','visible']);const reconnect=await browser.reconnect();assert.equal(reconnect.verified,true);assert(reconnect.elapsedMs>=0);assert.deepEqual(offline,[true,false]);await browser.close();}finally{rmSync(dir,{recursive:true,force:true});}
+  try{const browser=await startBrowser({...config,adapter},()=>{}, /** @type {any} */ ({chromium:{},launchContext:async()=>({context:ctx,close:async()=>{}})}));assert.deepEqual(await browser.phase('closed'),{observed:'closed'});assert.deepEqual(await browser.phase('background'),{observed:'hidden'});await browser.settle();assert.deepEqual(browser.adapter.settled,['visible']);assert.deepEqual(await browser.phase('foreground'),{observed:'visible'});await browser.settle();assert.deepEqual(browser.adapter.settled,['visible','visible']);const reconnect=await browser.reconnect();assert.equal(reconnect.verified,true);assert(reconnect.elapsedMs>=0);assert.deepEqual(offline,[true,false]);await browser.close();}finally{rmSync(dir,{recursive:true,force:true});}
 });
 
 test('native observer bounds fetch, emits numeric counters only and does not extend participant lifetime', async () => {
@@ -126,13 +127,13 @@ test('native observer bounds fetch, emits numeric counters only and does not ext
 
 test('worker completion keeps all request counts and clears only the exact proven script before hiding',async()=>{
  const dir=ownedTempDir('soak-worker-correlation-'),events=[],order=[],created=[];let complete,visibility='visible';
- class Page extends EventEmitter {async goto(){} async close(){} async bringToFront(){visibility=this.cover?'hidden':'visible';order.push(visibility);}async waitForFunction(_f,wanted){assert.equal(visibility,wanted);}async evaluate(){return visibility;}}
- const ctx=new EventEmitter();ctx.pages=()=>[];ctx.newPage=async()=>{const p=new Page();p.cover=!created.length;created.push(p);ctx.emit('page',p);return p;};
+ class Page extends EventEmitter {/** @type {boolean|undefined} */ cover; async goto(){} async close(){} async bringToFront(){visibility=this.cover?'hidden':'visible';order.push(visibility);}async waitForFunction(_f,wanted){assert.equal(visibility,wanted);}async evaluate(){return visibility;}}
+ const ctx=/** @type {any} */ (new EventEmitter());ctx.pages=()=>[];ctx.newPage=async()=>{const p=new Page();p.cover=!created.length;created.push(p);ctx.emit('page',p);return p;};
  const script={url:()=> 'https://fixture.invalid/worker.mjs',resourceType:()=> 'script'},other={url:()=> 'https://fixture.invalid/data',resourceType:()=> 'fetch'};
  ctx.load=()=>{ctx.emit('request',script);ctx.emit('request',other);ctx.emit('requestfinished',script);complete(script.url());assert.equal(events.at(-1).pending,1);ctx.emit('requestfinished',other);complete('https://fixture.invalid/unobserved-worker.mjs');};
  const adapter=join(dir,'adapter.mjs');writeFileSync(adapter,'export async function ready({context}){context.load();} export async function reconnect(){return true;}');
  try{
- const browser=await startBrowser({...config,adapter},e=>events.push(e),{chromium:{},launchContext:async()=>({context:ctx,endpoint:'ws://fixture',close:async()=>{}}),observeBootstraps:async(_endpoint,done)=>{complete=done;return{finish:async()=>order.push('worker-proof'),close:async()=>order.push('detached')};}});
+ const browser=await startBrowser({...config,adapter},e=>events.push(e),/** @type {any} */ ({chromium:{},launchContext:async()=>({context:ctx,endpoint:'ws://fixture',close:async()=>{}}),observeBootstraps:async(_endpoint,done)=>{complete=done;return{finish:async()=>order.push('worker-proof'),close:async()=>order.push('detached')};}}));
  assert.deepEqual(await browser.phase('background'),{observed:'hidden'});assert.equal(events.filter(e=>e.kind==='requests').length,2);assert.equal(events.filter(e=>e.kind==='activity').at(-1).pending,0);
  assert(order.indexOf('worker-proof')<order.lastIndexOf('hidden'));assert(order.indexOf('detached')<order.lastIndexOf('hidden'));assert.equal(browser.workerBootstrapEvidence().completedLoads,2);
  const later={url:script.url,resourceType:script.resourceType};ctx.emit('request',later);assert.equal(events.at(-2).pending,1);assert.equal(events.filter(e=>e.kind==='requests').length,3);ctx.emit('requestfinished',later);const unseen={url:()=> 'https://fixture.invalid/unobserved-worker.mjs',resourceType:()=> 'script'};ctx.emit('request',unseen);assert.equal(events.at(-2).pending,1);assert.equal(events.filter(e=>e.kind==='requests').length,4);ctx.emit('requestfinished',unseen);await browser.close();

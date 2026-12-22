@@ -33,7 +33,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
  *   `app.fetchFamilyFacts` (async; reaches before the reader's checkpoint by fetching).
  * - `releases()`: the page's final releases (the authority's `releases` register), or `null`.
  */
-export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThis.fetch, store, sandbox, builtins, checkpoints } = {}) {
+export async function openPublicLog(pageUrl, logId, /** @type {{ fetch?: typeof fetch, store?: any, sandbox?: any, builtins?: any, checkpoints?: any }} */ { fetch: doFetch = globalThis.fetch, store, sandbox, builtins, checkpoints } = {}) {
   if (!HEX64.test(logId ?? '')) throw refused('PUBLIC_LOG_ID_INVALID', 'A public log is named by its 64-hex log id.');
   const host = connectLogService(new URL('_tendril/log', pageUrl).href, {
     fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),

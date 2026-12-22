@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { unconfirmedChatDelivery } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { unconfirmedChatDelivery as unconfirmedChatDeliveryImpl } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+// Each case gives only what it exercises.
+const unconfirmedChatDelivery = /** @type {(...args: any[]) => ReturnType<typeof unconfirmedChatDeliveryImpl>} */ (unconfirmedChatDeliveryImpl);
 
 const [owner, listener, other] = ['a', 'b', 'c'].map(s => s.repeat(3904));
 const roster = { primary_agent_id: 'listener', agents: [

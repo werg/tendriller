@@ -267,6 +267,19 @@ function feedBatch(events, at, last, hasMore) {
 }
 
 /**
+ * The topic that carries the page's conversation: the one bound with an `agentTopic` config
+ * (`agentPipe`). Most pages name it `agent/message`; a project hub or a session page keeps its
+ * messages in its own topic. Its events are named `agent/message` everywhere.
+ * @param {any} session
+ * @returns {Promise<string>}
+ */
+export async function conversationTopic(session) {
+  const topics = (await session.extensions?.call('log.bindings', []))?.topics ?? {};
+  if (Object.hasOwn(topics, 'agent/message')) return 'agent/message';
+  return Object.keys(topics).find(name => topics[name]?.config?.agentTopic === name) ?? 'agent/message';
+}
+
+/**
  * Consume the events a topic's reducer retained (`tendriller/retained-feed`): `topics` names
  * that one topic (its `feed` query carries every event it emitted, whatever their event topics).
  * The saved cursor advances only after the caller durably handles an entire batch.

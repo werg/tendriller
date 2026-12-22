@@ -55,7 +55,7 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
   const topics = { ...projectHubTopics, 'tool/copy-editor': { module: 'app/tool/copy-editor' } };
   const host = pageLogHost();
   t.after(() => host.close());
-  const pageA = await host.open({ imports, topics, definition, sql: true });
+  const pageA = await host.open({ imports, topics, definition });
   const sessA = pageClient(pageA, definition);
   const hubA = createProjectHub(sessA);
   assert.equal(pageA.app.groupOfTopic('tool/copy-editor'), pageA.app.groupOfTopic('hub'), 'the tool topic is under the page key');
@@ -174,7 +174,7 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
   assert.equal(shouldAgentRespond(notif, { selfPublicKey: agentKey, selfHandle: 'codex-review' }), false);
 
   // 5. A second device (an agent account) joins and reads hub, tool/copy-editor, chat & preview tree
-  const pageB = await host.open({ account: 'agent:copy', imports, topics, definition, sql: true });
+  const pageB = await host.open({ account: 'agent:copy', imports, topics, definition });
   const sessB = pageClient(pageB, definition);
   await host.syncAll();
 
@@ -214,14 +214,14 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
 
   // The second device verifies and loads the publisher-approved tool via `loadToolModule` against the real page-log revision, with no write of its own unsent.
   const loadedFacet = await loadToolModule(sessB, (await hubB.view()).tools[0], {
-    runtime: {
+    runtime: /** @type {any} */ ({
       publication: {
         assetUrl(path) {
           assert.equal(path, 'facets/editor.mjs');
           return 'data:text/javascript,export function mount(){return "loaded-from-real-log";}';
         },
       },
-    },
+    }),
   });
   try {
     assert.equal(loadedFacet.source, 'publication');
@@ -368,7 +368,6 @@ test('every repo tool under .tendriller/tools/ has a valid manifest, reducer, bu
         imports: { ...projectHubImports, [moduleKey]: reducerSource },
         topics: { ...projectHubTopics, [tool.topic]: { module: moduleKey } },
         definition,
-        sql: true,
       });
       const sess = pageClient(page, definition);
       const view = await sess.readView();

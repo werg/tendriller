@@ -185,7 +185,7 @@ async function responseJson(response) {
 }
 
 /** No redirects, cookies or retries; an uncertain mutation retains its original id. */
-export async function adminRequest({ server, tokenFile, path, query = {}, method = 'GET', body }, { fetchImpl = globalThis.fetch, timeoutMs = 15_000 } = {}) {
+export async function adminRequest(/** @type {{ server?: any, tokenFile?: any, path?: string, query?: Record<string, string>, method?: string, body?: any }} */ { server, tokenFile, path, query = {}, method = 'GET', body }, { fetchImpl = globalThis.fetch, timeoutMs = 15_000 } = {}) {
   integer(timeoutMs, 'Request timeout', 1, 30_000);
   const origin = adminOrigin(server);
   if (!/^\/api\/admin\/v1(?:\/[a-z0-9-]+)*$/.test(path)) throw new Error('Invalid admin API path');

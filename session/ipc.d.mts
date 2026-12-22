@@ -13,7 +13,7 @@ export declare function resolveUnixSocketPath(root: string): string;
 export declare function resolveWindowsPipePath(root: string): string;
 export declare function ensurePrivateDirectory(path: string, create?: boolean): Promise<string>;
 export declare function writePrivateJsonAtomic(root: string, name: string, data: unknown): Promise<void>;
-export declare function readPrivateJson(root: string, name: string, maxBytes?: number): Promise<unknown>;
+export declare function readPrivateJson(root: string, name: string, maxBytes?: number): Promise<any>;
 export declare function listenLocalIpc(root: string, onConnection: (socket: Socket) => void, options: {
   readonly preferredTransport?: 'auto' | 'loopback-tcp';
   /** The held Chronolog `openExclusiveSqliteFence` owner fence; listening without it throws `OWNER_FENCE_REQUIRED`. */

@@ -55,7 +55,7 @@ test('a refused sync reports storage or access; content this device lacks is unc
 
 test('a card fetches its media only when it nears the screen, once, and not after it is gone', async () => {
   const observers = [];
-  globalThis.IntersectionObserver = class { constructor(callback, options) { this.callback = callback; this.options = options; this.on = true; observers.push(this); } observe() {} disconnect() { this.on = false; } };
+  globalThis.IntersectionObserver = /** @type {any} */ (class { constructor(callback, options) { this.callback = callback; this.options = options; this.on = true; observers.push(this); } observe() {} disconnect() { this.on = false; } });
   try {
     const loads = [];
     whenNearScreen({ id: 'card-1' }, () => loads.push('card-1'));

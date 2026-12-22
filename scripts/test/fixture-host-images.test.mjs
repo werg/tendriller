@@ -5,8 +5,10 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { foreignKeys, hostImagesKey, provideHostImages, restoreHostImages, saveHostImages } from '../lib/fixture-host-images.mjs';
+import { foreignKeys, hostImagesKey, provideHostImages as provideHostImagesImpl, restoreHostImages, saveHostImages } from '../lib/fixture-host-images.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+// `fill` has no default, so inference leaves it out of the options.
+const provideHostImages = /** @type {(...args: any[]) => ReturnType<typeof provideHostImagesImpl>} */ (provideHostImagesImpl);
 
 const A = 'a'.repeat(64), B = 'b'.repeat(64), C = 'c'.repeat(64);
 const STAMP = 'files.desktop-assets.json';
@@ -128,7 +130,7 @@ test('a damaged copy is filled over and saved again; a host in use or a fill tha
   writeFileSync(join(cache, key, 'state/r2/held.json'), JSON.stringify([C]));
   const logged = [];
   const next = fakeHost(join(dirname(stateDir), 'next'), [A]);
-  const again = await provideHostImages(next, { fill: next.fill(), dir: cache, log: line => logged.push(line) });
+  const again = await provideHostImages(next, { fill: next.fill(), dir: cache, log: line => { logged.push(line); } });
   assert.equal(again.source, 'fill');
   assert.equal(next.fills, 1);
   assert.ok(logged.some(line => line.includes('damaged')), logged.join('\n'));

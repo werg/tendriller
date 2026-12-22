@@ -24,7 +24,7 @@ const owner = ({ initial, mode }) => {
 const common = { slug: 'notes' };
 
 test('removed snapshot trust cannot be configured or invoke an owner extension', async () => {
-  const { call, calls } = owner({ initial: {} });
+  const { call, calls } = owner(/** @type {any} */ ({ initial: {} }));
   await assert.rejects(setAdmissionSetting({ ...common, setting: 'snapshot-trust', value: 'administrators', call }), /Unknown admission setting/);
   assert.deepEqual(calls, []);
 });
@@ -32,7 +32,7 @@ test('removed snapshot trust cannot be configured or invoke an owner extension',
 test('a setting the page ignores is reported, and one it takes is confirmed', async () => {
   const paranoid = owner({ initial: { paranoid: false }, mode: 'ignores' });
   await assert.rejects(setAdmissionSetting({ ...common, setting: 'paranoid', value: 'on', call: paranoid.call }), { code: 'paranoid_unsupported' });
-  const ok = owner({ initial: { paranoid: false } });
+  const ok = owner(/** @type {any} */ ({ initial: { paranoid: false } }));
   assert.deepEqual(await setAdmissionSetting({ ...common, setting: 'paranoid', value: 'on', call: ok.call }), { page: 'notes', paranoid: true, confirmed: true });
   assert.equal(ok.state.paranoid, true);
 });

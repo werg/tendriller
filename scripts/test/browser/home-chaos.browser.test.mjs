@@ -263,7 +263,7 @@ test('Home browser UI chaos: survives XSS payloads, 500/429/offline host-bridge 
   t.after(() => browser.close());
   const baseUrl = `http://127.0.0.1:${server.address().port}/s/testkey/`;
 
-  for (const [label, viewport] of [['desktop', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844 }]]) {
+  for (const [label, viewport] of /** @type {[string, { width: number, height: number }][]} */ ([['desktop', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844 }]])) {
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
     const pageErrors = [];

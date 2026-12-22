@@ -14,7 +14,7 @@ test('Commons shows live process summaries and preserves the selected PID across
     : { contentType: 'text/html', body: html.replace(/<script[^>]*src="\.\/page.mjs"[^>]*><\/script>/u, '') }));
   await page.goto('https://commons.example/');
   await page.evaluate(async () => {
-    const { mountProcesses } = await import('./processes.mjs');
+    const { mountProcesses } = await import(/** @type {any} */ ('./processes.mjs'));
     window.calls = [];
     window.update = mountProcesses(document.querySelector('#processes'), {
       async command(command, args) {

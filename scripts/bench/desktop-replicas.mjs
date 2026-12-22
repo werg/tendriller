@@ -85,7 +85,7 @@ export async function admitReaders(identities, owner) {
   } catch (error) { await close(); throw error; }
 }
 
-export async function replicas({ root, url, count, timeoutMs = 120_000, workers = 0, identities, topicAffinity }) {
+export async function replicas(/** @type {{ root: string, url: string, count: number, timeoutMs?: number, workers?: number, identities?: any, topicAffinity?: any }} */ { root, url, count, timeoutMs = 120_000, workers = 0, identities, topicAffinity }) {
   const base = new URL(url);
   if (!base.hostname.endsWith('.localhost') || base.protocol !== 'https:') throw Error('Expected a local HTTPS Desktop fixture');
   if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
@@ -217,7 +217,7 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     const times = Array(count).fill(null);
     const observers = new Set();
     const waits = apps.map((app, index) => new Promise((resolve, reject) => {
-      const trace=traces[index]={start,requestBytes:0,responseBytes:0,queryCount:0,queryMs:0,requestCount:0,headerWaitMs:0};
+      const trace=traces[index]=/** @type {any} */ ({start,requestBytes:0,responseBytes:0,queryCount:0,queryMs:0,requestCount:0,headerWaitMs:0});
       trace.armedMs=at(trace);
       let stopped = false, reading = false, dirty = false, unsubscribe;
       const timer = setTimeout(() => finish(Error('Replica ' + index + ' timed out waiting for ' + label)), Math.max(1, start + timeoutMs - performance.now()));
@@ -284,8 +284,8 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
 
   function wait(operationId, stream, expected = /^sales\.csv$/m, start = performance.now()) {
     if (!operationId || !stream) throw Error('A wire operation ID and journal stream are required');
-    const { stdout, stderr, command, exitCode = 0 } = typeof expected === 'string' || expected instanceof RegExp
-      ? { stdout: expected } : expected;
+    const { stdout, stderr, command, exitCode = 0 } = /** @type {any} */ (typeof expected === 'string' || expected instanceof RegExp
+      ? { stdout: expected } : expected);
     return observe(operationId, start, async (app, index) => {
       const rows = await app.query('os/journals', { stream });
       const row = rows.find(row => row.operationId === operationId);

@@ -61,7 +61,7 @@ export function planQueries(types, c, start, end) {
   }
   return result;
 }
-export async function measure(c, start, end, { headers, schema, fetcher } = {}) {
+export async function measure(c, start, end, /** @type {{ headers?: any, schema?: any, fetcher?: any }} */ { headers, schema, fetcher } = {}) {
   try { headers ??= wranglerHeaders(c.wrangler); } catch { return [{ start, end, status: 'unavailable', reason: 'WRANGLER_AUTH_UNAVAILABLE' }]; }
   schema ??= await discover(headers, fetcher);
   if (schema.status !== 'available') return [{ start, end, ...schema }];

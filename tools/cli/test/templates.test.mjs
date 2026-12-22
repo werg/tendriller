@@ -169,15 +169,15 @@ test('params: defaults, coercion, unknown names and repeatable --param flags', a
 });
 
 test('a session names its page: stable slug from the session id, title from the repository and day', () => {
-  const a = sessionIdentity({ id: 'abc-123', repo: '/work/shop-api', startedAt: new Date('2026-11-28T10:00:00Z') });
+  const a = sessionIdentity(/** @type {any} */ ({ id: 'abc-123', repo: '/work/shop-api', startedAt: new Date('2026-11-28T10:00:00Z') }));
   assert.equal(a.title, 'shop-api · 2026-11-28');
   assert.match(a.slug, /^shop-api-[a-f0-9]{6}$/);
-  assert.equal(sessionIdentity({ id: 'abc-123', repo: '/elsewhere/shop-api' }).slug, a.slug);
-  assert.notEqual(sessionIdentity({ id: 'abc-124', repo: '/work/shop-api' }).slug, a.slug);
-  const titled = sessionIdentity({ id: 'abc-123', title: 'Fix the flaky login test, again!' });
+  assert.equal(sessionIdentity(/** @type {any} */ ({ id: 'abc-123', repo: '/elsewhere/shop-api' })).slug, a.slug);
+  assert.notEqual(sessionIdentity(/** @type {any} */ ({ id: 'abc-124', repo: '/work/shop-api' })).slug, a.slug);
+  const titled = sessionIdentity(/** @type {any} */ ({ id: 'abc-123', title: 'Fix the flaky login test, again!' }));
   assert.match(titled.slug, /^fix-the-flaky-login-test-again-[a-f0-9]{6}$/);
   assert.ok(titled.slug.length <= 48);
-  assert.throws(() => sessionIdentity({ id: 'bad id with spaces' }), { code: 'session_id_invalid' });
+  assert.throws(() => sessionIdentity(/** @type {any} */ ({ id: 'bad id with spaces' })), { code: 'session_id_invalid' });
 });
 
 test('page new --template creates, initializes, builds and publishes a thin instance; the same session resumes it', async t => {
@@ -425,18 +425,18 @@ test('initializeWorkspacePage refuses a domain.mjs export no page log reads, wit
     ['seals-setup', true, 'export const seals = { frozen: ["x"] };'],
   ]) {
     await workspace.createPage(slug, { name: slug });
-    const dir = join(root, 'pages', slug);
+    const dir = join(root, 'pages', /** @type {any} */ (slug));
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: slug, title: slug, entry: 'page.mjs', html: 'index.html' }));
     if (withSetup) await writeFile(join(dir, 'setup.mjs'), 'export async function initializePage() { return { setupRan: true }; }\n');
     await writeFile(join(dir, 'domain.mjs'), domain(extra));
-    if (slug.startsWith('helpers')) {
+    if (/** @type {any} */ (slug).startsWith('helpers')) {
       // Helpers the page's own files import are fine
       assert.ok(await initializeWorkspacePage(workspace, slug, { genesis: {} }), `${slug} initializes`);
       continue;
     }
     // A setting nothing reads fails by name, before anything is created
-    await assert.rejects(initializeWorkspacePage(workspace, slug, { genesis: {} }), error => {
+    await assert.rejects(initializeWorkspacePage(workspace, slug, { genesis: {} }), (/** @type {any} */ error) => {
       assert.equal(error.code, 'DOMAIN_EXPORT_UNKNOWN');
       assert.equal(error.exit, 64);
       assert.match(error.message, new RegExp(`^pages/${slug}/domain\\.mjs exports 'seals', which page logs do not support\\.`, 'u'));
@@ -584,7 +584,7 @@ test('page new identifies literal schema violations and tells the caller to reus
     `);
     const { workspace, created } = stubWorkspace(root);
     const session = { id: 'existing-agent-session', host: 'claude-code', cwd: root };
-    await assert.rejects(createPageFromTemplate(workspace, { slug: name, template: 'tiny', session }), error => {
+    await assert.rejects(createPageFromTemplate(workspace, { slug: name, template: 'tiny', session }), (/** @type {any} */ error) => {
       assert.equal(error.code, code);
       assert.equal(error.details.member, name);
       assert.equal(error.details.file, 'domain.mjs');
@@ -656,7 +656,7 @@ test('attachOrOpenPageSession retries across BYTES_STORE_IN_USE and logs a singl
     attachPage: async () => {
       attachCalls += 1;
       if (attachCalls < 3) {
-        const err = new Error('owner unreachable');
+        const err = /** @type {any} */ (new Error('owner unreachable'));
         err.code = 'OWNER_UNREACHABLE';
         throw err;
       }
@@ -664,7 +664,7 @@ test('attachOrOpenPageSession retries across BYTES_STORE_IN_USE and logs a singl
     },
     openNativePage: async () => {
       openCalls += 1;
-      const err = new Error('locked');
+      const err = /** @type {any} */ (new Error('locked'));
       err.code = 'BYTES_STORE_IN_USE';
       throw err;
     },
@@ -713,9 +713,9 @@ test('unified private shell SDK, public worker-extensions auto-wiring, HTML inte
 
   // 1. Single shared STANDARD_SANDBOX_SPEC including `source` topic, re-exported by wasm-os-setup
   assert.match(wasmOsSetupSrc, /export\s*\{\s*STANDARD_SANDBOX_SPEC,\s*STANDARD_SANDBOX_TOOLS\s*\}/u);
-  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('source'));
-  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('vfs'));
-  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('procs'));
+  assert.ok(/** @type {any} */ (STANDARD_SANDBOX_SPEC.topics).includes('source'));
+  assert.ok(/** @type {any} */ (STANDARD_SANDBOX_SPEC.topics).includes('vfs'));
+  assert.ok(/** @type {any} */ (STANDARD_SANDBOX_SPEC.topics).includes('procs'));
 
   // 2. Unified 2-line static private boot shell referencing @tendriller/kit/helpers/private-shell
   const publicFiles = generateEncryptedPublicShell({ configuration: { applicationId: 'app-test' } });
@@ -739,7 +739,7 @@ test('unified private shell SDK, public worker-extensions auto-wiring, HTML inte
   await writeFile(join(pageDir, 'page.mjs'), 'export default {};\n');
   await writeFile(join(pageDir, 'domain.mjs'), 'export const definition = { id: "ext-demo", commands: {}, queries: {} }; export const imports = {}; export const topics = {};\n');
   await writeFile(join(pageDir, 'worker-extensions.mjs'), 'export default () => ({ methods: {}, access: {} });\n');
-  const plan = await inspectPageBuildPlan({ root }, 'ext-demo', {
+  const plan = /** @type {any} */ (await inspectPageBuildPlan({ root }, 'ext-demo', {
     context: {
       page: { id: 'p-ext', applicationId: 'app-ext', name: 'Ext Demo', pageUrl: 'https://ext.example/' },
       host: { baseUrl: 'https://host.example' },
@@ -747,7 +747,7 @@ test('unified private shell SDK, public worker-extensions auto-wiring, HTML inte
       signer: { publicKey: 'a'.repeat(64) },
       readPrivate: async name => (name === 'prepared.json' ? { applicationId: 'app-ext', publisherKey: 'a'.repeat(64) } : null),
     },
-  });
+  }));
   assert.equal(plan.params.configuration.worker?.extensions, './worker-extensions.mjs');
 
   // 5. seedInitialSourceRepo is a clean no-op when source is unbound

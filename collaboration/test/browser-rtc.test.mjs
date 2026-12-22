@@ -15,7 +15,7 @@ test('opaque binary RTC messages enforce finite bounds and reject cycles/non-pla
 });
 
 test('1:1 tab RTC host and worker RTC endpoint demultiplex isolated RTC messages and forward network changes', async () => {
-  const left = new EventTarget(), right = new EventTarget();
+  const left = /** @type {any} */ (new EventTarget()), right = /** @type {any} */ (new EventTarget());
   left.postMessage = data => queueMicrotask(() => right.dispatchEvent(new MessageEvent('message', { data })));
   right.postMessage = data => queueMicrotask(() => left.dispatchEvent(new MessageEvent('message', { data })));
 
@@ -24,7 +24,7 @@ test('1:1 tab RTC host and worker RTC endpoint demultiplex isolated RTC messages
   const rightEp = createTabRtcEndpoint(right, { signal: stop.signal });
 
   const received = [];
-  rightEp.addEventListener('message', ({ data }) => received.push(data));
+  rightEp.addEventListener('message', (/** @type {any} */ { data }) => received.push(data));
   leftEp.postMessage({ hello: 'rtc' });
   left.postMessage({ protocol: 'other-protocol', type: 'rtc', payload: { ignored: true } });
   await new Promise(r => setTimeout(r, 15));
@@ -45,7 +45,7 @@ test('1:1 tab RTC host and worker RTC endpoint demultiplex isolated RTC messages
 });
 
 test('startTabRtcHost.closeNow synchronously closes tracked RTCPeerConnections on page unload', async () => {
-  const left = new EventTarget(), right = new EventTarget();
+  const left = /** @type {any} */ (new EventTarget()), right = /** @type {any} */ (new EventTarget());
   left.postMessage = data => queueMicrotask(() => right.dispatchEvent(new MessageEvent('message', { data })));
   right.postMessage = data => queueMicrotask(() => left.dispatchEvent(new MessageEvent('message', { data })));
 
@@ -90,7 +90,7 @@ test('startTabRtcHost.closeNow synchronously closes tracked RTCPeerConnections o
   const endpoint = createTabRtcEndpoint(right, { signal: stop.signal });
   const openPromise = openWorkerWebRtcConnection(endpoint, {
     role: 'offerer',
-    signaling: { ready: Promise.resolve({ role: 'offerer' }), messages: { async *[Symbol.asyncIterator]() { await new Promise(() => {}); } }, send: async () => {}, close() {} },
+    signaling: /** @type {any} */ ({ ready: Promise.resolve({ role: 'offerer' }), messages: { async *[Symbol.asyncIterator]() { await new Promise(() => {}); } }, send: async () => {}, close() {} }),
     signal: stop.signal,
     timeoutMs: 5000,
   }).catch(() => {});

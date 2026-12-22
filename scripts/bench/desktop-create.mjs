@@ -76,7 +76,7 @@ try {
     await copyFile(trace, `${outPath.replace(/\.json$/u, '')}.${slug}.trace.jsonl`).catch(() => {});
     const image = items.filter(item => /\/shared-images(\/|$)|\/_tendril\/shared\//u.test(item.route ?? ''));
     const sample = {
-      slug, account: pages.find(p => p.slug === slug)?.account ?? 0, official: !pages.some(p => p.slug === slug),
+      slug, account: /** @type {any} */ (pages.find((/** @type {any} */ p) => p.slug === slug))?.account ?? 0, official: !pages.some((/** @type {any} */ p) => p.slug === slug),
       ms: ended - started, requests: items.length, requestBytes: sum(items, 'requestBytes'), responseBytes: sum(items, 'bytes'),
       imageRequests: image.length, imageRequestBytes: sum(image, 'requestBytes'),
       routes: aggregateRoutes(items).sort((a, b) => b.requestBytes - a.requestBytes).slice(0, 10).map(({ endpoint, count, bytes, requestBytes }) => ({ endpoint, count, bytes, requestBytes })),

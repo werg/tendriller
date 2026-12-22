@@ -79,7 +79,7 @@ export function endSegment(s, now = Date.now()) {
   if (now < segment.deadline) segment.incomplete = true;
   return segment;
 }
-export async function boundedActive(action, { signal, attempts = 4, expiresAt = Date.now() + 30000, now = Date.now, wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+export async function boundedActive(action, /** @type {{ signal?: AbortSignal, attempts?: number, expiresAt?: number, now?: () => number, wait?: (ms: number) => Promise<unknown> }} */ { signal, attempts = 4, expiresAt = Date.now() + 30000, now = Date.now, wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   for (let i = 0; i < attempts && now() < expiresAt; i++) {
     signal?.throwIfAborted();
     try {

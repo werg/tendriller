@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchBootJson, fetchBootJsonOnce, fetchBootResponse } from '../../docs/tutorial/shared/helpers/boot-fetch.mjs';
 
-const answers = list => { const calls = []; return { calls, fetch: async (url, init) => { calls.push(init); const next = list.shift(); if (next instanceof Error) throw next; return next; } }; };
+const answers = list => { const calls = []; return { calls, fetch: async (_url, init) => { calls.push(init); const next = list.shift(); if (next instanceof Error) throw next; return next; } }; };
 const json = body => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
 
 test('a network error, a 5xx and a truncated body are retried until the configuration arrives', async () => {

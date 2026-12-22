@@ -4,7 +4,7 @@ import { boundedActive } from './state.mjs';
 import { observeWorkerBootstraps } from './worker-bootstrap.mjs';
 import { classifyTransport } from './classification.mjs';
 
-export async function startBrowser(c, emit, { chromium, launchContext = launchResidentContext, observeBootstraps = observeWorkerBootstraps } = {}) {
+export async function startBrowser(c, emit, /** @type {{ chromium?: any, launchContext?: (...args: any[]) => any, observeBootstraps?: (...args: any[]) => any }} */ { chromium, launchContext = launchResidentContext, observeBootstraps = observeWorkerBootstraps } = {}) {
   if (!chromium) ({ chromium } = await import('@playwright/test'));
   const { context, close, endpoint } = await launchContext(c, chromium);
   let page, cover;

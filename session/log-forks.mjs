@@ -192,7 +192,7 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
 }
 
 /** A SQLite topic's database as its schema and rows (virtual tables' shadow tables are rebuilt, not copied). */
-async function dumpDatabase(app, dbRoot, rootHash, partition) {
+async function dumpDatabase(app, rootHash, partition) {
   // SQLite-CAS loads on demand (the device's builtin runtime): a copy may be its first use here
   let sqliteDriver;
   try { sqliteDriver = await app.builtins.load('chronolog:sqlite'); }
@@ -504,7 +504,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
         if (await skipIfUnportablePrivateInfra(rest)) { skipped.push(topic); continue; }
         if (unportedAttachmentRefs(rest, { allowPublicCas: canCarryCas })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
         if (canCarryCas) collectPublicCasHashes(rest, casHashes);
-        seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, dbRoot, root, publicDomains.has(b.domain) ? 'public' : 'private')), rest };
+        seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, root, publicDomains.has(b.domain) ? 'public' : 'private')), rest };
       } else {
         if (await skipIfUnportablePrivateInfra(state)) { skipped.push(topic); continue; }
         if (unportedAttachmentRefs(state, { allowPublicCas: canCarryCas })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
@@ -630,12 +630,12 @@ export async function sealForkSeed(seed, wrapKeyHex, context) {
 /** Open a seed sealed to this device (`identity` is its log identity). */
 export async function openForkSeed(sealed, identity, context) {
   if (sealed?.v !== 1 || !/^[0-9a-f]{24}$/u.test(sealed.iv ?? '') || !(sealed.ct instanceof Uint8Array)) throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
-  const raw = await openKeyBytes(identity.wrapSecretKey, bytesToHex(identity.wrapPublicKey), sealed.key, SEAL_DOMAIN, context);
+  const raw = /** @type {any} */ (await openKeyBytes(identity.wrapSecretKey, bytesToHex(identity.wrapPublicKey), sealed.key, SEAL_DOMAIN, context));
   try {
     const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
     const aad = textEncoder.encode(JSON.stringify([SEAL_DOMAIN, context]));
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: hexToBytes(sealed.iv), additionalData: aad }, key, sealed.ct);
-    const seed = decodeLogWire(new TextDecoder().decode(plain));
+    const seed = /** @type {any} */ (decodeLogWire(new TextDecoder().decode(plain)));
     if (seed?.v !== 1 || !HEX64.test(seed.parentLogId ?? '') || !seed.seeds || typeof seed.seeds !== 'object') throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
     return seed;
   } finally { raw.fill(0); }
@@ -648,11 +648,11 @@ const seedKey = logId => `tendriller/fork-seed/${logId}`;
  * its seed, and leave the app's bindings to `bindPageTopics` (they keep the seeded state). The
  * seed is kept on the device until every topic is seeded, so an interrupted copy resumes.
  */
-export async function seedForkLog(app, store, seed, { contentImports, parentUrl = null, fetch: doFetch, bindLayout = false, targetBindings = null } = {}) {
+export async function seedForkLog(app, store, seed, /** @type {{ contentImports?: any, parentUrl?: any, fetch?: typeof fetch, bindLayout?: boolean, targetBindings?: any }} */ { contentImports, parentUrl = null, fetch: doFetch, bindLayout = false, targetBindings = null } = {}) {
   if (seed) await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(seed)));
   const kept = await store.get(seedKey(app.logId));
   if (!kept) return { seeded: [] };
-  const pending = decodeLogWire(new TextDecoder().decode(kept));
+  const pending = /** @type {any} */ (decodeLogWire(new TextDecoder().decode(kept)));
   const casSourceUrl = pending.parentUrl ?? parentUrl;
   if (Array.isArray(pending.inlineCas) && pending.inlineCas.length > 0) {
     await app.cas.putManyVerified(pending.inlineCas.map(n => ({ hash: n.hash, bytes: n.bytes, partition: 'public' })));
@@ -832,7 +832,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
  * The fork methods of a page's owner (`forks.describe`, `page.branch.prepare`): this page's
  * lineage (from its fork handoff) and sealing a copy of it to a target device.
  */
-export function forkExtensions(app, { configuration = null, store, fetch: doFetch, exportPrivateTopics = null } = {}) {
+export function forkExtensions(app, /** @type {{ configuration?: any, store?: any, fetch?: typeof fetch, exportPrivateTopics?: any }} */ { configuration = null, store, fetch: doFetch, exportPrivateTopics = null } = {}) {
   const prepared = new Map();
   const follower = store && configuration?.forkHandoff?.mode === 'open' && configuration.forkHandoff.parentUrl
     ? parentFollower(app, { handoff: configuration.forkHandoff, store, ...(doFetch ? { fetch: doFetch } : {}) }) : null;
@@ -961,7 +961,7 @@ export function parentFollower(app, { handoff, store, fetch: doFetch = globalThi
     reader ??= openReader(handoff.parentUrl, handoff.parentLogId, { fetch: doFetch }).catch(error => { reader = null; throw error; });
     const parent = await reader;
     await parent.sync();
-    let place = familyCursor(state.place), imported = 0, refusedCount = 0;
+    let place = familyCursor(/** @type {any} */ (state).place), imported = 0, refusedCount = 0;
     const codes = {};
     for (;;) {
       const { facts, next } = await parent.familyFacts(place, FAMILY_PAGE);

@@ -67,11 +67,11 @@ for (const exceptions of OS_IMAGE_PROFILES) {
     const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
     const owner = createLogIdentity();
     const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
-    const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-      derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });
+    const app = /** @type {any} */ (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
+      derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
     try {
       await app.sync();
-      const spec = { ...DESKTOP_SANDBOX };
+      const spec = /** @type {any} */ ({ ...DESKTOP_SANDBOX });
       if (exceptions === undefined) delete spec.exceptions;
       else spec.exceptions = exceptions;
       // The Desktop's own options: its tools, its process tree and its apps (pi)
@@ -177,8 +177,8 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
   const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
   const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });
+  const app = /** @type {any} */ (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
   const directory = ownedTempDir('desktop-no-image-');
   const saved = process.env.TENDRIL_SANDBOX_ROOT;
   try {
@@ -249,8 +249,8 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   const group = 'a'.repeat(64), key = generateEpochKey();
   const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', ...(encrypted ? { initialGroups: [groupEpoch(group, key)] } : {}),
     domains: [{ domain: 'os', privacy: { content: encrypted ? { group } : 'public' }, isDefaultDomain: true, topics: encrypted ? ['vfs', 'db'] : [] }] });
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });
+  const app = /** @type {any} */ (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
   try {
     if (encrypted) app.session.setGroupKey(group, 1, key);
     await app.sync();
@@ -312,12 +312,12 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   const genesis = await createLog(host, { creator: identity, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['procs'] }] });
-  const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  const app = /** @type {any} */ (await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 }));
   try {
     await app.caughtUp();
     await ensureProcTreeTopic(app, { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os') });
     await app.caughtUp();
-    const [, apply] = terminalJobUpdates({ topic: 'os/desktop', pid: 'guard', argv: ['nano', 'file.txt'], cwd: '/mnt/shared', tty: TTY });
+    const [, apply] = terminalJobUpdates(/** @type {any} */ ({ topic: 'os/desktop', pid: 'guard', argv: ['nano', 'file.txt'], cwd: '/mnt/shared', tty: TTY }));
     assert.equal(apply.input.arguments.protectFile, '/shared/file.txt');
     // Without a staged OS launch the reducer must refuse. A stale package
     // rejects the guard in schema validation before reaching the reducer.

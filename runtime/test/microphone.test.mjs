@@ -21,7 +21,7 @@ function locks() {
     get occupied() { return !!owner; },
   };
 }
-function environment({ manager = locks(), battery, permission, saveData = false, secure = true } = {}) {
+function environment(/** @type {any} */ { manager = locks(), battery, permission, saveData = false, secure = true } = {}) {
   const timers = new Map(); let serial = 0, batteryReads = 0, permissionReads = 0;
   const setTimeout = (callback, ms) => { const id = ++serial; timers.set(id, { callback, ms }); return id; };
   const clearTimeout = id => timers.delete(id);
@@ -48,7 +48,7 @@ test('a module is inert and one lease excludes all other tabs until actual shutd
   const manager = locks();
   const permission = Object.assign(new EventTarget(), { state: 'granted' });
   const battery = Object.assign(new EventTarget(), { charging: false, level: 0.8 });
-  const first = environment({ manager, permission, battery }), second = environment({ manager });
+  const first = environment(/** @type {any} */ ({ manager, permission, battery })), second = environment({ manager });
   assert.equal(first.permissionReads, 0); assert.equal(first.batteryReads, 0); assert.equal(manager.calls.length, 0);
   const lease = await first.acquire();
   assert.equal(manager.occupied, true);
@@ -78,11 +78,11 @@ test('insecure, hidden, unsupported and already-cancelled starts never acquire a
 
 test('permission denial and low battery reject before ownership; absence of optional APIs still works', async () => {
   const permission = Object.assign(new EventTarget(), { state: 'denied' });
-  const denied = environment({ permission }); await assert.rejects(denied.acquire(), /permission was denied/); assert.equal(denied.manager.calls.length, 0);
+  const denied = environment(/** @type {any} */ ({ permission })); await assert.rejects(denied.acquire(), /permission was denied/); assert.equal(denied.manager.calls.length, 0);
   const battery = Object.assign(new EventTarget(), { charging: false, level: 0.2 });
-  const low = environment({ battery }); await assert.rejects(low.acquire(), /save battery/); assert.equal(low.manager.calls.length, 0);
+  const low = environment(/** @type {any} */ ({ battery })); await assert.rejects(low.acquire(), /save battery/); assert.equal(low.manager.calls.length, 0);
   const saver = environment({ saveData: true }); await assert.rejects(saver.acquire(), /Data Saver/); assert.equal(saver.manager.calls.length, 0);
-  const unavailable = environment({ permission: () => { throw Error('unsupported descriptor'); }, battery: () => { throw Error('unsupported'); } });
+  const unavailable = environment(/** @type {any} */ ({ permission: () => { throw Error('unsupported descriptor'); }, battery: () => { throw Error('unsupported'); } }));
   const lease = await unavailable.acquire(); lease.release();
   const tap = await low.acquire({ wake: false }); tap.release();
 });
@@ -90,14 +90,14 @@ test('permission denial and low battery reject before ownership; absence of opti
 test('late battery information, permission revocation and Data Saver changes stop existing capture', async () => {
   let resolveBattery;
   const battery = Object.assign(new EventTarget(), { charging: false, level: 0.1 });
-  const late = environment({ battery: () => new Promise(resolve => { resolveBattery = resolve; }) });
+  const late = environment(/** @type {any} */ ({ battery: () => new Promise(resolve => { resolveBattery = resolve; }) }));
   const starting = late.acquire(); await tick(); await late.expire(1000);
   const lateLease = await starting;
   resolveBattery(battery); await tick(); assert.equal(late.stops.length, 1); assert.match(late.stops[0], /battery/);
   lateLease.release();
 
   const permission = Object.assign(new EventTarget(), { state: 'prompt' });
-  const revoked = environment({ permission }); const revokedLease = await revoked.acquire();
+  const revoked = environment(/** @type {any} */ ({ permission })); const revokedLease = await revoked.acquire();
   permission.state = 'denied'; permission.dispatchEvent(new Event('change'));
   permission.dispatchEvent(new Event('change')); assert.equal(revoked.stops.length, 1); assert.match(revoked.stops[0], /revoked/);
   revokedLease.release();
@@ -108,14 +108,14 @@ test('late battery information, permission revocation and Data Saver changes sto
 
 test('battery changes and page freeze stop once; release detaches every observer', async () => {
   const battery = Object.assign(new EventTarget(), { charging: true, level: 0.1 });
-  const charging = environment({ battery }); const lease = await charging.acquire();
+  const charging = environment(/** @type {any} */ ({ battery })); const lease = await charging.acquire();
   battery.charging = false; battery.dispatchEvent(new Event('chargingchange'));
   charging.window.dispatchEvent(new Event('pagehide')); charging.document.dispatchEvent(new Event('freeze'));
   assert.equal(charging.stops.length, 1); assert.match(charging.stops[0], /battery/); lease.release();
   assert.equal(charging.timers.size, 0);
   const frozen = environment(); const frozenLease = await frozen.acquire(); frozen.document.dispatchEvent(new Event('freeze'));
   assert.equal(frozen.stops.length, 1); assert.match(frozen.stops[0], /suspended/); frozenLease.release();
-  const detached = environment({ battery }); const detachedLease = await detached.acquire({ wake: false }); detachedLease.release();
+  const detached = environment(/** @type {any} */ ({ battery })); const detachedLease = await detached.acquire({ wake: false }); detachedLease.release();
   detached.window.dispatchEvent(new Event('pagehide')); assert.deepEqual(detached.stops, []);
 });
 
@@ -129,13 +129,13 @@ test('session time limits cannot be extended and do not automatically release th
 
 test('cancellation interrupts optional API waits and safely returns a delayed lock', async () => {
   const controller = new AbortController(); let completePermission;
-  const waiting = environment({ permission: () => new Promise(resolve => { completePermission = resolve; }) });
+  const waiting = environment(/** @type {any} */ ({ permission: () => new Promise(resolve => { completePermission = resolve; }) }));
   const pending = waiting.acquire({ signal: controller.signal }); await tick(); controller.abort();
   await assert.rejects(pending, { name: 'AbortError' }); assert.equal(waiting.manager.calls.length, 0); assert.equal(waiting.timers.size, 0);
   completePermission(Object.assign(new EventTarget(), { state: 'granted' })); await tick(); assert.deepEqual(waiting.stops, []);
 
   let enter; let held = false;
-  const delayed = environment({ manager: { request(_name, _options, callback) { return new Promise(resolve => { enter = async () => { held = true; await callback({}); held = false; resolve(); }; }); } } });
+  const delayed = environment({ manager: /** @type {any} */ ({ request(_name, _options, callback) { return new Promise(resolve => { enter = async () => { held = true; await callback({}); held = false; resolve(); }; }); } }) });
   const cancel = new AbortController(); const acquiring = delayed.acquire({ signal: cancel.signal }); await tick(); cancel.abort();
   await assert.rejects(acquiring, { name: 'AbortError' }); await enter();
   assert.equal(held, false); assert.equal(delayed.timers.size, 0); assert.deepEqual(delayed.stops, []);

@@ -71,7 +71,7 @@ export const UNIFIED_EXECUTORS = {
     }
   },
 
-  async 'log.epochRewrap'(world, runtime, params) {
+  async 'log.epochRewrap'(_world, runtime, params) {
     const started = Date.now();
     const srv = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
     try {
@@ -112,7 +112,7 @@ export const UNIFIED_EXECUTORS = {
       });
 
       const synced = await bobS.syncWithHost();
-      const converged = synced.pushedCount === 1 && (bobS.getEngine('team').getTopicState('notes') ?? []).length === 1;
+      const converged = synced.pushedCount === 1 && (/** @type {any} */ (bobS.getEngine('team').getTopicState('notes')) ?? []).length === 1;
       sample(runtime, 'log.epochRewrap', Date.now() - started);
       return {
         rewrapped: bobS.rewrappedTotal,
@@ -126,7 +126,7 @@ export const UNIFIED_EXECUTORS = {
     }
   },
 
-  async 'branch.encryptedSwitch'(world, runtime, params) {
+  async 'branch.encryptedSwitch'(_world, runtime, params) {
     const started = Date.now();
     const entry = runtime.profiles?.get(params.profile)?.tabs?.get(params.tab);
     const page = entry?.page ?? entry;

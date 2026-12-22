@@ -36,7 +36,7 @@ const port = values.port ? Number(values.port) : await freePort();
 const origin = `https://service.localhost:${port}`;
 // A configured agent workspace of the developer's must not be picked up by the fixture's own tools
 const environment = extra => { const env = { ...process.env, ...extra }; delete env.TENDRIL_WORKSPACE; return env; };
-const run = (command, args, cwd, stdio = 'inherit') => execFileSync(command, args, { cwd, stdio, env: environment() });
+const run = (command, args, cwd, stdio = /** @type {import('node:child_process').StdioOptions} */ ('inherit')) => execFileSync(command, args, { cwd, stdio, env: environment() });
 
 // The release this checkout builds, prepared once per commit
 const prepared = () => { try { const manifest = JSON.parse(readFileSync(join(artifactRoot, 'dist/manifest.json'), 'utf8'));

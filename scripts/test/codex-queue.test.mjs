@@ -58,7 +58,7 @@ function sessionFor(events, { answers = [], wait = false } = {}) {
   // `changes()` sends no initial notification; the consumer performs its first coherent read.
   const session = { identity: { publicKey: deviceId }, signal: owner.signal,
     async *changes({ signal }) {
-      if (wait) await new Promise((resolve, reject) => {
+      if (wait) await new Promise((_resolve, reject) => {
         if (signal.aborted) reject(signal.reason);
         else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       });
@@ -345,7 +345,7 @@ test('uncertain or unqualified steering never falls back to queue, including aft
   ]) {
     const state = await durable(t); let steers = 0, queued = 0;
     const f = rpcFor({ snapshots: [{ runtime: 'active', status: 'inProgress', id: 'turn-a' }],
-      steer: async params => { steers++; return outcome(params); } });
+      steer: async params => { steers++; return /** @type {any} */ (outcome)(params); } });
     const selected = { connect: async () => f.client, execute: async () => { queued++; return ack('unexpected'); } };
     await assert.rejects(consume(sessionFor([request('uncertain-steer')]).session, state.checkpoint, selected),
       { code: 'CODEX_QUEUE_DELIVERY_UNCERTAIN' });
@@ -521,7 +521,7 @@ test('multi-page bridge preflights request-feed capabilities, names unsupported 
     pages: [unsupportedPage],
     execute: async () => ({ stdout: '--thread --message --resume --remote', stderr: '' }),
     onState: s => allBadStates.push(s),
-  }), err => {
+  }), (/** @type {any} */ err) => {
     assert.equal(err.code, 'CODEX_QUEUE_REQUEST_FEED_MISSING');
     assert.match(err.message, /recovery/);
     assert.match(err.message, /agentFeed/);

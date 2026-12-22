@@ -82,7 +82,7 @@ function runMatch({ inputSeed = 1, netSeed = 2, logSeed = 3, latency = 60, jitte
   const outcomes = [];
   const queue = new Map();
   const schedule = (at, run) => { const list = queue.get(at) ?? []; list.push(run); queue.set(at, list); };
-  const peers = Array.from({ length: spec.seats }, (_, i) => {
+  const /** @type {any[]} */ peers = Array.from({ length: spec.seats }, (_, i) => {
     let clock = 0;
     return {
       i, engine: null, own: new Map(), last: -1, committed: 0, phase: Math.floor(inputsRand() * 16),
@@ -154,7 +154,7 @@ function runMatch({ inputSeed = 1, netSeed = 2, logSeed = 3, latency = 60, jitte
     ms = at;
     for (const run of runs) run();
   }
-  const final = Math.max(...peers.map(p => p.rb.tick));
+  const final = Math.max(...peers.map((/** @type {any} */ p) => p.rb.tick));
   for (const peer of peers) assert.equal(peer.rb.advance(final).lost, false);
   return { peers, sim: win.sim, outcomes };
 }
@@ -240,7 +240,7 @@ function checkPausedMoments(makeLedger) {
   const ledger = makeLedger({ life: ledgerProfile(life) }, sha);
   const holder = author => ({ author, client: 't', since: 0, last: null });
   const idle = [[LS, [0, 0, 0, 0, 0]]], draw = [[40, [0, 0, 0, 0, 0]], [1, [1, 3, 3, 3, 3]], [LS - 41, [0, 0, 0, 0, 0]]];
-  const stepped = k => [[100, [0, 0, 0, 0, 0]], [1, [5, 0, 0, 0, 0]], [29, [0, 0, 0, 0, 0]], [1, [7, 0, 0, 0, 0]], [LS - 131, [0, 0, 0, 0, 0]]];
+  const stepped = _k => [[100, [0, 0, 0, 0, 0]], [1, [5, 0, 0, 0, 0]], [29, [0, 0, 0, 0, 0]], [1, [7, 0, 0, 0, 0]], [LS - 131, [0, 0, 0, 0, 0]]];
   const input = (w, seat, k, runs, author) => {
     const r = ledger.input(w, { seat, k, runs }, author);
     assert.ok(r.ok, `${author} commits segment ${k}: ${r.code}`);
@@ -516,7 +516,7 @@ const MERGE_MUTATIONS = [
 
 test('idle catch-up and merge rules: every mutation fails its designated assertion', () => {
   const source = simulationLedger.toString();
-  for (const [check, list] of [[checkIdleCatchUp, IDLE_MUTATIONS], [checkMerging, MERGE_MUTATIONS]]) {
+  for (const [check, list] of /** @type {[(ledger: any) => void, string[][]][]} */ ([[checkIdleCatchUp, IDLE_MUTATIONS], [checkMerging, MERGE_MUTATIONS]])) {
     for (const [fragment, replacement, designated] of list) {
       assert.equal(source.split(fragment).length - 1, 1, `the fragment for "${designated}" matches exactly once`);
       const mutant = new Function(`return (${source.replace(fragment, replacement)});`)();

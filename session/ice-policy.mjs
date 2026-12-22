@@ -15,7 +15,7 @@ const ICE_UNAVAILABLE = 'ICE_POLICY_UNAVAILABLE';
 const hasCredentials = server => server?.username !== undefined || server?.credential !== undefined;
 
 /** Check the host's answer field by field: the result becomes an `RTCConfiguration`. */
-export function parseIceAnswer(body, now = Date.now()) {
+export function parseIceAnswer(body, _now = Date.now()) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.iceServers) || body.iceServers.length > 16)
     throw Object.assign(Error('The ICE policy answer has no ICE server list'), { code: 'ICE_POLICY_INVALID' });
   const iceServers = body.iceServers.map(server => {
@@ -48,7 +48,7 @@ export function parseIceAnswer(body, now = Date.now()) {
  *   host is asked again after `ICE_RETRY_MS`.
  * - `status()` / `onChange(listener)`: `{ turn, sfuAvailable, expiresAtMs, error }`.
  */
-export function createIcePolicy({ fetchIce, now = Date.now, refreshMarginMs = ICE_REFRESH_MARGIN_MS, retryMs = ICE_RETRY_MS } = {}) {
+export function createIcePolicy(/** @type {{ fetchIce?: any, now?: () => number, refreshMarginMs?: any, retryMs?: any }} */ { fetchIce, now = Date.now, refreshMarginMs = ICE_REFRESH_MARGIN_MS, retryMs = ICE_RETRY_MS } = {}) {
   if (typeof fetchIce !== 'function') throw TypeError('createIcePolicy needs fetchIce');
   let answer = null, failure = null, failedAtMs = -Infinity, pending = null;
   const listeners = new Set();

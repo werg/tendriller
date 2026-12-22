@@ -49,9 +49,9 @@ test('stats read error preserves original error and partial observation', async 
     return [];
   }, { pause: async () => {} }), error => {
     assert.equal(error, failure);
-    assert.equal(error.rtcObservation.diagnosticFailed, true);
-    assert.equal(error.rtcObservation.attempts, 2);
-    assert.deepEqual(error.rtcObservation.initial, []);
+    assert.equal(/** @type {any} */ (error).rtcObservation.diagnosticFailed, true);
+    assert.equal(/** @type {any} */ (error).rtcObservation.attempts, 2);
+    assert.deepEqual(/** @type {any} */ (error).rtcObservation.initial, []);
     return true;
   });
 });

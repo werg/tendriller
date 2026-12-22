@@ -39,6 +39,7 @@ registerHooks({
 const { pageSettlement } = await import('../../session/log-page.mjs');
 const { osSettlement } = await import('../../docs/tutorial/shared/helpers/os-settlement.mjs');
 
+/** @returns {any} */
 function context() {
   const saved = {};
   return {
@@ -52,7 +53,7 @@ function context() {
 test('an agent-created and a browser-created Desktop log carry the same settlement, Chronolog OS\'s', async () => {
   opened.length = 0;
   const setup = await import('../../docs/tutorial/templates/desktop/setup.mjs');
-  await assert.rejects(setup.initializePage(context()), { code: 'stub_stopped' });
+  await assert.rejects(/** @type {any} */ (setup).initializePage(context()), { code: 'stub_stopped' });
   const agent = await import('../../docs/tutorial/templates/desktop/agent.mjs');
   await assert.rejects(agent.openPage(context()), { code: 'stub_stopped' });
   const desktopManifest = JSON.parse(readFileSync(join(ROOT, 'docs/tutorial/templates/desktop/tendril.json'), 'utf8'));
@@ -61,6 +62,7 @@ test('an agent-created and a browser-created Desktop log carry the same settleme
   assert.deepEqual(opened.map(([who]) => who), ['agent', 'agent', 'browser']);
   assert.deepEqual(opened.map(([, options]) => options.syncIntervalMs), [0, undefined, undefined],
     'only the one-shot setup session disables periodic polling');
+  /** @type {any[]} */
   const pages = [
     { anchorKeyHex: 'ab'.repeat(32) },
     { anchorKeyHex: 'ab'.repeat(32), settlementWindows: { slackMs: 2_000, intervalMs: 0 } },

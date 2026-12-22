@@ -112,7 +112,7 @@ export function byCounterKey(counters = {}) {
  * max(1.5x max, max + 32 MiB), times at 2.0x p90 (large-page scenarios: max(median x 1.2,
  * median + 1,000 ms)). `scenarios` limits which are written.
  */
-export function budgetsFrom(result, { scenarios: names } = {}) {
+export function budgetsFrom(result, /** @type {{ scenarios?: string[] }} */ { scenarios: names } = {}) {
   const scenarios = {};
   for (const name of names ?? [...SCENARIOS, ...LARGE_SCENARIOS.filter(name => result.scenarios?.[name]?.summary)]) {
     const scenario = result.scenarios?.[name];
@@ -137,7 +137,7 @@ export function budgetsFrom(result, { scenarios: names } = {}) {
 export function check(result, budgets, { enforceTimes = false } = {}) {
   const failures = new Set([...(result.failures ?? []), ...Object.entries(result.scenarios ?? {})
     .filter(([, scenario]) => scenario.error || scenario.runs?.some(run => run.timedOut)).map(([name]) => name)]);
-  const rows = [...failures].map(name => ({ scenario: name, kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true }));
+  const rows = /** @type {any[]} */ ([...failures].map(name => ({ scenario: name, kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true })));
   for (const [name, budget] of Object.entries(budgets.scenarios)) {
     const scenario = result.scenarios?.[name];
     // A budgeted scenario that did not run gives no evidence: it fails (`optional` only marks the

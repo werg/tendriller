@@ -4,7 +4,7 @@ import { workspaceReleaseAdvisories } from './upgrade-advisories.mjs';
 import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, syncWorkspaceBroadcasts } from './workspace.mjs';
 
 /** Merged display for two independent feeds. Keep acknowledgement and verification scoped to their source. */
-export async function workspaceBroadcastFeed(workspace, {
+export async function workspaceBroadcastFeed(workspace, /** @type {{ server?: string, audience?: import('../../../contract/broadcasts.d.mts').BroadcastAudience, acknowledgeId?: string, acknowledgeAll?: boolean, acknowledgeAdvisoryId?: string, all?: boolean, cached?: boolean, fetcher?: typeof fetch, signal?: AbortSignal }} */ {
   server, audience, acknowledgeId, acknowledgeAll, acknowledgeAdvisoryId, all, cached, fetcher, signal,
 } = {}) {
   const acknowledgeModes = [acknowledgeId !== undefined, acknowledgeAdvisoryId !== undefined, Boolean(acknowledgeAll)]
@@ -33,7 +33,7 @@ export async function workspaceBroadcastFeed(workspace, {
     }
   };
   const [hostResult, releaseChannel] = await Promise.all([
-    hostFeed().then(value => ({ value }), error => ({ error })),
+    /** @type {Promise<{ value?: any, error?: any }>} */ (hostFeed().then(value => ({ value }), error => ({ error }))),
     workspaceReleaseAdvisories(workspace, {
       refreshChannel: !cached, versions, fetcher, signal, ...(audience ? { audiences: [audience] } : {}),
     }),

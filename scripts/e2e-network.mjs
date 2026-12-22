@@ -22,6 +22,6 @@ export function installLocalWorkerDns() {
   installed = true;
   const lookup = dns.lookup;
   const promiseLookup = dns.promises.lookup;
-  dns.lookup = (hostname, ...options) => lookup.call(dns, address(hostname), ...options);
+  dns.lookup = /** @type {any} */ ((hostname, ...options) => lookup.call(dns, address(hostname), ...options));
   dns.promises.lookup = (hostname, ...options) => promiseLookup.call(dns.promises, address(hostname), ...options);
 }

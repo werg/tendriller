@@ -18,6 +18,7 @@ import { hexToBytes, signBytes } from '../signatures.mjs';
 
 test('ML-DSA-65 broadcast signing and verification succeeds and rejects tampering, wrong issuer, or unknown key', async () => {
   const { kid, publicKey, privateKey } = await generateBroadcastKeyPair();
+  /** @type {any} */
   const payload = {
     schema_version: 1,
     id: 'bc_' + 'a'.repeat(26),
@@ -100,6 +101,7 @@ test('ML-DSA-65 broadcast signing and verification succeeds and rejects tamperin
 
 test('broadcast signatures bind their purpose and retain the payload that was signed', async () => {
   const { publicKey, privateKey } = await generateBroadcastKeyPair();
+  /** @type {any} */
   const payload = { schema_version: 1, id: 'bc_' + 'b'.repeat(26), seq: 1, issuer: 'https://tendriller.dev', title: 'Signed title' };
   const signed = await signBroadcastPayload(payload, privateKey);
   payload.title = 'Later mutation';
@@ -125,6 +127,7 @@ test('semver comparisons and version constraints handle prereleases and compound
 });
 
 test('evaluateBroadcastMatch filters by audience, packages, runtime ids, published_before, agentless_only, and expiry', () => {
+  /** @type {any} */
   const base = {
     schema_version: 1,
     id: 'bc_' + 'b'.repeat(26),

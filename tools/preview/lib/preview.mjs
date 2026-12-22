@@ -136,11 +136,11 @@ export async function startServer(directory, options = {}) {
   const stopPreview = () => {
     if (stopPromise) return stopPromise;
     stopping = true;
-    stopPromise = new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
+    stopPromise = /** @type {Promise<void>} */ (new Promise((done, reject) => server.close(error => error ? reject(error) : done())));
     for (const socket of sockets) socket.destroy();
     return stopPromise;
   };
-  await new Promise((done, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', done); });
+  await /** @type {Promise<void>} */ (new Promise((done, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', done); }));
   return Object.assign(server, { stopPreview });
 }
 
@@ -158,7 +158,7 @@ export async function preview(directory, options = {}) {
     page = await browser.newPage({ viewport: options.desktop ? { width: 1280, height: 800 } : { width: 390, height: 844 } });
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => consoleMessages.push({ type: message.type(), text: message.text() }));
-    const origin = `http://127.0.0.1:${server.address().port}`;
+    const origin = `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}`;
     await page.goto(origin);
     if (options.bootstrap) await page.evaluate(() => globalThis.tendrilReady);
     for (const step of options.steps ?? []) {

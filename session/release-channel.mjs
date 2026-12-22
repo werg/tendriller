@@ -4,7 +4,7 @@ export { normalizeReleaseChannelSource } from '../contract/release-channel.mjs';
 const KEY = /^[a-z0-9][a-z0-9._:/-]{0,127}\*?$/u;
 const error = (code, message) => Object.assign(new Error(message), { code });
 
-export async function connectReleaseChannel(source, { fetcher = globalThis.fetch, signal } = {}) {
+export async function connectReleaseChannel(source, /** @type {{ fetcher?: typeof fetch, signal?: AbortSignal }} */ { fetcher = globalThis.fetch, signal } = {}) {
   const { connectLogService } = await import('@chronolog/peer-session/log-service');
   return connectLogService(source.logUrl, {
     fetch: (input, init = {}) => fetcher(input, {
@@ -19,7 +19,7 @@ export async function connectReleaseChannel(source, { fetcher = globalThis.fetch
 }
 
 /** Read verified selective proofs. A cached cut still carries lastError and freshness diagnostics. */
-export async function readVerifiedReleaseChannel(source, { keys, fetcher = globalThis.fetch, signal, store } = {}) {
+export async function readVerifiedReleaseChannel(source, /** @type {{ keys?: any, fetcher?: typeof fetch, signal?: AbortSignal, store?: any }} */ { keys, fetcher = globalThis.fetch, signal, store } = {}) {
   const pin = normalizeReleaseChannelSource(source);
   if (!pin) throw error('RELEASE_CHANNEL_REQUIRED', 'Configure a trusted release channel before requesting a cut.');
   if (!Array.isArray(keys) || keys.length === 0 || !keys.every(key => typeof key === 'string' && KEY.test(key))) {
@@ -57,7 +57,7 @@ export async function readVerifiedReleaseChannel(source, { keys, fetcher = globa
   }
 }
 
-export async function readVerifiedReleaseEntry(source, { key, ...options } = {}) {
+export async function readVerifiedReleaseEntry(source, /** @type {{ key?: any, [key: string]: any }} */ { key, ...options } = {}) {
   if (typeof key !== 'string' || key.endsWith('*')) throw error('RELEASE_CHANNEL_KEYS_INVALID', 'Select an exact release key.');
   const snapshot = await readVerifiedReleaseChannel(source, { ...options, keys: [key] });
   if (snapshot.lastError) throw error('RELEASE_CHANNEL_UNAVAILABLE', snapshot.lastError);

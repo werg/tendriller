@@ -6,9 +6,9 @@ const built = await build({ entryPoints: [new URL('../src/voice/index.ts', impor
 const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 function environment(consent = () => true) {
   const spoken = [], handlers = new Map(), settings = new Map(); let reads = 0, starts = 0, aborted = 0, installs = 0;
-  const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout, speechSynthesis: { speaking: false, speak(utterance) { spoken.push(utterance.text); }, cancel() {} } });
+  const window = /** @type {any} */ (Object.assign(new EventTarget(), { setTimeout, clearTimeout, speechSynthesis: { speaking: false, speak(utterance) { spoken.push(utterance.text); }, cancel() {} } }));
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
-  class Recognition extends EventTarget { processLocally = false; start() { starts++; this.onstart?.(); } abort() { aborted++; this.onend?.(); } static async available() { return 'available'; } static async install() { installs++; return true; } }
+  class Recognition extends EventTarget { processLocally = false; start() { starts++; /** @type {any} */ (this).onstart?.(); } abort() { aborted++; /** @type {any} */ (this).onend?.(); } static async available() { return 'available'; } static async install() { installs++; return true; } }
   window.SpeechRecognition = Recognition;
   const runtime = { identity: { page: 'page', base: 'https://test.example/page/' }, device: { id: 'device', name: 'Device' },
     assetUrl: path => new URL(path, 'https://test.example/runtime/').href,
@@ -54,7 +54,7 @@ test('output and wake remain explicit, muted/hidden/stopped states do not auto-r
   env.voice.dispose(); assert.equal([...env.handlers.values()].reduce((total, listeners) => total + listeners.size, 0), 0);
 });
 test('stopping during consent invalidates the pending start and language install requires consent', async () => {
-  let resolve; const env = environment(() => new Promise(done => { resolve = done; }));
+  let resolve; const env = environment(() => /** @type {any} */ (new Promise(done => { resolve = done; })));
   const starting = env.voice.startWake({ phrase: 'Hey test', mode: 'local' }); await tick();
   env.voice.stop(); resolve(true); assert.equal(await starting, false); assert.equal(env.starts, 0);
   const install = env.voice.installLocalLanguage(); await tick(); resolve(false); assert.equal(await install, false); assert.equal(env.installs, 0);

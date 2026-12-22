@@ -30,7 +30,7 @@ test('workspace diagnostics retain declaration but do not use receiver evidence 
   const policyFile = join(root, 'pages', 'review', 'conversation-delivery.json');
   await writeFile(policyFile, '{"mode":"listen","route":"codex"}');
   await recordConversationDeclaration(root, 'review', { pageId: 'first', declared: true });
-  await recordConversationReport(root, 'review', { pageId: 'first', observedAt: Date.now() });
+  await recordConversationReport(root, 'review', /** @type {any} */ ({ pageId: 'first', observedAt: Date.now() }));
   assert.equal((await readConversationReport(root, 'review', { pageId: 'first' })).conversationWake, 'listener-observed');
   const unrelated = await readConversationReport(root, 'review', { pageId: 'second' });
   assert.equal(unrelated.conversationWake, 'not-established');
@@ -54,7 +54,7 @@ test('declaration update cannot replace newer monitor evidence or retain a stale
   const observedAt = Date.now();
   // Force the problematic interleaving: the monitor commits after the
   // publisher's read and before the publisher commits its declaration.
-  await recordConversationReport(root, slug, { pageId, observedAt });
+  await recordConversationReport(root, slug, /** @type {any} */ ({ pageId, observedAt }));
   await recordConversationDeclaration(root, slug, { pageId, declared: true });
   assert.equal((await readConversationReport(root, slug, { pageId })).observedAt, observedAt);
   await monitorConversationDelivery({}, { root, pageId, slug, declared: false,
@@ -136,7 +136,7 @@ test('tendril.json conversationDelivery and project-hub on-demand policy work wi
   const hubIdle = await readConversationReport(root, 'hub', { pageId: 'bbbbbbbbbbbb', declared: true });
   assert.equal(hubIdle.conversationWake, 'on-demand');
   assert.equal(hubIdle.finding, undefined);
-  await recordConversationReport(root, 'hub', { pageId: 'bbbbbbbbbbbb', observedAt: Date.now() });
+  await recordConversationReport(root, 'hub', /** @type {any} */ ({ pageId: 'bbbbbbbbbbbb', observedAt: Date.now() }));
   assert.equal((await readConversationReport(root, 'hub', { pageId: 'bbbbbbbbbbbb', declared: true })).conversationWake, 'listener-observed');
 
   // 3. tendril.json "conversationDelivery": { mode: "listen", route: "codex" } still requires live confirmation
@@ -228,7 +228,7 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
   };
 
   const { port1, port2 } = new MessageChannel();
-  const stopServe = serveLogApplication(ownerApp, port1, { access: 'admin' });
+  const stopServe = serveLogApplication(/** @type {any} */ (ownerApp), port1, { access: 'admin' });
   t.after(() => {
     stopServe();
     port1.close();

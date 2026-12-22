@@ -34,7 +34,7 @@ export function waitedBuiltins(states, waited) {
  * Follow `runtime` (a Chronolog `BuiltinRuntime`): which builtins someone waits on and how far each
  * has loaded. `onChange(view)` is called when that changes. Returns `{ state(), retry(builtin), close() }`.
  */
-export function watchWaitedBuiltins(runtime, { onChange = () => {}, sync = () => {} } = {}) {
+export function watchWaitedBuiltins(runtime, /** @type {{ onChange?: (view: any) => void, sync?: () => any }} */ { onChange = () => {}, sync = () => {} } = {}) {
   const waited = new Set();
   let last = '[]';
   const update = () => {

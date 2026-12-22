@@ -45,7 +45,7 @@ test('events: said once when they happen, not on every reading', () => {
 
 test('the canvas points to a description that follows the game, and events are announced', () => {
   const nodes = [];
-  const doc = { hidden: false, createElement: tag => ({ tag, textContent: '', remove() { this.removed = true; } }) };
+  const doc = /** @type {any} */ ({ hidden: false, createElement: tag => ({ tag, textContent: '', remove() { this.removed = true; } }) });
   const attrs = {};
   const canvas = { ownerDocument: doc, isConnected: true, hidden: false, after: node => nodes.push(node),
     setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: k => { delete attrs[k]; } };

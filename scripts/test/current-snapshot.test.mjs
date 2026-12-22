@@ -104,7 +104,7 @@ test('a saved snapshot or a read taken while writes wait cannot certify current 
   // The last write is sent: no revision changes and no change is announced, yet the view is read again
   f.pending(0);
   (await f.read(4)).release();
-  for (let i = 0; i < 50 && f.state !== 'empty'; i++) await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 50 && /** @type {string} */ (f.state) !== 'empty'; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.state, 'empty');
   assert.equal(f.reads.length, 4);
 });

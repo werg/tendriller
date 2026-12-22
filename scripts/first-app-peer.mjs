@@ -49,10 +49,10 @@ export function memoryAvailableGb(read = readFileSync) {
 export async function installSoakObserver() {
   await window.tendril.signals.ready();
   window.soak?.stop?.abort();
-  const state = window.soak = { pieces: 0, complete: 0, replies: new Map(), stop: new AbortController() };
+  const state = window.soak = /** @type {any} */ ({ pieces: 0, complete: 0, replies: new Map(), stop: new AbortController() });
   void (async () => {
     for await (const signal of window.tendril.signals.subscribe({ topics: ['soak'], mode: 'all', signal: state.stop.signal })) {
-      const { id, g, i, n } = signal.payload ?? {};
+      const { id, g, i, n } = /** @type {any} */ (signal.payload ?? {});
       if (!(typeof id === 'string' || Number.isSafeInteger(id)) || !Number.isSafeInteger(n) || n < 1 || n > 512 ||
           !Number.isSafeInteger(i) || i < 0 || i >= n) continue;
       const key = JSON.stringify([id, g ?? null]);
@@ -75,7 +75,7 @@ export async function installSoakObserver() {
 export async function installStateSignalObservers() {
   await window.tendril.signals.ready();
   window.stateModes = { all: 0, latest: 0 }; window.stateModeErrors = [];
-  for (const mode of ['all', 'latest']) void (async () => {
+  for (const mode of /** @type {const} */ (['all', 'latest'])) void (async () => {
     for await (const signal of window.tendril.signals.subscribe({ topics: ['state'], mode })) { void signal; window.stateModes[mode]++; }
   })().catch(error => window.stateModeErrors.push(error.code || error.name));
 }

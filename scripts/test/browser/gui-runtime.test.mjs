@@ -9,6 +9,10 @@ import test from 'node:test';
 import { chromium, expect } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
 
+// Globals of the page under test, named only inside page.evaluate callbacks.
+/** @type {any} */
+var screenLine, setTty, start, Views, Widgets;
+
 const desktop = new URL('../../../docs/tutorial/templates/desktop/',import.meta.url);
 const desktopAssets = new URL('../../../docs/tutorial/templates/desktop-assets/',import.meta.url);
 const helpers = new URL('../../shared/helpers/',desktop);
@@ -1025,14 +1029,14 @@ test('Python holds a locally echoed line across resize and history until Enter o
     const calls=window.calls=[];
     const views=Views.desktopProcessViews({
       session:{applicationId:'test'},shortWho:()=>'',isFocused:()=>false,procOf:()=>proc,
-      scrubberFor:(win,body,render)=>Views.mountProcessScrubber(body,{render,open:true}),
+      scrubberFor:(_win,body,render)=>Views.mountProcessScrubber(body,{render,open:true}),
       jobFor:()=>({submitBatch:async updates=>{
         calls.push(['submit',updates[0].input.arguments.data ?? updates[0].command]);
         Object.assign(proc,project(updates));
       }}),
       refreshFor:async()=>{},
       previewProvisional:async()=>{calls.push(['preview']);return {proc}},
-      simulateSubmission:async(mode,{updates})=>{
+      simulateSubmission:async(_mode,{updates})=>{
         calls.push(['plan',updates[0].input.arguments.data ?? updates[0].command]);
         return {outcomes:updates.map(()=>({outcome:'accepted'})),states:{procs:{procs:{py:project(updates)}}}};
       },

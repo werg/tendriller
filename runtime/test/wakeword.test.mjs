@@ -11,10 +11,10 @@ function env({ local = true } = {}) {
   const instances = [];
   let visibility = "visible";
   let outputSpeaking = false;
-  globalThis.window = new EventTarget();
+  globalThis.window = /** @type {any} */ (new EventTarget());
   window.setTimeout = setTimeout;
   window.clearTimeout = clearTimeout;
-  globalThis.document = new EventTarget();
+  globalThis.document = /** @type {any} */ (new EventTarget());
   Object.defineProperty(document, "visibilityState", { get: () => visibility, configurable: true });
   class FakeRecognition {
     processLocally = false;
@@ -22,20 +22,20 @@ function env({ local = true } = {}) {
     interimResults = true;
     results = [];
     constructor() { instances.push(this); }
-    start() { this.started = true; this.onstart?.(); }
-    abort() { this.aborted = true; this.onend?.(); }
+    start() { this.started = true; /** @type {any} */ (this).onstart?.(); }
+    abort() { this.aborted = true; /** @type {any} */ (this).onend?.(); }
     heard(transcript) {
       const resultIndex = this.results.length;
       this.results.push({ isFinal: true, 0: { transcript } });
-      this.onresult?.({ resultIndex, results: this.results });
+      /** @type {any} */ (this).onresult?.({ resultIndex, results: this.results });
     }
-    error(error) { this.onerror?.({ error }); this.onend?.(); }
+    error(error) { /** @type {any} */ (this).onerror?.({ error }); /** @type {any} */ (this).onend?.(); }
   }
   // Simulate a browser without support for on-device recognition.
   class BrowserOnly extends FakeRecognition {
     constructor() { super(); delete this.processLocally; }
   }
-  const factory = local ? FakeRecognition : BrowserOnly;
+  const factory = /** @type {any} */ (local ? FakeRecognition : BrowserOnly);
   factory.available = async () => "downloadable";
   factory.install = async () => true;
   window.SpeechRecognition = factory;
@@ -182,7 +182,7 @@ test("invalid phrases and language tags do not start a recognizer", () => {
 test("startup and overall session deadlines stop without a recognition result", () => {
   const { capture, states, instances } = env();
   const timers = new Map(); let serial = 0;
-  window.setTimeout = (callback, ms) => { const id = ++serial; timers.set(id, { callback, ms }); return id; };
+  window.setTimeout = /** @type {any} */ ((callback, ms) => { const id = ++serial; timers.set(id, { callback, ms }); return id; });
   window.clearTimeout = id => timers.delete(id);
   const Factory = window.SpeechRecognition;
   window.SpeechRecognition = class extends Factory { start() { this.started = true; } };

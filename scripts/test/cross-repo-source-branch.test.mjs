@@ -197,13 +197,13 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
   await branches.methods['branches.setPolicy']('supervisor', { read: { mode: 'restricted', accounts: ['acct:boss'], hidden: true } });
   await branches.methods['branches.route']('account:acct:boss', 'supervisor');
   await assert.rejects(
-    () => branches.methods['branches.setPolicy']('supervisor', { write: { mode: 'restricted' }, read: { mode: 'all' } }),
-    err => err?.code === 'branch_write_policy_unported',
+    () => /** @type {Promise<any>} */ (branches.methods['branches.setPolicy']('supervisor', { write: { mode: 'restricted' }, read: { mode: 'all' } })),
+    (/** @type {any} */ err) => err?.code === 'branch_write_policy_unported',
     'unsupported branch write policy must be rejected explicitly',
   );
   await app.sync();
 
-  const listed = await branches.methods['branches.list']();
+  const listed = /** @type {any} */ (await branches.methods['branches.list']());
   const byName = new Map(listed.branches.map(b => [b.name, b]));
   assert.equal(listed.defaultBranch, 'main');
   assert.equal(byName.get('main')?.treeRoot, `cas:sha256-${cMain.treeHash}`);

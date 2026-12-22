@@ -394,10 +394,10 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     } finally { await page.close(); }
   });
 
-  for (const [label, viewport, colorScheme] of [
+  for (const [label, viewport, colorScheme] of /** @type {[string, { width: number, height: number }, 'light' | 'dark'][]} */ ([
     ['desktop-light', { width: 1280, height: 900 }, 'light'],
     ['phone-dark', { width: 390, height: 844 }, 'dark'],
-  ]) {
+  ])) {
     const context = await browser.newContext({ viewport, colorScheme });
     const page = await context.newPage();
     const errors = [];
@@ -417,12 +417,12 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
     const pageIcon = page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon img');
     assert.equal(await pageIcon.getAttribute('src'), new URL('/_tendril/icon-blob/roadmap/authored', iconServiceOrigin).href, `${label}: icon uses service origin, not Home path`);
-    await pageIcon.evaluate(img => img.decode());
-    assert.equal(await pageIcon.evaluate(img => img.naturalWidth), 64, `${label}: published image renders`);
+    await pageIcon.evaluate((/** @type {any} */ img) => img.decode());
+    assert.equal(await pageIcon.evaluate((/** @type {any} */ img) => img.naturalWidth), 64, `${label}: published image renders`);
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForSelector('text=Project Roadmap', {timeout: 5000});
-    await pageIcon.evaluate(img => img.decode());
-    assert.equal(await pageIcon.evaluate(img => img.naturalWidth), 64, `${label}: image survives reload`);
+    await pageIcon.evaluate((/** @type {any} */ img) => img.decode());
+    assert.equal(await pageIcon.evaluate((/** @type {any} */ img) => img.naturalWidth), 64, `${label}: image survives reload`);
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     assert.equal(overflow, false, `${label}: no horizontal overflow`);

@@ -45,7 +45,7 @@ export function validateRedirectTarget(location, previous, initial, allowedHosts
 /**
  * Create a bounded, redirect-validated, SHA-256-verifying downloader for a pinned release base URL.
  */
-export function createReleaseDownloader(baseUrl, {
+export function createReleaseDownloader(baseUrl, /** @type {{ fetcher?: typeof fetch, limits?: any, allowedHosts?: any, signal?: AbortSignal, onVerified?: any }} */ {
   fetcher = globalThis.fetch,
   limits = RELEASE_DOWNLOAD_LIMITS,
   allowedHosts = ALLOWED_REDIRECT_HOSTS,
@@ -182,7 +182,7 @@ export function writeVerifiedFileAtomic(targetPath, bytes) {
  * Verify a tar.gz buffer's SHA-256 hash and extract it cleanly using pure Node (no GNU tar binary).
  * Preserves existing files when `preserveExisting` matches a path (nondestructive restart).
  */
-export function extractVerifiedTarGz(archiveBytes, targetDirectory, {
+export function extractVerifiedTarGz(archiveBytes, targetDirectory, /** @type {{ expectedSha256?: any, stripPrefix?: string, preserveExisting?: any, maxTotalBytes?: any }} */ {
   expectedSha256,
   stripPrefix = '',
   preserveExisting = () => false,

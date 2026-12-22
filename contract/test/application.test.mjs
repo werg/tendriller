@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applicationSelection, createApplicationBinding, applicationFilter, publishConversation } from '../application.mjs';
 const id = '12'.repeat(32);
+/** @returns {any} */
 function application() {
   return { applicationId: id, status: { canAuthor: true, phase: 'ready', database: 'opening', connectedPeers: 0, pendingOperations: 0, materializationError: null },
     onStatus() { return () => {}; }, async submit() {}, readView() {}, async *changes() {},
@@ -21,6 +22,6 @@ test('one owned session supplies durable submission, coherent views and independ
 });
 test('event filtering and conversation submission preserve caller-owned identities without waiting for peers', async () => {
   assert.deepEqual(applicationFilter(['b', 'a', 'a']), ['a', 'b']); assert.throws(() => applicationFilter(['bad topic']), { code: 'invalid_topic' });
-  const calls = []; await publishConversation({ publish: async (...args) => { calls.push(args); return { stored: true }; } }, { messageId: 'message-1', text: 'Hello', inReplyTo: 'message-0' }, { operationId: 'send-1' });
+  const calls = []; await publishConversation(/** @type {any} */ ({ publish: async (...args) => { calls.push(args); return { stored: true }; } }), { messageId: 'message-1', text: 'Hello', inReplyTo: 'message-0' }, { operationId: 'send-1' });
   assert.deepEqual(calls, [['conversation', { type: 'message.posted', version: 1, messageId: 'message-1', text: 'Hello', inReplyTo: 'message-0' }, { operationId: 'send-1' }]]);
 });

@@ -62,6 +62,6 @@ test('a session without network.pause is refused, never faked with setOnline', a
   const calls = [];
   const older = { setOnline: async online => { calls.push(online); }, sync: async () => {} };
   assert.equal(canPauseNetwork(older), false, 'an older session cannot pause');
-  await assert.rejects(pauseNetwork(older, true), error => error.code === 'NETWORK_PAUSE_UNAVAILABLE', 'an older session cannot pause');
+  await assert.rejects(pauseNetwork(older, true), (/** @type {any} */ error) => error.code === 'NETWORK_PAUSE_UNAVAILABLE', 'an older session cannot pause');
   assert.deepEqual(calls, [], 'no stand-in: host sync is left as it was');
 });

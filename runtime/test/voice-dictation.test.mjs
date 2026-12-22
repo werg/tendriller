@@ -33,7 +33,7 @@ const VERIFIED_RESOURCES_JSON = {
   },
 };
 
-function makeVoiceEnv({ worklet = true, workletError = false, transcribeReply } = {}) {
+function makeVoiceEnv(/** @type {any} */ { worklet = true, workletError = false, transcribeReply } = {}) {
   const workers = [];
   const recordings = [];
   const tracks = [];
@@ -48,10 +48,10 @@ function makeVoiceEnv({ worklet = true, workletError = false, transcribeReply } 
     postMessage(message) {
       this.messages.push(message);
       if (message.action === 'init') {
-        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, ok: true } }));
+        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, ok: true } }));
       } else if (message.action === 'transcribe') {
         const reply = transcribeReply ? transcribeReply(message, this) : 'hello from cactus';
-        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, text: reply } }));
+        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, text: reply } }));
       }
     }
     terminate() { this.terminated = true; }
@@ -65,8 +65,8 @@ function makeVoiceEnv({ worklet = true, workletError = false, transcribeReply } 
     stop() {
       this.state = 'inactive';
       queueMicrotask(() => {
-        this.ondataavailable?.({ data: new Blob(['fallback-audio']) });
-        this.onstop?.();
+        /** @type {any} */ (this).ondataavailable?.({ data: new Blob(['fallback-audio']) });
+        /** @type {any} */ (this).onstop?.();
       });
     }
   }
@@ -139,7 +139,7 @@ function makeVoiceEnv({ worklet = true, workletError = false, transcribeReply } 
     win.AudioWorkletNode = AudioWorkletNode;
   }
 
-  const context = {
+  const context = /** @type {any} */ ({
     Worker,
     MediaRecorder,
     OfflineAudioContext,
@@ -176,7 +176,7 @@ function makeVoiceEnv({ worklet = true, workletError = false, transcribeReply } 
         getUserMedia: async () => { micPrompts++; return stream(); },
       },
     },
-  };
+  });
   runInNewContext(built.outputFiles[0].text, context);
 
   const runtime = {
@@ -314,9 +314,9 @@ test('SpeechCapture uses direct AudioWorklet 16kHz PCM without MediaRecorder/dec
 
 test('transcribeAudio chunks >28s recordings automatically without touching the microphone', async () => {
   let chunkIndex = 0;
-  const env = makeVoiceEnv({
+  const env = makeVoiceEnv(/** @type {any} */ ({
     transcribeReply: () => `part-${++chunkIndex}`,
-  });
+  }));
   // 35 seconds at 16 kHz -> 2 chunks (28s + 7s)
   const longPcm = new Float32Array(16_000 * 35).fill(0.1);
   const result = await env.api.transcribeAudio(env.runtime, longPcm, { language: 'en-US' });
@@ -327,10 +327,10 @@ test('transcribeAudio chunks >28s recordings automatically without touching the 
 });
 
 test('bindDictation wires button state, appends/replaces into a textarea, and dispatches input events', async () => {
-  const env = makeVoiceEnv({
+  const env = makeVoiceEnv(/** @type {any} */ ({
     worklet: true,
     transcribeReply: () => 'water the tomatoes',
-  });
+  }));
   let inputEvents = 0;
   const textarea = Object.assign(new EventTarget(), {
     value: 'Morning chores:',

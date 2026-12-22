@@ -96,7 +96,7 @@ export const actions = {
    * publish them as one deduplicated encrypted CAS asset tree (`tendril-asset-tree/v1`).
    * Zero release rebuild or browser page reload required!
    */
-  async rebuild_preview({ hub, repoRoot, machine, publishAssetTree, submitTopic, payload = {} }) {
+  async rebuild_preview({ hub, repoRoot, machine, publishAssetTree, submitTopic, payload = /** @type {any} */ ({}) }) {
     const { build: esbuild } = await import('esbuild');
     const buildModUrl = pathToFileURL(join(repoRoot, 'scripts/copy-editor-app/site-preview.mjs')).href;
     const { renderEditableSitePages } = await import(buildModUrl);

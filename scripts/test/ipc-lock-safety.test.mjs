@@ -23,6 +23,7 @@ test('the SQLite owner fence admits exactly one holder and releases on close', a
 test('listening requires a held fence and never unlinks a socket without it', async t => {
   if (process.platform === 'win32') return;
   const root = tempDir(t, 'ipc-fence-listen-');
+  // @ts-expect-error no fence: the listen must be refused
   await assert.rejects(listenLocalIpc(root, socket => socket.destroy()), {code:'OWNER_FENCE_REQUIRED'});
   const fence = openExclusiveSqliteFence(join(root, 'owner.sqlite'));
   const listener = await listenLocalIpc(root, socket => socket.destroy(), {fence});

@@ -32,11 +32,11 @@ test('a signed-out reader of a public page starts from the owner device\'s check
   // At the page cadence (PAGE_CHECKPOINTS) the first checkpoint lands once 32 writes are final, and
   // the interval holds the next one back until a tail of CHECKPOINT_TAIL_BOUND x 32 writes, so where
   // the newest checkpoint sits depends on when finality reached the owner
-  const extensions = pageOwnerExtensions(owner.app);
+  const /** @type {any} */ extensions = pageOwnerExtensions(owner.app);
   const [status] = await extensions.methods['log.checkpointStatus']();
   extensions.close();
 
-  const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
+  const /** @type {any} */ reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
   assert.deepEqual([...reader.app.checkpointNotes], []);
   const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
   assert.ok(base, 'The reader started from a checkpoint');
@@ -74,12 +74,12 @@ test('a page of 40 writes has a checkpoint at the page cadence (PAGE_CHECKPOINTS
   assert.deepEqual([...owner.app.checkpointNotes], []);
   // The owner's log.checkpointStatus counts the checkpoints it published itself (it read the
   // checkpoint the device started from, none here, and reported 0)
-  const extensions = pageOwnerExtensions(owner.app);
+  const /** @type {any} */ extensions = pageOwnerExtensions(owner.app);
   const [status] = await extensions.methods['log.checkpointStatus']();
   assert.ok(status.checkpointed >= PAGE_CHECKPOINTS.publishEvery && status.tip - status.checkpointed < PAGE_CHECKPOINTS.publishEvery, JSON.stringify(status));
   extensions.close();
 
-  const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
+  const /** @type {any} */ reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
   const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
   assert.ok(base, 'The reader started from the owner device\'s checkpoint');
   assert.ok(base.entryCount >= PAGE_CHECKPOINTS.publishEvery, `The checkpoint covers at least ${PAGE_CHECKPOINTS.publishEvery} writes (${base.entryCount})`);

@@ -57,11 +57,14 @@ export interface ApplicationEvents {
 }
 export type ApplicationView = 'local' | 'final';
 /** One coherent read of the page log at a revision. */
-export interface ApplicationReadView<QueryResult = unknown, Parameter = unknown> {
+export interface ApplicationReadView<QueryResult = any, Parameter = unknown> {
   readonly revision: ApplicationRevisionState;
   /** The log's active topics. */
   readonly topics: readonly string[];
+  readonly applicationId?: string;
   query(topic: string, input?: unknown): QueryResult | Promise<QueryResult>;
+  /** The folded commands behind this view, in order; `cursor` resumes a partial page. */
+  readEvents?(options?: { readonly topics?: readonly string[]; readonly cursor?: string; readonly limit?: number }): Promise<{ readonly revision: ApplicationRevisionState; readonly events: readonly any[]; readonly hasMore: boolean; readonly cursor: string | null }>;
   release(): void | Promise<void>;
 }
 export interface ApplicationChange {
@@ -90,7 +93,7 @@ export interface ApplicationTopicUpdate {
   readonly input: unknown;
 }
 /** Submission resolves only after the exact signed intent is durable locally, independent of network/finality. */
-export interface ApplicationBackend<Program = unknown, QueryResult = unknown, Parameter = unknown> {
+export interface ApplicationBackend<Program = unknown, QueryResult = any, Parameter = unknown> {
   readonly applicationId: string;
   readonly identity?: { readonly publicKey: string };
   readonly definition?: { readonly commands: Readonly<Record<string, { readonly topic: string }>>; readonly queries: Readonly<Record<string, { readonly topic: string }>> };

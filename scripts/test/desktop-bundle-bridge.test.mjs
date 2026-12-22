@@ -15,6 +15,7 @@ import { catalog, puzzleGames } from '../../docs/tutorial/templates/desktop/gui-
 const folders = ['desktop', 'desktop-assets'].map(name => new URL(`../../docs/tutorial/templates/${name}/`, import.meta.url));
 
 /** What a packed bridge must contain to label its document (bridge.mjs label() and announce()). */
+/** @type {readonly [string, RegExp][]} */
 const LABELLING = Object.freeze([
   ['sends its title for the frame\'s aria-label', /send\(\{\s*type:\s*'label'/u],
   ['gives a lone container the main landmark', /setAttribute\(\s*'role',\s*'main'\s*\)/u],

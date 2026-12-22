@@ -136,7 +136,8 @@ export interface OpenedLogPage {
   readonly page: PageLogInfo;
   /** Opened from what the device kept, because the host was unreachable; syncs once it is back. */
   readonly offline?: boolean;
-  bindTopics(): Promise<void>;
+  /** `superseded`: which standard program refs count as replaced (a test's own history). */
+  bindTopics(options?: { readonly superseded?: (specifier: string, ref: string) => boolean }): Promise<void>;
   refreshRoles(): Promise<void>;
   /** Binds a log invite to an email address on the host (`admission.invite` with an email binding). */
   inviteEmail(body: unknown): Promise<unknown>;
@@ -177,3 +178,12 @@ export function readPageBuilderPolicy(app: LogApplicationSession): Promise<{
   trustedSigners: ReadonlySet<string>; threshold: number; requireAudit: boolean; quorum: number;
 }>;
 export function verifyPageBuilderStep(app: LogApplicationSession, input: { claim: unknown; proof: unknown }): Promise<{ status: string; reason?: string }>;
+/** The topic a page's Git source lives in. */
+export const PAGE_SOURCE_TOPIC: 'source';
+/** `sandbox` lent to a session that may be thrown away: `dispose` does nothing until `keep()`. */
+export function lendSandbox(sandbox: any): { sandbox: any; keep(): void };
+export function giveAwayAgentCreation(app: LogApplicationSession, owner: string): Promise<void>;
+export function standardUpgrades(bindings: ReadonlyMap<string, any> | null | undefined, std: Readonly<Record<string, string>>, declared?: (topic: string) => boolean, domainOf?: (topic: string) => string | null, superseded?: (specifier: string, ref: string) => boolean): any[];
+export function pageDerive(derive: any): any;
+export function pageRunOptions(derive: any, options?: { readonly runLane?: any; readonly processProofs?: any }): any;
+export function sameStringMap(a: Readonly<Record<string, string>> | null | undefined, b: Readonly<Record<string, string>> | null | undefined): boolean;

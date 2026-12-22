@@ -124,7 +124,7 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
    * Re-derive the feed after every materialized change (one read in flight; a change during
    * a read schedules exactly one more). Late earlier operations simply produce a new snapshot.
    */
-  function watch(listener, { signal } = {}) {
+  function watch(listener, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
     let running = false, dirty = false, stopped = false;
     const refresh = async () => {
       if (stopped) return;
@@ -154,7 +154,7 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
   }
 
   /** Store an attachment through the one content path; returns its id and opaque reference. */
-  async function putAttachment(bytes, { mediaType } = {}) {
+  async function putAttachment(bytes, /** @type {{ mediaType?: any }} */ { mediaType } = {}) {
     if (typeof backend?.content?.put !== 'function') {
       throw Object.assign(new Error('This page session does not support attachments.'), { code: 'CHAT_CONTENT_UNSUPPORTED' });
     }
@@ -176,7 +176,7 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
    * pending operation ID resubmits its exact original payload; an already stored operation is
    * confirmed instead of written twice.
    */
-  async function send(payload, { operationId } = {}) {
+  async function send(payload, /** @type {{ operationId?: string }} */ { operationId } = {}) {
     if (!(await declared()).send) {
       throw Object.assign(new Error(`This page does not declare the ${CHAT_COMMAND} chat command.`), { code: 'CHAT_COMMAND_UNDECLARED' });
     }

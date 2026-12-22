@@ -64,13 +64,13 @@ test('failed local materialization and closure fail closed with distinct codes',
 test('abort and finite deadline release every listener and timer without reporting readiness', async () => {
   const f = fixture({ ...ready, canAuthor: false });
   const stop = new AbortController(), reason = Error('stop');
-  const waiting = f.observer.wait({ signal: stop.signal });
+  const waiting = f.observer.wait(/** @type {any} */ ({ signal: stop.signal }));
   assert.equal(f.listeners.size, 1);
   stop.abort(reason);
   await assert.rejects(waiting, error => error === reason);
   assert.equal(f.listeners.size, 0);
   const already = new AbortController(); already.abort(reason);
-  assert.throws(() => f.observer.wait({ signal: already.signal }), error => error === reason);
+  assert.throws(() => f.observer.wait(/** @type {any} */ ({ signal: already.signal })), error => error === reason);
   assert.equal(f.listeners.size, 0, 'a pre-aborted wait never subscribes');
   const g = fixture({ ...ready, canAuthor: false });
   await assert.rejects(g.observer.wait({ timeoutMs: 5 }), { code: 'LOCAL_READY_TIMEOUT' });

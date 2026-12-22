@@ -53,7 +53,7 @@ test('real pending idle timer aborts promptly and preserves its abort reason', a
   const reason = Error('stop');
   const promise = waitForIdleDeadline(performance.now() + 60000, { signal: controller.signal });
   controller.abort(reason);
-  await assert.rejects(promise, error => error.name === 'AbortError' && error.cause === reason);
+  await assert.rejects(promise, (/** @type {any} */ error) => error.name === 'AbortError' && error.cause === reason);
 });
 
 test('UTC rollback cannot make idle progress elapsed time negative or change planned UTC endpoints', async t => {

@@ -5,8 +5,6 @@ import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 
 import {
-  MAX_WRITE_TREE_FILES,
-  MAX_CAS_UPDATES_PER_FACT,
   MIN_CAS_SINGLE_FILE_BYTES,
   partitionWriteTreeEntries,
   buildVfsCasWriteFacts,
@@ -249,7 +247,7 @@ test('os.writeFiles commits 220 flat files, overwrites existing dir without fuel
     assert.equal(bound.ok, true);
     await app.sync();
 
-    const os = createOsBridge(app, { domain: 'app', osTopic: 'os/dev', vfsTopic: 'vfs' });
+    const os = createOsBridge(app, /** @type {any} */ ({ domain: 'app', osTopic: 'os/dev', vfsTopic: 'vfs' }));
     await os.writeFiles([{ path: '/shared/keep.txt', text: 'sibling-intact' }]);
 
     // 1. Write 220 flat files into fresh dir
@@ -328,9 +326,9 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
       assert.match(bare.outcomes[0].reason, /^content:undeclared: [0-9a-f]{64}$/u);
       assert.ok(facts[0].hashes.includes(bare.outcomes[0].reason.slice('content:undeclared: '.length)));
 
-      const staged = await branch.submit({ operationId: 'stage.branch', content: facts[0].hashes, updates: facts[0].updates });
+      const staged = await branch.submit(/** @type {any} */ ({ operationId: 'stage.branch', content: facts[0].hashes, updates: facts[0].updates }));
       assert.equal(staged.accepted, true, JSON.stringify(staged.outcomes));
-      const read = await branch.query('vfs', { query: 'stat', arguments: { path: '/mnt/src/f7.js' } });
+      const /** @type {any} */ read = await branch.query('vfs', { query: 'stat', arguments: { path: '/mnt/src/f7.js' } });
       assert.equal(read?.kind, 'file');
       // The parent log stays untouched until a publish
       assert.equal(await app.query('vfs', { query: 'stat', arguments: { path: '/mnt/src/f7.js' } }).catch(() => null), null);

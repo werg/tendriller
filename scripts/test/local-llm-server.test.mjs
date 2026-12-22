@@ -8,10 +8,10 @@ function fixture(t, gpu) {
   const original = Object.getOwnPropertyDescriptor(navigator, 'gpu');
   Object.defineProperty(navigator, 'gpu', { configurable: true, value: gpu });
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
-  globalThis.Worker = class {
+  globalThis.Worker = /** @type {any} */ (class {
     constructor(url) {
       this.ready = fetch(url).then(res => res.text()).then(source => {
-        const self = { postMessage: data => this.onmessage({ data }) };
+        const self = { postMessage: data => /** @type {any} */ (this).onmessage({ data }) };
         const tf = {
           env: {},
           Wllama: class {
@@ -34,12 +34,12 @@ function fixture(t, gpu) {
     }
     postMessage(data) { void this.ready.then(self => self.onmessage({ data })); }
     terminate() {}
-  };
+  });
   const server = createLocalLlmServer();
   t.after(() => {
     server.destroy();
     if (original) Object.defineProperty(navigator, 'gpu', original);
-    else delete navigator.gpu;
+    else delete /** @type {any} */ (navigator).gpu;
     if (previous) Object.defineProperty(globalThis, 'Worker', previous);
     else delete globalThis.Worker;
   });

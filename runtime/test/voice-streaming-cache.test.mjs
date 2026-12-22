@@ -47,7 +47,7 @@ function makeMemoryCaches() {
   };
 }
 
-function makeWorkerEnv({ caches, nativeStream = true } = {}) {
+function makeWorkerEnv(/** @type {any} */ { caches, nativeStream = true } = {}) {
   const assets = new Map([
     ['https://speech.test/engine.js', new TextEncoder().encode('/* verified fixture code */')],
     ['https://speech.test/engine.wasm', new Uint8Array([0, 97, 115, 109])],
@@ -143,14 +143,14 @@ function makeWorkerEnv({ caches, nativeStream = true } = {}) {
 test('dedicated tendril-models-v1 cache serves second cold worker with zero network requests and evicts tampered entries', async () => {
   const caches = makeMemoryCaches();
 
-  const w1 = makeWorkerEnv({ caches });
+  const w1 = makeWorkerEnv(/** @type {any} */ ({ caches }));
   const r1 = await w1.init();
   assert.equal(r1.ready, true);
   assert.equal(r1.streaming, true);
   assert.equal(w1.reads.length, 3, 'cold start downloads all 3 verified assets once');
   assert.equal(caches.buckets.get('tendril-models-v1').size, 3, 'all 3 assets stored in tendril-models-v1');
 
-  const w2 = makeWorkerEnv({ caches });
+  const w2 = makeWorkerEnv(/** @type {any} */ ({ caches }));
   const r2 = await w2.init();
   assert.equal(r2.ready, true);
   assert.equal(w2.reads.length, 0, 'warm start loads verified assets from tendril-models-v1 with 0 network requests');
@@ -160,7 +160,7 @@ test('dedicated tendril-models-v1 cache serves second cold worker with zero netw
   const firstKey = [...store.keys()][0];
   store.set(firstKey, new Response(new Uint8Array([9, 9, 9, 9, 9, 9])));
 
-  const w3 = makeWorkerEnv({ caches });
+  const w3 = makeWorkerEnv(/** @type {any} */ ({ caches }));
   const r3 = await w3.init();
   assert.equal(r3.ready, true);
   assert.equal(w3.reads.length, 1, 'only the corrupted asset is re-fetched');
@@ -208,7 +208,7 @@ test('transcribeAudio rejects unsupported explicit language unless fallbackLangu
   const { resolveSpeechLanguage, UnsupportedLanguageError, SPEECH_ENGINE_CATALOG } = ctx.Voice;
 
   assert.equal(resolveSpeechLanguage('de-DE'), 'de');
-  assert.throws(() => resolveSpeechLanguage('ja-JP'), err => err instanceof UnsupportedLanguageError && err.code === 'UNSUPPORTED_SPEECH_LANGUAGE');
+  assert.throws(() => resolveSpeechLanguage('ja-JP'), (/** @type {any} */ err) => err instanceof UnsupportedLanguageError && err.code === 'UNSUPPORTED_SPEECH_LANGUAGE');
   assert.equal(resolveSpeechLanguage('ja-JP', { fallbackLanguage: 'en' }), 'en');
   assert.ok(SPEECH_ENGINE_CATALOG.some(e => e.id === 'whistle' && e.streaming));
   assert.ok(SPEECH_ENGINE_CATALOG.some(e => e.id === 'browser-local' && e.downloadBytes === 0));
@@ -223,13 +223,13 @@ test('dictate() streams live partials and final events over AsyncIterable<Transc
     postMessage(message) {
       this.messages.push(message);
       if (message.action === 'init') {
-        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, ready: true, streaming: true } }));
+        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, ready: true, streaming: true } }));
       } else if (message.action === 'stream-start') {
-        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, sessionId: message.sessionId, streaming: true, native: true } }));
+        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, sessionId: message.sessionId, streaming: true, native: true } }));
       } else if (message.action === 'stream-chunk') {
-        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, sessionId: message.sessionId, confirmed: 'hello', pending: 'there', text: 'hello there' } }));
+        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, sessionId: message.sessionId, confirmed: 'hello', pending: 'there', text: 'hello there' } }));
       } else if (message.action === 'stream-stop') {
-        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, sessionId: message.sessionId, text: 'hello there' } }));
+        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, sessionId: message.sessionId, text: 'hello there' } }));
       }
     }
     terminate() {}
@@ -326,9 +326,9 @@ test('transcribeAudio retains the shared worker, terminates it afterwards and ev
     constructor() { workers.push(this); }
     postMessage(message) {
       if (message.action === 'init') {
-        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, ready: true, streaming: false } }));
+        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, ready: true, streaming: false } }));
       } else if (message.action === 'transcribe') {
-        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, text: 'hi' } }));
+        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, text: 'hi' } }));
       }
     }
     terminate() { this.terminated = true; }

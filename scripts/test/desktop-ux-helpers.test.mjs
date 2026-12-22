@@ -28,6 +28,7 @@ function makeStubEl() {
   };
 }
 
+/** @returns {any} */
 function makeMemoryStorage() {
   const map = new Map();
   return {
@@ -159,6 +160,7 @@ test('pullPublicCasFromParent skips shared image roots already held by target ho
   const parentLogId = 'b'.repeat(64);
   let fetchCalls = 0;
   let holdsCalls = 0;
+  /** @type {any} */
   const fakeApp = {
     logId: 'c'.repeat(64),
     session: {
@@ -192,6 +194,7 @@ test('captureForkSeed inlines local-only derived public CAS nodes not yet held b
   const bindings = new Map([
     ['vfs', { domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} }],
   ]);
+  /** @type {any} */
   const fakeApp = {
     logId: '1'.repeat(64),
     familyRootLogId: '1'.repeat(64),
@@ -215,7 +218,7 @@ test('captureForkSeed inlines local-only derived public CAS nodes not yet held b
     reads.push(...hashes);
     return transfer(hashes, ...args);
   };
-  const seed = await captureForkSeed(fakeApp, { starter: 'state', parentUrl: 'https://example.test/' });
+  const seed = /** @type {any} */ (await captureForkSeed(fakeApp, { starter: 'state', parentUrl: 'https://example.test/' }));
   assert.ok(Array.isArray(seed.inlineCas), 'inlineCas should be populated');
   const inlinedHashes = new Set(seed.inlineCas.map(n => n.hash));
   assert.equal(inlinedHashes.has(rootHash), true, 'derived VFS root should be inlined');
@@ -476,6 +479,7 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
     'proc-tree/user-shell-99': { procs: { 'user-shell-99': { pid: 'user-shell-99', step: 3 } } },
   };
   const hydrated = new Set();
+  /** @type {any} */
   const fakeApp = {
     logId: '2'.repeat(64),
     familyRootLogId: '2'.repeat(64),
@@ -497,7 +501,7 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
       host: { holdsContent: async (_id, hashes) => ({ held: hashes }) },
     },
   };
-  const seed = await captureForkSeed(fakeApp, { starter: 'state', parentUrl: 'https://example.test/', cleanWindows: true, publicWrite: true });
+  const seed = /** @type {any} */ (await captureForkSeed(fakeApp, /** @type {any} */ ({ starter: 'state', parentUrl: 'https://example.test/', cleanWindows: true, publicWrite: true })));
   assert.ok(seed.seeds['proc-tree/tpl-python-repl-1234567890ab'], 'warm template subtopic must be captured');
   assert.ok(seed.publicBindings['proc-tree/tpl-python-repl-1234567890ab'], 'warm template subtopic must inherit prefix binding');
   assert.equal(seed.seeds['proc-tree/user-shell-99'], undefined, 'ad-hoc user proc-tree topic must be skipped under cleanWindows');

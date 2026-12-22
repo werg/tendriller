@@ -43,8 +43,8 @@ test('Chronolog SQL page build is declarative via tendril.json, requires prepara
     'prepared.json': { applicationId: 'app', publisherKey: 'independent-publisher' },
   };
   const context = readPrivate => ({ readPrivate, signer: { publicKey: 'independent-publisher' }, page: { applicationId: 'app', pageUrl: 'https://page.example/', slug: 'stock' } });
-  const build = async readPrivate => buildPageDirectory({ workspaceRoot: directory, pageDir: page, output, label: 'sql-page',
-    params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: await pageConfiguration(context(readPrivate)) } });
+  const build = async readPrivate => buildPageDirectory(/** @type {any} */ ({ workspaceRoot: directory, pageDir: page, output, label: 'sql-page',
+    params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: await pageConfiguration(context(readPrivate)) } }));
   const retainedRecords = structuredClone(records);
   await build(async name => records[name]);
   assert.deepEqual(records, retainedRecords, 'a build never rewrites retained preparation');
@@ -68,7 +68,7 @@ test('Chronolog SQL page build is declarative via tendril.json, requires prepara
 test('lifecycle notifications contain async flush and error-reporter rejections, and unregister', async t => {
   const previous = { document: globalThis.document, window: globalThis.window };
   t.after(() => Object.assign(globalThis, previous));
-  globalThis.document = new EventTarget(); document.visibilityState = 'hidden'; globalThis.window = new EventTarget();
+  globalThis.document = /** @type {any} */ (new EventTarget()); /** @type {any} */ (document).visibilityState = 'hidden'; globalThis.window = /** @type {any} */ (new EventTarget());
   let failures = 0;
   const unregister = registerLifecycleFlush(async () => { throw Error('flush failed'); }, { onError: async () => { failures++; throw Error('report failed'); } });
   document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('pagehide')); document.dispatchEvent(new Event('freeze'));

@@ -8,7 +8,7 @@ import { pageSfuApi } from '../../docs/tutorial/shared/media/sfu-transport.mjs';
 import { presenceNetwork, sessionOf } from './presence-fixture.mjs';
 
 /** Device `key` is in call 'main' (its `call` presence section), as a person or, with `handle`, an agent. */
-async function joinCall(net, key, call = {}, { agent } = {}) {
+async function joinCall(net, key, call = {}, /** @type {{ agent?: string }} */ { agent } = {}) {
   const presence = net.presence(key);
   if (agent) await presence.set('who', { label: `@${agent}`, kind: 'agent' });
   await presence.set('call', { id: 'main', mode: 'av', ...(agent ? { handle: agent } : {}), ...call });
@@ -28,7 +28,7 @@ function makeSignalBus() {
             if (!sub.topics || sub.topics.includes(topic)) sub.push(frame);
           }
         },
-        subscribe({ topics, signal } = {}) {
+        subscribe(/** @type {{ topics?: string[], signal?: AbortSignal }} */ { topics, signal } = {}) {
           const queue = [];
           let wake = null;
           let closed = false;
@@ -72,7 +72,7 @@ test('call-domain merges durable and live utterances deterministically and dedup
     ['u2', true],
     ['u3', false],
   ]);
-  assert.equal(callCommands.callProfileSet, undefined, 'speakers are named by page members, not a call profile');
+  assert.equal(/** @type {any} */ (callCommands).callProfileSet, undefined, 'speakers are named by page members, not a call profile');
   assert.equal(callCommands.callTranscriptAppend.command, 'callTranscriptAppend');
   assert.equal(callCommands.callNoteAdd.topic, 'call');
   assert.equal(callQueries.callTranscript.query, 'callTranscript');
@@ -107,7 +107,7 @@ test('native-audio encodes WAV, resamples 48k->16k, decodes RTP to VAD utterance
   };
   for (let i = 0; i < 12; i++) emit(voicedBytes); // 240 ms voiced
   for (let i = 0; i < 12; i++) emit(silentBytes); // 240 ms silence -> closes turn
-  const turn = (await iter.next()).value;
+  const turn = /** @type {any} */ ((await iter.next()).value);
   assert.ok(turn.pcm.length > 1600);
   assert.equal(new TextDecoder().decode(turn.wav.subarray(0, 4)), 'RIFF');
   receiver.close();
@@ -378,7 +378,7 @@ test('createMediaRoom: own presence never becomes a remote tile, Leave leaves th
   const audio = fakeTrack('audio'), video = fakeTrack('video');
   const localStream = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [video], getTracks: () => [audio, video] };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return localStream; } } } });
-  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } getVideoTracks() { return this.tracks.filter(t => t.kind === 'video'); } getAudioTracks() { return this.tracks.filter(t => t.kind === 'audio'); } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
+  globalThis.MediaStream = /** @type {any} */ (class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } getVideoTracks() { return this.tracks.filter(t => t.kind === 'video'); } getAudioTracks() { return this.tracks.filter(t => t.kind === 'audio'); } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
   try {
     const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me), members: () => [{ principalHex: bob, displayName: 'Bob' }] },
       direct: transport, transcription: 'off', allowSyntheticGesture: true });
@@ -513,7 +513,7 @@ export async function resolve(specifier, context, next) {
   const node = tag => ({ tag, children: [], textContent: '', append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; } });
   const text = item => (typeof item === 'string' ? item : `${item.textContent ?? ''}${item.children.map(text).join('')}`);
   const origDocument = globalThis.document;
-  globalThis.document = { createElement: node };
+  globalThis.document = /** @type {any} */ ({ createElement: node });
   const avery = '1'.repeat(3904), bob = '2'.repeat(3904);
   try {
     const root = node('root');
@@ -586,7 +586,7 @@ test('createMediaRoom: a renegotiation Chronolog gave up on is counted, and a re
   const alice = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
-  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
+  globalThis.MediaStream = /** @type {any} */ (class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
   try {
     const peer = fakePeer(bob, 'a-link'); peer.media.owner = peer;
     const failed = new Set();
@@ -629,7 +629,7 @@ test('createMediaRoom asks a participant whose camera is on but whose video neve
   const me = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
-  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
+  globalThis.MediaStream = /** @type {any} */ (class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
   const requests = [];
   void (async () => { for await (const frame of bus.createPort(bob).subscribe({ topics: [callSignalTopics.mediaResend], signal: stop.signal })) requests.push(frame); })();
   try {
@@ -659,7 +659,7 @@ test('createMediaRoom: a received track that never starts asks the sender to sen
   const alice = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
-  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
+  globalThis.MediaStream = /** @type {any} */ (class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
   const rooms = [];
   try {
     const make = (me, other) => {
@@ -904,9 +904,10 @@ test('the SFU control plane lives under the page base the runtime states, not th
   // Regression: the base was read from `tendril.base`, which the runtime never had, so every call
   // went to './_tendril/...' of whatever URL the page was open at
   const seen = [];
+  /** @type {any} */
   const doFetch = async (url, init) => { seen.push({ url, method: init.method }); return { ok: true, status: 200, json: async () => ({ sessionId: 's1' }) }; };
   const origWindow = globalThis.window, origLocation = globalThis.location;
-  globalThis.window = { tendril: { identity: { base: 'https://page.example/p/commons/' } } };
+  globalThis.window = /** @type {any} */ ({ tendril: { identity: { base: 'https://page.example/p/commons/' } } });
   Object.defineProperty(globalThis, 'location', { configurable: true, value: { href: 'https://page.example/p/commons/deeper/route' } });
   try {
     assert.deepEqual(await pageSfuApi(undefined, doFetch)('join', { body: { callId: 'main' } }), { sessionId: 's1' });

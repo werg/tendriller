@@ -44,7 +44,7 @@ test('a running agent program is found where it listens: a socket moved off a lo
   await mkdir(ws.paths.owner, { recursive: true, mode: 0o700 });
   for (const preferredTransport of ['auto', 'loopback-tcp']) {
     assert.equal(await isAgentSocketReachable(ws), false, 'nothing listens yet');
-    const ipc = await listenLocalIpc(ws.paths.owner, socket => socket.destroy(), { preferredTransport, fence: { held: true } });
+    const ipc = await listenLocalIpc(ws.paths.owner, socket => socket.destroy(), { preferredTransport: /** @type {any} */ (preferredTransport), fence: { held: true } });
     try {
       assert.equal(ipc.descriptor.transport, preferredTransport === 'auto' ? 'unix-socket' : 'loopback-tcp');
       if (preferredTransport === 'auto') assert.notEqual(ipc.descriptor.address, join(ws.paths.owner, 'owner.sock'));

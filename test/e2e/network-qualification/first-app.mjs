@@ -239,7 +239,7 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
       settleQuiet = await waitForHostQuiet({ counters: transportCounters, signal });
     },
     // Name what a closed segment counted, from the final snapshot's activity ring (no extra read).
-    async requestsBetween(before, after, { startedAt } = {}) {
+    async requestsBetween(before, after, /** @type {{ startedAt?: any }} */ { startedAt } = {}) {
       return requestsInSegment(before, after, hostTraffic?.requestActivity, startedAt).items;
     },
     async cleanup() {

@@ -55,7 +55,7 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
     publishRelease: async rel => { published.push(rel); return { ok: true }; },
     session: { authority: { latest: () => ({ registers: { releases: new Map(), branchPolicies: new Map(), routes: new Map() } }) } },
   };
-  const ext = branchExtensions(fakeApp, { request });
+  const /** @type {any} */ ext = branchExtensions(fakeApp, { request });
   const files = [
     { path: 'index.html', text: '<!doctype html><h1>Rebuilt Desktop</h1>' },
     { path: 'page.mjs', text: 'console.log("ok");' },
@@ -69,7 +69,7 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
 
   // Admin stages preview branch
   isAdmin = true;
-  const staged = await ext.methods['branches.publish']({ branch: 'preview', files });
+  const /** @type {any} */ staged = await ext.methods['branches.publish']({ branch: 'preview', files });
   assert.equal(staged.branch, 'preview');
   assert.equal(staged.fileCount, 2);
   assert.equal(staged.previewPath, '~preview/');
@@ -87,12 +87,34 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
   // Exact reviewed expectedTreeRoot succeeds on main
   const expected = (await preparePublication(files.map(f => ({ path: f.path, bytes: new TextEncoder().encode(f.text) })))).treeRoot;
   assert.equal(expected, staged.treeRoot);
-  const live = await ext.methods['branches.publish']({ branch: 'main', files, expectedTreeRoot: staged.treeRoot });
+  const /** @type {any} */ live = await ext.methods['branches.publish']({ branch: 'main', files, expectedTreeRoot: staged.treeRoot });
   assert.equal(live.branch, 'main');
   assert.equal(live.previewPath, './');
   assert.equal(published.length, 2);
   assert.equal(published[1].branch, 'main');
   assert.equal(published[1].treeRoot, staged.treeRoot);
+});
+
+test('a page can import every kit module that runs in a browser', async () => {
+  const { imports } = defaultRuntimeImportmap();
+  const kitDir = resolve(import.meta.dirname, '../../docs/tutorial/shared');
+  // The page build knows no other kit module: one missing here cannot be built into any page
+  const notForPages = {
+    'Node programs': ['cli-lifetime', 'local', 'native-page', 'participant-lifecycle', 'publish', 'helpers/agent-consumer', 'helpers/codex-rpc',
+      'helpers/daemon-health', 'helpers/kit-content', 'helpers/native-jets', 'helpers/page-data', 'helpers/prepare-host', 'helpers/wasm-os-setup',
+      'media/call-agent', 'media/inference-peer', 'media/provider-openai', 'observation/native'],
+    'reducer code': ['helpers/connections'],
+    'parts of another kit module': ['helpers/chess-lens', 'helpers/demand-session', 'helpers/demand-worker', 'helpers/excalidraw-lens', 'helpers/format-lens',
+      'helpers/ipynb-lens', 'helpers/predictive-echo', 'helpers/proc-operation', 'helpers/shared-os-image', 'helpers/terminal-announcer',
+      'helpers/terminal-focus', 'ui/public-starter-bar', 'ui/showcase'],
+  };
+  const known = new Set(Object.values(notForPages).flat()), missing = [];
+  for (const folder of ['', 'helpers/', 'media/', 'observation/', 'ui/']) for (const name of await readdir(join(kitDir, folder))) {
+    const module = `${folder}${name.replace(/\.mjs$/u, '')}`;
+    if (!name.endsWith('.mjs') || module === 'index' || known.has(module)) continue;
+    if (!Object.hasOwn(imports, `@tendriller/kit/${module}`)) missing.push(module);
+  }
+  assert.deepEqual(missing, [], 'Add these to SHARED_SDK_ENTRIES, or say above why no page needs them');
 });
 
 test('every Desktop browser bare specifier resolves in defaultRuntimeImportmap and buildPreviewDocument rewrites SDK origins', async () => {
@@ -147,7 +169,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
       getEngine: () => ({}),
     },
   };
-  const captured = await captureForkSeed(fakeParent, {
+  const /** @type {any} */ captured = await captureForkSeed(/** @type {any} */ (fakeParent), {
     starter: 'state',
     parentUrl: 'https://chronolog-os.tendriller.site/',
   });
@@ -174,7 +196,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
       },
     },
   };
-  await seedForkLog(fakeChild, fakeStore, captured, {
+  await seedForkLog(/** @type {any} */ (fakeChild), fakeStore, captured, {
     contentImports: async () => ({ 'fork/seed': 'cas:sha256-' + '1'.repeat(64) }),
   });
   assert.equal(boundBatches.length, 1);
@@ -201,7 +223,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
     },
   };
   await seedForkLog(
-    unifiedChild,
+    /** @type {any} */ (unifiedChild),
     { get: async k => unifiedStoreMap.get(k) ?? null, put: async (k, v) => { unifiedStoreMap.set(k, v); }, delete: async k => { unifiedStoreMap.delete(k); } },
     captured,
     { contentImports: async () => ({ 'fork/seed': 'cas:sha256-' + '1'.repeat(64) }) },

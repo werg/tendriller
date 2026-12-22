@@ -56,13 +56,13 @@ test('parent CAS traversal counts unique reachable nodes before following more l
   } };
   const options = { parentLogId: 'a'.repeat(64), parentUrl: 'https://parent.example/', roots: [root, root],
     fetch: async () => assert.fail('cached nodes must not be fetched') };
-  await pullPublicCasFromParent(app, options);
+  await pullPublicCasFromParent(/** @type {any} */ (app), options);
   links.push(hashes[0]);
-  await assert.rejects(pullPublicCasFromParent(app, options), { code: 'PAGE_FORK_TOO_LARGE' });
+  await assert.rejects(pullPublicCasFromParent(/** @type {any} */ (app), options), { code: 'PAGE_FORK_TOO_LARGE' });
 });
 
 test('parent CAS traversal enforces its combined cached and fetched byte budget before retaining an oversized response', async () => {
-  const { decodeLogWire, encodeLogWire } = await import('@chronolog/peer-session/log-service');
+  const { encodeLogWire } = await import('@chronolog/peer-session/log-service');
   const { FORK_MAX_CAS_BYTES, pullPublicCasFromParent } = await import('../../../session/log-forks.mjs');
   const root = 'b'.repeat(64), remote = 'c'.repeat(64);
   let imports = 0;
@@ -85,9 +85,9 @@ test('parent CAS traversal enforces its combined cached and fetched byte budget 
       ] } }));
     },
   };
-  await pullPublicCasFromParent(app, options);
+  await pullPublicCasFromParent(/** @type {any} */ (app), options);
   assert.equal(imports, 1);
   remoteSize = 2;
-  await assert.rejects(pullPublicCasFromParent(app, options), { code: 'PAGE_FORK_TOO_LARGE' });
+  await assert.rejects(pullPublicCasFromParent(/** @type {any} */ (app), options), { code: 'PAGE_FORK_TOO_LARGE' });
   assert.equal(imports, 1);
 });

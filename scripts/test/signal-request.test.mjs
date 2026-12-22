@@ -8,7 +8,7 @@ import { createSignalRequests, serveSignalRequests, sendPieces, whenConnected, c
 // individual sends, as a slow phone link or a stalled relay would.
 function bus(faults = {}, browserId = 'browser', nativeId = 'native') {
   const subscribers = new Set(), sent = [];
-  const session = (deviceId, peer) => ({
+  const session = (deviceId, _peer) => ({
     // The public session identity is the signing public key; there is no separate device ID.
     identity: { publicKey: deviceId },
     // The current public session reports a connected-peer count; there is no nested participation object.
@@ -81,7 +81,7 @@ async function until(predicate) {
   for (let attempt = 0; attempt < 1000; attempt++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 2)); }
   assert.fail('The expected protocol checkpoint was not reached');
 }
-async function fixture(t, { faults, handle, cacheMs } = {}) {
+async function fixture(t, /** @type {any} */ { faults, handle, cacheMs } = {}) {
   const f = bus(faults), stop = new AbortController();
   f.service = serveSignalRequests(f.native, { signal: stop.signal, handle: handle ?? (() => null), ...(cacheMs === undefined ? {} : { cacheMs }) });
   f.requests = createSignalRequests(f.browser, { peer: 'native', retryMs: 10 });
@@ -123,7 +123,7 @@ test('already-aborted and closed requests never install connectivity waits or se
 test('synchronous connectivity callbacks release their listener and respect pre-abort', async () => {
   const f = bus(); f.browser.status.connectedPeers = 0;
   let removed = 0;
-  f.browser.onStatus = callback => { callback({ connectedPeers: 1, connectionRevision: 2 }); return () => removed++; };
+  /** @type {any} */ (f.browser.onStatus) = callback => { callback({ connectedPeers: 1, connectionRevision: 2 }); return () => removed++; };
   await whenConnected(f.browser, 'native'); assert.equal(removed, 1);
   assert.throws(() => whenConnected(f.browser, 'native', { signal: AbortSignal.abort(Error('stop')) }), /stop/);
 });
@@ -232,7 +232,7 @@ test('agent RPC preserves its pending bound across concurrent recipient hashing'
 
 test('terminal send failure rejects the service instead of silently abandoning replies', async () => {
   const f = bus(); f.native.signals.send = async () => { throw Object.assign(Error('broken'), { code: 'BROKEN_ROUTE' }); };
-  const checked = assert.rejects(serveSignalRequests(f.native, { handle: () => 'answer' }), { code: 'BROKEN_ROUTE' });
+  const checked = assert.rejects(serveSignalRequests(f.native, /** @type {any} */ ({ handle: () => 'answer' })), { code: 'BROKEN_ROUTE' });
   await f.browser.signals.send('app/request', { id: 'request', q: 'q' }); await checked;
 });
 
@@ -309,7 +309,7 @@ test('arbitrary thrown values yield bounded request errors without killing servi
 test('timed-out providers retain actual execution capacity until real settlement', async () => {
   const realTimeout = globalThis.setTimeout;
   // Scale only the service's fixed 30s deadlines, not caller waits or retry timers.
-  globalThis.setTimeout = (callback, ms, ...args) => realTimeout(callback, ms === 30_000 ? 5 : ms, ...args);
+  globalThis.setTimeout = /** @type {any} */ ((callback, ms, ...args) => realTimeout(callback, ms === 30_000 ? 5 : ms, ...args));
   const f = bus(), stop = new AbortController(), providers = []; let calls = 0;
   const service = serveSignalRequests(f.native, { signal: stop.signal, cacheMs: 0, handle: () => {
     calls++; return new Promise((resolve, reject) => providers.push({ resolve, reject }));

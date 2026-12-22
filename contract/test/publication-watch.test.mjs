@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { watchPublicationUpdates, retryAfterMs, reconnectDelayMs, PUBLICATION_WATCH_STABLE_MS } from '../publication-watch.mjs';
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function fixture(t, { fail = false, signal, transport, response = new Response(null, { status: 202, headers: { 'Tendril-Publication-Version': '0' } }) } = {}) {
+function fixture(t, /** @type {{ fail?: boolean, signal?: AbortSignal, transport?: any, response?: any }} */ { fail = false, signal, transport, response = new Response(null, { status: 202, headers: { 'Tendril-Publication-Version': '0' } }) } = {}) {
   const window = new EventTarget(), sockets = [], notices = [], statuses = []; let reads = 0, sends = 0;
   const globals = { window, navigator: { onLine: true }, location: new URL('https://page.example/s/key/_publications/1/'),
     WebSocket: class {
       constructor(url, protocols) { if (fail) { fail = false; throw Error('offline'); } this.url=url; assert.deepEqual(protocols,['tendriller.publication.v1']); sockets.push(this); }
       send() { sends++; }
-      close(code=1000) { this.onclose?.({code}); }
-      receive(current) { this.onmessage?.({data:JSON.stringify({type:'publication',version:1,current})}); }
+      close(code=1000) { /** @type {any} */ (this).onclose?.({code}); }
+      receive(current) { /** @type {any} */ (this).onmessage?.({data:JSON.stringify({type:'publication',version:1,current})}); }
     }, fetch: async (_url, options) => { reads++; assert.equal(options.method,'HEAD'); return transport ? transport(options) : response; } };
   const restorers=[];
   for (const [key,value] of Object.entries(globals)) { const descriptor=Object.getOwnPropertyDescriptor(globalThis,key); Object.defineProperty(globalThis,key,{value,configurable:true,writable:true}); restorers.push(()=>descriptor?Object.defineProperty(globalThis,key,descriptor):delete globalThis[key]); }

@@ -32,7 +32,7 @@ function fakeRuntime() {
 test('a prefetch nobody waits on shows nothing, a required load shows until ready, and a use joins a running prefetch', () => {
   const runtime = fakeRuntime();
   const seen = [];
-  const watch = watchWaitedBuiltins(runtime, { onChange: view => seen.push(view) });
+  const watch = watchWaitedBuiltins(/** @type {any} */ (runtime), { onChange: view => seen.push(view) });
   runtime.set('chronolog:sqlite', { phase: 'fetching', reason: 'declared' });
   runtime.set('chronolog:sqlite', { phase: 'failed', reason: 'declared', error: 'BUILTIN_FETCH_FAILED:503' });
   assert.deepEqual(watch.state(), []);
@@ -54,18 +54,18 @@ test('a prefetch nobody waits on shows nothing, a required load shows until read
 
 test('code and content of one builtin add up, and a cancelled content prefetch is no failure', () => {
   const view = waitedBuiltins([
-    { kind: 'code', builtin: 'chronolog:machine', phase: 'ready', loadedBytes: 2, totalBytes: 2 },
-    { kind: 'content', builtin: 'chronolog:machine', phase: 'fetching', loadedBytes: 30, totalBytes: 50 },
-    { kind: 'content', builtin: 'chronolog:machine', phase: 'failed', loadedBytes: 0, totalBytes: 0, error: 'aborted' },
+    /** @type {any} */ ({ kind: 'code', builtin: 'chronolog:machine', phase: 'ready', loadedBytes: 2, totalBytes: 2 }),
+    /** @type {any} */ ({ kind: 'content', builtin: 'chronolog:machine', phase: 'fetching', loadedBytes: 30, totalBytes: 50 }),
+    /** @type {any} */ ({ kind: 'content', builtin: 'chronolog:machine', phase: 'failed', loadedBytes: 0, totalBytes: 0, error: 'aborted' }),
   ], new Set(['chronolog:machine']));
   assert.deepEqual(view, [{ builtin: 'chronolog:machine', label: 'the Linux machine', phase: 'fetching', loadedBytes: 32, totalBytes: 52, error: null }]);
-  assert.equal(waitedBuiltins([{ kind: 'code', builtin: 'chronolog:sqlite', phase: 'fetching', loadedBytes: 1, totalBytes: null }], new Set(['chronolog:sqlite']))[0].totalBytes, null);
+  assert.equal(waitedBuiltins([/** @type {any} */ ({ kind: 'code', builtin: 'chronolog:sqlite', phase: 'fetching', loadedBytes: 1, totalBytes: null })], new Set(['chronolog:sqlite']))[0].totalBytes, null);
 });
 
 test('the owner methods push what the tab shows; retry loads again and syncs, and a failed retry rejects with the code', async () => {
   const runtime = fakeRuntime();
   let syncs = 0;
-  const ext = builtinExtensions({ builtins: runtime, sync: async () => { syncs += 1; } });
+  const /** @type {any} */ ext = builtinExtensions(/** @type {any} */ ({ builtins: /** @type {any} */ (runtime), sync: async () => { syncs += 1; } }));
   assert.deepEqual(ext.access, { 'builtins.state': 'read', 'builtins.retry': 'read' });
   const pushed = [];
   const stop = ext.subscribe(message => pushed.push(message));
@@ -84,5 +84,5 @@ test('the owner methods push what the tab shows; retry loads again and syncs, an
   stop();
   ext.close();
   // A session whose application has no runtime offers nothing
-  assert.deepEqual(builtinExtensions({}).methods, {});
+  assert.deepEqual(builtinExtensions(/** @type {any} */ ({})).methods, {});
 });

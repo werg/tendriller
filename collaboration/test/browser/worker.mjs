@@ -1,3 +1,4 @@
+/// <reference path="../../../server/src/wasm.d.ts" />
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
 import { IndexedDbBytesStore, QuickJsSandbox, createBuiltinRuntime, fetchWasmModule, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
 import quickjsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
@@ -16,7 +17,7 @@ function wasmLoader(url) {
 }
 const loadQuickJsWasm = wasmLoader(quickjsWasmUrl);
 // SQLite-CAS loads when a program first needs it, as a page Worker loads it
-const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ load: context => fetchWasmModule(new URL(sqliteWasmUrl, import.meta.url), context) }), machineProvider()] });
+const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ load: context => fetchWasmModule(new URL(/** @type {any} */ (sqliteWasmUrl), import.meta.url), context) }), machineProvider()] });
 
 const profileId = new URL(import.meta.url).searchParams.get('profile') || 'browser-owner-test';
 const MSG_REDUCER = `

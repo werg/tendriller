@@ -12,7 +12,7 @@ import { BASE, openLogPage, pageHost } from './helpers/log-page-host.mjs';
 function fakeHistory(log) {
   const place = c => `${String(c.t).padStart(12, '0')}:${c.factId}`;
   return {
-    async history({ final = false, cursor, limit = 50 } = {}) {
+    async history(/** @type {{ final?: boolean, cursor?: any, limit?: number }} */ { final = false, cursor, limit = 50 } = {}) {
       const after = cursor ?? '';
       const listed = log.filter(c => place(c) > after && (!final || c.final)).sort((a, b) => place(a) < place(b) ? -1 : 1);
       // Chronolog lists final commands first, then the provisional ones; a final page stops at the first provisional

@@ -357,7 +357,7 @@ globalThis.fetch=async(...args)=>{
   }
 }
 
-const scenarioName = [
+const scenarioName = /** @type {[any, string][]} */ ([
   [lifeTest, 'Life reconnect and writer handoff'],
   [directTest, 'Direct desktop previews, durable edits and reconnect'],
   [startupTest, 'Desktop private startup, verified handoff and unavailable workspace'],
@@ -382,7 +382,7 @@ const scenarioName = [
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
-].find(([enabled]) => enabled)[1];
+]).find(([enabled]) => enabled)[1];
 
 const directory = ownedTempDir('tdesktop-');
 let w;
@@ -503,7 +503,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       mark('two peers');
       const keys = await Promise.all([owner,visitor].map(page=>page.evaluate(()=>window.fixtureKey)));
       for (const key of keys) assert.ok(key,'missing signed browser identity');
-      assert.notEqual(...keys);
+      assert.notEqual(.../** @type {[unknown, unknown]} */ (keys));
       await exercisePeers(owner,visitor);
       assertHealthy();
       return;
@@ -540,7 +540,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         await (await inWelcome(anon, '#try-history')).click();
         const privateApp = anon.locator('.wm-window.local[data-local-app="fifteen"]');
         await privateApp.waitFor();
-        await anon.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some(mark => mark.detail.id === 'fifteen'));
+        await anon.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some((/** @type {any} */ mark) => mark.detail.id === 'fifteen'));
         const iframe = privateApp.locator('iframe');
         const puzzle = await (await iframe.elementHandle()).contentFrame();
         const canvas = puzzle.locator('#puzzlecanvas');
@@ -548,7 +548,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         await expect(privateApp.locator('.local-history output')).toHaveText('4 / 4', { timeout: 30_000 });
         const original = await canvas.evaluate(surface => surface.toDataURL());
         await puzzle.locator('#new').click();
-        await puzzle.waitForFunction(previous => document.querySelector('#puzzlecanvas').toDataURL() !== previous, original);
+        await puzzle.waitForFunction(previous => /** @type {any} */ (document.querySelector('#puzzlecanvas')).toDataURL() !== previous, original);
         await expect(privateApp.locator('.local-history output')).toHaveText('5 / 5');
         await iframe.evaluate(frame => { frame.dataset.startupFrame = 'unchanged'; });
         assert.equal(await anon.locator('.wm-window.shared').count(), 0);
@@ -599,7 +599,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         await expect(unavailable.locator('#status')).toContainText('workspace unavailable · queued launches cancelled');
         assert.equal(await unavailable.locator('.wm-window[data-win-kind="terminal"]').count(), 0);
         await (await inWelcome(unavailable, '#try-history')).click();
-        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some(mark => mark.detail.id === 'fifteen'));
+        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some((/** @type {any} */ mark) => mark.detail.id === 'fifteen'));
         await expect(unavailable.locator('.wm-window.local[data-local-app="fifteen"]')).toHaveCount(1);
         await expect(unavailable.locator('html')).toHaveAttribute('data-os-mode', 'private');
         assert.equal(await unavailable.evaluate(() => performance.getEntriesByName('desktop.session-ready').length), 0);

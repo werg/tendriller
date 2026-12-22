@@ -59,7 +59,7 @@ test('the Windows installer verifies the asset against SHA256SUMS before install
 
 const posix = !process.platform.startsWith('win') && Object.hasOwn(CLI_PLATFORMS, platform) && spawnSync('sh', ['-c', 'command -v tar && (command -v sha256sum || command -v shasum) && command -v curl']).status === 0;
 
-async function releaseServer(t, { sums } = {}) {
+async function releaseServer(t, /** @type {{ sums?: (file: string, asset: any) => string }} */ { sums } = {}) {
   const executable = `#!/bin/sh\necho '{"tendril":"9.9.9","contract":3}'\n`;
   const asset = Buffer.from(packTarGz([{ path: CLI_PLATFORMS[platform], bytes: Buffer.from(executable), mode: 0o755 },
     { path: 'THIRD_PARTY_NOTICES.txt', bytes: Buffer.from('notices') }]));
@@ -96,10 +96,10 @@ test('install.sh installs the verified binary for this platform and links git-re
 });
 
 test('install.sh installs nothing when the asset does not match SHA256SUMS or is not listed', { skip: !posix && `needs sh, curl, tar and sha256sum on a supported platform (${platform})` }, async t => {
-  for (const [sums, message] of [
+  for (const [sums, message] of /** @type {[(file: string, asset: any) => string, RegExp][]} */ ([
     [(file) => `${'1'.repeat(64)}  ${file}\n`, /has SHA-256 [a-f0-9]{64}, but SHA256SUMS lists 1{64}; nothing was installed/],
     [() => `${'1'.repeat(64)}  some-other-file.tgz\n`, /SHA256SUMS lists no tendriller-sea-/],
-  ]) {
+  ])) {
     const { releaseBase } = await releaseServer(t, { sums });
     const { code, stderr, bin } = await install(t, releaseBase);
     assert.notEqual(code, 0);

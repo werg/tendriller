@@ -19,10 +19,10 @@ test('desktop domain.mjs exposes real typed JSON schemas instead of untyped anyO
     assert.ok(cmd.input?.properties && Object.keys(cmd.input.properties).length >= 1, `command ${name} must declare typed properties`);
   }
   assert.ok(definition.queries.desktopSnapshot, 'desktopSnapshot query must be declared');
-  assert.deepEqual(definition.commands.openWindow.input.required, ['id', 'kind']);
-  assert.deepEqual(definition.commands.reportPreviewStatus.input.required, ['status']);
-  assert.ok(definition.commands.registerApp.input.properties.kind.enum.includes('kernel'), 'registerApp must allow kind: "kernel" for python-kernel');
-  assert.ok(definition.commands.setDesktopMeta.input.properties.style, 'setDesktopMeta declares style schema');
+  assert.deepEqual(/** @type {any} */ (definition.commands.openWindow.input).required, ['id', 'kind']);
+  assert.deepEqual(/** @type {any} */ (definition.commands.reportPreviewStatus.input).required, ['status']);
+  assert.ok(/** @type {any} */ (definition.commands.registerApp.input).properties.kind.enum.includes('kernel'), 'registerApp must allow kind: "kernel" for python-kernel');
+  assert.ok(/** @type {any} */ (definition.commands.setDesktopMeta.input).properties.style, 'setDesktopMeta declares style schema');
 });
 
 test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw, pageEnvApply, and pagePackageInstall work end-to-end on a mock session', async () => {

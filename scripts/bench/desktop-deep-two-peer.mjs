@@ -14,7 +14,7 @@ import { execSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { fixtureBrowserOptions } from '../first-app-fixture.mjs';
+import { fixtureBrowserOptions, localCertificatePin } from '../first-app-fixture.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -394,7 +394,7 @@ async function measure(name, actor, peer, fn, { budgetMs = targetMs } = {}) {
   }
 }
 
-async function runTermCmd(actor, observer, winId, line, expectRegex, { timeout = 35_000, requirePromptAfter = false, checkFromEnd = true, budgetMs = targetMs } = {}) {
+async function runTermCmd(actor, observer, winId, line, expectRegex, { timeout = 35_000, requirePromptAfter = false, checkFromEnd = true } = {}) {
   const win = await focusWindow(actor, winId);
   await focusWindow(observer, winId);
   await win.locator('.xterm:visible').last().click();
@@ -412,7 +412,7 @@ async function runTermCmd(actor, observer, winId, line, expectRegex, { timeout =
   };
 }
 
-const launchOpts = isLocal ? fixtureBrowserOptions() : {};
+const launchOpts = isLocal ? fixtureBrowserOptions({ certificatePin: await localCertificatePin(Number(baseUrl.port || 443)), port: Number(baseUrl.port || 443) }) : {};
 const [browserA, browserB] = await Promise.all([
   chromium.launch(launchOpts),
   chromium.launch(launchOpts),
@@ -469,7 +469,7 @@ try {
   // =========================================================================
   if (!sharedRoomUrl) {
     console.log(`\n=== GROUP 1: Private-First OS, Persistence & Shared Room Creation (${baseUrl.href}) ===`);
-    await measure('room.1_private_landing', peerA, null, async t0 => {
+    await measure('room.1_private_landing', peerA, null, async () => {
       const b = await gotoAndReady(peerA, baseUrl.href);
       const mode = await peerA.page.evaluate(() => document.documentElement.dataset.osMode);
       if (mode !== 'private') throw new Error(`Expected private landing, got osMode=${mode}`);
@@ -533,7 +533,7 @@ try {
   }
 
   console.log(`\n=== CONNECTING PEER A & PEER B TO SHARED ROOM: ${sharedRoomUrl} ===`);
-  await measure('room.5_peers_join_shared_room', peerA, peerB, async t0 => {
+  await measure('room.5_peers_join_shared_room', peerA, peerB, async () => {
     const [aBoot, bBoot] = await Promise.all([
       gotoAndReady(peerA, sharedRoomUrl),
       gotoAndReady(peerB, sharedRoomUrl),
@@ -577,7 +577,7 @@ try {
     const f2 = `${dir}/copy.txt`;
     const fJson = `${dir}/info.json`;
 
-    const cliSteps = [
+    const cliSteps = /** @type {any[][]} */ ([
       // File & directory stack (6 stacked ops alternating A/B)
       ['cli.1_ls_cold', peerA, peerB, 'ls /mnt/shared', /apps|sales\.csv|README|demo|app/u],
       ['cli.2_mkdir_touch_write', peerA, peerB, `mkdir -p ${dir} && printf "cherry\\napple\\nbanana\\napple\\n" > ${f1} && stat ${f1} && echo MK_OK_${tag}`, new RegExp(`MK_OK_${tag}`, 'u')],
@@ -600,7 +600,7 @@ try {
       ['cli.17_peerB_tools_lua_wcc_wasmtools', peerB, peerA, `lua -e 'print("lua=" .. (7*9))' && wcc --help >/dev/null && wasm-tools --version && tree-sitter --help >/dev/null && echo TOOLS_OK_${tag}`, new RegExp(`TOOLS_OK_${tag}`, 'u')],
       ['cli.18_peerA_help_and_unknown_hint', peerA, peerB, `vim ${f1}`, /nano|File Explorer|not installed/iu],
       ['cli.19_peerB_rm_cleanup_check', peerB, peerA, `rm -rf ${dir}/repo ${f2} && ls ${dir} && echo RM_OK_${tag}`, new RegExp(`RM_OK_${tag}`, 'u')],
-    ];
+    ]);
 
     for (const [name, actor, obs, cmd, rx] of cliSteps) {
       await measure(name, actor, obs, await runTermCmd(actor, obs, termId, cmd, rx, { requirePromptAfter: !cmd.startsWith('python3 -c') }));

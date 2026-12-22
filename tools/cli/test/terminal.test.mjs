@@ -33,7 +33,7 @@ test('exec keeps literal argv, stdin, scoped receipts, and guest exit status wit
   const {session,submitted,lookedUp}=fixture();
   const {args,flags}=parseArgs(['exec','--stdin','--json','--operation','run1','--','false','--help','$(x)','']);
   let output='';
-  const status=await terminalCommand(session,'exec',args,flags,{input:Readable.from(['data']),out:{write:s=>output+=s}});
+  const status=await terminalCommand(session,'exec',args,flags,{input:/** @type {any} */ (Readable.from(['data'])),out:/** @type {any} */ ({write:s=>output+=s})});
   assert.equal(status,1);
   assert.equal(JSON.parse(output).operationId,'run1');
   assert.deepEqual(lookedUp,['scoped.run1']);
@@ -44,7 +44,7 @@ test('exec keeps literal argv, stdin, scoped receipts, and guest exit status wit
 
 test('shell journals each command in the same window and preserves cwd until closing its exact instance',async()=>{
   const {session,submitted}=fixture();
-  await terminalCommand(session,'shell',[],{},{input:Readable.from(['cd ..\npwd\n']),out:{write(){}}});
+  await terminalCommand(session,'shell',[],{},{input:/** @type {any} */ (Readable.from(['cd ..\npwd\n'])),out:/** @type {any} */ ({write(){}})});
   const [open,first,second,close]=submitted;
   const {id}=open.updates[0].input.arguments;
   assert.equal(first.updates.at(-1).input.arguments.stream,'sh:7:'+id+':');
@@ -55,8 +55,8 @@ test('shell journals each command in the same window and preserves cwd until clo
 
 test('wrong receipt never prints another command or repeats the operation',async()=>{
   const {session,submitted}=fixture();
-  session.query=async()=>({operationId:'someone-else',result:{exitCode:0}});
-  await assert.rejects(runLine(session,{cmd:'echo x',operationId:'unique'}),e=>e.operation.operationId==='unique'&&/Unexpected/.test(e.message));
+  session.query=async()=>/** @type {any} */ (({operationId:'someone-else',result:{exitCode:0}}));
+  await assert.rejects(runLine(session,{cmd:'echo x',operationId:'unique'}),(/** @type {any} */ e)=>e.operation.operationId==='unique'&&/Unexpected/.test(e.message));
   assert.equal(submitted.length,1);
 });
 
@@ -78,9 +78,9 @@ test('interactive and piped exec stop parsing flags at the guest program', () =>
 
 test('closing a running terminal refuses before writing and preserves a reattach path', async () => {
   const {session, submitted} = fixture();
-  session.query = async topic => topic === 'wm'
+  session.query = async topic => /** @type {any} */ (topic === 'wm'
     ? {list:[{kind:'terminal', id:'editor', order:8, pid:'nano'}]}
-    : {status:'waiting'};
+    : {status:'waiting'});
   await assert.rejects(terminalCommand(session, 'shell', [], {close:'editor'}), /shell --attach editor/);
   assert.deepEqual(submitted, []);
 });
@@ -88,15 +88,14 @@ test('closing a running terminal refuses before writing and preserves a reattach
 test('a pipeline requesting a real TTY fails before opening a window', async () => {
   const {session, submitted} = fixture();
   await assert.rejects(terminalCommand(session, 'exec', ['bc'], {tty:true},
-    {input:Readable.from([])}), /exec --stdin/);
+    {input:/** @type {any} */ (Readable.from([]))}), /exec --stdin/);
   assert.deepEqual(submitted, []);
 });
 
 import { deliveryTracker, observeReceipt, receiptState } from '../lib/terminal-delivery.mjs';
 import { contextCommand, desktopTarget, lifecycle } from '../lib/desktop-project.mjs';
 import { copyFile, shellEditor } from '../lib/terminal-files.mjs';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 async function tempHome(t) {
@@ -127,7 +126,7 @@ test('sync and materialization do not imply host retention or observer visibilit
 
 test('observer must match the scoped operation, fact identity and complete result', async()=>{
   const expected={operationId:'scoped.r',opId:'one',factId:'fact',result:{exitCode:0,stdout:'ok'}};
-  const tracker=deliveryTracker({wait:'observed',reader:{query:async (topic,q)=>{
+  const tracker=deliveryTracker({wait:'observed',reader:{query:async (_topic,q)=>{
     assert.deepEqual(q,{query:'result',operationId:'scoped.r'});
     return expected;
   }}});
@@ -157,12 +156,12 @@ test('binary copy preserves arbitrary bytes and refuses an existing destination'
   const dir=await tempHome(t), path=join(dir,'copy');
   const bytes=Buffer.from([0,255,1,128]);
   const s={query:async()=>({base64:bytes.toString('base64')})};
-  await copyFile(s,[':/mnt/shared/a',path],{});
+  await copyFile(s,[':/mnt/shared/a',path],/** @type {any} */ ({}));
   assert.deepEqual(await readFile(path),bytes);
   await writeFile(path,'changed');
-  await assert.rejects(copyFile(s,[':/mnt/shared/a',path],{}),{code:'EEXIST'});
+  await assert.rejects(copyFile(s,[':/mnt/shared/a',path],/** @type {any} */ ({})),{code:'EEXIST'});
   assert.equal(await readFile(path,'utf8'),'changed');
-  await assert.rejects(copyFile(s,[path,':/mnt/../a'],{}),/absolute/);
+  await assert.rejects(copyFile(s,[path,':/mnt/../a'],/** @type {any} */ ({})),/absolute/);
 });
 
 test('history follows the application, ignores leading spaces and can be disabled',async t=>{
@@ -231,7 +230,7 @@ test('interactive display previews pure input before materialization, suppresses
         return {materialized:async()=>{accepted=mode!=='refused';return {outcome:accepted?'accepted':'rejected'};}};
       },
     };
-    const job=commandJob({session,win:{pid:'p',procTopic},input,out,onReady:()=>input.emit('data','x')});
+    const job=commandJob(/** @type {any} */ ({session,win:{pid:'p',procTopic},input,out,onReady:()=>input.emit('data','x')}));
     if (mode==='refused') {
       await assert.rejects(job,/refused/);
       assert.ok(screen.lastIndexOf('start')>screen.indexOf('next'));
@@ -256,7 +255,7 @@ test('following a job catches a change during its read and releases its subscrip
       return {status:'exited',stdout:'ab'};
     },
   };
-  await terminalCommand(session,'logs',['p'],{follow:true},{out:{write:s=>text+=s}});
+  await terminalCommand(session,'logs',['p'],{follow:true},{out:/** @type {any} */ ({write:s=>text+=s})});
   assert.equal(text,'ab');
   assert.equal(listener,null);
 });
@@ -314,7 +313,7 @@ test('observed shell reuses a reader and prints each local result before its rec
     return session.query(...args);
   }};
   await terminalCommand(session,'shell',[],{wait:'observed',timings:true},{
-    input:Readable.from(['pwd\npwd\n']),out:{write:s=>output+=s},err:{write:s=>progress+=s},reader,
+    input:/** @type {any} */ (Readable.from(['pwd\npwd\n'])),out:/** @type {any} */ ({write:s=>output+=s}),err:/** @type {any} */ ({write:s=>progress+=s}),reader,
   });
   assert.equal(seen,2);
   assert.equal(output,'/mnt/shared\n/mnt/shared\n');
@@ -334,7 +333,7 @@ test('cooked REPL echoes and edits locally until Enter, with no simulation or su
       submit:async()=>({materialized:async()=>{sent=true;return {outcome:'accepted'};}}),
     };
     const ready=Promise.withResolvers();
-    const job=commandJob({session,win:{pid:'p'},input,out,onReady:ready.resolve});
+    const job=commandJob(/** @type {any} */ ({session,win:{pid:'p'},input,out,onReady:ready.resolve}));
     await ready.promise;
     for(const key of ['4','+3\x7f','2']){
       input.emit('data',key);
@@ -373,7 +372,7 @@ test('a cooked line follows its original prompt through simulation and publicati
       },
     };
     const ready=Promise.withResolvers();
-    const job=commandJob({session,win:{pid:'p'},input,out,onReady:ready.resolve});
+    const job=commandJob(/** @type {any} */ ({session,win:{pid:'p'},input,out,onReady:ready.resolve}));
     await ready.promise;
     input.emit('data','42');
     await new Promise(resolve=>setImmediate(resolve));
@@ -392,7 +391,7 @@ test('a cooked line follows its original prompt through simulation and publicati
 test('shared CLI launches Python without a describe round trip',async()=>{
   const session={
     extensions:{call:async()=>({guests:{who:'anyone',topics:null}})},
-    query:async(topic,q)=>{assert.equal(q.query,'get');return null;},
+    query:async(_topic,q)=>{assert.equal(q.query,'get');return null;},
     submit:async({updates})=>{
       assert.deepEqual(updates.map(u=>u.command),['exec','applyFrom','openWindow']);
       assert.deepEqual(updates[1].input.arguments,{topic:'os/desktop',useTemplate:true});
@@ -401,7 +400,7 @@ test('shared CLI launches Python without a describe round trip',async()=>{
       return {materialized:async()=>({outcome:'accepted'})};
     },
   };
-  await commandJob({session,win:{id:'terminal',title:'Python'},argv:['python'],cwd:'/mnt/shared',input:{},out:{}});
+  await commandJob(/** @type {any} */ ({session,win:{id:'terminal',title:'Python'},argv:['python'],cwd:'/mnt/shared',input:{},out:{}}));
 });
 
 test('raw editor echoes during publication, batches edits and drops queued input on refusal',async()=>{
@@ -414,7 +413,7 @@ test('raw editor echoes during publication, batches edits and drops queued input
       stdout:'\x1b[?1049h\x1b[H GNU nano 9.3\x1b[24;1H^X Exit\x1b[2;1H'};
     const ready=Promise.withResolvers(),pending=Promise.withResolvers(),release=Promise.withResolvers(),calls=[];
     const session={
-      query:async(_,q)=>proc,
+      query:async()=>proc,
       simulate:async()=>({outcomes:[{outcome:'accepted'}]}),
       submit:async spec=>({materialized:async()=>{
         calls.push(spec.updates[0].input.arguments);
@@ -426,7 +425,7 @@ test('raw editor echoes during publication, batches edits and drops queued input
         return {outcome:'accepted'};
       }}),
     };
-    const job=commandJob({session,win:{pid:'p'},input,out,onReady:ready.resolve});
+    const job=commandJob(/** @type {any} */ ({session,win:{pid:'p'},input,out,onReady:ready.resolve}));
     await ready.promise;
     input.emit('data','a');
     input.emit('data','b');
@@ -453,7 +452,7 @@ test('Nano offers local exit and destination choices, cancellation sends no answ
   const proc={pid:'p',argv:['nano'],status:'waiting',waitReason:'stdin',tty:{raw:true,echo:false},
     stdout:'\x1b[?1049h\x1b[H GNU nano 9.3   notes.txt  Modified\x1b[24;1H^X Exit\x1b[2;1H'};
   const ready=Promise.withResolvers();
-  const job=commandJob({session:{query:async()=>proc},win:{pid:'p'},input,out,onReady:ready.resolve});
+  const job=commandJob(/** @type {any} */ ({session:{query:async()=>proc},win:{pid:'p'},input,out,onReady:ready.resolve}));
   await ready.promise;
   input.emit('data','\x18');
   const question=screen;
@@ -470,11 +469,11 @@ import { recoveryStore } from '../lib/terminal-pending.mjs';
 import { PassThrough } from 'node:stream';
 import { stat } from 'node:fs/promises';
 
-function pendingShell({flags={},cmd='shell',job,signal}={}) {
+function pendingShell(/** @type {any} */ {flags={},cmd='shell',job,signal}={}) {
   const {session,submitted}=fixture();
   session.applicationId='test-application';
   const query=session.query;
-  session.query=async(topic,q)=>q.query==='jobs'?['nano']:query(topic,q);
+  session.query=async(topic,q)=>/** @type {any} */ (q.query==='jobs'?['nano']:query(topic,q));
   const input=Object.assign(new PassThrough(),{isTTY:true,setRawMode(){}});
   const ready=Promise.withResolvers(), pending=Promise.withResolvers(), completion=Promise.withResolvers();
   let output='',errors='';
@@ -486,7 +485,7 @@ function pendingShell({flags={},cmd='shell',job,signal}={}) {
   }});
   const err={write(bytes){errors+=bytes;}};
   const submission={operationId:'term.save1',updates:[{command:'interact',input:{arguments:{steps:[{data:'draft\x18y\r'}]}}}]};
-  const run=terminalCommand(session,cmd,cmd==='shell'?[]:['nano'],flags,{input,out,err,signal,
+  const run=terminalCommand(session,cmd,cmd==='shell'?[]:['nano'],flags,{input: /** @type {any} */ (input),out: /** @type {any} */ (out),err: /** @type {any} */ (err),signal,
     job:job??(async({onPending,win})=>{
       const accepted=onPending({win,pid:'p',submission,operationId:submission.operationId,done:completion.promise});
       assert.equal(accepted,true);
@@ -525,7 +524,7 @@ test('refused foreground operation closes input, keeps the window and original r
   await h.start();
   h.input.write('rm hello.txt\r');
   h.completion.reject(Error('proc:state_moved'));
-  await assert.rejects(h.run,e=>e.operation.operationId==='term.save1' &&
+  await assert.rejects(h.run,(/** @type {any} */ e)=>e.operation.operationId==='term.save1' &&
     /proc:state_moved.*inspect --project fixture --operation term.save1.*shell --project fixture --attach cli-/.test(e.message));
   assert.equal(h.submitted.length,1);
   const [record]=await recoveryStore(h.session).list();
@@ -541,10 +540,10 @@ test('refused foreground operation closes input, keeps the window and original r
 test('direct interactive exec, disabled history and explicit wait retain foreground ownership',async t=>{
   await tempHome(t);
   for (const flags of [{tty:true},{wait:'local'},{history:'off'}]) {
-    const h=pendingShell({flags,cmd:flags.tty?'exec':'shell',job:async({onPending})=>{
+    const h=pendingShell(/** @type {any} */ ({flags,cmd:flags.tty?'exec':'shell',job:async({onPending})=>{
       assert.equal(onPending,undefined);
       return {detached:true};
-    }});
+    }}));
     if (!flags.tty) await h.send();
     assert.equal(await h.run,0);
     assert.deepEqual(await recoveryStore(h.session).list(),[]);
@@ -572,7 +571,7 @@ test('confirmed foreground exit preserves a partially typed shell command and ed
 test('shell EOF waits, while an interrupted handoff retains the record and window',async t=>{
   await tempHome(t);
   const controller=new AbortController();
-  const h=pendingShell({signal:controller.signal});
+  const h=pendingShell(/** @type {any} */ ({signal:controller.signal}));
   await h.start();
   h.input.end();
   await new Promise(resolve=>setImmediate(resolve));
@@ -598,7 +597,7 @@ test('Ctrl-C cancels a held shell command without abandoning its foreground oper
 test('actual CLI Nano save stores guarded input before submitting and waits for a verified exit',async t=>{
   await tempHome(t);
   const started=Promise.withResolvers(), release=Promise.withResolvers();
-  const h=pendingShell({job:options=>commandJob({...options,onReady(){options.onReady();started.resolve();}})});
+  const h=pendingShell(/** @type {any} */ ({job:options=>commandJob({...options,onReady(){options.onReady();started.resolve();}})}));
   const {session}=h;
   const query=session.query, submit=session.submit;
   const base={argv:['nano','hello.txt'],incarnation:1,step:1,status:'waiting',waitReason:'stdin',
@@ -606,8 +605,8 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
     stdout:'\x1b[?1049h\x1b[H GNU nano 9.3   hello.txt\x1b[24;1H^X Exit\x1b[2;1H'};
   let exited=false, saved;
   session.grants=()=>[];
-  session.query=async(topic,q)=>!topic.startsWith('proc-tree/term-')?query(topic,q):
-    exited?{...base,status:'exited',exitCode:0}:base;
+  session.query=async(topic,q)=>/** @type {any} */ (!topic.startsWith('proc-tree/term-')?query(topic,q):
+    exited?{...base,status:'exited',exitCode:0}:base);
   session.submit=async spec=>{
     if (spec.updates[0].command!=='interact') return submit(spec);
     const [record]=await recoveryStore(session).list();
@@ -636,11 +635,11 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
 test('unavailable private storage declines the handoff so the foreground job keeps ownership',async t=>{
   const dir=await tempHome(t);
   await writeFile(join(dir,'pending'),'occupied');
-  const h=pendingShell({job:async({onPending,win})=>{
+  const h=pendingShell(/** @type {any} */ ({job:async({onPending,win})=>{
     const submission={operationId:'term.fallback',updates:[]};
     assert.equal(onPending({operationId:submission.operationId,submission,win,pid:'p',done:Promise.resolve()}),false);
     return {detached:true};
-  }});
+  }}));
   await h.send();
   assert.equal(await h.run,0);
   assert.doesNotMatch(h.output(),/\[pending\]/);
@@ -660,11 +659,11 @@ test('ps qualifies duplicate PIDs and logs reads exactly the named tree', async 
   }};
   let text='';
   const out={write:s=>{text+=s;}};
-  await terminalCommand(session,'ps',[],{json:true},{out});
+  await terminalCommand(session,'ps',[],{json:true},{out: /** @type {any} */ (out)});
   assert.deepEqual(JSON.parse(text).processes.map(p=>p.pid),['a/child','b/child']);
   assert.equal(calls.filter(t=>t==='proc-tree/a').length,1);
   text='';
-  await terminalCommand(session,'logs',['b/child'],{},{out});
+  await terminalCommand(session,'logs',['b/child'],{},{out: /** @type {any} */ (out)});
   assert.equal(text,'proc-tree/b');
-  await assert.rejects(terminalCommand(session,'logs',['a/b/child'],{},{out}),/ROOT\/PID/);
+  await assert.rejects(terminalCommand(session,'logs',['a/b/child'],{},{out: /** @type {any} */ (out)}),/ROOT\/PID/);
 });

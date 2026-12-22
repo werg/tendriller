@@ -387,7 +387,7 @@ export function matchesBroadcast(payload, context = {}) {
   return evaluateBroadcastMatch(payload, context).matched;
 }
 
-export async function fetchBroadcastKeys(serviceOrigin, { fetch: fetcher = globalThis.fetch, signal } = {}) {
+export async function fetchBroadcastKeys(serviceOrigin, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: fetcher = globalThis.fetch, signal } = {}) {
   const origin = new URL(serviceOrigin).origin;
   const response = await fetcher(`${origin}/.well-known/tendriller-broadcast-keys.json`, {
     signal, redirect: 'error', cache: 'no-cache',
@@ -407,7 +407,7 @@ export async function fetchBroadcastKeys(serviceOrigin, { fetch: fetcher = globa
 }
 
 /** Fetch notable release changelog entries from `/api/changelog`, optionally filtered for fallow-workspace catch-up. */
-export async function fetchChangelog(serviceOrigin, {
+export async function fetchChangelog(serviceOrigin, /** @type {{ since?: any, sinceCore?: any, category?: any, limit?: any, fetch?: typeof fetch, signal?: AbortSignal }} */ {
   since,
   sinceCore,
   category,
