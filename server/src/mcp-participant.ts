@@ -63,6 +63,7 @@ import {
   WAIT_CHECK_METHOD,
   WAIT_TOOL,
 } from './mcp-wait';
+import { isOwnedWait, OWNED_WAIT_SCOPE, ownedWaitRequest } from './mcp-owned-wait';
 import {
   extractNewFeedMessages,
   formatReplyWithListen,
@@ -408,27 +409,40 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   const { applicationId, method, params } = payload;
 
   if (t.db.get('disabled', false) || t.db.get<string | null>('owner_account', null) !== principal.account ||
-      selectedApplication(t).id !== applicationId || principal.expires <= Date.now()) {
+      !isOwnedWait(method, params) && selectedApplication(t).id !== applicationId || principal.expires <= Date.now()) {
     throw new HttpError(404, 'application_not_connected');
   }
   const conn = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', principal.grant);
-  if (!conn) throw new HttpError(404, 'application_not_connected', 'This page is not connected to this OAuth grant.');
+  const ownedWait = !conn && isOwnedWait(method, params);
+  if (!conn && !ownedWait) throw new HttpError(404, 'application_not_connected', 'This page is not connected to this OAuth grant.');
   const authorizedAt = t.now();
   await refuseParanoidPage(t);
-  const caps = readStoredCapabilities(conn);
-  /** A tool that names its own topic, command or SQL: refused past an owner's approved queries or commands. */
-  const requireRawAccess = (kind: 'read' | 'write') => {
-    if (!rawAccessAllowed(caps, kind)) {
-      throw new HttpError(403, 'operation_not_approved', `This connection may use only its approved ${caps.queries !== null ? 'queries' : 'commands'}; ${method} reaches past them.`);
-    }
-  };
-
   const oauth = await mcpOAuth(t.env);
   const checkGrant = async (scope: string) => {
     requireScope(principal, scope);
     const grant = oauth && await activeGrant(t.env, oauth, principal.grant, principal.account);
     if (!grant?.scope.split(' ').includes(scope) || grant.client_id !== principal.client) {
       throw new HttpError(403, 'authorization_revoked');
+    }
+  };
+
+  if (!conn) {
+    const mayWait = async () => { await checkGrant(OWNED_WAIT_SCOPE); await checkGrant('applications:read'); };
+    await mayWait();
+    const value = await ownedWaitRequest(t, principal.account, method, params, req.signal);
+    // A long-poll may outlast the access it started with
+    if (params.longPoll === true) {
+      if (t.db.get('disabled', false) || t.db.get<string | null>('owner_account', null) !== principal.account) throw new HttpError(404, 'application_not_connected');
+      await refuseParanoidPage(t);
+      await mayWait();
+    }
+    return json({ value });
+  }
+  const caps = readStoredCapabilities(conn);
+  /** A tool that names its own topic, command or SQL: refused past an owner's approved queries or commands. */
+  const requireRawAccess = (kind: 'read' | 'write') => {
+    if (!rawAccessAllowed(caps, kind)) {
+      throw new HttpError(403, 'operation_not_approved', `This connection may use only its approved ${caps.queries !== null ? 'queries' : 'commands'}; ${method} reaches past them.`);
     }
   };
 

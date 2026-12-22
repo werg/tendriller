@@ -51,6 +51,10 @@ export async function writeLocalNetworkPreload(path) {
 ${createLocalDispatcher.toString()}
 const dispatcher = createLocalDispatcher();
 setGlobalDispatcher(dispatcher);
+// Creating a page starts the workspace's agent program so its people are heard. A fixture runs that
+// program itself, when its scenario calls for one; TENDRIL_NO_AUTO_AGENT=0 keeps the product behavior.
+const [, script = '', area, action] = process.argv;
+if (script.endsWith('setup.mjs') || (area === 'page' && ['new', 'init', 'fork', 'publish'].includes(action))) process.env.TENDRIL_NO_AUTO_AGENT ??= '1';
 const sockets = new Set();
 globalThis.WebSocket = class extends WebSocket {
   constructor(url, protocols = []) {

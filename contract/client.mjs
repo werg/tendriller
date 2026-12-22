@@ -116,6 +116,30 @@ async function credential(service, path, body, fetcher, signal) {
   return checked('agentCredential', agentCredential(result), response.status);
 }
 
+/** How long one search for another address of a page's log may take, for every call that waits on it. */
+const LOG_ROUTE_DISCOVERY_MS = 20_000;
+
+const LOG_ROUTE_REFUSED = new Set([301, 302, 303, 307, 308]);
+/** A filtering proxy's own web page in place of the page log, which answers errors as JSON. */
+const isBlockPage = answer => [403, 407, 451].includes(answer.status) && /^text\/html/iu.test(answer.headers.get('Content-Type') ?? '');
+/** The page log answers itself: a redirect (never followed) or a filter's page means that this address does not reach it. */
+const notTheLog = answer => LOG_ROUTE_REFUSED.has(answer.status) || isBlockPage(answer);
+/** Why an address did not answer, as a code where there is one (a proxy that refuses the host gives none). */
+const unreachableReason = error => [error?.cause?.code, error?.code].find(code => typeof code === 'string' && code) ?? 'connection refused or blocked by this network';
+/**
+ * The addresses `log/page` named that this client may send its token to: this page's log path, over
+ * HTTPS, on the service itself or on the bare domain the page's own host lives under.
+ */
+function agentLogRoutes(urls, { id, origin, pageUrl }) {
+  const pageHost = new URL(pageUrl).hostname, service = new URL(origin);
+  return (Array.isArray(urls) ? urls.slice(0, 4) : []).filter(value => {
+    let url;
+    try { url = new URL(value); } catch { return false; }
+    return url.href === value && url.pathname === `/api/agent/pages/${id}/log` && !url.search && !url.hash && !url.username && !url.password &&
+      (url.origin === service.origin || url.protocol === 'https:' && !url.port && pageHost.endsWith(`.${url.hostname}`));
+  });
+}
+
 /**
  * One account-level agent credential for every granted page. Construction performs no network work.
  * @param {{ service: string, token: string }} credential
@@ -182,8 +206,89 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
       const headers = new Headers(init.headers); headers.set('Authorization', `Bearer ${token}`);
       return fetcher(target.href, { ...init, headers, redirect: 'error' });
     };
+    /**
+     * A fetch for the page log that keeps working when this agent's network refuses the page's own
+     * host: calls go to the page as usual, and only when that host cannot be reached at all do they
+     * move, with the agent's token, to the addresses the service named for this page (`agentLogUrls`
+     * in `log/page`). An answer from the page, an error included, is never retried elsewhere, and a
+     * redirect is never followed. `onRoute({ route, reason })` hears each change.
+     */
+    const logTransport = (/** @type {{ pageUrl: string, onRoute?: (value: { route: string, reason?: string }) => void }} */ { pageUrl, onRoute = () => {} }) => {
+      const prefix = new URL('_tendril/log/', pageUrl.endsWith('/') ? pageUrl : `${pageUrl}/`).href;
+      let route = null, finding = null;
+      const at = (target, method, init) => {
+        const headers = new Headers(init.headers); headers.set('Authorization', `Bearer ${token}`);
+        return fetcher(`${target}/${method}`, { ...init, credentials: 'omit', headers, redirect: 'manual' });
+      };
+      // Every waiting call shares one discovery, so it stops at its own deadline and not at one caller's
+      const discover = async () => {
+        const signal = AbortSignal.timeout(LOG_ROUTE_DISCOVERY_MS);
+        const info = await pageRequest('/log/page', { signal });
+        for (const target of agentLogRoutes(info?.agentLogUrls, { id, origin, pageUrl })) {
+          try {
+            const answer = await at(target, 'capabilities', { method: 'GET', signal });
+            await answer.body?.cancel();
+            // A parked or misrouted address may answer 200 with a web page
+            if (answer.ok && !/^text\/html/iu.test(answer.headers.get('Content-Type') ?? '')) return target;
+          } catch (error) { if (signal.aborted) throw error; }
+        }
+        return null;
+      };
+      const find = signal => {
+        finding ??= discover().catch(() => null).finally(() => { finding = null; });
+        if (!signal) return finding;
+        return new Promise((resolve, reject) => {
+          const abort = () => reject(signal.reason);
+          if (signal.aborted) { abort(); return; }
+          signal.addEventListener('abort', abort, { once: true });
+          finding.then(resolve).finally(() => signal.removeEventListener('abort', abort));
+        });
+      };
+      const logFetch = async (input, init = {}) => {
+        const url = typeof input === 'string' || input instanceof URL ? new URL(input).href : null;
+        if (url === null || !url.startsWith(prefix)) return fetcher(input, init);
+        const method = url.slice(prefix.length);
+        if (route) {
+          try {
+            const answer = await at(route, method, init);
+            if (!notTheLog(answer)) return answer;
+            await answer.body?.cancel();
+          } catch (error) {
+            if (init.signal?.aborted) throw error;
+          }
+          route = null; // this address stopped answering: start again from the page's own host
+        }
+        let blocked = null, failure = null;
+        try {
+          const answer = await fetcher(input, { ...init, redirect: 'manual' });
+          if (!notTheLog(answer)) return answer;
+          blocked = answer;
+        } catch (error) {
+          if (init.signal?.aborted) throw error;
+          failure = error;
+        }
+        const found = await find(init.signal);
+        if (!found) { if (blocked) return blocked; throw failure; }
+        await blocked?.body?.cancel();
+        if (route !== found) { route = found; onRoute({ route: found, reason: blocked ? `HTTP ${blocked.status}` : unreachableReason(failure) }); }
+        return at(found, method, init);
+      };
+      return Object.freeze({ fetch: logFetch, get route() { return route; },
+        /** Settle the route now (one light call): `{ reachable, route }`, where `route` is null on the page's own host. */
+        async check(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
+          try {
+            const answer = await logFetch(`${prefix}capabilities`, { method: 'GET', cache: 'no-store', ...(signal ? { signal } : {}) });
+            await answer.body?.cancel();
+            return { reachable: answer.ok, route, ...(answer.ok ? {} : { status: answer.status }) };
+          } catch (error) {
+            signal?.throwIfAborted();
+            return { reachable: false, route: null, reason: unreachableReason(error) };
+          }
+        } });
+    };
     const value = Object.freeze(/** @satisfies {PageClient} */ ({
       id, base, fetch: pageFetch,
+      logTransport,
       request: pageRequest,
       socket,
       info: () => pageRequest('', undefined, 'objectResponse'),

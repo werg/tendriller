@@ -264,7 +264,9 @@ try {
     const bin=join(directory,'bin');await mkdir(bin);await run('tar',['-xzf',asset,'-C',bin,CLI_PLATFORMS[platform]]);
     const executable=join(bin,CLI_PLATFORMS[platform]);
     const proxy='http://127.0.0.1:9',fence={NODE_USE_ENV_PROXY:'1',HTTPS_PROXY:proxy,https_proxy:proxy,HTTP_PROXY:proxy,http_proxy:proxy,NO_PROXY:'localhost,.localhost',no_proxy:'localhost,.localhost'};
-    const env={...process.env,...fence,NODE_OPTIONS:'',NODE_EXTRA_CA_CERTS:certificate.certPath,TENDRIL_SEA_CACHE_DIR:join(directory,'sea-cache'),TENDRIL_WORKSPACE:'',TENDRIL_SERVER:''};
+    const env={...process.env,...fence,NODE_OPTIONS:'',NODE_EXTRA_CA_CERTS:certificate.certPath,TENDRIL_SEA_CACHE_DIR:join(directory,'sea-cache'),TENDRIL_WORKSPACE:'',TENDRIL_SERVER:'',
+      // This gate starts the native agent itself, after the browser-first page exists.
+      TENDRIL_NO_AUTO_AGENT:'1'};
     tendril=async(args,options={})=>JSON.parse(await run(executable,args,{env,timeout:600_000,...options}));
     // setup.mjs's new/init/deploy, as the binary does them: `page new --no-publish` creates and initializes, `page publish` deploys.
     const creators=new Map();

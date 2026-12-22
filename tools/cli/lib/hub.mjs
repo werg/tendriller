@@ -18,6 +18,7 @@ import { launchHubHarness, localHubRunner, reserveHostAction, resolveHubCheckout
 import { discoverRepoTools, runToolAction, startRepoToolWatchers, syncRepoTools } from './hub-tools.mjs';
 import { listTunnelsForPage, startLocalTunnelForPage } from './tunnel.mjs';
 import { acquireLease, ensureAgentRunning, releaseLease, touchLease } from './session-leases.mjs';
+import { pageListening } from './page-listening.mjs';
 import { createPageFromTemplate, detectRepoRoot } from './page-publish.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentBio, agentHandle } from './workspace.mjs';
@@ -356,6 +357,13 @@ async function requireAccepted(op, label, signal) {
 const runnerFor = async (/** @type {Workspace} */ workspace) => localHubRunner((await workspace.credential()).publicKey);
 const hubSetupLease = (/** @type {string} */ slug) => `hub-setup:${slug}`;
 
+/** A new Hub is heard from before it is published, like every page this workspace creates (page-listening.mjs).
+ * @param {Workspace} workspace @param {Flags} flags @param {AbortSignal=} signal */
+function hubListener(workspace, flags, signal) {
+  const listener = pageListening(workspace, { flags, signal });
+  return { listen: listener.begin, confirm: listener.confirm };
+}
+
 /** @param {Workspace} workspace @param {string} slug @param {Flags} flags @param {AbortSignal=} signal */
 async function prepareHubClient(workspace, slug, flags, signal) {
   if (flags['no-auto-agent']) return null;
@@ -491,6 +499,7 @@ async function initHub(workspace, flags, signal) {
     params: { title, description },
     agentHandle: cleanHandle,
     ...(cleanBio !== undefined ? { agentBio: agentBio(cleanBio) } : {}),
+    ...hubListener(workspace, flags, signal),
     signal,
   });
 
