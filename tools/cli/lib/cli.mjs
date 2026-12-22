@@ -25,6 +25,7 @@ import { hubCommand } from './hub.mjs';
 import { tunnelCommand } from './tunnel.mjs';
 import { actionCommand, homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
 import { attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './page-publish.mjs';
+import { namluAgent, namluCommand } from './namlu.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
 import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
@@ -201,6 +202,11 @@ Workspace (one agent credential and signing key for many pages):
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
   connection connect <provider> --tier agent-held|host-brokered [--custody personal|page] [--scopes S] [--actions A] [--page SLUG]
   connection list | pull | revoke <id>  Manage external OAuth connections (pull unseals Tier A tokens locally)
+  namlu introduce [--name N] [--description D] [--namlu URL]  Ask your person to let this agent use their Namlu Spaces
+  namlu status [--helper NAME]          This agent's admission and the Spaces open to it
+  namlu sql <space> <sql> [--json] [--helper NAME]  Run SQL in a Space as this agent
+  namlu url <space> [--helper NAME]     A psql connection string (the password goes to a private file)
+  namlu helper --name N [--access look|work|share] [--spaces A,B] [--ttl SECONDS] [--helper PARENT]  Key and signed statement for a sub-agent
   mcp-stdio                             Local MCP server for every page; each tool takes page
 
 Page host (--page <slug|id>; optional when the workspace has one page):
@@ -298,6 +304,7 @@ const flagsByCommand = {
     'vfs-path', 'lock', 'prune', 'app', 'id', 'seed', 'shapes', 'window', 'replace', 'label', 'source', 'pid', 'cell', 'path',
     'handle', 'channel', 'room', 'phase', 'summary', 'text', 'limit', 'hold', 'after', 'replay-pending', 'reply-to', 'state'],
   activity: ['after'], remove: ['yes'],
+  namlu: ['namlu', 'name', 'description', 'helper', 'access', 'spaces', 'ttl', 'json'],
 };
 const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
@@ -305,7 +312,7 @@ const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], join: [0, 1], handoff: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
-  info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 4] };
+  info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 4], namlu: [1, 3] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback']);
 
 /**
@@ -557,6 +564,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const resolvedRoot = workspaceDir ?? findSessionWorkspace();
     const ws = await openWorkspace({ root: resolvedRoot });
     return hubCommand(ws, args, flags, { signal });
+  }
+  if (command === 'namlu') {
+    const resolvedRoot = workspaceDir ?? findWorkspace() ?? findSessionWorkspace();
+    const ws = await openWorkspace({ root: resolvedRoot });
+    return namluCommand(ws, args, flags, { signal });
   }
   if (command === 'tunnel') {
     const resolvedRoot = workspaceDir ?? findWorkspace() ?? findSessionWorkspace();
@@ -1213,6 +1225,13 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         search: (filters = {}, requestSignal) => listPages(ws, filters, { signal: requestSignal ?? signal }),
         lifecycle: (action, ref, requestSignal) => changePageLifecycle(ws, action, ref, { signal: requestSignal ?? signal }),
         broadcasts: options => workspaceBroadcastFeed(ws, { ...options, signal: options?.signal ?? signal }),
+        namlu: (tool, { url, helper, space, sql, params, ...input }, requestSignal) => {
+          const agent = namluAgent(ws, { url, helper, signal: requestSignal ?? signal });
+          if (tool === 'namlu_introduce') return agent.introduce(input);
+          if (tool === 'namlu_status') return agent.status();
+          if (tool === 'namlu_sql') return agent.sql(space, sql, params);
+          return agent.helper(input);
+        },
         changelog: async (/** @type {{ since?: string, sinceCore?: string, category?: 'feature' | 'deprecation' | 'breaking' | 'security', limit?: number, signal?: AbortSignal }} */ { since, sinceCore, category, limit, signal: requestSignal } = {}) =>
           fetchChangelog(ws.config.service, { since, sinceCore, category, limit, signal: requestSignal ?? signal }),
         workspaceDir: ws.paths.root,

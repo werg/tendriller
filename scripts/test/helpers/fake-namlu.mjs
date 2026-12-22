@@ -3,7 +3,7 @@
  * refresh tokens with a grace period, query, change stream, page, payments, rules, agents), and
  * browsers to drive the page client against it.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 
 export const SERVICE = 'https://namlu.test';
 export const GATEWAY = 'https://spaces.namlu.test';
@@ -17,7 +17,7 @@ export function fakeNamlu() {
     spaces: [{ id: TRIPS, name: 'Trips' }, { id: HOME, name: 'Home' }],
     codes: new Map(), access: new Map(), refreshTokens: new Map(), streams: new Set(), payments: new Map(),
     log: [], rows: { [TRIPS]: [{ id: 1 }], [HOME]: [] }, tables: ['trips.bookings'],
-    allowance: 0, ended: false, delay: 0, rules: [], authorizeRequests: [],
+    allowance: 0, ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [],
     /** What a person does on Namlu's screen: 'allow', 'deny', 'close' or 'wait'. */
     decide: 'allow',
 
@@ -45,12 +45,16 @@ export function fakeNamlu() {
       if (url.pathname === '/oauth/token') return server.token(body);
       if (url.pathname.startsWith('/agents')) return server.agents(url, method, body);
       if (!server.access.has(bearer)) return json(401, { error: 'invalid_token' });
+      if (url.pathname === '/spaces') return json(200, { spaces: server.spaces });
       const space = /^\/spaces\/([^/]+)\/(query|changes|token)$/.exec(url.pathname);
       if (space) {
         const [, id, what] = space;
         if (!server.spaces.some(item => item.id === id)) return json(404, { error: 'unknown_space' });
         if (what === 'changes') return server.stream(id, init.signal);
-        if (what === 'token') return json(200, { access_token: `pg-${id.slice(0, 4)}`, token_type: 'Bearer', expires_in: 300, host: 'db.namlu.test', port: 5432, database: 'space', user: 'agent' });
+        if (what === 'token') {
+          return json(200, { token: server.password, expiresAt: new Date(Date.now() + 300_000).toISOString(), spaceId: id,
+            proxy: { host: 'db.namlu.test', port: 6432, database: id, sslmode: 'verify-full', connectionUri: `postgres://db.namlu.test:6432/${id}?sslmode=verify-full` } });
+        }
         if (server.failQuery) return json(server.failQuery.status, server.failQuery.body);
         return json(200, {
           results: body.statements.map(statement => ({ command: 'SELECT', rowCount: server.rows[id].length, rows: server.answer?.(statement, id) ?? server.rows[id] })),
@@ -90,7 +94,54 @@ export function fakeNamlu() {
       return server.agentToken ? server.agentToken(body) : json(400, { error: 'unsupported_grant_type' });
     },
 
-    agents(url, method, body) { void url; void method; void body; return json(404, { error: 'not_found' }); },
+    agents(url, method, body) {
+      if (url.pathname === '/agents/introductions' && method === 'POST') {
+        const payload = readStatement(body.proof, 'namlu-agent-intro+jwt', body.publicKey);
+        if (!payload || payload.aud !== SERVICE || payload.exp - payload.iat > 600) return json(400, { error: 'invalid_request', message: 'bad proof' });
+        const known = [...server.introductions.values()].find(item => item.publicKey === body.publicKey && item.status === 'approved');
+        const id = randomUUID();
+        server.introductions.set(id, { publicKey: body.publicKey, name: body.name, status: known ? 'approved' : 'pending', access: known?.access });
+        return json(201, { id, approveUrl: `${SERVICE}/approve/i_${id}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+      }
+      const item = server.introductions.get(url.pathname.split('/').pop());
+      if (!item) return json(404, { error: 'not_found' });
+      return json(200, { status: item.status, ...(item.status === 'approved' ? { agent: { id: 'agent', name: item.name, access: item.access } } : {}) });
+    },
+
+    /** The person approves every pending introduction. */
+    approveAgents(access = 'work') {
+      for (const item of server.introductions.values()) {
+        if (item.status !== 'pending') continue;
+        item.status = 'approved';
+        item.access = access;
+        server.agentKeys.set(kidOf(item.publicKey), { publicKey: item.publicKey, name: item.name, access });
+      }
+    },
+
+    /** The jwt-bearer grant: the assertion, and for a helper the chain that admits its key. */
+    agentToken(body) {
+      if (body.grant_type !== 'urn:ietf:params:oauth:grant-type:jwt-bearer') return json(400, { error: 'unsupported_grant_type' });
+      const refused = message => json(400, { error: 'invalid_grant', message });
+      const chain = body.helper_chain ? JSON.parse(body.helper_chain) : [];
+      const kid = JSON.parse(Buffer.from((chain[0] ?? body.assertion).split('.')[0], 'base64url')).kid;
+      const root = server.agentKeys.get(kid);
+      if (!root) return refused('unknown agent key');
+      let { publicKey, access, name } = root;
+      for (const statement of chain) {
+        const payload = readStatement(statement, 'namlu-agent-helper+jwt', publicKey);
+        if (!payload || payload.sub !== kidOf(payload.key)) return refused('bad helper statement');
+        const levels = ['look', 'work', 'share'];
+        access = levels[Math.min(levels.indexOf(payload.access ?? access), levels.indexOf(access))];
+        ({ key: publicKey, name } = payload);
+      }
+      const payload = readStatement(body.assertion, 'namlu-agent+jwt', publicKey);
+      if (!payload || payload.aud !== SERVICE || payload.exp - payload.iat > 300 || !(payload.jti?.length >= 8) || server.usedJti.has(payload.jti)) return refused('bad assertion');
+      server.usedJti.add(payload.jti);
+      server.signIns.push({ name, access, chain: chain.length });
+      const token = `agent-${randomUUID()}`;
+      server.access.set(token, true);
+      return json(200, { access_token: token, token_type: 'Bearer', expires_in: 300, agent: { id: name, name } });
+    },
 
     stream(space, signal) {
       let entry;
@@ -138,6 +189,22 @@ export function fakeNamlu() {
     },
   };
   return server;
+}
+
+const kidOf = publicKey => createHash('sha256').update(Buffer.from(publicKey, 'base64url')).digest('hex');
+/** The SubjectPublicKeyInfo header of a raw ML-DSA-65 public key. */
+const SPKI_PREFIX = Buffer.from('308207b2300b0609608648016503040312038207a100', 'hex');
+
+/** A statement's payload, if its type, key, signature (empty context) and times are right. */
+export function readStatement(statement, typ, publicKey) {
+  const [head, body, signature] = String(statement).split('.');
+  const header = JSON.parse(Buffer.from(head, 'base64url'));
+  if (header.alg !== 'ML-DSA-65' || header.typ !== typ || header.kid !== kidOf(publicKey)) return null;
+  const key = createPublicKey({ key: Buffer.concat([SPKI_PREFIX, Buffer.from(publicKey, 'base64url')]), format: 'der', type: 'spki' });
+  if (!verify(null, Buffer.from(`${head}.${body}`), key, Buffer.from(signature, 'base64url'))) return null;
+  const payload = JSON.parse(Buffer.from(body, 'base64url'));
+  const now = Date.now() / 1000;
+  return payload.iss === header.kid && payload.iat <= now + 60 && payload.exp > now ? payload : null;
 }
 
 const memoryStorage = () => {
