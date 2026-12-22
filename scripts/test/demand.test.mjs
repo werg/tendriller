@@ -5,7 +5,9 @@ import { trustBadge } from '../../docs/tutorial/shared/helpers/trust.mjs';
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { canPrefetch, costsSince, createDemand, factCounts, parseVerifyPolicy, policyPicks, prefetchOnIntent, savesData, sessionDemand, setVerifyPolicy, verifyPolicy } from '../../docs/tutorial/shared/helpers/demand.mjs';
 
+/** @type {() => any} */
 const memoryStorage = () => { const m = new Map(); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; };
+/** @type {() => any} */
 const fakeDocument = () => {
   const listeners = new Set();
   return { visibilityState: 'visible', addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn),
@@ -76,8 +78,8 @@ test('this device runs others\' steps only when its user acts or the policy pick
   assert.ok(points.every(p => view.executes(p)));
   assert.throws(() => setVerifyPolicy('sometimes', { storage }), TypeError);
   assert.equal(parseVerifyPolicy('sample:5').sample, 5);
-  assert.equal(verifyPolicy({ storage: memoryStorage(), root: { dataset: { verify: 'always' } } }), 'always', 'the page may ask for every step');
-  assert.equal(verifyPolicy({ storage: memoryStorage(), root: { dataset: { verify: 'bogus' } } }), 'never', 'nothing set: signed steps are shown, not run again');
+  assert.equal(verifyPolicy({ storage: memoryStorage(), root: /** @type {any} */ ({ dataset: { verify: 'always' } }) }), 'always', 'the page may ask for every step');
+  assert.equal(verifyPolicy({ storage: memoryStorage(), root: /** @type {any} */ ({ dataset: { verify: 'bogus' } }) }), 'never', 'nothing set: signed steps are shown, not run again');
 
   let replayed = 0;
   view.onVerify(async () => { replayed++; return 'matched'; });
@@ -194,6 +196,7 @@ test('a live view with pauseWhenHidden re-derives nothing in a background tab an
   const doc = { hidden: false, listeners: new Set(), addEventListener(_, fn) { this.listeners.add(fn); }, removeEventListener(_, fn) { this.listeners.delete(fn); } };
   let emit;
   let derives = 0;
+  /** @type {any} */
   const session = {
     readView: async () => ({ stateRoot: 'r' + derives, close() {} }),
     onStatus: () => () => {},
@@ -302,7 +305,7 @@ function pageClient({ lacks = [] } = {}) {
     attestation: async target => { refuse('attestation'); return target?.factId ? facts[target.factId] ?? null : { executed: 0, claimed: 2, proven: 0, verified: 0, overturned: 0, pending: 0, claimers: ['ada'] }; },
     costs: async () => ({ fetches: 1, bytes: 10, fuel: 4200, since() {} }),
     derivationEvidence: async () => [{ kind: 'overturn', topic: 'wm' }],
-    extensions: { call: async (method, args) => {
+    extensions: { call: async method => {
       log.push(['ext', method]);
       if (method === 'demand.observe') return 'lease-1';
       if (method === 'demand.verify') return { verified: 0, overturned: 0, fuel: 0, from: 'worker' };

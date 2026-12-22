@@ -11,7 +11,7 @@ import { launchProfile } from './environment.mjs';
 /** Page log status of a tab's application session (sync, unsettled writes, keys, divergence). */
 async function sessionFacts(page) {
   return page.evaluate(() => {
-    const status = window.tendril?.application?.backend?.status ?? null;
+    const status = /** @type {any} */ (window.tendril?.application?.backend?.status) ?? null;
     if (!status) return null;
     return { online: status.online ?? null, canAuthor: status.canAuthor ?? null, pending: status.pendingOperations ?? null,
       lastSyncAtMs: status.lastSyncAtMs ?? null, syncError: status.syncError ?? null, awaitingKeys: status.awaitingKeys ?? null, diverged: status.diverged ?? null };

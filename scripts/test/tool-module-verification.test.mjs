@@ -16,9 +16,9 @@ test('tool code and bridge metadata come from an explicitly verified descriptor,
     async query(...args) { queries.push(args); return { revision, value: { tools: [approved] } }; },
     content: { async get(ref) { contentReads.push(ref); throw Error('unverified content must not load'); } },
   };
-  const result = await loadToolModule(session, candidate, { runtime: { publication: { assetUrl(path) {
+  const result = await loadToolModule(session, candidate, { runtime: /** @type {any} */ ({ publication: /** @type {any} */ ({ assetUrl(path) {
     paths.push(path); return 'data:text/javascript,export function mount(){return "verified"}';
-  } } } });
+  } }) }) });
   try {
     assert.deepEqual(queries, [['hubView', null]]);
     assert.deepEqual(paths, ['verified.mjs']);
@@ -88,10 +88,10 @@ test('a session with unsent writes and queryFinal loads only the finalized appro
     },
   };
   const result = await loadToolModule(session, candidate, {
-    runtime: { publication: { assetUrl(path) {
+    runtime: /** @type {any} */ ({ publication: /** @type {any} */ ({ assetUrl(path) {
       paths.push(path);
       return 'data:text/javascript,export function mount(){return "from-final"}';
-    } } },
+    } }) }),
   });
   try {
     assert.deepEqual(finalQueries, [['hub', { query: 'hubView', arguments: null }]]);

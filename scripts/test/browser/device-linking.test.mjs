@@ -222,7 +222,7 @@ test('a page URL too long for a QR code falls back to a plain link instead of br
   } finally { await context.close(); }
 });
 
-for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]]) {
+for (const [label, viewport, mobile] of /** @type {[string, { width: number, height: number }, boolean][]} */ ([['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]])) {
   test(`${label}: a discarded snapshot is a plain security notice naming the member, and Dismiss keeps it dismissed`, async () => {
     const sealer = 'e'.repeat(64);
     const notice = { id: 'snapshot-eeeeeeeeeeeeeeee-9999999999999999', at: 1, kind: 'snapshot-rejected', publicKey: sealer, label: 'Sam’s phone', reason: 'replay_mismatch', trusted: false };
@@ -253,7 +253,7 @@ for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 800 
 // the new device waits with its fingerprint and continues by itself; an administrator sees the
 // request with the same fingerprint and approves or denies it in one action.
 const FINGERPRINT = 'aaaa aaaa aaaa aaaa';
-for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]]) {
+for (const [label, viewport, mobile] of /** @type {[string, { width: number, height: number }, boolean][]} */ ([['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]])) {
   test(`${label}: a new device of a member account waits for an administrator with its fingerprint and continues without a reload`, async () => {
     const { context, page } = await mount(browser, { phase: 'waiting-approval', viewport, mobile, state: { paranoid: true, accountRole: 'reader', fingerprint: FINGERPRINT } });
     try {
@@ -289,7 +289,7 @@ test('a declined device says so and how to try again', async () => {
   } finally { await context.close(); }
 });
 
-for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]]) {
+for (const [label, viewport, mobile] of /** @type {[string, { width: number, height: number }, boolean][]} */ ([['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]])) {
   test(`${label}: an administrator sees "<account> wants to add a new device" with the fingerprint, and approves or denies it from the keyboard`, async () => {
     const requests = [OTHER, 'd'.repeat(64)].map((publicKey, index) => ({ publicKey, subject: 'device', label: 'Browser device', accountId: 'acct_bob', email: 'bob@example.test',
       inviteId: null, issuedAt: 1, expiresAt: 2, reason: 'paranoid_mode', fingerprint: `${publicKey.slice(0, 4)} ${publicKey.slice(4, 8)} ${publicKey.slice(8, 12)} ${publicKey.slice(12, 16)}`, accountRole: index === 0 ? 'reader' : 'writer' }));

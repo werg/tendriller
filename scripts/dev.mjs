@@ -16,7 +16,7 @@ const child = (args, opts = {}) => {
   process.on("exit", () => children.delete(process));
   return process;
 };
-const run = (args, opts = {}) => new Promise((resolve, reject) => {
+const run = (args, opts = {}) => new Promise((/** @type {(value?: unknown) => void} */ resolve, reject) => {
   const process = child(args, opts);
   process.once("error", reject);
   process.once("exit", code => code === 0 ? resolve() : reject(new Error(`${args[0]} exited ${code}`)));

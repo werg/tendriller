@@ -49,13 +49,13 @@ test('a passkey enrollment that stopped part way is not on; enrolling again fini
   const host = pageLogHost();
   const owner = await ownerPage(host);
   const lockboxes = lockboxStore(host.service);
-  const admission = admissionExtensions(owner.app);
+  const /** @type {any} */ admission = admissionExtensions(owner.app);
   const secret = 'ab'.repeat(32);
 
   // The keyring is admitted, but its lockboxes never reach the host
   lockboxes.down = 1;
   await assert.rejects(admission.methods['admission.keyring.enroll'](secret, { scope: 'account' }), /HOST_UNAVAILABLE/u);
-  let state = await admission.methods['admission.state']();
+  let /** @type {any} */ state = await admission.methods['admission.state']();
   assert.equal(state.keyrings.length, 1, 'the log names the keyring');
   assert.equal(state.keyrings[0].settingUp, true, 'but it is still being set up: no view shows it as on');
 
@@ -65,7 +65,7 @@ test('a passkey enrollment that stopped part way is not on; enrolling again fini
   assert.equal((await admission.methods['admission.state']()).keyrings[0].settingUp, true);
 
   // Once the host takes them, enrolling again delivers the missing lockboxes and only then answers
-  const again = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
+  const /** @type {any} */ again = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
   assert.equal(again.created, false);
   assert.equal(again.repaired, true, 'it stored what the host lacked');
   state = await admission.methods['admission.state']();
@@ -74,9 +74,9 @@ test('a passkey enrollment that stopped part way is not on; enrolling again fini
 
   // The passkey opens the page on a new device of the account: the host really holds the keys
   const phone = await host.open({ imports, topics });
-  const mine = admissionExtensions(phone.app);
+  const /** @type {any} */ mine = admissionExtensions(phone.app);
   assert.equal((await mine.methods['admission.state']()).waitingForKeys, true);
-  const unlocked = await mine.methods['admission.keyring.unlock'](secret);
+  const /** @type {any} */ unlocked = await mine.methods['admission.keyring.unlock'](secret);
   assert.ok(unlocked.keys > 0);
   assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['before the keyring']);
   await host.close();
@@ -88,7 +88,7 @@ test('a passkey set up in full is a no-op to set up again; one whose lockboxes t
   const lockboxes = lockboxStore(host.service);
   const admission = admissionExtensions(owner.app);
   const secret = '9a'.repeat(32);
-  const done = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
+  const /** @type {any} */ done = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
   assert.equal(done.created, true);
   const calls = lockboxes.calls;
   assert.deepEqual(await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' }),
@@ -99,13 +99,13 @@ test('a passkey set up in full is a no-op to set up again; one whose lockboxes t
   // still asks the host again instead of answering "already set up"
   const store = host.service.store;
   for (const { key } of await store.entries()) if (/\/lbr?\//u.test(key) && key.includes(done.keyring)) await store.delete(key);
-  const repaired = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
+  const /** @type {any} */ repaired = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
   assert.equal(repaired.created, false);
   assert.equal(repaired.repaired, true);
   await owner.app.close(); // nobody who holds a key is online
 
   const phone = await host.open({ imports, topics });
-  const unlocked = await admissionExtensions(phone.app).methods['admission.keyring.unlock'](secret);
+  const /** @type {any} */ unlocked = await admissionExtensions(phone.app).methods['admission.keyring.unlock'](secret);
   assert.ok(unlocked.keys > 0);
   assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['before the keyring']);
   await host.close();
@@ -123,13 +123,13 @@ test('connecting to Home: Home\'s keyring counts (homeSharing) only once its key
   // The admission settles while the lockboxes wait at the host
   for (let i = 0; i < 200 && lockboxes.calls === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(lockboxes.calls > 0, 'the delivery reached the host');
-  const during = await admission.methods['admission.state']();
+  const /** @type {any} */ during = await admission.methods['admission.state']();
   assert.equal(during.homeSharing, false, 'not connected while the keys are being saved');
   assert.deepEqual(during.keyrings.map(k => [k.scope, k.settingUp]), [['home', true]]);
   release();
-  const done = await enrolling;
+  const /** @type {any} */ done = await enrolling;
   assert.equal(done.created, true);
-  const after = await admission.methods['admission.state']();
+  const /** @type {any} */ after = await admission.methods['admission.state']();
   assert.equal(after.homeSharing, true);
   // The view hears about it without any other change on the log
   for (let i = 0; i < 200 && !pushed.some(s => s.homeSharing); i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -152,7 +152,7 @@ test('Home recovery that stopped part way is not on; enabling again finishes it,
     throw Error(`unexpected ${input.action}`);
   };
   const home = homeExtensions(first.app, { identity: first.identity, backup });
-  const admission = admissionExtensions(first.app);
+  const /** @type {any} */ admission = admissionExtensions(first.app);
   const lockboxes = lockboxStore(host.service);
   const code = 'ef'.repeat(32);
   lockboxes.down = 1;
@@ -181,7 +181,7 @@ test('central access is on only once the host holds its keyring\'s keys; a faile
   const courier = createLogIdentity();
   const offer = { keyring: courier.publicKeyHex, wrapKey: bytesToHex(courier.wrapPublicKey) };
   const route = async method => (method === 'PUT' ? { offer } : method === 'DELETE' ? {} : { state: 'on' });
-  const central = () => admissionExtensions(owner.app).methods['admission.state']().then(s => s.centralAccess);
+  const central = () => /** @type {any} */ (admissionExtensions(owner.app).methods)['admission.state']().then(s => s.centralAccess);
   lockboxes.down = 1;
   await assert.rejects(setCentralAccess(owner.app, route, true), /HOST_UNAVAILABLE/u);
   assert.equal(await central(), false, 'admitted, but its keys are not with the host');

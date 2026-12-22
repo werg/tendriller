@@ -24,10 +24,10 @@ function fakeDocument() {
 }
 
 test('process history stays hidden until opened, shows for an earlier step, and hiding returns to Live', async () => {
-  globalThis.document = fakeDocument();
+  globalThis.document = /** @type {any} */ (fakeDocument());
   try {
     const { mountProcessScrubber } = await import('../../docs/tutorial/templates/desktop/scrubber.mjs');
-    const container = document.createElement('div');
+    const /** @type {any} */ container = document.createElement('div');
     container.root = true;
     const shown = [], selected = [];
     const history = mountProcessScrubber(container, { render: proc => shown.push(proc.step), onSelect: step => selected.push(step?.step ?? null) });
@@ -83,10 +83,10 @@ test('process history stays hidden until opened, shows for an earlier step, and 
 test('a step whose screen this device lacks says so: label and window agree on Live until the full history brings it back', async () => {
   // Regression: a step the full history did not hold showed "Step 1 of 3" while the window kept
   // the live screen, with nothing saying why
-  globalThis.document = fakeDocument();
+  globalThis.document = /** @type {any} */ (fakeDocument());
   try {
     const { mountProcessScrubber } = await import('../../docs/tutorial/templates/desktop/scrubber.mjs');
-    const container = document.createElement('div');
+    const /** @type {any} */ container = document.createElement('div');
     container.root = true;
     const shown = [];
     let loads = 0, held = [{ step: 2, stdout: 's2' }];

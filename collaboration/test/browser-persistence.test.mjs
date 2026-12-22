@@ -17,14 +17,14 @@ test('asks the browser to persist storage once it is not yet persisted', () => w
   calls: [], async persisted() { this.calls.push('persisted'); return false; }, async persist() { this.calls.push('persist'); return true; },
 }, async () => {
   assert.equal(await requestPersistentStorage(), true);
-  assert.deepEqual(navigator.storage.calls, ['persisted', 'persist']);
+  assert.deepEqual(/** @type {any} */ (navigator.storage).calls, ['persisted', 'persist']);
 }));
 
 test('does not ask again when storage is already persisted', () => withNavigator({
   calls: [], async persisted() { this.calls.push('persisted'); return true; }, async persist() { this.calls.push('persist'); return true; },
 }, async () => {
   assert.equal(await requestPersistentStorage(), true);
-  assert.deepEqual(navigator.storage.calls, ['persisted']);
+  assert.deepEqual(/** @type {any} */ (navigator.storage).calls, ['persisted']);
 }));
 
 test('reports unsupported or refused persistence without throwing', async () => {

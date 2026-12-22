@@ -56,7 +56,7 @@ export async function verifyOperationHistory(history, authority, { opId, author 
   return { fact, bytes, settlement, authorityTimeMs: verified.authority?.timeMs ?? null };
 }
 
-export async function sessionMeasurement(session, config, sdk, { operationId, author, member } = {}) {
+export async function sessionMeasurement(session, config, sdk, /** @type {{ operationId?: string, author?: any, member?: any }} */ { operationId, author, member } = {}) {
   same(session.applicationId, config.applicationId, 'session-application');
   const deviceId = need(session.identity?.publicKey, 'session-public-key');
   same(deviceId, config.native.deviceId, 'session-native-device');

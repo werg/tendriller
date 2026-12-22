@@ -12,7 +12,7 @@ const built = await build({
   write: false,
 });
 
-function setup({ cached = null, fetchImpl } = {}) {
+function setup(/** @type {any} */ { cached = null, fetchImpl } = {}) {
   const storage = new Map();
   if (cached) storage.set('tendril:agents:pg1234567890', JSON.stringify(cached));
   const calls = [];
@@ -43,7 +43,7 @@ function setup({ cached = null, fetchImpl } = {}) {
 
 test('createAgentsStore caches roster per page, resolves @handles and public keys, and merges live status', async () => {
   const aKey = 'a'.repeat(64), bKey = 'b'.repeat(64);
-  const { controller, api, calls } = setup({
+  const { controller, api, calls } = setup(/** @type {any} */ ({
     cached: {
       primary_agent_id: 'ag_1',
       agents: [
@@ -68,7 +68,7 @@ test('createAgentsStore caches roster per page, resolves @handles and public key
       }
       return { ok: true, status: 200, json: async () => ({ primary_agent_id: 'ag_1', agents: [], can_manage: true }) };
     },
-  });
+  }));
 
   const events = [];
   const off = api.onChange(snap => events.push(snap));

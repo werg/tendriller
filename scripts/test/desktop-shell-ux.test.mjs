@@ -12,8 +12,10 @@ import { mountOsUpdate, OS_UPDATE_COMMAND } from '../../docs/tutorial/templates/
 import { miniDocument, withDocument } from './helpers/mini-dom.mjs';
 
 // Just enough of an element for these modules: attributes, dataset, children, text
+/** @returns {any} */
 function fakeElement(tag = 'div', props = {}) {
   const attrs = new Map();
+  /** @type {any} */
   const node = {
     tag, dataset: {}, children: [], hidden: false, title: '', textContent: '', onclick: null,
     setAttribute(name, value) { attrs.set(name, String(value)); },
@@ -28,6 +30,7 @@ function fakeElement(tag = 'div', props = {}) {
   };
   return node;
 }
+/** @returns {any} */
 function fakeDocument(nodes) {
   return {
     getElementById: id => nodes.find(node => node.id === id) ?? null,
@@ -68,7 +71,7 @@ test('a launch queued before the workspace opens shows on every control for it u
   pin.dataset.launch = 'open-local-shell';
   const other = fakeElement('button', { id: 'open-files', title: 'Files' });
   const notes = [];
-  const queue = createLaunchQueue({ doc: fakeDocument([launcher, pin, other]), notify: (id, button, cancel) => {
+  const queue = createLaunchQueue({ doc: fakeDocument([launcher, pin, other]), notify: (id, _button, cancel) => {
     const note = { id, dismissed: 0, cancel, dismiss() { note.dismissed++; } };
     notes.push(note);
     return note;
@@ -144,8 +147,9 @@ test('the OS update is a button whose popover says what updating does and copies
   button.hidden = true;
   const copied = [];
   const store = new Map();
+  /** @type {any} */
   const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
-  const ui = mountOsUpdate({ button, pop, doc: fakeDocument([]), clipboard: { writeText: async value => { copied.push(value); } }, storage });
+  const ui = mountOsUpdate({ button, pop, doc: fakeDocument([]), clipboard: /** @type {any} */ ({ writeText: async value => { copied.push(value); } }), storage });
   assert.match(text(pop), /older OS image.*newer commands and programs.*keep going/su);
   assert.match(text(pop), /tendril agent run/u);
   ui.set(true);
@@ -216,6 +220,7 @@ test('a copy button says Copied for a moment and goes back to its own words, als
   // while they said "Copied ✓" left them saying it for good
   const { copyWithFeedback } = await import('../../docs/tutorial/templates/desktop/desktop-design.mjs');
   const copied = [];
+  /** @type {any} */
   const clipboard = { writeText: async value => { copied.push(value); } };
   const button = fakeElement('button', { textContent: 'Copy invite link' });
   assert.equal(await copyWithFeedback(button, 'https://a.example/x', { clipboard, ms: 20 }), true);
@@ -229,7 +234,7 @@ test('a copy button says Copied for a moment and goes back to its own words, als
   assert.equal(await copyWithFeedback(bare, 'x', { clipboard: null }), false);
   assert.equal(bare.textContent, 'Copy');
   const refused = fakeElement('button', { textContent: 'Copy' });
-  assert.equal(await copyWithFeedback(refused, 'x', { clipboard: { writeText: async () => { throw Error('denied'); } } }), false);
+  assert.equal(await copyWithFeedback(refused, 'x', { clipboard: /** @type {any} */ ({ writeText: async () => { throw Error('denied'); } }) }), false);
   assert.equal(refused.textContent, 'Copy');
 });
 
@@ -314,7 +319,7 @@ test('the name hint answers Escape from its buttons and its chip only, not from 
 
 // The taskbar as index.html has it: pins inside #window-tabs, the stack menu, the launchers
 function taskbarDocument() {
-  const doc = miniDocument();
+  const doc = /** @type {any} */ (miniDocument());
   const el = (tag, props = {}, dataset = {}) => Object.assign(doc.createElement(tag), props, { dataset: { ...dataset } });
   const tabBar = el('div', { id: 'window-tabs' });
   const pinBox = el('div', { className: 'tb-pinned' });

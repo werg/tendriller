@@ -89,6 +89,24 @@ export async function checkTimeTravel(a, b, { launch }) {
   await forkAndCompare(a, b, run);
 }
 
+async function restoreAndFork(a, output) {
+  // The folder is there at that moment; Restore brings it back to the present
+  const shown = await output.textContent();
+  await a.locator('#tt-past input[type="search"]').fill('project/notes');
+  await a.locator('#tt-past button.tt-entry[data-path$="/project/notes.txt"]').click();
+  await expect(a.locator('#tt-past pre')).toContainText('hello-from-the-past');
+  await a.locator('#tt-past input[type="search"]').fill('');
+  await a.locator('#tt-past button.tt-entry[data-path$="/project"]').click();
+  await a.locator('#tt-past [data-action="tt-restore"]').click();
+  await expect(a.locator('.os-toast', { hasText: /^Restored .*\/project/u })).toBeVisible({ timeout: 60_000 });
+  // The restore wrote the present; the view stays on the moment
+  await expect(output).toHaveText(shown);
+
+  // Fork from here: a copy of the whole computer at that moment
+  await a.locator('#tt-past [data-action="tt-fork"]').click();
+  await expect(a.locator('.os-toast', { hasText: /^Forked the computer as it was at/u })).toBeVisible({ timeout: 60_000 });
+}
+
 // Fork this computer now, change main, and Compare: the fork has what main had, not the change.
 // The fork is recorded on the page, so Bob opens it from its link.
 async function forkAndCompare(a, b, run) {

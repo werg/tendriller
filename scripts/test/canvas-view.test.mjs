@@ -130,9 +130,9 @@ test('drawDisplayList blits a full-bleed bitmap with nearest-neighbor and skips 
     putImageData: (image, x, y) => calls.push(['putImageData', [...image.data], x, y]),
   };
   const previous = globalThis.OffscreenCanvas;
-  globalThis.OffscreenCanvas = class {
+  globalThis.OffscreenCanvas = /** @type {any} */ (class {
     getContext() { return offscreen; }
-  };
+  });
   t.after(() => {
     if (previous === undefined) delete globalThis.OffscreenCanvas;
     else globalThis.OffscreenCanvas = previous;
@@ -155,7 +155,7 @@ function mockView(t, appName) {
   ctx.setLineDash = () => {};
   const elements = [];
   const previous = globalThis.document;
-  globalThis.document = {
+  globalThis.document = /** @type {any} */ ({
     createElement(tag) {
       const element = {
         tag, style: {}, dataset: {}, listeners: {}, value: '',
@@ -168,11 +168,11 @@ function mockView(t, appName) {
       elements.push(element);
       return element;
     },
-  };
-  const actions = [];
-  const view = createCanvasAppView({ replaceChildren() {} }, {
-    appName, onAction: action => actions.push(action),
   });
+  const actions = [];
+  const view = createCanvasAppView({ replaceChildren() {} }, /** @type {any} */ ({
+    appName, onAction: action => actions.push(action),
+  }));
   t.after(() => {
     view.destroy();
     if (previous === undefined) delete globalThis.document;
@@ -180,8 +180,8 @@ function mockView(t, appName) {
   });
   const clickAt = (clientX, clientY) => {
     const event = { clientX, clientY, button: 0, pointerId: 1 };
-    view.canvas.listeners.pointerdown(event);
-    view.canvas.listeners.pointerup(event);
+    /** @type {any} */ (view.canvas).listeners.pointerdown(event);
+    /** @type {any} */ (view.canvas).listeners.pointerup(event);
   };
   return {
     actions, calls, clickAt, view,
@@ -218,7 +218,7 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
   ctx.setLineDash = () => {};
   const elements = [];
   const previous = globalThis.document;
-  globalThis.document = {
+  globalThis.document = /** @type {any} */ ({
     createElement(tag) {
       const element = {
         tag, style: {}, dataset: {}, listeners: {}, value: '',
@@ -231,12 +231,12 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
       elements.push(element);
       return element;
     },
-  };
+  });
   let rejectAction;
-  const view = createCanvasAppView({ replaceChildren() {} }, {
+  const view = createCanvasAppView({ replaceChildren() {} }, /** @type {any} */ ({
     appName: 'drawing',
     onAction: () => new Promise((_, reject) => { rejectAction = reject; }),
-  });
+  }));
   t.after(() => {
     view.destroy();
     if (previous === undefined) delete globalThis.document;
@@ -245,10 +245,10 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
 
   view.update({ width: 640, height: 360, step: 1, grid: false, ops: [] });
   calls.length = 0;
-  view.canvas.listeners.pointerdown({ clientX: 20, clientY: 30, button: 0, pointerId: 1 });
-  view.canvas.listeners.pointermove({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
+  /** @type {any} */ (view.canvas).listeners.pointerdown({ clientX: 20, clientY: 30, button: 0, pointerId: 1 });
+  /** @type {any} */ (view.canvas).listeners.pointermove({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
   calls.length = 0;
-  view.canvas.listeners.pointerup({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
+  /** @type {any} */ (view.canvas).listeners.pointerup({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
   // Optimistic polyline must remain drawn right after pointerup (zero blank flash).
   assert.ok(calls.some(([method, x, y]) => method === 'lineTo' && x === 80 && y === 90));
 
@@ -259,9 +259,9 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
   assert.ok(!calls.some(([method, x, y]) => method === 'lineTo' && x === 80 && y === 90));
 
   // When a newer step arrives, the optimistic overlay clears cleanly.
-  view.canvas.listeners.pointerdown({ clientX: 10, clientY: 10, button: 0, pointerId: 2 });
-  view.canvas.listeners.pointermove({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
-  view.canvas.listeners.pointerup({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
+  /** @type {any} */ (view.canvas).listeners.pointerdown({ clientX: 10, clientY: 10, button: 0, pointerId: 2 });
+  /** @type {any} */ (view.canvas).listeners.pointermove({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
+  /** @type {any} */ (view.canvas).listeners.pointerup({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
   calls.length = 0;
   view.update({ width: 640, height: 360, step: 2, grid: false, ops: [] });
   assert.ok(!calls.some(([method, x, y]) => method === 'lineTo' && x === 50 && y === 50));

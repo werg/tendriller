@@ -15,7 +15,7 @@ export function readReviewAccess(path) {
 }
 
 /** Static password form and real PKCE consent; authorization codes never leave this test's callback interceptor. */
-export async function authorizeReview(context, access, { step = () => {} } = {}) {
+export async function authorizeReview(context, access, { step = /** @type {(label: string) => void} */ (() => {}) } = {}) {
   const page = await context.newPage(), origin = access.origin;
   step('open reviewer login');
   const login = await page.goto(access.loginUrl);

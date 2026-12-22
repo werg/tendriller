@@ -34,9 +34,9 @@ async function openVisitor(world, runtime, { profile, tab, slug }) {
 export const OPEN_EXECUTORS = {
   async 'open.visit'(world, runtime, params) { return openVisitor(world, runtime, params); },
   async 'open.anonWrite'(world, runtime, params) { return EXECUTORS['browser.addNote'](world, runtime, { ...params, waitMs: 10_000 }); },
-  async 'open.anonOffline'(world, runtime, params) { await runtime.profiles.get(params.profile).context.setOffline(true); return {}; },
-  async 'open.anonOnline'(world, runtime, params) { await runtime.profiles.get(params.profile).context.setOffline(false); return {}; },
-  async 'open.memberWrite'(world, runtime, params) {
+  async 'open.anonOffline'(_world, runtime, params) { await runtime.profiles.get(params.profile).context.setOffline(true); return {}; },
+  async 'open.anonOnline'(_world, runtime, params) { await runtime.profiles.get(params.profile).context.setOffline(false); return {}; },
+  async 'open.memberWrite'(world, _runtime, params) {
     const at = Date.now();
     try {
       const reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
@@ -44,7 +44,7 @@ export const OPEN_EXECUTORS = {
       return { outcome: reply.materialized?.outcome ?? null, operationId: reply.operationId ?? null, at };
     } catch (error) { return { uncertain: true, at, error: String(error.stderr || error.message).slice(-600) }; }
   },
-  async 'open.close'(world, runtime, params) {
+  async 'open.close'(world, _runtime, params) {
     const ids = async () => (await readAgentRows(world, params.slug)).map(row => row.operationId);
     const seenBefore = await ids();
     const through = Date.now() - params.lagMs;
@@ -83,6 +83,7 @@ export async function openHeal({ world, runtime, model, deadlineMs, count }) {
     let last = null;
     const observe = async () => {
       const agentRows = await readAgentRows(world, slug).catch(error => ({ error: String(error.stderr || error.message).slice(0, 300) }));
+      /** @type {any[]} */
       const views = [{ id: `agent/${slug}`, rows: agentRows.error ? [] : agentRows, error: agentRows.error ?? null }];
       const readiness = {};
       for (const visitor of visitors) {
@@ -92,7 +93,7 @@ export async function openHeal({ world, runtime, model, deadlineMs, count }) {
         views.push({ id, rows: await readTabRows(page).catch(() => []) });
         const view = await readTabState(page).catch(error => ({ error: error.message }));
         const pending = await page.evaluate(() => {
-          const status = window.tendril?.application?.backend?.status;
+          const status = /** @type {any} */ (window.tendril?.application?.backend?.status);
           const list = status?.pendingDependencies ?? [];
           // Why a tab is not ready: its catch-up state (`extensions.history`) and snapshot trust.
           return { history: status?.extensions?.history ?? null, snapshot: status?.snapshot ?? null, pending: list.length, waitingHistory: list.filter(item => String(item).startsWith('history/')).length, excluded: list.filter(item => String(item).startsWith('excluded/')).length };

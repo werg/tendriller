@@ -24,12 +24,12 @@ export async function withSourcePageLog(stateDir, fn, { create = false } = {}) {
   const store = await NativeBytesStore.open(join(stateDir, 'owner.sqlite'));
   let app, stop, session, port1, port2;
   try {
-    const host = new LogService({ identity: retained(join(stateDir, 'service.identity'), () => createLogIdentity()), store: hostStore });
+    const host = new LogService({ identity: /** @type {any} */ (retained(join(stateDir, 'service.identity'), () => createLogIdentity())), store: hostStore });
     const identity = retained(join(stateDir, 'owner.identity'), () => createLogIdentity());
     const genesis = existsSync(genesisFile) ? decodeLogWire(readFileSync(genesisFile, 'utf8'))
-      : await createLog(host, { creator: identity, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['source'] }] });
+      : await createLog(host, { creator: /** @type {any} */ (identity), domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['source'] }] });
     writeFileSync(genesisFile, encodeLogWire(genesis), { mode: 0o600 });
-    app = await LogApplicationSession.open({ genesis, identity, host, store, syncIntervalMs: 0 });
+    app = await LogApplicationSession.open({ genesis: /** @type {any} */ (genesis), identity: /** @type {any} */ (identity), host, store, syncIntervalMs: 0 });
     await app.sync();
     ({ port1, port2 } = new MessageChannel());
     stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app) });

@@ -105,9 +105,9 @@ async function dumpContext(context, label, dir) {
     const trace = await page.evaluate(() => {
       const entries = performance.getEntries()
         .filter(e => /^(?:tendril:|desktop\.)/u.test(e.name))
-        .map(e => ({ name: e.name, type: e.entryType, at: Math.round(e.startTime), ms: Math.round(e.duration), detail: e.detail ?? undefined }));
+        .map((/** @type {any} */ e) => ({ name: e.name, type: e.entryType, at: Math.round(e.startTime), ms: Math.round(e.duration), detail: e.detail ?? undefined }));
       const resources = performance.getEntriesByType('resource')
-        .map(r => ({ url: r.name.replace(/^https?:\/\/[^/]+/u, ''), at: Math.round(r.startTime), ms: Math.round(r.duration), bytes: r.transferSize, kind: r.initiatorType }));
+        .map((/** @type {any} */ r) => ({ url: r.name.replace(/^https?:\/\/[^/]+/u, ''), at: Math.round(r.startTime), ms: Math.round(r.duration), bytes: r.transferSize, kind: r.initiatorType }));
       return { url: location.href, timeOrigin: performance.timeOrigin, entries,
         resourceTotals: { count: resources.length, bytes: resources.reduce((sum, r) => sum + (r.bytes || 0), 0) },
         slowest: resources.sort((a, b) => b.ms - a.ms).slice(0, 40) };

@@ -163,7 +163,7 @@ function checkSdkIntegrity(imports, given, hashes) {
   }
 }
 
-export async function prepareTendrillerSdkPackage(cas, {
+export async function prepareTendrillerSdkPackage(cas, /** @type {{ pkgName?: string, version?: string, baseUrl?: string, imports?: any, integrity?: any, sdkTreeRoot?: any, extraImports?: any, extraFiles?: any, releaseChannel?: any, releaseKey?: string, fetcher?: typeof fetch, signal?: AbortSignal, store?: any }} */ {
   pkgName = 'tendriller-sdk',
   version = '0.3.0',
   baseUrl = '/_tendril/sdk',
@@ -427,7 +427,7 @@ async function resolveSourceCommitMeta(session, ref = null) {
   }
 }
 
-export async function publishSandboxBuild({
+export async function publishSandboxBuild(/** @type {{ request?: any, session?: any, built?: any, branch?: string, group?: string, configuration?: any, params?: any, pageName?: string, publication?: any, skipPublicShell?: boolean, paranoid?: boolean, sourceCommit?: any, sourceTreeHash?: any, lockfile?: any, testReceipt?: any, compilerRef?: any, verification?: any, encrypted?: boolean }} */ {
   request,
   session,
   built,
@@ -828,7 +828,7 @@ export async function proposeUiBranch(session, {
  * Only a second request that pins a reviewed `treeRoot` uploads or signs. Supports BOTH public
  * pages and private encrypted pages (delegating private publishes to `publishSandboxBuild`).
  */
-export async function handleOsPreview(session, {
+export async function handleOsPreview(session, /** @type {{ osName?: string, branch?: string, treeRoot?: any, request?: any, signal?: AbortSignal, group?: string, allowDefaultBranch?: boolean, configuration?: any, params?: any, pageName?: string, publication?: any, skipPublicShell?: boolean }} */ {
   osName = 'dev', branch = 'preview', treeRoot, request, signal, group = 'default', allowDefaultBranch = false,
   configuration = {}, params = {}, pageName = '', publication = {}, skipPublicShell = false,
 } = {}) {
@@ -875,7 +875,7 @@ export async function handleOsPreview(session, {
       publication,
       skipPublicShell,
     });
-    return { ...summary, revision: published.revision, privateRelease: published.privateRelease, published: true };
+    return { ...summary, revision: /** @type {any} */ (published).revision, privateRelease: /** @type {any} */ (published).privateRelease, published: true };
   }
   const { releaseFileRecord, uploadReleaseAssets } = await import('./publication.mjs');
   const uploaded = await uploadReleaseAssets(request, release.files, release.assets);

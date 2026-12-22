@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util';
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { json: { type: 'string' } } });
 
 // First match wins, tested on each frame from the leaf up: put specific kinds before general ones.
-export const CATEGORIES = [
+export const CATEGORIES = /** @type {[string, (f: any) => boolean][]} */ ([
   ['mldsa', f => /mldsa|ml_dsa|MLDSA|dilithium|Dilithium/u.test(f.name) || /mldsa/u.test(f.url)],
   ['mlkem/decrypt', f => /mlkem|MlKem|ml_kem|decryptEpochPayload|decryptFact|openGroupLockbox|xchacha|chacha20|poly1305|aesGcm|AES|decrypt/u.test(f.name)],
   ['hash', f => /sha256|Sha256|SHA256|sha2|SHA2|blake|hashBlob|computeFactId|computeIntentId|digest/u.test(f.name)],
@@ -25,7 +25,7 @@ export const CATEGORIES = [
   ['fold', f => /applyBatch|DomainFoldEngine|rebuildDomainEngine|foldDomainEngine|#fold\b|syncBindings/u.test(f.name)],
   ['storage', f => /IndexedDB|idb|BytesStore|putFact|putEntries|transaction/u.test(f.name)],
   ['network', f => /^fetch$|WebSocket|RTCPeer|postMessage|onmessage/u.test(f.name)],
-];
+]);
 const SPECIAL = new Set(['(idle)', '(program)', '(garbage collector)', '(root)']);
 
 export function breakdown(profile) {

@@ -51,7 +51,7 @@ function environment({ defaultEntry = false } = {}) {
   const calls = { fetch: [], sockets: 0, stores: 0, registrations: 0, publications: [] };
   let nextTimer = 0;
   const timers = new Map(), intervals = new Map(), sockets = [];
-  const window = Object.assign(new EventTarget(), { isSecureContext: true, Notification: { permission: 'granted' }, PushManager: class {} });
+  const window = /** @type {any} */ (Object.assign(new EventTarget(), { isSecureContext: true, Notification: { permission: 'granted' }, PushManager: class {} }));
   const observers = new Set();
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible', readyState: 'complete',
     body: new Element('body'), documentElement: new Element('html'), createElement: tag => new Element(tag) });
@@ -70,12 +70,12 @@ function environment({ defaultEntry = false } = {}) {
     location: new URL('https://fixture.test/page/_publications/1/app.html'),
     navigator: { userAgent: 'Fixture', onLine: true, serviceWorker }, screen: {},
     localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, queueMicrotask,
-    Notification: window.Notification, console: { log() {}, info() {}, warn() {}, error() {} },
+    Notification: window.Notification, console: { log() {}, info() {}, warn() {}, error(..._args) {} },
     setTimeout(fn, ms) { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; },
     clearTimeout(id) { timers.delete(id); },
     setInterval(fn, ms) { const id = ++nextTimer; intervals.set(id, { fn, ms }); return id; },
     clearInterval(id) { intervals.delete(id); },
-    WebSocket: class { constructor() { calls.sockets++; sockets.push(this); queueMicrotask(()=>this.receive(1)); } close() {} receive(current) { this.onmessage?.({data:JSON.stringify({type:'publication',version:1,current})}); } },
+    WebSocket: class { constructor() { calls.sockets++; sockets.push(this); queueMicrotask(()=>this.receive(1)); } close() {} receive(current) { /** @type {any} */ (this).onmessage?.({data:JSON.stringify({type:'publication',version:1,current})}); } },
     indexedDB: { open() { calls.stores++; throw Error('Host outbox must not be opened'); } },
     async fetch(url, options) { calls.fetch.push({ url, options }); return new Response(JSON.stringify({ explicit: true })); },
     MessageChannel: class {
@@ -156,7 +156,7 @@ test('signals work before any durable backend is installed and never open a host
 });
 
 test('the served bootstrap mounts working management and sensor controls without touching hosted application services', async () => {
-  const env = environment({ defaultEntry: true }); await flush();
+  const env = /** @type {any} */ (environment({ defaultEntry: true })); await flush();
   assert.equal(env.window.tendril, env.api);
   const host = env.document.body.children.find(element => element.tagName === 'tendril-utility');
   assert.ok(host, 'the complete default entry must mount its operational utility');

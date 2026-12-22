@@ -167,12 +167,12 @@ test('touch input stays inside every field\'s bounds and adds to the keys', () =
   assert.deepEqual(touchVector(doom.fields, doom.touch, { stick: [-3, 3], held: [['turn', 1], ['fire', 1]] }), [-25, -24, 820, 0, 1]);
   assert.deepEqual(touchVector(doom.fields, doom.touch, { held: [['turn', -1], ['turn', -1], ['use', -1]] }), [0, 0, -820, 0, 0]);
   // The touch buttons name only fields and directions the profile has
-  for (const [field, sign] of doom.touch.buttons) assert.ok(doom.fields.some(f => f[0] === field) && Math.abs(sign) === 1);
+  for (const [field, sign] of doom.touch.buttons) assert.ok(doom.fields.some(f => f[0] === field) && Math.abs(/** @type {any} */ (sign)) === 1);
 });
 
 async function lifeEngine(seats) {
   const desktop = new URL('../../docs/tutorial/templates/desktop/', import.meta.url);
-  const { createEngine, ops } = await import(new URL('life-engine.mjs', desktop));
+  const { createEngine, ops } = await import(new URL('life-engine.mjs', desktop).href);
   const pack = JSON.parse(await readFile(new URL('life.json', desktop), 'utf8'));
   return { engine: await createEngine({ board: gunzipSync(Buffer.from(pack.data, 'base64')), seats }), ops };
 }
@@ -186,7 +186,7 @@ const sorted = cells => [...cells].sort((p, q) => p[1] - q[1] || p[0] - q[0]);
 test('a stamp lands on exactly the cells its preview shows: centred, turned and wrapped', async () => {
   const life = simulations.find(s => s.id === 'life');
   assert.equal(life.fields[0][2], 11, 'the gun is op 11');
-  const [W, H] = [life.fields[1][2] + 1, life.fields[2][2] + 1];
+  const [W, H] = [/** @type {number} */ (life.fields[1][2]) + 1, /** @type {number} */ (life.fields[2][2]) + 1];
   assert.deepEqual([W, H], [96, 64]);
   const { engine, ops } = await lifeEngine(2);
   const idle = { op: 0, x: 0, y: 0, a: 0, b: 0 };
@@ -194,7 +194,7 @@ test('a stamp lands on exactly the cells its preview shows: centred, turned and 
   engine.tick({ inputs: [{ ...idle, op: ops.pause }, { ...idle, op: ops.clear }] });
   // A gun centred on (50, 30): its box is (32, 26)-(67, 34)
   assert.deepEqual(stampInput('gun', 50, 30, 0, W, H), [11, 32, 26, 0, 0]);
-  engine.tick({ inputs: [idle, input(stampInput('gun', 50, 30, 0, W, H))] });
+  engine.tick({ inputs: [idle, input(/** @type {any} */ (stampInput('gun', 50, 30, 0, W, H)))] });
   const gun = sorted(stampCells('gun', 50, 30, 0, W, H));
   assert.equal(gun.length, 36);
   assert.deepEqual(gun.slice(0, 5), [[56, 26], [54, 27], [56, 27], [44, 28], [45, 28]]);
@@ -202,7 +202,7 @@ test('a stamp lands on exactly the cells its preview shows: centred, turned and 
   // Turned upside down and mirrored (3) next to the corner, so it wraps on both axes
   engine.tick({ inputs: [{ ...idle, op: ops.clear }, idle] });
   assert.deepEqual(stampInput('gun', 2, 1, 3, W, H), [11, 80, 61, 3, 0]);
-  engine.tick({ inputs: [input(stampInput('gun', 2, 1, 3, W, H)), idle] });
+  engine.tick({ inputs: [input(/** @type {any} */ (stampInput('gun', 2, 1, 3, W, H))), idle] });
   const wrapped = sorted(stampCells('gun', 2, 1, 3, W, H));
   assert.deepEqual(cellsOf(engine, W), wrapped);
   assert.deepEqual(wrapped.slice(0, 4), [[2, 0], [3, 0], [5, 0], [9, 0]]);
@@ -210,7 +210,7 @@ test('a stamp lands on exactly the cells its preview shows: centred, turned and 
   for (const name of Object.keys(LIFE_STAMPS).filter(n => LIFE_STAMPS[n].cells)) {
     for (let facing = 0; facing < 4; facing++) {
       engine.tick({ inputs: [{ ...idle, op: ops.clear }, idle] });
-      engine.tick({ inputs: [idle, input(stampInput(name, 40, 20, facing, W, H))] });
+      engine.tick({ inputs: [idle, input(/** @type {any} */ (stampInput(name, 40, 20, facing, W, H)))] });
       assert.deepEqual(cellsOf(engine, W), sorted(stampCells(name, 40, 20, facing, W, H)), name + ' facing ' + facing);
     }
   }

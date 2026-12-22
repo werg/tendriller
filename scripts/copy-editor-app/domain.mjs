@@ -142,14 +142,14 @@ export const topics = Object.freeze({
   }),
 });
 
-const copyKey = { type: 'string', minLength: 1, maxLength: 160 };
-const copyText = { type: 'string', maxLength: 4000 };
-const editItem = {
+const copyKey = /** @type {const} */ ({ type: 'string', minLength: 1, maxLength: 160 });
+const copyText = /** @type {const} */ ({ type: 'string', maxLength: 4000 });
+const editItem = /** @type {const} */ ({
   type: 'object',
   properties: { key: copyKey, before: copyText, after: copyText },
   required: ['key', 'before', 'after'],
   additionalProperties: false,
-};
+});
 
 /** Derives current pending copy edits, submitted-but-unapplied edits, and batches from one coherent Chronolog snapshot. */
 export async function deriveCopyState(view) {

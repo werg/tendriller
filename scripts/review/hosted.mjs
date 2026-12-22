@@ -19,7 +19,7 @@ export const readHostedGrants = page => page.evaluate(async () => {
  * The page's connector enrolls a fresh hosted key, grants it membership and wraps the current epoch keys to the grant;
  * nothing connects without this click, and other grants on the same account are left untouched.
  */
-export async function connectHostedReview({ page, grantId, handle, step = () => {}, timeoutMs = 60000 }) {
+export async function connectHostedReview({ page, grantId, handle, step = /** @type {(label: string) => void} */ (() => {}), timeoutMs = 60000 }) {
   step('open-agent-options');
   await page.getByRole('button', { name: 'Page options' }).click();
   await page.getByRole('button', { name: /Agents & MCP/ }).click();

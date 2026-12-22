@@ -1,8 +1,8 @@
-import assert from 'node:assert/strict';
 import { readFileSync, copyFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 
 /** Enumerated public consumer sources only; never copy private device stores or generated application data. */
+/** @type {[string, string][]} */
 export const REVIEW_FIXTURE_FILES = [
   ['review-app.mjs', 'plugin/review-app.mjs'],
   ['review-domain.mjs', 'plugin/review-domain.mjs'],

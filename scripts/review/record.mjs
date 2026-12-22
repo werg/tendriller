@@ -25,13 +25,13 @@ export async function recordReview({ project, accessPath, output, composition, v
   assert.equal(cases.positive.length, 6, 'Update the qualification when packaged cases change');
   assert.equal(cases.negative.length, 3, 'Update the qualification when packaged cases change');
   mkdirSync(output, { recursive: true, mode: 0o700 });
-  const report = { passed: false, client: 'Codex app-server MCP', codex: execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim(),
+  const report = /** @type {any} */ ({ passed: false, client: 'Codex app-server MCP', codex: execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim(),
     agentBehaviorEvaluated: false, chatgptWebVerified: false, usesModelTokens: false,
     ...reviewProvenance(composition, readiness), browserApplicationPeerQualified: false, firstAppKitQualified: false,
     nativeParticipant: 'optional; admitted from its signed host grant by the online browser owner; not required for browser reads or writes',
     hostedParticipant: 'owner opt-in for this OAuth grant; its own enrolled key with epoch keys wrapped to the grant',
     denialScope: 'Unlisted application ID rejected; no live second-account fixture is provisioned by this runner',
-    origin: access.origin, applicationId: handle.application.id, cases: [], checks: [] };
+    origin: access.origin, applicationId: handle.application.id, cases: [], checks: [] });
   let client, check = 'mcp-discovery', mcpCode;
   const recorded = [];
   const present = async (title, prompt, observation) => {

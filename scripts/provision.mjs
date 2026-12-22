@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { assetRouting, observability } from './deployment-defaults.mjs';
 
-export function deploymentPlan(stage, { name, fresh = false } = {}, env = process.env, current = {}) {
+export function deploymentPlan(stage, /** @type {{ name?: string, fresh?: boolean }} */ { name, fresh = false } = {}, env = process.env, current = {}) {
   if (stage !== 'production' && stage !== 'staging') throw Error('Pass production or staging');
   const defaultName = `tendriller-${stage}`, worker = name ?? defaultName;
   if (!/^[a-z][a-z0-9-]{1,52}[a-z0-9]$/.test(worker)) throw Error('Deployment name must be 3–54 lowercase letters, digits or hyphens, beginning with a letter and ending with a letter or digit.');

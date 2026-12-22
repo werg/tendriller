@@ -19,6 +19,7 @@ const judge = (over = {}) => verdict({ exit: 0, tap: tap(), declared: 1, scenari
 
 test('a variant passes only when every declared test passed, cleanly, in the scenario it names', () => {
   assert.deepEqual(judge(), { ok: true, reason: '1 of 1 declared tests passed' });
+  /** @type {Record<string, [any, RegExp]>} */
   const refused = {
     'a run killed by a signal': [{ signal: 'SIGKILL', exit: null }, /killed by SIGKILL/u],
     'a test file that declares no test': [{ declared: 0 }, /declares no test/u],
@@ -53,7 +54,7 @@ test("node:test's TAP output is read for its summary and the tests that passed",
   };
   const clean = run("test('first', () => {});\ntest('second: with a colon', () => {});");
   assert.deepEqual(clean, { tests: 2, pass: 2, fail: 0, cancelled: 0, skipped: 0, todo: 0, passed: ['first', 'second: with a colon'] });
-  const mixed = run("test('ok', () => {});\ntest('later', { skip: true }, () => {});\ntest('wip', { todo: true }, () => {});\ntest('bad', () => { throw new Error('no'); });");
+  const mixed = /** @type {any} */ (run("test('ok', () => {});\ntest('later', { skip: true }, () => {});\ntest('wip', { todo: true }, () => {});\ntest('bad', () => { throw new Error('no'); });"));
   assert.equal(mixed.fail, 1);
   assert.equal(mixed.skipped, 1);
   assert.equal(mixed.todo, 1);
@@ -151,7 +152,7 @@ test('a variant is run for real: a clean fixture passes; a skipped, failing or e
   };
   const clean = await run('clean', "test('the scenario', () => { if (process.env.DESKTOP_FIXTURE !== '1' || process.env.DESKTOP_STRAY) throw new Error('the environment'); });", 'the scenario');
   assert.equal(clean.ok, true, clean.reason);
-  assert.equal(clean.tap.pass, 1);
+  assert.equal(/** @type {any} */ (clean.tap).pass, 1);
 
   const skipped = await run('skipped', "test('the scenario', () => {});\ntest('later', { skip: true }, () => {});", 'the scenario');
   assert.equal(skipped.ok, false);

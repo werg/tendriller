@@ -46,7 +46,7 @@ test('a fork this device showed and the service then refused is told once, with 
   const doc = fakeDocument();
   const button = doc.node('button'), count = doc.node('b'), list = doc.node('ul');
   const toasts = [];
-  mountRefusals({ log, button, count, list, doc, toast: (message, options) => toasts.push({ message, options }) });
+  mountRefusals({ log, button, count, list, doc: /** @type {any} */ (doc), toast: (message, options) => toasts.push({ message, options }) });
   assert.equal(button.hidden, true, 'no refusal, no tray entry');
 
   const op = await followed.submit(forkSubmission);
@@ -163,7 +163,7 @@ test('the tray counter says what it counts, and Clear empties it without a toast
   const button = { ...doc.node('button'), popoverTargetElement: pop, setAttribute(name, value) { attrs[name] = value; } };
   const count = doc.node('b'), list = doc.node('ul'), clear = doc.node('button');
   const toasts = [];
-  mountRefusals({ log, button, count, list, clear, doc, toast: message => toasts.push(message) });
+  mountRefusals({ log, button, count, list, clear, doc: /** @type {any} */ (doc), toast: message => toasts.push(message) });
   log.add({ id: 'op-1', label: 'Open “Files”', title: 'Refused.', next: '', code: 'UNAUTHORIZED' });
   assert.equal(button.hidden, false);
   assert.equal(attrs['aria-label'], '1 change refused: show which and why');

@@ -18,7 +18,7 @@ const page = (commands, next, more = false) => ({ commands, next, more });
 const quiet = signal => new Promise(resolve => { signal.addEventListener('abort', resolve, { once: true }); if (signal.aborted) resolve(); });
 
 /** A history over `log` (`{ t, factId, final }`), paging by place like Chronolog's: final commands, then provisional ones. */
-const fakeHistory = (log, calls = []) => async ({ final = false, cursor, limit = 50, ...rest } = {}) => {
+const fakeHistory = (log, calls = []) => async (/** @type {any} */ { final = false, cursor, limit = 50, ...rest } = {}) => {
   calls.push({ final, ...rest });
   const place = c => `${String(c.t).padStart(9, '0')}:${c.factId}`;
   const after = cursor ?? '';
@@ -70,8 +70,8 @@ test('failed output keeps the cursor of the last page delivered', async () => {
   const session = { revision, async *changes({ signal }) { await quiet(signal); },
     history: fakeHistory([{ t: 1, factId: 'a', final: true }, { t: 2, factId: 'b', final: true }]) };
   const delivered = [];
-  await assert.rejects(watchSession({ session }, value => { delivered.push(value.cursor); if (delivered.length === 2) throw failure; }, { events: true, limit: 1 }), error => {
-    assert.equal(error, failure);
+  await assert.rejects(watchSession({ session }, value => { delivered.push(value.cursor); if (delivered.length === 2) throw failure; }, { events: true, limit: 1 }), (/** @type {any} */ error) => {
+    assert.equal(error, /** @type {any} */ (failure));
     assert.equal(error.watch.cursor, delivered[0]);
     return true;
   });
@@ -81,7 +81,7 @@ test('a read failure is a failure even when cancellation arrives meanwhile; canc
   const stop = new AbortController(), failure = Object.assign(Error('CURSOR_INVALID'), { code: 'LOG_HISTORY_CURSOR_INVALID' });
   const failing = { revision, async *changes({ signal }) { await quiet(signal); },
     async history() { stop.abort(Object.assign(Error('Invocation timed out'), { code: 'invocation_timeout' })); throw failure; } };
-  await assert.rejects(watchSession({ session: failing }, () => {}, { signal: stop.signal, events: true }), error => error === failure && error.watch.cursor === null);
+  await assert.rejects(watchSession({ session: failing }, () => {}, { signal: stop.signal, events: true }), (/** @type {any} */ error) => error === failure && error.watch.cursor === null);
   const later = new AbortController();
   const cancelled = { revision, async *changes({ signal }) { await quiet(signal); },
     async history() { later.abort(Object.assign(Error('Invocation timed out'), { code: 'invocation_timeout' })); const error = Error('aborted'); error.name = 'AbortError'; throw error; } };
@@ -90,7 +90,7 @@ test('a read failure is a failure even when cancellation arrives meanwhile; canc
 
 test('change watches preserve their output and reject an unexplained stream end', async () => {
   const output = [];
-  await assert.rejects(watchSession({ session: { async *changes() { yield change; } } }, value => output.push(value)), error => {
+  await assert.rejects(watchSession({ session: { async *changes() { yield change; } } }, value => output.push(value)), (/** @type {any} */ error) => {
     assert.equal(error.code, 'SESSION_WATCH_ENDED');
     assert.deepEqual(error.watch, { mode: 'changes', cursor: null, revision });
     return true;
@@ -102,7 +102,7 @@ test('owner termination retains the exact cause without reporting normal complet
   const owner = new AbortController();
   const cause = Object.assign(Error('binding was revoked'), { code: 'SUPERVISOR_BINDING_REVOKED', status: 403 });
   const session = { signal: owner.signal, async *changes() { yield change; owner.abort(cause); } };
-  await assert.rejects(watchSession({ mode: 'attach', session }, () => {}), error => {
+  await assert.rejects(watchSession({ mode: 'attach', session }, () => {}), (/** @type {any} */ error) => {
     assert.equal(error.code, cause.code); assert.equal(error.status, 403);
     assert.match(error.message, /Owner connection lost: binding was revoked/);
     assert.equal(error.watch.revision, revision);
@@ -113,7 +113,7 @@ test('owner termination retains the exact cause without reporting normal complet
 test('watch CLI rejects event options without event mode before importing a bootstrap', async () => {
   for (const flags of [['--cursor', 'old'], ['--topics', '[]'], ['--limit', '2'], ['--events', '--limit', '0'], ['--events', '--topics', '{}']]) {
     await assert.rejects(run(process.execPath, [cli, '--fixture', 'missing.mjs', 'watch', '--page', 'fixture', ...flags]),
-      error => error.code === 64 && !error.stderr.includes('ERR_MODULE_NOT_FOUND'));
+      (/** @type {any} */ error) => error.code === 64 && !error.stderr.includes('ERR_MODULE_NOT_FOUND'));
   }
 });
 
@@ -135,7 +135,7 @@ export async function attach({signal}) {
   } });
   assert.deepEqual(result.stdout.trim().split('\n').map(line => JSON.parse(line).kind), ['status', 'materialized']);
   for (const [env, code] of [[{ FIXTURE_END: '1' }, 'SESSION_WATCH_ENDED'], [{ FIXTURE_CLEANUP_FAIL: '1' }, 'CLEANUP_FAILED']]) {
-    await assert.rejects(run(process.execPath, args, { env: { ...process.env, ...env } }), error => {
+    await assert.rejects(run(process.execPath, args, { env: { ...process.env, .../** @type {any} */ (env) } }), (/** @type {any} */ error) => {
       const result = JSON.parse(error.stderr);
       return error.code === 1 && result.error.code === code && result.watch.revision.digest === revision.digest;
     });

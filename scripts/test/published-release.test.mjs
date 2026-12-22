@@ -29,7 +29,7 @@ function fixture() {
   const manifest = { format: 'tendriller-core-release', version, contract: 3, source_commit: source,
     source_tree: tree, runtime, composition: { id: composition.id, file: 'composition.json' },
     first_app: firstApp,
-    artifacts: [...components, artifact('composition', 'composition.json', json(composition)),
+    artifacts: [...components, artifact('composition', 'composition.json', /** @type {any} */ (json(composition))),
       artifact('first-app', `tendriller-first-app-${version}.tgz`),
       artifact('core-provenance', 'provenance.json'), artifact('tools-provenance', 'tools-manifest.json'), artifact('plugin', 'tendriller-chatgpt-plugin.zip')] };
   const expected = { sourceCommit: source, coreRelease: version, runtimeId: runtime,
@@ -96,13 +96,13 @@ test('a published manifest with a missing kit or companion cannot pass', async t
 });
 
 test('source, version, runtime and composition must match expected artifact-job identity', async t => {
-  for (const [name, change] of [
+  for (const [name, change] of /** @type {[string, (manifest: any) => void][]} */ ([
     ['source', manifest => { manifest.source_commit = 'e'.repeat(40); }],
     ['version', manifest => { manifest.version = '1.2.2'; }],
     ['runtime', manifest => { manifest.runtime = 'e'.repeat(64); }],
     ['composition', manifest => { manifest.composition.id = 'e'.repeat(64); }],
-  ]) await t.test(name, async () => {
-    const f = fixture(); change(f.manifest); f.saveManifest();
+  ])) await t.test(name, async () => {
+    const /** @type {any} */ f = fixture(); change(f.manifest); f.saveManifest();
     await assert.rejects(f.check(), { code: 'release_identity_mismatch' });
   });
 });
@@ -258,7 +258,7 @@ test('numeric browser/Node timeout codes retain a scoped release download error'
   for (const fetcher of [async () => { throw failure(); },
     async () => new Response(new ReadableStream({ start(controller) { controller.error(failure()); } }))]) {
     await assert.rejects(readPublishedManifest('a'.repeat(40), { fetcher }),
-      error => error.code === 'release_download_failed' && !error.message.includes('private transport diagnostic'));
+      (/** @type {any} */ error) => error.code === 'release_download_failed' && !error.message.includes('private transport diagnostic'));
   }
 });
 

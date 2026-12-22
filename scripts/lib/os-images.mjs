@@ -29,7 +29,7 @@ const KIT_CONTENT_MODULE = new URL('../../docs/tutorial/shared/helpers/kit-conte
  * input), and the roots of the builds its packages pin (`builds`; none from a wasm-os that names
  * none).
  */
-export async function osImage({ exceptions } = {}) {
+export async function osImage(/** @type {{ exceptions?: string }} */ { exceptions } = {}) {
   const os = await import(pathToFileURL(join(resolveWasmOsDir(), 'src/os.mjs')).href);
   if (typeof os.osImageRoot !== 'function') return null;
   const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');

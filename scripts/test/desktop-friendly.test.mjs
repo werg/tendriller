@@ -91,14 +91,14 @@ test('command not found is printed immediately: sync hints attach without callin
     canInstall: () => true,
   };
   // Typo and semantic hints attach synchronously in a single append without calling wheels().
-  for (const [cmd, expected] of [
+  for (const [cmd, expected] of /** @type {[string, RegExp][]} */ ([
     ['pyhton', /Did you mean python\?/u],
     ['vim', /Use nano <file>.*File Explorer/u],
     ['apt', /npm install <pkg>, pip install <pkg> or cargo add <crate>/u],
     ['htop', /Process Manager/u],
     ['sudo', /without sudo/u],
     ['man', /--help.*help/u],
-  ]) {
+  ])) {
     const appended = [];
     friendlyTerminal({ command: cmd, text: `sh: ${cmd}: command not found\n`, error: true }, b => appended.push(b), trackingContext);
     assert.equal(appended.length, 1, `${cmd} appends synchronously in one block`);
@@ -255,7 +255,7 @@ test('429 do_daily_quota_exceeded is non-transient on boot and translates into p
   assert.match(friendlyError(quotaErr).title, /Daily page service quota reached/u);
   const res429 = new Response(JSON.stringify({ error: { code: 'do_daily_quota_exceeded', message: 'Daily page service quota reached.' } }), { status: 429, headers: { 'Content-Type': 'application/json' } });
   await assert.rejects(fetchBootResponse('https://example.test/config', {}, { fetch: async () => res429 }),
-    err => err.code === 'do_daily_quota_exceeded' && err.transient === false && err.status === 429);
+    (/** @type {any} */ err) => err.code === 'do_daily_quota_exceeded' && err.transient === false && err.status === 429);
 });
 
 test('shared @tendriller/core/limits classifies hard quotas vs burst limits and parses 80%/95% warning headers', async () => {

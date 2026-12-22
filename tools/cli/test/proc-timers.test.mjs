@@ -33,8 +33,8 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'acce
       return { materialized: async () => ({ outcome }) };
     },
   };
-  const watcher = createProcessTimers({ pageId: 'page', config, app, report: r => reports.push(r),
-    request: async (path, { method, body }) => calls.push([path, method, body]) });
+  const watcher = createProcessTimers(/** @type {any} */ ({ pageId: 'page', config, app, report: r => reports.push(r),
+    request: async (path, { method, body }) => calls.push([path, method, body]) }));
   return { watcher, writes, calls, rows, reports, row, state, advance: at => { now = at; }, syncs: () => syncs, listener: () => listener };
 }
 
@@ -163,15 +163,15 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   await app.sync();
   assert.equal((await started.materialized()).outcome, 'accepted');
   const get = () => app.query(topic, { query: 'get', arguments: { pid: 'bot' } });
-  assert.equal((await get()).status, 'waiting');
+  assert.equal(/** @type {any} */ ((await get())).status, 'waiting');
   const reports = [], alarms = [];
-  const timers = createProcessTimers({ app, config: 'page:procs:bot', pageId: 'page',
-    report: r => reports.push(r), request: async (_path, { body }) => alarms.push(body.nextDeadlineMs) });
+  const timers = createProcessTimers(/** @type {any} */ ({ app, config: 'page:procs:bot', pageId: 'page',
+    report: r => reports.push(r), request: async (_path, { body }) => alarms.push(body.nextDeadlineMs) }));
   try {
     await timers.ready;
     await timers.wake();
     assert.deepEqual(reports, []);
-    assert.equal((await get()).status, 'exited');
+    assert.equal(/** @type {any} */ ((await get())).status, 'exited');
     assert.equal(alarms.at(-1), null);
   } finally { timers.close(); }
 });

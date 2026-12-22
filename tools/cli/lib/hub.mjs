@@ -250,7 +250,7 @@ export function collectMachineMetrics(runnerId) {
   };
 }
 
-async function withHub(workspace, slug, run, { signal, timeoutMs, autoStart } = {}) {
+async function withHub(workspace, slug, run, /** @type {{ signal?: AbortSignal, timeoutMs?: number, autoStart?: boolean }} */ { signal, timeoutMs, autoStart } = {}) {
   const { createProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs'));
   const attachSignal = timeoutMs !== undefined
     ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])])
@@ -260,7 +260,7 @@ async function withHub(workspace, slug, run, { signal, timeoutMs, autoStart } = 
   finally { await owned.detach().catch(() => {}); }
 }
 
-async function attachHubSoon(workspace, slug, run, { signal, waitMs = 20_000, autoStart } = {}) {
+async function attachHubSoon(workspace, slug, run, /** @type {{ signal?: AbortSignal, waitMs?: number, autoStart?: boolean }} */ { signal, waitMs = 20_000, autoStart } = {}) {
   const deadline = Date.now() + waitMs;
   for (;;) {
     try { return await withHub(workspace, slug, run, { signal, autoStart }); }
@@ -337,7 +337,7 @@ async function linkConfiguredSiblingRepos(repoDir, hubConfig) {
   return { linked, skipped };
 }
 
-async function seedHubBootstrap(workspace, hub, session, { repoDir, title, description, hubConfig, onlyMissingProject = false, signal } = {}) {
+async function seedHubBootstrap(workspace, hub, session, /** @type {{ repoDir?: string, title?: string, description?: string, hubConfig?: any, onlyMissingProject?: boolean, signal?: AbortSignal }} */ { repoDir, title, description, hubConfig, onlyMissingProject = false, signal } = {}) {
   const view = await hub.view();
   if (!onlyMissingProject || !view.project) {
     await hub.project({ name: title, description, primaryRepo: hubConfig.repos[0]?.id });
@@ -702,13 +702,13 @@ async function joinHub(workspace, flags, signal) {
 }
 
 /** Fetch pending hub chat messages addressed to `handle` (used by universal harness hooks). */
-export async function pendingHubMessages(workspace, { slug, handle, channel, signal } = {}) {
+export async function pendingHubMessages(workspace, /** @type {{ slug?: string, handle?: string, channel?: string, signal?: AbortSignal }} */ { slug, handle, channel, signal } = {}) {
   const rooms = ['main', 'agents', ...(channel && channel !== 'main' && channel !== 'agents' ? [channel] : [])];
   return withHub(workspace, slug, hub => hub.chat.inbox({ ...(handle ? { selfHandle: handle } : {}), rooms }), { signal, timeoutMs: 4000 });
 }
 
 /** Mark a hub-only session ended, mark its local session record ended, and release leases. */
-export async function endHubSessionRecord(workspace, { slug, sessionId, handle, recordId, summary = 'Session ended', signal } = {}) {
+export async function endHubSessionRecord(workspace, /** @type {{ slug?: string, sessionId?: string, handle?: string, recordId?: string, summary?: string, signal?: AbortSignal }} */ { slug, sessionId, handle, recordId, summary = 'Session ended', signal } = {}) {
   let result = { ended: false, reason: 'session_not_found' };
   try {
     result = await withHub(workspace, slug, async hub => {
@@ -951,7 +951,7 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
   }
 }
 
-export async function hubCommand(workspace, args, flags, { signal } = {}) {
+export async function hubCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const [action, ...rest] = args;
   if (action === 'init') return initHub(workspace, flags, signal);
   if (action === 'connect') return connectHub(workspace, rest[0], flags, signal);
@@ -1344,7 +1344,7 @@ export async function hubCommand(workspace, args, flags, { signal } = {}) {
         basePath: flags.path ?? '/',
         allowReaders: Boolean(flags['allow-readers']),
         cmd: flags.cmd ?? null,
-        cwd: repoRoot,
+        cwd: resolve(flags.repo ?? process.cwd()),
         handle,
         sessionId: sid ?? null,
         machineId: runner.id,

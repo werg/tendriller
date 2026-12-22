@@ -137,7 +137,7 @@ export const SOURCE_TOOLS = Object.freeze([
       dryRunReducerPath: { type: 'string', minLength: 1, maxLength: 4096 },
       operationId,
     }, ['patch', 'message', 'operationId']),
-    async run(repo, args, { author, dryRunReducer } = {}) {
+    async run(repo, args, /** @type {{ author?: any, dryRunReducer?: any }} */ { author, dryRunReducer } = {}) {
       if (!Object.keys(args.patch).length) throw fail('invalid_arguments', 'patch needs at least one path.');
       if (args.dryRunReducerPath) {
         if (typeof dryRunReducer !== 'function') throw fail('dry_run_unavailable', 'Reducer dry runs are not available here.');

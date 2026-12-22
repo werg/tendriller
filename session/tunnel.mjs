@@ -66,18 +66,6 @@ function combineSignals(...signals) {
   return AbortSignal.any(list);
 }
 
-function bytesToBase64(bytes) {
-  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? 0);
-  if (!arr.byteLength) return '';
-  if (typeof Buffer !== 'undefined') return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength).toString('base64');
-  let binary = '';
-  const step = 0x8000;
-  for (let i = 0; i < arr.length; i += step) {
-    binary += String.fromCharCode(...arr.subarray(i, i + step));
-  }
-  return btoa(binary);
-}
-
 function base64ToBytes(b64) {
   if (!b64) return new Uint8Array(0);
   if (typeof Buffer !== 'undefined') {
@@ -130,7 +118,7 @@ export function decodeTunnelBinaryFrame(raw) {
  * Validate and normalize a local loopback target (`127.0.0.1`, `::1`, or `localhost` + port).
  * Refuses non-loopback hosts, wildcard binds (`0.0.0.0`), and invalid ports to prevent SSRF.
  */
-export function assertLoopbackTarget({ host = '127.0.0.1', port, protocol = 'http' } = {}) {
+export function assertLoopbackTarget(/** @type {{ host?: string, port?: any, protocol?: string }} */ { host = '127.0.0.1', port, protocol = 'http' } = {}) {
   const cleanHost = String(host ?? '127.0.0.1').trim().toLowerCase();
   if (!LOOPBACK_HOSTS.has(cleanHost)) {
     throw fail('TUNNEL_TARGET_NOT_LOOPBACK', `Tunnel target host must be loopback (127.0.0.1, ::1, or localhost); got "${host}".`);
@@ -306,7 +294,7 @@ function relayEndpoint(session, tunnelId) {
   };
 }
 
-async function sendSignalReliable(session, topic, payload, { ttlMs = 20_000, signal } = {}) {
+async function sendSignalReliable(session, topic, payload, /** @type {{ ttlMs?: number, signal?: AbortSignal }} */ { ttlMs = 20_000, signal } = {}) {
   for (let attempt = 0; attempt < 5; attempt++) {
     signal?.throwIfAborted?.();
     try {
@@ -314,7 +302,7 @@ async function sendSignalReliable(session, topic, payload, { ttlMs = 20_000, sig
       return;
     } catch (err) {
       if (!TRANSIENT_SIGNAL_ERRORS.has(err?.code) || attempt === 4) throw err;
-      await new Promise((resolve, reject) => {
+      await new Promise((/** @type {(value?: any) => void} */ resolve, reject) => {
         const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, 150 * (attempt + 1));
         const onAbort = () => { clearTimeout(timer); reject(signal.reason); };
         signal?.addEventListener('abort', onAbort, { once: true });
@@ -327,7 +315,7 @@ async function sendSignalReliable(session, topic, payload, { ttlMs = 20_000, sig
  * Host side: expose a local loopback HTTP + WebSocket server (`127.0.0.1:<port>`) over an
  * authenticated E2EE Chronolog session.
  */
-export function serveLocalTunnel(session, {
+export function serveLocalTunnel(session, /** @type {{ tunnelId?: string, port?: any, host?: string, protocol?: string, title?: string, basePath?: string, allowReaders?: boolean, authorHeader?: any, handle?: any, sessionId?: any, machineId?: any, hostname?: any, maxRequestBytes?: any, maxResponseBytes?: any, requestTimeoutMs?: any, announceIntervalMs?: number, announceTtlMs?: number, fetchImpl?: any, WebSocketImpl?: any, signal?: AbortSignal, onRequest?: any }} */ {
   tunnelId = 'dev',
   port,
   host = '127.0.0.1',
@@ -681,7 +669,7 @@ export function serveLocalTunnel(session, {
 /**
  * Browser / remote client side: issue HTTP requests and open WebSockets over an E2EE Chronolog tunnel.
  */
-export function createTunnelClient(session, {
+export function createTunnelClient(session, /** @type {{ tunnelId?: string, peer?: any, relayKey?: any, timeoutMs?: number, signal?: AbortSignal }} */ {
   tunnelId = 'dev',
   peer = null,
   relayKey = null,
@@ -798,7 +786,7 @@ export function createTunnelClient(session, {
     }
   })().catch(() => {});
 
-  const fetchTunneled = async ({ method = 'GET', path = '/', headers = [], body = null, signal: reqSignal } = {}) => {
+  const fetchTunneled = async (/** @type {{ method?: string, path?: string, headers?: any, body?: any, signal?: AbortSignal }} */ { method = 'GET', path = '/', headers = [], body = null, signal: reqSignal } = {}) => {
     const cleanPath = sanitizeTunnelPath(path);
     const reqId = `r-${++requestCount}-${crypto.randomUUID().slice(0, 8)}`;
     const bodyBytes = body instanceof Uint8Array
@@ -922,7 +910,7 @@ export function createTunnelClient(session, {
 /**
  * Watch currently online E2EE tunnels announced on a session with honest TTL auto-expiry.
  */
-export function watchTunnels(session, { onChange, signal, tunnelId = null, peer: requestedPeer = null } = {}) {
+export function watchTunnels(session, /** @type {{ onChange?: any, signal?: AbortSignal, tunnelId?: any, peer?: any }} */ { onChange, signal, tunnelId = null, peer: requestedPeer = null } = {}) {
   if (!session?.signals) throw fail('TUNNEL_SESSION_REQUIRED', 'watchTunnels requires a Chronolog session with signals.');
   const stop = new AbortController();
   const lifetime = combineSignals(stop.signal, session.signal, signal);

@@ -54,7 +54,7 @@ export async function nativeGrid(appName, out, size, send, transact) {
       if (reset) term.reset();
       const {cols,rows}=size();
       if (term.cols!==cols || term.rows!==rows) term.resize(cols,rows);
-      if (bytes) await new Promise(resolve=>term.write(bytes,resolve));
+      if (bytes) await new Promise((/** @type {(value?: unknown) => void} */ resolve)=>term.write(bytes,()=>resolve()));
     },
     rendered() { exit.rendered(); show(); },
     predict(data) {

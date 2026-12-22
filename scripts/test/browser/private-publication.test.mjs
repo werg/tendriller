@@ -229,7 +229,7 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   const privMeta = await tab.evaluate(() => ({
     branch: window.__TENDRIL_PRIVATE__?.branch,
     group: window.__TENDRIL_PRIVATE__?.group,
-    available: window.__TENDRIL_PRIVATE__?.available?.map(b => b.branch).sort(),
+    available: /** @type {any} */ (window.__TENDRIL_PRIVATE__?.available)?.map(b => b.branch).sort(),
   }));
   assert.equal(privMeta.branch, 'secret-ops');
   assert.equal(privMeta.group, 'default');

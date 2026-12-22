@@ -10,7 +10,7 @@ function fakeLog() {
     get firstElementChild() { const [first] = this.children; return first && { remove: () => this.children.shift() }; } };
   const doc = { createElement: tag => ({ tag, textContent: '' }) };
   const timers = [];
-  const say = createOutputAnnouncer(log, doc, { schedule: fn => timers.push(fn) });
+  const say = createOutputAnnouncer(log, doc, { schedule: /** @type {any} */ (fn => timers.push(fn)) });
   const tick = () => { while (timers.length) timers.shift()(); };
   return { log, say, tick, spoken: () => log.children.map(p => p.textContent) };
 }
@@ -86,7 +86,7 @@ test('program output in blank rows is spoken; box drawing and blank rows are not
 test('the screen announcer speaks the latest screen once per batch', () => {
   const log = { children: [], append(n) { this.children.push(n); }, get firstElementChild() { return { remove: () => this.children.shift() }; } };
   const timers = [];
-  const say = createScreenAnnouncer(log, { createElement: () => ({ textContent: '' }) }, { schedule: fn => timers.push(fn) });
+  const say = createScreenAnnouncer(log, { createElement: () => ({ textContent: '' }) }, { schedule: /** @type {any} */ (fn => timers.push(fn)) });
   say(nano(['one']), 1);
   say(nano(['one', 'two']), 2);
   assert.equal(timers.length, 1);

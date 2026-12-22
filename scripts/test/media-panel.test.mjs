@@ -132,9 +132,9 @@ test('an uncertain review accepts only its original durable acknowledgment, not 
 test('capability gating inspects only camera and microphone and preserves file and typed fallbacks', async t => {
   const filters = [];
   const ui = panel(t, { prepareCommit: async () => {}, commit: async () => ({}),
-    capabilities: async filter => { filters.push(filter); return { capabilities: {
+    capabilities: /** @type {any} */ (async filter => { filters.push(filter); return { capabilities: {
       camera: { available: false, permission: 'unknown' }, microphone: { available: true, permission: 'denied' },
-    } }; },
+    } }; }),
   });
   await until(() => ui.$('#media-camera').hidden);
   assert.deepEqual(filters, [['camera', 'microphone']]);
@@ -185,7 +185,7 @@ test('voice status recovers from checking text once microphone capability is ava
 
 
 test('inference diagnostics expose only a phase and detach when the panel closes', t => {
-  const { container, controls } = panel(t, { async commit() {} });
+  const { container, controls } = panel(t, /** @type {any} */ ({ async commit() {} }));
   const samplePhase = () => container.dispatchEvent(new Event('tendril:inference-phase'));
   assert.deepEqual(container.dataset, {});
   samplePhase();

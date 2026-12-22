@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {homeInitializationPayload} from '../../contract/home-setup.mjs';
 import {requireHomeSetup} from '../../docs/tutorial/shared/helpers/home-setup.mjs';
 const personal={format:'tendriller-home-setup/v1',kind:'personal',scope:'account',pageId:'page',applicationId:'app'};
+/** @type {any} */
 const org={...personal,kind:'organization',scope:'org:test'};
 test('Home initialization names its reservation and log',()=>{
   assert.deepEqual(homeInitializationPayload(org,'root'),{pageId:'page',applicationId:'app',scope:'org:test',logId:'root'});

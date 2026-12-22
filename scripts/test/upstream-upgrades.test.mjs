@@ -16,7 +16,6 @@ import {
   createUpstreamWatcher,
   detectActivePreviewBranch,
   discardPreviewBranch,
-  fetchUpstreamDescriptor,
   inspectPreviewBranch,
   inspectUpstream,
   listRollbackTargets,
@@ -90,7 +89,7 @@ test('a pinned official manifest permits fast-forward and rejects asset tamperin
   assert.equal(inspection.status, 'fast-forward');
   assert.equal(inspection.fastForwardEligible, true);
   // The page log refuses a release (no bind capability): the upgrade fails and publishes nothing
-  await assert.rejects(applyFastForwardUpgrade({publishRelease:async()=>{throw Object.assign(Error('bind required'),{code:'publisher_required'});}},inspection,{fetcher:validFetcher}),error=>error.code==='UPSTREAM_PUBLICATION_REJECTED'&&/bind required/.test(error.message));
+  await assert.rejects(applyFastForwardUpgrade(/** @type {any} */ ({publishRelease:async()=>{throw Object.assign(Error('bind required'),{code:'publisher_required'});}}),inspection,{fetcher:validFetcher}),(/** @type {any} */ error)=>error.code==='UPSTREAM_PUBLICATION_REJECTED'&&/bind required/.test(error.message));
 
   // On the page log the host stores the files it lacks (`_tendril/log/assets`) before the release is stated
   const calls=[];
@@ -100,7 +99,7 @@ test('a pinned official manifest permits fast-forward and rejects asset tamperin
     return body.have?jsonRes({missing:body.have.slice(0,1)}):jsonRes({stored:body.assets.length});
   };
   let stated;
-  const logged=await applyFastForwardUpgrade({publishRelease:async release=>{stated={release,uploads:calls.length};}},inspection,{fetcher:logFetcher,pageBaseUrl:'https://home.example/'});
+  const logged=await applyFastForwardUpgrade(/** @type {any} */ ({publishRelease:async release=>{stated={release,uploads:calls.length};}}),inspection,{fetcher:logFetcher,pageBaseUrl:'https://home.example/'});
   assert.equal(logged.upgraded,true);
   assert.equal(calls.length,2,'one have query, one upload of the missing file');
   assert.equal(calls[1].assets.length,1);
@@ -111,16 +110,16 @@ test('a pinned official manifest permits fast-forward and rejects asset tamperin
 
   // Tampered file bytes MUST fail SHA-256 verification before publishing!
   await assert.rejects(
-    () => applyFastForwardUpgrade({}, inspection, {
+    () => applyFastForwardUpgrade(/** @type {any} */ ({}), inspection, {
       fetcher: async url => String(url).endsWith('/page.mjs') ? new Response(enc('TAMPERED!')) : validFetcher(url),
       publishPublicRelease: async () => ({ revision: 2 }),
     }),
-    err => err?.code === 'UPSTREAM_FILE_HASH_MISMATCH',
+    (/** @type {any} */ err) => err?.code === 'UPSTREAM_FILE_HASH_MISMATCH',
   );
 
   // Clean fast-forward upgrade preserves title & updates upstream baseline in configuration.json
   let publishedCtx = null;
-  const applied = await applyFastForwardUpgrade({}, inspection, {
+  const applied = await applyFastForwardUpgrade(/** @type {any} */ ({}), inspection, {
     fetcher: validFetcher,
     configuration: {
       applicationId: 'd'.repeat(64),
@@ -156,7 +155,7 @@ test('Phase 2: createUpstreamWatcher uses untrusted hints when non-Paranoid and 
   };
 
   // Paranoid watcher MUST stay in poll mode and NEVER request _tendril/upstream/hints
-  const paranoidWatcher = createUpstreamWatcher({}, {
+  const paranoidWatcher = createUpstreamWatcher(/** @type {any} */ ({}), {
     paranoid: true,
     pageBaseUrl: 'https://home-test.tendriller.site/',
     upstream: { kind: 'home-bundle', url: 'https://tendriller.dev/_tendril/home-bundle/manifest.json', bundleHash: '0'.repeat(64) },
@@ -169,7 +168,7 @@ test('Phase 2: createUpstreamWatcher uses untrusted hints when non-Paranoid and 
   paranoidWatcher.stop();
 
   // Non-Paranoid watcher pulls untrusted host hints and triggers Layer-1 verification
-  const stdWatcher = createUpstreamWatcher({}, {
+  const stdWatcher = createUpstreamWatcher(/** @type {any} */ ({}), {
     paranoid: false,
     pageBaseUrl: 'https://home-test.tendriller.site/',
     upstream: { kind: 'home-bundle', url: 'https://tendriller.dev/_tendril/home-bundle/manifest.json', bundleHash: '0'.repeat(64) },
@@ -235,7 +234,7 @@ test('Phase 3: mergeUpstreamInGit handles clean 3-way merge to upgrade-upstream 
   run(work, ['commit', '-am', 'Local edit to page.mjs']);
   run(work, ['push', 'origin', 'main']);
 
-  const conflicted = await mergeUpstreamInGit({
+  const /** @type {any} */ conflicted = await mergeUpstreamInGit({
     originGitUrl: originRepo,
     upstreamGitUrl: upstreamRepo,
     previewBranch: 'upgrade-upstream',
@@ -336,23 +335,23 @@ test('Item 3: preview branch detection, inspection, 1-click promote (with watchd
     async unpublishRelease(branch) { unpublished.push(branch); },
   };
 
-  const info = await inspectPreviewBranch(session, { branch: 'upgrade-upstream', baseBranch: 'main' });
+  const info = await inspectPreviewBranch(/** @type {any} */ (session), { branch: 'upgrade-upstream', baseBranch: 'main' });
   assert.equal(info.release.treeRoot, 'cas:sha256-' + '3'.repeat(64));
 
-  const promoted = await promotePreviewBranch(session, {
+  const promoted = await promotePreviewBranch(/** @type {any} */ (session), {
     branch: 'upgrade-upstream',
     targetBranch: 'main',
     appId: 'app-preview-1',
-    storage,
+    storage: /** @type {any} */ (storage),
   });
   assert.equal(promoted.promoted, true);
   assert.equal(promoted.treeRoot, 'cas:sha256-' + '3'.repeat(64));
   assert.equal(publishedCalls.length, 1);
   assert.equal(publishedCalls[0].branch, 'main');
-  const wd = readUpgradeWatchdog('app-preview-1', { storage });
+  const wd = readUpgradeWatchdog('app-preview-1', { storage: /** @type {any} */ (storage) });
   assert.equal(wd?.previousRelease?.treeRoot, 'cas:sha256-' + '2'.repeat(64));
 
-  const discarded = await discardPreviewBranch(session, { branch: 'upgrade-upstream' });
+  const discarded = await discardPreviewBranch(/** @type {any} */ (session), { branch: 'upgrade-upstream' });
   assert.equal(discarded.discarded, true);
   assert.deepEqual(unpublished, ['upgrade-upstream'], 'discarding withdraws the preview branch release on the log');
 });
@@ -362,25 +361,25 @@ test('Item 4: boot-failure watchdog lifecycle and its rollback baseline', async 
   const storage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: k => mem.delete(k) };
   const prevRoot = 'cas:sha256-' + '1'.repeat(64);
   const currRoot = 'cas:sha256-' + '2'.repeat(64);
-  armUpgradeWatchdog('app-wd', { previousRelease: { revision: 1, treeRoot: prevRoot, entry: 'index.html', files: [], version: 'v1' }, upgradedAtMs: 1000 }, storage);
-  assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 5000 })?.previousRelease?.treeRoot, prevRoot);
-  assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 100_000 }), null, 'watchdog expires after TTL');
-  markUpgradeHealthy('app-wd', storage);
-  assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 5000 }), null, 'healthy watchdog does not prompt recovery');
-  assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 5000, includeHealthy: true })?.previousRelease?.treeRoot, prevRoot);
+  armUpgradeWatchdog('app-wd', { previousRelease: { revision: 1, treeRoot: prevRoot, entry: 'index.html', files: [], version: 'v1' }, upgradedAtMs: 1000 }, /** @type {any} */ (storage));
+  assert.equal(readUpgradeWatchdog('app-wd', { storage: /** @type {any} */ (storage), nowMs: 5000 })?.previousRelease?.treeRoot, prevRoot);
+  assert.equal(readUpgradeWatchdog('app-wd', { storage: /** @type {any} */ (storage), nowMs: 100_000 }), null, 'watchdog expires after TTL');
+  markUpgradeHealthy('app-wd', /** @type {any} */ (storage));
+  assert.equal(readUpgradeWatchdog('app-wd', { storage: /** @type {any} */ (storage), nowMs: 5000 }), null, 'healthy watchdog does not prompt recovery');
+  assert.equal(readUpgradeWatchdog('app-wd', { storage: /** @type {any} */ (storage), nowMs: 5000, includeHealthy: true })?.previousRelease?.treeRoot, prevRoot);
 
   // The watchdog baseline is offered when the log no longer names that release
-  armUpgradeWatchdog('app-wd', { previousRelease: { revision: 1, treeRoot: prevRoot, entry: 'index.html', files: [], version: 'v1' }, upgradedAtMs: 1000 }, storage);
-  const offline = await listRollbackTargets({ async releases() { return { main: { treeRoot: currRoot, entry: 'index.html', files: {} } }; } }, { appId: 'app-wd', storage });
+  armUpgradeWatchdog('app-wd', { previousRelease: { revision: 1, treeRoot: prevRoot, entry: 'index.html', files: [], version: 'v1' }, upgradedAtMs: 1000 }, /** @type {any} */ (storage));
+  const offline = await listRollbackTargets(/** @type {any} */ ({ async releases() { return { main: { treeRoot: currRoot, entry: 'index.html', files: {} } }; } }), { appId: 'app-wd', storage: /** @type {any} */ (storage) });
   assert.deepEqual(offline.map(t => [t.treeRoot, t.fromWatchdog]), [[prevRoot, true]]);
-  clearUpgradeWatchdog('app-wd', storage);
+  clearUpgradeWatchdog('app-wd', /** @type {any} */ (storage));
 });
 
 /** A page on an in-process log service, its owner session served over a port as the page Worker serves it. */
 async function logPage(t, { content = 'public' } = {}) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics: ['notes', 'tendriller.releases'] }] });
+  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content: /** @type {any} */ (content) }, isDefaultDomain: true, topics: ['notes', 'tendriller.releases'] }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
@@ -425,7 +424,7 @@ test('rollback targets on the page log are the earlier releases of the branch, n
 
 test("rollback targets on a private page are the group's earlier private releases, which a rollback restores with their bytes", { timeout: 120_000 }, async t => {
   const group = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
-  const { app, session } = await logPage(t, { content: { group } });
+  const { app, session } = await logPage(t, { content: /** @type {any} */ ({ group }) });
   const html = value => [{ path: 'app.html', bytes: new TextEncoder().encode(value), type: 'text/html' }];
   const first = await session.extensions.call('privatePub.publish', [{ files: html('<title>First</title>'), entry: 'app.html' }]);
   const second = await session.extensions.call('privatePub.publish', [{ files: html('<title>Second</title>'), entry: 'app.html' }]);
@@ -454,7 +453,7 @@ test('Item 6: the upstream watcher wakes on explicit hints and subscribes to no 
   const upstream = { url: 'https://tpl.tendriller.site/', logId: 'c'.repeat(64), baseReleaseRev: 1, baseTreeRoot: `cas:sha256-${'1'.repeat(64)}` };
   for (const paranoid of [false, true]) {
     const states = [];
-    const watcher = createUpstreamWatcher(mockSession, { upstream, paranoid, autoWatch: false, fetcher, onState: s => states.push(s) });
+    const watcher = createUpstreamWatcher(/** @type {any} */ (mockSession), { upstream, paranoid, autoWatch: false, fetcher, onState: s => states.push(s) });
     await watcher.checkNow();
     // The stub answers no page log: reading the upstream's release fails, and says so
     assert.equal(watcher.snapshot()?.phase, 'error', 'an upstream page whose log cannot be read is an error');
@@ -485,11 +484,11 @@ test('a manifest digest the person pinned verifies an upstream for fast-forward,
   const configuration = { applicationId: 'd'.repeat(64), serviceOrigin: 'https://tendriller.dev', params: { title: 'My Home', scope: 'account', upstream } };
   const options = { upstream, configuration, serviceOrigin: 'https://tendriller.dev', fetcher };
 
-  const verified = await verifyPinnedUpstream(null, { ...options, pin: manifestHash });
+  const verified = await verifyPinnedUpstream(null, /** @type {any} */ ({ ...options, pin: manifestHash }));
   assert.equal(verified.status, 'fast-forward');
   assert.equal(verified.fastForwardEligible, true);
 
-  await assert.rejects(verifyPinnedUpstream(null, { ...options, pin: 'f'.repeat(64) }), /does not match the independently pinned artifact hash/u, 'a digest that is not the manifest\'s does not verify, and says why');
+  await assert.rejects(verifyPinnedUpstream(null, /** @type {any} */ ({ ...options, pin: 'f'.repeat(64) })), /does not match the independently pinned artifact hash/u, 'a digest that is not the manifest\'s does not verify, and says why');
 });
 
 test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', () => {
@@ -525,13 +524,13 @@ test('official creation arguments pass the real executable flag gate',()=>{
 
 test('restore states the release on the page log only while the host still holds its files',async()=>{
   const target={treeRoot:'cas:sha256-'+ 'a'.repeat(64),entry:'index.html',files:[{path:'index.html',hash:'c'.repeat(64),size:3,type:'text/html'}]};
-  await assert.rejects(rollbackToRelease({publishRelease:async()=>{throw Error('bind required');}},target),error=>error.code==='UPSTREAM_PUBLICATION_REJECTED');
+  await assert.rejects(rollbackToRelease(/** @type {any} */ ({publishRelease:async()=>{throw Error('bind required');}}),/** @type {any} */ (target)),(/** @type {any} */ error)=>error.code==='UPSTREAM_PUBLICATION_REJECTED');
   let stated=null;
   const session={publishRelease:async release=>{stated=release;}};
-  await assert.rejects(rollbackToRelease(session,target,{pageBaseUrl:'https://page.example/',fetcher:async()=>jsonRes({missing:['c'.repeat(64)]})}),error=>error.code==='UPSTREAM_ROLLBACK_FILES_MISSING');
+  await assert.rejects(rollbackToRelease(/** @type {any} */ (session),/** @type {any} */ (target),{pageBaseUrl:'https://page.example/',fetcher:async()=>jsonRes({missing:['c'.repeat(64)]})}),(/** @type {any} */ error)=>error.code==='UPSTREAM_ROLLBACK_FILES_MISSING');
   assert.equal(stated,null);
-  await assert.rejects(rollbackToRelease(session,target,{pageBaseUrl:'https://page.example/',fetcher:async()=>new Response('unavailable',{status:503})}),error=>error.code==='UPSTREAM_HOST_PUBLISH_FAILED');
-  const restored=await rollbackToRelease(session,target,{pageBaseUrl:'https://page.example/',fetcher:async()=>jsonRes({missing:[]})});
+  await assert.rejects(rollbackToRelease(/** @type {any} */ (session),/** @type {any} */ (target),{pageBaseUrl:'https://page.example/',fetcher:async()=>new Response('unavailable',{status:503})}),(/** @type {any} */ error)=>error.code==='UPSTREAM_HOST_PUBLISH_FAILED');
+  const restored=await rollbackToRelease(/** @type {any} */ (session),/** @type {any} */ (target),{pageBaseUrl:'https://page.example/',fetcher:async()=>jsonRes({missing:[]})});
   assert.equal(restored.rolledBack,true);
   assert.deepEqual(stated,{branch:'main',entry:'index.html',treeRoot:target.treeRoot,files:{'index.html':{hash:'c'.repeat(64),size:3,type:'text/html'}}});
 });

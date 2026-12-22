@@ -7,7 +7,7 @@ import test from 'node:test';
 import { countingFetch, lazyCounters } from '../../docs/tutorial/shared/helpers/lazy-counters.mjs';
 import { previewOfWrite, sessionPreviews, showPreview } from '../../docs/tutorial/shared/helpers/previews.mjs';
 import { PREVIEW_BUDGETS, overBudget, spent } from './lazy-budgets.mjs';
-import { pageClient, pageLogHost } from './page-log-fixture.mjs';
+import { pageLogHost } from './page-log-fixture.mjs';
 
 test('a peer\'s signed picture costs a hidden visitor nothing and a shown one exactly one node', { timeout: 120_000 }, async t => {
   const { definition, imports, topics } = await import('../../docs/tutorial/templates/session/domain.mjs');

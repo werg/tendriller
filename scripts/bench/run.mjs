@@ -62,6 +62,7 @@ const USAGE = `Usage: npm run bench -- [options]
   --skip-cold-object  skip the large page's cold page-object visit (restarts the local host)
   --headed            show the browser
   --keep              keep the temporary world directory`;
+/** @type {{ values: any }} */
 const { values } = parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: DEFAULT_SCENARIOS.join(',') },
   ...Object.fromEntries(LARGE_FLAGS.map(name => [name, { type: 'string' }])),
@@ -185,7 +186,7 @@ try {
   await owner.context.addInitScript(captureSession);
   const ownerTabs = {};
   const seedSeq = await hostLog.seq();
-  for (const [slug, count] of [['small', smallItems], ['large', items]]) {
+  for (const [slug, count] of /** @type {[string, number][]} */ ([['small', smallItems], ['large', items]])) {
     const tab = ownerTabs[slug] = await owner.context.newPage();
     const started = Date.now();
     await tab.goto(world.pages[slug].page_url);
@@ -269,7 +270,6 @@ setInterval(() => {
       onLine: line => { try { agentLines.push({ at: Date.now(), value: JSON.parse(line) }); } catch {} } });
     await agent.waitFor(value => value.hub === 'connected', 'hub connection', 120_000);
     const hubMs = Date.now() - started;
-    const small = world.pages.small.id;
     // Every page this program serves must be open: a page still replaying blocks the others.
     for (const slug of Object.keys(world.pages)) await agent.waitFor(value => value.page === world.pages[slug].id && value.canAuthor === true, `${slug} page admitted`, 180_000).catch(error => {
       // Keep the agent program's own status reports with the failure.
@@ -289,7 +289,7 @@ setInterval(() => {
     if (timedOut.length) throw Error(`${name}: ${timedOut.length} load(s) timed out: ${timedOut[0].timedOut}`);
     log(`bench: ${name}: dataRendered median ${summary.dataRendered?.median} ms p90 ${summary.dataRendered?.p90} ms`);
   };
-  const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs, profileUntil, heapSnapshot } = {}) => {
+  const coldLoad = async (slug, expected, label, /** @type {any} */ { viewport, cpu = throttle.cpu, initScript, timeoutMs, profileUntil, heapSnapshot } = {}) => {
     const fresh = await profile({ label, expected, ...(viewport ? { viewport } : {}) });
     if (initScript) await fresh.context.addInitScript(initScript);
     // The new device's session too, for its diagnostics below
@@ -447,7 +447,7 @@ setInterval(() => {
       const t0 = await a.evaluate(text => {
         // "New note" first so every operation adds a note rather than editing the last one.
         document.querySelector('#new').click();
-        const t0 = Date.now(); document.querySelector('#note').value = text; document.querySelector('#form').requestSubmit(); return t0;
+        const t0 = Date.now(); document.querySelector('#note').value = text; /** @type {any} */ (document.querySelector('#form')).requestSubmit(); return t0;
       }, text);
       const localAt = await local;
       if (localAt === null) throw Error('converge: note did not render on the authoring browser');
@@ -525,7 +525,7 @@ setInterval(() => {
     }, 120_000);
     const desktop = { width: 1280, height: 900 }, phone = { width: 390, height: 844 };
     let keep = null;
-    for (const [name, viewport, cpu] of [['large', desktop, throttle.cpu], ['large-phone', phone, largePhoneCpu]]) {
+    for (const [name, viewport, cpu] of /** @type {[string, any, number][]} */ ([['large', desktop, throttle.cpu], ['large-phone', phone, largePhoneCpu]])) {
       const loads = [], reopens = [], catchups = [];
       for (let index = 0; index < largeRuns; index++) {
         log(`bench: ${name} cold first visit ${index + 1}/${largeRuns} (cpu ${cpu}x)`);
@@ -758,7 +758,7 @@ function printReport(result) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
     for (const key of [...loadKeys, ...(name === 'solo-join' ? ['logRequestsUntilWritable'] : []), ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
-  for (const [name, keys] of [['navigation', ['openMs', 'closeMs', 'documentRequests']], ['converge', ['localMs', 'remoteMs']], ['agent', ['cliMs', 'remoteMs', 'afterCliMs']]]) {
+  for (const [name, keys] of /** @type {[string, string[]][]} */ ([['navigation', ['openMs', 'closeMs', 'documentRequests']], ['converge', ['localMs', 'remoteMs']], ['agent', ['cliMs', 'remoteMs', 'afterCliMs']]])) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
     for (const key of keys) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }

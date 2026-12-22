@@ -84,10 +84,10 @@ test('CLI --sandbox flag is a boolean switch and in-log Oxc Wasm build works on 
     await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
     await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
 
-    const countBefore = (await app.history('app')).length;
+    const countBefore = /** @type {any} */ ((await app.history(/** @type {any} */ ('app')))).length;
 
     // 2. Ephemeral in-log build (preview: true) inside the private page's own Chronolog
-    const built = await buildPageOnSandbox(app, {
+    const built = /** @type {any} */ (await buildPageOnSandbox(app, {
       topic: 'os/dev',
       domain: 'app',
       pageDir: '/mnt/src',
@@ -96,13 +96,13 @@ test('CLI --sandbox flag is a boolean switch and in-log Oxc Wasm build works on 
       minify: true,
       lint: true,
       sourceFiles,
-    });
+    }));
     assert.equal(built.ok, true, `Expected build ok, got: ${JSON.stringify(built)}`);
     assert.equal(built.protocol, 'tendriller-page-build/v3-wasm');
     assert.equal(built.lint?.ok, true);
     assert.ok(built.treeRoot.startsWith('cas:sha256-'));
     // Ephemeral preview commits ZERO facts to the private log!
-    assert.equal((await app.history('app')).length, countBefore, 'preview: true must commit zero facts');
+    assert.equal(/** @type {any} */ ((await app.history(/** @type {any} */ ('app')))).length, countBefore, 'preview: true must commit zero facts');
 
     const byPath = new Map(built.entries.map(e => [e.path, decoder.decode(e.bytes)]));
     assert.ok(byPath.get('page.mjs')?.includes('./helper.mjs'));
@@ -110,7 +110,7 @@ test('CLI --sandbox flag is a boolean switch and in-log Oxc Wasm build works on 
     assert.ok(!byPath.get('page.mjs')?.includes(': string'));
 
     // 3. Package as zero-esbuild two-layer encrypted release
-    const packaged = await packageEncryptedSandboxBuild(built, {
+    const packaged = await packageEncryptedSandboxBuild(/** @type {any} */ (built), {
       configuration: { applicationId: 'app-priv-1', page_url: 'https://priv.example/', params: { secretNote: 'top-secret' } },
       params: { title: 'Private Workspace', secretNote: 'top-secret' },
       pageName: 'Private Workspace',
@@ -199,7 +199,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     }],
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
-  const app = await LogApplicationSession.open({
+  const app = /** @type {any} */ (await LogApplicationSession.open({
     genesis,
     identity: owner,
     host,
@@ -207,7 +207,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: false },
     jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
-  });
+  }));
 
   try {
     app.session.setGroupKey(groupId, 1, epochKey);
@@ -224,11 +224,11 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     app.extensions = {
       async call(name, args = []) {
         if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
-        if (name === 'source.put') return putSourceObjects(app, ...args);
+        if (name === 'source.put') return /** @type {any} */ (putSourceObjects)(app, ...args);
         throw new Error(`Unexpected extension call: ${name}`);
       },
     };
-    const repo = createSourceRepo(app);
+    const repo = createSourceRepo(/** @type {any} */ (app));
     await repo.commit({
       ref: 'refs/heads/main',
       message: 'Initial private source',
@@ -260,15 +260,15 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     // 4. Verify `chronolog/source` received an encrypted private-content commit with the updated file.
     const { files: afterFiles } = await repo.readAllFiles('refs/heads/main');
     assert.ok(decoder.decode(afterFiles.get('page.tsx').bytes).includes('hello-v2-from-private-os'));
-    const summary = await app.query('source', { kind: 'summary' });
-    const commitsRes = await app.query('source', { kind: 'commits', shas: [summary.head] });
+    const summary = /** @type {any} */ (await app.query('source', { kind: 'summary' }));
+    const commitsRes = /** @type {any} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
     const headCommit = commitsRes?.commits?.[0];
     assert.equal(headCommit?.treeRef?.profile, 'authored-content-v1', `Expected sealed authored-content-v1 treeRef, got: ${JSON.stringify(headCommit?.treeRef)}`);
     assert.ok(typeof headCommit?.treeRef?.id === 'string' && headCommit.treeRef.id.length === 64, 'Expected PrivateContentReference id');
 
     // 5. Build directly from `/src` (pageDir: 'auto', ZERO `sourceFiles` staging!) on an ephemeral branch.
-    const countBeforeBuild = (await app.history('app')).length;
-    const built = await buildPageOnSandbox(app, {
+    const countBeforeBuild = /** @type {any} */ ((await app.history(/** @type {any} */ ('app')))).length;
+    const built = /** @type {any} */ (await buildPageOnSandbox(app, {
       topic: 'os/dev',
       domain: 'app',
       pageDir: 'auto',
@@ -276,9 +276,9 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
       preview: true,
       minify: true,
       lint: true,
-    });
+    }));
     assert.equal(built.ok, true, `Expected /src auto build ok, got: ${JSON.stringify(built)}`);
-    assert.equal((await app.history('app')).length, countBeforeBuild, 'preview: true build must commit zero facts');
+    assert.equal(/** @type {any} */ ((await app.history(/** @type {any} */ ('app')))).length, countBeforeBuild, 'preview: true build must commit zero facts');
     const builtPage = decoder.decode(built.entries.find(e => e.path === 'page.mjs')?.bytes ?? new Uint8Array());
     assert.ok(builtPage.includes('hello-v2-from-private-os'), `Built page.mjs should reflect live /src edit: ${builtPage}`);
 

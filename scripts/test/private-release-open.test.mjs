@@ -23,7 +23,7 @@ test('a private release opens with its entry, HTML and CSS and at most 2 MiB of 
   // 12 small assets of 300 KiB: 3.6 MiB in all, each under the 512 KiB file limit
   const assets = Array.from({ length: 12 }, (_, i) => [`img/${String(i).padStart(2, '0')}.png`, 300 * KiB]);
   const { app, reads, record } = await release([['app.mjs', 700 * KiB], ['app.html', 4 * KiB], ['app.css', 2 * KiB], ...assets, ['big.wasm', 900 * KiB]]);
-  const opened = await openPrivateRelease(app, record);
+  const opened = await openPrivateRelease(/** @type {any} */ (app), /** @type {any} */ (record));
   assert.deepEqual(opened.files.map(f => f.path), ['app.mjs', 'app.html', 'app.css', 'img/00.png', 'img/01.png', 'img/02.png', 'img/03.png', 'img/04.png', 'img/05.png'],
     'the entry (even over 512 KiB), the HTML, the CSS, then small files up to 2 MiB');
   assert.equal(reads.length, 9);
@@ -31,19 +31,19 @@ test('a private release opens with its entry, HTML and CSS and at most 2 MiB of 
   const later = await opened.readFile('img/11.png');
   assert.equal(later.bytes.byteLength, 300 * KiB, 'a file left out reads when the app asks for it');
   assert.equal(reads.length, 10);
-  const all = await openPrivateRelease(app, record, { eagerTotalBytes: Infinity });
+  const all = await openPrivateRelease(/** @type {any} */ (app), /** @type {any} */ (record), { eagerTotalBytes: Infinity });
   assert.equal(all.lazy.map(f => f.path).join(), 'big.wasm', 'without the total cap only the large file waits');
 });
 
 test('a concurrent cache commit cannot strand a private release during page recovery (membership seed 31)', async () => {
   const { app, record } = await release([['app.mjs', 128], ['app.css', 32]]);
   const get = app.content.get, calls = [];
-  app.content.get = async (ref, options) => {
+  /** @type {any} */ (app.content.get) = async (ref, options) => {
     calls.push([ref.id, options.expectedBytes]);
     if (calls.length === 1) throw Error('CONTENT_CACHE_CONTENTION');
     return get(ref);
   };
-  const opened = await openPrivateRelease(app, record);
+  const opened = await openPrivateRelease(/** @type {any} */ (app), /** @type {any} */ (record));
   assert.deepEqual(opened.files.map(f => f.path), ['app.mjs', 'app.css']);
   assert.deepEqual(calls, [[record.files[0].content.id, 128], [record.files[1].content.id, 32], [record.files[0].content.id, 128]]);
 });
@@ -58,7 +58,7 @@ test('release reads bound persistent contention and still reject corrupt or miss
       if (reason === 'CONTENT_CACHE_CONTENTION' || calls === 1) throw Error('CONTENT_CACHE_CONTENTION');
       return new Uint8Array(128);
     };
-    await assert.rejects(openPrivateRelease(app, record), error => (error.code ?? error.message) === reason);
+    await assert.rejects(openPrivateRelease(/** @type {any} */ (app), /** @type {any} */ (record)), (/** @type {any} */ error) => (error.code ?? error.message) === reason);
     assert.equal(calls, attempts);
   }
 });
@@ -73,7 +73,7 @@ test('closing a page during cache contention stops recovery before another read'
     controller.abort();
     throw Error('CONTENT_CACHE_CONTENTION');
   };
-  await assert.rejects(openPrivateRelease(app, record), { name: 'AbortError' });
+  await assert.rejects(openPrivateRelease(/** @type {any} */ (app), /** @type {any} */ (record)), { name: 'AbortError' });
   assert.equal(calls, 1);
 });
 
@@ -87,8 +87,8 @@ test('openPrivateRelease batch-prefetches missing eager roots in one closure RPC
       return { fetched: hashes.length };
     },
   };
-  const first = await openPrivateRelease(app, record);
-  const second = await openPrivateRelease(app, record);
+  const first = await openPrivateRelease(/** @type {any} */ (app), /** @type {any} */ (record));
+  const second = await openPrivateRelease(/** @type {any} */ (app), /** @type {any} */ (record));
   assert.equal(first, second, 'repeated opens of the same treeRoot reuse the cached decrypted release');
   assert.equal(fetched.length, 1, 'all eager files prefetch in one batched closure RPC');
   assert.equal(fetched[0].links, true);

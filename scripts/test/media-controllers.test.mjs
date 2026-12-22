@@ -16,7 +16,8 @@ const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve()
 const gesture = { isTrusted: true };
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 
-function environment({ media, consent = () => true, decode, encode } = {}) {
+/** @param {{ media?: any, consent?: (request?: any) => any, decode?: any, encode?: any }} [options] */
+function environment(/** @type {any} */ { media, consent = () => true, decode, encode } = {}) {
   const handlers = new Map(), tracks = [], workers = [], recordings = [], drafts = [], settings = new Map(), statuses = [], canvases = [];
   let acquisitions = 0, fetches = 0;
   class Track extends EventTarget {
@@ -31,13 +32,13 @@ function environment({ media, consent = () => true, decode, encode } = {}) {
     constructor() { workers.push(this); }
     postMessage(message) { this.messages.push(message); }
     terminate() { this.terminated = true; }
-    respond(action, value = {}) { const message = this.messages.findLast(item => item.action === action); assert(message, `No ${action} request`); this.onmessage?.({ data: { id: message.id, ...value } }); }
+    respond(action, value = {}) { const message = this.messages.findLast(item => item.action === action); assert(message, `No ${action} request`); /** @type {any} */ (this).onmessage?.({ data: { id: message.id, ...value } }); }
   }
   class MediaRecorder {
     state = 'inactive'; mimeType = 'audio/webm';
     constructor(value) { this.stream = value; recordings.push(this); }
     start() { this.state = 'recording'; }
-    stop() { this.state = 'inactive'; queueMicrotask(() => { this.ondataavailable?.({ data: new Blob(['audio']) }); this.onstop?.(); }); }
+    stop() { this.state = 'inactive'; queueMicrotask(() => { /** @type {any} */ (this).ondataavailable?.({ data: new Blob(['audio']) }); /** @type {any} */ (this).onstop?.(); }); }
   }
   const decoded = () => ({ numberOfChannels: 1, length: 1, sampleRate: 16000, getChannelData: () => new Float32Array([0]) });
   class OfflineAudioContext { decodeAudioData() { return decode ? decode() : Promise.resolve(decoded()); } }
@@ -81,7 +82,7 @@ function environment({ media, consent = () => true, decode, encode } = {}) {
 }
 
 test('camera is inert, requests from a gesture, and rejects Cancel before releasing a late grant', async () => {
-  const grant = deferred(), env = environment({ media: () => grant.promise }), camera = env.camera();
+  const grant = deferred(), env = environment(/** @type {any} */ ({ media: () => grant.promise })), camera = env.camera();
   assert.equal(env.acquisitions, 0);
   await assert.rejects(camera.start({ isTrusted: false }), /deliberate/);
   const starting = camera.start(gesture), rejected = assert.rejects(starting, { name: 'AbortError' });
@@ -93,7 +94,7 @@ test('camera is inert, requests from a gesture, and rejects Cancel before releas
 });
 
 test('camera stops live tracks before encoding and discards a cancelled asynchronous frame', async () => {
-  let finish; const env = environment({ encode: callback => { finish = callback; } }), camera = env.camera();
+  let finish; const env = environment(/** @type {any} */ ({ encode: callback => { finish = callback; } })), camera = env.camera();
   await camera.start(gesture);
   const captured = camera.capture(), rejected = assert.rejects(captured, { name: 'AbortError' });
   assert.equal(env.tracks[0].readyState, 'ended'); assert.equal(env.video.srcObject, null);
@@ -117,7 +118,7 @@ test('camera visibility and Stop all stop actual resources; a file remains a com
 });
 
 test('voice uses real core preparation and cancels pending microphone permission without a late draft', async () => {
-  const grant = deferred(), env = environment({ media: () => grant.promise }), voice = env.voice();
+  const grant = deferred(), env = environment(/** @type {any} */ ({ media: () => grant.promise })), voice = env.voice();
   assert.equal(env.fetches, 0); assert.equal(env.acquisitions, 0);
   assert.equal(voice.snapshot().microphoneActive, false);
   await env.prepared(voice); assert.equal(env.acquisitions, 0, 'Preparing the actual adapter must not acquire the microphone.');
@@ -136,7 +137,7 @@ test('voice uses real core preparation and cancels pending microphone permission
 
 test('voice cancels decoding and keeps a later reviewed transcript bound to its original context', async () => {
   const decoding = deferred(); let delay = true;
-  const env = environment({ decode: () => delay ? decoding.promise : Promise.resolve(env.decoded()) }), voice = env.voice();
+  const env = environment(/** @type {any} */ ({ decode: () => delay ? decoding.promise : Promise.resolve(env.decoded()) })), voice = env.voice();
   await env.prepared(voice); await voice.start(gesture, { context: { task: 'discarded' } }); voice.finish(); await flush();
   assert.equal(voice.snapshot().microphoneActive, false, 'Finish releases the microphone before decoding.');
   voice.cancel(); decoding.resolve(env.decoded()); await flush(); assert.deepEqual(env.drafts, []);
@@ -154,7 +155,7 @@ test('voice cancels decoding and keeps a later reviewed transcript bound to its 
 });
 
 test('voice cancellation during consent prevents downloads and hidden pages never restart recording', async () => {
-  const decision = deferred(), env = environment({ consent: () => decision.promise }), voice = env.voice();
+  const decision = deferred(), env = environment({ consent: () => /** @type {any} */ (decision.promise) }), voice = env.voice();
   const preparing = voice.prepare(gesture), rejected = assert.rejects(preparing, { name: 'AbortError' });
   await flush(); voice.cancel(); await rejected; decision.resolve(true); await flush();
   assert.equal(env.fetches, 0); assert.equal(env.acquisitions, 0); voice.dispose();
@@ -171,7 +172,7 @@ test('voice cancellation during consent prevents downloads and hidden pages neve
 
 test('voice captures a regional language before loading and consent, then uses that language for transcription', async () => {
   const loading = deferred(), decision = deferred(), disclosures = [];
-  const env = environment({ consent: request => { disclosures.push(request); return decision.promise; } });
+  const env = environment({ consent: /** @type {any} */ (request => { disclosures.push(request); return decision.promise; }) });
   const voice = env.voice({ loadVoice: () => loading.promise });
   const choice = { context: { task: 'original' }, language: 'de-de' };
   const starting = voice.start(gesture, choice);
@@ -197,7 +198,7 @@ test('voice captures a regional language before loading and consent, then uses t
 
 test('omitting capture language preserves saved and device preferences through the real adapter', async t => {
   for (const saved of [undefined, 'nl-NL']) await t.test(saved ? 'saved preference' : 'device preference', async () => {
-    const disclosures = [], env = environment({ consent: request => { disclosures.push(request); return true; } });
+    const disclosures = [], env = environment({ consent: /** @type {any} */ (request => { disclosures.push(request); return true; }) });
     env.navigator.language = 'fr-FR';
     if (saved) env.settings.set('tendril:voice:test:preferences', JSON.stringify({ language: saved }));
     const voice = env.voice(), starting = voice.start(gesture, { context: { task: 'defaults' } });
@@ -211,7 +212,7 @@ test('omitting capture language preserves saved and device preferences through t
 });
 
 test('invalid and unsupported explicit languages never start capture or silently substitute English', async () => {
-  const disclosures = [], env = environment({ consent: request => { disclosures.push(request); return true; } }), voice = env.voice();
+  const disclosures = [], env = environment({ consent: /** @type {any} */ (request => { disclosures.push(request); return true; }) }), voice = env.voice();
   await assert.rejects(voice.start(gesture, { context: { task: 'invalid' }, language: 'not_a_tag' }), { name: 'RangeError' });
   assert.equal(voice.snapshot().phase, 'error'); assert.equal(voice.snapshot().microphoneActive, false);
   assert.equal(disclosures.length, 0); assert.equal(env.acquisitions, 0);
@@ -224,7 +225,7 @@ test('invalid and unsupported explicit languages never start capture or silently
 
 test('a new language attempt cancels old consent and ignores its late answer', async () => {
   const decision = deferred(), disclosures = [];
-  const env = environment({ consent: request => { disclosures.push(request); return disclosures.length === 1 ? decision.promise : true; } });
+  const env = environment({ consent: /** @type {any} */ (request => { disclosures.push(request); return disclosures.length === 1 ? decision.promise : true; }) });
   const voice = env.voice();
   const old = voice.start(gesture, { context: { task: 'obsolete' }, language: 'de-DE' });
   const rejected = assert.rejects(old, { name: 'AbortError' }); await flush();

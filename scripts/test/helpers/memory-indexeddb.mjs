@@ -17,8 +17,8 @@ export function memoryIndexedDB() {
     const stores = new Map();
     return {
       stores,
-      createObjectStore(name, { keyPath } = {}) { stores.set(name, { keyPath, rows: new Map() }); },
-      transaction(names, mode) {
+      createObjectStore(name, /** @type {any} */ { keyPath } = {}) { stores.set(name, { keyPath, rows: new Map() }); },
+      transaction(_names, _mode) {
         const tx = {
           pending: 0, done: false, error: null,
           settle() { later(() => { if (!this.done && this.pending === 0) { this.done = true; this.oncomplete?.(); } }); },

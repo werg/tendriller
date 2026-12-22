@@ -87,3 +87,7 @@ export function connectOrStartNativeSession<Session extends NativeAttachedSessio
   bounded?: boolean; preferredTransport?: 'auto' | 'loopback-tcp';
   context?: NativeAttachmentPolicy['context']; timeoutMs?: number; signal?: AbortSignal;
 }): Promise<{ session: Session; mode: 'attach' | 'shared-owner' | 'bounded'; startedSupervisor?: boolean; supervisor?: NativeSessionSupervisor; detach(): Promise<void>; close(): Promise<void> }>;
+/** For each owner method that takes an operation id, the index of its options argument. */
+export declare const OWNER_OPERATION_OPTIONS: Readonly<Record<string, number>>;
+/** The page session an owner-port client uses, with the definition the owner serves bound. */
+export declare function connectPageOwner(port: any, options?: { readonly applicationId?: string; readonly timeoutMs?: number }): Promise<any>;

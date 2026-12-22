@@ -22,7 +22,7 @@ const CAS_REF = /^cas:sha256-([0-9a-f]{64})$/u;
  * addresses its bytes by. The tree node comes from the session's CAS (`session.cas`), else from
  * `mirror` (a `@chronolog/peer-session/mirror` client of the host's CAS mirror). Empty when unknown.
  */
-export async function releaseBlobRefs(session, release, { mirror } = {}) {
+export async function releaseBlobRefs(session, release, /** @type {{ mirror?: any }} */ { mirror } = {}) {
   const root = CAS_REF.exec(release?.treeRoot ?? '')?.[1];
   if (!root) return new Map();
   const { ContentAddressedStore, MemoryBytesStore, decodeTreeNode } = await import('@chronolog/peer-session/kernel');
@@ -74,7 +74,7 @@ function checkFile(file) {
  * Retain verified publication asset blobs as the page log's content (`session.content.put` +
  * `pin`), so historical versions stay recoverable if the host later prunes them.
  */
-export async function retainPublicationBlobs(session, assets, { pin = true, signal } = {}) {
+export async function retainPublicationBlobs(session, assets, /** @type {{ pin?: boolean, signal?: AbortSignal }} */ { pin = true, signal } = {}) {
   if (typeof session?.content?.put !== 'function') {
     return { supported: false, retained: 0, skipped: Array.isArray(assets) ? assets.length : 0 };
   }
@@ -252,7 +252,7 @@ function collectContentRefs(value, out, depth = 0) {
  * store offers it). Each scan fetches at most `maxRefsPerScan` new references and schedules a
  * follow-up scan for the rest.
  */
-export function attachAgentContentPinner(session, {
+export function attachAgentContentPinner(session, /** @type {{ maxBytes?: number, maxRefsPerScan?: number, signal?: AbortSignal }} */ {
   maxBytes = 128 * 1024 * 1024,
   maxRefsPerScan = 32,
   signal,

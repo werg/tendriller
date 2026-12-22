@@ -6,6 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
 
+// Globals of the page under test, named only inside page.evaluate callbacks.
+/** @type {any} */
+var FixtureTransport, FixtureUpdates;
+
 // The actual docs/tutorial inventory page, helpers and DOM in Chromium. The deterministic boundary is the browser owner:
 // a fixture implementing the current public session surface (identity, status/onStatus, readView/onChange, command,
 // operations.get/retry/subscribe) over a tiny in-page inventory table. No SQL engine, RTC, host, finality provider or
@@ -163,10 +167,10 @@ async function open(t, context, { history = null } = {}) {
     window.fixtureReloads = 0;
     window.fixtureUpdates = FixtureUpdates.watchPublicationUpdates({ base: '/', version: 1, publication: {} },
       { pinned: false, watch: true, reload: () => { window.fixtureReloads++; } });
-    window.tendril = { transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
+    window.tendril = /** @type {any} */ ({ transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
       host: { peers: { application: async () => ({ authority: null }), challenge: async () => { throw Error('not used'); } } },
       publication: { saveOffline: async () => ({ id: 'fixture-publication' }) }, ready() { window.tendrilReady = true; },
-      sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } };
+      sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } });
   };
   await page.addInitScript({ content: built.updates + ';' + built.transport + ';(' + runtimeFixture.toString() + ')();' });
   await page.goto(url);
@@ -333,7 +337,7 @@ test('saving a count clears the actual runtime draft guard and releases a deferr
   assert.equal(await page.evaluate(() => window.fixtureReloads), 0);
   await page.locator('#bin-form button[value=add]').click();
   await page.waitForFunction(() => window.fixtureReloads === 1).catch(async error => {
-    t.diagnostic(JSON.stringify(await page.evaluate(() => ({ phase: window.fixtureUpdates.phase, reasons: window.fixtureUpdates.reasons, controls: [...document.querySelectorAll('#bin-form input')].map(e => ({ id: e.id, value: e.value, defaultValue: e.defaultValue })), result: document.querySelector('#result')?.textContent }))));
+    t.diagnostic(JSON.stringify(await page.evaluate(() => ({ phase: window.fixtureUpdates.phase, reasons: window.fixtureUpdates.reasons, controls: [...document.querySelectorAll('#bin-form input')].map((/** @type {any} */ e) => ({ id: e.id, value: e.value, defaultValue: e.defaultValue })), result: document.querySelector('#result')?.textContent }))));
     throw error;
   });
   assert.match(await units(page, 'new-shelf'), /7 units/);

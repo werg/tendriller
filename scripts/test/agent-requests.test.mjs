@@ -101,7 +101,7 @@ test('multi-agent bus retains chat messages, backchannel activity and receipts a
 test('messageDelivery counts only receipts and replies from other signers', () => {
   const user = 'a'.repeat(3904), agent = 'b'.repeat(3904);
   const message = { author: user, operationId: 'm1' };
-  const feed = (receipts, messages = [message]) => ({ messages, activity: [], receipts: { [`${user}:m1`]: receipts } });
+  const feed = (receipts, /** @type {any[]} */ messages = [message]) => ({ messages, activity: [], receipts: { [`${user}:m1`]: receipts } });
   assert.equal(messageDelivery(message, feed([])), 'delivered');
   assert.equal(messageDelivery(message, feed([{ author: user, state: 'done' }])), 'delivered');
   assert.equal(messageDelivery(message, feed([{ author: agent, state: 'seen' }])), 'seen');
@@ -197,8 +197,10 @@ test('agent feed helper forwards one pinned query at the supplied immutable view
 });
 
 import { readFile, stat } from 'node:fs/promises';
-import { runRequestWorker } from '../../docs/tutorial/consumers/request-worker.mjs';
+import { runRequestWorker as runRequestWorkerImpl } from '../../docs/tutorial/consumers/request-worker.mjs';
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
+// `signal` may be left out.
+const runRequestWorker = /** @type {(...args: any[]) => ReturnType<typeof runRequestWorkerImpl>} */ (runRequestWorkerImpl);
 
 const eventually = async (check, timeoutMs = 15000) => {
   const deadline = Date.now() + timeoutMs;
@@ -434,7 +436,7 @@ test('a stale cursor rescans the snapshot, skips answered messages and keeps the
   const runUntilCheckpoint = async id => {
     await f.arrived(id);
     const stopped = new AbortController(), run = runRequestWorker(f.agent, { ...options, signal: stopped.signal });
-    const ended = assert.rejects(run, error => {
+    const ended = assert.rejects(run, (/** @type {any} */ error) => {
       if (error !== stopped.signal.reason) t.diagnostic(error?.stack ?? String(error));
       return error === stopped.signal.reason;
     });

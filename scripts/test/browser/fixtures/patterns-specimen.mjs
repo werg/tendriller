@@ -1,5 +1,5 @@
-import { mountListDetail, mountInlineReview, mountViewState } from './patterns.mjs';
-import { mountConnectionView } from '../connect-view.mjs';
+const { mountListDetail, mountInlineReview, mountViewState } = await import(/** @type {any} */ ('./patterns.mjs'));
+const { mountConnectionView } = await import(/** @type {any} */ ('../connect-view.mjs'));
 
 const root = document.querySelector('#workspace');
 const node = (tag, text, className) => {

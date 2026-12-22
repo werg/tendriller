@@ -31,7 +31,7 @@ function network(first) {
   const resources = new Map(first.resources), calls = [];
   return {
     calls, resources,
-    set current(value) { current = value; for (const pair of value.resources) resources.set(...pair); },
+    set current(value) { current = value; for (const pair of value.resources) resources.set(.../** @type {[any, any]} */ (pair)); },
     set online(value) { online = value; },
     async fetch(request) {
       const url = typeof request === "string" ? request : request.url;
@@ -43,7 +43,7 @@ function network(first) {
     },
   };
 }
-async function worker(net, stores = new Map(), clients = new Map(), { beforePut, timers = { setTimeout, clearTimeout }, respond } = {}) {
+async function worker(net, stores = new Map(), clients = new Map(), /** @type {any} */ { beforePut, timers = { setTimeout, clearTimeout }, respond } = {}) {
   const listeners = new Map(), sent = [], background = [];
   const key = request => typeof request === "string" ? request : request.url;
   const caches = {
@@ -92,12 +92,12 @@ test("publication readiness waits for the complete graph and final metadata comm
   const reached = [Promise.withResolvers(), Promise.withResolvers()];
   const proceed = [Promise.withResolvers(), Promise.withResolvers()];
   let completeWrites = 0;
-  const sw = await worker(net, new Map(), new Map(), { async beforePut(name, url, response) {
+  const sw = await worker(net, new Map(), new Map(), /** @type {any} */ ({ async beforePut(name, _url, response) {
     if (name !== "tendril-metadata" || !(await response.json()).complete.includes(a.publication.id)) return;
     const stage = completeWrites++;
     reached[stage].resolve();
     await proceed[stage].promise;
-  } });
+  } }));
   const pending = sw.announce("a", a.publication, replies);
   await reached[0].promise;
   assert.ok(await (await sw.caches.open(cacheName("1"))).match(a.publication.base + "index.html"));
@@ -141,11 +141,11 @@ test("open A and newly published B keep complete independent asset graphs offlin
   net.online = false;
   for (const [client, item] of [["a", a], ["b", b]]) {
     for (const [file, value] of [["app.js", "app-"], ["lazy.js", "lazy-"], ["styles.css", "style-"]])
-      assert.equal(await (await sw.request(item.publication.base + file, client)).text(), value + item.publication.id);
-    assert.equal(await (await sw.request(item.publication.runtime.base + "tendril.js", client)).text(), `runtime-${item.publication.id}`);
+      assert.equal(await (await sw.request(/** @type {any} */ (item).publication.base + file, /** @type {any} */ (client))).text(), value + /** @type {any} */ (item).publication.id);
+    assert.equal(await (await sw.request(/** @type {any} */ (item).publication.runtime.base + "tendril.js", /** @type {any} */ (client))).text(), `runtime-${/** @type {any} */ (item).publication.id}`);
     // The page URL opens the latest saved release; the release URL its own.
-    assert.match(await (await sw.request("", client, true)).text(), /<h1>2<\/h1>/);
-    assert.match(await (await sw.request(item.publication.base, client, true)).text(), new RegExp(`<h1>${item.publication.id}</h1>`));
+    assert.match(await (await sw.request("", /** @type {any} */ (client), true)).text(), /<h1>2<\/h1>/);
+    assert.match(await (await sw.request(/** @type {any} */ (item).publication.base, /** @type {any} */ (client), true)).text(), new RegExp(`<h1>${/** @type {any} */ (item).publication.id}</h1>`));
   }
 });
 
@@ -293,15 +293,15 @@ test("forgetting this page's data drops every saved release, the registry and th
 });
 
 test("saving reads immutable files through the HTTP cache and re-reads a mismatching cached copy once", async () => {
-  const a = release("1"), net = network(a), fetch = net.fetch, modes = [];
-  net.fetch = async (request, init) => {
+  const a = release("1"), net = network(a), fetch = /** @type {any} */ (net.fetch), modes = [];
+  net.fetch = /** @type {any} */ (async (request, init) => {
     const url = typeof request === "string" ? request : request.url;
     if (url === a.publication.base + "app.js") {
       modes.push(init?.cache);
       if (init?.cache === "default") return new Response("stale http cache bytes");
     }
     return fetch(request, init);
-  };
+  });
   const sw = await worker(net), replies = [];
   await sw.announce("a", a.publication, replies);
   assert.equal(replies.at(-1).status, "ready");
@@ -339,11 +339,11 @@ test("a late network publication cannot rebind or evict a tab already given its 
     }
     return response;
   };
-  const sw = await worker(net, new Map(), new Map(), {
-    async beforePut(name, url, response) {
+  const sw = await worker(net, new Map(), new Map(), /** @type {any} */ ({
+    async beforePut(name, _url, response) {
       if (delayed && name === "tendril-metadata" && (await response.json()).clients.a === "1") boundOffline.resolve();
     },
-  });
+  }));
   await sw.install(); await sw.announce("a", a.publication);
   net.current = b; delayed = true;
   const navigation = sw.request("", "a", true);
@@ -429,7 +429,7 @@ test("declared lazy runtime resources retain A/B identity and cache only after u
   net.current = b; await sw.install(); await sw.announce("b", b.publication);
   assert.equal(net.calls.some(url => url.includes("/_tendril/assets/")), false, "install does not download optional models");
   for (const [client, item, value] of [["a", a, "model A"], ["b", b, "model B"]]) {
-    assert.equal(await (await sw.request(item.onDemand[0].url, client)).text(), value);
+    assert.equal(await (await sw.request(/** @type {any} */ (item).onDemand[0].url, /** @type {any} */ (client))).text(), value);
   }
   await sw.request(a.onDemand[1].url, "a");
   sw.clients.delete("a"); await sw.install();
@@ -541,14 +541,14 @@ test("pinned and ordinary directory navigation resolves only declared index file
   const net = network(a), sw = await worker(net); await sw.install(); await sw.announce("a", a.publication);
   net.current = b; await sw.install(); await sw.announce("b", b.publication); net.online = false;
   for (const [client, item] of [["a", a], ["b", b]]) {
-    for (const base of ["", item.publication.base]) {
+    for (const base of ["", /** @type {any} */ (item).publication.base]) {
       // Ordinary page URLs open the latest saved release; release URLs their own.
-      const id = base ? item.publication.id : b.publication.id;
-      assert.equal(await (await sw.request(base + "docs/", client, true)).text(), `${id}: docs/index.html`);
+      const id = base ? /** @type {any} */ (item).publication.id : b.publication.id;
+      assert.equal(await (await sw.request(base + "docs/", /** @type {any} */ (client), true)).text(), `${id}: docs/index.html`);
       for (const path of [encode(directory), encode(directory + "index.html").replace(/%[0-9A-F]{2}/g, part => part.toLowerCase())])
-        assert.equal(await (await sw.request(base + path, client, true)).text(), `${id}: ${directory}index.html`);
+        assert.equal(await (await sw.request(base + path, /** @type {any} */ (client), true)).text(), `${id}: ${directory}index.html`);
       for (const path of ["missing/", "docs", "docs/missing.html", "bad%escape/"])
-        assert.equal((await sw.request(base + path, client, true)).status, 503, `No implicit page fallback for ${path}`);
+        assert.equal((await sw.request(base + path, /** @type {any} */ (client), true)).status, 503, `No implicit page fallback for ${path}`);
     }
   }
   // An explicit publication pin takes precedence over the current client binding.
@@ -638,7 +638,7 @@ test("a refresh navigation with a saved copy opens it after the deadline when th
   } };
   // Scale only the 3 s refresh deadline down so the test observes it quickly.
   const timers = { setTimeout: (fn, ms, ...rest) => setTimeout(fn, ms === 3000 ? 20 : ms, ...rest), clearTimeout };
-  const sw = await worker(stalling, new Map(), new Map(), { timers });
+  const sw = await worker(stalling, new Map(), new Map(), { timers: /** @type {any} */ (timers) });
   await sw.install(); await sw.announce('a', a.publication);
   net.current = b; stall = true;
   assert.match(await (await sw.request('', 'a', true, { cache: 'reload' })).text(), /<h1>1<\/h1>/, "the saved release opens instead of waiting on the stalled network");
@@ -655,7 +655,7 @@ test("peer-recovered assets are served only for a SHA-256 declared by a retained
     ports[0]?.postMessage({ ok: true, bytes, type: "text/javascript" });
   };
   const clients = new Map();
-  const sw = await worker(net, new Map(), clients, { respond });
+  const sw = await worker(net, new Map(), clients, /** @type {any} */ ({ respond }));
   await sw.install(); await sw.announce('a', a.publication);
   const unknown = absolute('_publications/unknown/app.js');
   const pinned = absolute('_publications/1/app.js');

@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runNativeBootstrap, bootstrapOptions, disposeStoppedBootstrap, readSoakWorkspace } from '../idle-soak/native-bootstrap.mjs';
+import { runNativeBootstrap, bootstrapOptions, disposeStoppedBootstrap as disposeStoppedBootstrapImpl, readSoakWorkspace } from '../idle-soak/native-bootstrap.mjs';
 import { newState, report } from '../idle-soak/state.mjs';
 import { nativeCoverage, nativeStopped } from '../idle-soak/run.mjs';
+// Each case passes only the process hooks it expects to be reached.
+const disposeStoppedBootstrap = /** @type {(receipt: any, io?: any) => ReturnType<typeof disposeStoppedBootstrapImpl>} */ (disposeStoppedBootstrapImpl);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const readiness=f=>f.messages.filter(x=>x.idleSoakReady===1||x.idleSoakCoverage===1);
 const PAGE='abcdefghijkl';

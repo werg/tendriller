@@ -33,13 +33,13 @@ const stored = recording => readRecording(JSON.parse(JSON.stringify(recording)),
 // The real simulation worker module, its messages answered in this process
 async function simulationWorker() {
   const posted = [];
-  globalThis.self = { postMessage: message => posted.push(message) };
+  globalThis.self = /** @type {any} */ ({ postMessage: message => posted.push(message) });
   await import('../../docs/tutorial/templates/desktop/sim/simulation-worker.mjs?' + Math.random());
   const { onmessage } = globalThis.self;
   let next = 0;
   return async (op, args) => {
     const id = ++next;
-    await onmessage({ data: { id, op, ...structuredClone(args) } });
+    await /** @type {any} */ (onmessage)({ data: { id, op, ...structuredClone(args) } });
     const reply = posted.find(message => message.id === id);
     if (reply.error) throw Error(reply.error);
     return reply.result;
@@ -107,7 +107,7 @@ test('a recording that starts at a mid-match snapshot plays the same frames from
     segments: match.sealed, until: 5 * S, finals: match.finals, savedBy: 'Ada', savedAtMs: 1 });
   assert.equal(recording.segments.length, 3, 'only the segments it covers');
   assert.equal(recording.finals.length, 3);
-  assert.throws(() => createPlayback({ profile, engine: {}, recording }), error => error.code === 'recording:no_state');
+  assert.throws(() => createPlayback({ profile, engine: {}, recording }), (/** @type {any} */ error) => error.code === 'recording:no_state');
   const playback = createPlayback({ profile, engine: await engineOf(), recording: stored(recording), state: match.states.get(2 * S) });
   assert.equal(playback.tick, 2 * S);
   for (const t of [2 * S + 1, 3 * S, 4 * S + 7, 5 * S]) {
@@ -156,7 +156,7 @@ test('an altered recording is caught: changed inputs differ from the sealed dige
   const snapshot = captureRecording({ app, profile, windowId: null, base: { tick: S, digest: match.digestAt(S), point: pointOf('snap-3') },
     segments: match.sealed, until: 3 * S, finals: match.finals, savedBy: 'Ada', savedAtMs: 1 });
   await assert.rejects(async () => createPlayback({ profile, engine: await engineOf(), recording: stored(snapshot), state: match.states.get(2 * S) }),
-    error => error.code === 'recording:base_mismatch', 'a start that is not the state its digest names is refused');
+    (/** @type {any} */ error) => error.code === 'recording:base_mismatch', 'a start that is not the state its digest names is refused');
 
   // Malformed files are refused before anything runs
   const bad = [
@@ -172,7 +172,7 @@ test('an altered recording is caught: changed inputs differ from the sealed dige
     { ...honest, base: { tick: 0, digest: 'ab', point: null } },
     { ...honest, base: { tick: S, digest: 'ab', point: { ...pointOf('x'), file: '../etc' } } },
   ];
-  for (const value of bad) assert.throws(() => readRecording(JSON.parse(JSON.stringify(value)), { profiles }), error => error.code === 'recording:invalid');
+  for (const value of bad) assert.throws(() => readRecording(JSON.parse(JSON.stringify(value)), { profiles }), (/** @type {any} */ error) => error.code === 'recording:invalid');
   assert.throws(() => captureRecording({ app, profile, windowId: null, base: { ...fresh, tick: 1 }, segments: [], until: S, savedBy: 'x' }),
     /segment boundary/u);
 });
@@ -242,7 +242,7 @@ test("a recording of another window is held to that window's sealed digests whil
   assert.equal(recordedMatch(forged, where(shown)), null, 'a closed window has no ledger in the log');
   list.set('w1', { ...recorded, appName: 'chess' });
   assert.equal(recordedMatch(forged, where(shown)), null, "a window of another app is not this recording's match");
-  list.set('w1', { id: 'w1', appName: 'life' });
+  list.set('w1', /** @type {any} */ ({ id: 'w1', appName: 'life' }));
   assert.equal(recordedMatch(forged, where(shown)), null, 'a window with no match has no ledger');
   list.set('w1', { ...recorded, id: 'w9' });
   assert.equal(recordedMatch(forged, where(shown)), null, 'a record under another id is not the recorded window');
@@ -399,8 +399,8 @@ test('merged tapes read back exactly as sealed, for the match and for a take-ove
     unpublished: 0,
   };
   // The page's owner (its worker) puts the merge's node: the owner extension the page serves
-  const { methods } = contentExtensions({ cas, content });
-  await assert.rejects(methods['content.link']('x', ['nothex']), { code: 'CONTENT_LINK_INVALID' });
+  const { methods } = contentExtensions(/** @type {any} */ ({ cas, content: /** @type {any} */ (content) }));
+  await assert.rejects(/** @type {any} */ (methods)['content.link']('x', ['nothex']), { code: 'CONTENT_LINK_INVALID' });
   const session = {
     content,
     extensions: { call: (name, args) => methods[name](...args) },

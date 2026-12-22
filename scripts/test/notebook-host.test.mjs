@@ -76,8 +76,8 @@ function fakeDesktop({ drive = false } = {}) {
       deviceKey: () => desk.author,
       programs: () => ({ [KERNEL_PROGRAM]: { descriptorRef: 'cas:sha256-' + 'a'.repeat(64), kind: 'program' } }),
       // `reads`: the topic's last write, which a run must not assume (it did until the kernel named its last input)
-      async read(mode, pid) { return { proc: structuredClone(procs[pid] ?? null), reads: { procs: desk.procsLast } }; },
-      async simulate(mode, submission) {
+      async read(_mode, pid) { return { proc: structuredClone(procs[pid] ?? null), reads: { procs: desk.procsLast } }; },
+      async simulate(_mode, submission) {
         log.simulated.push(submission);
         if (desk.refuse?.(submission)) return { outcomes: submission.updates.map(() => ({ outcome: 'rejected', reason: 'proc:signal_denied' })) };
         return { outcomes: submission.updates.map(() => ({ outcome: 'accepted' })),
@@ -104,7 +104,7 @@ test('kernel requests from the sandbox are checked field by field', () => {
     { op: 'execute', cell: 'c1', source: '1', intent: 'run', named: null });
   for (const bad of [null, { op: 'shell' }, { op: 'execute', cell: '../x', source: '' }, { op: 'execute', cell: 'c', source: 1 },
     { op: 'execute', cell: 'c', source: '', intent: 'always' }, { op: 'execute', cell: 'c', source: '', named: { pid: 1 } }])
-    assert.throws(() => kernelRequest(bad), error => error.code?.startsWith('kernel:'));
+    assert.throws(() => kernelRequest(bad), (/** @type {any} */ error) => error.code?.startsWith('kernel:'));
 });
 
 test('a run previews and signs one operation with the same id and time, placed right after its kernel\'s last input', async () => {
@@ -195,7 +195,7 @@ test('Interrupt aborts the run this device prepares: its signal reaches the prev
   // The user interrupts while the device prepares the write (a one-shot run on the run lane).
   const signed = desk.log.submitted.length;
   const submit = desk.deps.submit;
-  desk.deps.submit = async (mode, updates, options) => { stop.abort(); throw options.signal.reason; };
+  desk.deps.submit = async (_mode, _updates, options) => { stop.abort(); throw options.signal.reason; };
   const interrupted = await notebookKernels(desk.deps)({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'b', source: 'y', named: first.kernel }, { signal: stop.signal })
     .then(() => null, error => error);
   assert.equal(interrupted?.code, 'kernel:interrupted', 'an aborted write is an interrupt, not a failure');
@@ -208,7 +208,7 @@ test('a cold kernel start shows the bytes it downloads, with no total for a pack
   const listeners = new Set();
   const reports = [];
   let unsubscribed = 0, afterDone = null;
-  desk.deps.onContentProgress = (mode, listener) => { listeners.add(listener); return () => { unsubscribed++; listeners.delete(listener); }; };
+  desk.deps.onContentProgress = (_mode, listener) => { listeners.add(listener); return () => { unsubscribed++; listeners.delete(listener); }; };
   const emit = event => { for (const listener of [...listeners]) listener(event); };
   const simulate = desk.deps.simulate;
   desk.deps.simulate = async (mode, submission) => {
@@ -242,8 +242,8 @@ test('a run names who ran it and its signed operation, and a large plot is store
   const desk = fakeDesktop();
   const drive = new Map();
   const deps = { ...desk.deps, who: () => 'Ana',
-    writeFiles: async (mode, files) => { for (const file of files) drive.set(file.path, file.bytes); },
-    readFile: async (mode, path) => drive.get(path) ?? null };
+    writeFiles: async (_mode, files) => { for (const file of files) drive.set(file.path, file.bytes); },
+    readFile: async (_mode, path) => drive.get(path) ?? null };
   const run = notebookKernels(deps)({ id: 'w1' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'plot' });
   const signed = desk.log.submitted.at(-1).options;
@@ -262,7 +262,7 @@ test('a run names who ran it and its signed operation, and a large plot is store
   drive.delete(ref.path);
   assert.equal((await run({ op: 'output', mime: 'image/png', ...ref }).then(() => null, error => error))?.code, 'kernel:no_output');
   for (const bad of [{ ...ref, path: '/shared/../etc/passwd' }, { ...ref, path: '/mnt/x.png' }, { ...ref, mime: 'text/html' }])
-    assert.throws(() => kernelRequest({ op: 'output', mime: 'image/png', ...bad }), error => error.code === 'kernel:invalid_request');
+    assert.throws(() => kernelRequest({ op: 'output', mime: 'image/png', ...bad }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
 
   const local = notebookKernels(deps)({ id: 'w2', isLocal: true }, 'private');
   const privateRun = await local({ op: 'execute', cell: 'a', source: 'plot' }).catch(error => error);
@@ -298,7 +298,7 @@ test('as of a time runs the cell on a fork of the kernel from then, and the pres
   assert.match(early.message, /kept no state from that long ago; its earliest kept state is from /);
   assert.equal(desk.log.submitted.length, signed, 'nothing is forked or signed');
   for (const bad of [{ minutesAgo: 0 }, { minutesAgo: 'x' }, { minutesAgo: 5, named: null }])
-    assert.throws(() => kernelRequest({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, ...bad }), error => error.code === 'kernel:invalid_request');
+    assert.throws(() => kernelRequest({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, ...bad }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
 });
 
 test('a comparison\'s kernel fork ends when it closes, when the cell is compared again and when the window closes', async () => {
@@ -336,7 +336,7 @@ test('a comparison\'s kernel fork ends when it closes, when the cell is compared
   assert.deepEqual(await kernelFor({ id: 'w1' }, 'shared')({ op: 'end-comparisons' }), { ended: 2 });
   assert.deepEqual(running(), [kernel.pid], 'closing the window ends every comparison it made');
   assert.deepEqual(await run({ op: 'end-comparisons' }), { ended: 0 });
-  assert.throws(() => kernelRequest({ op: 'end-as-of', cell: '../a' }), error => error.code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'end-as-of', cell: '../a' }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
 });
 
 test('opening a notebook ends the comparison forks this device left running, and nothing else', async () => {
@@ -393,9 +393,9 @@ test('the seeded notebook is a valid nbformat 4.5 file whose cells keep their id
 test('status and continue support peer inspection of yielded kernels and cross-owner HTTP waits', async () => {
   assert.deepEqual(kernelRequest({ op: 'status', pid: 'nb-w1-1' }), { op: 'status', pid: 'nb-w1-1' });
   assert.deepEqual(kernelRequest({ op: 'continue', pid: 'nb-w1-1', maxQuanta: 4 }), { op: 'continue', pid: 'nb-w1-1', maxQuanta: 4 });
-  assert.throws(() => kernelRequest({ op: 'status', pid: '../bad' }), error => error.code === 'kernel:invalid_request');
-  assert.throws(() => kernelRequest({ op: 'continue', pid: 'nb-w1-1', maxQuanta: 99 }), error => error.code === 'kernel:invalid_request');
-  assert.throws(() => kernelRequest({ op: 'execute', cell: 'c1', source: '1', maxQuanta: 0 }), error => error.code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'status', pid: '../bad' }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'continue', pid: 'nb-w1-1', maxQuanta: 99 }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'execute', cell: 'c1', source: '1', maxQuanta: 0 }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
 
   const desk = fakeDesktop();
   // Support `step` in the fake process tree for cooperative continuation
@@ -414,7 +414,7 @@ test('status and continue support peer inspection of yielded kernels and cross-o
       }
     }
   };
-  desk.deps.simulate = async (mode, sub) => {
+  /** @type {any} */ (desk.deps.simulate) = async (mode, sub) => {
     if (sub.updates.some(u => u.command === 'step')) {
       const copy = structuredClone(desk.procs);
       for (const u of sub.updates) {
@@ -547,7 +547,7 @@ test('notebookKernels pushes live kernel-status with streams and auto-coprocesse
   const winRun = host({ id: 'w1' }, 'shared');
 
   // kernelRequest accepts stream: true on execute requests
-  const parsed = kernelRequest({ op: 'execute', cell: 'c1', source: 'print(1)', stream: true });
+  const /** @type {any} */ parsed = kernelRequest({ op: 'execute', cell: 'c1', source: 'print(1)', stream: true });
   assert.equal(parsed.stream, true);
 
   // Spawn a kernel, then put it into yielded state with incremental stream progress frames
@@ -683,7 +683,7 @@ test('a proc:wasi:run_failed refusal surfaces plain words while preserving the o
   const host = notebookKernels({ ...desk.deps });
   await assert.rejects(
     host({ id: 'nb-fail' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' }),
-    err => err?.code === 'kernel:refused' && err?.reason === 'proc:wasi:run_failed' &&
+    (/** @type {any} */ err) => err?.code === 'kernel:refused' && err?.reason === 'proc:wasi:run_failed' &&
       /program stopped/u.test(err.message) && err.message.includes('proc:wasi:run_failed'),
   );
 });
@@ -796,7 +796,7 @@ test('warm-up surfaces a failed boot and never presents it as a ready checkpoint
     Object.assign(preview.states.procs.procs[pid], { status: 'exited', stdout: '', stderr: 'boot failed' });
     return preview;
   } });
-  await assert.rejects(host.warmTemplate(), error => error.code === 'kernel:start' && error.message.includes('boot failed'));
+  await assert.rejects(host.warmTemplate(), (/** @type {any} */ error) => error.code === 'kernel:start' && error.message.includes('boot failed'));
   assert.equal(desk.log.submitted.length, 0);
 });
 
@@ -866,7 +866,7 @@ test("a cell's badge reads its run's record: the signer and fact come from the p
   assert.equal(claimed.signer, 'Ada');
   const missing = await bo({ op: 'trust', pid: ada.run.pid, request: 'made-up', outputs, source: digest('hello') });
   assert.deepEqual([missing.state, missing.label], ['unknown', 'No signed run found'], 'a run the kernel does not record is no run');
-  assert.throws(() => kernelRequest({ op: 'trust', operationId: 'op-1', by: 'Ada' }), error => error.code === 'kernel:invalid_request',
+  assert.throws(() => kernelRequest({ op: 'trust', operationId: 'op-1', by: 'Ada' }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request',
     'a run is named by its kernel and request');
 
   // Ada's own Desktop knows the run as its own

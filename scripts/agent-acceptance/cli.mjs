@@ -256,11 +256,12 @@ export function control(directory, input) {
 }
 export async function main() {
   process.umask(0o077);
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: Object.fromEntries([
+  const { values: parsed, positionals } = parseArgs({ allowPositionals: true, options: Object.fromEntries([
     ...['origin', 'mode', 'output', 'release-root', 'access', 'adapter', 'observer-config', 'model', 'seconds', 'input'].map(key => [key, { type: 'string' }]),
     ['no-browser', { type: 'boolean' }], ['help', { type: 'boolean' }],
   ]) });
   const command = positionals[0];
+  const values = /** @type {Record<string, any>} */ (parsed);
   if (values.help || !command) { console.log(help); return; }
   if (['run', 'protocol-smoke'].includes(command)) { await run({ ...values, command }); return; }
   if (command === 'external-report') {

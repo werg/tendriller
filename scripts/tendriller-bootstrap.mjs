@@ -407,7 +407,10 @@ async function run() {
     log(`Fetching pinned release manifest from ${base}/manifest.json`);
     const downloader = createReleaseDownloader(base);
     const manifestBytes = await downloader.download("manifest.json", void 0, void 0, true);
-    const manifest = JSON.parse(manifestBytes.toString("utf8"));
+    const manifest = JSON.parse(
+      /** @type {Buffer} */
+      manifestBytes.toString("utf8")
+    );
     if (manifest.source_commit !== values.release || !manifest.first_app?.file) {
       throw fail3(EXIT.INTEGRITY_FAILURE, "manifest_mismatch", "Downloaded manifest does not match pinned --release commit.");
     }

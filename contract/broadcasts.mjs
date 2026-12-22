@@ -8,7 +8,7 @@ import { B64URL_RE, BROADCAST_ID_RE, BROADCAST_KEY_ID_RE, BROADCAST_SCHEMA_VERSI
 export { BROADCAST_ACTION_KINDS, BROADCAST_AUDIENCES, BROADCAST_ID_RE, BROADCAST_KEY_ID_RE, BROADCAST_KINDS, BROADCAST_LIMITS, BROADCAST_SCHEMA_VERSION, BROADCAST_SEVERITIES, BROADCAST_SIGNING_DOMAIN, RUNTIME_ID_RE, broadcastSigningBytes, canonicalizeBroadcastPayload, compareSemver, evaluateBroadcastMatch, fetchBroadcastKeys, fetchChangelog, matchesBroadcast, satisfiesVersionConstraint, validateBroadcastInput, validateBroadcastKey, validateClientVersions } from './broadcast-codec.mjs';
 
 export function publicBroadcastKeyFromPrivate(privateKey) {
-  if (!validateBroadcastKey(privateKey) || typeof privateKey.seed !== 'string' || !PRIVATE_SEED_RE.test(privateKey.seed)) {
+  if (!validateBroadcastKey(/** @type {any} */ (privateKey)) || typeof privateKey.seed !== 'string' || !PRIVATE_SEED_RE.test(privateKey.seed)) {
     throw new TypeError('Invalid ML-DSA-65 private key for broadcast signing');
   }
   const seed = hexToBytes(privateKey.seed);
@@ -22,11 +22,11 @@ export function publicBroadcastKeyFromPrivate(privateKey) {
   return { kid: privateKey.kid, alg: SIGNING_ALGORITHM, publicKey: privateKey.publicKey };
 }
 
-export async function generateBroadcastKeyPair({ kid } = {}) {
+export async function generateBroadcastKeyPair(/** @type {{ kid?: any }} */ { kid } = {}) {
   if (kid !== undefined && (typeof kid !== 'string' || !BROADCAST_KEY_ID_RE.test(kid))) throw new TypeError('Invalid broadcast key id');
   const seed = crypto.getRandomValues(new Uint8Array(32));
   try {
-    const pub = signingPublicKey(seed), digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pub));
+    const pub = signingPublicKey(seed), digest = new Uint8Array(await crypto.subtle.digest('SHA-256', /** @type {any} */ (pub)));
     const resolvedKid = kid ?? ('bk_' + toBase64Url(digest.subarray(0, 12)));
     const publicKey = { kid: resolvedKid, alg: SIGNING_ALGORITHM, publicKey: bytesToHex(pub) };
     return { kid: resolvedKid, publicKey, privateKey: { ...publicKey, seed: bytesToHex(seed) } };
@@ -42,11 +42,11 @@ export async function signBroadcastPayload(payload, privateKey) {
   } finally { seed.fill(0); }
 }
 
-export async function verifyBroadcastSignature(signed, publicKeys, { issuer } = {}) {
+export async function verifyBroadcastSignature(signed, publicKeys, /** @type {{ issuer?: any }} */ { issuer } = {}) {
   if (!isPlainObject(signed) || !isPlainObject(signed.payload) || !isPlainObject(signed.signature)) {
     return { valid: false, reason: 'invalid_envelope' };
   }
-  const { payload, signature } = signed;
+  const { payload, signature } = /** @type {any} */ (signed);
   if (payload.schema_version !== BROADCAST_SCHEMA_VERSION) {
     return { valid: false, reason: 'unsupported_schema_version' };
   }
@@ -90,7 +90,7 @@ export async function verifyBroadcastSignature(signed, publicKeys, { issuer } = 
   }
 }
 
-export async function fetchBroadcasts(serviceOrigin, {
+export async function fetchBroadcasts(serviceOrigin, /** @type {{ audience?: any, since?: any, verifyKeys?: any, etag?: any, fetch?: typeof fetch, signal?: AbortSignal }} */ {
   audience,
   since,
   verifyKeys,

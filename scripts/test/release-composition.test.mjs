@@ -202,7 +202,7 @@ test('release inspects packed advertised exports and their targets', t => {
   const f = fixture(t);
   delete f.files.sdk['package.json'].exports['./schema']; f.packAll();
   assert.throws(f.prepare, /SDK is missing an advertised public export/);
-  f.files.sdk['package.json'].exports['./schema'] = { types: './index.mjs' }; f.packAll();
+  /** @type {any} */ (f.files.sdk['package.json'].exports['./schema']) = { types: './index.mjs' }; f.packAll();
   assert.throws(f.prepare, /SDK is missing an advertised public export/);
   f.files.sdk['package.json'].exports['./schema'] = './missing.mjs'; f.packAll();
   assert.throws(f.prepare, /SDK export points to an unpackaged file/);
@@ -373,7 +373,7 @@ test('release rejects a stale deployment launcher in the served starter before s
 });
 
 /** Stands in for the real executable build: one asset per pinned platform, shaped like the real ones (executable with the SEA fuse and blob, notices). */
-const fakeSea = ({ blob = true, extra = {}, only, darwin } = {}) => async ({ dist, version }) => {
+const fakeSea = (/** @type {any} */ { blob = true, extra = {}, only, darwin } = {}) => async ({ dist, version }) => {
   const pin = readSeaNodePin(), platforms = [];
   for (const [platform, spec] of Object.entries(SEA_PLATFORMS)) {
     if (only && !only.includes(platform)) continue;
@@ -391,7 +391,7 @@ const fakeSea = ({ blob = true, extra = {}, only, darwin } = {}) => async ({ dis
 test('the release verifies its single-file executables as release roles built on the pinned Node', async t => {
   const f = fixture(t), manifest = f.prepare();
   await assert.rejects(async () => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), /must carry the single-file executables/, 'a release without them is refused when they are required');
-  const withSea = await addSeaArtifacts(f.root, { build: fakeSea() });
+  const withSea = await addSeaArtifacts(f.root, { build: /** @type {any} */ (fakeSea()) });
   assert.deepEqual(withSea.sea, { node: readSeaNodePin().version, platforms: Object.keys(SEA_PLATFORMS) });
   const roles = withSea.artifacts.map(item => item.role);
   for (const platform of Object.keys(SEA_PLATFORMS)) assert.ok(roles.includes(seaRole(platform)), `${platform} is a release role`);
@@ -403,7 +403,7 @@ test('the release verifies its single-file executables as release roles built on
 
 test('a tampered executable asset, a changed pin, a non-SEA binary or a missing platform fails release verification', async t => {
   const f = fixture(t); f.prepare();
-  const manifest = await addSeaArtifacts(f.root, { build: fakeSea() });
+  const manifest = await addSeaArtifacts(f.root, { build: /** @type {any} */ (fakeSea()) });
   const verify = value => verifyReleaseArtifacts(f.root, value, { requireSea: true });
   verify(manifest);
   const item = manifest.artifacts.find(artifact => artifact.role === seaRole('linux-x64')), path = join(f.root, 'dist', item.file), original = readFileSync(path);
@@ -419,8 +419,8 @@ test('a tampered executable asset, a changed pin, a non-SEA binary or a missing 
 test('an executable asset must hold the executable with the SEA fuse and blob and nothing else', async t => {
   for (const [name, build, expected] of [['without the injected blob', fakeSea({ blob: false }), /not a Node single-executable/], ['with an extra file', fakeSea({ extra: { 'evil.sh': 'x' } }), /must hold exactly/]]) {
     const f = fixture(t); f.prepare();
-    const manifest = await addSeaArtifacts(f.root, { build });
-    assert.throws(() => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), expected, name);
+    const manifest = await addSeaArtifacts(f.root, { build: /** @type {any} */ (build) });
+    assert.throws(() => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), /** @type {any} */ (expected), /** @type {any} */ (name));
   }
 });
 
@@ -429,7 +429,7 @@ test('every darwin executable must carry a valid ad-hoc code signature that cove
     ['a page changed after signing', { mutate: { directory: directory => { directory[directory.readUInt32BE(16)] ^= 1; } } }, /does not match its signed hash/],
     ['not ad hoc', { flags: 0 }, /not ad hoc/]]) {
     const f = fixture(t); f.prepare();
-    const manifest = await addSeaArtifacts(f.root, { build: fakeSea({ darwin }) });
-    assert.throws(() => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), expected, name);
+    const manifest = await addSeaArtifacts(f.root, { build: /** @type {any} */ (fakeSea(/** @type {any} */ ({ darwin }))) });
+    assert.throws(() => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), /** @type {any} */ (expected), /** @type {any} */ (name));
   }
 });

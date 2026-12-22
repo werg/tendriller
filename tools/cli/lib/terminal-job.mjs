@@ -84,7 +84,7 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
   if (argv) {
     const guests=typeof session.grants==='function' ? guestsOf(session) : (await session.extensions.call('admission.state',[])).guests;
     const topic='os/desktop';
-    await send(terminalJobUpdates({topic,procTopic,pid,argv,cwd,tty:size(),permissions:roomProcessPermissions(guests),win}));
+    await send(terminalJobUpdates({topic,procTopic,pid,argv,cwd,tty:size(),permissions:roomProcessPermissions(guests),win,expectedPid:undefined}));
   }
   let proc=await get();
   if (!proc || !argv && finished(proc)) return {exitCode:0};

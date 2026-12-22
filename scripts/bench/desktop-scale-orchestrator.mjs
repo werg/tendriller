@@ -367,7 +367,6 @@ async function runSelfContainedScale() {
   const peers = [];
   const bootTimes = [];
   const endBootProbe = beginPhaseProbe();
-  const swarmStart = performance.now();
   try {
     // Open in waves of 20 to mirror realistic burst arrival.
     for (let i = 0; i < PEER_COUNT; i += 20) {

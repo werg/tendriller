@@ -60,7 +60,7 @@ export async function copyForkSource(workspace, sourceSlug, targetSlug, provenan
  * can read to this agent, the copy keeps it in its private directory, and the agent seeds the
  * copy's new log from it when it first opens the page. Build and publish the copy.
  */
-export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
+export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @type {{ name?: string, description?: string, mode?: string, starter?: string, announce?: boolean, keepParentWriters?: boolean, publish?: boolean, signal?: AbortSignal, attach?: any, agentHandle?: string, genesis?: any }} */ {
   name, description, mode = 'closed', starter = 'state', announce = false, keepParentWriters = false, publish = true, signal,
   attach, agentHandle, genesis = {},
 } = {}) {
@@ -189,7 +189,7 @@ const tally = (summary, results) => {
  * Take the parent's later public commands into a copy made with --follow-parent: each with its
  * author's signature, under the copy's rules (the parent's writers too, with --keep-parent-writers).
  */
-export async function followWorkspacePage(workspace, copyRef, { attach, dryRun = false, signal } = {}) {
+export async function followWorkspacePage(workspace, copyRef, /** @type {{ attach?: any, dryRun?: boolean, signal?: AbortSignal }} */ { attach, dryRun = false, signal } = {}) {
   if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the page participants to follow a parent.');
   const copy = await workspace.page(copyRef);
   const context = await workspace.pageContext(copy.slug, { signal });
@@ -212,7 +212,7 @@ export async function followWorkspacePage(workspace, copyRef, { attach, dryRun =
  * write is refused. `operations` (fact ids) merges only those; otherwise everything new since the
  * last merge, which moves the merge place on.
  */
-export async function mergeWorkspacePages(workspace, copyRef, targetRef, { operations, dryRun = false, attach, signal } = {}) {
+export async function mergeWorkspacePages(workspace, copyRef, targetRef, /** @type {{ operations?: string, dryRun?: boolean, attach?: any, signal?: AbortSignal }} */ { operations, dryRun = false, attach, signal } = {}) {
   if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the page participants to merge.');
   const copy = await workspace.page(copyRef), target = await workspace.page(targetRef);
   if (copy.slug === target.slug) throw fail('invalid_merge', 'Merge a copy into another page of its family.');

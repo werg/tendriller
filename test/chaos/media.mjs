@@ -39,7 +39,7 @@ export function callPage(runtime, profileId) {
 // A tab that cannot create RTCPeerConnections (a strict NAT/firewall stand-in): Chronolog must fall
 // back to the encrypted relay, and the call must say the peer has no video rather than freeze.
 const BLOCK_RTC = () => {
-  globalThis.RTCPeerConnection = class { constructor() { throw new Error('CHAOS_RTC_BLOCKED'); } };
+  /** @type {any} */ (globalThis).RTCPeerConnection = class { constructor() { throw new Error('CHAOS_RTC_BLOCKED'); } };
 };
 
 async function waitLobby(page, timeoutMs = 90_000) {
@@ -80,7 +80,7 @@ async function click(page, name) {
 export const MEDIA_EXECUTORS = {
   async 'media.open'(world, runtime, params) { return openCallTab(world, runtime, params); },
 
-  async 'media.join'(world, runtime, params) {
+  async 'media.join'(_world, runtime, params) {
     const page = callPage(runtime, params.profile);
     if (!page) throw Error(`No call tab for ${params.profile}`);
     const started = Date.now();
@@ -103,7 +103,7 @@ export const MEDIA_EXECUTORS = {
     return { joined: true, ms: Date.now() - started };
   },
 
-  async 'media.leave'(world, runtime, params, model) {
+  async 'media.leave'(_world, runtime, params, model) {
     const page = callPage(runtime, params.profile);
     if (!page) throw Error(`No call tab for ${params.profile}`);
     await click(page, 'Leave call');
@@ -112,7 +112,7 @@ export const MEDIA_EXECUTORS = {
     return {};
   },
 
-  async 'media.camera'(world, runtime, params) {
+  async 'media.camera'(_world, runtime, params) {
     const page = callPage(runtime, params.profile);
     const button = page.getByRole('button', { name: /Turn (off|on) camera/ });
     const before = await button.getAttribute('aria-pressed', { timeout: 10_000 });
@@ -121,7 +121,7 @@ export const MEDIA_EXECUTORS = {
     return { camera: after.value === 'true' };
   },
 
-  async 'media.mic'(world, runtime, params) {
+  async 'media.mic'(_world, runtime, params) {
     const page = callPage(runtime, params.profile);
     const button = page.getByRole('button', { name: /(Mute|Unmute) mic/ });
     const before = await button.getAttribute('aria-pressed', { timeout: 10_000 });
@@ -130,7 +130,7 @@ export const MEDIA_EXECUTORS = {
     return { mic: after.value === 'true' };
   },
 
-  async 'media.screen'(world, runtime, params) {
+  async 'media.screen'(_world, runtime, params) {
     const page = callPage(runtime, params.profile);
     const sharing = (await page.getByRole('button', { name: 'Stop sharing' }).count()) > 0;
     await click(page, sharing ? 'Stop sharing' : 'Share screen');
@@ -139,7 +139,7 @@ export const MEDIA_EXECUTORS = {
     return { screen: settled.ok ? !sharing : sharing, changed: settled.ok };
   },
 
-  async 'media.reload'(world, runtime, params, model) {
+  async 'media.reload'(_world, runtime, params, model) {
     const page = callPage(runtime, params.profile);
     const wasJoined = (await page.getByRole('button', { name: 'Leave call' }).count()) > 0;
     await page.reload({ timeout: 60_000 });
@@ -148,7 +148,7 @@ export const MEDIA_EXECUTORS = {
     return { wasJoined };
   },
 
-  async 'media.close'(world, runtime, params, model) {
+  async 'media.close'(_world, runtime, params, model) {
     const handle = handleOf(runtime, params.profile);
     await handle.call?.close({ runBeforeUnload: false }).catch(() => {});
     handle.call = null;
@@ -229,6 +229,7 @@ export const MEDIA_EXECUTORS = {
     const record = member.ok ? member.value.members.find(item => item.publicKey === key.value) : null;
     const status = await page.evaluate(() => ({ connection: document.getElementById('connection-status')?.textContent ?? null,
       submit: document.getElementById('submit') ? !document.getElementById('submit').disabled : null })).catch(() => null);
+    /** @type {any[]} */
     const violations = member.ok && rendered.ok ? [] : [{ invariant: 'viewer-reads', profile: params.profile, slug: params.slug, device: key.value ?? null, admitted: member.ok, rendered: rendered.ok, status }];
     // The invite's role is what the device got: never writer or administrator.
     if (record && (record.writer || record.administrator)) violations.push({ invariant: 'viewer-never-writes', profile: params.profile, slug: params.slug, device: key.value, detail: 'A read-only invite admitted a writer', member: record });
@@ -245,7 +246,7 @@ export const MEDIA_EXECUTORS = {
       const backend = window.tendril?.application?.backend;
       if (!backend) return { error: 'no backend' };
       try {
-        const operation = await backend.command('putNote', { noteId, text });
+        const operation = /** @type {any} */ (await backend.command('putNote', { noteId, text }));
         const facts = await operation.inspect?.().catch(() => null);
         return { operationId: operation.operationId ?? operation.id ?? null, stored: facts?.stored ?? null, outcome: facts?.materialized?.outcome ?? null };
       } catch (error) { return { refused: String(error?.code ?? error?.message ?? error).slice(0, 200) }; }
@@ -318,7 +319,7 @@ export async function readCallView(page, { windowMs = 2_500 } = {}) {
     const tiles = [];
     for (const tile of document.querySelectorAll('.tr-grid .tr-tile')) {
       const text = tile.querySelector('.tr-tile-label')?.textContent ?? '';
-      const stream = tile.querySelector('video')?.srcObject ?? null;
+      const stream = /** @type {MediaStream | null} */ (tile.querySelector('video')?.srcObject ?? null);
       const self = /\(You\)/.test(text);
       // A participant is its device key (the label is its member name, shared by an account's devices)
       const item = { label: text, name: tile.dataset.key || text.split(' · ')[0].replace(/ \(You\)$/, ''), self, muted: / · Muted/.test(text), relay: / · Relay \(no video\)/.test(text) };
@@ -352,7 +353,7 @@ export async function readCallView(page, { windowMs = 2_500 } = {}) {
       removed: Boolean(window.tendril?.local?.closed) || /This device was removed/.test(document.body?.innerText?.slice(0, 2000) ?? ''),
       rtcPeers: (window.__firstAppRtcPeers ?? []).filter(pc => pc.connectionState === 'connected').length,
       // Chronolog's own link diagnostics: why a peer is on relay (for example `direct_timeout`).
-      links: (() => { try { return (window.tendril?.transport?.status?.()?.connections ?? []).map(item => `${item.peer?.role ?? '?'}${item.peer?.handle ? '@' + item.peer.handle : ''}:${item.kind}${item.reason ? '/' + item.reason : ''}`); } catch { return null; } })(),
+      links: (() => { try { return (window.tendril?.transport?.status?.()?.connections ?? []).map((/** @type {any} */ item) => `${item.peer?.role ?? '?'}${item.peer?.handle ? '@' + item.peer.handle : ''}:${item.kind}${item.reason ? '/' + item.reason : ''}`); } catch { return null; } })(),
       // RTCPeerConnections stuck mid-renegotiation (both sides in have-local-offer is glare that never resolved).
       negotiating: (window.__firstAppRtcPeers ?? []).filter(pc => pc.connectionState === 'connected' && pc.signalingState !== 'stable').map(pc => pc.signalingState),
       tiles,

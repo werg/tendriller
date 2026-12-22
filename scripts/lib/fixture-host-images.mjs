@@ -149,7 +149,7 @@ function prune(dir, keep) {
  * and `stateDir`, `stamp`, `bucket`, `miniflare`. Returns `{ source: 'copy'|'fill'|'held', key, ms }`;
  * throws HOST_IMAGES_INCOMPLETE naming the roots still lacking after a fill.
  */
-export async function provideHostImages(host, { fill, log = () => {}, copy = true, dir = HOST_IMAGES_DIR, keep = HOST_IMAGES_KEEP, now = Date.now } = {}) {
+export async function provideHostImages(host, /** @type {{ fill?: () => unknown, log?: (line: string) => void, copy?: boolean, dir?: string, keep?: number, now?: () => number }} */ { fill, log = () => {}, copy = true, dir = HOST_IMAGES_DIR, keep = HOST_IMAGES_KEEP, now = Date.now } = {}) {
   const started = now();
   const roots = await host.roots();
   const key = hostImagesKey({ roots, bucket: host.bucket, miniflare: host.miniflare });

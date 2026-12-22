@@ -1,5 +1,5 @@
 /** Active startup barriers. No timer survives entry into a measured idle segment. */
-export function nativeReady(child, { signal, timeoutMs = 60000 } = {}) {
+export function nativeReady(child, /** @type {{ signal?: AbortSignal, timeoutMs?: number }} */ { signal, timeoutMs = 60000 } = {}) {
   return new Promise((resolve, reject) => {
     const finish = error => { clearTimeout(timer); child.off('message', message); child.off('exit', exited); child.off('error', exited);
       signal?.removeEventListener('abort', aborted); error ? reject(error) : resolve(); };
@@ -11,7 +11,7 @@ export function nativeReady(child, { signal, timeoutMs = 60000 } = {}) {
     signal?.addEventListener('abort', aborted, { once: true }); if (signal?.aborted) aborted();
   });
 }
-export function quietBoundary({ signal, quietMs = 2000, timeoutMs = 30000, busy = () => false } = {}) {
+export function quietBoundary(/** @type {{ signal?: AbortSignal, quietMs?: number, timeoutMs?: number, busy?: () => boolean }} */ { signal, quietMs = 2000, timeoutMs = 30000, busy = () => false } = {}) {
   let activity = () => {};
   return { activity() { activity(); }, wait() {
     return new Promise((resolve, reject) => {

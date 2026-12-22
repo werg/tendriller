@@ -92,14 +92,15 @@ test('a phone swipe may start on a title-bar button: it switches windows and the
   // Regression: a phone's title bar is mostly buttons (Share, ⋯, maximise, close) and a swipe that
   // began on one was ignored
   const { mountTouchWm } = await import('../../docs/tutorial/templates/desktop/touch-wm.mjs');
-  const doc = new EventTarget();
-  const desktop = new EventTarget();
+  const doc = /** @type {any} */ (new EventTarget());
+  const desktop = /** @type {any} */ (new EventTarget());
   desktop.querySelectorAll = () => [];
   const pressed = [];
   const tab = (id, active) => ({ hidden: false, disabled: false, dataset: { tabWinId: id }, classList: { contains: c => c === 'active' && active },
     click() { const e = new Event('click', { cancelable: true }); doc.dispatchEvent(e); if (!e.defaultPrevented) pressed.push(id); } });
   const tabs = [tab('welcome', false), tab('terminal', true), tab('agent', false)];
   doc.querySelectorAll = () => tabs;
+  /** @type {any} */
   const win = { matchMedia: () => ({ matches: true }) };
   const source = { dataset: { winId: 'terminal' }, classList: { add() {}, remove() {} }, style: { setProperty() {}, removeProperty() {} } };
   const bar = { closest: s => (s === '.wm-window' ? source : null), setPointerCapture() {} };

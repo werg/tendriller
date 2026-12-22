@@ -805,12 +805,18 @@ export async function runAgent(workspace, {
 }
 
 /**
+ * A page session reached through the owner daemon. What it answers depends on the terminal binding's grant,
+ * so its methods are typed loosely.
+ * @typedef {import('@tendriller/core/native-owner').NativeAttachedSession & import('@tendriller/core/native-owner').NativeOperationScope & Record<string, any>} AttachedSession
+ */
+/**
  * The CLI attach path: authenticate to the local owner daemon and name one page.
  * If no daemon is running yet (or the page profile has not materialized yet), transparently
  * auto-starts `tendril agent run --on-demand` so callers never need a separate terminal.
  * @param {any} workspace
  * @param {any} ref
  * @param {{ signal?: AbortSignal, context?: any, autoStart?: any }} [options]
+ * @returns {Promise<{ session: AttachedSession, control: import('@tendriller/core/native-owner').NativeControlProxy, mode: 'attach', transport: string, detach(): Promise<void> }>}
  */
 export async function attachPage(workspace, ref, { signal, context, autoStart = process.env.TENDRIL_NO_AUTO_AGENT !== '1' } = {}) {
   const page = await workspace.page(ref);

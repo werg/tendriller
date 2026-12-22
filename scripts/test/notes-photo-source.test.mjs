@@ -28,7 +28,7 @@ test('saving without prior analysis stores the photo with an ordinary put', asyn
       return reference;
     } },
   };
-  assert.deepEqual(await preparePhotoSource(session, { candidate, signal }), source);
+  assert.deepEqual(await preparePhotoSource(session, /** @type {any} */ ({ candidate, signal })), source);
 });
 
 test('a cancelled save stores nothing', async () => {

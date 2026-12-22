@@ -58,7 +58,7 @@ test('error tracker captures window errors, unhandled rejections, reports, redac
     lineno: 42,
     colno: 7,
   }));
-  const rej = new Event('unhandledrejection');
+  const rej = /** @type {any} */ (new Event('unhandledrejection'));
   rej.reason = new Error('Boom ?code=xyz999');
   env.window.dispatchEvent(rej);
   tracker.api.report(new Error('Manual report'), 'dashboard-card');

@@ -269,7 +269,7 @@ async function main() {
   process.env.TENDRIL_SEA_BIN_DIR = binDir;
   process.env.PATH = [binDir, process.env.PATH].filter(Boolean).join(path.delimiter);
   process.env.NODE_PATH = [path.join(cacheDir, 'node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
-  moduleApi.Module._initPaths();
+  /** @type {any} */ (moduleApi.Module)._initPaths();
   registerFallbackResolver(cacheDir);
 
   const invoked = (process.env.TENDRIL_SEA_ENTRY || path.basename(process.argv[1] || process.argv[0])).replace(/\.exe$/iu, '').toLowerCase();

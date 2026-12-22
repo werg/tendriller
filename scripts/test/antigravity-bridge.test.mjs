@@ -7,7 +7,6 @@ import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 import {
   checkAntigravitySupport,
   consumeAntigravityBroadcasts,
@@ -27,7 +26,6 @@ import { feedQuery } from './helpers/feed-view.mjs';
 import { presenceNetwork } from './presence-fixture.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
-const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 const AGENT_KEY = 'a'.repeat(3904);
@@ -35,7 +33,7 @@ const USER_KEY = 'b'.repeat(3904);
 const CONV_ID = '9e40855f-fb38-41db-b7c8-90512ee1320e';
 const CREATED_CONV_ID = '11111111-2222-3333-4444-555555555555';
 
-function makeFakeSession({ events = [], feed = { messages: [], activity: [], receipts: {} }, supported = true } = {}) {
+function makeFakeSession({ events = [], feed = { messages: [], activity: [], receipts: {} }, supported = true, topic = 'agent/message' } = {}) {
   let revision = 1;
   let currentEvents = [...events];
   let currentFeed = structuredClone(feed);
@@ -67,11 +65,15 @@ function makeFakeSession({ events = [], feed = { messages: [], activity: [], rec
       }
       return { value: structuredClone(currentFeed) };
     },
+    extensions: { async call(method) {
+      assert.equal(method, 'log.bindings');
+      return { topics: { notes: { config: {} }, [topic]: { config: { agentTopic: topic } } } };
+    } },
     async readView() {
       // The topic's retained feed at this revision; later writes append to it
-      return { query: feedQuery(currentEvents.filter(e => e.topic === 'agent/message')), async release() {} };
+      return { query: feedQuery(currentEvents.filter(e => e.topic === 'agent/message'), { topic }), async release() {} };
     },
-    changes({ signal } = {}) {
+    changes(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
       return {
         [Symbol.asyncIterator]() {
           const queue = [];
@@ -108,7 +110,7 @@ function makeFakeSession({ events = [], feed = { messages: [], activity: [], rec
       async send(topic, payload, opts) {
         signalFrames.push({ topic, payload: structuredClone(payload), opts });
       },
-      subscribe({ signal } = {}) {
+      subscribe(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
         return {
           [Symbol.asyncIterator]() {
             return {
@@ -235,7 +237,7 @@ test('checkAntigravitySupport and readAntigravityConversationMetadata verify wor
         cwd: '/tmp/unrelated-workspace',
         execute,
       }),
-      error => error.code === 'ANTIGRAVITY_CONVERSATION_UNAVAILABLE',
+      (/** @type {any} */ error) => error.code === 'ANTIGRAVITY_CONVERSATION_UNAVAILABLE',
     );
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -387,7 +389,7 @@ test('agentapi mode delivers safe references, skips answered/duplicate messages,
           checkpoint: cp2,
           roster: makeRoster(),
         }),
-        error => error.code === 'ANTIGRAVITY_DELIVERY_UNCERTAIN',
+        (/** @type {any} */ error) => error.code === 'ANTIGRAVITY_DELIVERY_UNCERTAIN',
       );
       assert.equal(sent.length, 1, 'op-1 was already delivered and op-2 failed before confirmation');
 
@@ -405,7 +407,7 @@ test('agentapi mode delivers safe references, skips answered/duplicate messages,
           checkpoint: cp2,
           roster: makeRoster(),
         }),
-        error => error.code === 'ANTIGRAVITY_REVIEW_REQUIRED',
+        (/** @type {any} */ error) => error.code === 'ANTIGRAVITY_REVIEW_REQUIRED',
       );
       assert.equal(sent.length, 1);
     } finally {
@@ -458,6 +460,20 @@ test('wait mode returns immediately on pending work, persists delivered set, and
     const res2 = await waitPromise2;
     assert.equal(res2.matched.length, 1);
     assert.equal(res2.matched[0].request.messageOperationId, 'op-wait-2');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a page that keeps its messages in its own topic, like a project hub, is answered too', async () => {
+  const dir = ownedTempDir('agy-hub-');
+  try {
+    const fake = makeFakeSession({ topic: 'hub', events: [makeMessageEvent('op-hub-1', 'What is open?')] });
+    const { matched } = await runAntigravityBridge({
+      mode: 'wait', cwd: dir, requestTopics: ['chat'], stateDirectory: join(dir, 'state'), onState: () => {},
+      pages: [{ id: 'p-hub', slug: 'hub', attach: async () => ({ session: fake.session, detach: async () => {} }), roster: makeRoster() }],
+    });
+    assert.deepEqual(matched.map(item => item.request.messageOperationId), ['op-hub-1']);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -736,10 +752,10 @@ test('headless-stream driver streams deltas to streamAgentReply, detects soft-de
         conversationId: CONV_ID,
         interactiveConversationId: CONV_ID,
       }),
-      err => err.code === 'ANTIGRAVITY_HEADLESS_CONCURRENT_CONVERSATION',
+      (/** @type {any} */ err) => err.code === 'ANTIGRAVITY_HEADLESS_CONCURRENT_CONVERSATION',
     );
 
-    const fakeProc = new EventEmitter();
+    const fakeProc = /** @type {any} */ (new EventEmitter());
     fakeProc.stdin = new PassThrough();
     fakeProc.stdout = new PassThrough();
     fakeProc.stderr = new PassThrough();

@@ -1,7 +1,6 @@
 // DESKTOP_MODERATION=1: Ada, the page's owner, moderates an anonymous guest on a write-anonymous
 // Desktop through "Who can do what" (docs/tutorial/templates/desktop/moderation.mjs). Each step
 // checks both browsers: what the guest's panel says it may do, and what the shared desktop shows.
-import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { withDialog } from './desktop-windows.mjs';
 

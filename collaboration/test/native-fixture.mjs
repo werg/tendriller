@@ -40,6 +40,7 @@ export const definition = p.defineApplication({
   },
 });
 
+/** @type {(file: string, make: () => any) => any} */
 const retained = (file, make) => {
   if (!existsSync(file)) writeFileSync(file, log.encodeLogWire(make()), { mode: 0o600 });
   return log.decodeLogWire(readFileSync(file, 'utf8'));
@@ -57,10 +58,10 @@ export function attachAccess(policy) {
  * The page's identity and log, made once under `root`: `{ applicationId, publicKeyHex }`.
  * `signingSeed`/`wrapSeed` share one agent key across pages (the workspace's managed signer).
  */
-export async function preparePage(root, { identity: given } = {}) {
+export async function preparePage(root, /** @type {{ identity?: any }} */ { identity: given } = {}) {
   const identity = given ?? retained(join(root, 'owner.identity'), () => log.createLogIdentity());
   const genesisFile = join(root, 'genesis');
-  if (existsSync(genesisFile)) return { applicationId: log.decodeLogWire(readFileSync(genesisFile, 'utf8')).logId, publicKeyHex: identity.publicKeyHex };
+  if (existsSync(genesisFile)) return { applicationId: /** @type {any} */ (log.decodeLogWire(readFileSync(genesisFile, 'utf8'))).logId, publicKeyHex: identity.publicKeyHex };
   const host = await serviceFor(root);
   const store = await NativeBytesStore.open(join(root, 'device.sqlite'));
   try {
@@ -84,11 +85,14 @@ async function serviceFor(root) {
   return { service, close: async () => { await store.close?.(); } };
 }
 
-/** Open the page owner under `root` (after `preparePage`): `{ session, attach, close }`. */
-export async function openLogOwner(root, { identity: given } = {}) {
+/**
+ * Open the page owner under `root` (after `preparePage`): `{ session, attach, close }`.
+ * @returns {Promise<any>}
+ */
+export async function openLogOwner(root, /** @type {{ identity?: any }} */ { identity: given } = {}) {
   const host = await serviceFor(root);
-  const identity = given ?? log.decodeLogWire(readFileSync(join(root, 'owner.identity'), 'utf8'));
-  const genesis = log.decodeLogWire(readFileSync(join(root, 'genesis'), 'utf8'));
+  const identity = /** @type {any} */ (given ?? log.decodeLogWire(readFileSync(join(root, 'owner.identity'), 'utf8')));
+  const genesis = /** @type {any} */ (log.decodeLogWire(readFileSync(join(root, 'genesis'), 'utf8')));
   const store = await NativeBytesStore.open(join(root, 'device.sqlite'));
   const app = await log.LogApplicationSession.open({ genesis, identity, host: host.service, store, syncIntervalMs: 0 });
   try { await app.sync(); } catch (error) { await app.close(); await store.close?.(); await host.close(); throw error; }

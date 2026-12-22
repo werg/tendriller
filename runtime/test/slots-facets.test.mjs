@@ -264,7 +264,7 @@ test('mountFacets reads ?view=<id>, switches via pushState/popstate, and live-up
   const manager = mod.createSlotManager(cfg, {
     latest: async () => currentServer,
     href: () => currentUrl,
-    importModule: async url => ({
+    importModule: async () => ({
       mount(root, ctx) { root.append(`${ctx.app.facet.id}@v${ctx.version}`); },
     }),
   });

@@ -27,8 +27,8 @@ export function checkRtcMessage(value) {
  * All WebRTC PeerConnections, MediaStreamTracks and `app:*` DataChannels live directly
  * in the active tab; only bounded opaque sync/signal/renegotiation frames cross to the Worker.
  */
-export function createTabRtcEndpoint(port, { signal } = {}) {
-  const endpoint = new EventTarget();
+export function createTabRtcEndpoint(port, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
+  const endpoint = /** @type {EventTarget & { postMessage(payload: any): void, close(): void }} */ (new EventTarget());
   let closed = false;
   const onMessage = ({ data }) => {
     if (closed || data?.protocol !== BROWSER_RTC_PROTOCOL || data.type !== 'rtc') return;
@@ -54,7 +54,7 @@ export function createTabRtcEndpoint(port, { signal } = {}) {
 }
 
 /** Tab-side 1:1 RTC host: returns the WorkerWebRtcServer (getPeer, peers, onPeer, closeNow, close). */
-export function startTabRtcHost(port, { signal, createPeerConnection, onNetworkChange } = {}) {
+export function startTabRtcHost(port, /** @type {{ signal?: AbortSignal, createPeerConnection?: any, onNetworkChange?: any }} */ { signal, createPeerConnection, onNetworkChange } = {}) {
   const endpoint = createTabRtcEndpoint(port, { signal });
   const liveConnections = new Set();
   const baseCreatePeerConnection = createPeerConnection ?? (config => new globalThis.RTCPeerConnection(config));
@@ -86,7 +86,7 @@ export function startTabRtcHost(port, { signal, createPeerConnection, onNetworkC
   const onVisibility = () => {
     if (globalThis.document?.visibilityState === 'visible') notifyNetwork();
   };
-  const network = globalThis.navigator?.connection;
+  const network = /** @type {any} */ (globalThis.navigator)?.connection;
   const doc = globalThis.document;
   for (const name of ['online', 'pageshow', 'focus']) globalThis.addEventListener?.(name, notifyNetwork);
   doc?.addEventListener?.('visibilitychange', onVisibility);
@@ -124,7 +124,7 @@ export function startTabRtcHost(port, { signal, createPeerConnection, onNetworkC
  * over (`openLogPage({ peers: { endpoint } })`, Chronolog `connectWorkerLogPeer`): the Worker signs
  * and signals, the tab connects. The tab's network changes wake the Worker.
  */
-export function createWorkerRtcEndpoint(scope, { signal, onNetworkChange } = {}) {
+export function createWorkerRtcEndpoint(scope, /** @type {{ signal?: AbortSignal, onNetworkChange?: any }} */ { signal, onNetworkChange } = {}) {
   const endpoint = createTabRtcEndpoint(scope, { signal });
   const onMessage = ({ data }) => {
     if (data?.protocol === BROWSER_RTC_PROTOCOL && data.type === 'network-change') {
@@ -153,7 +153,7 @@ const CONNECT_CALL_MS = 45_000;
  * policy (TURN, whether the call SFU is available, and why the host's policy is unavailable).
  */
 export function tabLogPeers(host, session) {
-  const whenListed = (peerId, peerSession, signal) => new Promise(resolve => {
+  const whenListed = (peerId, peerSession, signal) => new Promise((/** @type {(value?: any) => void} */ resolve) => {
     if (host.getPeer(peerId, peerSession)) { resolve(); return; }
     const off = host.onPeer(({ type, peer }) => {
       if (type === 'connected' && peer.peerId === peerId && peer.peerSession === peerSession) { off(); resolve(); }

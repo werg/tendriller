@@ -11,7 +11,7 @@ import {
 import { presenceNetwork } from './presence-fixture.mjs';
 
 /** One worker's status in the page's agent roster: available, busy, stale (device offline), stopped, or unknown. */
-const workerStatus = (roster, device, { consumerId, requestTopic } = {}) => {
+const workerStatus = (roster, device, /** @type {{ consumerId?: string, requestTopic?: string }} */ { consumerId, requestTopic } = {}) => {
   const agent = roster.snapshot()[device];
   const worker = agent?.consumers?.find(c => (consumerId === undefined || c.consumerId === consumerId) && (requestTopic === undefined || c.topics.includes(requestTopic)));
   if (!worker) return 'unknown';

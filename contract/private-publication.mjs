@@ -229,7 +229,7 @@ export function selfAdmissionContext(app) {
  * 3. the newest release of a non-default group (members of a confidential group land on it);
  * 4. the default group's default branch.
  */
-export function resolveEncryptedBranch({
+export function resolveEncryptedBranch(/** @type {{ publicationsByGroup?: any, selfPublicKey?: string, selfAccountId?: string, selfInviteId?: string, selfInviteIds?: readonly string[], selfLinkId?: string, fragmentBranch?: string }} */ {
   publicationsByGroup,
   selfPublicKey,
   selfAccountId,
@@ -324,7 +324,7 @@ export async function copyPrivateRelease(app, copy) {
   return sealPrivateRelease(app, target, copy);
 }
 
-async function sealPrivateRelease(app, target, { files, entry, css = [], params = {}, branch = 'main', timestampMs = Date.now(), buildAttestation = null, signal } = {}) {
+async function sealPrivateRelease(app, target, /** @type {{ files?: any, entry?: any, css?: any, params?: any, branch?: string, timestampMs?: any, buildAttestation?: any, signal?: AbortSignal }} */ { files, entry, css = [], params = {}, branch = 'main', timestampMs = Date.now(), buildAttestation = null, signal } = {}) {
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
   if (!Array.isArray(files) || files.length === 0) throw fail('private_release_invalid', 'A private release needs files.');
   if (files.length > PRIVATE_RELEASE_MAX_FILES) throw fail('private_release_too_large', `A private release has at most ${PRIVATE_RELEASE_MAX_FILES} files.`);
@@ -591,7 +591,7 @@ export function privateReleaseHistory(app, { group = 'default', branch = 'main' 
 }
 
 /** Withdraw `group`'s private release of `branch` (needs `bind`); false when it has none. */
-export async function unpublishPrivateRelease(app, { group = 'default', branch } = {}) {
+export async function unpublishPrivateRelease(app, /** @type {{ group?: string, branch?: string }} */ { group = 'default', branch } = {}) {
   if (!app.can('bind')) throw fail('private_release_bind_required', 'Withdraw from the page owner’s device or its agent: it needs the bind right.');
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
   const topic = releasesTopic(domainFor(app, group).domain);
@@ -607,7 +607,7 @@ export async function unpublishPrivateRelease(app, { group = 'default', branch }
  * (`account:<id>`, `pk:<hex>`, `invite:<id>`, `link:<id>` -> `branch` or `null` to clear).
  * Branch names stay encrypted under the group's epoch key and never reach the host.
  */
-export async function setPrivateReleaseRoute(app, { target, branch = null, group = 'default' } = {}) {
+export async function setPrivateReleaseRoute(app, /** @type {{ target?: any, branch?: string, group?: string }} */ { target, branch = null, group = 'default' } = {}) {
   if (!app.can('bind')) throw fail('private_release_bind_required', 'Routing private branches requires an administrator device or agent (bind right).');
   if (typeof target !== 'string' || !ROUTE_KEY.test(target)) throw fail('route_key_invalid', 'Route account:<id>, pk:<key>, invite:<id>, or link:<id>.');
   if (branch !== null && (typeof branch !== 'string' || !BRANCH.test(branch))) {
@@ -626,7 +626,7 @@ export async function setPrivateReleaseRoute(app, { target, branch = null, group
 /**
  * Set the default branch inside `group`'s encrypted releases topic (`tendriller.releases`).
  */
-export async function setPrivateDefaultBranch(app, { branch, group = 'default' } = {}) {
+export async function setPrivateDefaultBranch(app, /** @type {{ branch?: string, group?: string }} */ { branch, group = 'default' } = {}) {
   if (!app.can('bind')) throw fail('private_release_bind_required', 'Setting the default private branch requires an administrator device or agent (bind right).');
   if (typeof branch !== 'string' || !BRANCH.test(branch)) {
     throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
@@ -651,7 +651,7 @@ export const isPrivatePage = app => privateDomains(app).some(d => d.key === 'def
  * under the group's key, and kept in this device's local content store only (pinned, never sent to
  * the log service). Returns its reference; the page keeps the references (`rememberRelease`).
  */
-export async function sealRememberedRelease(app, { release, group = 'default' } = {}) {
+export async function sealRememberedRelease(app, /** @type {{ release?: any, group?: string }} */ { release, group = 'default' } = {}) {
   const target = domainFor(app, group);
   if (target.public || !readsDomain(app, target)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key.');
   const record = knownRelease(app, release);
@@ -663,7 +663,7 @@ export async function sealRememberedRelease(app, { release, group = 'default' } 
 }
 
 /** The release `ref` seals on this device (`sealRememberedRelease`), or null when it is not here or this device cannot open it. */
-export async function openRememberedRelease(app, { ref } = {}) {
+export async function openRememberedRelease(app, /** @type {{ ref?: any }} */ { ref } = {}) {
   try {
     const bytes = await app.content.store.get(ref, { localOnly: true });
     return bytes instanceof Uint8Array ? knownRelease(app, JSON.parse(new TextDecoder().decode(bytes))) : null;
@@ -671,7 +671,7 @@ export async function openRememberedRelease(app, { ref } = {}) {
 }
 
 /** Stop keeping a remembered release on this device. */
-export async function forgetRememberedRelease(app, { ref } = {}) {
+export async function forgetRememberedRelease(app, /** @type {{ ref?: any }} */ { ref } = {}) {
   try { await app.content.store.unpin(ref); } catch { /* Not held. */ }
   return true;
 }
@@ -694,11 +694,11 @@ export function privateReleaseExtensions(app) {
       'privatePub.defaultBranch': options => setPrivateDefaultBranch(app, options ?? {}),
       'privatePub.history': options => privateReleaseHistory(app, options ?? {}),
       'privatePub.unpublish': options => unpublishPrivateRelease(app, options ?? {}),
-      'privatePub.open': async ({ release } = {}) => {
+      'privatePub.open': async (/** @type {{ release?: any }} */ { release } = {}) => {
         const { readFile: _read, ...opened } = await openPrivateRelease(app, knownRelease(app, release));
         return opened;
       },
-      'privatePub.readFile': async ({ release, path } = {}) => (await privateReleaseReader(app, knownRelease(app, release)))(path),
+      'privatePub.readFile': async (/** @type {{ release?: any, path?: string }} */ { release, path } = {}) => (await privateReleaseReader(app, knownRelease(app, release)))(path),
       'privatePub.remember': options => sealRememberedRelease(app, options ?? {}),
       'privatePub.recall': options => openRememberedRelease(app, options ?? {}),
       'privatePub.forget': options => forgetRememberedRelease(app, options ?? {}),

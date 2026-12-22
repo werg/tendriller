@@ -6,6 +6,7 @@ import { once } from 'node:events';
 // Another session cannot undo it. Attach to an isolated default context with the
 // documented noDefaults option instead; otherwise freeze/background tests can
 // falsely run a continuously visible, unfrozen page.
+/** @param {{ args?: string[], executablePath?: string }} [options] */
 export async function launchNetworkBrowser({ args = [], executablePath } = {}) {
   const reservation = createServer();
   reservation.listen(0, '127.0.0.1'); await once(reservation, 'listening');

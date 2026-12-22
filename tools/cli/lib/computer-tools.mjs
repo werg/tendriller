@@ -275,7 +275,7 @@ async function run(session, key, args, entry, signal) {
   return out;
 }
 
-export async function runComputerTool(session, key, args, { signal } = {}) {
+export async function runComputerTool(session, key, args, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   validate(key, args);
   signal?.throwIfAborted();
   if (key === 'page_branch_fork') return openFork(session, args.domain ?? 'os');

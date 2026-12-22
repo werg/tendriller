@@ -63,7 +63,7 @@ const { values } = parseArgs({
 });
 
 /** A log service whose every call is counted, with the wire bytes of its arguments and answers. */
-function countedService(label = 'service') {
+function countedService() {
   const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const calls = {};
   const api = new Proxy(service, {
@@ -101,13 +101,13 @@ async function ownedLog(service, { accountId = 'acct:owner', domain = 'home' } =
 // --- home-publish: one person more and one fewer on a Home of N people ---
 
 async function homePublish(n) {
-  const home = countedService('home');
+  const home = countedService();
   const { app: homeApp } = await ownedLog(home.api);
   let grants = ids(n).map((accountId, i) => ({ accountId, role: i % 7 === 0 ? 'admin' : 'writer' }));
   const watch = watchHomeDelegation(homeApp, () => grants, { delayMs: 3_600_000 });
   await watch.flush();
   // A page that follows Home (imports its view, delegates to it)
-  const page = countedService('page');
+  const page = countedService();
   const { app: pageApp } = await ownedLog(page.api, { domain: 'notes' });
   await pageApp.importView({ alias: 'home', sourceHost: home.api, sourceLogId: homeApp.logId, viewName: 'delegation' });
   await pageApp.setDelegation('home', 'admin');
@@ -142,14 +142,14 @@ async function homePublish(n) {
 // --- home-roster: Home's roster and grants with N people holding a Home device ---
 
 async function homeRosterCost(n) {
-  const { service } = countedService('home');
+  const { service } = countedService();
   const { app } = await ownedLog(service);
   const people = ids(n);
   for (let i = 0; i < people.length; i += 40) {
     const res = await app.session.submitAuthority(people.slice(i, i + 40).flatMap(accountId => [
       { relation: 'admit', principalHex: createLogIdentity().publicKeyHex, role: 'writer', accountId },
     ]));
-    if (!res.ok) throw new Error(`admit refused: ${res.code}`);
+    if (!res.ok) throw new Error(`admit refused: ${/** @type {any} */ (res).code}`);
   }
   await app.sync();
   const runs = [];
@@ -171,7 +171,7 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 
 async function pageOpen() {
   // Home's log and the team's roster log, on Home's service
-  const home = countedService('home');
+  const home = countedService();
   const { app: homeApp } = await ownedLog(home.api);
   await homeApp.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'delegation' });
   const rosterKeyring = createLogIdentity();
@@ -184,9 +184,9 @@ async function pageOpen() {
   const owner = 'acct:owner';
   const sequencer = createLogIdentity();
   const service = new LogService({ identity: sequencer, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler({ call: (m, a) => service[m](...a) }, { prefix: '/_tendril/log' });
-  const homeRoute = createLogServiceHandler({ call: (m, a) => home.api[m](...a) }, { prefix: '/_tendril/log/home' });
-  const rosterRoute = createLogServiceHandler({ call: (m, a) => home.api[m](...a) }, { prefix: '/_tendril/log/roster' });
+  const handler = createLogServiceHandler({ call: (m, a) => /** @type {any} */ (service)[m](...a) }, { prefix: '/_tendril/log' });
+  const homeRoute = createLogServiceHandler({ call: (m, a) => /** @type {any} */ (home.api)[m](...a) }, { prefix: '/_tendril/log/home' });
+  const rosterRoute = createLogServiceHandler({ call: (m, a) => /** @type {any} */ (home.api)[m](...a) }, { prefix: '/_tendril/log/roster' });
   const central = createLogIdentity();
   const inbox = bytesToHex(createLogIdentity().wrapPublicKey);
   let logId = null, definition = null;
@@ -246,10 +246,10 @@ async function guardians(k) {
     const group = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
     const genesis = await createLog(service, { creator: owner, creatorAccountId: `owner-${i}`, domains: [{ domain: 'home', privacy: { content: { group } }, isDefaultDomain: true, topics: ['homeAccess'] }], initialGroups: [groupEpoch(group, generateEpochKey())] });
     const homeId = `home${String.fromCharCode(97 + (i % 26))}${'abcdefg'.slice(0, 7)}${String.fromCharCode(97 + Math.floor(i / 26) % 26)}`.slice(0, 12);
-    services.set(homeId, createLogServiceHandler({ call: (m, a) => service[m](...a) }, { prefix: `/_tendril/account/guarding/${homeId}/log` }));
+    services.set(homeId, createLogServiceHandler({ call: (m, a) => /** @type {any} */ (service)[m](...a) }, { prefix: `/_tendril/account/guarding/${homeId}/log` }));
     homes.push({ homeId, owner: `owner-${i}@example.com`, acceptedAt: i, logId: genesis.logId, listed: false, pending: 0 });
   }
-  const { service } = countedService('own-home');
+  const { service } = countedService();
   const { app } = await ownedLog(service);
   const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
   const requests = {};

@@ -87,11 +87,14 @@ export interface OsPreviewSummary {
   readonly [key: string]: unknown;
 }
 export declare function buildPageOnSandbox(session: unknown, options?: Record<string, unknown>): Promise<SandboxBuildResult>;
-export declare function publishSandboxBuild(options: Record<string, unknown>): Promise<Record<string, unknown>>;
-export declare function inspectPageAst(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
-export declare function installSandboxBuilder(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
-export declare function installTendrillerSdkPackage(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function publishSandboxBuild(options: Record<string, unknown>): Promise<any>;
+export declare function inspectPageAst(session: unknown, options?: Record<string, unknown>): Promise<any>;
+export declare function installSandboxBuilder(session: unknown, options?: Record<string, unknown>): Promise<any>;
+export declare function installTendrillerSdkPackage(session: unknown, options?: Record<string, unknown>): Promise<any>;
 export declare function prepareSandboxBuilder(cas: unknown, options?: Record<string, unknown>): Promise<string>;
-export declare function prepareTendrillerSdkPackage(cas: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function prepareTendrillerSdkPackage(cas: unknown, options?: Record<string, unknown>): Promise<any>;
 export declare function interpolateHtml(text: string, params?: Record<string, unknown>, pageName?: string): string;
 export declare function handleOsPreview(session: unknown, options?: Record<string, unknown>): Promise<OsPreviewSummary>;
+export { auditPageBuild, verifyPageBuild } from './page-compute.mjs';
+export declare function proposeUiBranch(session: any, options?: Record<string, any>): Promise<any>;
+export declare function verifyReleaseBuild(session: any, options?: { readonly branch?: string; readonly group?: string; readonly topic?: string; readonly domain?: string | null; readonly ref?: string | null }): Promise<any>;

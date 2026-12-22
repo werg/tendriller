@@ -112,7 +112,7 @@ test('people answer asks in one operation that also reaches the agent inbox; an 
   const person = await fixture(t);
   const c = createCompanion(person.session, { flushMs: 0 });
   const { id } = await c.approval('Run the database migration?', { detail: 'Adds one column' });
-  const [item] = (await deriveSessionView({ query: (topic, input) => person.session.query(input.query, null).then(r => r.value) })).decisions;
+  const [item] = (await deriveSessionView({ query: (_topic, input) => person.session.query(input.query, null).then(r => r.value) })).decisions;
   assert.equal(item.id, id);
   assert.equal(item.detail, 'Adds one column');
   const decided = await person.settle(await person.session.command('agentDecide', { ...item.ref, decision: 'approve', note: 'go ahead' }, { operationId: 'decide-1' }));

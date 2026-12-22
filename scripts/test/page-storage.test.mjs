@@ -30,7 +30,7 @@ const reference = { applicationId: 'a'.repeat(64), author: 'b'.repeat(3904), ope
 
 test('after the wipe starts, view store drafts and retained operations never touch storage, and the wipe removes every page key', async t => {
   const local = webStorage([['unrelated', 'kept']]), tab = webStorage();
-  globalThis.localStorage = local; globalThis.sessionStorage = tab;
+  globalThis.localStorage = /** @type {any} */ (local); globalThis.sessionStorage = /** @type {any} */ (tab);
   t.after(() => { delete globalThis.localStorage; delete globalThis.sessionStorage; });
   const page = runtime();
   const { storage, viewId, persistent } = openPageStorage({ profileId: 'profile-1', runtime: page });
@@ -59,7 +59,7 @@ test('after the wipe starts, view store drafts and retained operations never tou
 test('a page opened after the close neither writes its view id nor fails without browser storage', t => {
   const page = runtime(); page.local.closed = true;
   const tab = webStorage();
-  globalThis.localStorage = webStorage(); globalThis.sessionStorage = tab;
+  globalThis.localStorage = /** @type {any} */ (webStorage()); globalThis.sessionStorage = /** @type {any} */ (tab);
   t.after(() => { delete globalThis.localStorage; delete globalThis.sessionStorage; });
   openPageStorage({ profileId: 'profile-2', runtime: page });
   assert.deepEqual(tab.writes, []);
@@ -86,14 +86,14 @@ test('after the close, reads answer their fallback even when browser storage its
 
 test('pageElement finds nothing as null until the close, then a detached stand-in; untilLocalOpen holds a closed page', async t => {
   const page = runtime(), created = [];
-  globalThis.document = { querySelector: selector => (selector === '#here' ? { id: 'here' } : null),
-    createElement(tag) { const element = { tag, isConnected: false }; created.push(element); return element; } };
+  globalThis.document = /** @type {any} */ ({ querySelector: selector => (selector === '#here' ? { id: 'here' } : null),
+    createElement(tag) { const element = { tag, isConnected: false }; created.push(element); return element; } });
   t.after(() => { delete globalThis.document; });
   assert.deepEqual(pageElement('#here', { runtime: page }), { id: 'here' });
   assert.equal(pageElement('#gone', { runtime: page }), null);
   assert.equal(await Promise.race([untilLocalOpen({ runtime: page }).then(() => 'open'), new Promise(resolve => setTimeout(resolve, 20, 'held'))]), 'open');
   await page.remove();
-  const standIn = pageElement('#gone', { runtime: page });
+  const /** @type {any} */ standIn = pageElement('#gone', { runtime: page });
   assert.equal(standIn.tag, 'input');
   standIn.value = 'late'; standIn.textContent = 'late';
   assert.equal(created.length, 1);
@@ -123,9 +123,9 @@ test('closed live-view snapshot storage neither reads nor writes IndexedDB', asy
 });
 
 test('lifecycle flushes and dev telemetry stop once local data closes', async t => {
-  const document = new EventTarget(), window = new EventTarget();
+  const /** @type {any} */ document = new EventTarget(), window = new EventTarget();
   document.visibilityState = 'hidden';
-  globalThis.document = document; globalThis.window = window;
+  globalThis.document = document; globalThis.window = /** @type {any} */ (window);
   t.after(() => { delete globalThis.document; delete globalThis.window; });
   const page = runtime();
   let flushes = 0;
@@ -134,7 +134,7 @@ test('lifecycle flushes and dev telemetry stop once local data closes', async t 
   assert.equal(flushes, 1);
 
   const sent = [];
-  const session = { status: { connectedPeers: 1 }, onStatus: () => () => {}, signals: { async send(topic, payload) { sent.push(payload.kind); } } };
+  const session = { status: { connectedPeers: 1 }, onStatus: () => () => {}, signals: { async send(_topic, payload) { sent.push(payload.kind); } } };
   const telemetry = mountDevTelemetry({ session, runtime: { ...page, errors: { on: () => () => {}, list: () => [] } }, captureConsoleError: false });
   await new Promise(resolve => setImmediate(resolve));
   const before = sent.length;

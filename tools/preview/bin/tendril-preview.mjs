@@ -22,7 +22,7 @@ async function main() {
   }
   if (flags.steps || flags.out || flags['wait-ms'] || flags.headed || flags.desktop) throw Error('Browser actions and screenshots require --headless');
   const server = await startServer(directory, flags.bootstrap ? { bootstrap: flags.bootstrap } : {});
-  console.log(JSON.stringify({ url: `http://127.0.0.1:${server.address().port}/`, directory: resolve(directory),
+  console.log(JSON.stringify({ url: `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}/`, directory: resolve(directory),
     mode: flags.bootstrap ? 'owned-application-session' : 'authored-files' }));
   const stop = () => { void server.stopPreview(); };
   process.once('SIGINT', stop); process.once('SIGTERM', stop);

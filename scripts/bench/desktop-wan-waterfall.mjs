@@ -17,7 +17,7 @@ import { chromium } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { fixtureBrowserOptions } from '../first-app-fixture.mjs';
+import { fixtureBrowserOptions, localCertificatePin } from '../first-app-fixture.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -618,7 +618,7 @@ async function runTerminalLine(actor, observers, winId, line, expectRegex, { tim
   }, { budgetMs });
 }
 
-const browser = await chromium.launch(isLocal ? fixtureBrowserOptions() : {});
+const browser = await chromium.launch(isLocal ? fixtureBrowserOptions({ certificatePin: await localCertificatePin(Number(targetUrl.port || 443)), port: Number(targetUrl.port || 443) }) : {});
 const peers = [];
 const report = {
   timestamp: new Date().toISOString(),

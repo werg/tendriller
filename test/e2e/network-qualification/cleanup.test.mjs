@@ -8,6 +8,7 @@ import { runControlProbe, closeTcpServer } from './control-probe.mjs';
 
 // A strict in-memory syscall model: repeated deletion of an already removed
 // hook/chain fails, just as it does with the real tools. Never execute host tools.
+/** @param {{ fail?: (tool: string, args: string[]) => boolean }} [options] */
 function firewall({ fail = () => false } = {}) {
   const families = new Map(['iptables', 'ip6tables'].map(tool => [tool, { chain: false, hook: false, rules: 0 }]));
   const calls = [];
@@ -78,7 +79,7 @@ test('failed rollback and close preserve cleanup false in the saved control repo
     (tool === 'ip6tables' && args[1] === '-N') ||
     (denyRemoval && tool === 'iptables' && ['-D', '-F', '-X'].includes(args[1])) });
   const faults = createFaults({ isolated: true, run: model.run });
-  const server = new EventEmitter();
+  const server = /** @type {any} */ (new EventEmitter());
   let serverClosed = false, probeClosed = false, saved;
   server.listen = () => queueMicrotask(() => server.emit('listening'));
   server.close = callback => { serverClosed = true; queueMicrotask(callback); };
@@ -103,7 +104,7 @@ function sockets({ createFailure = -1, bindFailure = -1, synchronous = false, cl
   const createSocket = () => {
     const index = created.length;
     if (index === createFailure) throw new Error('injected create failure');
-    const socket = new EventEmitter();
+    const socket = /** @type {any} */ (new EventEmitter());
     socket.bound = false;
     socket.closeCalls = 0;
     socket.bind = () => {
@@ -149,7 +150,7 @@ for (const bindFailure of [0, 1, 2, 3]) {
 
 test('failure closing one partial socket still attempts to close the other', async () => {
   const fake = sockets({ bindFailure: 1, closeFailure: 0 });
-  await assert.rejects(udpProbe('udp4', '127.0.0.1', fake.createSocket), error => {
+  await assert.rejects(udpProbe('udp4', '127.0.0.1', fake.createSocket), (/** @type {any} */ error) => {
     assert.match(error.message, /UDP_CLEANUP_FAILED/);
     assert.match(error.errors[0].message, /bind failure/);
     return true;
@@ -252,7 +253,7 @@ test('late first-syscall failure still settles close without installing any rule
 });
 
 test('TCP cleanup waits for the actual close acknowledgement before saving a report', async () => {
-  const server = new EventEmitter(), closing = deferred();
+  const server = /** @type {any} */ (new EventEmitter()), closing = deferred();
   let callback, saved = false;
   server.listen = () => queueMicrotask(() => server.emit('listening'));
   server.close = done => { callback = done; closing.resolve(); };
@@ -268,7 +269,7 @@ test('TCP cleanup waits for the actual close acknowledgement before saving a rep
 
 test('TCP close failure and missing acknowledgement cannot report cleanup success', async () => {
   for (const mode of ['callback-error', 'never-calls-back', 'throw']) {
-    const server = new EventEmitter();
+    const server = /** @type {any} */ (new EventEmitter());
     server.listen = () => queueMicrotask(() => server.emit('listening'));
     server.close = callback => {
       if (mode === 'throw') throw new Error('close failed');
@@ -283,7 +284,7 @@ test('TCP close failure and missing acknowledgement cannot report cleanup succes
 });
 
 test('a TCP server that never listened has no listener to drain', async () => {
-  const server = new EventEmitter();
+  const server = /** @type {any} */ (new EventEmitter());
   let closeCalls = 0;
   server.listen = () => queueMicrotask(() => server.emit('error', new Error('listen failed')));
   server.close = () => { closeCalls++; };

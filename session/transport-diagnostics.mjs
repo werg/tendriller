@@ -23,7 +23,7 @@ const viaOf = reasons => Object.freeze(['neighbour', 'group', 'requested', 'acce
 const peersOf = source => typeof source?.peers?.list === 'function' && typeof source.peers.onChange === 'function' ? source.peers : null;
 
 /** `source` is the page's session (its `peers`); without them the report is `unavailable`. */
-export function createTransportDiagnostics(source, { signal, describePeer } = {}) {
+export function createTransportDiagnostics(source, /** @type {{ signal?: AbortSignal, describePeer?: any }} */ { signal, describePeer } = {}) {
   if (describePeer !== undefined && typeof describePeer !== 'function') throw TypeError('describePeer must be a function');
   // Maps a verified signing key to a bounded local description; the key itself never leaves.
   const peerOf = peerId => { if (!describePeer) return UNKNOWN_PEER; try { return describe(describePeer(peerId)); } catch { return UNKNOWN_PEER; } };

@@ -27,7 +27,7 @@ function rng(seed) {
 // A remote seat's real inputs arrive `late` ticks after the local replica first simulated them
 async function rollbackMatches(spec, { ticks, late, inputs, seats = spec.seats }) {
   const profile = simulationProfile(spec);
-  const { createEngine } = await import(new URL(spec.engine + '.mjs', desktop));
+  const { createEngine } = await import(new URL(spec.engine + '.mjs', desktop).href);
   const data = await appData(spec);
   const make = () => createEngine({ [spec.dataKey]: data, seat: 0, seats });
   const [engine, straight, joiner] = await Promise.all([make(), make(), make()]);
@@ -77,7 +77,7 @@ test('Freedoom: four marines with late inputs converge, and a joiner resumes fro
   const spec = simulations.find(s => s.id === 'freedoom');
   const rand = rng(9);
   const held = Array.from({ length: spec.seats }, () => [0, 0, 0, 0, 0]);
-  const result = await rollbackMatches(spec, { ticks: 140, late: 6, inputs: (t, s) => {
+  const result = await rollbackMatches(spec, { ticks: 140, late: 6, inputs: (_t, s) => {
     if (rand() < 0.15) held[s] = [Math.round(rand() * 2 - 1) * 25, 0, Math.round(rand() * 2 - 1) * 820, 0, Number(rand() < 0.3)];
     return held[s];
   } });
@@ -87,7 +87,7 @@ test('Freedoom: four marines with late inputs converge, and a joiner resumes fro
 test('Freedoom lobby shows the initialized camera while the first real input still owns tick zero',async t=>{
   const spec = simulations.find(s => s.id === 'freedoom');
   const bytes = await appData(spec);
-  const { createEngine } = await import(new URL(spec.engine + '.mjs', desktop));
+  const { createEngine } = await import(new URL(spec.engine + '.mjs', desktop).href);
   const baseline = await createEngine({ wad: bytes, seats: spec.seats, seat: 0 });
   const fresh = baseline.save();
   const players = baseline.players();
@@ -106,12 +106,12 @@ test('Freedoom lobby shows the initialized camera while the first real input sti
   t.after(() => hooks.deregister());
   let reply;
   const previous = globalThis.self;
-  globalThis.self = { postMessage: (msg, transfer) => { reply = structuredClone(msg, { transfer }); } };
+  globalThis.self = /** @type {any} */ ({ postMessage: (msg, transfer) => { reply = structuredClone(msg, { transfer }); } });
   t.after(() => { if (previous === undefined) delete globalThis.self; else globalThis.self = previous; });
-  await import(new URL('sim/simulation-worker.mjs',desktop));
+  await import(new URL('sim/simulation-worker.mjs',desktop).href);
   async function send(op,args) {
     reply = null;
-    await self.onmessage({ data: { id: 1, op, ...args } });
+    await /** @type {any} */ (self).onmessage({ data: { id: 1, op, ...args } });
     assert.equal(reply.error,undefined);
     return reply.result;
   }

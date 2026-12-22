@@ -31,7 +31,7 @@ test('only a message that starts with @cloud or @local is a relay request', () =
 
 function withLocation(t, href) {
   const old = globalThis.location;
-  globalThis.location = new URL(href);
+  globalThis.location = /** @type {any} */ (new URL(href));
   t.after(() => { if (old) globalThis.location = old; else delete globalThis.location; });
 }
 

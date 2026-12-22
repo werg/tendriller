@@ -28,29 +28,29 @@ function host(mode = 'open', build = source.build) {
 
 test('staging launch performs only read-only exact-source checks before starting any fixture', async () => {
   const remote = host(), signals = new EventEmitter(); let spawned = 0;
-  const result = await runStagingAcceptance({ args: ['--grep', 'owner'], signals,
-    preflight: () => preflightStaging({ source, fetch: remote.fetch }), spawn(_node, args) {
+  const result = await runStagingAcceptance(/** @type {any} */ ({ args: ['--grep', 'owner'], signals: /** @type {any} */ (signals),
+    preflight: () => preflightStaging(/** @type {any} */ ({ source, fetch: remote.fetch })), spawn(_node, args) {
       assert.deepEqual(remote.calls, [STAGING_ORIGIN + '/api/readiness', STAGING_ORIGIN + '/api/service']);
       assert.deepEqual(args.slice(-2), ['--grep', 'owner']); spawned++;
       const child = new EventEmitter(); queueMicrotask(() => child.emit('exit', 0, null)); return child;
-    } });
+    } }));
   assert.equal(result, 0); assert.equal(spawned, 1); assert.equal(signals.listenerCount('SIGTERM'), 0);
 });
 
 test('paused, read-only, unavailable and mismatched staging never spawn a fixture or mutate a mode', async () => {
   for (const [mode, build] of [['creation_paused', source.build], ['read_only', source.build], ['unavailable', source.build],
     ['open', { ...source.build, sourceCommit: 'c'.repeat(40) }]]) {
-    const remote = host(mode, build); let spawned = false;
-    await assert.rejects(runStagingAcceptance({ signals: new EventEmitter(), preflight: () => preflightStaging({ source, fetch: remote.fetch }),
+    const remote = host(/** @type {any} */ (mode), /** @type {any} */ (build)); let spawned = false;
+    await assert.rejects(runStagingAcceptance({ signals: /** @type {any} */ (new EventEmitter()), preflight: () => preflightStaging(/** @type {any} */ ({ source, fetch: remote.fetch })),
       spawn() { spawned = true; throw Error('must not start'); } }));
     assert.equal(spawned, false); assert.deepEqual(remote.calls, [STAGING_ORIGIN + '/api/readiness']);
   }
 });
 
 test('staging signals stop only the running fixture and preserve its interrupted result', async () => {
-  const signals = new EventEmitter(), child = new EventEmitter();
+  const signals = new EventEmitter(), /** @type {any} */ child = new EventEmitter();
   child.kill = signal => child.emit('exit', null, signal);
-  const result = runStagingAcceptance({ signals, preflight: async () => {}, spawn() { queueMicrotask(() => signals.emit('SIGTERM')); return child; } });
+  const result = runStagingAcceptance({ signals: /** @type {any} */ (signals), preflight: /** @type {any} */ (async () => {}), spawn() { queueMicrotask(() => signals.emit('SIGTERM')); return child; } });
   assert.equal(await result, 143); assert.equal(signals.listenerCount('SIGTERM'), 0);
 });
 

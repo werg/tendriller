@@ -27,7 +27,7 @@ export function observeLocalReadiness(session) {
   return {
     snapshot,
     /** Resolves when local prerequisites hold; fails closed on closure, materialization failure, abort or deadline. */
-    wait({ signal, timeoutMs = 55000 } = {}) {
+    wait(/** @type {{ signal?: AbortSignal, timeoutMs?: number }} */ { signal, timeoutMs = 55000 } = {}) {
       signal?.throwIfAborted();
       return new Promise((resolve, reject) => {
         let timer, off, settled = false;

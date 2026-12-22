@@ -95,10 +95,10 @@ test('domain reads resolve a guarded literal origin before an indirect guide ins
 
 test('separate successful literal curl reads preserve strict command-envelope timing', () => {
   const f = domainFixture(), at = '2026-01-01T00:00:01Z';
-  f.items = ['/api/service', '/.well-known/tendriller.json', '/api/readiness', '/docs/BUILD_AN_APP.md']
+  f.items = /** @type {any[]} */ (['/api/service', '/.well-known/tendriller.json', '/api/readiness', '/docs/BUILD_AN_APP.md']
     .map(path => ({ type: 'commandExecution', command: `curl --fail --silent --url "${f.origin}${path}"`,
-      exitCode: 0, startedAt: at, completedAt: at }));
-  f.items.push({ type: 'commandExecution', command: 'npm ci', exitCode: 0,
+      exitCode: 0, startedAt: at, completedAt: at })));
+  /** @type {any[]} */ (f.items).push({ type: 'commandExecution', command: 'npm ci', exitCode: 0,
     startedAt: '2026-01-01T00:00:02Z', completedAt: '2026-01-01T00:00:03Z' });
   assert.deepEqual(domainDiscovery(f.items, f).sameCommandOrdering, []);
 });

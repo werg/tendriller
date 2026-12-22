@@ -9,10 +9,12 @@ import {
   slimStepHistory,
   stepHasContent,
 } from '../../docs/tutorial/templates/desktop/desktop-store.mjs';
-import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
+import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob as launchSharedTerminalJobImpl } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
 import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT, templateForkUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
 import { selectWriteTopicsForCommand, createOsBridge } from '../../session/os-bridge.mjs';
 import { unlistedRunning, windowlessRunning } from '../../docs/tutorial/templates/desktop/window-close.mjs';
+// A launch takes only what each case exercises.
+const launchSharedTerminalJob = /** @type {(...args: any[]) => ReturnType<typeof launchSharedTerminalJobImpl>} */ (launchSharedTerminalJobImpl);
 
 test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-queries only changed topics', async () => {
   const queries = [];
@@ -213,7 +215,7 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
   };
   const os = createOsBridge(session, { topic: 'os/desktop', vfsTopic: 'vfs', writeTopics: ['mail', 'sudo'], domain: 'os' });
 
-  const res1 = await os.run('ls', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
+  const res1 = /** @type {any} */ (await os.run('ls', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } }));
   assert.equal(res1.ok, true);
   assert.equal(submitted.length, 1);
   assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'vfs', 'os/journals'], 'must omit mail and sudo applyFrom');
@@ -221,7 +223,7 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
   // Fallback when an unhinted binary actually writes to an undeclared topic:
   submitted.length = 0;
   failFirstUndeclared = true;
-  const res2 = await os.run('custom-bin', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
+  const res2 = /** @type {any} */ (await os.run('custom-bin', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } }));
   assert.equal(res2.ok, true);
   assert.equal(submitted.length, 2);
   assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'vfs', 'os/journals']);
@@ -232,7 +234,7 @@ test('createShellWarmer supports prefetchOnly at boot, pre-warms run-lane worker
   const calls = [];
   const queued = [];
   const origIdle = globalThis.requestIdleCallback;
-  globalThis.requestIdleCallback = fn => { queued.push(fn); };
+  globalThis.requestIdleCallback = /** @type {any} */ (fn => { queued.push(fn); });
   try {
     const warm = createShellWarmer({
       session: { extensions: { async call(m, args) { calls.push([m, args]); } } },
@@ -287,7 +289,7 @@ test('cooked line-mode REPL omits committing ops on broadcast and skips passive-
   let previewCalls = 0;
   const signals = {
     available: true,
-    async send(topic, payload) {
+    async send(_topic, payload) {
       sent.push(payload);
       for (const fn of listeners) fn({ payload });
     },
@@ -620,7 +622,7 @@ test('desktop keeps job names and only picks the template for the active Python 
   const view = {
     stateRoot: 'r', bindingsRoot: 'b', authorityRoot: 'a', topics: ['wm', 'os/desktop', 'os/journals', ...trees],
     topicLastOpId: () => 'op',
-    async query(topic, input) {
+    async query(_topic, input) {
       if (input?.query === 'jobs') {
         assert.equal(input.includeDescriptors, true);
         return [{ name: 'python3', descriptor: newRef }];

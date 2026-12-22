@@ -164,7 +164,7 @@ const BEHAVIOUR_MUTATIONS = [
     file: 'docs/tutorial/templates/desktop/observed-window.mjs',
     from: 'if (!app && isPart(next)) start();', to: 'if (!app) start();',
     probe: m => {
-      globalThis.document = fakeDocument();
+      globalThis.document = /** @type {any} */ (fakeDocument());
       try {
         let mounts = 0;
         const view = m.mountObservedWindow(document.createElement('div'), peerWindow, { live: () => (mounts++, {}), isPart: () => false, open() {} });
@@ -195,7 +195,7 @@ const BEHAVIOUR_MUTATIONS = [
     file: 'docs/tutorial/templates/desktop/observed-window.mjs',
     from: 'const onScreen = () => shown && !app && !globalThis.document?.hidden;', to: 'const onScreen = () => !app;',
     probe: async m => {
-      globalThis.document = { hidden: true, addEventListener() {}, removeEventListener() {}, ...fakeDocument() };
+      globalThis.document = /** @type {any} */ ({ hidden: true, addEventListener() {}, removeEventListener() {}, ...fakeDocument() });
       try {
         let reads = 0;
         const previews = { list: async () => [{ factId: 'p1', ref: 'cas:sha256-' + '1'.repeat(64), bytes: 10, mediaType: 'image/webp', authorHex: 'ada' }], read: async () => { reads++; return null; } };

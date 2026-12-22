@@ -71,6 +71,7 @@ function makeFakeClock(start = 10_000) {
   };
 }
 
+/** @returns {any} */
 function makeFakeDom() {
   const listeners = new Map();
   const makeEl = tag => {
@@ -270,7 +271,7 @@ test('mountActivityHud renders determinate/indeterminate states, coalesces +N mo
   try {
     const clock = makeFakeClock();
     const tracker = createActivityTracker({ ...clock, delayMs: 1000 });
-    const hud = mountActivityHud(tracker, { getRoot: () => fakeDoc.body });
+    const hud = /** @type {any} */ (mountActivityHud(tracker, { getRoot: () => fakeDoc.body }));
 
     assert.equal(hud.element.hidden, true);
     assert.equal(fakeDoc.body.children.length, 0, 'HUD does not mount into body while hidden');

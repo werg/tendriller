@@ -45,13 +45,13 @@ async function putDriveFileList(cas, entries, visibility = 'public') {
   const blobHashes = [];
   const files = await Promise.all(entries.map(async ([rel, content]) => {
     const bytes = content instanceof Uint8Array ? content : enc.encode(String(content));
-    const blob = await putBlobDag(cas, bytes, visibility);
+    const blob = await putBlobDag(cas, bytes, /** @type {any} */ (visibility));
     blobHashes.push(blob.hash);
     return [rel, casRef(blob.hash), bytes.byteLength];
   }));
   files.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const listBytes = enc.encode(JSON.stringify({ format: 'chronolog-file-list/v1', files }));
-  const listBlob = await putBlobDag(cas, listBytes, visibility);
+  const listBlob = await putBlobDag(cas, listBytes, /** @type {any} */ (visibility));
   blobHashes.push(listBlob.hash);
   return { ref: casRef(listBlob.hash), hashes: blobHashes, count: files.length };
 }
@@ -68,7 +68,7 @@ const {
   installSandboxBuilder,
   installTendrillerSdkPackage,
 } = await import(pathToFileURL(join(ROOT, 'session/sandbox-build.mjs')).href);
-const { execOsSandbox, pageFsOp } = await import(pathToFileURL(join(ROOT, 'contract/sandbox-tools.mjs')).href);
+const { execOsSandbox } = await import(pathToFileURL(join(ROOT, 'contract/sandbox-tools.mjs')).href);
 const { resolveWasmArtifact } = await import(pathToFileURL(join(ROOT, 'tools/cli/lib/wasm-os-runtime.mjs')).href);
 
 const rssMiB = () => Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
@@ -155,9 +155,9 @@ async function bootSandbox() {
   return { app, os, toolsDesc, identity };
 }
 
-async function runWasiNpm(app, toolsDesc, identity, pkgSpec, { maxQuanta = 200, quantumFuel = 100_000_000 } = {}) {
+async function runWasiNpm(app, toolsDesc, _identity, pkgSpec, { maxQuanta = 200, quantumFuel = 100_000_000 } = {}) {
   const pid = `npm-${pkgSpec.replace(/[^a-z0-9]/giu, '')}-${Date.now().toString(36)}`;
-  const t0 = performance.now();
+  
   let httpRequests = 0;
   let httpNetMs = 0;
   let httpBytes = 0;
@@ -226,7 +226,7 @@ async function runWasiNpm(app, toolsDesc, identity, pkgSpec, { maxQuanta = 200, 
         httpBytes += Math.floor(receipt.base64.length * 0.75);
       }
       const c = proc.pendingContinuation;
-      const updates = [{
+      const updates = /** @type {any[]} */ ([{
         topic: 'procs', command: 'deliver',
         input: {
           command: 'deliver',
@@ -235,7 +235,7 @@ async function runWasiNpm(app, toolsDesc, identity, pkgSpec, { maxQuanta = 200, 
             fence: { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId },
           },
         },
-      }];
+      }]);
       const preview = await app.simulate({ domain: 'os', updates });
       const driveCmds = preview?.states?.procs?.driveOutput?.commands?.length ?? 0;
       if (driveCmds > 0) {
@@ -251,10 +251,10 @@ async function runWasiNpm(app, toolsDesc, identity, pkgSpec, { maxQuanta = 200, 
       continue;
     }
     if (proc.status === 'yielded') {
-      const updates = [{
+      const updates = /** @type {any[]} */ ([{
         topic: 'procs', command: 'step',
         input: { command: 'step', arguments: { pid } },
-      }];
+      }]);
       const preview = await app.simulate({ domain: 'os', updates });
       const driveCmds = preview?.states?.procs?.driveOutput?.commands?.length ?? 0;
       if (driveCmds > 0) {

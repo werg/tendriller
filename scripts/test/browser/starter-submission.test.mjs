@@ -9,6 +9,10 @@ import { closeAppSheet, measureDetailNavigation } from '../../harness/detail-nav
 import { createRuntime, EXECUTORS } from '../../../test/chaos/driver.mjs';
 import { waitFor } from '../../harness/wait-for.mjs';
 
+// Globals of the page under test, named only inside page.evaluate callbacks.
+/** @type {any} */
+var FixtureTransport, tendril;
+
 // The actual docs/tutorial page, helpers and DOM in Chromium. Deterministic session boundary: the browser owner is a
 // fixture implementing the current public session surface (identity, status/onStatus, readView/onChange,
 // command, operations.get/retry/subscribe). No RTC, host, finality provider or native participant is claimed.
@@ -167,7 +171,7 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [], local = false, base = '/', context: shared, prepare } = {}) {
+async function open(t, /** @type {{ failOpen?: boolean, viewport?: any, history?: any, configurationFaults?: string[], local?: boolean, base?: string, context?: any, prepare?: any }} */ { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [], local = false, base = '/', context: shared, prepare } = {}) {
   const context = shared ?? await browser.newContext({ viewport });
   if (!shared) t.after(() => context.close());
   const page = await context.newPage(), errors = [];
@@ -184,10 +188,10 @@ async function open(t, { failOpen = false, viewport = { width: 390, height: 844 
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   const runtimeFixture = () => {
-    window.tendril = { transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
+    window.tendril = /** @type {any} */ ({ transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
       host: { peers: { application: async () => ({ authority: null }), challenge: async () => { throw Error('not used'); } } },
       publication: { saveOffline: async () => ({ id: 'fixture-publication' }) }, ready() { window.tendrilReady = true; },
-      sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } };
+      sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } });
   };
   await page.addInitScript({ content: built.transport + ';(' + runtimeFixture.toString() + ')();' });
   if (local) await page.addInitScript({ content: built.device + `;window.tendrilDevice = FixtureDevice.createDevice({ base: ${JSON.stringify(base)} }, {
@@ -563,7 +567,7 @@ test('two tabs of one profile, entered through different bases: only one confirm
 // Each tab records, on the shared performance clock, when its local data closed and when its
 // first registered wipe (the first deletion) started.
 const timeRemoval = page => page.evaluate(() => {
-  const now = () => performance.timeOrigin + performance.now(), record = window.removalTimes = {};
+  const now = () => performance.timeOrigin + performance.now(), record = /** @type {any} */ (window.removalTimes = {});
   tendril.local.onClose(() => { record.closed = now(); });
   tendril.local.registerWipe(async () => { record.wipe ??= now(); });
 });
@@ -722,7 +726,7 @@ for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['deskt
       // Membership actions can leave this routed native modal open. Its background textarea
       // remains in the DOM but is inert; a successful locator.fill alone does not mean it typed.
       await page.evaluate(() => {
-        window.tendril.application.backend = fixture.session;
+        /** @type {any} */ (window.tendril.application).backend = fixture.session;
         location.hash = '#/system/devices';
       });
       await page.locator('dialog[open] #devices').waitFor();

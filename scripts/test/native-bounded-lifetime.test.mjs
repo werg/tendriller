@@ -6,16 +6,16 @@ import { tempDir } from './helpers/temp-dir.mjs';
 test('bounded detach and close share one owned cleanup',async t=>{
   const directory = tempDir(t, 'native-bounded-');
   let closes=0;
-  const owned=await connectOrStartNativeSession({directory,bounded:true,openOwner:async()=>({session:{},close:async()=>{closes++;}})});
+  const owned=await connectOrStartNativeSession(/** @type {any} */ ({directory,bounded:true,openOwner:async()=>/** @type {any} */ (({session:{},close:async()=>{closes++;}}))}));
   await Promise.all([owned.detach(),owned.close(),owned.close()]);assert.equal(closes,1);
 });
 
 test('cancelled bounded opening disposes a late owner and does not return it',async t=>{
   const directory = tempDir(t, 'native-cancel-');
   const signal=new AbortController();let closes=0;
-  await assert.rejects(connectOrStartNativeSession({directory,bounded:true,signal:signal.signal,openOwner:async()=>{
+  await assert.rejects(connectOrStartNativeSession(/** @type {any} */ ({directory,bounded:true,signal:signal.signal,openOwner:/** @type {any} */ (async()=>{
     signal.abort();return{session:{},close:async()=>{closes++;}};
-  }}),{name:'AbortError'});
+  })})),{name:'AbortError'});
   assert.equal(closes,1);
 });
 
@@ -30,8 +30,8 @@ test('the supervisor scopes operation IDs only for log owner methods that author
   const replies = new Map();
   const port = { postMessage: m => { if (m?.id) replies.set(m.id, m); }, addEventListener() {}, removeEventListener() {}, start() {} };
   let onMessage;
-  port.addEventListener = (_type, fn) => { onMessage = fn; };
-  serveLogApplication(session, port, { access: 'admin' });
+  port.addEventListener = /** @type {any} */ ((_type, fn) => { onMessage = fn; });
+  serveLogApplication(/** @type {any} */ (session), port, { access: 'admin' });
   let id = 0;
   for (const [method, index] of Object.entries(OWNER_OPERATION_OPTIONS)) {
     const args = []; args[index] = { operationId: 'x' };

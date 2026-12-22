@@ -1,0 +1,12 @@
+// Type-checks the authored JavaScript outside docs/tutorial that ships or runs the repository: the
+// CLI, the session and contract sources, the collaboration runtime and the scripts.
+// Not named tsconfig.json: esbuild reads that name and would follow the inherited `paths`.
+{
+  "extends": "./docs/tutorial/tsconfig.check.json",
+  "include": ["tools/**/*.mjs", "plugin/**/*.mjs", "scripts/**/*.mjs", "session/**/*.mjs", "contract/**/*.mjs",
+    "collaboration/**/*.mjs", "runtime/**/*.mjs", "server/*.mjs", "docs/tutorial/*.d.ts", "scripts/types/node.d.ts"],
+  // tendriller-bootstrap.mjs is generated from scripts/bootstrap, which is checked.
+  "exclude": ["**/node_modules", "**/dist", "**/test", "server/public", "scripts/tendriller-bootstrap.mjs",
+    "scripts/bench", "scripts/agent-acceptance", "scripts/review", "scripts/idle-soak", "scripts/copy-editor-app", "scripts/harness",
+    "scripts/test-*.mjs", "scripts/first-app-*.mjs"]
+}

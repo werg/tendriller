@@ -43,6 +43,7 @@ export declare function packageEncryptedSandboxBuild(built: Record<string, unkno
   baseUrl?: string;
   sourceDerivation?: string | null;
   rawHtml?: string | null;
+  buildAttestation?: unknown;
   entry?: string;
   extraEncryptedFiles?: Array<{ path: string; bytes: Uint8Array; type?: string }>;
   externalBlobs?: Array<{ path: string; bytes: Uint8Array; type?: string }>;

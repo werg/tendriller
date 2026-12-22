@@ -15,14 +15,14 @@ test('an initial sync failure keeps the original error, an unsuccessful report a
     context: () => ({ setOffline: async () => {}, newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }),
   };
   const started = Date.now();
-  await assert.rejects(qualifyFirstAppNetwork({
-    page, profile: 'offline', faults: { close: async () => { faultCleanup++; } },
+  await assert.rejects(qualifyFirstAppNetwork(/** @type {any} */ ({
+    page, profile: 'offline', faults: /** @type {any} */ ({ close: async () => { faultCleanup++; } }),
     // Any call beyond the initial sync wait would require the real app/UI.
     expect: () => assert.fail('must not reach scenario or application checks'),
     peer: { request: async action => { actions.push(action); if (action === 'sync-wait') throw failure; assert.fail(`unexpected ${action}`); } },
     transportCounters: async () => assert.fail('the initial wait reads no host counters'),
-  }), error => {
-    assert.equal(error, failure);
+  })), (/** @type {any} */ error) => {
+    assert.equal(error, /** @type {any} */ (failure));
     const report = error.networkReport;
     assert.equal(report.success, false);
     assert.equal(report.syncWaits.length, 1);

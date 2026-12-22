@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 
-export async function udpProbe(type, address, createSocket = dgram.createSocket) {
+export async function udpProbe(type, address, createSocket = /** @type {(type: any) => any} */ (dgram.createSocket)) {
   let server, client;
   try {
     server = createSocket(type);

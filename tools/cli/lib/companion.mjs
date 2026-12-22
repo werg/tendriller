@@ -121,7 +121,7 @@ async function companionPage(workspace, flags) {
   return instance;
 }
 
-async function withCompanion(workspace, slug, run, { signal, timeoutMs = 15_000, sessionId = null } = {}) {
+async function withCompanion(workspace, slug, run, /** @type {{ signal?: AbortSignal, timeoutMs?: number, sessionId?: string | null }} */ { signal, timeoutMs = 15_000, sessionId = null } = {}) {
   if (sessionId) await touchLease(workspace, sessionId, { slug }).catch(() => {});
   const { createCompanion } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
   const owned = await attachPage(workspace, slug, { signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]) });
@@ -134,7 +134,7 @@ const stored = async operation => {
 };
 
 /** Retry attaching while `tendril agent run` picks up a page it has not opened yet. */
-async function attachSoon(workspace, slug, run, { signal, waitMs = 20_000, sessionId = null } = {}) {
+async function attachSoon(workspace, slug, run, /** @type {{ signal?: AbortSignal, waitMs?: number, sessionId?: string | null }} */ { signal, waitMs = 20_000, sessionId = null } = {}) {
   const deadline = Date.now() + waitMs;
   for (;;) {
     try { return await withCompanion(workspace, slug, run, { signal, sessionId }); }
@@ -222,7 +222,7 @@ async function startSession(workspace, flags, signal) {
  * Tell the page's people that an ask waits for them: a content-free Web Push and a "Needs you"
  * entry on their Home. Best effort: the ask itself is already on the page.
  */
-export async function tellPeople(workspace, page, kind = 'ask', { signal } = {}) {
+export async function tellPeople(workspace, page, kind = 'ask', /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   try {
     const result = await (await workspace.client()).page(page.id).request('/attention', { method: 'POST', body: { kind }, signal });
     return { notified: result?.notified ?? 0 };
@@ -230,7 +230,7 @@ export async function tellPeople(workspace, page, kind = 'ask', { signal } = {})
 }
 
 /** Everything `tendril session <action>` does. */
-export async function sessionCommand(workspace, args, flags, { signal } = {}) {
+export async function sessionCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const [action, ...rest] = args;
   if (flags['replay-pending'] !== undefined && action !== 'wait') throw fail('flag_not_applicable', '--replay-pending is only for tendril session wait.');
   if (action === 'start') return startSession(workspace, flags, signal);
@@ -421,7 +421,7 @@ async function waitForMessages(workspace, page, flags, signal) {
 }
 
 /** Final status, archive (unless pinned or --keep), and release the session lease immediately. */
-async function endSession(workspace, page, flags, signal, { sessionId } = {}) {
+async function endSession(workspace, page, flags, signal, /** @type {{ sessionId?: string }} */ { sessionId } = {}) {
   const summary = flags.summary ?? 'Session ended';
   const written = await withCompanion(workspace, page.slug, async c => {
     await c.status(summary, { phase: 'ended' });
@@ -479,7 +479,7 @@ export function messageInstructions(messages) {
 }
 
 /** What a hook or waiter tells the model about new Project Hub messages addressed to its @handle. */
-export function hubMessageInstructions(messages, { handle, slug } = {}) {
+export function hubMessageInstructions(messages, /** @type {{ handle?: string, slug?: string }} */ { handle, slug } = {}) {
   const lines = messages.map(message => {
     const when = message.atMs ? new Date(message.atMs).toTimeString().slice(0, 5) : '';
     const room = message.room ? `#${message.room}` : '#main';
@@ -502,7 +502,7 @@ async function readStdin() {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return {}; }
 }
 
-async function pendingFor(workspace, instance, sessionId, { includeDelivered = false, signal } = {}) {
+async function pendingFor(workspace, instance, sessionId, /** @type {{ includeDelivered?: boolean, signal?: AbortSignal }} */ { includeDelivered = false, signal } = {}) {
   const { pendingMessages } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
   const owned = await attachPage(workspace, instance.slug, { signal: AbortSignal.any([AbortSignal.timeout(4000), ...(signal ? [signal] : [])]) });
   try {
@@ -514,7 +514,7 @@ async function pendingFor(workspace, instance, sessionId, { includeDelivered = f
   } finally { await owned.detach().catch(() => {}); }
 }
 
-function startGuidance(templates, { workspaceRoot, harness, sessionId, hubSlug = null } = {}) {
+function startGuidance(templates, /** @type {{ workspaceRoot?: string, harness?: string, sessionId?: string, hubSlug?: string | null }} */ { workspaceRoot, harness, sessionId, hubSlug = null } = {}) {
   const sessionFlag = harness === 'codex' && sessionId ? ` --agent-session ${sessionId}` : '';
   const waitHint = harness === 'antigravity'
     ? 'When the person wants to steer while you are idle, run `tendril session wait` (or `tendril hub wait --handle <name>`) as a non-daemon background command (IsDaemon: false) so its completion reactively wakes you, and re-arm it after handling each message.'
@@ -577,7 +577,7 @@ function normalizeEvent(event, input = {}) {
 /**
  * `tendril session hook [--harness claude|codex|antigravity] session-start|prompt|pre-invocation|post-tool|stop|session-end`
  */
-export async function harnessHook(workspace, event, flags = {}, { signal, input: given } = {}) {
+export async function harnessHook(workspace, event, flags = {}, /** @type {{ signal?: AbortSignal, input?: any }} */ { signal, input: given } = {}) {
   const input = given ?? await readStdin();
   const harness = normalizeHarness(flags.harness ?? flags.host, input);
   const ev = normalizeEvent(event, input);
@@ -722,7 +722,7 @@ export async function harnessHook(workspace, event, flags = {}, { signal, input:
   } catch { return undefined; }
 }
 
-function buildHookCommand(workspace, { harness, event, portable = false, eager = false, cli } = {}) {
+function buildHookCommand(workspace, /** @type {{ harness?: string, event?: string, portable?: boolean, eager?: boolean, cli?: string }} */ { harness, event, portable = false, eager = false, cli } = {}) {
   const harnessFlag = harness && harness !== 'claude-code' ? ` --harness ${harness}` : '';
   const eagerFlag = event === 'session-start' && eager ? ' --eager' : '';
   if (portable) {
@@ -790,7 +790,7 @@ const isTendrilHookEntry = entry => {
 };
 
 async function mergeJsonFile(filePath, mutator) {
-  let existing = {};
+  let existing = /** @type {any} */ ({});
   let existed = false;
   if (existsSync(filePath)) {
     existed = true;
@@ -826,20 +826,20 @@ export async function installSessionHooks(workspace, flags = {}) {
   const written = [];
   for (const target of targets) {
     if (target === 'claude' || target === 'claude-code') {
-      const cfg = harnessHooksConfig(workspace, { ...flags, harness: 'claude', portable });
+      const cfg = /** @type {{ hooks: any, env?: any }} */ (harnessHooksConfig(workspace, { ...flags, harness: 'claude', portable }));
       written.push(await mergeJsonFile(join(repo, '.claude', 'settings.json'), existing => ({
         ...existing,
         hooks: mergeHookMap(existing.hooks, cfg.hooks),
         ...(cfg.env ? { env: { ...(existing.env ?? {}), ...cfg.env } } : {}),
       })));
     } else if (target === 'codex') {
-      const cfg = harnessHooksConfig(workspace, { ...flags, harness: 'codex', portable });
+      const cfg = /** @type {{ hooks: any, env?: any }} */ (harnessHooksConfig(workspace, { ...flags, harness: 'codex', portable }));
       written.push(await mergeJsonFile(join(repo, '.codex', 'hooks.json'), existing => ({
         ...existing,
         hooks: mergeHookMap(existing.hooks, cfg.hooks),
       })));
     } else if (target === 'antigravity' || target === 'agy') {
-      const cfg = harnessHooksConfig(workspace, { ...flags, harness: 'antigravity', portable });
+      const cfg = /** @type {{ hooks: any, env?: any }} */ (harnessHooksConfig(workspace, { ...flags, harness: 'antigravity', portable }));
       written.push(await mergeJsonFile(join(repo, '.agents', 'hooks.json'), existing => ({
         ...existing,
         ...cfg,

@@ -278,7 +278,7 @@ test('consent waits coalesce, resume on notices and never poll; no pre-claim or 
 test('adapter retry deadlines coalesce, changed failures stay visible, and a terminal failure stops only the optional component', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let code = 'NETWORK_UNAVAILABLE', starts = 0;
-  const f = fixture({ startAdapter({ signal }) {
+  const f = fixture({ startAdapter() {
     starts++;
     const closed = new Promise(() => {});
     return { closed, waitUntilOnline: async () => { throw Object.assign(Error(code), { code }); }, close() {} };

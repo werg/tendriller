@@ -16,7 +16,7 @@ export function sanitizeToolName(raw, fallback = 'my-tool') {
  * Scaffold a reproducible Nix + Rust `wasm32-wasip1` starter package that builds into a
  * single WASI binary ready for `tendril os pkg build-nix` / `tendril os pkg install`.
  */
-export async function scaffoldNixWasiPackage(targetDir, { name } = {}) {
+export async function scaffoldNixWasiPackage(targetDir, /** @type {{ name?: string }} */ { name } = {}) {
   const dir = resolve(targetDir);
   const toolName = sanitizeToolName(name || basename(dir));
   const crateName = toolName.replace(/-/gu, '_');
@@ -136,7 +136,7 @@ export async function validateWasmBinary(wasmPath) {
  * Compile a Nix flake installable (e.g. `.`, `./pkg#tool`, `github:org/repo#pkg`) or a local
  * Cargo `wasm32-wasip1` crate (`useCargo: true`) and return the validated `.wasm` binary.
  */
-export async function buildNixWasiPackage(installable, { useCargo = false, name = '', signal } = {}) {
+export async function buildNixWasiPackage(installable, /** @type {{ useCargo?: boolean, name?: string, signal?: AbortSignal }} */ { useCargo = false, name = '', signal } = {}) {
   const target = String(installable || '.').trim();
   let wasmPath = null;
   let buildTool = useCargo ? 'cargo' : 'nix';
@@ -183,7 +183,7 @@ export async function buildNixWasiPackage(installable, { useCargo = false, name 
  * Cargo/Nix project directory, or a Nix flake installable — check whether the exact SHA-256 is
  * already installed in the target VM's `/pkg` environment, and install it with provenance.
  */
-export async function resolveWasiPackageSpec(spec, { useCargo = false, name = '', signal } = {}) {
+export async function resolveWasiPackageSpec(spec, /** @type {{ useCargo?: boolean, name?: string, signal?: AbortSignal }} */ { useCargo = false, name = '', signal } = {}) {
   const raw = String(spec || '').trim();
   if (!raw) throw Object.assign(Error('Package spec is required (path to .wasm, local directory, or Nix flake ref).'), { code: 'WASM_SPEC_REQUIRED' });
   const localPath = resolve(raw);
@@ -207,7 +207,7 @@ export async function resolveWasiPackageSpec(spec, { useCargo = false, name = ''
   return { ...built, spec: raw };
 }
 
-export async function addNixOrWasiPackage(spec, {
+export async function addNixOrWasiPackage(spec, /** @type {{ session?: any, pagePackageInstall?: any, discoverLogTools?: any, name?: string, kind?: string, title?: string, description?: string, useCargo?: boolean, preview?: boolean, force?: boolean, topic?: string, operationId?: string, signal?: AbortSignal }} */ {
   session,
   pagePackageInstall,
   discoverLogTools,

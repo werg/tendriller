@@ -54,7 +54,7 @@ export function admittedAgent(program, pageId, label) {
   return program.waitFor(value => value.page === pageId && value.canAuthor === true && value.keyState !== 'missing-keys', `${label}: agent admitted with page keys`, 90000);
 }
 
-export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, publicKey, first, second, profile, setup, tendril, node, cli, preload, expect, report, screenshot, service, transportCounters, transport, feedback, network, checkpoint, passed, sha256 }) {
+export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, publicKey, first, second, profile, setup, tendril, node, cli, preload, expect, report, transportCounters, feedback, network, checkpoint, passed, sha256 }) {
   const events = [], socketDirectory = process.platform === 'linux' ? `@first-app-${crypto.randomUUID()}` : join(app, '.tendriller', 'qualification-sockets');
   if (!socketDirectory.startsWith('@')) await mkdir(socketDirectory, { mode: 0o700 });
   let program, peer, journalProfile, lateProfile, failure;
@@ -172,7 +172,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
       const { NETWORK_PROFILES } = await import('../test/e2e/network-qualification/scenarios.mjs');
       report.network_qualification = { profiles: [], success: false };
       for (const selected of network === 'suite' ? NETWORK_PROFILES : [network]) {
-        try { report.network_qualification.profiles.push(await qualifyFirstAppNetwork({ page: first.page, context: first.context, peer, expect, transportCounters, evidencePng: EVIDENCE_PNG, browserDevice: browserKey, sha256, profile: selected })); }
+        try { report.network_qualification.profiles.push(await qualifyFirstAppNetwork(/** @type {any} */ ({ page: first.page, context: first.context, peer, expect, transportCounters, evidencePng: EVIDENCE_PNG, browserDevice: browserKey, sha256, profile: selected }))); }
         catch (error) { if (error.networkReport) report.network_qualification.profiles.push(error.networkReport); throw error; }
       }
       report.network_qualification.success = true;

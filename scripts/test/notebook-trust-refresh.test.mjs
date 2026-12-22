@@ -94,7 +94,7 @@ test('the watch looks once the log has been quiet, only at what a badge reads, a
   for (const [name, news] of [['trustedSteps', false], ['foldedFacts', false], ['executedSteps', true], ['verifiedSteps', true], ['provenSteps', true],
     ['overturnedSteps', true], ['pendingSteps', true]]) {
     changes = 0;
-    counters = { ...counters, [name]: (counters[name] ?? 0) + 1 };
+    counters = { ...counters, [/** @type {any} */ (name)]: (counters[/** @type {any} */ (name)] ?? 0) + 1 };
     watch.poke();
     await clock.fire();
     assert.equal(changes, news ? 1 : 0, `${name}: ${news ? 'a badge reads it' : 'no badge reads it'}`);

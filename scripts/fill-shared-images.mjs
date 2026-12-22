@@ -65,7 +65,7 @@ export const FILL_PROGRESS_MS = 5_000;
  * then asks again: one round per level of the image. A host that holds the root whole answers the
  * first ask. Nodes go as Chronolog stores them (`encodeCasBody`), and the host keeps them so.
  */
-export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = () => {}, concurrency = FILL_CONCURRENCY, progressMs = FILL_PROGRESS_MS, tally = null, quiet = false } = {}) {
+export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = /** @type {(line: string) => void} */ (() => {}), concurrency = FILL_CONCURRENCY, progressMs = FILL_PROGRESS_MS, tally = null, quiet = false } = {}) {
   const url = `${service.replace(/\/+$/u, '')}/_tendril/shared/roots/${root}`;
   // A busy host (429), a restarting one (5xx) or a dropped connection is retried with backoff: what
   // a call stored stays stored, and the next answer asks only for what is still missing
@@ -148,7 +148,7 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
  * Returns the roots filled (with the nodes sent; `build` for a build), those already whole, those
  * this checkout cannot provide, and the builds that failed. `osImage` computes a profile's image.
  */
-export async function fillHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {}, osImage: imageOf = osImage } = {}) {
+export async function fillHostImages(service, { fetch: fetcher = globalThis.fetch, log = /** @type {(line: string) => void} */ (() => {}), osImage: imageOf = osImage } = {}) {
   const base = service.replace(/\/+$/u, '');
   const images = await listImageRoots(base, fetcher);
   const states = await readRootStates(base, images, fetcher);
@@ -249,7 +249,7 @@ async function readRootStates(base, images, fetcher) {
  * throws `SHARED_IMAGES_INCOMPLETE` with each root's last state after `boundMs`. A host that is
  * unreachable or lists no images is asked again until the bound (it may be restarting), and then fails.
  */
-export async function waitForHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {}, boundMs = WAIT_BOUND_MS, intervalMs = WAIT_INTERVAL_MS,
+export async function waitForHostImages(service, { fetch: fetcher = globalThis.fetch, log = /** @type {(line: string) => void} */ (() => {}), boundMs = WAIT_BOUND_MS, intervalMs = WAIT_INTERVAL_MS,
   now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const started = now();
   let last = null;

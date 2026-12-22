@@ -36,7 +36,7 @@ export async function buildIdentity(root) {
     source: proof?.source ?? null, dirty: proof?.dirty ?? null };
 }
 
-export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work(), fillImages = pages.some(page => page?.template === 'desktop'), tracePreload = null, cacheDesktopImages = false, combinedDesktopSetup = false }) {
+export async function prepareWorld(/** @type {{ root?: string, directory?: string, port?: number, pages?: any[], log?: (message: any) => void, rateLimit?: number, frames?: boolean, trackSockets?: boolean, pageSettlement?: any, aroundPage?: (slug: any, service: any, work: () => any) => any, fillImages?: boolean, tracePreload?: any, cacheDesktopImages?: boolean, combinedDesktopSetup?: boolean }} */ { root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work(), fillImages = pages.some(page => page?.template === 'desktop'), tracePreload = null, cacheDesktopImages = false, combinedDesktopSetup = false }) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
   const chronolog = await selectChronologArchives(root);
@@ -60,7 +60,7 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     if (fillImages) {
       log('bench: provide the host\'s shared OS images');
       const output = [];
-      const images = await host.provideImages({ copy: cacheDesktopImages, log: line => { output.push(line); if (output.length > 4) output.shift(); } });
+      const images = await host.provideImages({ copy: cacheDesktopImages, log: (/** @type {string} */ line) => { output.push(line); if (output.length > 4) output.shift(); } });
       fill = { ms: images.ms, source: images.source, output };
       log(`bench: images ${images.source === 'copy' ? 'copied' : images.source === 'fill' ? 'filled' : 'held'} in ${fill.ms} ms: ${output.at(-1) ?? ''}`);
     }

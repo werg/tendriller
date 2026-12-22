@@ -102,7 +102,7 @@ export function packTarGz(entries, { mtime = 0 } = {}) {
   const tar = new Uint8Array(total);
   let offset = 0;
   for (const part of chunks) { tar.set(part, offset); offset += part.byteLength; }
-  return new Uint8Array(gzipSync(tar, { level: 9, mtime: 0 }));
+  return new Uint8Array(gzipSync(tar, { level: 9 }));
 }
 
 /**

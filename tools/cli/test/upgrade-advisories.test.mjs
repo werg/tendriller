@@ -179,7 +179,7 @@ test('unified sovereign upstream (auto default + pinned manifestHash), CAS-pinne
   // Unpinned home-bundle manifest fails closed (`UPSTREAM_MANIFEST_HASH_REQUIRED`)
   await assert.rejects(
     fetchUpstreamDescriptor(spec, { fetcher: async () => new Response('{}', { status: 200 }) }),
-    err => err.code === 'UPSTREAM_MANIFEST_HASH_REQUIRED',
+    (/** @type {any} */ err) => err.code === 'UPSTREAM_MANIFEST_HASH_REQUIRED',
   );
 
   const cleanMerge = previewThreeWayMerge({

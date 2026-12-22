@@ -66,7 +66,7 @@ function createChaosSignalBus(members, { seed = 42, maxJitterMs = 0, duplicatePr
             deliver();
           }
         },
-        subscribe({ topics, signal } = {}) {
+        subscribe(/** @type {any} */ { topics, signal } = {}) {
           const queue = [];
           const wakes = [];
           const entry = {
@@ -115,7 +115,7 @@ class MockChaosWebSocket extends EventTarget {
   close(code = 1000, reason = '') {
     if (this.readyState === 3) return;
     this.readyState = 3;
-    const ev = new Event('close');
+    const /** @type {any} */ ev = new Event('close');
     ev.code = code;
     ev.reason = reason;
     this.dispatchEvent(ev);
@@ -258,7 +258,7 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
     maxResponseBytes: 64 * 1024, // 64 KiB cap for fast test
     requestTimeoutMs: 3_000,
     announceIntervalMs: 60_000,
-    WebSocketImpl: MockChaosWebSocket,
+    WebSocketImpl: /** @type {any} */ (MockChaosWebSocket),
   });
   t.after(() => tunnel.close());
 
@@ -317,7 +317,7 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
 });
 
 test('Chaos Storm 3: live page-log revocation terminates open WebSocket (4403) + rejects HTTP (403) + survives 120 hostile/OOM frames', { timeout: 30_000 }, async t => {
-  const httpServer = createServer((req, res) => { res.writeHead(200); res.end('secret-dev-app'); });
+  const httpServer = createServer((_req, res) => { res.writeHead(200); res.end('secret-dev-app'); });
   await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
   const port = httpServer.address().port;
   t.after(() => new Promise(resolve => httpServer.close(() => resolve())));
@@ -340,7 +340,7 @@ test('Chaos Storm 3: live page-log revocation terminates open WebSocket (4403) +
     tunnelId: 'sec',
     port,
     announceIntervalMs: 60_000,
-    WebSocketImpl: MockChaosWebSocket,
+    WebSocketImpl: /** @type {any} */ (MockChaosWebSocket),
   });
   t.after(() => tunnel.close());
 
@@ -358,7 +358,7 @@ test('Chaos Storm 3: live page-log revocation terminates open WebSocket (4403) +
   await opened.promise;
 
   // The page log removes Alice mid-session
-  members[aliceKey] = { reader: false, writer: false, removed: true };
+  members[aliceKey] = /** @type {any} */ ({ reader: false, writer: false, removed: true });
 
   // Next HTTP request MUST get 403, and next message on the ALREADY-OPEN WebSocket MUST terminate it with 4403!
   const revokedHttp = await alice.fetch({ path: '/' });
