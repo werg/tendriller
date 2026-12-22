@@ -7,7 +7,7 @@ import { domainLabel } from './log-primitives.mjs';
 import { bindPageTopics, contentImports } from './log-page.mjs';
 
 const refused = (code, message) => Object.assign(Error(message), { code });
-const SPECIFIER = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._/-]{0,127}$/u;
+const SPECIFIER = /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
 const CAS_REF = /^cas:sha256-[0-9a-f]{64}$/u;
 
 /** The log's bindings and sealed actions, as the devices of the page see them. */
