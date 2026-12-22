@@ -23,8 +23,11 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const STREAM_SILENCE_MS = 50_000;
 const DEBOUNCE_MS = 80;
 const CLOSED_POLL_MS = 400;
-/** A closing window may be seen as closed just before its message arrives. */
-const CLOSED_GRACE_MS = 1_200;
+/**
+ * `closed` is not a refusal by itself: a sign-in provider can sever the window from its opener, and a
+ * closing window may be seen as closed before its message arrives. Only silence for this long is.
+ */
+const CLOSED_GRACE_MS = 5_000;
 const APPROVAL_POLL_MS = 3_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const STATEMENT = Symbol('namlu.statement');
@@ -555,7 +558,8 @@ export function createNamlu(options) {
 
   /**
    * Call from a click. Resolves once connected.
-   * @param {{ app?: string, spaces?: string[] }} [request]
+   * `choose` shows the Space picker even when the page is already connected.
+   * @param {{ app?: string, spaces?: string[], choose?: boolean }} [request]
    */
   function connect(request = {}) {
     if (!p.online()) return Promise.reject(new NamluError('offline', 'This device is offline.'));
@@ -569,6 +573,7 @@ export function createNamlu(options) {
         for (const [name, value] of Object.entries({ response_type: 'code', client_id: origin, redirect_uri: callbackUrl, scope: 'namlu:page', code_challenge: challenge, code_challenge_method: 'S256', state: attempt.state })) url.searchParams.set(name, value);
         for (const space of request.spaces ?? []) url.searchParams.append('space', space);
         if (attempt.app) url.searchParams.set('app', attempt.app);
+        if (request.choose) url.searchParams.set('prompt', 'select');
         if (!popup) return await redirectTo(url.toString(), { type: 'connect', ...attempt });
         const { params } = /** @type {any} */ (await inWindow(popup, url.toString(), found => found.get('state') === attempt.state));
         return await exchange(params, attempt);

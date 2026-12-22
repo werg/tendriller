@@ -99,7 +99,8 @@ export type NamluReturned =
 export interface Namlu {
   readonly ready: Promise<NamluReturned | null>;
   /** Call from a click: opens Namlu's window and resolves once connected. */
-  connect(request?: { app?: string; spaces?: string[] }): Promise<{ spaces: NamluSpaceRef[] }>;
+  /** An already connected page passes straight through; `choose` shows the Space picker anyway. */
+  connect(request?: { app?: string; spaces?: string[]; choose?: boolean }): Promise<{ spaces: NamluSpaceRef[] }>;
   disconnect(): Promise<void>;
   readonly connected: boolean;
   readonly spaces: NamluSpaceRef[];

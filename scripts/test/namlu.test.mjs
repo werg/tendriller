@@ -43,6 +43,9 @@ test('connect uses PKCE and state, asks for the app, and lists the Spaces', asyn
   assert.equal(namlu.status, 'online');
   assert.equal(stored(browser).app, 'trips');
   assert.equal(namlu.space('trips').id, TRIPS);
+  assert.equal(request.prompt, undefined);
+  await namlu.connect({ choose: true });
+  assert.equal(server.authorizeRequests[1].prompt, 'select');
   assert.throws(() => namlu.space('Nope').id, code('unknown_space'));
 });
 
@@ -53,6 +56,19 @@ test('a denied or closed window rejects and stores nothing', async t => {
   server.decide = 'close';
   await assert.rejects(namlu.connect(), code('window_closed'));
   assert.equal(stored(browser), null);
+});
+
+test('a severed window that looks closed still delivers its result', async t => {
+  const { server, browser, namlu, tab } = setup(t);
+  server.decide = 'wait';
+  const connecting = namlu.connect();
+  await until(() => tab.popups[0]?.url, 'the authorize address');
+  tab.popups[0].closed = true;
+  await new Promise(resolve => setTimeout(resolve, 1_500));
+  server.decide = 'allow';
+  browser.broadcast({ type: 'namlu', url: server.visit(tab.popups[0].url, browser) });
+  await connecting;
+  assert.equal(namlu.connected, true);
 });
 
 test('a result with another state, origin or path is ignored', async t => {
