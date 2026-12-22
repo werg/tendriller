@@ -71,7 +71,7 @@ async function writeState(workspace, pageId, value) {
 export async function declarePassive(root, slug) {
   const directory = join(root, 'pages', slug);
   await mkdir(directory, { recursive: true });
-  await writeFile(join(directory, 'conversation-delivery.json'), '{"mode":"passive"}\n', { flag: 'wx' }).catch(error => { if (error.code !== 'EEXIST') throw error; });
+  await writeFile(join(directory, 'conversation-delivery.json'), '{"mode":"passive"}\n');
 }
 
 const noAutoAgent = (flags, env) => Boolean(flags['no-auto-agent']) || env.TENDRIL_NO_AUTO_AGENT === '1';
