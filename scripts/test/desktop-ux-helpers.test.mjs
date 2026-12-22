@@ -295,17 +295,17 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   const roomsSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-rooms.mjs', import.meta.url), 'utf8');
   const simSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-view.mjs', import.meta.url), 'utf8');
 
-  // 1. Tight 2-CTA Welcome hero (Enter Private Desktop primary, Try a Shared VM secondary) + a "Things to try" checklist
+  // 1. Tight 2-CTA Welcome hero (Open the demo desktop primary, Try a Shared VM secondary) + a "Things to try" checklist
   const heroActions = html.slice(html.indexOf('<div class="tour-actions">'), html.indexOf('</div>', html.indexOf('<div class="tour-actions">')));
   assert.equal((heroActions.match(/<button\b/gu) ?? []).length, 2, 'hero has exactly 2 primary CTAs');
   assert.match(heroActions, /id="hero-enter-desktop"[^>]*btn-hero-primary/u);
   assert.match(heroActions, /id="hero-try-shared-vm" class="btn-hero-sec"/u, 'green is reserved for the one primary action');
   const tryList = html.slice(html.indexOf('<section id="welcome-try"'), html.indexOf('</section>', html.indexOf('<section id="welcome-try"')));
-  assert.deepEqual([...tryList.matchAll(/data-try="([a-z]+)"/gu)].map(m => m[1]), ['rewind', 'fork', 'invite', 'agent', 'verify', 'build'], 'Things to try: Rewind, Fork, Invite, Connect an agent, Verify, Make your own');
-  // Make your own leads to Build your own: Remix, Tendriller's guide and both repositories, opening in a new tab
+  assert.deepEqual([...tryList.matchAll(/data-try="([a-z]+)"/gu)].map(m => m[1]), ['agent', 'rewind', 'fork', 'invite', 'verify', 'build'], 'Things to try: Connect an agent first, then Rewind, Fork, Invite, Check the work, Use it in your app');
+  // Use it in your app leads to its section: Remix, the sandbox guide, Tendriller's guide and both repositories, opening in a new tab
   const own = html.slice(html.indexOf('<section id="build-your-own"'), html.indexOf('</section>', html.indexOf('<section id="build-your-own"')));
   assert.match(own, /data-build="remix"/u);
-  for (const href of ['https://github.com/werg/tendriller/blob/main/docs/BUILD_AN_APP.md', 'https://github.com/werg/chronolog-os', 'https://github.com/werg/chronolog'])
+  for (const href of ['https://github.com/werg/chronolog-os/blob/main/docs/AGENTIC_SANDBOX_GUIDE.md', 'https://github.com/werg/tendriller/blob/main/docs/BUILD_AN_APP.md', 'https://github.com/werg/chronolog-os', 'https://github.com/werg/chronolog'])
     assert.match(own, new RegExp(`href="${href.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&')}" target="_blank" rel="noopener"`, 'u'));
   assert.doesNotMatch(own, /class="btn-hero"/u, 'green stays the hero\'s one primary action');
   assert.match(tryList, /id="launch-demo" data-try="fork"/u);

@@ -2455,7 +2455,7 @@ const boot = async () => {
     return [
       ...windowActions,
       cmd('history', 'Time travel · Rewind this computer', 'History', openTimeTravel),
-      cmd('shield', 'Verified locally · What my browser did', 'Trust', () => $('sb-browser-work')?.click()),
+      cmd('shield', 'What my browser did', 'Trust', () => $('sb-browser-work')?.click()),
       cmd('rooms', shared ? 'Shared VM · People, invite & connection' : 'Private VM · Share it', 'Session', () => openPopover('people-pop')),
       shared && roomMeta?.inviteUrl ? cmd('link', 'Copy invite link', 'Shared VM', () => $('session-copy-invite')?.click()) : null,
       shared && together ? cmd('rooms', 'Invite people · QR code and link', 'Shared VM', () => together.invite()) : null,
@@ -2469,7 +2469,7 @@ const boot = async () => {
         openPopover('people-pop');
         queueMicrotask(() => $('session-name-line')?.querySelector('[data-action="edit"]')?.click());
       }) : null,
-      cmd('remix', 'Build your own · Remix this page or make an app with Tendriller', 'Learn', () => openWelcomeAt('build-your-own')),
+      cmd('remix', 'Use it in your own app · Add the sandbox to your code, or remix this page', 'Learn', () => openWelcomeAt('build-your-own')),
       cmd('link', 'Chronolog OS on GitHub', 'Learn', () => window.open('https://github.com/werg/chronolog-os', '_blank', 'noopener')),
       cmd('link', 'Chronolog on GitHub', 'Learn', () => window.open('https://github.com/werg/chronolog', '_blank', 'noopener')),
       globalThis.tendril?.hostUi ? cmd('palette', 'Page options · Share, agents, voice, sync, offline, diagnostics', 'Settings', () => globalThis.tendril.hostUi.openPageOptions()) : null,
@@ -2598,12 +2598,12 @@ const boot = async () => {
       else if (btn.dataset.try === 'build') $('build-your-own')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
     });
   }
-  // Welcome, scrolled to one of its sections (the palette's Build your own)
+  // Welcome, scrolled to one of its sections (the palette's Use it in your own app)
   const openWelcomeAt = id => {
     if ($('welcome')?.hidden) $('open-tour')?.click();
     requestAnimationFrame(() => $(id)?.scrollIntoView({ block: 'start' }));
   };
-  // Build your own: Remix opens this page's fork flow; the other actions are links
+  // Use it in your own app: Remix opens this page's fork flow; the other actions are links
   for (const btn of document.querySelectorAll('[data-build="remix"]')) btn.addEventListener('click', () => { markTried('build'); $('open-forks')?.click(); });
   for (const link of document.querySelectorAll('#build-your-own a[href^="http"]')) link.addEventListener('click', () => markTried('build'));
   const ctxMenu = $('desk-context-menu');
@@ -3099,9 +3099,6 @@ const boot = async () => {
           workspaceReady = true;
           workspaceOpened();
           bootActivity.done();
-          // Once per browser, a coach mark points at the trust shield (trust-ui.mjs); after the Welcome closes
-          const coachTrust = () => { if ($('welcome').hidden) desktopTrust.coachTray(); else $('welcome').addEventListener('welcomechange', coachTrust, { once: true }); };
-          setTimeout(coachTrust, 1500);
           // Warm the OS shell reducer, WASI shell descriptor, VFS /shared dentries & run-lane Worker
           // during browser idle time so the very first cold `ls` runs with 0 cold-download latency.
           if (!savesData()) {

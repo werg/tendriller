@@ -12,7 +12,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Chronolog OS" />
-  <title>Chronolog OS · A P2P shared, eventually consistent UNIX runtime on Wasm</title>
+  <meta name="description" content="A peer-to-peer UNIX sandbox on WebAssembly for agents and the apps you build. Rewind it, fork it and share it. Try it in this demo desktop." />
+  <title>Chronolog OS · A P2P UNIX sandbox for agents and apps</title>
   <style>
     :root {
       color-scheme: light;
@@ -129,6 +130,7 @@
       margin: 0; font-size: clamp(.98rem, 1.2vw, 1.08rem); line-height: 1.56;
       color: var(--muted); max-width: 52ch;
     }
+    .tour-links { display: flex; flex-wrap: wrap; gap: .35rem 1.2rem; margin: 0; font-size: .95rem; }
     .tour-actions { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-top: .15rem; }
     .btn-hero-primary {
       display: inline-flex; align-items: center; gap: .5rem;
@@ -151,7 +153,9 @@
     /* "Things to try": five short steps under the hero, ticked once tried in this browser */
     .try-list { margin-top: 1.05rem; }
     .try-list h3 { margin: 0 0 .55rem; font-size: .98rem; font-weight: 760; letter-spacing: -.015em; color: var(--ink); }
-    .try-list ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(176px, 1fr)); gap: 8px; }
+    .try-list ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    @media (max-width: 700px) { .try-list ol { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 480px) { .try-list ol { grid-template-columns: minmax(0, 1fr); } }
     .try-list button {
       width: 100%; height: 100%; display: flex; align-items: flex-start; gap: .6rem; padding: .7rem .8rem; text-align: left;
       border-radius: 12px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 82%, transparent); color: var(--ink); cursor: pointer;
@@ -180,7 +184,7 @@
     .proof-num { font: 700 10.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--green); }
     .proof-item strong { font-size: .94rem; font-weight: 740; letter-spacing: -.015em; color: var(--ink); }
     .proof-item p { margin: 0; font-size: .84rem; line-height: 1.48; color: var(--muted); }
-    @media (max-width: 860px) { .proof-strip { grid-template-columns: minmax(0, 1fr); } }
+    @media (max-width: 700px) { .proof-strip { grid-template-columns: minmax(0, 1fr); } }
 
     .inline-anchor {
       color: var(--green); font-weight: 650; text-decoration: underline;
@@ -658,18 +662,22 @@
     }
 
     @media (max-width: 960px) {
+      .tour-hero { grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); }
+      .tour-hero h2 { font-size: clamp(1.7rem, 3.6vw, 2.2rem); }
+    }
+    @media (max-width: 700px) {
       .tour-hero { grid-template-columns: minmax(0,1fr); }
-      .brand-art { grid-row:1; max-width:380px; }
+      .brand-art { grid-row:1; }
     }
     @media (max-width: 860px) {
       .page-wrap { padding: .85rem .8rem 0; }
       .project-hero { padding: 1.25rem 1.05rem; border-radius: 18px; }
-      .tour-actions { flex-direction: column; align-items: stretch; }
       .btn-hero-primary, .btn-hero-sec { justify-content: center; min-height: 44px; }
       .hero-pill {line-height:1.3}
       .llm-bar { padding: .36rem .48rem; }
       .llm-settings { padding: .36rem .48rem; }
     }
+    @media (max-width: 480px) { .tour-actions { flex-direction: column; align-items: stretch; } }
     .sample-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.35rem; align-items:center; }
     .sample-actions button { padding:.42rem .78rem; background:var(--surface-2); color:var(--ink); border-radius:9px; border:1px solid var(--line-strong); font-size:.82rem; font-weight:650; }
     .sample-actions button:hover:not(:disabled) { border-color:var(--green); background:var(--surface); }
@@ -925,9 +933,9 @@
     .invite-qr svg {background:#fff;padding:8px;border-radius:8px}
     .invite-qr:empty {display:none}
     .invite-actions {display:flex;justify-content:flex-end;margin-top:12px}
-    @media(max-width:860px){.scene-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:960px){.scene-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:540px){.scene-grid {grid-template-columns:minmax(0,1fr)}}
-    @media(max-width:620px) {
+    @media(max-width:700px) {
       .brand-art {max-width:290px}
     }
 
@@ -1175,7 +1183,7 @@
     .welcome-bar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 12px; flex: none; background: var(--deck-surface); border-bottom: 1px solid var(--deck-line); }
     .welcome-bar .app-icon { --s: 22px; }
     .welcome-bar .wm-title { flex: 0 1 auto; color: var(--deck-ink); }
-    .welcome-enter { flex: none; padding: 6px 12px; border: 1px solid var(--deck-line-strong); border-radius: 8px; background: var(--deck-surface-2); color: var(--deck-ink); font-weight: 650; cursor: pointer; }
+    .welcome-enter { flex: none; padding: 6px 12px; border: 1px solid var(--deck-line-strong); border-radius: 8px; background: var(--deck-surface-2); color: var(--deck-ink); font-size: 13px; font-weight: 650; cursor: pointer; }
     .welcome-enter:hover:not(:disabled) { border-color: var(--mint); background: var(--deck-hover); }
     .welcome-nav { display: flex; gap: 2px; margin-left: auto; }
     .welcome-nav a { padding: 5px 10px; border-radius: 8px; color: var(--deck-muted); font-size: 13px; font-weight: 600; text-decoration: none; }
@@ -2435,7 +2443,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <span class="app-icon" data-icon="home"></span>
             <h2 class="wm-title" id="welcome-title" data-copy="welcome.bar.title">Welcome to Chronolog OS</h2>
             <nav class="welcome-nav" aria-label="Welcome sections">
-              <a href="#overview">Start</a><a href="#featured-apps">Try</a><a href="#chronolog-crdt">How it works</a>
+              <a href="#overview">Start</a><a href="#featured-apps">Try</a><a href="#chronolog-crdt">How it works</a><a href="#build-your-own">Use it</a>
             </nav>
             <span id="welcome-copy-slot"></span>
             <button type="button" class="welcome-enter" data-close-welcome>Enter desktop</button>
@@ -2447,11 +2455,13 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <section class="project-hero">
                 <div class="tour-hero">
                   <div class="hero-copy">
-                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span><span data-copy="welcome.hero.pill">Private VM by default · Instant P2P Shared VMs · WebAssembly</span></span>
-                    <h2 data-copy="welcome.hero.title">A rewindable UNIX OS in your browser.</h2>
-                    <p class="tour-lead"><span data-copy="welcome.hero.lead">Run real POSIX terminals, Python, SQLite, notebooks, a Doom clone and creative apps directly on WebAssembly—no cloud server. You start in a private VM saved in this browser, and you can spin up a live multiplayer Shared VM with friends or agents in one click.</span> <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
+                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span><span data-copy="welcome.hero.pill">Peer to peer · WebAssembly · Open source</span></span>
+                    <h2 data-copy="welcome.hero.title">A shared UNIX sandbox for agents and the apps you build.</h2>
+                    <p class="tour-lead"><span data-copy="welcome.hero.lead">Chronolog OS gives an agent a POSIX shell, files, Python, SQLite and Git without a cloud VM. It runs on WebAssembly in a browser tab or in Node. Its history is a signed log, so you can rewind it, fork a running program, or work in it together with other people and agents.</span></p>
+                    <p class="tour-lead"><span data-copy="welcome.hero.demo">This desktop is a demo. It puts windows, games and a notebook on top of the sandbox so you can see for yourself what it can do.</span></p>
+                    <p class="tour-links"><a href="#build-your-own" class="inline-anchor">Use it in your own app ↓</a><a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
-                      <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome><span data-copy="welcome.hero.cta.enter" data-private-only>Enter Private Desktop</span><span data-copy="welcome.hero.cta.enter_shared" data-shared-only>Enter Shared Desktop</span></button>
+                      <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome><span data-copy="welcome.hero.cta.enter" data-private-only>Open the demo desktop</span><span data-copy="welcome.hero.cta.enter_shared" data-shared-only>Enter Shared Desktop</span></button>
                       <button type="button" id="hero-try-shared-vm" class="btn-hero-sec" data-private-only><span data-copy="welcome.hero.cta.shared_vm">Try a Shared VM</span></button>
                     </div>
                   </div>
@@ -2461,35 +2471,35 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <section id="welcome-try" class="try-list" aria-labelledby="welcome-try-title">
                 <h3 id="welcome-try-title">Things to try</h3>
                 <ol>
+                  <li><button type="button" id="hero-agent" data-try="agent" data-quick-exp="connect"><span class="app-icon" data-icon="agent"></span><span><strong>Connect an agent</strong><small>Give Claude Code, Codex or Antigravity this computer to work in.</small></span></button></li>
                   <li><button type="button" data-try="rewind"><span class="app-icon" data-icon="history"></span><span><strong>Rewind</strong><small>Scrub this whole computer back in time.</small></span></button></li>
                   <li><button type="button" id="launch-demo" data-try="fork"><span class="app-icon" data-icon="remix"></span><span><strong>Fork</strong><small>Split a running Python process in two.</small></span></button></li>
                   <li><button type="button" data-try="invite"><span class="app-icon" data-icon="rooms"></span><span><strong>Invite</strong><small>Share this VM with a friend or another browser.</small></span></button></li>
-                  <li><button type="button" id="hero-agent" data-try="agent" data-quick-exp="connect"><span class="app-icon" data-icon="agent"></span><span><strong>Connect an agent</strong><small>Pair Claude Code, Codex or Antigravity.</small></span></button></li>
-                  <li><button type="button" data-try="verify"><span class="app-icon" data-icon="shield"></span><span><strong>Verify</strong><small>See what your browser ran and checked.</small></span></button></li>
-                  <li><button type="button" data-try="build"><span class="app-icon" data-icon="remix"></span><span><strong>Make your own</strong><small>Remix this page or build an app with Tendriller.</small></span></button></li>
+                  <li><button type="button" data-try="verify"><span class="app-icon" data-icon="shield"></span><span><strong>Check the work</strong><small>See which steps your browser ran itself and which came from others.</small></span></button></li>
+                  <li><button type="button" data-try="build"><span class="app-icon" data-icon="remix"></span><span><strong>Use it in your app</strong><small>Add the sandbox to your code, or remix this page.</small></span></button></li>
                 </ol>
               </section>
               <section class="proof-strip" aria-label="Core architecture">
                 <div class="proof-item">
-                  <span class="proof-num" data-copy="welcome.proof.1.kicker">01 · Native Wasm POSIX</span>
-                  <strong data-copy="welcome.proof.1.title">Zero cloud VM</strong>
-                  <p data-copy="welcome.proof.1.body">Shell, Python, SQLite, Git and Wasm apps run locally in every browser—plus deterministic RISC-V &amp; ARM64 Linux when needed.</p>
+                  <span class="proof-num" data-copy="welcome.proof.1.kicker">01 · No cloud VM</span>
+                  <strong data-copy="welcome.proof.1.title">Runs where your app runs</strong>
+                  <p data-copy="welcome.proof.1.body">The shell, Python, SQLite and Git run on WebAssembly in the browser or in Node. When a program needs real Linux, there are RISC-V and ARM64 machines too.</p>
                 </div>
                 <div class="proof-item">
-                  <span class="proof-num" data-copy="welcome.proof.2.kicker">02 · O(1) Rewind &amp; Fork</span>
-                  <strong data-copy="welcome.proof.2.title">4 KiB Merkle checkpoints</strong>
-                  <p data-copy="welcome.proof.2.body">Interactive processes snapshot Asyncify stacks and memory pages by hash, so rewinding or splitting a live program shares unchanged pages.</p>
+                  <span class="proof-num" data-copy="welcome.proof.2.kicker">02 · Rewind and fork</span>
+                  <strong data-copy="welcome.proof.2.title">Let an agent try things</strong>
+                  <p data-copy="welcome.proof.2.body">Fork a running program and let the agent work in the copy. Keep the result or go back. Copies share unchanged memory, so a fork is cheap.</p>
                 </div>
                 <div class="proof-item">
-                  <span class="proof-num" data-copy="welcome.proof.3.kicker">03 · Verifiable P2P CRDT</span>
-                  <strong data-copy="welcome.proof.3.title">Signed, replayable history</strong>
-                  <p data-copy="welcome.proof.3.body">Peers merge signed operations without a central server, converge deterministically, and inspect what their browser verified locally.</p>
+                  <span class="proof-num" data-copy="welcome.proof.3.kicker">03 · Peer to peer</span>
+                  <strong data-copy="welcome.proof.3.title">One computer, many users</strong>
+                  <p data-copy="welcome.proof.3.body">People and agents work in the same files and terminals. Every step is signed, every copy reaches the same state, and anyone can replay a step to check it.</p>
                 </div>
               </section>
               <section id="featured-apps" aria-label="Apps to open">
                 <div class="gui-intro">
                   <div class="gui-intro-copy">
-                    <h3 data-copy="welcome.apps.title">Things to try</h3>
+                    <h3 data-copy="welcome.apps.title">Apps in this demo</h3>
                     <span id="welcome-scope" data-copy="welcome.apps.scope">Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.</span>
                   </div>
                   <div class="peer-tools" aria-label="Collaborate with another peer">
@@ -2501,7 +2511,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                   <button type="button" id="scene-freedoom" class="spotlight-card spotlight-coop" data-scene="freedoom" hidden>
                     <span class="app-icon" data-icon="target"></span>
                     <strong data-copy="welcome.apps.freedoom.title">Play a Doom clone</strong>
-                    <small data-copy="welcome.apps.freedoom.body">Doom Clone: up to 4 players in real time, no server—every browser runs the game. Start one, choose Invite and send the link.</small>
+                    <small data-copy="welcome.apps.freedoom.body">Up to 4 players in real time. Every browser runs the game itself, with no game server. Start one, choose Invite and send the link.</small>
                     <span class="spotlight-cta" data-copy="welcome.apps.freedoom.cta">Play Doom Clone →</span>
                   </button>
                   <div class="spotlight-card history-invite">
@@ -2655,15 +2665,16 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         </div>
         <div class="crdt-head">
           <h3 data-copy="welcome.run.title">Running the shared computer</h3>
-          <p><a class="inline-anchor" href="https://tendriller.dev/">Tendriller</a> <span data-copy="welcome.run.p1">hosts the page, connects people and agents, and manages access. Chronolog replicates the history. Chronolog OS runs the programs. Each browser draws its own windows—open <strong>Verified locally</strong> in the top bar anytime to inspect what your browser downloaded, ran and checked.</span></p>
+          <p><a class="inline-anchor" href="https://tendriller.dev/">Tendriller</a> <span data-copy="welcome.run.p1">hosts the page, connects people and agents, and manages access. Chronolog replicates the history. Chronolog OS runs the programs. Each browser draws its own windows. The shield in the top bar lists what your browser downloaded, ran and checked.</span></p>
           <p><span data-copy="welcome.run.p2.lead">Thanks to</span> <a class="inline-anchor" href="https://github.com/pithings/unkernel">Unkernel</a> <span data-copy="welcome.run.p2.body">for showing how to run a Linux kernel compiled to WebAssembly in a browser. Chronolog OS focuses on sharing and replaying processes. Most tools run directly as WebAssembly. For Linux compatibility, it also emulates RISC-V and ARM64 machines.</span></p>
         </div>
       </section>
       <section id="build-your-own" class="explain-block build-own" aria-labelledby="build-own-heading">
-        <h3 id="build-own-heading" data-copy="welcome.own.title">Build your own</h3>
-        <p data-copy="welcome.own.p1">Everything here is open source. Start from a copy of this desktop, or make your own app or page with Tendriller: an agent writes the reducer and the page, and the people you invite share it live.</p>
+        <h3 id="build-own-heading" data-copy="welcome.own.title">Use it in your own app</h3>
+        <p data-copy="welcome.own.p1">The desktop is one app built on the sandbox. To build another, add the sandbox to your own code with the <code>@chronolog/wasm-os</code> package, or have an agent make a page with Tendriller, where every page comes with a sandbox. It is all open source.</p>
         <div class="build-own-actions">
           <button type="button" class="btn-hero-sec" data-build="remix">Remix this page</button>
+          <a class="btn-hero-sec" href="https://github.com/werg/chronolog-os/blob/main/docs/AGENTIC_SANDBOX_GUIDE.md" target="_blank" rel="noopener">Add the sandbox to your code ↗</a>
           <a class="btn-hero-sec" href="https://github.com/werg/tendriller/blob/main/docs/BUILD_AN_APP.md" target="_blank" rel="noopener">Build an app with Tendriller ↗</a>
         </div>
         <ul class="build-own-links">
@@ -2679,7 +2690,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   </section>
 
             <footer class="site-foot">
-              <span>Chronolog OS · Built on <a class="inline-anchor" href="https://github.com/werg/chronolog" target="_blank" rel="noopener">Chronolog</a> and <a class="inline-anchor" href="https://tendriller.dev/" target="_blank" rel="noopener">Tendriller</a> · <a class="inline-anchor" href="#build-your-own">Build your own</a></span>
+              <span>Chronolog OS · Built on <a class="inline-anchor" href="https://github.com/werg/chronolog" target="_blank" rel="noopener">Chronolog</a> and <a class="inline-anchor" href="https://tendriller.dev/" target="_blank" rel="noopener">Tendriller</a> · <a class="inline-anchor" href="#build-your-own">Use it in your own app</a></span>
               <span data-copy="welcome.footer.right">Shared windows sync across the VM. Private windows stay in your browser.</span>
             </footer>
           </div>

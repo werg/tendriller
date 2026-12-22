@@ -70,8 +70,8 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     if (keep && state && asksName(state)) void choose(keepChoice(state));
   }
   function showHint() {
-    // Automated browsers (navigator.webdriver) get no hint over the windows they drive, as with the
-    // trust coach mark; the popover's name line still answers (`hint: true` forces it, for tests)
+    // Automated browsers (navigator.webdriver) get no hint over the windows they drive;
+    // the popover's name line still answers (`hint: true` forces it, for tests)
     if (globalThis.navigator?.webdriver && !forceHint) return null;
     const rect = chip?.getBoundingClientRect?.();
     if (!rect?.width) return null;
