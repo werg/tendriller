@@ -815,10 +815,10 @@ export async function runAgent(workspace, {
  * auto-starts `tendril agent run --on-demand` so callers never need a separate terminal.
  * @param {any} workspace
  * @param {any} ref
- * @param {{ signal?: AbortSignal, context?: any, autoStart?: any }} [options]
+ * @param {{ signal?: AbortSignal, context?: any, waitMs?: number, autoStart?: any }} [options]
  * @returns {Promise<{ session: AttachedSession, control: import('@tendriller/core/native-owner').NativeControlProxy, mode: 'attach', transport: string, detach(): Promise<void> }>}
  */
-export async function attachPage(workspace, ref, { signal, context, autoStart = process.env.TENDRIL_NO_AUTO_AGENT !== '1' } = {}) {
+export async function attachPage(workspace, ref, { signal, context, waitMs = 15_000, autoStart = process.env.TENDRIL_NO_AUTO_AGENT !== '1' } = {}) {
   const page = await workspace.page(ref);
   const [{ attachNativeSession }, { readPrivateJson }] = await Promise.all([
     import('@tendriller/core/native-owner'), import('@tendriller/core/ipc')]);
@@ -838,9 +838,9 @@ export async function attachPage(workspace, ref, { signal, context, autoStart = 
       slug: page.slug,
       ttlMs: 10 * 60_000,
     }).catch(() => {});
-    const started = await ensureAgentRunning(workspace, { idleGraceSec: 120, waitMs: 15_000, signal });
+    const started = await ensureAgentRunning(workspace, { idleGraceSec: 120, waitMs, signal });
     if (started.running) {
-      const deadline = Date.now() + 15_000;
+      const deadline = Date.now() + waitMs;
       while (Date.now() < deadline) {
         signal?.throwIfAborted();
         binding = await workspace.attachBinding();

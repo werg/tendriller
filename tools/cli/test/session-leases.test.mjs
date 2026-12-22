@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, stat } from 'node:fs/promises';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runAgent } from '../lib/agent.mjs';
 import { listenLocalIpc } from '@tendriller/core/ipc';
@@ -34,6 +34,13 @@ test('a missing daemon executable rejects startup and releases the spawn lock', 
   const ws = await fakeWorkspace(t);
   await assert.rejects(ensureAgentRunning(ws, { cli: join(ws.root, 'missing-tendril'), waitMs: 200 }), { code: 'ENOENT' });
   await assert.rejects(stat(spawnLockPath(ws)), { code: 'ENOENT' });
+});
+
+test('an agent program that ends at once is reported then, not after the whole wait for a slow one', async t => {
+  const ws = await fakeWorkspace(t), cli = join(ws.root, 'ends.mjs'), started = Date.now();
+  await writeFile(cli, 'process.exit(1);\n');
+  assert.equal((await ensureAgentRunning(ws, { cli, waitMs: 120_000 })).running, false);
+  assert.ok(Date.now() - started < 60_000);
 });
 
 test('a running agent program is found where it listens: a socket moved off a long workspace path, or loopback TCP', async t => {

@@ -389,13 +389,13 @@ export async function ensureAgentRunning(workspace, {
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
       const lock = await readJsonSafe(lockPath);
-      const stale = !lock || (Date.now() - (lock.at ?? 0) > 20_000) || (Number.isInteger(lock.pid) && !defaultIsPidAlive(lock.pid));
+      const stale = !lock || (Date.now() - (lock.at ?? 0) > 10 * 60_000) || (Number.isInteger(lock.pid) && !defaultIsPidAlive(lock.pid));
       if (stale) await unlink(lockPath).catch(() => {});
       else break;
     }
   }
 
-  let spawnedPid = null;
+  let spawnedPid = null, exited = false;
   try {
     if (acquiredLock && !(await isAgentSocketReachable(workspace))) {
       const { command, prefixArgs } = resolveTendrilSpawn(workspace, { cli });
@@ -414,6 +414,7 @@ export async function ensureAgentRunning(workspace, {
           stdio: ['ignore', logHandle.fd, logHandle.fd],
           env: { ...process.env, TENDRIL_WORKSPACE: workspace.root },
         });
+        child.once('exit', () => { exited = true; });
         await once(child, 'spawn');
         spawnedPid = child.pid ?? null;
         child.unref?.();
@@ -424,10 +425,12 @@ export async function ensureAgentRunning(workspace, {
     const deadline = Date.now() + waitMs;
     while (Date.now() < deadline) {
       signal?.throwIfAborted();
+      const ended = exited; // read before the socket: a program that lost to another one ends while that one serves
       if (await isAgentSocketReachable(workspace)) {
         const state = await readDaemonState(workspace);
         return { running: true, spawned: Boolean(spawnedPid), mode: state?.alive ? state.mode : 'on-demand', pid: state?.alive ? state.pid : spawnedPid };
       }
+      if (ended) break;
       await new Promise(resolve => setTimeout(resolve, 200));
     }
     return { running: false, spawned: Boolean(spawnedPid), mode: 'on-demand', pid: spawnedPid };
