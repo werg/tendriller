@@ -60,6 +60,9 @@ test('a page template publishes only after its agent hears it', async t => {
   const step = (name, value) => `import { appendFile } from 'node:fs/promises';\nexport async function ${name}() { await appendFile(${JSON.stringify(join(ws.root, 'order'))}, '${name} '); return ${value}; }\n`;
   for (const [file, name, value] of [['setup', 'initializePage', '{ creator: "agent" }'], ['build', 'buildPage', '"built"'], ['publish', 'publishPage', '{ publicationId: "p".repeat(64), version: 1 }']])
     await writeFile(join(tiny, file + '.mjs'), step(name, value));
+  // As the Desktop's setup does: the build starts beside it, and its own session offers to publish
+  await writeFile(join(tiny, 'setup.mjs'), step('initializePage', '{ creator: "agent" }')
+    .replace('initializePage() {', 'initializePage(_context, _options, publication) { publication.prepare(); await publication.publish({});'));
   await writeFile(join(tiny, 'agent.mjs'), 'export const openPage = () => ({});\n');
   await writeFile(join(tiny, 'domain.mjs'), 'export const imports = {}; export const topics = {};\n');
   ws.paths.pages = join(ws.paths.secret, 'pages'); ws.config.pages = {};

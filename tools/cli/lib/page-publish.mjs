@@ -1031,8 +1031,8 @@ export async function alreadyInitialized(workspace, slug, genesis, error, /** @t
 
 /**
  * Initialize a page and publish it. With `confirm`, it runs once the page has a log and before
- * anything is published, and may throw to stop there; the page is then published through the agent
- * program that opened it instead of the session that created its log.
+ * anything is published, and may throw to stop there; the page is still built while it is set up, then
+ * published through the agent program that opened it instead of the session that created its log.
  * @param {any} workspace
  * @param {any} slug
  * @param {{ context?: any, genesis?: Record<string, any>, signal?: AbortSignal, resume?: boolean, publish?: boolean, timings?: Record<string, any>, confirm?: (() => Promise<void>) | null }} [options]
@@ -1040,7 +1040,7 @@ export async function alreadyInitialized(workspace, slug, genesis, error, /** @t
 export async function initializeAndPublishWorkspacePage(workspace, slug, { context, genesis = {}, signal, resume = false, publish = true, timings = {}, confirm = null } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   let preparation, published;
-  const publication = publish && !confirm ? {
+  const publication = publish ? {
     prepare() {
       preparation ??= (async () => {
         const plan = await pageBuildPlan(workspace, slug, page);
@@ -1064,6 +1064,7 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
       void preparation.catch(() => {});
     },
     async publish(session) {
+      if (confirm) return; // built by now, and published once somebody hears the page
       await publishPrepared(async () => ({ session, detach: async () => {} }));
     },
   } : undefined;
