@@ -120,6 +120,10 @@ test('an agent hears its page from creation, through the service when its networ
 
   // Repeating a step of the recipe meets a page that is open already, and changes nothing
   assert.equal((await ok(['page', 'init', 'notes'])).resumed, true);
+  assert.equal((await ok(['page', 'init', 'notes', '--access', 'private'])).resumed, true, 'a setting the page has');
+  const other = await tendril(['page', 'new', 'notes', '--template', 'notes', '--name', 'Heard', '--agent-handle', 'page-keeper', '--paranoid']);
+  assert.equal(other.error?.code, 'page_already_initialized', other.stderr);
+  assert.match(other.error.message, /paranoid is false/u);
 
   // A person opens the page in a browser and writes while the agent waits
   const waiting = tendril(['listen', 'notes', '--timeout', '90']);

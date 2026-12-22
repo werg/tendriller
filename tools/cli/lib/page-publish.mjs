@@ -988,17 +988,43 @@ async function publishBuildPlan(workspace, slug, page, plan, {
   }, { signal });
 }
 
+/** The creation settings in `genesis` that the open page does not have, as `name value`; null when no agent program here answers for it. */
+async function otherSettings(workspace, slug, genesis, /** @type {{ signal?: AbortSignal, attach?: any, waitMs?: number }} */ { signal, attach, waitMs = 15_000 } = {}) {
+  // Who anchors the log is checked by the host itself; browser-first says who creates the log, which exists
+  const wanted = ['access', 'ownerGrant', 'paranoid'].filter(name => genesis[name] !== undefined && genesis[name] !== null);
+  if (!wanted.length) return [];
+  attach ??= async (ref, options) => (await import('./agent.mjs')).attachPage(workspace, ref, options);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    signal?.throwIfAborted();
+    let owned;
+    try { owned = await attach(slug, { signal, autoStart: false }); }
+    catch {
+      signal?.throwIfAborted();
+      if (Date.now() >= deadline) return null;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      continue;
+    }
+    try {
+      const current = await owned.session.extensions.call('admission.state', []);
+      return wanted.filter(name => current[name] !== genesis[name]).map(name => `${name} is ${current[name]}`);
+    } finally { await owned.detach(); }
+  }
+}
+
 /**
  * `page init` again on a page the agent program already holds open (page creation starts it): there
  * is nothing left to initialize, and the page's store belongs to that program. Settings named on
- * this call are changed through it instead.
+ * this call must be the ones the page has; others are changed through that program instead.
  */
-export async function alreadyInitialized(workspace, slug, genesis, error) {
+export async function alreadyInitialized(workspace, slug, genesis, error, /** @type {{ signal?: AbortSignal, attach?: any, waitMs?: number }} */ options = {}) {
   if (error?.code !== 'BYTES_STORE_IN_USE') throw error;
   const marker = await (await workspace.pageContext(slug)).readPrivate('initialized.json', true).catch(() => null);
   if (!marker) throw error;
-  if (Object.keys(genesis).length) {
-    throw Object.assign(Error(`pages/${slug} is initialized and open in tendril agent run, so nothing was changed. Change its settings there: tendril page access ${slug} <level>, tendril page paranoid ${slug} on|off, tendril page owner-grant ${slug} <role>.`), { code: 'page_already_initialized' });
+  const other = await otherSettings(workspace, slug, genesis, options);
+  if (other === null) throw error;
+  if (other.length) {
+    throw Object.assign(Error(`pages/${slug} is initialized with other settings (${other.join(', ')}) and open in tendril agent run, so nothing was changed. Change its settings there: tendril page access ${slug} <level>, tendril page paranoid ${slug} on|off, tendril page owner-grant ${slug} <role>.`), { code: 'page_already_initialized' });
   }
   return { creator: marker.creator, initialized: true, resumed: true };
 }
@@ -1051,7 +1077,7 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
   }
   try {
     const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context: page, genesis, signal, resume, publication })
-      .catch(error => alreadyInitialized(workspace, slug, resume ? {} : genesis, error)));
+      .catch(error => alreadyInitialized(workspace, slug, genesis, error, { signal })));
     if (confirm) await timed(timings, 'confirm', confirm);
     if (publish && published === undefined) {
       await publishPrepared(undefined, { bootstrap: Boolean(genesis?.browserFirst && !initialized?.dataInitialized) });

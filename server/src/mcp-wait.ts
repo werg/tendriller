@@ -149,8 +149,9 @@ function pageName(t: Tendril): string {
 /**
  * The tool's page-side start: the cursor to wait after (`after` when it is this log's, PRE_LOG_CURSOR
  * before the page log exists, else the log's tip), and whether a human member already wrote after it.
+ * Past more agent writes than one scan reads, `after` moves on to where the scan stopped.
  */
-export async function startOwnerWait(t: Tendril, params: Record<string, unknown>) {
+export async function startOwnerWait(t: Tendril, params: Record<string, unknown>, scanMax = SCAN_MAX) {
   const logId = pageLogId(t);
   if (logId === null) {
     if (params.after !== undefined && (typeof params.after !== 'string' || !CURSOR_RE.test(params.after))) {
@@ -182,11 +183,12 @@ export async function startOwnerWait(t: Tendril, params: Record<string, unknown>
     return { pageId: t.tid, name: pageName(t), after: cursor, ownerWrote: false };
   }
   const excludeKey = typeof params.excludeAuthorHex === 'string' && params.excludeAuthorHex ? params.excludeAuthorHex.toLowerCase() : null;
-  const found = await firstHumanWrite(t, logId, domains, afterCursors, SCAN_MAX, excludeKey);
+  const found = await firstHumanWrite(t, logId, domains, afterCursors, scanMax, excludeKey);
   return {
     pageId: t.tid,
     name: pageName(t),
-    after: cursor,
+    // One scan reads a bounded number of entries: the next one goes on where this one stopped
+    after: found.truncated ? await encodeCursor(t, tag, found.cursors) : cursor,
     ownerWrote: found.write !== null,
     ...(found.write !== null ? { next: await encodeCursor(t,tag, await Promise.all(domains.map(d => lastEntryCursor(t, logId, d)))) } : {}),
   };
