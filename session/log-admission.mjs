@@ -11,6 +11,8 @@ import { declaredGroups, groupDomainName, groupLabelOfDomain, groupPolicyOf, key
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
 import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
+import { upstreamExtensions } from './log-upstreams.mjs';
+import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
@@ -448,6 +450,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       role: VIEW_ROLE[r.role ?? accountRole ?? ''] ?? r.role ?? null,
       fingerprint: fingerprintOf(r.principalHex),
     }; }) : [],
+    /** Agents waiting to be let into a private area of the page, and those declined (`groups.asks` lists them). */
+    agentAsks: agentAskCounts(app),
     notices: /** @type {AdmissionNotice[]} */ ([]),
     keyrings: allKeyrings,
     /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. */
@@ -822,13 +826,14 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   groups?: DeclaredGroups,
  * }} [options]
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null } = {}) {
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null, upstreams: reach = undefined } = {}) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail, groups: declaredGroups, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);
   const groups = groupExtensions(app);
   const source = sourceExtensions(app);
+  const upstreams = upstreamExtensions(app, reach);
   const content = contentExtensions(app);
   const recovery = recoveryExtensions(app, { signIn });
   const observed = observationExtensions(app, { declared: observations, store, verifier });
@@ -872,8 +877,8 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
     },
   };
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...checkpointMethods, 'app.definition': () => plain },
+    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
     subscribe: (/** @type {(message: unknown) => void} */ emit) => { const stopAdmission = admission.subscribe(emit), stopObserved = observed.subscribe(emit); return () => { stopAdmission(); stopObserved(); }; },
     /** The observation declaration applied (exports defined, connections followed). */
     observationsReady: observed.ready,
@@ -953,7 +958,7 @@ export function groupExtensions(app) {
     if (!found) throw refused('GROUP_UNKNOWN', `This page has no group ${label}; key groups are fixed when its log is created.`);
     return found;
   };
-  return {
+  const own = {
     methods: {
       'groups.status': () => list(),
       /** Who reads a topic: everyone on the page, or a declared group's members (and whether this device does). */
@@ -1018,4 +1023,7 @@ export function groupExtensions(app) {
     },
     access: /** @type {OwnerAccess} */ ({ 'groups.status': 'read', 'groups.visibility': 'read', 'groups.declare': 'write', 'groups.setPolicy': 'write', 'groups.member': 'write' }),
   };
+  // An agent's request to be let into a group, and the owner's answer (`groups.asks|ask|answer`)
+  const asking = groupAskExtensions(app, { admit: (group, member) => own.methods['groups.member'](group, member) });
+  return { methods: { ...own.methods, ...asking.methods }, access: { ...own.access, ...asking.access } };
 }

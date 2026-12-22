@@ -7,9 +7,9 @@ import { renderQrSvg } from "../qr";
 import { requireWritesOpen } from "../service-state";
 import { accountNav, icon, renderShell, servicePage } from "./ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
-import { brandBase, brandMark } from "../brand";
+import { brandMark } from "../brand";
 import { checkSubdomainAvailability, setPageSubdomain } from "../subdomains";
-import { allocateFork, forkLifetime } from "../owner-pages";
+import { allocateFork } from "../owner-pages";
 import { createJoinCode, revokeAgent, setAgentGrant, setPagePrimaryAgent } from "../agents";
 import { setPrincipalDelegation, validDelegation } from "../agent-actions";
 import { dashboardPagesForm, removeOwnedPage } from "./pages-api";
@@ -44,7 +44,7 @@ export interface DashboardPageSummary {
   lifecycle?: "active" | "archived" | "host_data_deleted";
   archived_at?: number | null;
   host_data_deleted_at?: number | null;
-  lifetime?: "ephemeral" | "ad_hoc" | "resident";
+  lifetime?: "ad_hoc" | "resident";
 }
 
 function escape(s: string): string {
@@ -157,7 +157,7 @@ export function renderRecoveryBody(view: RecoveryView): { body: string; script: 
 
 export function renderRecoveryHtml(view: RecoveryView): string {
   const { body, script } = renderRecoveryBody(view);
-  return renderShell({ title: "Home recovery", body, script, brand: brandMark(brandBase, "/?home=1") });
+  return renderShell({ title: "Home recovery", body, script, brand: brandMark(undefined, "/?home=1") });
 }
 
 export async function dashboard(req: Request, env: Env, url: URL): Promise<Response> {
@@ -253,7 +253,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       const text = new TextDecoder().decode(await readBody(req, 4096));
       const input: Record<string, unknown> = isJson ? JSON.parse(text || "{}") : Object.fromEntries(new URLSearchParams(text));
       const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : undefined;
-      const created = await allocateFork(env, forkMatch[1], { accountId: session.accountId, name, lifetime: forkLifetime(input.lifetime) });
+      const created = await allocateFork(env, forkMatch[1], { accountId: session.accountId, name });
       if (isJson || req.headers.get("Accept")?.includes("application/json")) {
         return json(created, 201, { "Cache-Control": "no-store" });
       }
@@ -278,7 +278,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       activePages: listing.pages,
       homeArchived,
     });
-    return servicePage("Home recovery", body, script, 200, { brand: brandMark(brandBase, "/?home=1") });
+    return servicePage("Home recovery", body, script, 200, { brand: brandMark(undefined, "/?home=1") });
   }
 
   if (url.pathname === "/dashboard/recovery/restore" && req.method === "POST") {

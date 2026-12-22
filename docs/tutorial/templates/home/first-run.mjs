@@ -1,3 +1,4 @@
+import { branded } from '@tendriller/kit/helpers/brand';
 import {adoptDesign, copyButton, el, icon} from '@tendriller/kit/ui/design';
 import {observeAdmission} from '@tendriller/kit/connection';
 import {accountGet, accountPost} from './account-api.mjs';
@@ -39,7 +40,7 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
       onerror: event => /** @type {HTMLElement} */ (event.currentTarget).replaceWith(icon('home')),
     })
     : icon('home');
-  const brand = el('div.home-setup-brand', brandMark, el('span', 'Tendriller'));
+  const brand = el('div.home-setup-brand', brandMark, el('span', branded('Tendriller')));
   const stage = el('div.home-first-run-stage', el('div.home-setup-panel', brand, card));
   document.getElementById('boot')?.replaceWith(stage);
 

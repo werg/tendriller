@@ -113,8 +113,9 @@ export interface DriveCommand {
   };
 }
 /** The state of an `os/<name>` topic, as the tools read it after a run. */
+/** What one accepted command answers in its outcome (`outcomes[i].result`). */
+export interface OsRunOutcome { readonly result?: SandboxCommandResult | null }
 export interface OsTopicState {
-  readonly results?: { readonly result?: SandboxCommandResult | null }[];
   readonly driveOutput?: { readonly commands?: DriveCommand[] } | null;
   readonly staged?: { readonly topics?: Readonly<Record<string, unknown>> } | null;
 }

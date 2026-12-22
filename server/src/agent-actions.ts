@@ -1,3 +1,4 @@
+import { brand } from './brand';
 import { missingIdentity } from './accounts/required-identity';
 import { serviceSession } from './accounts/auth';
 import { renderAuthControls } from './accounts/local-auth';
@@ -24,11 +25,10 @@ import { clearHomeTendril, setHomeTendril } from './home-tendrils';
 import { HttpError, isPlainObject, json, readBody, readJson, toErrorResponse } from './http';
 import { AGENT_ID_RE, TENDRIL_ID_RE } from './ids';
 import { revokeOutboundConnection } from './oauth-outbound/routes';
-import { allocateFork, forkLifetime, purgeTransitoryChildren } from './owner-pages';
+import { allocateFork, purgeTransitoryChildren } from './owner-pages';
 import {
   archivePage,
   bulkLifecycle,
-  keepPage,
   restorePage,
   runQuotaCheck,
   setPinned,
@@ -271,18 +271,6 @@ const ACTIONS: Record<string, ActionSpec> = {
       return { receipt: { page: result } };
     },
   },
-  'page.keep': {
-    description: 'Make an ephemeral page permanent (resident)',
-    fields: ['pageId'],
-    parse(raw) {
-      checkAllowedKeys(raw, this.fields);
-      return { pageId: pageIdParam(raw) };
-    },
-    async execute(env, accountId, actor, p) {
-      const result = await keepPage(env, accountId, p.pageId as string, actor);
-      return { receipt: { page: result } };
-    },
-  },
   'page.pin': {
     description: 'Pin or unpin a page so it is never auto-archived',
     fields: ['pageId', 'pinned'],
@@ -290,32 +278,26 @@ const ACTIONS: Record<string, ActionSpec> = {
       checkAllowedKeys(raw, this.fields);
       return { pageId: pageIdParam(raw), pinned: reqBool(raw.pinned, 'pinned') };
     },
-    async execute(env, accountId, actor, p) {
-      const result = await setPinned(env, accountId, p.pageId as string, p.pinned as boolean, actor);
+    async execute(env, accountId, _actor, p) {
+      const result = await setPinned(env, accountId, p.pageId as string, p.pinned as boolean);
       return { receipt: { page: result } };
     },
   },
   'page.fork': {
     description: 'Fork an existing page into a new page',
-    fields: ['pageId', 'name', 'lifetime'],
+    fields: ['pageId', 'name'],
     parse(raw) {
       checkAllowedKeys(raw, this.fields);
       const name = optStr(raw.name, 120, 'name');
-      const lifetime = optStr(raw.lifetime, 24, 'lifetime');
-      if (lifetime !== undefined && lifetime !== 'ad_hoc' && lifetime !== 'resident') {
-        throw bad('lifetime must be ad_hoc or resident.');
-      }
       return {
         pageId: pageIdParam(raw),
         ...(name !== undefined ? { name } : {}),
-        ...(lifetime !== undefined ? { lifetime } : {}),
       };
     },
     async execute(env, accountId, _actor, p) {
       const created = await allocateFork(env, p.pageId as string, {
         accountId,
         name: p.name as string | undefined,
-        lifetime: forkLifetime(p.lifetime),
       });
       return { receipt: { fork: created } };
     },
@@ -1329,7 +1311,7 @@ export async function reviewAction(env: Env, req: Request, url: URL): Promise<Re
       ${describeParams(intent.params)}
       ${intent.action === 'team.invite' && !intent.params.email ? '<p>Anyone with the invitation link can accept it.</p>' : ''}
       <p>Request expires ${new Date(row.expires).toUTCString()}.</p>
-      ${required ? `<p>Only ${required.label} can authorize releases for these repositories. Stay signed in to this Tendriller account. Linking adds a sign-in method and returns you here for a separate decision.</p><a class="button" href="${link}">Link ${required.label}</a>` : ''}
+      ${required ? `<p>Only ${required.label} can authorize releases for these repositories. Stay signed in to this ${brand().name} account. Linking adds a sign-in method and returns you here for a separate decision.</p><a class="button" href="${link}">Link ${required.label}</a>` : ''}
       <form method="post" class="actions">
         ${required ? '' : '<button name="decision" value="approve">Approve once</button>'}
         <button name="decision" value="deny">Decline</button>

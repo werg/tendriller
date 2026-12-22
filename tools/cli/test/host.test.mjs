@@ -1,0 +1,129 @@
+// `tendril host` without a running workerd: what it accepts, writes and refuses. The service itself,
+// its upgrades and its recovery run in scripts/test-self-host.mjs.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { packTarGz } from '@tendriller/core/archive';
+import { WORKERD, backupHost, caddyfile, ensureWorkerd, initHost, installRelease, passwordHash, setHost, workerdConfig } from '../lib/host.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const RUNTIME = 'a'.repeat(64);
+
+/** A published release small enough to make here. */
+async function release(directory, commit, { runtime = RUNTIME, tamper = false, source = commit, selfHost = true } = {}) {
+  const engine = { 'worker.mjs': 'export default {}', ...(selfHost ? { 'self-host.json': JSON.stringify({ main: 'self-host.mjs', config: { compatibility_date: '2026-11-01', assets: { binding: 'ASSETS' } } }) } : {}) };
+  const proof = { source, dirty: false, storageSchemaRevision: 23, files: Object.fromEntries(Object.entries(engine).map(([file, text]) => [file, sha256(text)])) };
+  const archive = Buffer.from(packTarGz([...Object.entries({ ...engine, ...(tamper ? { 'worker.mjs': 'export default { evil: 1 }' } : {}), 'provenance.json': JSON.stringify(proof) }).map(([file, text]) => ({ path: `dist/engine/${file}`, bytes: Buffer.from(text) })),
+    { path: `server/public/_tendril/runtime/${runtime}/app.js`, bytes: Buffer.from(runtime) }]));
+  const out = join(directory, `release-${commit.slice(0, 4)}`), file = 'tendriller-deployment.tgz';
+  await mkdir(out, { recursive: true });
+  await writeFile(join(out, file), archive);
+  await writeFile(join(out, 'manifest.json'), JSON.stringify({ source_commit: commit, version: '1.2.3', artifacts: [{ role: 'deployment', file, size: archive.length, sha256: sha256(archive) }] }));
+  return out;
+}
+/** A host directory whose workerd is already there, so nothing is downloaded. */
+async function ready(t) {
+  const work = tempDir(t, 'tendril-host-'), directory = join(work, 'host');
+  await mkdir(join(directory, 'workerd', WORKERD.version), { recursive: true });
+  await writeFile(join(directory, 'workerd', WORKERD.version, process.platform === 'win32' ? 'workerd.exe' : 'workerd'), '');
+  return { work, directory };
+}
+const addresses = { origin: 'https://app.example.org', pages: 'pages.example.org' };
+
+test('init keeps secrets private, and storage names stay the same from release to release', async t => {
+  const { work, directory } = await ready(t), commit = 'b'.repeat(40);
+  await initHost(directory, { ...addresses, release: commit, artifacts: await release(work, commit), email: 'owner@example.org', password: 'correct horse battery' });
+  assert.equal((await stat(join(directory, 'secrets.json'))).mode & 0o777, 0o600);
+  const secrets = JSON.parse(await readFile(join(directory, 'secrets.json'), 'utf8')), config = JSON.parse(await readFile(join(directory, 'host.json'), 'utf8'));
+  assert.ok(!(await readFile(join(directory, 'host.json'), 'utf8')).includes(secrets.HOST_ATTESTATION_KEY));
+  assert.ok(!JSON.stringify(secrets).includes('correct horse'), 'only the password hash is kept');
+  const runs = await workerdConfig(directory, config, secrets);
+  // Changing any of these starts every existing host empty
+  assert.deepEqual([runs.name, runs.d1_databases, runs.r2_buckets], ['tendriller',
+    [{ binding: 'ACCOUNTS', database_name: 'tendriller-accounts', database_id: '00000000-0000-4000-8000-000000000001' }], [{ binding: 'FILES', bucket_name: 'tendriller-files' }]]);
+  assert.equal(runs.vars.PUBLIC_BASE, addresses.origin);
+  assert.equal(runs.vars.LOCAL_OWNER_EMAIL, 'owner@example.org');
+  await assert.rejects(initHost(directory, { ...addresses, release: commit }), { code: 'host_exists' });
+});
+
+test('init refuses addresses that are not safe to serve', async t => {
+  const directory = join(tempDir(t, 'tendril-host-'), 'host');
+  for (const [options, code] of /** @type {[any, string][]} */ ([
+    [{ origin: 'http://app.example.org', pages: 'pages.example.org' }, 'host_origin_invalid'],
+    [{ origin: 'https://app.example.org/x', pages: 'pages.example.org' }, 'host_origin_invalid'],
+    [{ origin: 'https://app.example.org', pages: 'pages' }, 'host_pages_invalid'],
+    // A page would share the service's cookies
+    [{ origin: 'https://app.example.org', pages: 'example.org' }, 'host_pages_invalid'],
+    [{ ...addresses, email: 'owner@example.org' }, 'host_owner_incomplete'],
+    [{ ...addresses, email: 'owner@example.org', password: 'short' }, 'host_password_short'],
+  ])) await assert.rejects(initHost(directory, options), { code });
+  await assert.rejects(stat(directory), { code: 'ENOENT' }, 'nothing was written');
+});
+
+test('a release is installed only when it is exactly what its manifest and engine record name', async t => {
+  const { work, directory } = await ready(t);
+  await assert.rejects(installRelease(directory, 'main'), { code: 'host_release_invalid' });
+  const tampered = 'c'.repeat(40), other = 'd'.repeat(40), old = 'e'.repeat(40), swapped = 'f'.repeat(40);
+  await assert.rejects(installRelease(directory, tampered, { artifacts: await release(work, tampered, { tamper: true }) }), { code: 'host_release_invalid' });
+  await assert.rejects(installRelease(directory, other, { artifacts: await release(work, other, { source: 'a'.repeat(40) }) }), { code: 'host_release_invalid' });
+  await assert.rejects(installRelease(directory, old, { artifacts: await release(work, old, { selfHost: false }) }), { code: 'host_release_too_old' });
+  const artifacts = await release(work, swapped);
+  await writeFile(join(artifacts, 'tendriller-deployment.tgz'), 'another archive');
+  await assert.rejects(installRelease(directory, swapped, { artifacts }), { code: 'release_bytes_mismatch' });
+  assert.deepEqual((await readdir(join(directory, 'releases'))).filter(name => /^[a-f0-9]{40}$/u.test(name)), []);
+});
+
+test('a new release still serves the runtimes that earlier pages use', async t => {
+  const { work, directory } = await ready(t), next = '9'.repeat(64);
+  for (const [commit, runtime] of [['1'.repeat(40), RUNTIME], ['2'.repeat(40), next]]) await installRelease(directory, commit, { artifacts: await release(work, commit, { runtime }) });
+  const runtimes = join(directory, 'releases', '2'.repeat(40), 'server/public/_tendril/runtime');
+  assert.deepEqual((await readdir(runtimes)).sort(), [next, RUNTIME]);
+  assert.equal(await readFile(join(runtimes, RUNTIME, 'app.js'), 'utf8'), RUNTIME);
+});
+
+test('workerd is installed only when it matches the pinned hash', async t => {
+  const directory = tempDir(t, 'tendril-host-');
+  const fetcher = /** @type {any} */ (async () => new Response('not workerd'));
+  await assert.rejects(ensureWorkerd(directory, { platform: 'linux-x64', fetcher }), { code: 'host_workerd_checksum' });
+  await assert.rejects(ensureWorkerd(directory, { platform: 'sunos-x64', fetcher }), { code: 'host_platform' });
+  assert.deepEqual(await readdir(directory), []);
+});
+
+test('settings: secrets stay out of host.json, and the host\'s own values cannot be replaced', async t => {
+  const { work, directory } = await ready(t), commit = 'b'.repeat(40);
+  await initHost(directory, { ...addresses, release: commit, artifacts: await release(work, commit) });
+  await setHost(directory, 'GITHUB_CLIENT_ID', 'public-id');
+  await setHost(directory, 'GITHUB_CLIENT_SECRET', 'hidden', { secret: true });
+  assert.ok(!(await readFile(join(directory, 'host.json'), 'utf8')).includes('hidden'));
+  await setHost(directory, 'LOCAL_PASSWORD', 'correct horse battery', { secret: true });
+  assert.match(JSON.parse(await readFile(join(directory, 'secrets.json'), 'utf8')).LOCAL_PASSWORD_HASH, /^pbkdf2_sha256\$100000\$/u);
+  for (const name of ['HOST_ATTESTATION_KEY', 'PUBLIC_BASE', 'lower', '__proto__']) await assert.rejects(setHost(directory, name, 'x'), { code: 'host_setting_invalid' });
+  assert.equal((await setHost(directory, 'GITHUB_CLIENT_ID', '')).removed, 'GITHUB_CLIENT_ID');
+});
+
+test('the password hash is the one the server checks', () => {
+  assert.equal(passwordHash('correct horse battery', Buffer.alloc(16, 7)), 'pbkdf2_sha256$100000$BwcHBwcHBwcHBwcHBwcHBw$' + passwordHash('correct horse battery', Buffer.alloc(16, 7)).split('$')[3]);
+  assert.match(passwordHash('correct horse battery'), /^pbkdf2_sha256\$([1-9][0-9]{4,6})\$([A-Za-z0-9_-]{16,64})\$([A-Za-z0-9_-]{32,128})$/u);
+});
+
+test('a backup is a full copy, and only old upgrade copies are ever removed', async t => {
+  const directory = tempDir(t, 'tendril-host-');
+  assert.equal(await backupHost(directory, 'before-000000000000'), null, 'nothing to copy yet');
+  await mkdir(join(directory, 'data/d1'), { recursive: true });
+  await writeFile(join(directory, 'data/d1/accounts.sqlite'), 'accounts');
+  await mkdir(join(directory, 'backups/my own copy'), { recursive: true });
+  for (let day = 1; day <= 5; day++) await backupHost(directory, `before-${String(day).repeat(12)}`, { now: new Date(Date.UTC(2026, 0, day)) });
+  const kept = (await readdir(join(directory, 'backups'))).sort();
+  assert.deepEqual(kept.map(name => name.replace(/^.*Z-/u, '')), ['before-333333333333', 'before-444444444444', 'before-555555555555', 'my own copy']);
+  assert.equal(await readFile(join(directory, 'backups', kept[2], 'd1/accounts.sqlite'), 'utf8'), 'accounts');
+});
+
+test('the proxy replaces a client address that a visitor sends', () => {
+  const file = caddyfile({ publicBase: 'https://app.example.org', pageDomain: 'pages.example.org', port: 8787 });
+  // `header_up NAME value` sets the field, whatever the client sent; `+NAME` would add a second one
+  assert.match(file, /^\t\theader_up CF-Connecting-IP \{client_ip\}$/mu);
+  assert.match(file, /ask http:\/\/127\.0\.0\.1:8787\/_tendril\/self-host\/certificate/u);
+});

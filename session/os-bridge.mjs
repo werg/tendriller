@@ -32,6 +32,7 @@ import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, res
 /** @typedef {import('./os-bridge-types.mjs').OsRunMode} OsRunMode */
 /** @typedef {import('./os-bridge-types.mjs').OsRunOptions} OsRunOptions */
 /** @typedef {import('./os-bridge-types.mjs').OsRunState} OsRunState */
+/** @typedef {import('./os-bridge-types.mjs').OsRunOutcome} OsRunOutcome */
 /** @typedef {import('./os-bridge-types.mjs').OsRunResult} OsRunResult */
 /** @typedef {import('./os-bridge-types.mjs').OsCommandResult} OsCommandResult */
 /** @typedef {import('./os-bridge-types.mjs').VfsStat} VfsStat */
@@ -701,8 +702,8 @@ export function createOsBridge(page, {
         };
       };
 
-      const isModifying = (/** @type {OsRunState | undefined} */ state, /** @type {{ readonly count?: number } | null} */ before) => {
-        if (isOsRunModifying(/** @type {Parameters<typeof isOsRunModifying>[0]} */ (state), before)) return true;
+      const isModifying = (/** @type {OsRunState | undefined} */ state, /** @type {OsRunOutcome | undefined} */ run, /** @type {{ readonly count?: number } | null} */ before) => {
+        if (isOsRunModifying(/** @type {Parameters<typeof isOsRunModifying>[0]} */ (state), run, before)) return true;
         if (typeof before?.count === 'number' && state?.accounts && typeof state.accounts === 'object') {
           return Object.keys(state.accounts).length > before.count;
         }
@@ -744,14 +745,14 @@ export function createOsBridge(page, {
             : await raceAbort(session.simulate({ ...submission, ...(signal ? { signal } : {}) }));
           const outcomes = res.outcomes ?? [];
           const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every(o => o.outcome === 'accepted'));
-          const state = /** @type {OsRunState | undefined} */ (res.states?.[topic]);
+          const state = /** @type {OsRunState | undefined} */ (res.states?.[topic]), run = /** @type {OsRunOutcome | undefined} */ (outcomes[0]?.result);
           const reason = outcomes.find(o => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
             ?? outcomes.find(o => o.outcome !== 'accepted')?.reason;
           if (!accepted && reason === 'os:undeclared_write' && !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
             return { _retryWithAllWriteTopics: true };
           }
-          if (mode === 'ephemeral' || !accepted || !isModifying(state, before)) {
-            return formatResult(accepted, accepted ? state?.results?.at(-1)?.result : null, reason, true);
+          if (mode === 'ephemeral' || !accepted || !isModifying(state, run, before)) {
+            return formatResult(accepted, accepted ? run?.result : null, reason, true);
           }
         } finally {
           if (openedBranch) {

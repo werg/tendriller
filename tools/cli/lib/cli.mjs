@@ -25,6 +25,7 @@ import { hubCommand } from './hub.mjs';
 import { tunnelCommand } from './tunnel.mjs';
 import { actionCommand, homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
 import { attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './page-publish.mjs';
+import { namluAgent, namluCommand } from './namlu.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
 import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
@@ -74,6 +75,15 @@ Workspace (one agent credential and signing key for many pages):
   workspace key --service URL --handle HANDLE [--bio BIO] [--force]                          Print register_agent arguments (account-linked MCP)
   workspace adopt --service URL --credential FILE [--force]                                  Retain the saved register_agent result
   workspace verify                                                                 Verify packages/, package-lock.json integrity & node_modules match composition.json
+  host init --origin https://SERVICE --pages PAGES_DOMAIN [--email OWNER < password.txt] [--port N] [--release SHA | --artifacts DIR]
+                                        Set up a whole Tendriller service on this machine, with no Cloudflare account:
+                                        verified release, pinned workerd, keys, and a Caddyfile for TLS (docs/SELF_HOSTING.md)
+  host run                              Run it until stopped, restarting it if it exits (use a service manager to start at boot)
+  host upgrade [--release SHA]          Move to a newer release: copies the data first, keeps every page and account,
+                                        and goes back to the old release if the new one does not start
+  host status | caddyfile               What is running and where its data is | print the reverse proxy configuration
+  host set NAME [--value V]             Set a setting; without --value it reads a secret from standard input
+                                        (all host commands take --dir DIR; default ~/.local/share/tendriller/host)
   workspace upgrade [--kit ARCHIVE_OR_DIR] [--previous-kit ARCHIVE_OR_DIR] [--plan|--dry-run] [--keep-local | --force] [--no-install] [--no-binary] [--republish] [--no-export] [--check]
                                         Fetch the pinned channel’s signed kit (or use --kit), replace unmodified kit files,
                                         prune stale archives, regenerate package-lock.json, npm ci --ignore-scripts, verify;
@@ -124,6 +134,10 @@ Workspace (one agent credential and signing key for many pages):
   source export <slug> [dir] [--branch B] [--ref REF]   Materialize self-hosted source into a plain directory without requiring git
   source push <slug> [dir] [--branch B] [--ref REF] [--message MSG] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic
   source publish <slug> [dir] [--branch B] [--ref REF] [--group G] [--publication auto|encrypted|public] [--skip-public-shell] [--from-dir] [--message MSG]  Build and publish an already-pushed commit (or --from-dir snapshot)
+  source upstreams <slug> [--check]                 List the public pages this one builds on, and whether newer versions exist
+  source upstreams <slug> add <address> [--as NAME] [--commit SHA] [--inherit-fields FIELDS] [--omit PATHS] [--update auto|ask]
+  source upstreams <slug> update [name] [--check] [--auto] [--commit SHA] [--from ADDRESS] [--accept-rules] [--allow-rewind]
+  source upstreams <slug> remove <name>  |  files [path]
   source upstream <slug> [--set URL] [--branch B] [--log-id HASH] [--policy POLICY] [--check]  Inspect or set the upstream
   source merge-upstream <slug> [--upstream URL] [--branch B] [--preview-branch B] [--dry-run] [--publish-preview]  Prepare an update preview
   source propagate <slug>               Inspect downstream template updates
@@ -218,6 +232,13 @@ Workspace (one agent credential and signing key for many pages):
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
   connection connect <provider> --tier agent-held|host-brokered [--custody personal|page] [--scopes S] [--actions A] [--page SLUG]
   connection list | pull | revoke <id>  Manage external OAuth connections (pull unseals Tier A tokens locally)
+  namlu introduce [--name N] [--description D] [--namlu URL]  Ask your person to let this agent use their Namlu Spaces
+  namlu status [--helper NAME]          This agent's admission and the Spaces open to it
+  namlu sql <space> <sql> [--json] [--helper NAME]  Run SQL in a Space as this agent
+  namlu url <space> [--helper NAME]     A psql connection string (the password goes to a private file)
+  namlu helper --name N [--access look|work|share] [--spaces A,B] [--ttl SECONDS] [--helper PARENT]  Key and signed statement for a sub-agent
+  namlu components [words] [--kind interface|component] [--app APP] [--cursor C]  Find components people published
+  namlu publish <page> --name N --title T --release V [--kind component|interface] [--description D] [--apps A,B] [--commit SHA] [--move-log]  List a public page's source as a component
   mcp-stdio                             Local MCP server for every page; each tool takes page
 
 Page host (--page <slug|id>; optional when the workspace has one page):
@@ -302,7 +323,8 @@ const flagsByCommand = {
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  host: ['dir', 'origin', 'pages', 'port', 'email', 'release', 'artifacts', 'server', 'value'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
@@ -316,6 +338,7 @@ const flagsByCommand = {
     'vfs-path', 'lock', 'prune', 'app', 'id', 'seed', 'shapes', 'window', 'replace', 'label', 'source', 'pid', 'cell', 'path',
     'handle', 'channel', 'room', 'phase', 'summary', 'text', 'limit', 'hold', 'after', 'replay-pending', 'reply-to', 'state'],
   activity: ['after'], remove: ['yes'],
+  namlu: ['namlu', 'name', 'description', 'helper', 'access', 'spaces', 'ttl', 'json', 'kind', 'app', 'cursor', 'title', 'release', 'apps', 'commit', 'move-log'],
 };
 /** @type {Record<string, [number, number]>} */
 const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
@@ -323,9 +346,9 @@ const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], join: [0, 1], handoff: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
-  info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 4] };
-const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback']);
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 4], namlu: [1, 3] };
+const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback', 'host']);
 
 /**
  * Update the standalone binary from its pinned channel (`tendril upgrade`, and the first step of
@@ -366,6 +389,7 @@ async function publicCommand(command, args, flags, signal) {
     return exportSourceHandoff(flags.project ?? process.cwd(), args[1]);
   }
   if (command === 'upgrade') return { binary: await upgradeStandaloneBinary(flags, signal, { check: Boolean(flags.check) }) };
+  if (command === 'host') return (await import('./host.mjs')).hostCommand(args, flags, { signal });
   if (command === 'feedback') {
     if (args[0] === 'list') {
       return readLocalFeedback({
@@ -584,6 +608,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const resolvedRoot = workspaceDir ?? findSessionWorkspace();
     const ws = await openWorkspace({ root: resolvedRoot });
     return hubCommand(ws, args, flags, { signal });
+  }
+  if (command === 'namlu') {
+    const resolvedRoot = workspaceDir ?? findWorkspace() ?? findSessionWorkspace();
+    const ws = await openWorkspace({ root: resolvedRoot });
+    return namluCommand(ws, args, flags, { signal });
   }
   if (command === 'tunnel') {
     const resolvedRoot = workspaceDir ?? findWorkspace() ?? findSessionWorkspace();
@@ -1247,6 +1276,15 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         search: (filters = {}, requestSignal) => listPages(ws, filters, { signal: requestSignal ?? signal }),
         lifecycle: (action, ref, requestSignal) => changePageLifecycle(ws, action, ref, { signal: requestSignal ?? signal }),
         broadcasts: options => workspaceBroadcastFeed(ws, { ...options, signal: options?.signal ?? signal }),
+        namlu: (tool, { url, helper, space, sql, params, ...input }, requestSignal) => {
+          const agent = namluAgent(ws, { url, helper, signal: requestSignal ?? signal });
+          if (tool === 'namlu_introduce') return agent.introduce(input);
+          if (tool === 'namlu_status') return agent.status();
+          if (tool === 'namlu_sql') return agent.sql(space, sql, params);
+          if (tool === 'namlu_components') return agent.components(input);
+          if (tool === 'namlu_publish') return agent.publish({ ...input, page: input.target });
+          return agent.helper(input);
+        },
         changelog: async ({ since, sinceCore, category, limit, signal: requestSignal } = {}) =>
           fetchChangelog(ws.config.service, { since, sinceCore, category, limit, signal: requestSignal ?? signal }),
         workspaceDir: ws.paths.root,
@@ -1790,7 +1828,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return {
           ...checked,
           ...(nestedWarning ? { warning: nestedWarning } : {}),
-          ...(!gitHelperOnPath ? { hint: 'git-remote-tendril is not on PATH; run `tendril git ...` or add node_modules/.bin to PATH.' } : {}),
+          ...(!gitHelperOnPath ? { hint: 'git-remote-tendril is not on PATH; run `tendril git ...`, or install the standalone tendril binary, which links it: https://tendriller.dev/docs/tools/CLI.md#install' } : {}),
         };
       }
       if (action === 'push') {
@@ -1888,6 +1926,24 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}),
           all: Boolean(flags.all),
         });
+      }
+      if (action === 'upstreams') {
+        const verb = maybeArg ?? 'list';
+        const target = { ...(flags.branch || flags.ref ? { ref: flags.ref ?? flags.branch } : {}) };
+        const write = { ...target, operationId: flags.operation ?? `upstreams-${crypto.randomUUID()}` };
+        if (verb === 'list' || (verb === 'update' && flags.check)) {
+          return { slug, .../** @type {any} */ (await runSourceTool('source_upstreams', repo, { ...target, ...(flags.check ? { check: true } : {}), ...(extraArg ? { name: extraArg } : {}) })) };
+        }
+        if (verb === 'files') return { slug, .../** @type {any} */ (await runSourceTool('source_upstream_files', repo, { ...target, ...(extraArg ? { path: extraArg } : {}) })) };
+        if (!['add', 'update', 'remove'].includes(verb) || (verb !== 'update' && !extraArg)) throw invalid('Use source upstreams <slug> [add <address> | update [name] | remove <name> | files [path]]');
+        const { changeUpstreams } = await import('./source-layers.mjs');
+        return { slug, ...await changeUpstreams(session, repo, join(workspace.root, 'pages', slug), {
+          author: defaultCommitAuthor(), followFolder: !flags.branch && !flags.ref,
+          run: context => verb === 'remove' ? runSourceTool('source_upstream_remove', repo, { ...write, name: extraArg }, context)
+            : verb === 'add' ? runSourceTool('source_upstream_add', repo, { ...write, from: extraArg, ...pick(['as', 'commit', 'update']), ...(csvFlag('inherit-fields') ? { inherit: csvFlag('inherit-fields') } : {}), ...(csvFlag('omit') ? { omit: csvFlag('omit') } : {}) }, context)
+            : runSourceTool('source_upstream_update', repo, { ...write, ...(extraArg ? { name: extraArg } : {}), ...pick(['auto', 'commit', 'from']),
+              ...(flags['allow-rewind'] ? { allowRewind: true } : {}), ...(flags['accept-rules'] ? { acceptRules: true } : {}) }, context),
+        }) };
       }
       if (action === 'upstream') {
         const { updateLocalManifestUpstream } = await import('./upstream-merge.mjs');
@@ -2283,15 +2339,15 @@ export async function main(/** @type {string[]} */ argv, /** @type {{ attach?: (
     process.stdout.write(jsonText({ tendril: CORE_RELEASE, contract: CONTRACT_VERSION }) + '\n');
     return;
   }
-  // Raw Git passthrough: prepend workspace `node_modules/.bin` + our bin dir to PATH and set TENDRIL_WORKSPACE.
+  // Raw Git passthrough: Git finds this CLI's own git-remote-tendril, on the runtime it is running on, and TENDRIL_WORKSPACE.
   if (argv[0] === 'git') {
     const { spawnSync } = await import('node:child_process');
-    const { delimiter, dirname, join, resolve } = await import('node:path');
+    const { delimiter, dirname, resolve } = await import('node:path');
     const { fileURLToPath } = await import('node:url');
     const ws = process.env.TENDRIL_WORKSPACE || findWorkspace({ cwd: process.cwd() });
     const binDirs = [
       ...(process.env.TENDRIL_SEA_BIN_DIR ? [process.env.TENDRIL_SEA_BIN_DIR] : []),
-      ...(ws ? [join(resolve(ws), 'node_modules', '.bin')] : []),
+      ...(ws ? [await import('./session-leases.mjs').then(({ writeCliLaunchers }) => writeCliLaunchers({ root: resolve(ws) }))] : []),
       resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin'),
     ];
     const env = {
@@ -2362,6 +2418,8 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     throw invalid('Use --wait materialized or finalized.');
   if (cmd === 'watch' && !flags.events && /** @type {const} */ (['cursor', 'topics', 'limit']).some(name => flags[name] !== undefined))
     throw invalid('watch --cursor, --topics and --limit require --events');
+  if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
+    throw invalid('Use --wait local, synced, accepted, finalized or observed.');
   const osUsesDesktopTarget = cmd === 'os' && (
     flags.context !== undefined || flags.project !== undefined || flags.url !== undefined ||
     (!flags.page && !(args[0] === 'snapshot' && args[1]) && !flags.workspace && !(args[0] === 'pkg' && ['scaffold-nix', 'build-nix', 'add'].includes(args[1]) && !flags.install))
@@ -2374,8 +2432,6 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   if ((cmd === 'os' || sessionUsesDesktopTarget) && flags.url !== undefined && (flags.page !== undefined || flags.workspace !== undefined))
     throw invalid('Use either --url or a workspace page.');
   if (recovery && flags.url) throw invalid('Operation recovery needs the original workspace. Select a workspace or project context.');
-  if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
-    throw invalid('Use --wait local, synced, accepted, finalized or observed.');
   if (cmd==='shell' && flags.wait!==undefined && flags.wait!=='observed')
     throw invalid('Use shell --wait observed to check each shell command against a second reader.');
   if (cmd==='shell' && flags.close && (flags.timings || flags.wait)) throw invalid('Use --close WINDOW by itself.');
@@ -2410,11 +2466,12 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     || (cmd === 'session' && args[0] === 'wait')
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
     || (cmd === 'tunnel' && args[0] === 'start')
+    || (cmd === 'host' && args[0] === 'run')
     || (cmd === 'os' && args[0] === 'presence' && flags.hold !== undefined)
     || (cmd === 'os' && args[0] === 'chat' && args[1] === 'wait');
   // A page build, workspace upgrade/export, or hub tool sync/run can bundle assets or sync CAS: give it minutes, not seconds
   // `page restore` waits for the running agent to re-seed a deleted host copy (uploads too)
-  const builds = cmd === 'up' || (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
+  const builds = cmd === 'up' || (cmd === 'host' && ['init', 'upgrade'].includes(args[0])) || (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
     || (cmd === 'source' && ['push', 'publish', 'checkout', 'export', 'mirror'].includes(args[0]))
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
     || (cmd === 'hub' && args[0] === 'tool' && ['sync', 'run'].includes(args[1]));
@@ -2573,7 +2630,17 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
           ...(flags.topics === undefined ? {} : { topics: jsonInput(flags.topics, 'topic array JSON') }),
           mode: flags.latest ? 'latest' : 'all', signal: lifetime.signal,
         });
-        else completedResult = await runSessionCommand(owned, cmd === 'status' ? 'status' : cmd, args, flags, { signal: lifetime.signal });
+        else {
+          try { completedResult = await runSessionCommand(owned, cmd === 'status' ? 'status' : cmd, args, flags, { signal: lifetime.signal }); } catch (error) {
+            // Only a member who governs the page lets anyone into a group: ask them
+            if (cmd !== 'groups' || args[0] !== 'add-member' || !flags.page || attach || !/AUTHORITY_UNAUTHORIZED/u.test(`${error?.code} ${error?.message}`)) throw error;
+            const { askToJoinGroup } = await import('./page-groups.mjs');
+            const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
+            // An agent asks for itself only
+            if (args[2] !== 'agents' && args[2] !== `account:agent:${workspace.config.agent.id}`) throw error;
+            throw await askToJoinGroup(workspace, flags.page, owned.session, args[1], error, { signal: lifetime.signal });
+          }
+        }
       }, { signal: lifetime.signal });
       if (cmd === 'watch' && !combined) console.error(jsonText({ watch: completedResult }));
       else if (cmd === 'logs') console.error(jsonText({ logs: completedResult }));

@@ -17,7 +17,7 @@ import { pruneCloudAgentRequests } from './cloud-agent';
 import { sweepSharedRoots } from './shared-content';
 import { sweepSharedFiles } from './shared-files';
 
-// Every Worker (staging, production, local development, the public test fixture and freshly provisioned ones from `scripts/provision.mjs`) binds these storage-revision classes.
+// Every Worker (staging, production, local development, the public test fixture and freshly provisioned ones from `scripts/provision.mjs`) binds these classes. Their names are permanent: stored pages belong to them (storage-migrations.ts changes what is inside).
 export { Tendril as TendrilS23 } from "./tendril";
 export { AgentHub as AgentHubS23 } from "./agent-hub";
 

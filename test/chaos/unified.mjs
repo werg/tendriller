@@ -13,7 +13,7 @@ import {
   createLogIdentity,
   rotateGroupEpoch,
 } from '@chronolog/peer-session/log-service';
-import { createNodeLogServiceServer } from '../../server/node-service.mjs';
+import { createTestLogServiceServer } from '../log-service.mjs';
 import { EXECUTORS, sample } from './driver.mjs';
 import {
   checkBranchSwitch,
@@ -73,7 +73,7 @@ export const UNIFIED_EXECUTORS = {
 
   async 'log.epochRewrap'(_world, runtime, params) {
     const started = Date.now();
-    const srv = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+    const srv = await createTestLogServiceServer({ port: 0, host: '127.0.0.1' });
     try {
       const api = connectLogService(`${srv.url}/log`);
       const owner = createLogIdentity();

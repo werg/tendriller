@@ -101,7 +101,7 @@ test('Published Branch Views serve distinct UIs over one live Chronolog state wi
     GIT_COMMITTER_EMAIL: 'agent@example.test',
     GIT_CONFIG_NOSYSTEM: '1',
     HOME: tmpdir(),
-    PATH: `${join(w.app, 'node_modules/.bin')}:${process.env.PATH}`,
+    PATH: `${join(w.app, 'node_modules/.bin')}:${dirname(process.execPath)}:${process.env.PATH}`,
   };
   await w.run('git', ['checkout', '-q', '-b', 'supervisor'], { cwd: workDir, env: gitEnv });
   const origHtml = await readFile(join(workDir, 'index.html'), 'utf8');

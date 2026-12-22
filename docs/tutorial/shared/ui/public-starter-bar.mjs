@@ -1,6 +1,6 @@
-// Try-Before-You-Fork bar, Ephemeral 24h "Keep" banner, and In-Browser Source Inspector.
-// Works on any public read-only starter (`openRead && !openWrite`), any live public page,
-// and any hosted ephemeral fork (`configuration.expiresAt`).
+// Try-Before-You-Fork bar and In-Browser Source Inspector, for any public read-only starter
+// (`openRead && !openWrite`) and any live public page.
+import { branded } from '../helpers/brand.mjs';
 import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { createSourceRepo } from '@tendriller/core/source';
 import { pageApiBase } from '../helpers/page-api.mjs';
@@ -9,7 +9,7 @@ import { useStyle } from './foundation.mjs';
 /** @typedef {import('../helpers/boot-fetch.mjs').PageConfiguration} PageConfiguration */
 
 /** @typedef {import('@tendriller/core/browser-forks').BrowserForkRequest} BrowserForkRequest */
-/** What the person chose in the fork dialog. @typedef {{ name: string, starter: BrowserForkRequest['starter'], lifetime: 'ephemeral' | 'ad_hoc', keepLocalEdits: boolean }} StarterForkRequest */
+/** What the person chose in the fork dialog. @typedef {{ name: string, starter: BrowserForkRequest['starter'], keepLocalEdits: boolean }} StarterForkRequest */
 
 const escapeHtml = (/** @type {unknown} */ value) => String(value ?? '')
   .replaceAll('&', '&amp;')
@@ -17,23 +17,15 @@ const escapeHtml = (/** @type {unknown} */ value) => String(value ?? '')
   .replaceAll('>', '&gt;')
   .replaceAll('"', '&quot;');
 
-/** @param {number} expiresAt */
-function formatRemaining(expiresAt) {
-  const ms = Math.max(0, Number(expiresAt) - Date.now());
-  const hours = Math.floor(ms / 3_600_000);
-  const mins = Math.max(1, Math.floor((ms % 3_600_000) / 60_000));
-  return hours >= 1 ? `${hours}h ${mins}m left` : `${mins}m left`;
-}
-
 /**
- * Mounts the starter / ephemeral-fork / source-inspector bar into `container`.
+ * Mounts the starter / source-inspector bar into `container`.
  *
- * - On an ephemeral hosted fork (`configuration.expiresAt`): shows countdown + "Keep this Tendril" button
- *   (the page lifecycle's `keep` action: the page becomes resident in the slot it already holds).
  * - On a public read-only starter (`openRead && !openWrite`): offers instant "Try locally" (real local in-memory fork),
- *   "Try with my agent (24h)" (real hosted ephemeral fork), "Fork to my Tendriller" (starter: state / clean),
+ *   "Fork to my Tendriller" (starter: state / clean),
  *   and "Inspect source" (in-browser viewer over the page's verified Git source repository).
  * - On a public open-write page: offers a clean "Fork my own copy" + "Inspect source" action.
+ * - On a public page with a source repository: also "Use this app", a new private page that builds on
+ *   this one instead of copying it (`_tendril/use`; a `config` in this page's address goes with it).
  * @param {{
  *   container?: HTMLElement, session?: import('@tendriller/core/page-session').PageSession, configuration?: PageConfiguration,
  *   openRead?: boolean, openWrite?: boolean, onStartLocalSandbox?: (() => unknown) | null, hasLocalSandboxEdits?: () => boolean,
@@ -53,11 +45,9 @@ export function mountPublicStarterBar({
   serviceOrigin = configuration.serviceOrigin ?? '',
   pageId = configuration.pageId ?? '',
 } = {}) {
-  let expiresAt = Number.isFinite(configuration.expiresAt) ? /** @type {number} */ (configuration.expiresAt) : null;
-  const isEphemeral = expiresAt !== null && expiresAt > 0;
   const pageEndpoint = configuration.page_url ? new URL('_tendril/', pageApiBase(configuration)) : null;
   const forkPage = pageEndpoint && session?.extensions?.call ? createBrowserPageForkProvider({ session, configuration: /** @type {import('@tendriller/core/browser-forks').BrowserForkConfiguration} */ (configuration) }) : null;
-  if (!openRead && !isEphemeral) return { unmount() {} };
+  if (!openRead) return { unmount() {} };
   // The page log's content reads source blobs from the device or the log service, which the
   // repository verifies against their Git SHAs
   const repo = session?.content ? createSourceRepo(session) : null;
@@ -65,7 +55,7 @@ export function mountPublicStarterBar({
   useStyle(null, null);
   const host = document.createElement('aside');
   host.className = 'tendril-starter-bar';
-  host.setAttribute('aria-label', isEphemeral ? 'Temporary Tendril controls' : 'Public Tendril starter controls');
+  host.setAttribute('aria-label', branded('Public Tendril starter controls'));
   host.style.cssText = [
     'position:sticky', 'top:0', 'z-index:999', 'display:flex', 'flex-wrap:wrap', 'align-items:center',
     'justify-content:space-between', 'gap:8px', 'padding:8px 14px', 'font:13px/1.4 var(--ds-font)',
@@ -81,7 +71,6 @@ export function mountPublicStarterBar({
   /** @type {HTMLElement | null} */ let drawer = null;
   /** @type {HTMLElement | null} */ let dialog = null;
   /** @type {((event: KeyboardEvent) => void) | null} */ let onKeydown = null;
-  /** @type {ReturnType<typeof setInterval> | undefined} */ let countdownTimer;
 
   const closeOverlays = () => {
     if (onKeydown) { document.removeEventListener('keydown', onKeydown); onKeydown = null; }
@@ -101,7 +90,7 @@ export function mountPublicStarterBar({
     drawer = document.createElement('section');
     drawer.setAttribute('role', 'dialog');
     drawer.setAttribute('aria-modal', 'true');
-    drawer.setAttribute('aria-label', 'Tendril source inspector');
+    drawer.setAttribute('aria-label', branded('Tendril source inspector'));
     drawer.style.cssText = [
       'position:fixed', 'inset:16px', 'z-index:2147483000', 'background:var(--ds-surface)', 'color:var(--ds-ink)',
       'border:1px solid var(--ds-line)', 'border-radius:var(--ds-r-lg)', 'display:grid', 'grid-template-rows:auto 1fr',
@@ -145,30 +134,29 @@ export function mountPublicStarterBar({
   }
 
   /** @param {StarterForkRequest} request */
-  async function dispatchPublicFork({ name, starter, lifetime, keepLocalEdits }) {
+  async function dispatchPublicFork({ name, starter, keepLocalEdits }) {
     if (typeof onFork === 'function') {
-      return onFork({ name, starter, lifetime, keepLocalEdits });
+      return onFork({ name, starter, keepLocalEdits });
     }
     if (forkPage) {
-      return forkPage({ requestId: crypto.randomUUID(), name: name || 'My Tendril',
-        mode: 'closed', announce: false, keepParentWriters: false, starter, lifetime });
+      return forkPage({ requestId: crypto.randomUUID(), name: name || branded('My Tendril'),
+        mode: 'closed', announce: false, keepParentWriters: false, starter });
     }
     const base = serviceOrigin || window.location.origin;
     const url = new URL('/fork', base);
     if (pageId) url.searchParams.set('from', pageId);
-    if (lifetime === 'ephemeral') url.searchParams.set('lifetime', 'ephemeral');
     if (name) url.searchParams.set('name', name);
     window.open(url.toString(), '_blank', 'noopener');
   }
 
-  function openForkDialog({ ephemeralDefault = false } = {}) {
+  function openForkDialog() {
     closeOverlays();
     const hasEdits = Boolean(onFork && sandboxActive && hasLocalSandboxEdits());
     const canTransferState = Boolean(forkPage || onFork);
     dialog = document.createElement('section');
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
-    dialog.setAttribute('aria-label', ephemeralDefault ? 'Try in a temporary fork' : 'Fork this Tendril');
+    dialog.setAttribute('aria-label', branded('Fork this Tendril'));
     dialog.style.cssText = [
       'position:fixed', 'inset:0', 'z-index:2147483000', 'background:rgba(2,6,23,0.65)', 'display:grid',
       'place-items:center', 'padding:16px', 'font:14px/1.5 var(--ds-font)',
@@ -177,11 +165,11 @@ export function mountPublicStarterBar({
     bindEscape();
     dialog.innerHTML = `
       <form style="background:var(--ds-surface);color:var(--ds-ink);border:1px solid var(--ds-line);border-radius:12px;max-width:460px;width:100%;padding:18px;display:grid;gap:12px">
-        <h2 style="margin:0;font-size:17px">${ephemeralDefault ? 'Try in your own 24h Tendril' : 'Fork to my Tendriller'}</h2>
-        <p style="margin:0;font-size:13px;color:var(--ds-muted)">${canTransferState ? 'Create your own Tendril from this page.' : 'Copy the published app into a new Tendril.'}</p>
+        <h2 style="margin:0;font-size:17px">${branded('Fork to my Tendriller')}</h2>
+        <p style="margin:0;font-size:13px;color:var(--ds-muted)">${canTransferState ? branded('Create your own Tendril from this page.') : branded('Copy the published app into a new Tendril.')}</p>
         <label style="display:grid;gap:4px;font-size:13px">
           <span>Name</span>
-          <input name="name" value="${escapeHtml(document.title || 'My Tendril')}" maxlength="80" style="padding:7px 9px;border-radius:var(--ds-r-sm);border:1px solid var(--ds-line-strong);background:var(--ds-surface);color:var(--ds-ink);font:inherit">
+          <input name="name" value="${escapeHtml(document.title || branded('My Tendril'))}" maxlength="80" style="padding:7px 9px;border-radius:var(--ds-r-sm);border:1px solid var(--ds-line-strong);background:var(--ds-surface);color:var(--ds-ink);font:inherit">
         </label>
         ${canTransferState ? `<fieldset style="border:1px solid var(--ds-line);border-radius:8px;padding:10px;display:grid;gap:6px;font-size:13px">
           <legend style="padding:0 6px;color:var(--ds-faint)">Starting state</legend>
@@ -189,11 +177,10 @@ export function mountPublicStarterBar({
           <label><input type="radio" name="starter" value="clean"> <strong>Clean start</strong> — keep the source and reducer bindings, reset application state</label>
         </fieldset>` : ''}
         <p data-error role="status" hidden></p>
-        <label data-ephemeral-wrap style="font-size:13px"><input type="checkbox" name="ephemeral" ${ephemeralDefault ? 'checked' : ''}> Temporary 24h tryout (auto-expires unless you click Keep) <span data-ephemeral-note style="color:var(--ds-faint)"></span></label>
         ${hasEdits ? '<label style="font-size:13px"><input type="checkbox" name="keepLocalEdits" checked> Keep the changes I just tried in this tab</label>' : ''}
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
           <button type="button" data-cancel style="${btnStyle(false)}">Cancel</button>
-          <button type="submit" style="${btnStyle(true)}">${ephemeralDefault ? 'Start 24h Tryout' : 'Fork Tendril'}</button>
+          <button type="submit" style="${btnStyle(true)}">${branded('Fork Tendril')}</button>
         </div>
       </form>
     `;
@@ -209,7 +196,6 @@ export function mountPublicStarterBar({
         await dispatchPublicFork({
           name: String(fd.get('name') ?? '').trim(),
           starter,
-          lifetime: fd.get('ephemeral') !== null ? 'ephemeral' : 'ad_hoc',
           keepLocalEdits: fd.get('keepLocalEdits') !== null,
         });
         closeOverlays();
@@ -231,48 +217,19 @@ export function mountPublicStarterBar({
   }
 
   function render() {
-    if (expiresAt !== null) {
-      host.innerHTML = `
-        <span><strong>Temporary Tryout Fork</strong> · ${escapeHtml(formatRemaining(expiresAt))} · Private &amp; agent-ready</span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button type="button" data-inspect style="${btnStyle(false)}">Inspect source</button>
-          <button type="button" data-keep style="${btnStyle(true)}">Keep this Tendril</button>
-        </div>
-      `;
-      host.querySelector('[data-inspect]')?.addEventListener('click', openSourceInspector);
-      host.querySelector('[data-keep]')?.addEventListener('click', async e => {
-        const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
-        btn.disabled = true;
-        btn.textContent = 'Keeping...';
-        try {
-          const keepUrl = pageEndpoint
-            ? new URL('lifecycle/keep', pageEndpoint)
-            : new URL('_tendril/lifecycle/keep', window.tendril?.identity?.base ?? location.href);
-          const res = await fetch(keepUrl, { method: 'POST', credentials: 'same-origin' });
-          if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message ?? `HTTP ${res.status}`);
-          host.innerHTML = '<span><strong>Kept!</strong> This Tendril is now permanent in your account.</span>';
-          setTimeout(() => host.remove(), 4000);
-        } catch (err) {
-          btn.disabled = false;
-          btn.textContent = `Retry Keep (${/** @type {Error} */ (err).message})`;
-        }
-      });
-      return;
-    }
-
     const label = openWrite
-      ? 'Public shared Tendril · Everyone here collaborates live'
+      ? branded('Public shared Tendril · Everyone here collaborates live')
       : sandboxActive
         ? 'Trying locally · Edits stay in this browser tab until you fork'
-        : 'Public starter Tendril · Try it or fork your own private copy';
+        : branded('Public starter Tendril · Try it or fork your own private copy');
 
     host.innerHTML = `
       <span>${escapeHtml(label)}</span>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         ${!openWrite && !sandboxActive && onStartLocalSandbox ? `<button type="button" data-try-local style="${btnStyle(false)}">Try locally</button>` : ''}
-        ${!openWrite ? `<button type="button" data-try-hosted style="${btnStyle(false)}">Try with agent (24h)</button>` : ''}
         <button type="button" data-inspect style="${btnStyle(false)}">Inspect source</button>
-        <button type="button" data-fork style="${btnStyle(true)}">${openWrite ? 'Fork my own copy' : 'Fork to my Tendriller'}</button>
+        <button type="button" data-use hidden style="${btnStyle(false)}">Use this app</button>
+        <button type="button" data-fork style="${btnStyle(true)}">${openWrite ? 'Fork my own copy' : branded('Fork to my Tendriller')}</button>
       </div>
     `;
     host.querySelector('[data-try-local]')?.addEventListener('click', async () => {
@@ -280,34 +237,24 @@ export function mountPublicStarterBar({
       sandboxActive = true;
       render();
     });
-    host.querySelector('[data-try-hosted]')?.addEventListener('click', () => openForkDialog({ ephemeralDefault: true }));
     host.querySelector('[data-inspect]')?.addEventListener('click', openSourceInspector);
-    host.querySelector('[data-fork]')?.addEventListener('click', () => openForkDialog({ ephemeralDefault: false }));
+    const use = host.querySelector('[data-use]');
+    use?.addEventListener('click', () => {
+      const url = new URL('use', /** @type {URL} */ (pageEndpoint)), config = new URLSearchParams(location.search).get('config');
+      if (config) url.searchParams.set('config', config);
+      window.open(url.href, '_blank', 'noopener');
+    });
+    // Only a page with source can be built on
+    if (use && pageEndpoint && repo) void repo.isInitialized().then(ready => { use.hidden = !ready; }, () => {});
+    host.querySelector('[data-fork]')?.addEventListener('click', () => openForkDialog());
   }
 
   render();
-  if (expiresAt !== null) {
-    countdownTimer = setInterval(() => {
-      if (expiresAt === null) { clearInterval(countdownTimer); countdownTimer = undefined; return; }
-      const span = host.querySelector('span');
-      if (span && span.textContent?.includes('Temporary Tryout Fork')) {
-        span.innerHTML = `<strong>Temporary Tryout Fork</strong> · ${escapeHtml(formatRemaining(expiresAt))} · Private &amp; agent-ready`;
-      }
-    }, 60_000);
-  }
-  if (isEphemeral && pageEndpoint) {
-    void fetch(new URL('lifecycle', pageEndpoint), { credentials: 'same-origin', cache: 'no-store' }).then(async response => {
-      if (!response.ok) return;
-      const current = await response.json();
-      if (current.expiresAt === null) { expiresAt = null; if (openRead) render(); else host.remove(); }
-    }).catch(() => {});
-  }
   if (container.firstChild) container.insertBefore(host, container.firstChild);
   else container.appendChild(host);
 
   return {
     unmount() {
-      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = undefined; }
       closeOverlays();
       host.remove();
     },

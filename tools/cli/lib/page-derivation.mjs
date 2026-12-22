@@ -591,11 +591,13 @@ export async function bundledWasmOsModule(/** @type {string} */ specifier, /** @
  * --template`): esbuild's chunk names hash the virtual paths. Other workspace files map to their
  * workspace path (an instance's own folder among them), npm files to `node_modules/…`.
  * `pageSource`: the `page/` files are the page folder's own (committed), not a template's.
+ * `confined`: the page holds other pages' files, so an import of any other workspace file (another
+ * page, `.tendriller/`) is refused: it would carry that file into the page.
  */
 /**
- * @param {CollectInputs & { esbuild: Pick<Esbuild, 'build'>, modules?: string[], copy?: string[] }} options
+ * @param {CollectInputs & { esbuild: Pick<Esbuild, 'build'>, modules?: string[], copy?: string[], confined?: boolean }} options
  */
-export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDir = pageDir, entry = 'page.mjs', workerEntry, modules = [], copy = [], sharedDir }) {
+export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDir = pageDir, entry = 'page.mjs', workerEntry, modules = [], copy = [], sharedDir, confined = false }) {
   const root = resolve(workspaceRoot), source = resolve(rootDir ?? pageDir);
   /** @returns {string} */
   const toVirtual = (/** @type {string} */ abs) => {
@@ -690,6 +692,9 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
         const rel = relative(root, abs);
         if ((rel.startsWith('..') || isAbsolute(rel)) && !abs.split(sep).includes('node_modules')) await notePackage(abs);
         const target = toVirtual(abs);
+        if (confined && !/^(?:page|node_modules)\//u.test(target) && (!sharedDir || relative(sharedDir, abs).startsWith('..') || isAbsolute(relative(sharedDir, abs)))) {
+          return { errors: [{ text: `${args.path} is outside the page. A page that builds on others reads its own folder, shared/ and packages only.` }] };
+        }
         hostOf.set(target, abs);
         resolutions[key] = target;
         return { path: target, namespace: 'vfs' };
@@ -831,11 +836,11 @@ export async function pinnedPageBuild({ cas, commitFiles, mode, collect, params 
  * Build a page folder into `output` (`tendril page build`). `pageFiles` defaults to the folder's
  * files a commit would hold, so the result is byte-identical to `source publish` of that commit.
  * Fails closed: on any error no `output` remains.
- * @param {{ workspaceRoot: string, pageDir: string, rootDir?: string, output: string, mode?: string, params: PageParams, pageFiles?: BuildFiles, sharedDir?: string | null, label?: string, engine?: string }} options
+ * @param {{ workspaceRoot: string, pageDir: string, rootDir?: string, output: string, mode?: string, params: PageParams, pageFiles?: BuildFiles, sharedDir?: string | null, confined?: boolean, label?: string, engine?: string }} options
  */
-export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pageDir, output, mode = 'bundle', params, pageFiles, sharedDir, label = 'Page', engine = 'fast' }) {
+export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pageDir, output, mode = 'bundle', params, pageFiles, sharedDir, confined, label = 'Page', engine = 'fast' }) {
   try {
-    const built = await buildPageFiles({ workspaceRoot, pageDir, rootDir, mode, params, pageFiles, sharedDir, engine });
+    const built = await buildPageFiles({ workspaceRoot, pageDir, rootDir, mode, params, pageFiles, sharedDir, confined, engine });
     await writePageOutput(output, built.files);
     return { output, ...built };
   } catch (thrown) {
@@ -850,14 +855,14 @@ export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pag
  * @param {{ workspaceRoot: string, pageDir: string, rootDir?: string, mode?: string, params: PageParams, pageFiles?: BuildFiles, sharedDir?: string | null, engine?: string,
  *   entry?: string, workerEntry?: string | null }} options
  */
-export async function buildPageFiles({ workspaceRoot, pageDir, rootDir = pageDir, mode = 'bundle', params, pageFiles, sharedDir, engine = 'fast' }) {
+export async function buildPageFiles({ workspaceRoot, pageDir, rootDir = pageDir, mode = 'bundle', params, pageFiles, sharedDir, confined, engine = 'fast' }) {
   if (!pageFiles) {
     const { collectDirectorySourceFiles } = await import('./source-git.mjs');
     const { files, fileModes } = await collectDirectorySourceFiles(pageDir);
     pageFiles = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
   }
   const prepared = await preparePageBuild({ pageFiles, mode, params,
-    collect: { workspaceRoot, pageDir, rootDir, entry: params.entry ?? 'page.mjs', workerEntry: params.workerEntry ?? null, sharedDir } });
+    collect: { workspaceRoot, pageDir, rootDir, entry: params.entry ?? 'page.mjs', workerEntry: params.workerEntry ?? null, sharedDir, confined } });
   const files = await runPreparedBuild(prepared, { engine, workspaceRoot });
   return { files, params: prepared.params, engine: engine === 'fast' ? await pageBuilderEngine(workspaceRoot) : 'esbuild-wasm' };
 }

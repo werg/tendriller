@@ -37,6 +37,11 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 const decoder = new TextDecoder('utf-8', { fatal: true });
 // What a page log gives its programs (Chronolog's `DEFAULT_GENESIS_LIMITS.maxMemoryBytes`)
 const REDUCER_MEMORY_BYTES = 256 * 1024 * 1024;
+const commit = { type: 'string', pattern: '^[0-9a-f]{40}$', description: 'A commit of the upstream page (default its newest).' };
+const upstreamName = { type: 'string', minLength: 1, maxLength: 2048, description: 'An upstream: its library name, `base` for the only base layer, its address, or the start of its log id.' };
+const upstreams = () => import('./source-upstreams.mjs');
+/** Text as UTF-8, other bytes as base64. */
+const contentOf = bytes => { try { return { encoding: 'utf-8', content: decoder.decode(bytes) }; } catch { return { encoding: 'base64', content: base64(bytes) }; } };
 
 /** @param {SourceCommit} c */
 const commitView = c => ({ sha: c.sha, parents: c.parents, treeSha: c.treeSha, treeHash: c.treeHash, files: c.files, bytes: c.bytes,
@@ -68,8 +73,7 @@ export const SOURCE_TOOLS = Object.freeze(/** @satisfies {readonly SourceTool[]}
     async run(repo, args) {
       const file = await repo.read(args.ref, args.path);
       const { bytes, ...meta } = file;
-      try { return { ...meta, size: bytes.byteLength, encoding: 'utf-8', content: decoder.decode(bytes) }; }
-      catch { return { ...meta, size: bytes.byteLength, encoding: 'base64', content: base64(bytes) }; }
+      return { ...meta, size: bytes.byteLength, ...contentOf(bytes) };
     },
   },
   {
@@ -196,6 +200,56 @@ export const SOURCE_TOOLS = Object.freeze(/** @satisfies {readonly SourceTool[]}
       });
     },
   },
+  {
+    name: 'source_upstreams',
+    scope: 'read',
+    description: 'The public pages this page builds on (`upstream` in tendril.json): address, log, pinned commit, whether it keeps a copy, and what they offer that it does not take. `check` asks each for a newer version (`status`: current, available, older, unrelated, unreachable). Changes nothing.',
+    inputSchema: object({ check: { type: 'boolean' }, name: upstreamName, ref }),
+    async run(repo, args, /** @type {any} */ context) { return (await upstreams()).listUpstreams(repo, args, context?.upstreams); },
+  },
+  {
+    name: 'source_upstream_files',
+    scope: 'read',
+    description: 'The files this page’s upstreams bring, as they lie beneath its own; with `path`, that file’s content. To change one, commit your version at the same path: the page’s own file covers the upstream’s, and later updates merge into it.',
+    inputSchema: object({ path: { type: 'string', minLength: 1, maxLength: 4096 }, ref }),
+    async run(repo, args) {
+      const { bytes, ...found } = /** @type {any} */ (await (await upstreams()).readUpstreamFiles(repo, args));
+      return bytes ? { ...found, size: bytes.byteLength, ...contentOf(bytes) } : found;
+    },
+  },
+  {
+    name: 'source_upstream_add',
+    scope: 'write',
+    description: 'Build this page on another public page: its files lie beneath the page’s own, or with `as` they are a library imported by that name. Fetches and keeps the pinned version. Its reducers, groups, Worker options, sandbox and configuration (`offers`) apply only when named in `inherit`: tell the user what they grant first.',
+    inputSchema: object({
+      from: { type: 'string', minLength: 1, maxLength: 2048, description: 'The page’s address.' },
+      as: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,47}$' },
+      commit,
+      inherit: { type: 'array', maxItems: 5, items: { type: 'string', enum: ['reducers', 'groups', 'worker', 'sandbox', 'configuration'] } },
+      omit: { type: 'array', maxItems: 256, items: { type: 'string', minLength: 1, maxLength: 1024 }, description: 'Files or folders of it to leave out.' },
+      update: { type: 'string', enum: ['auto', 'ask'] },
+      ref, operationId,
+    }, ['from', 'operationId']),
+    async run(repo, args, /** @type {{ author?: any, upstreams?: any }} */ { author, upstreams: context } = {}) { return (await upstreams()).addUpstream(repo, { ...args, author }, context); },
+  },
+  {
+    name: 'source_upstream_update',
+    scope: 'write',
+    description: 'Move this page’s upstreams (all, or `name`) to their newest version. Files the page did not change follow; changed files merge three ways. `status` per upstream: `updated`; `conflict` (the merge with Git markers is on `branch`: resolve it there, then push it on); `rules` (it changes reducers, Worker code or authority: show the user, then pass `acceptRules`); `older` or `unrelated` (refused without `allowRewind`). Publishes nothing. `auto` takes only clean updates of entries marked `"update": "auto"`.',
+    inputSchema: object({
+      name: upstreamName, auto: { type: 'boolean' }, commit,
+      from: { type: 'string', minLength: 1, maxLength: 2048, description: 'A new address of the same page.' },
+      allowRewind: { type: 'boolean' }, acceptRules: { type: 'boolean' }, ref, operationId,
+    }, ['operationId']),
+    async run(repo, args, /** @type {{ author?: any, upstreams?: any }} */ { author, upstreams: context } = {}) { return (await upstreams()).updateUpstreams(repo, { ...args, author }, context); },
+  },
+  {
+    name: 'source_upstream_remove',
+    scope: 'write',
+    description: 'Stop building this page on an upstream. The page’s own files stay.',
+    inputSchema: object({ name: upstreamName, ref, operationId }, ['name', 'operationId']),
+    async run(repo, args, /** @type {{ author?: any }} */ { author } = {}) { return (await upstreams()).removeUpstream(repo, { ...args, author }); },
+  },
 ]));
 
 export const SOURCE_TOOL_NAMES = Object.freeze(SOURCE_TOOLS.map(tool => tool.name));
@@ -219,7 +273,7 @@ export function sourceToolDescriptors(selector, required = Object.keys(selector)
 
 /**
  * Validate `args` (without the surface's page selector) and run the tool against `repo`.
- * @param {string} name @param {SourceRepo} repo @param {Record<string, unknown> | null | undefined} args @param {SourceToolContext} [context]
+ * @param {string} name @param {SourceRepo} repo @param {Record<string, unknown> | null | undefined} args @param {SourceToolContext} [context] `upstreams`: how to reach the pages this one builds on
  * @returns {Promise<unknown>}
  */
 export async function runSourceTool(name, repo, args, context = {}) {

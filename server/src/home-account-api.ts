@@ -1,3 +1,4 @@
+import { LOGIN_PROVIDERS } from './accounts/providers';
 import { recentAccountPages, starterAgentPrompt } from './accounts/home-start';
 import { listPendingActions, setPrincipalDelegation, validDelegation, type AgentDelegation } from './agent-actions';
 import { listAttention } from './attention';
@@ -31,7 +32,7 @@ import {
 import { clearHomeTendril, getAccountHomes, homeInboxKey, isCanonicalPersonalHome, listVerifiedOrgs, setHomeInboxKey, setHomeTendril } from './home-tendrils';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { mcpListExternalConnections, revokeOutboundConnection } from './oauth-outbound/routes';
-import { allocateFork, forkLifetime } from './owner-pages';
+import { allocateFork } from './owner-pages';
 import {
   bulkLifecycle, freeArchivedHostData, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck,
 } from './page-lifecycle';
@@ -234,6 +235,8 @@ export async function handleHomeAccountRequest(
         id: accountId,
         accessMode: acctRow?.access_mode ?? null,
         email: acctRow?.email ?? null,
+        // What to call an account that signed in without an address
+        name: (await accountName(t.env, accountId)).suggested,
         planName: billing?.planName ?? 'Free',
         planId: billing?.plan ?? 'free',
         unlimitedHost: Boolean(billing?.unlimitedHost),
@@ -250,6 +253,7 @@ export async function handleHomeAccountRequest(
         providersConfigured: {
           github: Boolean(t.env.GITHUB_CLIENT_ID && t.env.GITHUB_CLIENT_SECRET),
           google: Boolean(t.env.GOOGLE_CLIENT_ID && t.env.GOOGLE_CLIENT_SECRET),
+          namlu: LOGIN_PROVIDERS.namlu.client(t.env) !== null,
         },
         limits: {
           activePages: limits.activePages,
@@ -528,8 +532,7 @@ export async function handleHomeAccountRequest(
   if (forkMatch && m === 'POST') {
     const body = await readJson(req, 4096).catch(() => ({}));
     const name = isPlainObject(body) && typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
-    const lifetime = isPlainObject(body) ? forkLifetime(body.lifetime) : 'ad_hoc';
-    const created = await allocateFork(t.env, forkMatch[1], { accountId, name, lifetime });
+    const created = await allocateFork(t.env, forkMatch[1], { accountId, name });
     return json(created, 201, HEADERS);
   }
 

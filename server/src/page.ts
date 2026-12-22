@@ -28,7 +28,7 @@ import { accountCanManageTeamPage, handleTeamHomeRequest } from "./teams";
 import { handlePageConnections } from "./oauth-outbound/routes";
 import { handlePageGroups } from "./groups/org-groups";
 import { pageOriginForLabel, publicBase } from "./urls";
-import { brandMark } from "./brand";
+import { brandAssets, brandImgSrc, brandMark } from "./brand";
 import { renderShell } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { requireWritesOpen } from "./service-state";
@@ -42,7 +42,7 @@ import { etagMatches } from "./immutable-cache";
 import { requestTiming } from "./server-timing";
 import { clearPageSessionCookieHeader } from "./accounts/local-auth";
 import { archivedError, autoRestore, hostDataDeleted, isArchived, noteActivity } from "./page-archive";
-import { ephemeralExpiry, keepLocal } from "./lifetime";
+import { ephemeralExpiry } from "./lifetime";
 import { handleCloudAgent } from './cloud-agent';
 
 /**
@@ -250,6 +250,15 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
   if (sub === 'forks') return handlePageForks(t, req, principal);
+  // "Use this app": a public page's own address for making a page that builds on it (router.ts `/fork`)
+  if (sub === 'use' && m === 'GET') {
+    if (!t.db.get<boolean>('open_readers', false)) throw new HttpError(404, 'not_found', 'Only a public page can be used as an app.');
+    const target = new URL('/fork', publicBase(t.env));
+    target.searchParams.set('from', t.tid);
+    target.searchParams.set('mode', 'use');
+    for (const name of ['name', 'config']) { const value = url.searchParams.get(name); if (value) target.searchParams.set(name, value); }
+    return new Response(null, { status: 302, headers: { Location: target.href, 'Cache-Control': 'no-store' } });
+  }
   if (sub === 'transitory-rooms' && m === 'DELETE') {
     if (!allows(principal, 'page.owner') || !principal.accountId) {
       throw new HttpError(403, 'owner_required', 'Only the page owner can purge anonymous shared rooms.');
@@ -257,12 +266,6 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     return json(await purgeTransitoryChildren(t.env, principal.accountId, t.tid), 200, { 'Cache-Control': 'no-store' });
   }
   if (sub === 'room-meta') return handleRoomMeta(t, req, principal);
-  // The page-origin form of the owner's lifecycle actions (page-lifecycle.ts): its lifetime, and `keep`.
-  if ((sub === 'lifecycle' && m === 'GET') || (sub === 'lifecycle/keep' && m === 'POST')) {
-    if (!allows(principal, 'page.owner') || !principal.accountId) throw new HttpError(403, 'owner_required', 'Only the page owner can change its lifetime.');
-    if (m === 'GET') return json({ lifetime: t.db.get<string>('lifetime', 'ad_hoc'), expiresAt: ephemeralExpiry(t) }, 200, { 'Cache-Control': 'no-store' });
-    return json(await keepLocal(t, `owner:${principal.accountId}`), 200, { 'Cache-Control': 'no-store' });
-  }
   if (sub === 'manage') {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleManagement(t, req, base, principal);
@@ -342,8 +345,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const r = SITE_COPY.report;
     const html = renderShell({
       title: "Report page",
-      brand: brandMark(base + "_tendril/brand/", base),
-      brandBase: base + "_tendril/brand/",
+      brand: brandMark(brandAssets(base), base),
+      brandBase: brandAssets(base),
       nav: `<a class="nav-link" href="${base}">Return to page</a>`,
       footer: "",
       themeToggle: false,
@@ -351,7 +354,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     });
     return new Response(html,
       { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
-        "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'" } });
+        "Content-Security-Policy": `default-src 'none'; img-src 'self'${brandImgSrc()}; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'` } });
   }
   if (sub === "report" && m === "POST") {
     if (!t.env.ACCOUNTS) throw new HttpError(503, "unavailable");
@@ -364,15 +367,15 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     await t.recordReport("page", session?.account_id ?? null, reason.trim());
     const html = renderShell({
       title: "Report received",
-      brand: brandMark(base + "_tendril/brand/", base),
-      brandBase: base + "_tendril/brand/",
+      brand: brandMark(brandAssets(base), base),
+      brandBase: brandAssets(base),
       nav: `<a class="nav-link" href="${base}">Return to page</a>`,
       footer: "",
       themeToggle: false,
       body: `<section class="card"><span class="eyebrow">Report</span><h1>Report received. Thank you.</h1><p class="lead">Your report has been recorded for review.</p><div class="actions"><a class="button" href="${base}">Return to page</a></div></section>`,
     });
     return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
-      "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'" } });
+      "Content-Security-Policy": `default-src 'none'; img-src 'self'${brandImgSrc()}; style-src 'unsafe-inline'; base-uri 'none'` } });
   }
 
   // Unified page agent roster (non-display authenticated users can read; owner can toggle grants, create join codes, and choose primary).

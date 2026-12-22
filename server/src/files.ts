@@ -15,7 +15,7 @@ import { BOOT_HINTS_PATH, bootLinks, parseBootHints, runtimeBoot, type BootHints
 import { viewerParanoiaNotice } from "./paranoid";
 import { assetResponse, etagMatches, immutableObject, type CacheContext } from "./immutable-cache";
 import type { Env } from "./env";
-import { brandMark } from "./brand";
+import { brandAssets, brandImgSrc, brandMark } from "./brand";
 import { icon, renderShell } from "./accounts/ui";
 import { broadcastSummary, publicBroadcastKeys, recordPageVersion } from "./broadcasts";
 import { cachedAccountEntitlements } from "./billing/entitlements";
@@ -821,14 +821,14 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     !t.db.one("SELECT 1 AS x FROM trusted_versions WHERE account_id = ? AND version = ?", accountId, version)) {
     const html = renderShell({
       title: "Review this version",
-      brand: brandMark("/_tendril/brand/", base),
+      brand: brandMark(brandAssets(), base),
       nav: `<a class="nav-link" href="${base}_tendril/manage">Page settings</a>`,
       footer: "",
       themeToggle: false,
       body: `<section class="card danger"><span class="eyebrow" style="color:var(--danger)">${icon("shield")} Security review</span><h1>Review this page before opening it</h1><p class="lead">This version asks for passwords, sends data elsewhere, or contains another risky pattern. Tendriller never asks for passwords. Continue only if you trust the agent that made it.</p><form method="post" action="${base}_tendril/trust-version"><input type="hidden" name="version" value="${version}"><div class="actions"><button type="submit">Continue to page</button><a class="button secondary" href="${base}_tendril/manage">Page settings</a></div></form></section>`,
     });
     return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-      "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'" } });
+      "Content-Security-Policy": `default-src 'none'; img-src 'self'${brandImgSrc()}; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'` } });
   }
 
   const defaultEntry = index?.entry ?? "index.html";

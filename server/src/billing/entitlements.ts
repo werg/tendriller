@@ -1,3 +1,4 @@
+import { brand } from "../brand";
 /** Per-account tier entitlement resolution, coalesced usage accounting, and structured quota errors. */
 import type { Env } from "../env";
 import { HttpError } from "../http";
@@ -454,7 +455,7 @@ export function quotaError(input: QuotaErrorInput): HttpError {
       used: input.used,
       limit: input.limit,
       resetsAt: input.resetsAt === undefined ? resetsAt : input.resetsAt,
-      localAlternative: input.localAlternative ?? "Your local device data stays editable offline; you can also run your own Tendriller host on Cloudflare with no limits.",
+      localAlternative: input.localAlternative ?? `Your local device data stays editable offline; you can also run your own ${brand().name} host on Cloudflare with no limits.`,
       upgradeUrl: `${origin}/dashboard/billing`,
       pricingUrl: `${origin}/pricing`,
       selfHostUrl: `${origin}/self-host`,

@@ -358,7 +358,8 @@ export async function runBuildTool(name, args, { repo, context, runtime, session
     throw failure('preview_branch_required', 'Select a non-default preview branch.');
   }
   signal?.throwIfAborted();
-  const { files: commitFiles, commit } = await sources.readAllFiles(preview ? args.commitSha : args.ref);
+  const { readBuildFiles } = await import('@tendriller/core/source-upstreams');
+  const { files: commitFiles, commit } = await readBuildFiles(sources, preview ? args.commitSha : args.ref);
   if (preview && commit.sha !== args.commitSha) throw failure('preview_commit_mismatch', 'Commit changed.');
   if (args.engine === 'wasm' && !wasm) throw failure('page_build_unsupported', 'Missing local Wasm executor.');
   const portable = args.engine !== 'sdk' && wasm;

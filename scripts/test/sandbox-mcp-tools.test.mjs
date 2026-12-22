@@ -23,6 +23,10 @@ import { fake } from './helpers/fake.mjs';
 /** A deliberately partial fake: only what the tool under test calls. @returns {SandboxSession} */
 const partialSession = (/** @type {object} */ fake) => /** @type {SandboxSession} */ (fake);
 
+/** An accepted write's outcomes: the run, its first update, answers with its result. */
+const answered = (/** @type {unknown[]} */ updates, /** @type {object} */ result) =>
+  updates.map((_update, i) => ({ outcome: 'accepted', ...(i === 0 ? { result: { result } } : {}) }));
+
 function makeMockSession() {
   const files = new Map([
     ['/work/app.js', { text: 'export function add(a, b) {\n  return a + b\n}\nconst answer = add(40, 2)\n', version: 1 }],
@@ -72,9 +76,9 @@ function makeMockSession() {
     async simulate({ updates }) {
       const cmd = updates[0]?.input?.command?.cmd ?? '';
       if (cmd.startsWith('echo readonly')) {
-        return { outcomes: updates.map(() => ({ outcome: 'accepted' })), states: { 'os/dev': { results: [{ result: { exitCode: 0, stdout: 'readonly\n', stderr: '' } }] } } };
+        return { outcomes: answered(updates, { exitCode: 0, stdout: 'readonly\n', stderr: '' }), states: { 'os/dev': {} } };
       }
-      return { outcomes: updates.map(() => ({ outcome: 'accepted' })), states: { 'os/dev': { driveOutput: { commands: [{}] }, results: [{ result: { exitCode: 0, stdout: 'wrote\n', stderr: '' } }] } } };
+      return { outcomes: answered(updates, { exitCode: 0, stdout: 'wrote\n', stderr: '' }), states: { 'os/dev': { driveOutput: { commands: [{}] } } } };
     },
     async submit({ updates }) {
       for (const u of updates) {
@@ -108,7 +112,7 @@ function makeMockSession() {
       const cmd = updates[0]?.input?.command?.cmd ?? '';
       const stdout = cmd.includes('rg ') ? '/mnt/work/app.js:1:export function add(a, b) {\n' : 'branch-ok\n';
       if (isBranch) {
-        return { accepted: true, outcomes: updates.map(() => ({ outcome: 'accepted' })), states: { 'os/dev': { results: [{ result: { exitCode: 0, stdout, stderr: '' } }] } } };
+        return { accepted: true, outcomes: answered(updates, { exitCode: 0, stdout, stderr: '' }), states: { 'os/dev': {} } };
       }
       return { materialized: async () => ({ outcome: 'accepted' }) };
     },
@@ -305,7 +309,7 @@ test('a source check runs its tests on the checked commit, and refuses a commit 
     async submit({ updates }) {
       branchCalls.push(updates.map(u => `${u.topic}:${u.command}`).join(','));
       const run = updates[0].command === 'run';
-      return { accepted: true, outcomes: [], states: run ? { 'os/dev': { results: [{ result: { exitCode: 0, stdout: 'ok', stderr: '' } }] } } : {} };
+      return { accepted: true, outcomes: run ? answered(updates, { exitCode: 0, stdout: 'ok', stderr: '' }) : [], states: run ? { 'os/dev': {} } : {} };
     },
     async query() { return null; },
     async close() {},
@@ -389,7 +393,7 @@ test('page_fs writes to /src compare and swap on the hash the read returned', as
       return null;
     },
     async simulate({ updates }) {
-      return { outcomes: updates.map(() => ({ outcome: 'accepted' })), states: { 'os/dev': { results: [{ result: runGuest(updates[0].input.command) }] } } };
+      return { outcomes: answered(updates, runGuest(updates[0].input.command)), states: { 'os/dev': {} } };
     },
     async submit({ operationId, updates }) {
       results.set(operationId, runGuest(updates[0].input.command));

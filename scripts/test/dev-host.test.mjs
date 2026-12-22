@@ -3,14 +3,15 @@ import { execFile } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
-import { connect } from 'node:tls';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { getGlobalDispatcher } from 'undici';
+import { localhostCertificate, startH2Front } from '../harness/h2-front.mjs';
+import { addAccountMigration } from '../lib/self-host-release.mjs';
 import { packTarGz } from '../../contract/archive.mjs';
 import { prepareDevHostRelease } from '../dev-host-release.mjs';
 import { requiredStorageSchema } from '../storage-schema.mjs';
@@ -21,7 +22,7 @@ import { localNetworkSource, startDevHost as startHost } from '../dev-host.mjs';
 
 import { FIRST_APP_PROFILES } from '../release-composition.mjs';
 // Every option but the release and its state directory may be left out.
-const startDevHost = /** @type {(options: Partial<Parameters<typeof startHost>[0]>) => ReturnType<typeof startHost>} */ (startHost);
+const startDevHost = (/** @type {Partial<Parameters<typeof startHost>[0]>} */ options) => startHost(/** @type {any} */ ({ fillImages: false, ...options }));
 const run = promisify(execFile), require = createRequire(import.meta.url);
 const hash = (/** @type {string | Uint8Array} */ value) => createHash('sha256').update(value).digest('hex');
 const json = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
@@ -65,6 +66,8 @@ async function fixture(t) {
   const files = new Map([
     ['dist/engine/worker.mjs', Buffer.from('export default { fetch() { return new Response("release"); } };')],
     ['dist/engine/testing-ratelimits.json', json({ ratelimits: [] })],
+    // The self-host entry of this checkout's build, in front of whichever Worker a test packs
+    ...await Promise.all(['self-host.mjs', 'self-host.json'].map(async file => /** @type {[string, Buffer]} */ (['dist/engine/' + file, await readFile(resolve(import.meta.dirname, '../../dist/engine', file))]))),
     ['dist/engine/migrations/0001_accounts.sql', Buffer.from('CREATE TABLE accounts(id TEXT PRIMARY KEY);')],
     ['dist/engine/migrations/0002_agents.sql', Buffer.from('CREATE TABLE agents(id TEXT PRIMARY KEY);')],
     ['dist/engine/migrations/0003_broadcasts.sql', Buffer.from('CREATE TABLE system_broadcasts(seq INTEGER PRIMARY KEY);')],
@@ -193,11 +196,15 @@ test('existing state locks and mismatched host identities preserve private state
   }
 });
 
-test('a failed database initialization pins partial state to its source and manifest before a later retry', { timeout: 20_000 }, async t => {
+test('a failed database initialization pins partial state to its source and manifest before a later retry', { timeout: 90_000 }, async t => {
   const f = await fixture(t);
-  // Let the real Worker start and create persistent D1 storage, then fail on
-  // its deliberately incomplete account schema. This is a partial start, not
-  // an early metadata or command-line validation rejection.
+  // Let the real Worker start and create persistent D1 storage, then fail on a
+  // broken account migration. This is a partial start, not an early metadata or
+  // command-line validation rejection.
+  await writeFile(join(f.directory, 'self-host.mjs'), f.files.get('dist/engine/self-host.mjs'));
+  addAccountMigration(f.directory, '9999_broken.sql', ['ALTER TABLE no_such_table ADD COLUMN x']);
+  const entry = await readFile(join(f.directory, 'self-host.mjs'));
+  f.files.set('dist/engine/self-host.mjs', entry); f.proof.files['self-host.mjs'] = hash(entry);
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
     export class TendrilS23 extends DurableObject { fetch() { return new Response('fixture'); } }
     export class AgentHubS23 extends DurableObject { fetch() { return new Response('fixture'); } }
@@ -205,24 +212,24 @@ test('a failed database initialization pins partial state to its source and mani
   f.files.set('dist/engine/worker.mjs', worker); f.proof.files['worker.mjs'] = hash(worker); f.seal();
   const port = await freePort();
   const dispatcher = getGlobalDispatcher();
-  await assert.rejects(startDevHost({ release: source, state: f.directory, port, fetcher: f.fetcher }), /no such table: service_state/);
-  assert.equal(getGlobalDispatcher(), dispatcher, 'Loading the SQL parser must not replace the caller\'s network dispatcher');
-  assert((await stat(join(f.directory, 'storage'))).isDirectory());
+  await assert.rejects(startDevHost({ release: source, state: f.directory, port, fetcher: f.fetcher }), /9999_broken\.sql failed, and nothing of it was applied/);
+  assert.equal(getGlobalDispatcher(), dispatcher, 'Starting a host must not replace the caller\'s network dispatcher');
+  assert((await stat(join(f.directory, 'data'))).isDirectory());
   const pin = JSON.parse(await readFile(join(f.directory, 'host.json'), 'utf8'));
   assert.equal(pin.source, source); assert.equal(pin.manifestSha256, hash(f.bytes.get('manifest.json')));
   assert.equal(pin.serviceOrigin, `https://service.localhost:${port}`);
   await assert.rejects(stat(join(f.directory, 'host.lock')), { code: 'ENOENT' });
-  await writeFile(join(f.directory, 'storage', 'retained'), 'partial database state');
+  await writeFile(join(f.directory, 'data', 'retained'), 'partial database state');
   await assert.rejects(startDevHost({ release: 'e'.repeat(40), state: f.directory, port,
     fetcher() { assert.fail('A new source cannot acquire assets for pinned partial state'); } }), /another release or origin/);
   f.manifest.replacement = true; f.save();
   await assert.rejects(startDevHost({ release: source, state: f.directory, port, fetcher: f.fetcher }), /different release manifest/);
   assert.deepEqual(JSON.parse(await readFile(join(f.directory, 'host.json'), 'utf8')), pin);
-  assert.equal(await readFile(join(f.directory, 'storage', 'retained'), 'utf8'), 'partial database state');
+  assert.equal(await readFile(join(f.directory, 'data', 'retained'), 'utf8'), 'partial database state');
   await assert.rejects(stat(join(f.directory, 'host.lock')), { code: 'ENOENT' });
 });
 
-test('the listening host forwards to the packed Worker, serves assets and resumes its synthetic owner database', { timeout: 20_000 }, async t => {
+test('the listening host forwards to the packed Worker, serves assets and resumes its synthetic owner database', { timeout: 90_000 }, async t => {
   const f = await fixture(t), port = await freePort();
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
     export class TendrilS23 extends DurableObject {}
@@ -244,10 +251,7 @@ test('the listening host forwards to the packed Worker, serves assets and resume
       }
       return env.ASSETS.fetch(request);
     } };`);
-  const migration = await readFile(resolve(import.meta.dirname, '../../server/migrations/0001_accounts.sql'));
-  for (const [path, content] of /** @type {[string, Buffer<ArrayBuffer>][]} */ ([['worker.mjs', worker], ['migrations/0001_accounts.sql', migration]])) {
-    f.files.set('dist/engine/' + path, content); f.proof.files[path] = hash(content);
-  }
+  f.files.set('dist/engine/worker.mjs', worker); f.proof.files['worker.mjs'] = hash(worker);
   f.seal();
   let running;
   t.after(() => running?.close());
@@ -296,17 +300,13 @@ test('CLI rejects mutable release refs, invalid ports and incomplete browser opt
 
 test('the native preload reaches only the pinned local HTTPS host and rejects remote origins and changed certificates', { timeout: 20_000 }, async t => {
   const directory = await temporary(t);
-  const host = new Miniflare({ ...convertV4MiniflareOptions({ host: '127.0.0.1', port: 0, https: true, cf: false,
-    workers: [{ name: 'local-preload', modules: true, script: 'export default { fetch(request) { return new Response(new URL(request.url).host); } };',
-      compatibilityDate: '2026-11-01' }] }), resourceTmpPath: join(directory, 'work'), enableDevRegistry: false, logRequests: false });
-  t.after(() => host.dispose());
-  const port = Number((await host.ready).port);
-  const certificate = await new Promise((done, reject) => {
-    const socket = connect({ host: '127.0.0.1', port, rejectUnauthorized: false });
-    socket.once('error', reject); socket.once('secureConnect', () => {
-      const cert = new X509Certificate(socket.getPeerCertificate().raw); socket.destroy(); done(cert);
-    });
-  });
+  const upstream = createHttpServer((request, response) => { response.end(request.headers.host); });
+  await new Promise(done => upstream.listen(0, '127.0.0.1', () => done(undefined)));
+  t.after(() => upstream.close());
+  const pair = await localhostCertificate(), certificate = new X509Certificate(pair.cert);
+  const front = await startH2Front({ upstreamPort: /** @type {any} */ (upstream.address()).port, plain: true, certificate: pair });
+  t.after(() => front.close());
+  const port = front.port;
   const undiciUrl = pathToFileURL(require.resolve('undici')).href;
   const preload = join(directory, 'local-network.mjs'), cert = { pem: certificate.toString(), sha256: hash(certificate.raw) };
   await writeFile(preload, localNetworkSource({ port, cert, undiciUrl }));

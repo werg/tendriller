@@ -211,6 +211,8 @@ export type RuntimeConfiguration = {
    * pages and this page is not paranoid: what the page trades (the runtime shows a notice).
    */
   paranoia?: ParanoiaNotice;
+  /** The host's own name and its word for a page, when it is not called Tendriller. */
+  brand?: { readonly name: string; readonly page: string };
 } & (
   /** Decoded logical path of this document, independently of the publication's root entry. */
   { publication: PublicationManifest; documentPath: string }

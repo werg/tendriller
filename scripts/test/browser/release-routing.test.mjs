@@ -19,6 +19,8 @@ const bundle = async (contents, sourcefile) => (await build({ stdin: { contents,
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
 test.after(() => browser.close());
 
+/** An HTTP server on a free loopback port, which a browser treats as a secure origin. */
+
 // The private loader and the helpers it imports, as a page serves them
 const helper = name => readFile(new URL(`../../../docs/tutorial/shared/helpers/${name}`, import.meta.url), 'utf8');
 const loaderScripts = async () => ({
@@ -152,7 +154,7 @@ test('a participant routed to supervisor can explicitly open main and reload it'
   // A tracked private group can exist before its first readable release arrives.
   // Change it while the initial list is in flight, with no peer or polling tick.
   const reads = await page.evaluate(async () => {
-    const {waitForEncryptedPublication} = await import(('/loader.mjs'));
+    const {waitForEncryptedPublication} = await import(/** @type {string} */ ('/loader.mjs'));
     let notify, first, calls = 0;
     const listed = {default:{branches:{main:{current:{files:[]}}}}};
     const session = {
@@ -251,7 +253,7 @@ test('a private page holds a release switch until its newest private release is 
   });
   await page.goto('https://private-guard.test/');
   const steps = await page.evaluate(async () => {
-    const { guardPrivateSwitch, PRIVATE_RELEASE_PENDING } = await import(('/loader.mjs'));
+    const { guardPrivateSwitch, PRIVATE_RELEASE_PENDING } = await import(/** @type {string} */ ('/loader.mjs'));
     // The update controller's contract: a switch waits for every hold, then asks each before-reload handler
     const holds = new Set(); let handler; let reloads = 0;
     const attempt = async () => { if (holds.size === 0 && await handler({}) !== false) reloads++; };

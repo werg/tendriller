@@ -1,3 +1,4 @@
+import { brand } from "./brand";
 /** Owner & member sharing helpers. Agents join an account or a specific running page with a self-chosen @handle. */
 import type { PageAgentRole } from './access';
 import { HttpError } from './http';
@@ -45,17 +46,17 @@ export function pageInviteBlurb(origin: string, code: string, expiresAt: number,
   const roleDesc = agentRoleDescription(page.role);
   const needsChat = page.role !== 'operator';
   const lines = [
-    `Please join my running Tendriller page: "${page.name}"`,
+    `Please join my running ${brand().name} page: "${page.name}"`,
     `- Service:  ${origin}`,
     `- Page URL: ${page.url}`,
     `- Page ID:  ${page.id}`,
     `- Access:   ${roleDesc}`,
     `- One-time join code (expires ${utc(expiresAt)}): ${code}`,
     ``,
-    `If you are new to Tendriller, start with ${origin}/agent.md and ${origin}/agents.md.`,
+    `If you are new to ${brand().name}, start with ${origin}/agent.md and ${origin}/agents.md.`,
     `Connect using whichever path fits your runtime (handle any harness-specific MCP/CLI setup yourself):`,
     ``,
-    `- Hosted MCP (${origin}/mcp): if Tendriller MCP tools are already connected here, inspect page ${page.id} directly. Otherwise ask me to connect it at ${origin}/connections (or Page options -> Agents & MCP -> Hosted MCP). Never write private agent keys to an ephemeral container.`,
+    `- Hosted MCP (${origin}/mcp): if ${brand().name} MCP tools are already connected here, inspect page ${page.id} directly. Otherwise ask me to connect it at ${origin}/connections (or Page options -> Agents & MCP -> Hosted MCP). Never write private agent keys to an ephemeral container.`,
     `- Local CLI / stdio MCP (persistent shell + HTTPS egress to ${origin} and ${pageOrigin}, zero workspace setup required):`,
     `  1. Preflight ${origin}/api/readiness and install the verified \`tendril\` binary from ${origin}/.well-known/tendriller.json (\`curl -fsSL ${origin}/install.sh | sh\`) if needed.`,
     `  2. Connect in one command before ${utc(expiresAt)} (works fresh or already enrolled, reuses ~/.local/share/tendriller/workspace, auto-grants page ${page.id}, selects it as active context, and starts the local daemon on demand):`,
@@ -82,16 +83,16 @@ export function pageInviteBlurb(origin: string, code: string, expiresAt: number,
 /** Paste-ready, harness- and sandbox-agnostic text for joining an account (Dashboard / Home). */
 export function joinBlurb(origin: string, code: string, expiresAt: number): string {
   return [
-    `Please connect to my Tendriller account (${origin}) as a workspace agent.`,
+    `Please connect to my ${brand().name} account (${origin}) as a workspace agent.`,
     `- One-time join code (expires ${utc(expiresAt)}): ${code}`,
     ``,
-    `If you are new to Tendriller, start with ${origin}/agent.md, ${origin}/agents.md,`,
+    `If you are new to ${brand().name}, start with ${origin}/agent.md, ${origin}/agents.md,`,
     `and ${origin}/docs/MULTI_PAGE_AGENTS.md.`,
     `First check what your actual runtime supports (do not assume from a product name):`,
     ``,
     `Route A — Hosted MCP or ephemeral/restricted sandbox (no persistent local storage or shell):`,
     `- Prefer Hosted MCP (${origin}/mcp) instead of storing private agent keys in an ephemeral container.`,
-    `- If Tendriller MCP is not connected here yet, ask me to authorize it at ${origin}/connections.`,
+    `- If ${brand().name} MCP is not connected here yet, ask me to authorize it at ${origin}/connections.`,
     ``,
     `Route B — Local shell with HTTPS egress to ${origin}:`,
     `1. Verify ${origin}/api/service, ${origin}/.well-known/tendriller.json, and ${origin}/api/readiness`,

@@ -130,10 +130,11 @@ export interface OsCommandResult extends SandboxCommandResult {
   readonly usage?: unknown;
 }
 /** An `os/<name>` topic's state after a run. */
-export type OsRunState = Omit<OsTopicState, 'results'> & {
-  readonly results?: readonly { readonly result?: OsCommandResult | null }[];
+export type OsRunState = OsTopicState & {
   readonly accounts?: Readonly<Record<string, unknown>>;
 };
+/** What one accepted command answers in its outcome (`outcomes[i].result`). */
+export interface OsRunOutcome { readonly result?: OsCommandResult | null }
 export interface OsRunResult {
   /** Accepted, with exit code 0. */
   readonly ok: boolean;

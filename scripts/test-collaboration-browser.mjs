@@ -7,7 +7,7 @@ import {launchNetworkBrowser} from '../test/e2e/network-qualification/browser-la
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { createNodeLogServiceHandler } from '../server/node-service.mjs';
+import { createTestLogServiceHandler } from '../test/log-service.mjs';
 import { waitFor } from './harness/wait-for.mjs';
 
 const qualifyLifecycle = process.env.TENDRILLER_BROWSER_LIFECYCLE === '1';
@@ -28,7 +28,7 @@ await build({
 });
 
 // The page's log service, in memory for this run
-const logService = await createNodeLogServiceHandler();
+const logService = await createTestLogServiceHandler();
 const serviceKeyHex = logService.host.service.identity.publicKeyHex;
 const body = req => new Promise((done, fail) => { const parts = []; req.on('data', part => parts.push(part)); req.on('end', () => done(Buffer.concat(parts))); req.on('error', fail); });
 

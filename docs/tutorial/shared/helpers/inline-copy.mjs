@@ -247,6 +247,7 @@ export default applicationProgram;
 export function vfsCopyStorage(os, path = '/system/welcome-copy.json') {
   const filePath = String(path || '/system/welcome-copy.json');
   async function load() {
+    // A missing file reads as null. A failed read throws, or the next save would drop the other overrides.
     const text = await os.file(filePath).readText();
     if (!text) return {};
     try {

@@ -86,8 +86,8 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
           const cmd = updates[0]?.input?.command?.cmd ?? '';
           return {
             accepted: true,
-            outcomes: [{ outcome: 'accepted' }],
-            states: { 'os/desktop': { driveOutput: { commands: cmd.includes('>') ? [{ command: 'writeFile' }] : [] }, results: [{ result: { stdout: `ran:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared' } }] } },
+            outcomes: [{ outcome: 'accepted', result: { result: { stdout: `ran:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared' } } }],
+            states: { 'os/desktop': { driveOutput: { commands: cmd.includes('>') ? [{ command: 'writeFile' }] : [] } } },
           };
         },
         async close() {},
@@ -169,10 +169,9 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
       const mutates = cmd.includes('>');
       return {
         accepted: true,
-        outcomes: [{ outcome: 'accepted' }],
+        outcomes: [{ outcome: 'accepted', result: { result: { stdout: `sim:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared', reads: simReads } } }],
         states: {
           'os/desktop': {
-            results: [{ result: { stdout: `sim:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared', reads: simReads } }],
             driveOutput: { commands: mutates ? [{ command: 'writeFile', path: '/shared/out.txt' }] : [] },
           },
         },
@@ -317,11 +316,11 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
       if (topics.includes('sudo')) throw new Error('CROSS_DOMAIN_WRITE:os,sudo');
       return {
         accepted: true,
-        outcomes: updates.map(() => ({ outcome: 'accepted' })),
+        outcomes: updates.map((_update, i) => ({ outcome: 'accepted',
+          ...(i === 0 ? { result: { result: { stdout: 'hello\n', stderr: '', exitCode: 0, cwd: '/mnt/shared' } } } : {}) })),
         states: {
           'os/desktop': {
             accounts: { ada: {} },
-            results: [{ result: { stdout: 'hello\n', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }],
           },
         },
       };
@@ -351,8 +350,8 @@ test('a run or process write given an AbortSignal hands it to the preview and th
     },
     async simulate(submission) {
       seen.push(['simulate', submission.signal]);
-      return { accepted: true, outcomes: [{ outcome: 'accepted' }], states: { 'os/desktop': {
-        results: [{ result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }], driveOutput: { commands: [{ command: 'writeFile' }] } } } };
+      return { accepted: true, outcomes: [{ outcome: 'accepted', result: { result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } } }], states: { 'os/desktop': {
+        driveOutput: { commands: [{ command: 'writeFile' }] } } } };
     },
     async submit(submission) {
       seen.push(['submit', submission.signal]);

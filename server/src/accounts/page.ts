@@ -7,6 +7,7 @@ import { PAGE_KEY_RE, sha256Hex, TENDRIL_ID_RE } from "../ids";
 import { pageOriginForHost, pageOriginForLabel } from "../urls";
 import { isAllowedPageHost } from "../hostnames";
 import { serviceSession } from "./auth";
+import { LOGIN_PROVIDERS } from "./providers";
 import { authFormAction, configuredAuthProviders, pageSessionCookieHeader, readLastProvider, renderAuthControls } from "./local-auth";
 import { renderShell, servicePage } from "./ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
@@ -97,8 +98,19 @@ export function renderPageAuthPromptHtml(options: {
 }
 
 /** A browser claim must explain a capacity stop, rather than displaying an API error as a sign-in failure. */
-async function claimFailure(req: Request, env: Env, response: Response, accountId?: string | null): Promise<Response> {
-  if (!req.headers.get('Accept')?.includes('text/html') || ![413, 429].includes(response.status)) return response;
+async function claimFailure(req: Request, env: Env, response: Response, accountId?: string | null, returnTo?: string): Promise<Response> {
+  if (!req.headers.get('Accept')?.includes('text/html')) return response;
+  if (response.status === 403 && accountId && returnTo) {
+    const refused = await response.clone().json().catch(() => null) as { error?: { code?: string } } | null;
+    // A page prepared for an address, and a sign-in (Namlu) that has none: say what would work.
+    if (refused?.error?.code === 'wrong_owner' && !(await verifiedIdentities(env, accountId)).some(identity => identity.emails.length)) {
+      const back = encodeURIComponent(returnTo);
+      const links = (['github', 'google'] as const).filter(id => configuredAuthProviders(env)[id])
+        .map(id => `<a class="button" href="/auth/link/${id}?return_to=${back}">Link ${LOGIN_PROVIDERS[id].label}</a>`).join('');
+      return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page was prepared for an email address</h1><p class="lead">Your account has no email address. ${links ? 'Link a sign-in that has the invited address to claim the page.' : 'Ask whoever prepared it for an invitation link.'}</p><div class="actions">${links}<a class="button secondary" href="/dashboard">Go to My Home</a></div></section>`, 403);
+    }
+  }
+  if (![413, 429].includes(response.status)) return response;
   const body = await response.clone().json().catch(() => null) as { error?: { code?: string; limit?: number; message?: string; quota?: string; plan?: string } } | null;
   if (body?.error?.code !== 'quota' && body?.error?.code !== 'quota_exceeded') return response;
   const limit = body.error.limit;
@@ -326,7 +338,7 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ account_id: session.accountId, identities }),
     }));
-    if (!claim.ok) return claimFailure(req, env, claim, session.accountId);
+    if (!claim.ok) return claimFailure(req, env, claim, session.accountId, returnTo);
     return issuePageCode(env, id, key, session.accountId, "owner", customHost);
   }
   const identities = await verifiedIdentities(env, session.accountId);

@@ -1,3 +1,4 @@
+import { brand, brandImgSrc, configureBrand } from "./brand";
 import { reviewAction } from './agent-actions';
 import { releaseRoute } from './team-releases';
 import { enforcePreDoQuota, QUOTA_WARNING_HEADER } from './do-quotas';
@@ -19,7 +20,7 @@ import { handleTeamsApiRoute, registerOfficialTemplate, routeDirectoryUrl, route
 import { accountLanding } from "./accounts/access";
 import { resolvePersonalHome } from "./steward";
 import { routeAccountPagesApi } from "./accounts/pages-api";
-import { allocateFork, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
+import { allocateFork, appConfig, forkSourceName } from "./owner-pages";
 import { requireWritesOpen } from "./service-state";
 import { accountData } from "./accounts/data";
 import { reportPage } from "./abuse/report";
@@ -35,6 +36,7 @@ import { isTunnelPreviewHost, routeTunnelPreview } from "./tunnel-preview";
 import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
 import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
 import { passkeyBroker } from "./passkey-broker";
+import { NAMLU_CALLBACK_PATH, namluCallback } from "./namlu-callback";
 import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
 import { etagMatches } from "./immutable-cache";
@@ -232,10 +234,13 @@ async function publicDocText(env: Env, url: URL, path: string): Promise<string |
 }
 
 export async function route(req: Request, env: Env, context?: CacheContext): Promise<Response> {
+  configureBrand(env);
   const reqUrl = new URL(req.url);
   if (isTunnelPreviewHost(reqUrl, env)) {
     return routeTunnelPreview(req, reqUrl);
   }
+  // Ahead of host resolution: every page host answers it without a lookup.
+  if (reqUrl.pathname === NAMLU_CALLBACK_PATH) return namluCallback(req);
   const host = reqUrl.hostname.toLowerCase();
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
@@ -290,7 +295,7 @@ async function friendlyErrorPage(res: Response): Promise<Response> {
   const headers = new Headers(res.headers);
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Cache-Control", "no-store");
-  headers.set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.set("Content-Security-Policy", `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'${brandImgSrc()}; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`);
   headers.delete("Content-Length");
   return new Response(renderErrorPage(res.status, detail), { status: res.status, headers });
 }
@@ -317,12 +322,12 @@ async function routeInner(
   let pageHost: { id: string; customHost: string | null; hostKind: "custom_domain" | "subdomain" | "id" } | null = null;
   if (customDomain) {
     if (!customDomain.entitlementOk) {
-      return errorResponse(402, "plan_required", "This custom domain is paused because the account is no longer on the Team plan. Open the page from your Tendriller dashboard.");
+      return errorResponse(402, "plan_required", `This custom domain is paused because the account is no longer on the Team plan. Open the page from your ${brand().name} dashboard.`);
     }
     pageHost = { id: customDomain.record.tendril_id, customHost: customDomain.record.hostname, hostKind: "custom_domain" };
   } else if (customSubdomain) {
     if (!customSubdomain.entitlementOk) {
-      return errorResponse(402, "plan_required", "This named subdomain is paused because the account is no longer on a paid plan. Open the page from your Tendriller dashboard.");
+      return errorResponse(402, "plan_required", `This named subdomain is paused because the account is no longer on a paid plan. Open the page from your ${brand().name} dashboard.`);
     }
     pageHost = { id: customSubdomain.record.tendril_id, customHost: customSubdomain.host, hostKind: "subdomain" };
   } else if (onPagesDomain) {
@@ -615,7 +620,7 @@ async function routeInner(
     const fromId = url.searchParams.get("from") ?? "";
     if (!TENDRIL_ID_RE.test(fromId)) return errorResponse(400, "invalid_fork_source", "Expected ?from=<12-char page id>.");
     if (req.method === "POST" && req.headers.get("Origin") !== url.origin) {
-      return errorResponse(403, "bad_origin", "Request must originate from the Tendriller service");
+      return errorResponse(403, "bad_origin", `Request must originate from the ${brand().name} service`);
     }
     const session = env.ACCOUNTS ? await serviceSession(req, env).catch(() => null) : null;
     if (!session) {
@@ -624,22 +629,22 @@ async function routeInner(
     }
     if (session.suspendedAt) return errorResponse(403, "suspended", "Account access is limited to notices and appeals");
     const queryName = url.searchParams.get("name")?.trim() || undefined;
-    let lifetime: ForkLifetime;
-    try { lifetime = forkLifetime(url.searchParams.get("lifetime")); } catch (error) { return toErrorResponse(error); }
-    const ephemeral = lifetime === "ephemeral";
+    // `mode=use`: a page that builds on this one ("Use this app"); any other link copies it
+    const using = url.searchParams.get("mode") === "use";
+    let config: string | undefined;
+    try { config = using ? appConfig(url.searchParams.get("config")) : undefined; } catch (error) { return toErrorResponse(error); }
     if (req.method === "GET") {
       let sourceName: string;
       try { sourceName = await forkSourceName(env, session.accountId, fromId); }
       catch (error) { return toErrorResponse(error); }
       const action = escapeHtml('/fork' + url.search);
-      const heading = ephemeral ? 'Start a 24-hour Tendril' : 'Create a Tendril copy';
-      const lead = ephemeral
-        ? `Try <strong>${escapeHtml(sourceName)}</strong> in your own private Tendril for 24 hours. Keep it any time if you want it to stay.`
+      const heading = using ? 'Use this app' : 'Create a Tendril copy';
+      const lead = using
+        ? `Open <strong>${escapeHtml(sourceName)}</strong> in a new private page in your account. Your page runs this app’s code and rules, and holds only what you change; you decide when to take new versions.`
         : `Copy <strong>${escapeHtml(sourceName)}</strong> into a new private page in your account. Only the published app is copied — never anyone else’s private data.`;
-      const body = `<section class="card stack-sm"><span class="eyebrow">Fork</span><h1>${heading}</h1><p class="lead">${lead}</p>
+      const body = `<section class="card stack-sm"><span class="eyebrow">${using ? 'App' : 'Fork'}</span><h1>${heading}</h1><p class="lead">${lead}</p>
         <form method="post" action="${action}" class="stack-sm">
-          <div class="field"><label class="field-label" for="fork-name">Page name (optional)</label><input id="fork-name" name="name" maxlength="80" value="${escapeHtml(queryName ?? "")}" placeholder="${escapeHtml(`${sourceName} copy`)}"></div>
-          <label class="check-item"><input type="checkbox" name="lifetime" value="ephemeral"${ephemeral ? " checked" : ""}><span class="check-copy"><span class="check-title">Temporary 24-hour tryout</span><span class="check-desc">Automatically removed after 24 hours unless you click Keep.</span></span></label>
+          <div class="field"><label class="field-label" for="fork-name">Page name (optional)</label><input id="fork-name" name="name" maxlength="80" value="${escapeHtml(queryName ?? "")}" placeholder="${escapeHtml(using ? sourceName : `${sourceName} copy`)}"></div>
           <div class="actions"><button type="submit">${heading}</button><a class="button secondary" href="/dashboard">Cancel</a></div>
         </form></section>`;
       return servicePage(heading, body, "", 200, { formAction: authFormAction(env) });
@@ -647,16 +652,13 @@ async function routeInner(
     try {
       await requireWritesOpen(env);
       let name = queryName;
-      let effectiveLifetime = lifetime;
       const ct = req.headers.get("Content-Type") ?? "";
       if (ct.startsWith("application/x-www-form-urlencoded")) {
         const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
         const formName = form.get("name")?.trim();
         if (formName) name = formName;
-        if (form.has("lifetime")) effectiveLifetime = forkLifetime(form.get("lifetime"));
-        else if (form.has("name")) effectiveLifetime = "ad_hoc";
       }
-      const created = await allocateFork(env, fromId, { accountId: session.accountId, name, lifetime: effectiveLifetime });
+      const created = await allocateFork(env, fromId, { accountId: session.accountId, name, ...(using ? { use: { ...(config !== undefined ? { config } : {}) } } : {}) });
       return new Response(null, { status: 303, headers: { Location: created.open_url ?? created.page_url, "Cache-Control": "no-store" } });
     } catch (error) {
       return toErrorResponse(error);
@@ -874,6 +876,9 @@ async function routeInner(
     return response;
   }
   if (path === "/contract/v3.json") return json(schemaDocument);
+  // The operator's own terms and privacy policy, so every link to these paths reaches them.
+  const policy = path === "/terms" ? brand().terms : path === "/privacy" ? brand().privacy : null;
+  if (policy) return Response.redirect(policy, 302);
   if (["/terms", "/privacy", "/acceptable-use", "/copyright", "/law-enforcement"].includes(path)) {
     const raw = await asset(env, url, `/legal${path}.html`, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
     if (!raw.ok) return raw;

@@ -3,7 +3,7 @@ import { validOptionalEmail } from './tendril';
 import type { PagePrincipal } from './access';
 import { AGENT_SCOPES, currentPrincipal, localAgentGrant, roleForAgentGrant, scopesForAgentRole } from './access';
 import { addActivity } from './activity';
-import { brandMark } from './brand';
+import { brand, brandAssets, brandImgSrc, brandMark } from './brand';
 import { renderQrSvg } from './qr';
 import { defaultBranchOf } from './branch-delivery';
 import { listVersions, pointers, servedVersion } from './files';
@@ -65,8 +65,8 @@ export function renderPageDeletedHtml(options: { base: string; dashboardUrl: str
   const c = (k: string, t: string) => copyAttrs(k, t, editable);
   return renderShell({
     title: 'Page deleted',
-    brand: brandMark(options.base + '_tendril/brand/', options.dashboardUrl),
-    brandBase: options.base + '_tendril/brand/',
+    brand: brandMark(brandAssets(options.base), options.dashboardUrl),
+    brandBase: brandAssets(options.base),
     nav: `<a class="nav-link" href="${options.dashboardUrl}">Dashboard</a>`,
     footer: '',
     themeToggle: editable,
@@ -260,7 +260,7 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     nav: `<nav>${view.owner ? `<a class="nav-link" href="#add">${icon('user-plus')} Add people</a>` : ''}<a class="nav-link" href="${text(view.base)}">Return to page</a></nav>`,
     themeToggle: editable,
     body: `<div class="page-head"><div class="page-head-row"><div style="display:flex;gap:.9rem;align-items:center">${pageAvatar}<div><span class="eyebrow"${c('pageManage.eyebrow', pm.eyebrow)}>${txt(pm.eyebrow)}</span><h1 style="margin:0">${pageName}</h1>${facts}</div></div><span class="badge${view.owner ? ' ok' : ''}">${text(view.role.charAt(0).toUpperCase() + view.role.slice(1))} access</span></div></div>${view.message ? `<p class="notice" role="status">${icon('check')}<span>${text(view.message)}</span></p>` : ''}${view.owner ? ownerSections : `<section class="card"><p${c('pageManage.nonOwnerNotice', pm.nonOwnerNotice)}>${txt(pm.nonOwnerNotice)}</p></section>`}`,
-    footer: `<span>Tendriller</span><span class="foot-links"><a href="${text(view.publicBase + '/dashboard')}">Account dashboard</a><a href="${text(view.base + '_tendril/report')}">Report this page</a></span>`,
+    footer: `<span>${brand().name}</span><span class="foot-links"><a href="${text(view.publicBase + '/dashboard')}">Account dashboard</a><a href="${text(view.base + '_tendril/report')}">Report this page</a></span>`,
   });
 }
 
@@ -295,7 +295,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       const scopes = scopesForAgentRole(requestedRole);
       const role = roleForAgentGrant(scopes, 'owner');
       await commit(() => {});
-      const pageName = t.db.get('name', 'Tendril');
+      const pageName = t.db.get('name', brand().page);
       const pageUrl = t.barePageUrl();
       const created = await createJoinCode(t.env, principal.accountId!, {
         page: { id: t.tid, name: pageName, url: pageUrl, role, scopes, sponsored: false },
@@ -353,7 +353,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       await t.destroy();
       const deletedHtml = renderPageDeletedHtml({ base, dashboardUrl });
       return new Response(deletedHtml,
-        { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'" } });
+        { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': `default-src 'none'; img-src 'self'${brandImgSrc()}; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'` } });
     } else if (action === 'create-link') {
       const role = form.get('role');
       if (role !== 'guest' && role !== 'display') throw new HttpError(400, 'bad_request', 'Choose a guest invite or page-only link');
@@ -419,7 +419,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
   } else if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method_not_allowed');
 
   const current = pointers(t).current ?? 0;
-  const rawName = t.db.get('name', 'Tendril');
+  const rawName = t.db.get('name', brand().page);
   const roster = owner ? pageAgents(t) : { primary_agent_id: null, agents: [] };
   const rosterAgents = roster.agents.map(entry => {
     const grant = entry.kind === 'workspace' ? localAgentGrant(t, entry.id) : null;
@@ -537,6 +537,6 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
   return new Response(req.method === 'HEAD' ? null : html, { headers: {
     // Keep Origin on same-origin navigation POSTs for the management forms.
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin',
-    'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy': `default-src 'none'; img-src 'self'${brandImgSrc()}; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
   } });
 }

@@ -166,9 +166,23 @@ async function pageSourceForDir(root, slug, dir) {
  */
 /**
  * @param {Workspace} workspace @param {string} slug @param {PageContext} context
+ * @param {{ files?: BuildFiles, repo?: SourceRepo | null, signal?: AbortSignal }} [options]
  * @returns {Promise<BuildPlan>}
  */
-async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.root, 'pages', slug)) {
+async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.root, 'pages', slug), { files, repo, signal } = {}) {
+  // A page that builds on others is built from the folder that composes them (`composed`)
+  const { composeWorkspacePage } = await import('./source-layers.mjs');
+  const composed = await composeWorkspacePage(workspace, slug, pageDir, { files, repo, signal });
+  if (!composed) return folderBuildPlan(workspace, slug, context, pageDir);
+  const plan = await folderBuildPlan(workspace, slug, context, composed.directory);
+  return { ...plan, composed, ownDir: pageDir, ...(plan.collect ? { collect: { ...plan.collect, confined: true } } : {}) };
+}
+
+/**
+ * @param {Workspace} workspace @param {string} slug @param {PageContext} context @param {string} pageDir
+ * @returns {Promise<BuildPlan>}
+ */
+async function folderBuildPlan(workspace, slug, context, pageDir) {
   const source = await pageSourceForDir(workspace.root, slug, pageDir);
   const buildScript = join(source.directory, 'build.mjs');
   if (existsSync(buildScript)) {
@@ -186,7 +200,7 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
   }
   const rawParams = (source.instance ? source.instance.params : source.params) ?? {};
   const manifestUpstream = source.manifest?.upstream ?? source.template?.manifest?.upstream ?? null;
-  const params = manifestUpstream && !rawParams.upstream ? { ...rawParams, upstream: manifestUpstream } : rawParams;
+  const params = manifestUpstream && !Array.isArray(manifestUpstream) && !rawParams.upstream ? { ...rawParams, upstream: manifestUpstream } : rawParams;
   const template = source.instance && source.template ? { name: source.template.name, version: source.template.version } : source.origin;
   const manifestWorkerConfig = source.manifest?.worker && typeof source.manifest.worker === 'object' && !Array.isArray(source.manifest.worker)
     ? { ...source.manifest.worker }
@@ -400,6 +414,10 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
       ...(resolvedSandbox && typeof resolvedSandbox === 'object' ? { sandbox: resolvedSandbox } : {}),
     };
     return traceSpan('init:template-setup', () => setup.initializePage(page, setupOptions, publication));
+  }
+  if (!domain && Array.isArray(manifest?.upstream)) {
+    // An upstream's modules run in the page, never in this process
+    throw failure('page_init_upstream', `pages/${slug} takes its app from another page. Publish it (\`tendril page publish ${slug} --bootstrap\`) and open it in the owner's browser once to create its log.`);
   }
   if (!domain) {
     throw failure('page_init_missing', `pages/${slug} needs setup.mjs or domain.mjs to initialize.`);
@@ -820,6 +838,10 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
     branch,
     derivation,
     runtime: inLog ? 'tendriller-page-build/v3-wasm' : 'tendriller-private-page-build/v1',
+  }).catch(async (/** @type {Error & { code?: string }} */ error) => {
+    if (error?.code !== 'private_release_group_not_held') throw error;
+    const { askToJoinGroup } = await import('./page-groups.mjs');
+    throw await askToJoinGroup(workspace, page.page.slug, session, group, error);
   });
   if (!paranoid) await checkpointSessionIfDue(session).catch(() => {});
   return { ...published, build: { mode: 'encrypted-two-layer', engine: built.receipt.engine, inLog, authority: built.receipt.authority, group, branch, paranoid, publicShellUpdated: publishPublicShell } };
@@ -848,7 +870,8 @@ async function scratchCas() {
  */
 export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal }) {
   const context = await workspace.pageContext(slug, { signal });
-  const plan = await pageBuildPlan(workspace, slug, context, pageDir);
+  const plan = /** @type {any} */ (await pageBuildPlan(workspace, slug, context, pageDir, { files: commitFiles, repo, signal }));
+  if (plan.composed) commitFiles = plan.composed.files;
   const target = publicationTarget(plan, { branch, group, mode: publicationMode });
   if (plan.mode !== 'external') {
     const privacy = await readSessionPrivacyMeta(session);
@@ -1072,8 +1095,9 @@ async function publishBuildPlan(workspace, slug, page, plan, {
     const privacy = standard ? null : await readSessionPrivacyMeta(session);
     // Auto-seed `/src` into the page's `source` topic on first publish (when `source` has 0 commits)
     // so Chronolog OS `/src` immediately mirrors the live page files out of the box.
-    if (plan.source?.directory && existsSync(plan.source.directory)) {
-      await traceSpan('source:seed', () => seedInitialSourceRepo(session, plan.source.directory)).catch(() => {});
+    const ownDir = plan.ownDir ?? plan.source?.directory;
+    if (ownDir && existsSync(ownDir)) {
+      await traceSpan('source:seed', () => seedInitialSourceRepo(session, ownDir)).catch(() => {});
     }
     if (standard || !needsPrivateRelease(plan, target, /** @type {PrivacyMeta} read unless standard */ (privacy))) {
       const result = await publishStandard(session);

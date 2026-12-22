@@ -263,12 +263,12 @@ export async function getTeamDetail(env: Env, accountId: string, slug: string) {
   const origin = publicBase(env);
   const [membersRes, routesRes, pagesRes] = await Promise.all([
     env.ACCOUNTS.prepare(
-      `SELECT tm.account_id, tm.role, tm.home_log_id, tm.joined_at, tm.expires_at, a.email
+      `SELECT tm.account_id, tm.role, tm.home_log_id, tm.joined_at, tm.expires_at, a.email, a.display_name AS name
        FROM team_members tm
        JOIN accounts a ON a.id = tm.account_id
        WHERE tm.team_id = ? AND (tm.expires_at IS NULL OR tm.expires_at > ?)
        ORDER BY tm.joined_at ASC`,
-    ).bind(team.id, now).all<{ account_id: string; role: TeamRole; home_log_id: string | null; joined_at: number; expires_at: number | null; email: string | null }>(),
+    ).bind(team.id, now).all<{ account_id: string; role: TeamRole; home_log_id: string | null; joined_at: number; expires_at: number | null; email: string | null; name: string | null }>(),
     env.ACCOUNTS.prepare(
       `SELECT r.path, r.tendril_id, r.kind, r.updated_at, p.name, s.subdomain
        FROM team_routes r
@@ -597,7 +597,7 @@ export async function acceptTeamInvite(env: Env, accountId: string, accountEmail
     ).bind(accountId).all<{ email: string }>().catch(() => ({ results: [] }));
     for (const r of idEmails.results ?? []) emails.add(r.email);
     if (!emails.has(row.expected_email.toLowerCase())) {
-      throw new HttpError(403, 'wrong_invite_email', `This invitation is restricted to ${row.expected_email}. Sign in with that email address to join.`);
+      throw new HttpError(403, 'wrong_invite_email', `This invitation is restricted to ${row.expected_email}. ${emails.size ? 'Sign in with that email address to join.' : 'Your account has no email address: link a sign-in that has this one.'}`);
     }
   }
   // D1 batches are transactions: membership and consumption either both commit or

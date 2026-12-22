@@ -360,18 +360,19 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
      */
     async run(cmd, { mode = 'commit', env = {}, cwd = '/mnt/shared' } = {}) {
       const updates = [
-        { topic: osTopic, command: 'run', input: { command: 'run', arguments: { cmd, cwd, env } } },
+        { topic: osTopic, command: 'run', input: { command: { cmd, cwd, ...(Object.keys(env).length ? { env } : {}) } } },
         { topic: vfsTopic, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: osTopic } } },
       ];
       const res = mode === 'ephemeral'
         ? await branch.simulate({ updates })
         : await branch.submit({ updates });
-      const row = res?.states?.[osTopic]?.results?.at?.(-1);
-      const r = row?.result ?? {};
+      const r = res?.outcomes?.[0]?.result?.result ?? {}; // the run answers with its result
+      const refused = res?.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? null;
       return {
+        ok: refused === null && r.exitCode === 0,
         stdout: String(r.stdout ?? ''),
-        stderr: String(r.stderr ?? ''),
-        exitCode: Number.isInteger(r.exitCode) ? r.exitCode : (res?.accepted === false ? 1 : 0),
+        stderr: String(r.stderr ?? refused ?? ''),
+        exitCode: Number.isInteger(r.exitCode) ? r.exitCode : 1,
         cwd: r.cwd ?? cwd,
       };
     },

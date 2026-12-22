@@ -65,6 +65,8 @@ export function mountSharedRooms({
   /** @type {HTMLInputElement} */
   let visClosedRadio;
   let loading = false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let expiryTimer;
 
   function ensureDialog() {
     if (dialog) return dialog;
@@ -397,8 +399,10 @@ export function mountSharedRooms({
 
   function renderRooms(/** @type {DirectoryRoom[]} */ forks) {
     if (!listEl) return;
+    clearTimeout(expiryTimer);
+    const expired = f => typeof f.expiresAt === 'number' && f.expiresAt <= Date.now();
     const publicRooms = (Array.isArray(forks) ? forks : [])
-      .filter(f => f && f.publicRead !== false && f.visibility !== 'closed')
+      .filter(f => f && f.publicRead !== false && f.visibility !== 'closed' && !expired(f))
       .sort((a, b) => (b.participants ?? 0) - (a.participants ?? 0) || (b.updatedAt ?? b.announcedAt ?? 0) - (a.updatedAt ?? a.announcedAt ?? 0));
     statusEl.textContent = publicRooms.length
       ? `${publicRooms.length} open VM${publicRooms.length === 1 ? '' : 's'}`
@@ -453,6 +457,9 @@ export function mountSharedRooms({
       return card;
     });
     listEl.replaceChildren(...cards);
+    // A list left open drops each VM when its time is up
+    const nextExpiry = Math.min(...publicRooms.map(f => f.expiresAt ?? Infinity));
+    if (Number.isFinite(nextExpiry)) expiryTimer = setTimeout(() => renderRooms(forks), Math.min(nextExpiry - Date.now() + 50, 2 ** 31 - 1));
   }
 
   async function refreshList() {

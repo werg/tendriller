@@ -77,7 +77,7 @@ cold-start gates alongside the exact source and archive evidence.
 
 ## Stage the host
 
-Build and deploy the selected core commit to fresh staging storage. Run `node scripts/check-deployment.mjs https://staging.tendriller.dev`; it checks a real Durable Object read as well as public endpoints. Then exercise OAuth return, owner claim, a signed page publication, page reload, and an independent agent/browser exchange. Keep creation paused if the shared Durable Object quota or a required check fails. `STAGING_READY` and `STAGING_STORAGE_SCHEMA` must describe the actual staging deployment before CI may deploy it automatically.
+Build and deploy the selected core commit to staging, which upgrades the storage staging already holds ([storage upgrades](OPERATIONS.md#storage-upgrades)). Run `node scripts/check-deployment.mjs https://staging.tendriller.dev`; it checks a real Durable Object read as well as public endpoints. Then exercise OAuth return, owner claim, a signed page publication, page reload, and an independent agent/browser exchange. Keep creation paused if the shared Durable Object quota or a required check fails. `STAGING_READY` and `STAGING_STORAGE_SCHEMA` must describe the actual staging deployment before CI may deploy it automatically.
 
 The automatic staging and production jobs take source, composition, release,
 runtime, engine and starter identities from the public-artifacts job. Before

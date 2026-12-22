@@ -1,0 +1,642 @@
+// The pages a page's source builds on: fetching, keeping, updating (docs/SELF_HOSTED_SOURCE.md
+// "Building on other pages"). What a layer may contribute is contract/source-layers.mjs.
+//
+// - A pin is one Git commit of a public page. It is fetched by hash alone: the raw commit object
+//   (`GET _tendril/log/source-commit`, checked against the pin's SHA-1), then the trees and files it
+//   names from the page's public content (checked against the pin's SHA-256 tree hash, then object by
+//   object against Git's SHA-1s). No log is opened for it.
+// - The page keeps its own copy of every pin, in its own repository under `refs/notes/upstreams/<pin>`:
+//   on a private page encrypted like all its content. Builds read only these copies.
+// - Moving a pin asks the upstream's log itself, opened from its newest checkpoint and verified against
+//   the log id the entry names (`openUpstream`). The address is a hint; the log id is the identity.
+import { composeLayers, changedRules, normalizeUpstreamAddress, parseManifest, planLayerUpdate, layersUnder, upstreamLayers, INHERITABLE_FIELDS, UPSTREAM_LIMITS } from './source-layers.mjs';
+import { PAGE_MANIFEST_FILE, PAGE_MANIFEST_FORMAT, SOURCE_BINDING, SOURCE_TOPIC, SOURCE_TREE_FORMAT, base64ToBytes, bytesToBase64, createSourceRepo, encodeGitTree, gitObjectSha,
+  parseGitCommit, sourcePathPolicy } from './source.mjs';
+
+export { composeLayers, hasConflictMarkers, mergeText, upstreamLayers, UPSTREAM_DIR, UPSTREAM_LIMITS } from './source-layers.mjs';
+
+/** Where a page keeps its copies: `refs/notes/` is outside the refs a Git clone fetches. */
+export const UPSTREAM_COPY_REFS = 'refs/notes/upstreams/';
+/** The longest `config` value a "use this app" link passes into the new page. */
+export const MAX_APP_CONFIG = 2048;
+
+const HEX64 = /^[0-9a-f]{64}$/u, HEX40 = /^[0-9a-f]{40}$/u;
+const TREE_MODE = '40000', GITLINK_MODE = '160000', LINK_MODE = '120000';
+const FILE_MODES = new Set(['100644', '100755', '100664', LINK_MODE]);
+const COPY_AUTHOR = Object.freeze({ name: 'Tendriller', email: 'upstream@tendriller.local', timestampSec: 0, tzOffset: '+0000' });
+const COPY_FIELD = /^upstream-(commit|tree|raw) (\S+)$/gmu;
+/** Commits walked to tell a newer version from an older or an unrelated one. */
+const MAX_HISTORY = 20_000;
+
+const encoder = new TextEncoder(), decoder = new TextDecoder();
+const failure = (code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+const short = sha => sha.slice(0, 12);
+
+// ---- copies kept by the page -------------------------------------------------------------------
+
+/** The upstream commit a stored copy carries: `{ pin, tree, raw }`, or null when `raw` is no such copy. */
+export function upstreamCopyOf(copyRaw) {
+  const fields = Object.fromEntries([...parseGitCommit(copyRaw).message.matchAll(COPY_FIELD)].map(([, key, value]) => [key, value]));
+  if (!HEX40.test(fields.commit ?? '') || !fields.tree || !fields.raw) return null;
+  const raw = base64ToBytes(fields.raw);
+  return gitObjectSha('commit', raw) === fields.commit ? { pin: fields.commit, tree: fields.tree, raw } : null;
+}
+
+/** The commit a page's copy is stored as: no parents, the upstream's exact Git tree, its commit object in the message. */
+function copyCommit({ pin, tree, raw, treeSha }) {
+  const who = `${COPY_AUTHOR.name} <${COPY_AUTHOR.email}> ${COPY_AUTHOR.timestampSec} ${COPY_AUTHOR.tzOffset}`;
+  return encoder.encode(`tree ${treeSha}\nauthor ${who}\ncommitter ${who}\n\nCopy of an upstream page's source\n\nupstream-commit ${pin}\nupstream-tree ${tree}\nupstream-raw ${bytesToBase64(raw)}\n`);
+}
+
+const copyRef = pin => UPSTREAM_COPY_REFS + pin;
+
+/** The files of a pin from the page's own copy (`Map<path, { mode, bytes }>`), checked down to the pin. */
+export async function readUpstreamCopy(repo, entry) {
+  const sha = await repo.resolve(copyRef(entry.pin), { peel: true });
+  if (!sha) {
+    throw failure('upstream_copy_missing', `This page has no copy of ${entry.from} at ${short(entry.pin)}. Run \`tendril source update\` (source_upstream_update) to fetch the pinned version.`, { pin: entry.pin, from: entry.from });
+  }
+  const { commit, files } = await repo.readAllFiles(sha);
+  const copy = upstreamCopyOf(commit.raw);
+  if (copy?.pin !== entry.pin || copy.tree !== entry.tree || parseGitCommit(copy.raw).treeSha !== commit.treeSha) {
+    throw failure('upstream_copy_invalid', `This page's copy of ${entry.from} is not the version its tendril.json pins (${short(entry.pin)}).`, { pin: entry.pin, from: entry.from });
+  }
+  return files;
+}
+
+/** Copies read once per operation; `extra` holds pins fetched but not stored yet. */
+function copyLoader(repo, extra = new Map()) {
+  const read = new Map();
+  return entry => {
+    const fetched = extra.get(entry.pin);
+    if (fetched) {
+      if (fetched.tree !== entry.tree) throw failure('upstream_tree_mismatch', `Two upstreams pin ${short(entry.pin)} with different trees.`);
+      return fetched.files;
+    }
+    const key = `${entry.pin}/${entry.tree}`;
+    if (!read.has(key)) read.set(key, readUpstreamCopy(repo, entry));
+    return read.get(key);
+  };
+}
+
+/**
+ * What a build of `ref` reads: `{ commit, files, manifest, layers }`. Like `repo.readAllFiles(ref)`
+ * for a page that builds on nothing; otherwise its files over its copies of the pinned upstreams.
+ */
+export async function readBuildFiles(repo, ref) {
+  const { commit, files } = await repo.readAllFiles(ref);
+  return { commit, ...await composeLayers(files, copyLoader(repo)) };
+}
+
+/** As `readBuildFiles`, for files that are not committed (a working folder): `files` over `repo`'s copies. */
+export const composeBuildFiles = (repo, files) => composeLayers(files, copyLoader(repo));
+
+/**
+ * `sourceFiles` (`{ path: bytes | text }`) as a build reads them: over the session's copies when their
+ * tendril.json lists upstreams, else as they are. Null for null, unless `head`: then the committed
+ * files of a page that builds on others.
+ */
+export async function composeSessionFiles(session, sourceFiles, { head = false } = {}) {
+  const asBytes = value => (typeof value === 'string' ? encoder.encode(value) : value);
+  let own = sourceFiles && Object.keys(sourceFiles).length ? sourceFiles : null;
+  if (!own && !head) return sourceFiles;
+  if (own ? !listsUpstreams(asBytes(own[PAGE_MANIFEST_FILE])) : typeof session?.extensions?.call !== 'function' || typeof session.content?.get !== 'function') return sourceFiles;
+  const repo = createSourceRepo(session);
+  if (!own) {
+    const manifest = await repo.read(null, PAGE_MANIFEST_FILE).catch(() => null);
+    if (!manifest || !listsUpstreams(manifest.bytes)) return sourceFiles;
+    own = Object.fromEntries([...(await repo.readAllFiles()).files].map(([path, file]) => [path, file.bytes]));
+  }
+  const { files } = await composeBuildFiles(repo, new Map(Object.entries(own).map(([path, value]) => [path, { mode: '100644', bytes: asBytes(value) }])));
+  return Object.fromEntries([...files].map(([path, file]) => [path, file.bytes]));
+}
+
+function listsUpstreams(bytes) {
+  try { return Array.isArray(JSON.parse(decoder.decode(bytes)).upstream); } catch { return false; }
+}
+
+/**
+ * The upstreams' files as they lie beneath the page's own, which is what a page copies to change one:
+ * `{ commitSha, files: [{ path, size, overridden? }] }`, or with `path` that file's
+ * `{ commitSha, path, bytes, overridden }`.
+ */
+export async function readUpstreamFiles(repo, { ref, path } = /** @type {any} */ ({})) {
+  const { head, own, manifest } = await pageState(repo, ref);
+  const { files } = await layersUnder(manifest, copyLoader(repo));
+  if (path === undefined) return { commitSha: head, files: [...files].map(([name, file]) => ({ path: name, size: file.bytes.byteLength, ...(own.has(name) ? { overridden: true } : {}) })).sort((a, b) => (a.path < b.path ? -1 : 1)) };
+  const file = files.get(path);
+  if (!file) throw failure('source_path_not_found', `No upstream has ${path}.`);
+  return { commitSha: head, path, bytes: file.bytes, overridden: own.has(path) };
+}
+
+// ---- fetching a pin ----------------------------------------------------------------------------
+
+const readBounded = async (response, limit) => {
+  const text = await response.text();
+  if (text.length > limit) throw failure('upstream_limit', 'The upstream answered with more than a Git commit takes.');
+  return text;
+};
+
+/** The log a page address serves (`null`: none), as the page says. */
+async function servedLog(from, { fetch: doFetch = globalThis.fetch, signal } = /** @type {any} */ ({})) {
+  let response;
+  try { response = await doFetch(new URL('_tendril/log/page', from).href, { headers: { accept: 'application/json' }, credentials: 'omit', cache: 'no-store', signal }); }
+  catch (error) { throw failure('upstream_unreachable', `${from} did not answer: ${error?.message ?? error}`, { cause: error }); }
+  if (response.status === 401 || response.status === 403) throw failure('upstream_private', `${from} is not a public page.`);
+  if (!response.ok) throw failure('upstream_unreachable', `${from} did not answer for its page log (${response.status}).`);
+  let body;
+  try { body = JSON.parse(await response.text()); } catch { throw failure('upstream_unreachable', `${from} is not a Tendriller page.`); }
+  return HEX64.test(body?.logId ?? '') ? body.logId : null;
+}
+
+function checkIdentity(from, log, served) {
+  if (served === log) return;
+  throw failure('upstream_log_changed', served
+    ? `${from} now serves another page (log ${short(served)}, not ${short(log)}). If the page moved, give its new address; to build on this one instead, remove the upstream and add it.`
+    : `${from} has no page log.`, { from, log, served });
+}
+
+/** The raw Git commit `pin`, asked of the page that has it by its SHA, without its log; null when the host cannot say. */
+async function fetchRawCommit({ from, log }, pin, { fetch: doFetch = globalThis.fetch, signal } = /** @type {any} */ ({})) {
+  const url = new URL('_tendril/log/source-commit', from);
+  url.searchParams.set('sha', pin);
+  for (let attempt = 0; attempt < 32; attempt++) {
+    let response;
+    try { response = await doFetch(url.href, { headers: { accept: 'application/json' }, credentials: 'omit', signal }); }
+    catch (error) { throw failure('upstream_unreachable', `${from} did not answer: ${error?.message ?? error}`, { cause: error }); }
+    // 202: the host is still reading its log for commits, and goes on with each request
+    if (response.status === 202) { await response.body?.cancel(); continue; }
+    if (!response.ok) { await response.body?.cancel(); return null; }
+    let body;
+    try { body = JSON.parse(await readBounded(response, UPSTREAM_LIMITS.commitBytes * 2)); }
+    catch (error) { if (error.code) throw error; return null; }
+    checkIdentity(from, log, body?.logId ?? null);
+    return typeof body.raw === 'string' ? base64ToBytes(body.raw) : null;
+  }
+  return null;
+}
+
+function checkCommit(raw, pin) {
+  if (raw.byteLength > UPSTREAM_LIMITS.commitBytes) throw failure('upstream_limit', 'The upstream\'s commit object is too large.');
+  if (gitObjectSha('commit', raw) !== pin) throw failure('upstream_commit_mismatch', `The upstream sent a commit that is not ${short(pin)}.`, { pin });
+  return parseGitCommit(raw);
+}
+
+/**
+ * Fetch one pinned commit of a public page: `{ pin, tree, raw, treeSha, trees, blobs, files }`. Each
+ * content node is checked by its SHA-256, each Git object by its SHA-1, and the root by both.
+ * `raw` spares the commit request; `provider` is a page that keeps a copy of the pin (an upstream's
+ * own upstream), asked when its own page is gone.
+ */
+export async function fetchPinnedSource({ from, log, pin, tree }, { raw: givenRaw = null, budget = { nodes: 0, bytes: 0 }, ...options } = /** @type {any} */ ({})) {
+  const [{ connectLogService }, { ContentAddressedStore, MemoryBytesStore, readBlobDag }] = await Promise.all([loadLogService(), import('@chronolog/peer-session/kernel')]);
+  const doFetch = options.fetch ?? globalThis.fetch;
+  let raw = givenRaw ?? await fetchRawCommit({ from, log }, pin, options);
+  if (!raw) {
+    // The host pruned the commit behind a checkpoint, or is older: its log has it
+    checkIdentity(from, log, await servedLog(from, options));
+    const opened = await openUpstream({ from, log }, options);
+    try { raw = (await opened.repo.getCommit(pin))?.raw ?? null; } finally { await opened.close(); }
+  }
+  if (!raw) throw failure('upstream_commit_missing', `${from} has no commit ${short(pin)}.`, { pin });
+  const commit = checkCommit(raw, pin);
+
+  const host = connectLogService(new URL('_tendril/log', from).href, { fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit' }), signals: false });
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const seen = new Set();
+  /** Fetch the public nodes of `roots` and all they link to. */
+  const pull = async roots => {
+    const queue = new Set(roots.filter(hash => !seen.has(hash)));
+    while (queue.size) {
+      options.signal?.throwIfAborted();
+      if (budget.nodes + queue.size > UPSTREAM_LIMITS.nodes) throw failure('upstream_limit', 'The upstream\'s source has too many content nodes.');
+      const hashes = [...queue].slice(0, 64), wanted = new Set(hashes);
+      let nodes;
+      try { ({ nodes } = await host.getContent(log, hashes)); }
+      catch (error) { throw failure(/UNAUTHORIZED|FORBIDDEN|PRIVATE/iu.test(String(error?.message)) ? 'upstream_private' : 'upstream_unreachable', `${from} did not serve its source: ${error?.message ?? error}`, { cause: error }); }
+      const accepted = nodes.filter(node => node.partition === 'public' && wanted.delete(node.hash)).map(node => ({ hash: node.hash, bytes: node.encoded, partition: 'public' }));
+      if (!accepted.length) throw failure('upstream_content_missing', `${from} does not serve the public files of ${short(pin)}.`, { pin });
+      budget.nodes += accepted.length;
+      budget.bytes += accepted.reduce((n, node) => n + node.bytes.byteLength, 0);
+      if (budget.nodes > UPSTREAM_LIMITS.nodes || budget.bytes > UPSTREAM_LIMITS.bytes) throw failure('upstream_limit', 'The upstream\'s source is too large.');
+      try { await cas.putManyVerified(accepted); }
+      catch (error) { throw failure('upstream_content_mismatch', `${from} sent content that does not match its hash.`, { cause: error }); }
+      for (const { hash } of accepted) {
+        queue.delete(hash); seen.add(hash);
+        for (const link of (await cas.get(hash, 'public')).links) if (!seen.has(link)) queue.add(link);
+      }
+    }
+  };
+  const read = async hash => readBlobDag(cas, hash, 'public', { maxBytes: UPSTREAM_LIMITS.bytes });
+
+  const trees = new Map(), blobs = new Map(), files = new Map();
+  let level = [{ prefix: '', sha: commit.treeSha, hash: tree.replace(/^cas:sha256-/u, ''), depth: 0 }];
+  while (level.length) {
+    await pull(level.map(node => node.hash));
+    const next = [], leaves = [];
+    for (const { prefix, sha, hash, depth } of level) {
+      if (depth > sourcePathPolicy.maxDepth) throw failure('upstream_limit', 'The upstream\'s folders nest too deep.');
+      let parsed;
+      try { parsed = JSON.parse(decoder.decode(await read(hash))); } catch { throw failure('upstream_tree_invalid', `${prefix || 'The root'} is not a source tree.`); }
+      if (parsed?.format !== SOURCE_TREE_FORMAT || !Array.isArray(parsed.entries)) throw failure('upstream_tree_invalid', `${prefix || 'The root'} is not a source tree.`);
+      const entries = parsed.entries.map(item => {
+        const [name, mode, entrySha, ref] = Array.isArray(item) ? item : [];
+        if (!sourcePathPolicy.validSegment(name)) throw failure('upstream_path_invalid', `The upstream has an unsafe path: ${JSON.stringify(`${prefix}${name}`).slice(0, 200)}`);
+        if (!HEX40.test(entrySha ?? '') || (mode !== TREE_MODE && mode !== GITLINK_MODE && !FILE_MODES.has(mode))) throw failure('upstream_tree_invalid', `${prefix}${name} is not a valid tree entry.`);
+        if (mode !== GITLINK_MODE && (ref?.visibility !== 'public' || !HEX64.test(ref?.hash ?? ''))) throw failure('upstream_private', `${prefix}${name} is not public content.`);
+        return { name, mode, sha: entrySha, hash: ref?.hash };
+      });
+      if (new Set(entries.map(e => e.name)).size !== entries.length) throw failure('upstream_tree_invalid', `${prefix || 'The root'} names a file twice.`);
+      if (gitObjectSha('tree', encodeGitTree(entries)) !== sha) throw failure('upstream_tree_mismatch', `${prefix || 'The source tree'} does not match the pinned commit.`, { pin });
+      trees.set(sha, entries.map(({ name, mode, sha: entrySha }) => ({ name, mode, sha: entrySha })));
+      for (const entry of entries) {
+        const path = prefix + entry.name;
+        if (entry.mode === TREE_MODE) next.push({ prefix: `${path}/`, sha: entry.sha, hash: entry.hash, depth: depth + 1 });
+        else if (entry.mode !== GITLINK_MODE) leaves.push({ ...entry, path });
+      }
+    }
+    if (files.size + leaves.length > UPSTREAM_LIMITS.files || trees.size + next.length > UPSTREAM_LIMITS.files) throw failure('upstream_limit', `The upstream has more than ${UPSTREAM_LIMITS.files} files.`);
+    await pull(leaves.map(leaf => leaf.hash));
+    for (const { path, mode, sha, hash } of leaves) {
+      const bytes = blobs.get(sha) ?? await read(hash);
+      if (!blobs.has(sha) && gitObjectSha('blob', bytes) !== sha) throw failure('upstream_blob_mismatch', `${path} does not match the pinned commit.`, { pin });
+      blobs.set(sha, bytes);
+      if (mode !== LINK_MODE) files.set(path, { mode, bytes });
+    }
+    level = next;
+  }
+  return { pin, tree, raw, treeSha: commit.treeSha, trees, blobs, files };
+}
+
+/** Keep a fetched pin in the page's repository. */
+async function storeCopy(repo, fetched) {
+  const ref = copyRef(fetched.pin);
+  if (await repo.resolve(ref, { peel: true })) return;
+  const raw = copyCommit(fetched), sha = gitObjectSha('commit', raw);
+  await repo.importGit({
+    ref, newSha: sha, commits: [{ sha, raw }], operationId: `source-upstream-${sha}`,
+    // Public at its own page already; what a build takes of it is contract/source-layers.mjs's to say
+    allowUnignored: true,
+    loadTree: async treeSha => fetched.trees.get(treeSha),
+    loadBlob: async blobSha => fetched.blobs.get(blobSha),
+  });
+}
+
+/**
+ * Fetch what `entries` need and the page has no copy of, the upstreams of upstreams included. Each
+ * is asked of its own page, then of the page that builds on it, which keeps a copy.
+ */
+async function collectCopies(repo, entries, context, out, { raws = new Map(), provider = null, depth = 1, budget = { nodes: 0, bytes: 0 }, count = { n: 0 } } = {}) {
+  if (entries.length && depth > UPSTREAM_LIMITS.depth) throw failure('upstream_limit', `Upstreams nest more than ${UPSTREAM_LIMITS.depth} deep.`);
+  for (const entry of entries) {
+    if (++count.n > UPSTREAM_LIMITS.total) throw failure('upstream_limit', `A page builds on at most ${UPSTREAM_LIMITS.total} upstreams, theirs included.`);
+    let files = out.get(entry.pin)?.files ?? null;
+    if (!files && await repo.isInitialized() && await repo.resolve(copyRef(entry.pin), { peel: true })) files = await readUpstreamCopy(repo, entry);
+    if (!files) {
+      const options = { ...context, budget, raw: raws.get(entry.pin) ?? null };
+      let fetched;
+      try { fetched = await fetchPinnedSource(entry, options); }
+      catch (error) {
+        if (!provider) throw error;
+        try { fetched = await fetchPinnedSource({ ...entry, from: provider.from, log: provider.log }, options); } catch { throw error; }
+      }
+      out.set(entry.pin, fetched);
+      files = fetched.files;
+    }
+    const manifest = files.get(PAGE_MANIFEST_FILE);
+    if (manifest) await collectCopies(repo, upstreamLayers(parseManifest(manifest.bytes, `${entry.from}tendril.json`)), context, out, { raws, provider: entry, depth: depth + 1, budget, count });
+  }
+}
+
+// ---- asking an upstream's log ------------------------------------------------------------------
+
+let logService = null;
+const loadLogService = () => (logService ??= import('@chronolog/peer-session/log-service'));
+
+/**
+ * The source repository of a public page, read from its own log: `{ logId, repo, close() }`. The
+ * session starts from the page's newest checkpoint and checks every fact against the genesis `log`
+ * names, so the page a pin came from answers for itself, whoever serves it.
+ */
+export async function openUpstream({ from, log }, { fetch: doFetch = globalThis.fetch, sandbox: makeSandbox, builtins } = /** @type {any} */ ({})) {
+  const { LogApplicationSession, MemoryBytesStore, connectLogService, createLogIdentity } = await loadLogService();
+  const host = connectLogService(new URL('_tendril/log', from).href, { fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }), signals: false });
+  let app;
+  try {
+    const genesis = await host.genesisOf(log);
+    if (genesis?.logId !== log) throw failure('upstream_log_changed', `${from} served another log than the one asked for.`);
+    const topicDomain = genesis.domains.find(d => d.topics.includes(SOURCE_TOPIC)) ?? genesis.domains.find(d => d.isDefaultDomain);
+    if (topicDomain?.privacy?.content !== 'public') throw failure('upstream_private', `${from} is a private page.`);
+    app = await LogApplicationSession.open({ genesis, host, store: new MemoryBytesStore(), identity: createLogIdentity({}), syncIntervalMs: 0,
+      // One of its own: a session disposes its sandbox when it closes
+      ...(makeSandbox ? { sandbox: makeSandbox() } : {}), ...(builtins ? { builtins } : {}) });
+    await app.caughtUp();
+  } catch (error) {
+    await app?.close().catch(() => {});
+    if (error?.code?.startsWith?.('upstream_')) throw error;
+    throw failure(/UNAUTHORIZED|FORBIDDEN/u.test(String(error?.message)) ? 'upstream_private' : 'upstream_unreachable', `The page log of ${from} could not be read: ${error?.message ?? error}`, { cause: error });
+  }
+  const bound = app.session.authority?.latest().registers.bindings?.get(SOURCE_TOPIC)?.exportName === SOURCE_BINDING.export;
+  const session = {
+    identity: { publicKey: app.publicKeyHex },
+    content: { get: ref => app.content.get(ref), put: async () => { throw failure('upstream_read_only'); } },
+    query: (topic, input) => app.query(topic, input),
+    submit: async () => { throw failure('upstream_read_only'); },
+    extensions: { call: async name => {
+      if (name === 'source.meta') return { log: true, logId: log, privateLog: false, bound, available: true, canPush: false };
+      throw failure('upstream_read_only');
+    } },
+  };
+  return { logId: log, repo: createSourceRepo(/** @type {any} */ (session)), close: () => app.close() };
+}
+
+/** How `next` stands to `pin` in the upstream's own history, by commit objects checked against their SHAs. */
+async function relation(repo, pin, next) {
+  if (pin === next) return 'current';
+  const known = new Map();
+  const note = commit => {
+    if (gitObjectSha('commit', commit.raw) !== commit.sha) throw failure('upstream_commit_mismatch', 'The upstream\'s history holds a commit that does not match its SHA.');
+    known.set(commit.sha, parseGitCommit(commit.raw).parents);
+  };
+  const reaches = async (from, target) => {
+    const seen = new Set([from]), queue = [from];
+    while (queue.length && seen.size <= MAX_HISTORY) {
+      const sha = queue.shift();
+      if (!known.has(sha)) {
+        const commit = await repo.getCommit(sha);
+        if (!commit) continue;
+        note(commit);
+      }
+      for (const parent of known.get(sha)) {
+        if (parent === target) return true;
+        if (!seen.has(parent)) { seen.add(parent); queue.push(parent); }
+      }
+    }
+    return false;
+  };
+  const recent = await repo.log({ limit: 256 });
+  recent.commits.forEach(note);
+  if (await reaches(next, pin)) return 'available';
+  return await repo.getCommit(pin) && await reaches(pin, next) ? 'older' : 'unrelated';
+}
+
+/** The version of an upstream to move to: its default branch's head, or `commit`. */
+async function upstreamVersion(repo, commit) {
+  const found = await repo.getCommit(commit);
+  if (!found) throw commit ? failure('upstream_commit_missing', `The upstream has no commit ${short(commit)}.`) : failure('upstream_empty', 'The upstream page has no source commits.');
+  if (found.treeRef?.visibility !== 'public') throw failure('upstream_private', 'The upstream\'s source is not public.');
+  checkCommit(found.raw, found.sha);
+  return { sha: found.sha, tree: found.treeHash, raw: found.raw, message: found.message.split('\n')[0].slice(0, 120), at: found.committer?.timestampSec ?? null };
+}
+
+/** A public page's current source, or its `commit`, as a stranger reads it: `{ from, log, commit, tree }`. */
+export async function publicSourceVersion(address, { commit, ...context } = /** @type {any} */ ({})) {
+  const from = normalizeUpstreamAddress(address), log = await servedLog(from, context);
+  if (!log) throw failure('upstream_log_changed', `${from} has no page log.`, { from });
+  const opened = await openUpstream({ from, log }, context);
+  try {
+    const version = await upstreamVersion(opened.repo, commit);
+    return { from, log, commit: version.sha, tree: version.tree };
+  } finally { await opened.close(); }
+}
+
+// ---- operations ----------------------------------------------------------------------------------
+
+/** What the page calls an entry: a library by its name, a page's only base layer `base`, another by its log id. */
+const labelOf = (entry, entries) => entry.as ?? (entries.filter(e => !e.as).length === 1 ? 'base' : short(entry.log));
+
+function selectEntry(entries, name) {
+  const wanted = String(name).trim();
+  const address = /^https?:/u.test(wanted) ? normalizeUpstreamAddress(wanted) : null;
+  const found = entries.filter(entry => labelOf(entry, entries) === wanted || entry.from === address || (wanted.length >= 6 && entry.log.startsWith(wanted)));
+  if (found.length !== 1) throw failure('upstream_not_found', found.length ? `${wanted} names more than one upstream.` : `This page tracks no upstream ${JSON.stringify(wanted)}. It has: ${entries.map(e => labelOf(e, entries)).join(', ') || 'none'}.`);
+  return found[0];
+}
+
+const view = (entry, entries) => ({ name: labelOf(entry, entries), from: entry.from, log: entry.log, pin: entry.pin, tree: entry.tree, ...(entry.as ? { as: entry.as } : {}),
+  update: entry.update, ...(entry.inherit.length ? { inherit: entry.inherit } : {}), ...(entry.omit.length ? { omit: entry.omit } : {}) });
+
+/** The page's committed files and manifest at `ref` (default: its default branch); empty on a new page. */
+async function pageState(repo, ref) {
+  const commit = await repo.isInitialized() ? await repo.getCommit(ref) : null;
+  if (!commit) return { head: null, own: new Map(), manifest: null, entries: [] };
+  const { files: own } = await repo.readAllFiles(commit.sha);
+  const raw = own.get(PAGE_MANIFEST_FILE);
+  const manifest = raw ? parseManifest(raw.bytes) : null;
+  return { head: commit.sha, own, manifest, entries: upstreamLayers(manifest) };
+}
+
+const manifestBytes = manifest => encoder.encode(`${JSON.stringify(manifest, null, 2)}\n`);
+const patched = (files, patch) => {
+  const out = new Map(files);
+  for (const [path, bytes] of Object.entries(patch)) if (bytes === null) out.delete(path); else out.set(path, { mode: files.get(path)?.mode ?? '100644', bytes });
+  return out;
+};
+const branchRef = ref => ref === undefined ? {} : { ref: ref.startsWith('refs/') ? ref : `refs/heads/${ref}` };
+
+/** The page's manifest with one entry of its list replaced (`null` removes it). */
+function withEntry(manifest, entry, change) {
+  const list = manifest.upstream.flatMap(item => item.log === entry.log && (item.as ?? null) === (entry.as ?? null) ? change ? [{ ...item, ...change }] : [] : [item]);
+  const { upstream: _upstream, ...rest } = manifest;
+  return list.length ? { ...manifest, upstream: list } : rest;
+}
+
+/**
+ * List the pages this one builds on. With `check`, ask each whether it has a newer version:
+ * `status` is `current`, `available`, `older` or `unrelated` (its default branch no longer holds the
+ * pinned commit), or `unreachable`; none of these changes anything.
+ */
+export async function listUpstreams(repo, { check = false, name, ref } = /** @type {any} */ ({}), context = {}) {
+  const { head, own, manifest, entries } = await pageState(repo, ref);
+  const chosen = name === undefined ? entries : [selectEntry(entries, name)];
+  let composed = null, problem = null;
+  if (entries.length) try { composed = await composeLayers(own, copyLoader(repo)); } catch (error) { problem = { code: error.code ?? 'upstream_failed', message: error.message }; }
+  const upstreams = [];
+  for (const entry of chosen) {
+    const layer = composed?.layers.find(l => l.pin === entry.pin && l.as === entry.as && l.log === entry.log);
+    const item = { ...view(entry, entries), kept: Boolean(await repo.resolve(copyRef(entry.pin), { peel: true })),
+      ...(layer ? { files: layer.files, ...(layer.offers.length ? { offers: layer.offers } : {}), ...(layer.withheld.length ? { withheld: layer.withheld.slice(0, 64) } : {}) } : {}) };
+    if (check) Object.assign(item, await inspect(entry, undefined, context).then(({ status, latest }) => ({ status, latest: { commit: latest.sha, tree: latest.tree, message: latest.message, at: latest.at } }),
+      error => ({ status: 'unreachable', error: { code: error.code ?? 'upstream_failed', message: error.message } })));
+    upstreams.push(item);
+  }
+  return { commitSha: head, upstreams, ...(problem ? { problem } : {}), ...(manifest?.upstream && !Array.isArray(manifest.upstream) ? { template: 'This page tracks a template upstream (tendril source upstream).' } : {}) };
+}
+
+/** Ask an entry's page, held to the entry's log id, for the version to move to and how it relates to the pin. */
+async function inspect(entry, { commit, from = entry.from } = /** @type {any} */ ({}), context) {
+  checkIdentity(from, entry.log, await servedLog(from, context));
+  const opened = await (context.openUpstream ?? openUpstream)({ from, log: entry.log }, context);
+  try {
+    const latest = await upstreamVersion(opened.repo, commit);
+    return { latest, status: await relation(opened.repo, entry.pin, latest.sha) };
+  } finally { await opened.close(); }
+}
+
+/**
+ * Build this page on another public page: `from` its address, `as` a library name (else a base
+ * layer), `commit` a version (else its newest). `inherit` names the authority fields to take from
+ * its manifest, or is `'all'` for every one it offers. `create` starts the page's source when it has
+ * none: `{ name, title, configuration }`.
+ */
+export async function addUpstream(repo, { from: address, log: expectedLog, as, commit, inherit = [], omit, update = 'ask', create, ref, operationId, author } = /** @type {any} */ ({}), context = {}) {
+  const from = normalizeUpstreamAddress(address);
+  const { head, own, manifest } = await pageState(repo, ref);
+  if (head && !manifest) throw failure('upstream_manifest_missing', 'This page\'s source has no tendril.json to list an upstream in.');
+  if (!head && !create) throw failure('source_uninitialized', 'This page has no source yet.');
+  if (manifest?.upstream && !Array.isArray(manifest.upstream)) throw failure('upstream_template_tracked', 'This page tracks a template upstream ("upstream" is an object in tendril.json). Remove that field first.');
+  const log = await servedLog(from, context);
+  if (!log) throw failure('upstream_empty', `${from} has no page log yet.`);
+  if (expectedLog !== undefined) checkIdentity(from, expectedLog, log);
+  if (typeof repo.repositoryInfo === 'function' && (await repo.repositoryInfo().catch(() => null))?.logId === log) throw failure('upstream_self', 'A page cannot build on itself.');
+  const opened = await (context.openUpstream ?? openUpstream)({ from, log }, context);
+  let version;
+  try { version = await upstreamVersion(opened.repo, commit); } finally { await opened.close(); }
+
+  const entry = { from, log, pin: version.sha, tree: version.tree, ...(as !== undefined ? { as } : {}), ...(update === 'ask' ? {} : { update }), ...(omit?.length ? { omit } : {}) };
+  const base = manifest ?? { format: PAGE_MANIFEST_FORMAT, name: pageSlug(create.name ?? create.title), ...(create.title ? { title: String(create.title).slice(0, 100) } : {}),
+    ...(create.configuration ? { configuration: create.configuration } : {}) };
+  const next = { ...base, upstream: [...(manifest?.upstream ?? []), entry] };
+  const listed = upstreamLayers(next).at(-1);
+  const fetched = new Map();
+  await collectCopies(repo, [listed], context, fetched, { raws: new Map([[version.sha, version.raw]]) });
+  const load = copyLoader(repo, fetched);
+  const build = value => composeLayers(new Map([...own, [PAGE_MANIFEST_FILE, { mode: '100644', bytes: manifestBytes(value) }]]), load);
+  let composed = await build(next), layer = composed.layers.find(l => l.log === log && l.as === as);
+  const taken = as !== undefined ? [] : inherit === 'all' ? layer.offers : inherit;
+  if (taken.length) {
+    const unknown = taken.find(field => !INHERITABLE_FIELDS.includes(field));
+    if (unknown) throw failure('upstream_entry_invalid', `"inherit" may list: ${INHERITABLE_FIELDS.join(', ')}.`);
+    next.upstream = [...next.upstream.slice(0, -1), { ...entry, inherit: [...taken] }];
+    composed = await build(next);
+    layer = composed.layers.find(l => l.log === log && l.as === as);
+  }
+  for (const copy of fetched.values()) await storeCopy(repo, copy);
+  const committed = await repo.commit({ patch: { [PAGE_MANIFEST_FILE]: manifestBytes(next) }, message: `Build on ${from}${as ? ` as ${as}` : ''} at ${short(version.sha)}`, expectedOldSha: head, ...branchRef(ref),
+    ...(operationId ? { operationId } : {}), ...(author ? { author } : {}) });
+  const all = upstreamLayers(next);
+  return { ...outcome(committed), upstream: { ...view(all.at(-1), all), files: layer.files, ...(layer.offers.length ? { offers: layer.offers } : {}), ...(layer.withheld.length ? { withheld: layer.withheld.slice(0, 64) } : {}) } };
+}
+
+const outcome = committed => ({ commitSha: committed.commitSha ?? committed.sha ?? null, outcome: committed.outcome ?? null, ...(committed.conflictRef ? { conflictRef: committed.conflictRef } : {}) });
+const pageSlug = name => (String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^[^a-z]+|-+$/gu, '').slice(0, 48).replace(/-+$/u, '')) || 'page';
+
+/** Stop building on an upstream. The page's own files stay, also those that covered one of its files. */
+export async function removeUpstream(repo, { name, ref, operationId, author } = /** @type {any} */ ({})) {
+  const { head, own, manifest, entries } = await pageState(repo, ref);
+  const entry = selectEntry(entries, name);
+  const committed = await repo.commit({ patch: { [PAGE_MANIFEST_FILE]: manifestBytes(withEntry(manifest, entry, null)) }, message: `Stop building on ${entry.from}${entry.as ? ` (${entry.as})` : ''}`, expectedOldSha: head,
+    ...branchRef(ref), ...(operationId ? { operationId } : {}), ...(author ? { author } : {}) });
+  const mount = entry.as ? `upstreams/${entry.as}/` : null;
+  return { ...outcome(committed), removed: view(entry, entries), ...(mount ? { left: [...own.keys()].filter(path => path.startsWith(mount)) } : {}) };
+}
+
+/**
+ * Move pins to newer versions (every upstream, or `name`). For each upstream, on its own:
+ *
+ * - `updated`: files the page does not hold follow; files it changed took a clean three-way merge.
+ * - `conflict`: a file could not be merged. The merge, with Git's markers, is a commit on `branch`,
+ *   a child of the page's head; the page's own branch does not move. Resolve it there and push it on.
+ * - `rules`: the update changes reducers, Worker code or inherited authority. `acceptRules` takes it.
+ * - `older` / `unrelated`: not a descendant of the pinned commit. `allowRewind` takes it.
+ * - `current`, `held` (`auto` only takes entries marked `"update": "auto"`), `refused` (`error`).
+ *
+ * `commit` picks a version and `from` records a new address of the same log; both need `name`. A pin
+ * whose copy the page lacks is fetched again, whatever else happens. `check` changes nothing.
+ */
+export async function updateUpstreams(repo, { name, check = false, auto = false, commit, from, allowRewind = false, acceptRules = false, ref, operationId, author } = /** @type {any} */ ({}), context = {}) {
+  if (check) return listUpstreams(repo, { check: true, name, ref }, context);
+  if ((commit !== undefined || from !== undefined) && name === undefined) throw failure('upstream_name_required', 'Name the upstream to move.');
+  let { head, own, manifest, entries } = await pageState(repo, ref);
+  const chosen = name === undefined ? entries : [selectEntry(entries, name)];
+  const single = name !== undefined, address = from === undefined ? undefined : normalizeUpstreamAddress(from);
+  const labels = new Map(entries.map(entry => [entry, labelOf(entry, entries)]));
+  const fetched = new Map(), results = [], clean = {}, notes = [], merges = [];
+
+  // Pins the page has no copy of (a hand-edited tendril.json) come first: everything below reads them
+  const repaired = new Map();
+  await collectCopies(repo, entries, context, repaired);
+  for (const copy of repaired.values()) await storeCopy(repo, copy);
+
+  for (const entry of chosen) {
+    const label = labels.get(entry), result = { name: label, from: address ?? entry.from, previous: entry.pin };
+    results.push(result);
+    if (auto && entry.update !== 'auto') { Object.assign(result, { status: 'held', pin: entry.pin }); continue; }
+    try {
+      const { latest, status } = await inspect(entry, { commit, from: address }, context);
+      Object.assign(result, { pin: latest.sha, tree: latest.tree, message: latest.message });
+      const moved = address !== undefined && address !== entry.from;
+      if (status === 'current' && !moved) { result.status = 'current'; continue; }
+      if ((status === 'older' || status === 'unrelated') && !(allowRewind && !auto)) {
+        const message = `${label} would move from ${short(entry.pin)} to ${short(latest.sha)}, which ${status === 'older' ? 'is older' : 'does not descend from it'}. Pass allowRewind (--allow-rewind) if you mean it.`;
+        if (single) throw failure('upstream_rewind_refused', message, { status });
+        Object.assign(result, { status, error: { code: 'upstream_rewind_refused', message } });
+        continue;
+      }
+      const change = { pin: latest.sha, tree: latest.tree, ...(moved ? { from: address } : {}) };
+      const nextManifest = withEntry(manifest, entry, change);
+      const pending = new Map(fetched);
+      await collectCopies(repo, upstreamLayers(nextManifest).filter(e => e.log === entry.log && e.as === entry.as), context, pending, { raws: new Map([[latest.sha, latest.raw]]) });
+      const load = copyLoader(repo, pending);
+      const merge = async (files, value) => {
+        const [before, after] = [await layersUnder(value, load), await layersUnder(withEntry(value, entry, change), load)];
+        const plan = planLayerUpdate({ own: files, before: before.files, after: after.files, labels: { baseLabel: `${label} ${short(entry.pin)}`, theirsLabel: `${label} ${short(latest.sha)}` } });
+        return { ...plan, patch: { ...plan.patch, [PAGE_MANIFEST_FILE]: manifestBytes(withEntry(value, entry, change)) } };
+      };
+      const plan = await merge(own, manifest), nextOwn = patched(own, plan.patch);
+      // A page that no longer composes as it is (say a library's export is gone) has every rule to review
+      const before = await composeLayers(own, load, { allowConflicts: true }).catch(() => ({ files: new Map(), manifest: null }));
+      const rules = changedRules(before, await composeLayers(nextOwn, load, { allowConflicts: true }));
+      for (const field of ['merged', 'dropped', 'shadowed', 'conflicts']) if (plan[field].length) result[field] = plan[field];
+      if (rules.changed) result.rules = { fields: rules.fields, files: rules.files };
+      if (rules.changed && !(acceptRules && !auto)) {
+        result.status = 'rules';
+        result.next = `Review these changes, then run the update with acceptRules (--accept-rules): the new version changes ${[...rules.fields, ...rules.files].slice(0, 8).join(', ')}.`;
+        continue;
+      }
+      if (plan.conflicts.length && auto) { result.status = 'held'; continue; }
+      for (const [pin, copy] of pending) if (!fetched.has(pin)) { await storeCopy(repo, copy); fetched.set(pin, copy); }
+      if (plan.conflicts.length) { merges.push({ result, merge }); result.status = 'conflict'; continue; }
+      Object.assign(clean, plan.patch);
+      ({ own, manifest } = { own: nextOwn, manifest: nextManifest });
+      notes.push(`${label} ${short(entry.pin)} -> ${short(latest.sha)}`);
+      result.status = 'updated';
+    } catch (error) {
+      if (single) throw error;
+      Object.assign(result, { status: 'refused', error: { code: error.code ?? 'upstream_failed', message: error.message } });
+    }
+  }
+
+  let committed = null;
+  if (notes.length) {
+    committed = await repo.commit({ patch: clean, message: `Update upstream${notes.length > 1 ? 's' : ''}: ${notes.join(', ')}`, expectedOldSha: head, ...branchRef(ref), ...(operationId ? { operationId } : {}), ...(author ? { author } : {}) });
+    head = committed.commitSha ?? committed.sha;
+  }
+  // Each conflicted merge is a branch of its own from the page's head. The branch's name says which
+  // versions and which head it merges, so asking again finds it, with whatever was resolved on it since
+  for (const { result, merge } of merges) {
+    const branch = `upstream/${result.name}-${result.pin.slice(0, 8)}-${head.slice(0, 8)}`;
+    if (!await repo.resolve(`refs/heads/${branch}`, { peel: true })) {
+      // Merged again: another upstream's clean update may have moved the page's files since
+      const { patch, conflicts } = await merge(own, manifest);
+      await repo.commit({ patch, ref: `refs/heads/${branch}`, expectedOldSha: head, ...(author ? { author } : {}), ...(operationId ? { operationId: `${operationId}#${result.pin.slice(0, 8)}` } : {}),
+        message: `Merge ${result.name} ${short(result.pin)} (with conflicts)\n\nConflicts:\n${conflicts.map(c => `\t${c.path} (${c.kind})`).join('\n')}` });
+    }
+    result.branch = branch;
+    result.next = `Resolve the listed files on branch ${branch} (content conflicts carry Git markers; for a deleted or binary file the page's own stands), commit there, then push that commit to the page's branch. Nothing was published.`;
+  }
+  return { commitSha: head, ...(committed ? { outcome: committed.outcome ?? null, ...(committed.conflictRef ? { conflictRef: committed.conflictRef } : {}) } : { outcome: 'unchanged' }),
+    ...(repaired.size ? { fetched: [...repaired.keys()] } : {}), upstreams: results };
+}
+
+/**
+ * Start a new page's source as nothing but a `tendril.json` over a public page ("Use this app"). The
+ * person chose to run that app, so its reducers, groups and Worker options are named in `inherit` at
+ * the pinned version. A page that has source is left as it is.
+ */
+export async function startOnUpstream(repo, { from, log, commit, name, title, config, operationId, author }, context = {}) {
+  if (await repo.isInitialized() && await repo.resolve(null, { peel: true })) return { started: false };
+  if (config !== undefined && (typeof config !== 'string' || config.length > MAX_APP_CONFIG)) throw failure('app_config_invalid', `The app's config is a string of at most ${MAX_APP_CONFIG} characters.`);
+  const added = await addUpstream(repo, { from, log, commit, inherit: 'all', create: { name, title, ...(config !== undefined ? { configuration: { config } } : {}) }, operationId, author }, context);
+  return { started: true, ...added };
+}

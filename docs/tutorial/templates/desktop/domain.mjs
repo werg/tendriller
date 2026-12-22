@@ -157,11 +157,12 @@ function normalize(state) {
 }
 
 function derivedResult(ctx,tx){
-      const os=ctx.topic('os/desktop'), row=os?.results?.at(-1);
+      // What the run before it in this write answered: its record, as the OS's program made it
+      const os=ctx.topic('os/desktop'), row=ctx.resultOf(0);
       if(tx.updateIndex!==2 || tx.updates.length!==3 || tx.updates[0].topic!=='os/desktop' ||
          tx.updates[1].topic!=='vfs' || tx.updates[1].input?.command!=='applyFrom' ||
          tx.updates[1].input?.arguments?.topic!=='os/desktop' ||
-         os?.driveOutput?.opId!==tx.opId || !row || row.operationId!==tx.operationId)
+         !os || row?.opId!==tx.opId)
         return null;
       return {os,row};
 }
@@ -275,7 +276,7 @@ const implementation = {
       const keys=Object.keys(cur.builds);
       if(!cur.builds[drvHash] && keys.length>=24)
         delete cur.builds[keys.sort((a,b)=>cur.builds[a].createdAtMs-cur.builds[b].createdAtMs || (a<b?-1:1))[0]];
-      cur.builds[drvHash]={drvHash,drv,rawDigest,usage,operationId:row.operationId,
+      cur.builds[drvHash]={drvHash,drv,rawDigest,usage,operationId:tx.operationId,
         intent:tx.opId,author:tx.author,createdAtMs:at};
       return {ok:true,state:cur};
     }
@@ -1281,26 +1282,24 @@ export const journalSource = `
 export default {
   reduce(state, tx, ctx) {
     const stream = tx.payload?.arguments?.stream;
-    const os = ctx.topic(ctx.config.topic);
-    const row = os?.results?.at(-1);
+    // What the run answered: its record, as the OS's program made it
+    const row = ctx.resultOf(0);
     const updates = tx.updates;
     if (tx.payload?.command !== 'record' || typeof stream !== 'string' || !stream || stream.length > 200 ||
         tx.updateIndex !== updates.length - 1 || updates.length < 3 || updates[0].topic !== ctx.config.topic ||
         updates[1].topic !== ctx.config.drive || updates[1].input?.command !== 'applyFrom' ||
         updates[1].input?.arguments?.topic !== ctx.config.topic ||
-        os?.driveOutput?.opId !== tx.opId || !row || row.operationId !== tx.operationId ||
-        typeof row.command?.cmd !== 'string') return {ok:false,code:'journal:unmatched'};
+        row?.opId !== tx.opId || typeof row.command?.cmd !== 'string') return {ok:false,code:'journal:unmatched'};
     const streams = state ?? [];
     const rows = streams.find(s=>s.id===stream)?.rows ?? [];
     if (rows.length && rows.at(-1).result.cwd !== row.command.cwd)
       return {ok:false,code:'journal:directory_changed'};
-    const {operationId,user,command,result} = row;
+    const {user,command,result} = row;
     const clip = value => value.length <= 4096 ? value : value.slice(0,4096) + '…';
     // The fact id and time make each line's provenance: which fact, when (a moment link's \`t\`).
     // \`opId\` is the write's id, which finds the OS's kept result; \`factId\` is the fact history names.
-    const entry = {operationId, user, command:{cmd:clip(command.cmd),cwd:command.cwd},
-      by:String(tx.author), ...(typeof row.opId === 'string' ? {opId:row.opId} : {}), ...(typeof row.factId === 'string' ? {factId:row.factId} : {}),
-      ...(Number.isSafeInteger(row.timeMs) ? {at:row.timeMs} : {}),
+    const entry = {operationId:tx.operationId, user, command:{cmd:clip(command.cmd),cwd:command.cwd},
+      by:String(tx.author), opId:tx.opId, factId:tx.factId, at:tx.authorTimestampMs,
       result:{cwd:result.cwd,stdout:clip(result.stdout),stderr:clip(result.stderr),exitCode:result.exitCode}};
     const next = [...rows, entry].slice(-64);
     let remaining = 32768;

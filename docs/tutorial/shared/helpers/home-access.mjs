@@ -1,11 +1,15 @@
 // Home's control over access, on the page logs (docs/design/HOME_KEYRING.md):
 // - `mountCentralAccess`: Home's own central access (the host as a key courier), on or off;
-// - `mountConnectedPageAccess`: who holds access to each of the account's pages, join requests,
+// - `mountConnectedPageAccess`: who holds access to each of the account's pages, agents asking to
+//   publish and read one (helpers/agent-asks-view.mjs), join requests,
 //   removing devices, central access per page, whether the page follows Home's list of people,
 //   acting as each page's Home keyring (`homePages.*`);
 // - `mountGovernance`: roles by default, or "require N of M approvers", and the proposals waiting.
 // Every view calls the Home Worker's owner methods through `session.extensions.call`.
+import { branded } from './brand.mjs';
 import { accessFeedback } from './access-feedback.mjs';
+import { mountAgentAsks } from './agent-asks-view.mjs';
+export { mountAgentAsks };
 
 /** @import { PageSession } from '@tendriller/core/page-session' */
 /** @typedef {ReturnType<typeof import('@tendriller/core/log-home').homeExtensions>['methods']} HomeMethods The Home Worker's owner methods. */
@@ -96,11 +100,11 @@ function confirmHere(h, host, message, confirmLabel) {
 /** The words for central access, the same on Home and on each page. */
 export const CENTRAL_ACCESS_COPY = Object.freeze({
   title: 'Central access',
-  on: 'Tendriller keeps a key to this, so any new device you sign in on opens it right away, with nothing else online. The trade-off: the host could read it.',
+  on: branded('Tendriller keeps a key to this, so any new device you sign in on opens it right away, with nothing else online. The trade-off: the host could read it.'),
   off: 'Only your own devices hold the keys. A new device opens it with another device of yours online, a passkey, your Home or a recovery code.',
   paranoid: 'This requires approval for every device (paranoid mode): the host keeps no key, and central access stays off.',
   confirmOff: 'Turn central access off? The keys are replaced and the host forgets its copy. New devices will need another device of yours, a passkey, your Home or a recovery code.',
-  confirmOn: 'Turn central access on? Tendriller will keep a key so new devices you sign in on open it automatically. The host could then read it.',
+  confirmOn: branded('Turn central access on? Tendriller will keep a key so new devices you sign in on open it automatically. The host could then read it.'),
 });
 
 /**
@@ -166,11 +170,12 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
  *   pages?: () => readonly (ConnectedPage | null | undefined)[],
  *   document?: Document,
  *   onApprove?: (request: PageJoinRequest) => unknown,
- * }} options `onApprove` reviews a join request (else it is approved at once); it answers
+ *   agentName?: (accountId: string) => string | null | undefined,
+ * }} options `agentName` names an agent's account. `onApprove` reviews a join request (else it is approved at once); it answers
  *   `false` when nothing was done, `{ proposed }` under a quorum.
  * @returns {{ refresh: () => void, close: () => void }}
  */
-export function mountConnectedPageAccess(session, { root, pages, document: doc = globalThis.document, onApprove } = /** @type {{ root: Element }} */ ({})) {
+export function mountConnectedPageAccess(session, { root, pages, document: doc = globalThis.document, onApprove, agentName } = /** @type {{ root: Element }} */ ({})) {
   const h = dom(doc);
   const section = h('section.ds-card', { 'aria-label': 'Connected page access', style: 'display:grid;gap:.75rem;overflow-wrap:anywhere' });
   const list = h('div', { style: 'display:grid;gap:.6rem' });
@@ -189,7 +194,10 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
     const details = h('details', { dataset: { page: page.id } }, h('summary', h('strong', page.title || page.id)));
     const body = h('div', { style: 'display:grid;gap:.5rem;margin-top:.5rem' });
     const feedback = h('p', { role: 'status', style: 'margin:0;font-size:.88rem' });
-    details.append(body, feedback);
+    const agents = h('div');
+    details.append(agents, body, feedback);
+    const asks = mountAgentAsks({ root: agents, title: page.title || page.id, agentName, list: () => call('homePages.asks', page.id),
+      answer: (ask, allow) => call('homePages.answerAsk', page.id, ask.group, ask.member, allow) });
     let loaded = false;
     async function load() {
       body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'Loading…'));
@@ -208,6 +216,8 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
           : 'This page is not linked to your Home yet. Open it once on a device that manages it; it links itself.'));
         if (page.url) nodes.push(h('a.ds-btn.secondary.sm', { href: page.url, target: '_blank', rel: 'noopener' }, 'Open the page'));
       }
+      // Agents asking to publish and read one of its private areas
+      if (managed) void asks.refresh();
       // Central access
       const central = /** @type {CentralState} */ (access.central ?? { state: 'unavailable' });
       const centralOn = central.state === 'on';

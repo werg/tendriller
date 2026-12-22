@@ -828,6 +828,8 @@ sw.addEventListener("fetch", event => {
   const request = event.request;
   const url = new URL(request.url);
   if (url.origin !== new URL(SCOPE).origin) return;
+  // The host's Namlu sign-in callback, never a page of the publication (server/src/namlu-callback.ts).
+  if (url.pathname === "/_tendril/namlu/callback") return;
   if (request.method === "POST" && url.href === `${SCOPE}_tendril/share-target`) {
     event.respondWith(handleShareTarget(request));
     return;
@@ -892,7 +894,7 @@ sw.addEventListener("push", rawEvent => {
   } catch {
     try { payload = { body: event.data?.text() }; } catch { /* ignore */ }
   }
-  const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim().slice(0, 120) : "Tendriller";
+  const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim().slice(0, 120) : "New activity";
   const body = typeof payload.body === "string" ? payload.body.slice(0, 500) : "";
   const tag = typeof payload.tag === "string" && payload.tag.trim() ? payload.tag.trim().slice(0, 64) : undefined;
   let targetUrl = SCOPE;

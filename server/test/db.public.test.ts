@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { Db, REQUIRED_TABLES, SCHEMA, STORAGE_SCHEMA_REVISION, StorageSchemaError } from '../src/db';
+import { BASELINE_REVISION, STORAGE_MIGRATIONS, latestRevision, tablesAfter, type StorageMigration } from '../src/storage-migrations';
 import { inDO } from './helpers';
 
 const objects = (storage: DurableObjectStorage) => storage.sql.exec(
@@ -44,7 +45,7 @@ it.each(['missing identity', 'revision-5 identity', 'empty identity', 'malformed
       }
       const before = objects(storage);
       expect(() => new Db(storage).init()).toThrow(StorageSchemaError);
-      expect(() => new Db(storage).init()).toThrow('fresh Durable Object namespace');
+      expect(() => new Db(storage).init()).toThrow('Its data was not changed');
       expect(objects(storage)).toEqual(before);
       expect(objects(storage).some(object => object.name === 'record_log' || object.name === 'record_log_entries')).toBe(false);
       expect(storage.sql.exec('SELECT * FROM existing_work').toArray()).toEqual([{ id: 1, value: 'Preserve the original work' }]);
@@ -119,7 +120,7 @@ it('rejects existing storage whose revision matches but is missing core required
   });
 });
 
-it('never upgrades a matching revision in place: missing tables fail closed', async () => {
+it('never repairs a revision by guessing: missing tables fail closed', async () => {
   await isolatedDatabase(storage => {
     const db = new Db(storage);
     db.init();
@@ -132,16 +133,94 @@ it('never upgrades a matching revision in place: missing tables fail closed', as
   });
 });
 
-it('pins SCHEMA content to STORAGE_SCHEMA_REVISION so table changes cannot ship without bumping revision', async () => {
+it('never changes the baseline schema: a change is a new storage migration', async () => {
   const bytes = new TextEncoder().encode(SCHEMA);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const hex = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
-  // Any change to SCHEMA (server/src/db.ts) bumps STORAGE_SCHEMA_REVISION and updates both pinned
-  // values below, so existing DO namespaces never silently drift.
-  expect({ revision: STORAGE_SCHEMA_REVISION, schemaSha256: hex }).toEqual({
-    revision: 23,
+  // Pages out there were created from exactly these statements. If this fails, restore SCHEMA and add
+  // a step to STORAGE_MIGRATIONS (server/src/storage-migrations.ts) instead.
+  expect({ baseline: BASELINE_REVISION, schemaSha256: hex }).toEqual({
+    baseline: 23,
     schemaSha256: 'b816103fd2e7fd135adede458ceb48a7a1f47835e33beadb14d9345e0d77be23',
   });
+  expect(STORAGE_SCHEMA_REVISION).toBe(latestRevision(STORAGE_MIGRATIONS));
+});
+
+const after = BASELINE_REVISION;
+const STEPS: readonly StorageMigration[] = [
+  { revision: after + 1, summary: 'label page sessions', readableFrom: after,
+    sql: "ALTER TABLE page_sessions ADD COLUMN label TEXT NOT NULL DEFAULT ''; CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+    backfill: db => { for (const { hash } of db.all<{ hash: string }>('SELECT hash FROM page_sessions')) db.run('UPDATE page_sessions SET label=? WHERE hash=?', `was ${hash}`, hash); } },
+  { revision: after + 2, summary: 'rename notes', readableFrom: after + 2, sql: 'ALTER TABLE notes RENAME TO remarks' },
+];
+/** A page of the baseline release, with work in it. */
+function baselinePage(storage: DurableObjectStorage): void {
+  const db = new Db(storage);
+  db.init([]);
+  db.set('saved_work', { text: 'Keep this data' });
+  db.run('INSERT INTO log_store(k,v) VALUES(?,?)', 'control', new Uint8Array([1, 2, 3]).buffer);
+  db.run("INSERT INTO page_sessions(hash,account_id,role,expires_at) VALUES('h1','acct_1','owner',9)");
+}
+
+it('upgrades a page in place, keeps its data, and ends with the schema a fresh page gets', async () => {
+  let fresh: unknown;
+  await isolatedDatabase(storage => { new Db(storage).init(STEPS); fresh = objects(storage); });
+  await isolatedDatabase(storage => {
+    baselinePage(storage);
+    const db = new Db(storage);
+    db.init(STEPS);
+    expect(db.get('saved_work', null)).toEqual({ text: 'Keep this data' });
+    expect(new Uint8Array(db.one<{ v: ArrayBuffer }>("SELECT v FROM log_store WHERE k='control'")!.v)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(db.all('SELECT hash,account_id,role,expires_at,label FROM page_sessions')).toEqual([{ hash: 'h1', account_id: 'acct_1', role: 'owner', expires_at: 9, label: 'was h1' }]);
+    expect(db.all('SELECT * FROM storage_schema')).toEqual([{ id: 1, revision: after + 2, readable_from: after + 2 }]);
+    expect(objects(storage)).toEqual(fresh);
+    // Opening it again takes no step twice
+    db.run("UPDATE page_sessions SET label='renamed by the owner'");
+    new Db(storage).init(STEPS);
+    expect(db.one('SELECT label FROM page_sessions')).toEqual({ label: 'renamed by the owner' });
+  });
+});
+
+it('leaves a page exactly as it was when a step fails, and upgrades it once the step works', async () => {
+  await isolatedDatabase(storage => {
+    baselinePage(storage);
+    const before = objects(storage);
+    const failing = [STEPS[0], { ...STEPS[1], backfill: () => { throw new Error('Injected failure'); } }];
+    expect(() => new Db(storage).init(failing)).toThrow('Injected failure');
+    expect(objects(storage)).toEqual(before);
+    expect(storage.sql.exec('SELECT * FROM storage_schema').toArray()).toEqual([{ id: 1, revision: after }]);
+    expect(new Db(storage).get('saved_work', null)).toEqual({ text: 'Keep this data' });
+    new Db(storage).init(STEPS);
+    expect(storage.sql.exec('SELECT revision FROM storage_schema').toArray()).toEqual([{ revision: after + 2 }]);
+  });
+});
+
+it('a rolled-back release opens what an additive step left, and refuses what a breaking one did', async () => {
+  await isolatedDatabase(storage => {
+    baselinePage(storage);
+    new Db(storage).init(STEPS.slice(0, 1));
+    const older = new Db(storage);
+    older.init([]);
+    older.run("INSERT INTO page_sessions(hash,account_id,role,expires_at) VALUES('h2','acct_2','reader',9)");
+    expect(storage.sql.exec('SELECT * FROM storage_schema').toArray(), 'the older release does not relabel it').toEqual([{ id: 1, revision: after + 1, readable_from: after }]);
+    new Db(storage).init(STEPS);
+    const before = objects(storage);
+    expect(() => new Db(storage).init(STEPS.slice(0, 1))).toThrow(`a newer release moved it to revision ${after + 2}, and this one supports ${after + 1}`);
+    expect(objects(storage)).toEqual(before);
+    expect(storage.sql.exec('SELECT count(*) AS n FROM page_sessions').one()).toEqual({ n: 2 });
+  });
+});
+
+it('refuses steps that skip or repeat a revision, and tracks the tables they create, rename and drop', () => {
+  expect(() => latestRevision([STEPS[1]])).toThrow('does not follow');
+  expect(() => latestRevision([STEPS[0], STEPS[0]])).toThrow('does not follow');
+  expect(() => latestRevision([{ ...STEPS[0], readableFrom: after + 5 }])).toThrow('cannot be readable from');
+  const drop: StorageMigration = { revision: after + 3, summary: 'drop links', readableFrom: after + 3, sql: '-- DROP TABLE meta\nDROP TABLE links' };
+  const tables = tablesAfter(SCHEMA, [...STEPS, drop]);
+  expect(tables).toContain('remarks');
+  expect(tables).toContain('meta');
+  expect(tables).not.toContain('notes');
+  expect(tables).not.toContain('links');
 });
 
 it('discards only the cached reads a write can affect and keeps metadata per key', async () => {

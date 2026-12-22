@@ -77,11 +77,7 @@
       "@tendriller/kit/media/*": ["./docs/tutorial/shared/media/*.mjs"],
       "@tendriller/kit/observation/*": ["./docs/tutorial/shared/observation/*.mjs"],
       "@tendriller/tools/workspace": ["./tools/cli/lib/workspace.mjs"],
-      "@tendriller/tools/templates": ["./tools/cli/lib/page-publish.mjs"],
-      // TEMPORARY until the next @chronolog/wasm-os ships its types
-      "@chronolog/wasm-os": ["../chronolog-os-types/packages/wasm-os/types/os.d.mts"],
-      "@chronolog/wasm-os/browser": ["../chronolog-os-types/packages/wasm-os/types/os-browser.d.mts"],
-      "@chronolog/wasm-os/*": ["../chronolog-os-types/packages/wasm-os/types/*.d.mts"]
+      "@tendriller/tools/templates": ["./tools/cli/lib/page-publish.mjs"]
     } },
   "include": ["session/**/*.mjs", "contract/**/*.mjs", "collaboration/**/*.mjs", "plugin/**/*.mjs", "runtime/**/*.mjs", "tools/cli/**/*.mjs",
     "docs/tutorial/shared/**/*.mjs", "docs/tutorial/templates/**/*.mjs", "docs/tutorial/consumers/**/*.mjs", "docs/tutorial/*.d.ts", "scripts/types/node.d.ts"],
