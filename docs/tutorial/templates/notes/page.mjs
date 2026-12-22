@@ -612,6 +612,7 @@ async function connect() {
       blocked: !submission.snapshot.canSubmit, prepareCommit: prepareEvidence, commit: commitEvidence,
       onVoiceDraft: text => { note.setValue([noteInput.value, text].filter(Boolean).join('\n')); retainEditor(); renderComposer(); attach.close(); toast('Added to your note'); } });
     appRequests = createSignalRequests(session, { peer: configuration.optionalAnalysisPeer });
+    Object.assign(window, { appRequests }); // for the page's console and the network checks
     for (const id of Object.keys(intents)) watchIntent(id);
     renderOutbox(); detail.refresh();
     try { await live.ready({ timeoutMs: 30_000 }); } catch (error) { showViewError(error); }
