@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { beginListening, confirmListening, heardEvent, listeningHost, listeningStatus, listeningSteps, listenToPage } from '../lib/page-listening.mjs';
@@ -74,9 +74,36 @@ test('a page template publishes only after its agent hears it', async t => {
     listen: async heard => { order.push(['listen', heard.slug, await steps()]); return { state: 'open', next: 'Listen now.' }; },
     confirm: async (_page, listening) => { order.push(['confirm', await steps()]); return { ...listening, confirmed: true }; } });
   assert.deepEqual(order[0], ['listen', 'kitchen', '']);
-  assert.match(order[1][1], /publishPage/u);
+  assert.equal(order[1][1], 'initializePage', 'the listener is confirmed on the page’s log, before it is published');
+  assert.match(await steps(), /publishPage$/u);
   assert.deepEqual(made.listening, { state: 'open', next: 'Listen now.', confirmed: true });
   assert.match(made.next, /^Listen now\. Give the person/u);
+  // An agent program that cannot open the page stops the creation there
+  await rm(join(ws.root, 'order'));
+  ws.config.pages.larder = undefined;
+  await assert.rejects(createPageFromTemplate(ws, { template: 'tiny', slug: 'larder', listen: async () => ({ state: 'open' }), confirm: async () => { throw refuse; } }), refuse);
+  assert.equal(await steps(), 'initializePage');
+});
+
+test('a session whose page could not be heard goes on with it on the next try, and is resumed once it is up', async t => {
+  const ws = /** @type {any} */ (workspace(t)), tiny = join(ws.root, 'templates', 'tiny'), records = new Map();
+  await mkdir(tiny, { recursive: true });
+  await writeFile(join(tiny, 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'tiny', version: '1.0.0', title: 'Tiny', description: 'Test template.', params: {}, page: { name: 'Tiny', icon: '🧪' } }));
+  for (const [file, name, value] of [['setup', 'initializePage', '{ creator: "agent" }'], ['build', 'buildPage', '"built"'], ['publish', 'publishPage', '{ publicationId: "p".repeat(64), version: 1 }']])
+    await writeFile(join(tiny, file + '.mjs'), `export async function ${name}() { return ${value}; }\n`);
+  await writeFile(join(tiny, 'agent.mjs'), 'export const openPage = () => ({});\n');
+  await writeFile(join(tiny, 'domain.mjs'), 'export const imports = {}; export const topics = {};\n');
+  ws.paths.pages = join(ws.paths.secret, 'pages'); ws.config.pages = {};
+  ws.createPage = async slug => (ws.config.pages[slug] = { ...page, slug });
+  ws.page = async slug => ws.config.pages[slug];
+  ws.pageContext = async slug => ({ page: { slug, id: page.id }, readPrivate: async name => records.get(name) ?? null, savePrivate: async (name, value) => { records.set(name, value); } });
+  const refuse = Object.assign(Error('deaf'), { code: 'PAGE_LISTENER_UNAVAILABLE' });
+  const start = listen => createPageFromTemplate(ws, { template: 'tiny', session: { id: 's-1', title: 'Fix the oven' }, listen, confirm: async (_page, listening) => ({ ...listening, confirmed: true }) });
+  await assert.rejects(start(async () => { throw refuse; }), refuse);
+  await assert.rejects(start(async () => { throw refuse; }), refuse);
+  const made = await start(async () => ({ state: 'open' }));
+  assert.equal(made.resumed, undefined); assert.equal(made.listening.confirmed, true); assert.equal(made.version, 1);
+  assert.equal((await start(async () => assert.fail('the page is up'))).resumed, true);
 });
 
 test('a page may decline its agent, once, and every later command knows it', async t => {
@@ -116,9 +143,11 @@ test('listening is confirmed by the open page, never assumed', async () => {
     return { detach: async () => { detached++; } };
   } })).confirmed, true);
   assert.deepEqual([tries, detached], [3, 1]);
-  const late = await confirmListening(page, open, { waitMs: 0, attach: async () => { throw Object.assign(Error('no'), { code: 'OWNER_UNREACHABLE' }); } });
-  assert.equal(late.state, 'opening'); assert.equal(late.confirmed, undefined); assert.match(late.note, /OWNER_UNREACHABLE/u);
-  assert.equal((await confirmListening(page, open, { browserFirst: true, attach: async () => assert.fail('there is no log yet') })).state, 'awaiting-owner');
+  await assert.rejects(confirmListening(page, open, { waitMs: 0, attach: async () => { throw Object.assign(Error('no'), { code: 'OWNER_UNREACHABLE' }); } }),
+    { code: 'PAGE_LISTENER_UNAVAILABLE', reason: 'page-not-opened', message: /OWNER_UNREACHABLE.*run the same command again/u });
+  const owner = await confirmListening(page, { ...open, now: 'x' }, { browserFirst: true, attach: async () => assert.fail('there is no log yet') });
+  assert.equal(owner.state, 'awaiting-owner');
+  assert.deepEqual([owner.now, owner.next], [undefined, undefined], 'nothing says to listen before there is a log');
   const passive = { state: 'opted-out' };
   assert.equal(await confirmListening(page, passive, { attach: async () => assert.fail('nothing to attach') }), passive);
 });
@@ -144,6 +173,13 @@ test('only a new write by a person is heard', () => {
     command('b', 'x', { parts: [{ kind: 'command', topic: 'stock', outcome: 'rejected' }] })]) assert.equal(heardEvent(quiet, ignored), null);
 });
 
+test('a write that is accepted only after an earlier one arrives is heard then, once', () => {
+  const rejected = new Set(), refused = command('b', 'x', { parts: [{ kind: 'command', topic: 'stock', outcome: 'rejected' }] });
+  assert.equal(heardEvent(refused, new Set(), rejected), null);
+  assert.equal(heardEvent(command('b', 'x', { revised: true }), new Set(), rejected)?.id, 'f-x');
+  assert.equal(heardEvent(command('b', 'x', { revised: true, final: true }), new Set(), rejected), null);
+});
+
 /** A page session over a list of commands, as `history()` answers: final ones by place, no tail. */
 function pageSession(log) {
   const waiting = new Set();
@@ -155,7 +191,7 @@ function pageSession(log) {
 test('tendril listen returns what people did since creation, misses nothing between calls, and can repeat a lost batch', async t => {
   const ws = workspace(t, { agents: [{ public_key: base64url(hex('c')) }, { public_key: hex('d') }] }), log = [command('a', 'made by this agent')];
   const session = pageSession(log), texts = result => result.heard.flatMap(event => event.changes.map(change => change.input.text));
-  const listen = (flags = {}, signal) => listenToPage(ws, page, flags, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async () => ({ session, detach: async () => {} }), ...(signal ? { signal } : {}) });
+  const listen = (flags = {}, signal) => listenToPage(ws, page, flags, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async (_slug, options) => { assert.equal(options.autoStart, false, 'automatic start stays off'); return { session, detach: async () => {} }; }, ...(signal ? { signal } : {}) });
   await beginListening(ws, page, { env, ensure: running([]) });
   session.push(command('b', 'before the first listen'), command('c', 'another agent'), command('d', 'a third agent'));
   assert.deepEqual(texts(await listen()), ['before the first listen']);
@@ -175,8 +211,25 @@ test('tendril listen returns what people did since creation, misses nothing betw
 test('a page this workspace never listened to is heard from now, not from its whole history', async t => {
   const ws = workspace(t), session = pageSession([command('b', 'last year')]);
   const listen = flags => listenToPage(ws, page, flags, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async () => ({ session, detach: async () => {} }) });
-  assert.deepEqual((await listen({ timeout: '0' })).heard, []);
+  const first = /** @type {any} */ (await listen({ timeout: '0' }));
+  assert.deepEqual(first.heard, []);
+  assert.deepEqual(first.earlier.map(event => event.id), ['f-last year']); assert.match(first.next, /had not listened to this page before/u);
   session.push(command('b', 'today'));
   assert.deepEqual((await listen({ timeout: '0' })).heard.map(event => event.id), ['f-today']);
   assert.ok(existsSync(join(ws.paths.agent, 'listening', `${page.id}.json`)));
+});
+
+test('more unsettled writes than one cursor holds are returned, not read over and over', async t => {
+  const ws = workspace(t), log = Array.from({ length: 2_100 }, (_, i) => command('b', `w${i}`));
+  let reads = 0;
+  // Nothing settles: the final history stays empty and every write is in the tail
+  const session = { identity: { publicKey: hex('a') }, history: async ({ final, limit, cursor }) => {
+    reads++;
+    const from = Number(cursor ?? 0), commands = final ? [] : log.slice(from, from + limit);
+    return { commands, next: String(from + commands.length), more: !final && from + commands.length < log.length };
+  }, async *changes() { yield {}; } };
+  await beginListening(ws, page, { env, ensure: running([]) });
+  const result = await listenToPage(ws, page, { timeout: '30' }, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async () => ({ session, detach: async () => {} }) });
+  assert.equal(result.heard.length, 2_048);
+  assert.ok(reads < 200, `${reads} reads`);
 });

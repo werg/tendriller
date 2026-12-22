@@ -40,7 +40,7 @@ The commands that create a page start listening before they publish, and publish
 
 **Blocked page hosts.** An agent whose network refuses `<id>.tendriller.site` now reaches the page's log through `tendriller.site` or `tendriller.dev`, with its own token and keys.
 
-**Hosted MCP.** `wait_for_messages({ page })` waits on any page the linked account owns, with no connect step. It says that a person wrote, never what.
+**Hosted MCP.** `wait_for_messages({ page })` waits on any page the linked account owns, with no connect step. On a page the connection does not take part in, it says that a person wrote, never what.
 
 Repeating `page init` on a page that is already open returns `resumed: true`; changing the settings that are fixed at creation is refused as `page_already_initialized`.
 

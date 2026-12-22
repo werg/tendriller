@@ -98,6 +98,24 @@ test('an address that stops answering gives way to the page host again', async (
   assert.equal(transport.route, null);
 });
 
+test('an address that starts answering with a filter page is left, and a redirect never counts as the log', async () => {
+  const blocked = () => new Response('<h1>Blocked</h1>', { status: 403, headers: { 'Content-Type': 'text/html' } });
+  const hosts = { 'pages.test': ok, 'service.test': ok }, { transport } = network(hosts);
+  await pull(transport);
+  assert.equal(transport.route, bare);
+  hosts['pages.test'] = () => Response.json({ error: 'FORBIDDEN' }, { status: 403 });
+  assert.equal((await pull(transport)).status, 403, 'an error of the log itself is an answer');
+  hosts['pages.test'] = blocked;
+  assert.deepEqual(await (await pull(transport)).json(), { from: 'service.test' });
+  assert.equal(transport.route, own);
+  // A captive portal sends the page host's callers to its own sign-in page
+  const portal = () => new Response(null, { status: 302, headers: { Location: 'https://portal.test/login' } });
+  const captive = network({ [`${PAGE}.pages.test`]: portal });
+  assert.deepEqual(await captive.transport.check(), { reachable: false, route: null, status: 302 });
+  assert.equal(captive.calls[0].redirect, 'manual');
+  assert.equal((await network({ [`${PAGE}.pages.test`]: portal, 'pages.test': ok }).transport.check()).route, bare);
+});
+
 test('an aborted call is not retried', async () => {
   const { transport, calls } = network({ 'pages.test': ok });
   const controller = new AbortController(); controller.abort();

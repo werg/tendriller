@@ -111,6 +111,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @t
   // This agent hears the copy before anything of it is published (page-listening.mjs)
   let listening = listen ? await listen({ ...page, slug: targetSlug }) : null;
   if (!await context.readPrivate('initialized.json', true)) initialized = await initializeWorkspacePage(workspace, targetSlug, { context, genesis, signal, resume: true });
+  if (listening && confirm) listening = await confirm({ ...page, slug: targetSlug }, listening);
   let publication, announced;
   if (publish) publication = await buildAndPublishWorkspacePage(workspace, targetSlug, { context, attach, signal });
   // Listed on the parent page (its id, name, optional description and origin; never the copy's keyed link)
@@ -120,7 +121,6 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @t
     name: request.name,
     ...(trimmedDesc ? { description: trimmedDesc } : {}),
   }, signal);
-  if (listening && confirm) listening = await confirm({ ...page, slug: targetSlug }, listening);
   const bareUrl = bareUrlForPage(page);
   const effectiveAccess = initialized?.access ?? genesis?.access;
   const publicAccess = isPublicAccess(effectiveAccess);

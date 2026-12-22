@@ -424,6 +424,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
 
   if (!conn) {
     await checkGrant(OWNED_WAIT_SCOPE);
+    await checkGrant('applications:read');
     return json({ value: await ownedWaitRequest(t, principal.account, method, params, req.signal) });
   }
   const caps = readStoredCapabilities(conn);

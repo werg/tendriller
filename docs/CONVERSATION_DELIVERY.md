@@ -8,7 +8,7 @@ A published page invites people to write to it. The commands that create one the
 
 1. They ask the page's log for an answer from this machine, on the page's own host or through [the service](#when-the-page-host-is-out-of-reach).
 2. They start the workspace's agent program on demand, unless one already runs, and hold a lease that keeps it alive for the page.
-3. They publish, then wait until the agent program has the page open.
+3. They create the page's log, wait until the agent program has the page open, and only then publish.
 
 Their result carries a `listening` record, and `next` begins with the listen step to take now:
 
@@ -20,7 +20,6 @@ tendril listen notes            # wait for the next thing a person does on the p
 | `listening.state` | What it means | What to do |
 | --- | --- | --- |
 | `open` with `confirmed: true` | The agent program follows the page. What people write is kept and in reach. Nothing is waiting on it yet | Run `listening.now` before you hand over the page |
-| `opening` | The agent program runs but has not opened the page yet | `tendril listen` waits for it; `.tendriller/agent/on-demand.log` says why it does not |
 | `awaiting-owner` | A `--browser-first` page has no log until its owner's first visit | The agent program joins then. Say that receipt is pending |
 | `not-started` | Automatic start is off (`--no-auto-agent` or `TENDRIL_NO_AUTO_AGENT=1`) and no agent program runs here | Start `tendril agent run` under your supervisor |
 | `opted-out` | The page declared `--passive`, or this agent may only publish it | Tell the page's people that no agent answers there |
@@ -41,6 +40,7 @@ tendril listen notes            # wait for the next thing a person does on the p
 | --- | --- |
 | `page-log-unreachable` | Allow this environment's network to reach the service host (or the page hosts), or create the page from a machine that does |
 | `agent-not-running` | Run `tendril agent run` to see why it does not start, leave it running, repeat the command |
+| `page-not-opened` | The agent program runs but could not open the page within 30 seconds. `.tendriller/agent/on-demand.log` names the cause; resolve it and repeat the command |
 | `agent-handle-required` | `tendril page handle <slug> --handle <name>`, repeat the command |
 
 The page record exists at that point, so repeating the same command goes on with the same page.
@@ -51,7 +51,7 @@ The page record exists at that point, so repeating the same command goes on with
 
 ### `tendril listen`
 
-`tendril listen [<slug|id>] [--timeout S] [--replay-pending]` waits until a person writes to the page, prints what they did (`heard`: the topic, the command and its input), and exits. It works on every page the agent takes part in, whatever its app declares, and ignores the agent's own writes and those of other agents on the page. The place read up to is kept in the workspace, starting at creation, so nothing written between two calls is missed. `--replay-pending` prints the last batch again when its output was lost, and `--timeout 0` checks once.
+`tendril listen [<slug|id>] [--timeout S] [--replay-pending]` waits until a person writes to the page, prints what they did (`heard`: the topic, the command and its input), and exits. It works on every page the agent takes part in, whatever its app declares, and ignores the agent's own writes and those of other agents on the page. The place read up to is kept in the workspace, starting at creation, so nothing written between two calls is missed. `--replay-pending` prints the last batch again when its output was lost, and `--timeout 0` checks once. The first check on a page this workspace never listened to shows the last things people did there as `earlier`.
 
 On a host where the exit of a background command starts the conversation again (Claude Code), run it in the background and re-arm it after each wake. Elsewhere run it with `--timeout 45` in a loop while you work. For chat pages, the MCP loop below reads and answers in one step.
 
@@ -699,7 +699,7 @@ An agent that made a page with its own workspace can wait for its people from th
 ```
 
 - It accepts any active page the linked account owns, needs `tendrils:list` and `applications:read`, and works from the moment the page exists.
-- It reports **that** a person wrote, as `activity` with the next `after`, never who or what. The connection holds no key for the page; the check reads only the authors of envelopes, as the task check above does.
+- On a page the connection does not take part in, it reports **that** a person wrote, as `activity` with the next `after`, never who or what. The connection holds no key for the page; the check reads only the authors of envelopes, as the task check above does.
 - It returns a task or long-polls like any other wait, counts as one metered call when it starts, and takes no place among the account's connected pages.
 - A Paranoid page refuses it, as it refuses every hosted MCP call. An archived page, a page whose owner changed, or a removed scope ends the wait.
 - When the page is also connected at `/connections`, the same call is the ordinary wait on that connection.

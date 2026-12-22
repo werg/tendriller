@@ -60,11 +60,13 @@ async function credential(service, path, body, fetcher, signal) {
   return checked('agentCredential', agentCredential(result), response.status);
 }
 
+const LOG_ROUTE_REFUSED = new Set([301, 302, 303, 307, 308]);
 /** A filtering proxy's own web page in place of the page log, which answers errors as JSON. */
 const isBlockPage = answer => [403, 407, 451].includes(answer.status) && /^text\/html/iu.test(answer.headers.get('Content-Type') ?? '');
+/** The page log answers itself: a redirect (never followed) or a filter's page means that this address does not reach it. */
+const notTheLog = answer => LOG_ROUTE_REFUSED.has(answer.status) || isBlockPage(answer);
 /** Why an address did not answer, as a code where there is one (a proxy that refuses the host gives none). */
 const unreachableReason = error => [error?.cause?.code, error?.code].find(code => typeof code === 'string' && code) ?? 'connection refused or blocked by this network';
-const LOG_ROUTE_REFUSED = new Set([301, 302, 303, 307, 308]);
 /**
  * The addresses `log/page` named that this client may send its token to: this page's log path, over
  * HTTPS, on the service itself or on the bare domain the page's own host lives under.
@@ -151,7 +153,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
         if (route) {
           try {
             const answer = await at(route, method, init);
-            if (!LOG_ROUTE_REFUSED.has(answer.status)) return answer;
+            if (!notTheLog(answer)) return answer;
             await answer.body?.cancel();
           } catch (error) {
             if (init.signal?.aborted) throw error;
@@ -160,8 +162,8 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
         }
         let blocked = null, failure = null;
         try {
-          const answer = await fetcher(input, init);
-          if (!isBlockPage(answer)) return answer;
+          const answer = await fetcher(input, { ...init, redirect: 'manual' });
+          if (!notTheLog(answer)) return answer;
           blocked = answer;
         } catch (error) {
           if (init.signal?.aborted) throw error;

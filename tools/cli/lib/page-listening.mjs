@@ -73,6 +73,7 @@ export async function declarePassive(root, slug) {
   await writeFile(join(directory, 'conversation-delivery.json'), '{"mode":"passive"}\n');
 }
 
+const PASSIVE_WAY = 'If nobody should answer this page, create it with --passive.';
 const noAutoAgent = (flags, env) => Boolean(flags['no-auto-agent']) || env.TENDRIL_NO_AUTO_AGENT === '1';
 
 function unavailable(slug, reason, message, ways) {
@@ -99,11 +100,10 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
 
   const service = String(workspace.config.service ?? '').replace(/\/+$/u, '');
   const host = listeningHost(env), steps = listeningSteps(host, { slug, id, service, ...(command ? { command } : {}) });
-  const passiveWay = `If nobody should answer this page, create it with --passive.`;
   const refuse = (reason, message, ways) => {
-    const error = unavailable(slug, reason, message, [...ways, passiveWay]);
+    const error = unavailable(slug, reason, message, [...ways, PASSIVE_WAY]);
     if (required) throw error;
-    return { state: 'unavailable', reason, note: message, next: [...ways, passiveWay].join(' ') };
+    return { state: 'unavailable', reason, note: message, next: [...ways, PASSIVE_WAY].join(' ') };
   };
 
   // The agent program opens a page only under a handle of its own on it
@@ -148,19 +148,24 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
 }
 
 /**
- * After the page is initialized and published: whether the agent program really holds it open. A
- * `browser-first` page has no log until its owner's first visit, so nobody can hear it before that.
+ * Once the page has a log and before it is published: whether the agent program really holds it
+ * open. One that does not throws `PAGE_LISTENER_UNAVAILABLE`. A `browser-first` page has no log
+ * until its owner's first visit, so nobody can hear it before that, and the record says so.
  */
 export async function confirmListening(page, listening, /** @type {{ attach: any, signal?: AbortSignal, waitMs?: number, browserFirst?: boolean }} */ { attach, signal, waitMs = 30_000, browserFirst = false }) {
   if (listening?.state !== 'open') return listening;
-  if (browserFirst) return { ...listening, state: 'awaiting-owner', note: 'The page has no log until its owner opens it in a browser. The agent program is running and joins at that moment.' };
+  if (browserFirst) {
+    const { now: _now, next: _next, ...record } = listening;
+    return { ...record, state: 'awaiting-owner', note: `The page has no log until its owner opens it in a browser. The agent program is running and joins at that moment; \`tendril listen ${page.slug}\` works from then on.` };
+  }
   const deadline = Date.now() + waitMs;
   for (;;) {
     signal?.throwIfAborted();
     try { const owned = await attach(page.slug, { signal, autoStart: false }); await owned.detach(); return { ...listening, confirmed: true }; }
     catch (error) {
       signal?.throwIfAborted();
-      if (Date.now() >= deadline) return { ...listening, state: 'opening', note: `The agent program is running but has not opened this page yet (${error?.code ?? 'unknown'}). \`tendril listen ${page.slug}\` waits for it; .tendriller/agent/on-demand.log says why it does not.` };
+      if (Date.now() >= deadline) throw unavailable(page.slug, 'page-not-opened', `The agent program is running but did not open the page (${error?.code ?? 'unknown'}); see .tendriller/agent/on-demand.log.`, [
+        'Resolve what the log names, then run the same command again: it goes on with the same page.', PASSIVE_WAY]);
       await new Promise(resolve => setTimeout(resolve, 300));
     }
   }
@@ -168,7 +173,7 @@ export async function confirmListening(page, listening, /** @type {{ attach: any
 
 /**
  * What a command that creates a page does with this module: `begin(page)` before anything of the
- * page is published, `confirm(page, listening)` once it is up.
+ * page is published, `confirm(page, listening)` once it has a log, still before it is published.
  */
 export function pageListening(workspace, /** @type {{ flags?: Record<string, any>, signal?: AbortSignal }} */ { flags = {}, signal } = {}) {
   return Object.freeze({
@@ -205,11 +210,17 @@ async function agentKeys(workspace, page, signal) {
     ? [/^[0-9a-f]{3904}$/iu.test(agent.public_key) ? agent.public_key.toLowerCase() : Buffer.from(agent.public_key, 'base64url').toString('hex')] : []));
 }
 
-/** What a person did, as one line of a listen result. Null: an agent's write, or no new write at all. */
-export function heardEvent(command, ignored) {
-  if (!command || command.refused || command.revised || command.withdrawn || !command.authorHex || ignored.has(command.authorHex.toLowerCase())) return null;
+/**
+ * What a person did, as one line of a listen result. Null: an agent's write, or no new write at all.
+ * `rejected` holds the writes seen so far that were not accepted: one of them may still be, when a
+ * write authored earlier arrives, and that is the first time it is heard.
+ */
+export function heardEvent(command, ignored, rejected = new Set()) {
+  if (command?.refused || command?.withdrawn) rejected.delete(command.factId);
+  if (!command || command.refused || command.withdrawn || (command.revised && !rejected.has(command.factId)) || !command.authorHex || ignored.has(command.authorHex.toLowerCase())) return null;
   const parts = command.parts.filter(part => part.outcome === undefined || part.outcome === 'accepted');
-  if (!parts.length) return null;
+  if (!parts.length) { rejected.add(command.factId); return null; }
+  rejected.delete(command.factId);
   return { id: command.factId, author: command.authorHex.slice(0, 16), ...(command.credentialAccount ? { account: command.credentialAccount } : {}),
     at: command.authorTimeMs === null ? null : new Date(command.authorTimeMs).toISOString(),
     changes: parts.map(part => {
@@ -218,8 +229,11 @@ export function heardEvent(command, ignored) {
     }) };
 }
 
+const EARLIER = 20, REJECTED_MAX = 2048;
+const remembered = rejected => [...rejected].slice(-REJECTED_MAX);
+
 /** Read everything after `cursor` once: what people did, and where the next read starts. */
-async function readHeard(session, cursor, ignored, signal) {
+async function readHeard(session, cursor, ignored, rejected, signal) {
   // Creating a page loads this module too, and reads nothing
   const { readHistoryEvents } = await import('@tendriller/core/history-events');
   const events = [];
@@ -227,9 +241,11 @@ async function readHeard(session, cursor, ignored, signal) {
   for (;;) {
     signal?.throwIfAborted();
     const batch = await readHistoryEvents(session, { ...(next === undefined ? {} : { cursor: next }), limit: 256, ...(signal ? { signal } : {}) });
+    // Too many unsettled writes for one cursor: go on when some have settled, not at once
+    const stalled = batch.next === next;
     next = batch.next;
-    for (const command of batch.commands) { const event = heardEvent(command, ignored); if (event) events.push(event); }
-    if (!batch.more) return { events, next };
+    for (const command of batch.commands) { const event = heardEvent(command, ignored, rejected); if (event) events.push(event); }
+    if (!batch.more || stalled) return { events, next };
   }
 }
 
@@ -256,27 +272,36 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
   let owned, card;
   try {
     if (!noAutoAgent(flags, env)) await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, signal: lifetime });
-    owned = await attach(page.slug, { signal: lifetime });
+    owned = await attach(page.slug, { signal: lifetime, autoStart: !noAutoAgent(flags, env) });
     const { session } = owned;
     const ignored = await agentKeys(workspace, page, lifetime);
     if (session.identity?.publicKey) ignored.add(String(session.identity.publicKey).toLowerCase());
     const state = await readState(workspace, page.id);
-    let from = flags['replay-pending'] ? state?.acked ?? null : state?.next ?? null;
-    // A page this workspace never listened to: from now, not from its whole history
-    if (!state) { from = (await readHeard(session, null, ignored, lifetime)).next; await writeState(workspace, page.id, { from: 'listen', acked: from, next: from }); }
+    const replay = Boolean(flags['replay-pending']);
+    let from = (replay ? state?.acked : state?.next) ?? null, earlier = [];
+    const rejected = new Set((replay ? state?.ackedRejected : state?.rejected) ?? []);
+    // A page this workspace never listened to: from now, not from its whole history. One check has
+    // no "now" to wait for, so it shows the last things people did, marked as earlier
+    if (!state) {
+      const history = await readHeard(session, null, ignored, rejected, lifetime);
+      from = history.next; earlier = history.events.slice(-EARLIER);
+      await writeState(workspace, page.id, { from: 'listen', acked: from, next: from, ackedRejected: remembered(rejected), rejected: remembered(rejected) });
+    }
+    const fromRejected = remembered(rejected);
     // One check is not listening, so it does not show as such on the page
     card = once ? null : await announce?.(session, { signal: lifetime });
     let cursor = from;
     for (;;) {
       lifetime.throwIfAborted();
-      const { events, next } = await readHeard(session, cursor, ignored, lifetime);
+      const { events, next } = await readHeard(session, cursor, ignored, rejected, lifetime);
       cursor = next;
       if (events.length) {
-        await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next });
+        await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: remembered(rejected) });
         return { slug: page.slug, id: page.id, heard: events, timedOut: false,
           next: `Act on this, answer on the page, then listen again: \`tendril listen ${quoted(page.slug)}\`. If this output is lost, \`tendril listen ${quoted(page.slug)} --replay-pending\` returns it again.` };
       }
-      if (once) return { slug: page.slug, id: page.id, heard: [], timedOut: true, next: `Nothing new. ${steps.now}` };
+      if (once) return { slug: page.slug, id: page.id, heard: [], timedOut: true, ...(earlier.length ? { earlier } : {}),
+        next: `${earlier.length ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
       // Close the read/subscribe gap: read again after each change, and at least every five seconds
       const rescan = AbortSignal.timeout(5_000);
       try { for await (const _ of session.changes({ signal: AbortSignal.any([lifetime, rescan]) })) break; }

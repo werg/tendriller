@@ -8,7 +8,7 @@ import { assertPageDomain } from './page-domain.mjs';
 import { reportProgress } from './progress.mjs';
 import { traceSpan } from './trace.mjs';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
-export { pageListening } from './page-listening.mjs';
+export { declarePassive, pageListening } from './page-listening.mjs';
 import { checkReducerModule, liveReducerState, logBindings, publishReducers } from './reducer-publish.mjs';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
 export * from './template-registry.mjs';
@@ -989,15 +989,32 @@ async function publishBuildPlan(workspace, slug, page, plan, {
 }
 
 /**
- * Initialize and publish with the same owner when the template exposes its setup session.
+ * `page init` again on a page the agent program already holds open (page creation starts it): there
+ * is nothing left to initialize, and the page's store belongs to that program. Settings named on
+ * this call are changed through it instead.
+ */
+export async function alreadyInitialized(workspace, slug, genesis, error) {
+  if (error?.code !== 'BYTES_STORE_IN_USE') throw error;
+  const marker = await (await workspace.pageContext(slug)).readPrivate('initialized.json', true).catch(() => null);
+  if (!marker) throw error;
+  if (Object.keys(genesis).length) {
+    throw Object.assign(Error(`pages/${slug} is initialized and open in tendril agent run, so nothing was changed. Change its settings there: tendril page access ${slug} <level>, tendril page paranoid ${slug} on|off, tendril page owner-grant ${slug} <role>.`), { code: 'page_already_initialized' });
+  }
+  return { creator: marker.creator, initialized: true, resumed: true };
+}
+
+/**
+ * Initialize a page and publish it. With `confirm`, it runs once the page has a log and before
+ * anything is published, and may throw to stop there; the page is then published through the agent
+ * program that opened it instead of the session that created its log.
  * @param {any} workspace
  * @param {any} slug
- * @param {{ context?: any, genesis?: Record<string, any>, signal?: AbortSignal, resume?: boolean, publish?: boolean, timings?: Record<string, any> }} [options]
+ * @param {{ context?: any, genesis?: Record<string, any>, signal?: AbortSignal, resume?: boolean, publish?: boolean, timings?: Record<string, any>, confirm?: (() => Promise<void>) | null }} [options]
  */
-export async function initializeAndPublishWorkspacePage(workspace, slug, { context, genesis = {}, signal, resume = false, publish = true, timings = {} } = {}) {
+export async function initializeAndPublishWorkspacePage(workspace, slug, { context, genesis = {}, signal, resume = false, publish = true, timings = {}, confirm = null } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   let preparation, published;
-  const publication = publish ? {
+  const publication = publish && !confirm ? {
     prepare() {
       preparation ??= (async () => {
         const plan = await pageBuildPlan(workspace, slug, page);
@@ -1033,7 +1050,9 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
     published = await publishBuildPlan(workspace, slug, page, plan, { attach, bootstrap, signal, timings, built });
   }
   try {
-    const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context: page, genesis, signal, resume, publication }));
+    const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context: page, genesis, signal, resume, publication })
+      .catch(error => alreadyInitialized(workspace, slug, resume ? {} : genesis, error)));
+    if (confirm) await timed(timings, 'confirm', confirm);
     if (publish && published === undefined) {
       await publishPrepared(undefined, { bootstrap: Boolean(genesis?.browserFirst && !initialized?.dataInitialized) });
     }
@@ -1043,6 +1062,9 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
   }
 }
 
+// Private records of a session page's creation: started and never finished means that a retry goes on with it
+const CREATION_STARTED = 'creation-started.json', CREATION_FINISHED = 'creation-finished.json';
+
 /**
  * Create a page from a template in one call: host page, instance record, genesis (this
  * agent creates the page keys), build and signed publication. Retrying the same call resumes
@@ -1051,7 +1073,7 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
  * same session asks again. `listen(page, { publishOnly })` runs once the host page exists and
  * before anything of it is initialized or published (tools/cli/lib/page-listening.mjs): it returns
  * the result's `listening` record, or throws to stop the creation there. `confirm(page, listening)`
- * runs last.
+ * runs once the page has a log, before it is published, and may stop it there too.
  * @param {any} workspace
  * @param {{ template?: any, preset?: any, slug?: any, params?: Record<string, any>, session?: any, name?: any, icon?: any, themeColor?: any, subdomain?: any, agentHandle?: any, agentBio?: any, publishOnly?: boolean, repoRoot?: any, genesis?: Record<string, any>, publish?: boolean, signal?: AbortSignal,
  *   listen?: ((page: any, options: { publishOnly: boolean }) => Promise<any>) | null, confirm?: ((page: any, listening: any) => Promise<any>) | null }} [options]
@@ -1061,13 +1083,18 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   if (name === 'home') throw Object.assign(new Error('Home requires an account reservation. Run `tendril home init` for the owner setup link.'), {code:'home_setup_required', exit:64});
   const timings = {}, started = performance.now();
   const effectiveRepo = givenRepoRoot ?? session?.repo ?? detectRepoRoot();
+  let resumedParams = null;
   const template = await loadTemplate(workspace.root, name, { repoRoot: effectiveRepo, preset });
   if (genesis.access === undefined && !genesis.browserFirst && template.manifest.access) genesis = { ...genesis, access: template.manifest.access };
   if (session) {
     const existing = await findSessionInstance(workspace.root, session.id);
     if (existing) {
       const page = await workspace.page(existing.slug).catch(() => null);
-      if (page && (!slug || slug === existing.slug)) {
+      // A creation that stopped before the page was up (nobody could hear it) goes on below
+      const unfinished = page && await workspace.pageContext(existing.slug, { signal }).then(async at =>
+        Boolean(await at.readPrivate?.(CREATION_STARTED, true)) && !await at.readPrivate?.(CREATION_FINISHED, true));
+      if (unfinished && (!slug || slug === existing.slug)) { slug = existing.slug; resumedParams = existing.params; }
+      else if (page && (!slug || slug === existing.slug)) {
         const bareUrl = bareUrlForPage(page);
         return { slug: existing.slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(bareUrl ? { bare_url: bareUrl } : {}), template: existing.template, session: existing.session, resumed: true };
       }
@@ -1080,6 +1107,7 @@ export async function createPageFromTemplate(workspace, { template: name, preset
     const identity = sessionIdentity({ id: session.id, title: typeof raw.title === 'string' && raw.title ? raw.title : session.title, repo: session.repo ?? session.cwd });
     slug ??= identity.slug;
     if (Object.hasOwn(template.manifest.params, 'title') && !raw.title) params = { ...params, title: identity.title };
+    if (resumedParams) params = resumedParams;
     sessionRecord = { id: session.id, ...(session.host ? { host: session.host } : {}), ...(session.cwd ? { cwd: session.cwd } : {}), ...(session.repo ? { repo: session.repo } : {}), startedAt: (session.startedAt ?? new Date()).toISOString() };
   }
   if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,47}$/u.test(slug)) throw failure('invalid_slug', 'Use a page slug of lowercase letters, digits and dashes (max 48), or pass --agent-session.');
@@ -1109,17 +1137,22 @@ export async function createPageFromTemplate(workspace, { template: name, preset
     ...(template.repoRoot ? { templateRepo: template.repoRoot } : {}),
     params, ...(sessionRecord ? { session: sessionRecord } : {}), createdAt: new Date().toISOString(),
   };
+  const context = await workspace.pageContext(slug, { signal });
+  if (session && !prior) await context.savePrivate?.(CREATION_STARTED, { template: template.name });
   await mkdir(folder, { recursive: true });
   if (!prior) await writeJson(instancePath(workspace.root, slug), instance);
   const bareUrl = bareUrlForPage(page);
   const result = { slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(bareUrl ? { bare_url: bareUrl } : {}), template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
   let listening = listen ? await timed(timings, 'listen', () => listen({ ...page, slug }, { publishOnly: Boolean(grantRole) })) : null;
-  const context = await workspace.pageContext(slug, { signal });
-  const { initialized, published } = await initializeAndPublishWorkspacePage(workspace, slug, { context, genesis, signal, resume: true, publish, timings });
+  const heard = async () => { if (listening && confirm) listening = await confirm({ ...page, slug }, listening); };
+  // Only a listener that is there can be confirmed, and only on a page that has its log now
+  const before = Boolean(confirm) && listening?.state === 'open' && !genesis.browserFirst;
+  const { initialized, published } = await initializeAndPublishWorkspacePage(workspace, slug, { context, genesis, signal, resume: true, publish, timings, confirm: before ? heard : null });
+  if (!before) await heard();
+  if (session) await context.savePrivate?.(CREATION_FINISHED, { template: template.name });
   const effectiveAccess = initialized?.access ?? genesis?.access;
   const publicAccess = isPublicAccess(effectiveAccess);
   const accessField = publicAccess ? { access: effectiveAccess } : {};
-  if (listening && confirm) listening = await timed(timings, 'confirm', () => confirm({ ...page, slug }, listening));
   const hearing = listening ? { listening } : {}, first = listening?.next ? `${listening.next} ` : '';
   // --no-publish stops before build and publish only: `tendril page publish` needs the initialized page.
   if (!publish) return { ...result, ...accessField, ...hearing, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
