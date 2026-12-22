@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+/** A fixed-label receipt of one request the host counted.
+ * @typedef {{ sequence: number, method?: string, category?: string, surface?: string, receivedAt?: number, idleOffsetMs?: number }} RequestReceipt */
+/** A segment's counter read: `instance` names the counting epoch.
+ * @typedef {{ instance: string, hostRequests: number }} Counters */
+/** The host's own counter read, which `waitForHostQuiet` watches.
+ * @typedef {{ instance: string, httpRequests: number, requestActivity?: { items?: RequestReceipt[] } }} HostCounters */
+
 const phases = new Set(['startup', 'blocked', 'restored', 'offline', 'impaired', 'frozen', 'idle', 'cleanup']);
 const events = new Set(['start', 'end', 'fault-on', 'fault-off', 'command', 'signal-verified', 'sensor-verified', 'reload-verified', 'disconnected', 'synced', 'stop-request', 'failure']);
 // Host counter: requests the page host served
@@ -53,7 +60,7 @@ export function describeRequests(requests) {
     (requests.length > 16 ? `, and ${requests.length - 16} more` : '');
 }
 
-/** @param {any} before @param {any} after @param {{ requests?: any[] | null }} [options] */
+/** @param {Counters} before @param {Counters} after @param {{ requests?: RequestReceipt[] | null }} [options] */
 export function assertIdle(before, after, { requests } = {}) {
   const delta = counterDelta(before, after);
   const named = describeRequests(requests);
@@ -76,8 +83,8 @@ export function assertSyncedWork(before, after) {
  * measurement endpoint, and return the requests waited out so they stay visible in evidence.
  * Bounded: after `timeoutMs` the caller measures anyway and a persistent poller fails idle.
  */
-/** @param {{ counters: () => Promise<any>, quietMs?: number, pollMs?: number, timeoutMs?: number, signal?: AbortSignal,
- *   now?: () => number, wait?: (ms: number) => Promise<any> }} options */
+/** @param {{ counters: () => Promise<HostCounters>, quietMs?: number, pollMs?: number, timeoutMs?: number, signal?: AbortSignal,
+ *   now?: () => number, wait?: (ms: number) => unknown }} options */
 export async function waitForHostQuiet({ counters, quietMs = 2000, pollMs = 250, timeoutMs = 30_000, signal,
   now = () => performance.now(), wait = ms => sleep(ms, undefined, { signal }) }) {
   const started = now();

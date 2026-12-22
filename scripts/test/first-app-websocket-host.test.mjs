@@ -87,7 +87,7 @@ test('isolated host forwards WebSocket ownership and finishes the cold hibernata
           socket.once('end', () => { physical.eof = true; });
           socket.once('close', () => { physical.closed = true; });
         }
-        /** @type {any} */ (callback)(error, socket);
+        Reflect.apply(callback, undefined, [error, socket]);
       });
     } });
     agents.push(dispatcher);

@@ -8,7 +8,7 @@ const ANIMALS = ['Otter', 'Fox', 'Owl', 'Panda', 'Heron', 'Lynx', 'Koala', 'Badg
   'Robin', 'Seal', 'Tiger', 'Wren', 'Bison', 'Crane', 'Hare', 'Moose'];
 
 /** The guest name for alias `alias` (4 hex digits), or null when it is not one. */
-export function guestName(alias) {
+export function guestName(/** @type {unknown} */ alias) {
   if (typeof alias !== 'string' || !/^[0-9a-f]{4}$/iu.test(alias)) return null;
   const first = Number.parseInt(alias.slice(0, 2), 16);
   return `${ADJECTIVES[first >> 4]} ${ANIMALS[first & 15]} ${alias.slice(2, 4).toLowerCase()}`;

@@ -34,7 +34,7 @@ async function app({ page, url, navigate, id }) {
   const windowMs = await page.evaluate(() => performance.now());
   // A generic window can be a summary. Only report an app-ready mark for this app.
   return { windowMs, readyMs: await page.evaluate(id =>
-    performance.getEntriesByName('desktop.app-ready').find((/** @type {any} */ e) => e.detail?.id === id)?.startTime ?? null, id) };
+    performance.getEntriesByName('desktop.app-ready').find(e => /** @type {PerformanceMark} */ (e).detail?.id === id)?.startTime ?? null, id) };
 }
 
 async function game({ page, url, navigate, time }) {

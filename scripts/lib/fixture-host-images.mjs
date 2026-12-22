@@ -85,7 +85,7 @@ export function saveHostImages({ stateDir, stamp, key, dir = HOST_IMAGES_DIR, ke
       writeFileSync(join(temporary, MANIFEST), JSON.stringify({ format: HOST_IMAGES_FORMAT, key, files: digests }) + '\n');
       // What is there without a manifest is a copy cut short (a full disk): never one to keep
       if (existsSync(target) && !existsSync(join(target, MANIFEST))) rmSync(target, { recursive: true, force: true });
-      try { renameSync(temporary, target); } catch (error) { if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error; }
+      try { renameSync(temporary, target); } catch (error) { if (!['ENOTEMPTY', 'EEXIST'].includes(/** @type {NodeJS.ErrnoException} */ (error).code)) throw error; }
     } finally {
       rmSync(temporary, { recursive: true, force: true });
     }
@@ -117,7 +117,7 @@ export function restoreHostImages({ stateDir, stamp, key, dir = HOST_IMAGES_DIR 
   for (const path of paths) {
     let bytes;
     // Pruned by another run meanwhile: as if there were none
-    try { bytes = readFileSync(join(source, 'state', path)); } catch (error) { if (error.code !== 'ENOENT') throw error; clear(); return 'absent'; }
+    try { bytes = readFileSync(join(source, 'state', path)); } catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error; clear(); return 'absent'; }
     if (sha256(bytes) !== listed[path]) {
       clear();
       rmSync(source, { recursive: true, force: true });

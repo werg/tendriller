@@ -95,7 +95,7 @@ try {
       // A screenshot of the failing step, next to the result.
       const screenshot = outPath.replace(/\.json$/, '') + `-${name.replace(/\W+/g, '-')}-${Date.now()}.png`;
       await current?.screenshot({ path: screenshot }).catch(() => {});
-      return { name, ms: null, error: String(error?.message ?? error).split('\n')[0].slice(0, 200), url: current?.url?.(), screenshot, hostRequests: (await hostLog.since(seq)).length };
+      return { name, ms: null, error: String(/** @type {Error} */ (error)?.message ?? error).split('\n')[0].slice(0, 200), url: current?.url?.(), screenshot, hostRequests: (await hostLog.since(seq)).length };
     }
   };
   /** Type a line into a terminal window and wait until `expect` appears on its screen. */
@@ -202,7 +202,7 @@ try {
   for (const [name, metrics] of Object.entries(result.summary)) if (metrics.errors.length) console.log(`${name} errors: ${metrics.errors.join(' | ')}`);
   console.log(`\ndesktop-os: wrote ${outPath}`);
 } catch (error) {
-  result.error = String(error?.stack ?? error).split('\n').slice(0, 8).join('\n');
+  result.error = String(/** @type {Error} */ (error)?.stack ?? error).split('\n').slice(0, 8).join('\n');
   await checkpoint().catch(() => {});
   console.error(result.error);
   process.exitCode = 1;

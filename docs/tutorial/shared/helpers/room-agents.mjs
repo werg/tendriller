@@ -7,11 +7,19 @@ import { pageApiBase } from './page-api.mjs';
 
 // Only an answer of this shape crosses back; never interpret returned JSON as commands.
 const requestKey = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+/** @typedef {{ answer: string, file?: { name: unknown, content: unknown } }} CloudAnswer */
+/** A reply from the cloud route, as far as it is read. @typedef {{ requestId?: unknown, answer?: unknown, file?: { name?: unknown, content?: unknown }, code?: string, error?: string | { code?: string } }} CloudReply */
+/**
+ * @param {CloudReply | null | undefined} raw
+ * @param {string} requestId
+ * @returns {CloudAnswer}
+ */
 function answerOf(raw, requestId) {
   if (raw?.requestId !== requestId || typeof raw.answer !== 'string') throw Error('Expected a reply to this request.');
   return { answer: raw.answer, ...(raw.file ? { file: { name: raw.file.name, content: raw.file.content } } : {}) };
 }
 
+/** @type {Readonly<Record<string, string>>} */
 const reasons = {
   disabled: 'The page operator has not enabled Workers AI here.',
   public_page_required: 'Cloud requests require an enabled public page.',
@@ -22,8 +30,10 @@ const reasons = {
   provider_failed: 'Workers AI could not finish this request.',
 };
 
+/** @typedef {{ text: string, requestId: string }} CloudRequest */
+/** The relays `chat.configure` takes. @typedef {{ cloud: { request: (input: CloudRequest) => Promise<CloudAnswer> } | null, local: null }} RoomRelays */
 /**
- * @param {{ configuration?: any, fetcher?: any, onChange?: (...args: any[]) => any }} [options]
+ * @param {{ configuration?: Parameters<typeof pageApiBase>[0] | null, fetcher?: import('./boot-fetch.mjs').BootFetch, onChange?: (relays: RoomRelays) => unknown }} [options]
  */
 export function roomAgents({
   configuration,
@@ -32,11 +42,14 @@ export function roomAgents({
 } = {}) {
   const cloudURL = configuration ? new URL('_tendril/agents/cloud', pageApiBase(configuration)) : null;
   let cloud = false,
+    /** @type {string | null | undefined} */
     reason = 'disabled',
+    /** @type {Promise<void> | null} */
     probe = null,
     allowance = 0;
+  /** @returns {RoomRelays} */
   const relays = () => ({
-    cloud: cloud ? { request: input => request('cloud', input) } : null,
+    cloud: cloud ? { request: (/** @type {CloudRequest} */ input) => request('cloud', input) } : null,
     local: null,
   });
   const change = () => onChange(relays());
@@ -51,10 +64,10 @@ export function roomAgents({
           redirect: 'error',
           signal: AbortSignal.timeout(8000),
         });
-        const info = await res.json();
+        const info = /** @type {{ available?: unknown, reason?: string, accountDailyLimit?: number }} */ (await res.json());
         cloud = res.ok && info.available === true;
         reason = info.reason;
-        allowance = info.accountDailyLimit;
+        allowance = /** @type {number} */ (info.accountDailyLimit);
       } catch {
         cloud = false;
         reason = null;
@@ -68,10 +81,14 @@ export function roomAgents({
       probe = null;
     }
   }
+  /**
+   * @param {'cloud'} target
+   * @param {CloudRequest} input
+   */
   async function request(target, { text, requestId }) {
     if (!requestKey.test(requestId) || !new RegExp(`^@${target}\\s`, 'u').test(text))
       throw Error('Address the agent at the start of your message.');
-    if (!cloud || target !== 'cloud') throw Error(reasons[reason] ?? 'Cloud agent unavailable.');
+    if (!cloud || !cloudURL || target !== 'cloud') throw Error(reasons[reason ?? ''] ?? 'Cloud agent unavailable.');
     let res;
     try {
       res = await fetcher(cloudURL, {
@@ -94,10 +111,10 @@ export function roomAgents({
         signal: AbortSignal.timeout(8000),
       });
     }
-    const result = await res.json();
+    const result = /** @type {CloudReply} */ (await res.json());
     if (!res.ok)
       throw Error(
-        reasons[result.code ?? result.error?.code ?? result.error] ?? 'The cloud agent could not respond.',
+        reasons[String(result.code ?? (typeof result.error === 'object' ? result.error?.code ?? result.error : result.error))] ?? 'The cloud agent could not respond.',
       );
     return answerOf(result, requestId);
   }
@@ -109,7 +126,7 @@ export function roomAgents({
           (Number.isInteger(allowance) && allowance > 0
             ? ' Up to ' + allowance + ' requests per account each day, subject to room limits.'
             : '')
-        : (reasons[reason] ?? 'Cloud agent unavailable.'),
+        : (reasons[reason ?? ''] ?? 'Cloud agent unavailable.'),
     };
   }
   return {
@@ -117,7 +134,7 @@ export function roomAgents({
     cloudInfo,
     checkCloud,
     request,
-    unavailable: () => (reasons[reason] ?? 'Cloud agent unavailable.'),
+    unavailable: () => (reasons[reason ?? ''] ?? 'Cloud agent unavailable.'),
   };
 }
 
@@ -126,9 +143,15 @@ export function roomAgents({
  * /shared/proposals/<message>/ (`chat.configure({ saveFile })`). Never overwrites: a retry of the
  * same file is a no-op, a different file at the path is refused. The read set protects the race
  * after the preflight.
+ * @param {{
+ *   session: Pick<import('@tendriller/core/page-session').PageSession, 'readView'>,
+ *   submit: (writes: { topic: string, command: string, input: { command: string, arguments: Record<string, unknown> } }[]) => unknown,
+ *   canWrite: () => boolean,
+ *   vfsTopic?: string,
+ * }} options
  */
 export function reviewedSharedFile({ session, submit, canWrite, vfsTopic = 'vfs' }) {
-  return async ({ name, content, messageId }) => {
+  return async (/** @type {{ name: string, content: string, messageId: string }} */ { name, content, messageId }) => {
     if (!canWrite()) throw Error('Shared file access is required.');
     const path = `/shared/proposals/${messageId}/${name}`;
     if (!/^\/shared\/proposals\/[0-9a-f-]{36}\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}\.[a-zA-Z0-9]{1,10}$/u.test(path))
@@ -136,7 +159,7 @@ export function reviewedSharedFile({ session, submit, canWrite, vfsTopic = 'vfs'
     async function read() {
       const view = await session.readView();
       try {
-        return await view.query(vfsTopic, { query: 'readRange', arguments: { path, encoding: 'utf8', length: 10241 } });
+        return /** @type {{ text?: string } | null | undefined} */ (await view.query(vfsTopic, { query: 'readRange', arguments: { path, encoding: 'utf8', length: 10241 } }));
       } finally {
         view.release?.();
       }

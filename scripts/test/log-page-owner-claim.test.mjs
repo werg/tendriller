@@ -20,7 +20,7 @@ const topics = { book: { module: 'app/book', initialState: [] } };
 function pageHost() {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null, owner = null;
   const fetch = async (input, init = {}) => {
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
@@ -31,14 +31,14 @@ function pageHost() {
   const builtins = createBuiltinRuntime();
   // As server/src/log-service.ts answers `log/page`: the agent learns the owner, a browser its own role
   const pageInfo = account => async () => account === AGENT
-    ? { logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: AGENT, role: 'agent', mayCreate: logId === null, agents: [{ accountId: AGENT, role: 'admin' }], ...(owner ? { owner } : {}) }
-    : { logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: account === owner ? 'owner' : 'guest' };
+    ? { logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: /** @type {const} */ ('host'), accountId: AGENT, role: 'agent', mayCreate: logId === null, agents: [{ accountId: AGENT, role: /** @type {const} */ ('admin') }], ...(owner ? { owner } : {}) }
+    : { logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: /** @type {const} */ ('host'), accountId: account, role: account === owner ? 'owner' : 'guest' };
   return {
     claim(account) { owner = account; },
     open(account) {
       return openLogPage({
         base: BASE, store: new MemoryBytesStore(), imports: book, topics, privateLog: false, fetch, signals: false, syncIntervalMs: 0, builtins,
-        pageInfo: /** @type {any} */ (pageInfo(account)),
+        pageInfo: (pageInfo(account)),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         fetchName: async () => ({ confirmed: null, suggested: null, choice: null }),
         homeSeal: async () => null, inviteEmail: async () => null, stateDefinition: async () => {},
@@ -57,7 +57,7 @@ async function until(check, what, ms = 30_000) {
 
 test('the owner of a public page claimed while its agent runs joins and gets the owner role, while a visitor stays a guest', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const /** @type {any} */ agent = await host.open(AGENT);
+  const agent = await host.open(AGENT);
   assert.equal(agent.created, true);
   await admissionExtensions(agent.app).methods['admission.access']('write');
   // The agent keeps account roles in step, as `tendril agent run` does (docs/tutorial/shared/native-page.mjs)
@@ -76,7 +76,7 @@ test('the owner of a public page claimed while its agent runs joins and gets the
   const visitor = await host.open(VISITOR);
   assert.equal(visitor.app.isMember(), false);
   await visitor.app.write('book', 'add', { text: 'from a visitor' });
-  await until(async () => { await agent.app.sync(); return (await agent.app.query('book', null)).length === 2; }, 'both notes on the log');
+  await until(async () => { await agent.app.sync(); return /** @type {unknown[]} */ (await agent.app.query('book', null)).length === 2; }, 'both notes on the log');
   assert.deepEqual(await agent.app.query('book', null), [{ text: 'from the owner', by: 'member' }, { text: 'from a visitor', by: VISITOR }]);
   assert.equal((await agent.app.members()).some(m => m.principalHex === visitor.app.publicKeyHex), false);
   stopRoles();

@@ -17,9 +17,18 @@ import { agentPipe } from './agent-pipe.mjs';
 export const HUB_TOPIC = 'hub';
 const projectHubPipe = agentPipe({ module: 'app/projectHub-agent', topic: HUB_TOPIC });
 export const HUB_MACHINE_SIGNAL_TOPIC = 'hub/machine';
+/** How long a machine counts as live after a report that names no lifetime. */
+const MACHINE_LIVE_MS = 60_000;
+/** The longest a signal frame lives (Chronolog's limit); a report's own lifetime (`ttlMs`) may be longer. */
+const SIGNAL_TTL_MAX_MS = 120_000;
+
+/** How long a received machine report (`machines.stream`) counts as live. @param {{ readonly ttlMs?: unknown }} report */
+export function machineLiveMs({ ttlMs }) {
+  return typeof ttlMs === 'number' && Number.isFinite(ttlMs) ? Math.min(300_000, Math.max(200, ttlMs)) : MACHINE_LIVE_MS;
+}
 // Runner handles contain SHA-256 of the complete authenticated signer, not the key itself.
 const RUNNER_ID = /^runner-([0-9a-f]{64})-[0-9a-f]{32}$/;
-export const isHubRunnerId = value => typeof value === 'string' && RUNNER_ID.test(value);
+export const isHubRunnerId = (/** @type {unknown} */ value) => typeof value === 'string' && RUNNER_ID.test(value);
 
 const projectHubProgramSource = String.raw`
 import agentProgram from 'app/projectHub-agent';
@@ -749,6 +758,12 @@ const applicationProgram = {
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
 const idSchema = str(1, 128);
 const handleSchema = str(2, 32);
+/**
+ * @param {string} action
+ * @param {string} description
+ * @param {Readonly<Record<string, import('@chronolog/peer-session/browser').ApplicationInputSchema>>} properties
+ * @param {readonly string[]} [required]
+ */
 const hubCommand = (action, description, properties, required = []) => defineCommand({
   description,
   input: { type: 'object', properties, required, additionalProperties: false },
@@ -781,6 +796,7 @@ export const projectHubCommands = Object.freeze({
   logEvent: hubCommand('logEvent', 'Log a searchable project timeline event.', { text: str(1, 500), kind: { type: 'string', enum: ['info', 'milestone', 'commit', 'test', 'review', 'warning', 'error', 'session', 'deploy'] }, detail: str(0, 4000), repoId: str(0, 128), sessionId: str(0, 128), handle: str(0, 32), url: str(0, 2000) }, ['text']),
 });
 
+/** @param {{ query(topic: string, input: { query: string, arguments: null }): unknown }} view */
 export async function deriveHubView(view) {
   return view.query(HUB_TOPIC, { query: 'hubView', arguments: null });
 }
@@ -829,27 +845,50 @@ export const projectHubTopics = Object.freeze({
 });
 
 const slugId = (prefix = 'h') => `${prefix}-${globalThis.crypto.randomUUID().slice(0, 12)}`;
-const opId = name => `${name}-${globalThis.crypto.randomUUID()}`;
+const opId = (/** @type {string} */ name) => `${name}-${globalThis.crypto.randomUUID()}`;
 
-/** Agent- and CLI-side API over any Project Hub Chronolog session. */
+/** The `hubView` snapshot. @typedef {ReturnType<typeof shapeHubView>} HubView */
+/** A command's input fields beside its `id`, as `projectHubCommands` declares them. @typedef {Readonly<Record<string, unknown>>} HubFields */
+/** @typedef {import('./agent-requests.mjs').AgentFeed} AgentFeed */
+/** @typedef {import('./agent-requests.mjs').AgentMessage} AgentMessage */
+/** @typedef {import('./agent-requests.mjs').RosterAgent} RosterAgent */
+/** @typedef {import('./agent-requests.mjs').AgentRoster} AgentRoster */
+/** @typedef {Parameters<typeof askPeople>[3]} AskOptions */
+/**
+ * Live machine telemetry, sent as a signal.
+ * @typedef {{ hostname?: string, os?: string | null, arch?: string | null, cpuPct?: number | null, memUsedMb?: number | null, memTotalMb?: number | null, diskPct?: number | null, loadAvg?: string | null, harnesses?: unknown, processes?: unknown, runnerOnline?: boolean }} MachineMetrics
+ */
+
+/**
+ * Agent- and CLI-side API over any Project Hub Chronolog session.
+ * @template [Op=unknown] What the session's `command` answers: the stored operation.
+ * @param {{
+ *   command(name: string, input: unknown, options: { operationId: string }): Promise<Op>,
+ *   query(name: string, input: unknown): PromiseLike<unknown> | unknown,
+ *   readonly identity: { readonly publicKey: string },
+ *   readonly signals?: { send?(topic: string, payload: unknown, options?: { ttlMs?: number, stream?: { streamId?: string } }): unknown },
+ * }} session
+ */
 export function createProjectHub(session) {
-  const view = async () => (await session.query('hubView', null)).value;
-  const submit = (name, input, options = {}) => session.command(name, input, { operationId: options.operationId ?? opId(name) });
+  /** @param {string} name @param {unknown} input */
+  const read = async (name, input) => /** @type {{ value: any }} `any`: each query's own answer */ (await session.query(name, input)).value;
+  const view = async () => /** @type {HubView} */ (await read('hubView', null));
+  const submit = (/** @type {string} */ name, /** @type {unknown} */ input, /** @type {{ operationId?: string }} */ options = {}) => session.command(name, input, { operationId: options.operationId ?? opId(name) });
   return Object.freeze({
-    project: input => submit('setProject', input),
+    project: (/** @type {HubFields} */ input) => submit('setProject', input),
     repos: Object.freeze({
-      upsert: (id, fields = {}) => submit('upsertRepo', { id, ...fields }),
-      remove: id => submit('removeRepo', { id }),
+      upsert: (/** @type {string} */ id, /** @type {HubFields} */ fields = {}) => submit('upsertRepo', { id, ...fields }),
+      remove: (/** @type {string} */ id) => submit('removeRepo', { id }),
     }),
     machines: Object.freeze({
-      report: (id, { harnesses = [], processes = [], ...rest } = {}) => submit('reportMachine', {
+      report: (/** @type {string} */ id, /** @type {HubFields & { readonly harnesses?: unknown, readonly processes?: unknown }} */ { harnesses = [], processes = [], ...rest } = {}) => submit('reportMachine', {
         id,
         ...rest,
         harnessesJson: JSON.stringify(harnesses),
         processesJson: JSON.stringify(processes),
       }),
-      /** Publish live CPU/RAM/load/process telemetry over ephemeral session.signals (0 durable Chronolog ops). */
-      stream: async (id, metrics = {}, { ttlMs = 60_000 } = {}) => {
+      /** Publish live CPU/RAM/load/process telemetry over ephemeral session.signals (0 durable Chronolog ops); the machine counts as live for `ttlMs`. */
+      stream: async (/** @type {string} */ id, /** @type {MachineMetrics} */ metrics = {}, { ttlMs = MACHINE_LIVE_MS } = {}) => {
         if (!session?.signals?.send) return false;
         try {
           await session.signals.send(HUB_MACHINE_SIGNAL_TOPIC, {
@@ -866,7 +905,8 @@ export function createProjectHub(session) {
             processes: Array.isArray(metrics.processes) ? metrics.processes.slice(0, 8) : [],
             runnerOnline: metrics.runnerOnline !== false,
             updatedAt: Date.now(),
-          }, { ttlMs, stream: { streamId: `machine:${id}` } });
+            ttlMs,
+          }, { ttlMs: Math.min(ttlMs, SIGNAL_TTL_MAX_MS), stream: { streamId: `machine:${id}` } });
           return true;
         } catch {
           return false;
@@ -874,14 +914,14 @@ export function createProjectHub(session) {
       },
     }),
     sessions: Object.freeze({
-      upsert: (id, fields = {}) => submit('upsertSession', { id, ...fields }),
-      end: (id, summary = 'Session ended') => submit('upsertSession', { id, state: 'ended', phase: 'ended', summary }),
+      upsert: (/** @type {string} */ id, /** @type {HubFields} */ fields = {}) => submit('upsertSession', { id, ...fields }),
+      end: (/** @type {string} */ id, summary = 'Session ended') => submit('upsertSession', { id, state: 'ended', phase: 'ended', summary }),
     }),
     worktrees: Object.freeze({
       /**
-       * @param {any} repoId
-       * @param {any} list
-       * @param {{ machineId?: any, prune?: boolean }} [options]
+       * @param {string} repoId
+       * @param {readonly unknown[]} list
+       * @param {{ machineId?: string | null, prune?: boolean }} [options]
        */
       sync: (repoId, list, { machineId, prune = false } = {}) => submit('syncWorktrees', {
         repoId,
@@ -889,39 +929,39 @@ export function createProjectHub(session) {
         worktreesJson: JSON.stringify(list),
         prune,
       }),
-      assign: (id, fields = {}) => submit('assignWorktree', { id, ...fields }),
+      assign: (/** @type {string} */ id, /** @type {HubFields} */ fields = {}) => submit('assignWorktree', { id, ...fields }),
     }),
     goals: Object.freeze({
-      upsert: (id, fields = {}) => submit('upsertGoal', { id, ...fields }),
-      remove: id => submit('removeGoal', { id }),
-      milestone: (id, goalId, fields = {}) => submit('upsertMilestone', { id, goalId, ...fields }),
+      upsert: (/** @type {string} */ id, /** @type {HubFields} */ fields = {}) => submit('upsertGoal', { id, ...fields }),
+      remove: (/** @type {string} */ id) => submit('removeGoal', { id }),
+      milestone: (/** @type {string} */ id, /** @type {string} */ goalId, /** @type {HubFields} */ fields = {}) => submit('upsertMilestone', { id, goalId, ...fields }),
     }),
     plans: Object.freeze({
       /**
-       * @param {any} slug
-       * @param {{ id?: any, title?: any, contentMd?: any, repoId?: any, filePath?: any, status?: string, authorHandle?: any, sessionId?: any }} [options]
+       * @param {string} slug
+       * @param {{ id?: string, title?: string, contentMd?: string, repoId?: string, filePath?: string, status?: string, authorHandle?: string, sessionId?: string }} [options]
        */
       publish: (slug, { id = slug, title, contentMd, repoId, filePath, status = 'active', authorHandle, sessionId } = {}) =>
         submit('upsertPlan', { id, slug, title, contentMd, status, ...(repoId ? { repoId } : {}), ...(filePath ? { filePath } : {}), ...(authorHandle ? { authorHandle } : {}), ...(sessionId ? { sessionId } : {}) }),
-      get: async slug => (await session.query('hubPlan', { slug })).value?.plan ?? null,
-      remove: id => submit('removePlan', { id }),
+      get: async (/** @type {string} */ slug) => /** @type {ReturnType<typeof import('./programs/project-hub-views.mjs').mapPlanFullRow>} */ ((await read('hubPlan', { slug }))?.plan ?? null),
+      remove: (/** @type {string} */ id) => submit('removePlan', { id }),
     }),
     channels: Object.freeze({
-      upsert: (id, fields = {}) => submit('upsertChannel', { id, ...fields }),
+      upsert: (/** @type {string} */ id, /** @type {HubFields} */ fields = {}) => submit('upsertChannel', { id, ...fields }),
     }),
     widgets: Object.freeze({
       /**
-       * @param {any} id
-       * @param {{ title?: any, kind?: string, spec?: Record<string, any>, sessionId?: any, channel?: any }} [options]
+       * @param {string} id
+       * @param {{ title?: string, kind?: string, spec?: Record<string, unknown>, sessionId?: string, channel?: string }} [options]
        */
       publish: (id, { title, kind = 'markdown', spec = {}, sessionId, channel } = {}) =>
         submit('upsertWidget', { id, title, kind, specJson: JSON.stringify(spec), ...(sessionId ? { sessionId } : {}), ...(channel ? { channel } : {}) }),
-      remove: id => submit('removeWidget', { id }),
+      remove: (/** @type {string} */ id) => submit('removeWidget', { id }),
     }),
     tools: Object.freeze({
       /**
-       * @param {any} id
-       * @param {{ viewRef?: any, previewRef?: any, previewMeta?: any, [key: string]: any }} [options]
+       * @param {string} id
+       * @param {{ viewRef?: unknown, previewRef?: unknown, previewMeta?: unknown, [key: string]: unknown }} [options]
        */
       upsert: (id, { viewRef, previewRef, previewMeta, ...rest } = {}) => submit('upsertTool', {
         id,
@@ -930,50 +970,50 @@ export function createProjectHub(session) {
         ...(previewRef !== undefined ? { previewRefJson: previewRef === null ? '' : JSON.stringify(previewRef) } : {}),
         ...(previewMeta !== undefined ? { previewMetaJson: JSON.stringify(previewMeta) } : {}),
       }),
-      pin: (id, { sessionId = '', channel = '' } = {}) => submit('upsertTool', { id, sessionId, channel }),
-      setPreview: (id, previewRef, previewMeta = {}) => submit('upsertTool', {
+      pin: (/** @type {string} */ id, { sessionId = '', channel = '' } = {}) => submit('upsertTool', { id, sessionId, channel }),
+      setPreview: (/** @type {string} */ id, /** @type {unknown} */ previewRef, previewMeta = {}) => submit('upsertTool', {
         id,
         previewRefJson: previewRef ? JSON.stringify(previewRef) : '',
         previewMetaJson: JSON.stringify(previewMeta),
       }),
-      remove: id => submit('removeTool', { id }),
+      remove: (/** @type {string} */ id) => submit('removeTool', { id }),
     }),
     // Asks are conversation messages for people; a person answers with agentDecide
     decisions: Object.freeze({
-      ask: (title, options = {}) => askPeople(submit, 'question', title, { id: slugId('q'), ...options }),
-      approval: (title, options = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),
+      ask: (/** @type {string} */ title, /** @type {AskOptions} */ options = {}) => askPeople(submit, 'question', title, { id: slugId('q'), ...options }),
+      approval: (/** @type {string} */ title, /** @type {AskOptions} */ options = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),
     }),
     actions: Object.freeze({
       /**
-       * @param {any} kind
-       * @param {Record<string, any>} [payload]
-       * @param {{ targetMachine?: any, id?: any }} [options]
+       * @param {string} kind
+       * @param {Record<string, unknown>} [payload]
+       * @param {{ targetMachine?: string, id?: string }} [options]
        */
       request: (kind, payload = {}, { targetMachine, id = slugId('act') } = {}) =>
         submit('requestHostAction', { id, kind, ...(targetMachine ? { targetMachine } : {}), payloadJson: JSON.stringify(payload) }).then(op => ({ id, op })),
-      proposeReview: (title, payload, { targetMachine, detail, id = slugId('act') }) =>
+      proposeReview: (/** @type {string} */ title, /** @type {Record<string, unknown>} */ payload, /** @type {{ targetMachine: string, detail?: string, id?: string }} */ { targetMachine, detail, id = slugId('act') }) =>
         submit('proposeReview', { id, title, ...(detail ? { detail } : {}), targetMachine, payloadJson: JSON.stringify(payload) }).then(op => ({ id, op })),
-      claim: (id, machineId, claim) => submit('claimHostAction', { id, machineId, claim }),
+      claim: (/** @type {string} */ id, /** @type {string} */ machineId, /** @type {string} */ claim) => submit('claimHostAction', { id, machineId, claim }),
       /**
-       * @param {any} id
-       * @param {any} status
-       * @param {any} result
-       * @param {{ claim?: any }} [options]
+       * @param {string} id
+       * @param {'started' | 'done' | 'failed' | 'cancelled'} status
+       * @param {unknown} [result]
+       * @param {{ claim?: string }} [options]
        */
       update: (id, status, result, { claim } = {}) =>
         submit('updateHostAction', { id, status, ...(claim ? { claim } : {}), ...(result !== undefined ? { resultJson: JSON.stringify(result) } : {}) }),
     }),
     /**
-     * @param {any} text
-     * @param {{ kind?: string, detail?: any, repoId?: any, sessionId?: any, handle?: any, url?: any }} [options]
+     * @param {string} text
+     * @param {{ kind?: string, detail?: string, repoId?: string, sessionId?: string, handle?: string, url?: string }} [options]
      */
     event: (text, { kind = 'info', detail, repoId, sessionId, handle, url } = {}) =>
       submit('logEvent', { text, kind, ...(detail ? { detail } : {}), ...(repoId ? { repoId } : {}), ...(sessionId ? { sessionId } : {}), ...(handle ? { handle } : {}), ...(url ? { url } : {}) }),
     chat: Object.freeze({
       /**
        * Post rich Markdown with optional @handle targeting (wakes ONLY listed handles) and structured JSON `data`.
-       * @param {any} text
-       * @param {{ room?: string, channel?: any, fromHandle?: any, to?: any[], toHandles?: any[], data?: any, inReplyTo?: any, hopCount?: any, expectReply?: any }} [options]
+       * @param {string} text
+       * @param {{ room?: string, channel?: string, fromHandle?: string, to?: string[], toHandles?: string[], data?: unknown, inReplyTo?: { author: string, operationId: string }, hopCount?: number, expectReply?: boolean }} [options]
        */
       post: (text, { room = 'main', channel, fromHandle, to = [], toHandles = [], data, inReplyTo, hopCount, expectReply } = {}) => {
         const effectiveChannel = channel ?? (room === 'agents' ? 'agents' : 'chat');
@@ -993,14 +1033,15 @@ export function createProjectHub(session) {
         });
       },
       /**
-       * @param {{ selfHandle?: any, roster?: any, rooms?: any }} [options]
+       * @param {{ selfHandle?: string, roster?: AgentRoster | RosterAgent[], rooms?: readonly string[] | null }} [options]
        */
       inbox: async ({ selfHandle, roster, rooms = null } = {}) => {
-        const [feed, hubView] = await Promise.all([session.query('agentFeed', null).then(result => result.value), view()]);
+        const [feed, hubView] = await Promise.all([/** @type {Promise<AgentFeed>} */ (read('agentFeed', null)), view()]);
         const selfKey = session.identity.publicKey;
         const aliases = hubAgentAliases(hubView);
-        const agents = Array.isArray(roster) ? roster : roster?.agents ?? [];
+        const agents = Array.isArray(roster) ? roster : /** @type {AgentRoster | undefined} */ (roster)?.agents ?? [];
         const verifiedRoster = { ...(Array.isArray(roster) ? {} : roster), agents: [...agents, ...aliases] };
+        /** @type {Set<string>} */
         const answered = new Set();
         const all = [...(feed.messages ?? []), ...(feed.activity ?? [])].map(message => ({
           ...message, fromHandle: verifiedAgentHandle(message, agents, aliases) ?? undefined,
@@ -1015,9 +1056,9 @@ export function createProjectHub(session) {
         );
       },
       /**
-       * @param {any} message
-       * @param {any} text
-       * @param {{ fromHandle?: any, data?: any }} [options]
+       * @param {Pick<AgentMessage, 'author' | 'operationId'> & Partial<Pick<AgentMessage, 'channel' | 'room' | 'fromHandle' | 'hopCount'>>} message
+       * @param {string} text
+       * @param {{ fromHandle?: string, data?: unknown }} [options]
        */
       reply: (message, text, { fromHandle, data } = {}) => submit('agentMessage', {
         channel: message.channel === 'agents' ? 'agents' : 'chat',
@@ -1032,10 +1073,10 @@ export function createProjectHub(session) {
       }),
     }),
     view,
-    async history(opts = {}) { return (await session.query('hubHistory', opts)).value; },
-    async search(q) { return (await session.query('hubSearch', { q })).value; },
-    async audit() { return (await session.query('hubAudit', null)).value; },
+    async history(/** @type {{ state?: 'ended' | 'all', limit?: number, offset?: number }} */ opts = {}) { return read('hubHistory', opts); },
+    async search(/** @type {string} */ q) { return read('hubSearch', { q }); },
+    async audit() { return read('hubAudit', null); },
   });
 }
 
-export const readAgentFeed = view => readPipeAgentFeed(view, { topic: HUB_TOPIC });
+export const readAgentFeed = (/** @type {Parameters<typeof readPipeAgentFeed>[0]} */ view) => readPipeAgentFeed(view, { topic: HUB_TOPIC });

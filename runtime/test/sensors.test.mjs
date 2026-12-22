@@ -21,8 +21,8 @@ function environment(media = {}) {
     const copy = new Track(source.kind); copy.readyState = source.readyState; copy.source = source.source; return copy;
   };
   class Stream extends EventTarget {
-    constructor(tracks = []) { super(); this.tracks = [...tracks]; this.reads = 0; }
-    getTracks() { return /** @type {any} */ (this).unstableOrder && ++this.reads % 2 ? [...this.tracks].reverse() : [...this.tracks]; }
+    constructor(tracks = []) { super(); this.tracks = [...tracks]; this.reads = 0; this.unstableOrder = false; }
+    getTracks() { return this.unstableOrder && ++this.reads % 2 ? [...this.tracks].reverse() : [...this.tracks]; }
     // Native MediaStream.clone creates clones internally, without invoking the
     // JavaScript override of MediaStreamTrack.prototype.clone.
     clone() { return new Stream(this.tracks.map(nativeCloneTrack)); }
@@ -135,23 +135,23 @@ test('pending location stays cancellable until its native result, without claimi
 });
 
 test('Stop all rejects pending camera, microphone and screen requests immediately and stops every late track', async t => {
-  for (const [name, method, constraints, kinds] of [
+  for (const [name, method, constraints, kinds] of /** @type {[string, 'getUserMedia' | 'getDisplayMedia', { video?: boolean, audio?: boolean }, string[]][]} */ ([
     ['camera', 'getUserMedia', { video: true }, ['video']],
     ['microphone', 'getUserMedia', { audio: true }, ['audio']],
     ['camera and microphone', 'getUserMedia', { video: true, audio: true }, ['video', 'audio']],
     ['screen and system audio', 'getDisplayMedia', { video: true, audio: true }, ['video', 'audio']],
-  ]) await t.test(/** @type {any} */ (name), async () => {
-    const native = deferred(), env = environment({ [/** @type {string} */ (method)]: () => native.promise });
+  ])) await t.test(name, async () => {
+    const native = deferred(), env = environment({ [method]: () => native.promise });
     const request = env.navigator.mediaDevices[method](constraints);
     const cancelled = assert.rejects(request, { name: 'AbortError' });
     assert.deepEqual([...env.tracker.status().pending], method === 'getDisplayMedia' ? ['screen']
-      : [/** @type {any} */ (constraints).video ? 'camera' : null, /** @type {any} */ (constraints).audio ? 'microphone' : null].filter(Boolean));
+      : [constraints.video ? 'camera' : null, constraints.audio ? 'microphone' : null].filter(Boolean));
     assert.equal(env.calls, 1, 'native acquisition still starts synchronously');
     assert.equal(env.tracker.stopAll(), 1);
     await cancelled; // The native chooser has not returned yet.
     assert.deepEqual([...env.tracker.status().pending], []);
     assert.equal(env.tracker.stopAll(), 0, 'the cancelled request is counted only once');
-    const tracks = /** @type {any} */ (kinds).map(kind => new env.Track(kind));
+    const tracks = kinds.map(kind => new env.Track(kind));
     native.resolve(new env.Stream(tracks));
     await flush();
     assert.ok(tracks.every(track => track.readyState === 'ended' && track.stopCalls === 1));
@@ -229,9 +229,9 @@ test('cloning a manually composed stream preserves each captured source without 
   const camera = (await env.navigator.mediaDevices.getUserMedia({ video: true })).getTracks()[0];
   const screen = (await env.navigator.mediaDevices.getDisplayMedia({ video: true })).getTracks()[0];
   const externalVideo = new env.Track('video'), externalAudio = new env.Track('audio');
-  const composed = /** @type {any} */ (new env.Stream([camera, externalVideo, screen, externalAudio]));
+  const composed = new env.Stream([camera, externalVideo, screen, externalAudio]);
   composed.unstableOrder = true;
-  const copy = /** @type {any} */ (composed.clone()); copy.unstableOrder = true;
+  const copy = composed.clone(); copy.unstableOrder = true;
   const secondCopy = copy.clone();
   const copiedTracks = [...copy.getTracks(), ...secondCopy.getTracks()];
   assert.equal(copiedTracks.length, 8);

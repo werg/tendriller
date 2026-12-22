@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fake as standIn } from '../../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createServer, connect } from 'node:net';
@@ -79,11 +80,11 @@ test('failed rollback and close preserve cleanup false in the saved control repo
     (tool === 'ip6tables' && args[1] === '-N') ||
     (denyRemoval && tool === 'iptables' && ['-D', '-F', '-X'].includes(args[1])) });
   const faults = createFaults({ isolated: true, run: model.run });
-  const server = /** @type {any} */ (new EventEmitter());
+  const server = fakeServer();
   let serverClosed = false, probeClosed = false, saved;
   server.listen = () => queueMicrotask(() => server.emit('listening'));
   server.close = callback => { serverClosed = true; queueMicrotask(callback); };
-  const report = await runControlProbe({ faults, server,
+  const report = await runControlProbe({ faults, server: asServer(server),
     openProbes: async () => [{ echoes: async () => true, close: () => { probeClosed = true; } }],
     saveReport: async value => { saved = structuredClone(value); },
   });
@@ -99,14 +100,18 @@ test('failed rollback and close preserve cleanup false in the saved control repo
   assert.equal(saved.cleanup, false, 'a later retry cannot rewrite failed-run evidence');
 });
 
+/** The probe calls only what the fake server has. */
+const asServer = (/** @type {EventEmitter} */ server) => /** @type {import('node:net').Server} */ (server);
+/** A server the probe drives: each test gives it `listen` and `close`. */
+const fakeServer = () => Object.assign(new EventEmitter(), { listen: () => {}, close: /** @type {(done: (error?: Error) => void) => void} */ (() => {}) });
+
 function sockets({ createFailure = -1, bindFailure = -1, synchronous = false, closeFailure = -1 } = {}) {
   const created = [];
+  /** @returns {import('node:dgram').Socket} */
   const createSocket = () => {
     const index = created.length;
     if (index === createFailure) throw new Error('injected create failure');
-    const socket = /** @type {any} */ (new EventEmitter());
-    socket.bound = false;
-    socket.closeCalls = 0;
+    const socket = Object.assign(new EventEmitter(), { bound: false, closeCalls: 0, bind: /** @type {(...args: unknown[]) => void} */ (() => {}), close: /** @type {(callback?: () => void) => void} */ (() => {}) });
     socket.bind = () => {
       if (index === bindFailure) {
         if (synchronous) throw new Error('injected bind failure');
@@ -123,7 +128,8 @@ function sockets({ createFailure = -1, bindFailure = -1, synchronous = false, cl
       socket.bound = false;
     };
     created.push(socket);
-    return socket;
+    // The probe calls only what this fake has.
+    return /** @type {import('node:dgram').Socket} */ (/** @type {EventEmitter} */ (socket));
   };
   return { created, createSocket };
 }
@@ -150,7 +156,7 @@ for (const bindFailure of [0, 1, 2, 3]) {
 
 test('failure closing one partial socket still attempts to close the other', async () => {
   const fake = sockets({ bindFailure: 1, closeFailure: 0 });
-  await assert.rejects(udpProbe('udp4', '127.0.0.1', fake.createSocket), (/** @type {any} */ error) => {
+  await assert.rejects(udpProbe('udp4', '127.0.0.1', fake.createSocket), (/** @type {AggregateError} */ error) => {
     assert.match(error.message, /UDP_CLEANUP_FAILED/);
     assert.match(error.errors[0].message, /bind failure/);
     return true;
@@ -253,11 +259,11 @@ test('late first-syscall failure still settles close without installing any rule
 });
 
 test('TCP cleanup waits for the actual close acknowledgement before saving a report', async () => {
-  const server = /** @type {any} */ (new EventEmitter()), closing = deferred();
+  const server = fakeServer(), closing = deferred();
   let callback, saved = false;
   server.listen = () => queueMicrotask(() => server.emit('listening'));
   server.close = done => { callback = done; closing.resolve(); };
-  const run = runControlProbe({ server, faults: { close: async () => {} },
+  const run = runControlProbe({ server: asServer(server), faults: standIn({ close: async () => {} }),
     openProbes: async () => { throw new Error('stop before packet controls'); },
     saveReport: async () => { saved = true; },
   });
@@ -269,13 +275,13 @@ test('TCP cleanup waits for the actual close acknowledgement before saving a rep
 
 test('TCP close failure and missing acknowledgement cannot report cleanup success', async () => {
   for (const mode of ['callback-error', 'never-calls-back', 'throw']) {
-    const server = /** @type {any} */ (new EventEmitter());
+    const server = fakeServer();
     server.listen = () => queueMicrotask(() => server.emit('listening'));
     server.close = callback => {
       if (mode === 'throw') throw new Error('close failed');
       if (mode === 'callback-error') queueMicrotask(() => callback(new Error('close failed')));
     };
-    const report = await runControlProbe({ server, faults: { close: async () => {} },
+    const report = await runControlProbe({ server: asServer(server), faults: standIn({ close: async () => {} }),
       tcpShutdown: { drainMs: 0, timeoutMs: 20 },
       openProbes: async () => { throw new Error('stop before packet controls'); }, saveReport: async () => {},
     });
@@ -284,11 +290,11 @@ test('TCP close failure and missing acknowledgement cannot report cleanup succes
 });
 
 test('a TCP server that never listened has no listener to drain', async () => {
-  const server = /** @type {any} */ (new EventEmitter());
+  const server = fakeServer();
   let closeCalls = 0;
   server.listen = () => queueMicrotask(() => server.emit('error', new Error('listen failed')));
   server.close = () => { closeCalls++; };
-  const report = await runControlProbe({ server, faults: { close: async () => {} },
+  const report = await runControlProbe({ server: asServer(server), faults: standIn({ close: async () => {} }),
     saveReport: async () => {},
   });
   assert.equal(report.cleanup, true); assert.equal(report.success, false); assert.equal(closeCalls, 0);

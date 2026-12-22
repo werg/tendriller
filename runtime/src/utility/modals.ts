@@ -1535,8 +1535,8 @@ export function createSyncModal(api: RuntimeApi) {
     if (disposed || !api.application?.available) { appCard.hidden = true; return; }
     appCard.hidden = false;
     const st = api.application.backend.status;
-    appPhasePill.textContent = st.canAuthor ? "Authoring ready" : st.phase === "awaiting-keys" ? "Awaiting keys" : st.phase;
-    appPhasePill.className = st.canAuthor ? "pill ok" : "pill warn";
+    appPhasePill.textContent = st.awaitingKeys ? "Awaiting keys" : st.canAuthor ? "Authoring ready" : st.phase;
+    appPhasePill.className = st.canAuthor && !st.awaitingKeys ? "pill ok" : "pill warn";
     appMeta.textContent = `Database: ${st.database} · Connected peers: ${st.connectedPeers ?? 'not reported'} · Pending local ops: ${st.pendingOperations}${st.materializationError ? ` · Error: ${st.materializationError}` : ""}`;
   };
 

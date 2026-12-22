@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.mjs';
 
+/** The handlers the code under test sets on these fakes. @typedef {{ onmessage?: (event: { data: unknown }) => void, onstop?: () => void, ondataavailable?: (event: { data: Blob }) => void }} Handlers */
+
 const built = await build({ entryPoints: [new URL('../src/voice/capture.ts', import.meta.url).pathname], bundle: true, format: 'iife', globalName: 'Capture', platform: 'browser', write: false });
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
-function environment(/** @type {any} */ { consent = async () => true, media, decode, delayedStop = false } = {}) {
+function environment(/** @type {{ consent?: () => Promise<boolean>, media?: (stream: () => unknown) => Promise<unknown>, decode?: () => Promise<unknown>, delayedStop?: boolean }} */ { consent = async () => true, media, decode, delayedStop = false } = {}) {
   const workers = [], recordings = [], tracks = [], transcripts = [], states = [], errors = [], timers = new Map();
   let serial = 0, prompts = 0;
   const clock = { setTimeout(fn, ms) { const id = ++serial; timers.set(id, { fn, ms }); return id; }, clearTimeout(id) { timers.delete(id); } };
@@ -14,7 +16,7 @@ function environment(/** @type {any} */ { consent = async () => true, media, dec
     constructor(url) { this.url = url; workers.push(this); }
     postMessage(message) { this.messages.push(message); }
     terminate() { this.terminated = true; }
-    respond(action, result = {}) { const message = this.messages.findLast(item => item.action === action); assert.ok(message, `No ${action} request`); /** @type {any} */ (this).onmessage?.({ data: { id: message.id, ...result } }); }
+    respond(action, result = {}) { const message = this.messages.findLast(item => item.action === action); assert.ok(message, `No ${action} request`); /** @type {Handlers} */ (this).onmessage?.({ data: { id: message.id, ...result } }); }
   }
   class MediaRecorder {
     state = 'inactive'; mimeType = 'audio/webm';
@@ -22,7 +24,7 @@ function environment(/** @type {any} */ { consent = async () => true, media, dec
     start() { this.state = 'recording'; }
     stop() {
       this.state = 'inactive';
-      this.complete = () => { /** @type {any} */ (this).ondataavailable?.({ data: new Blob(['recorded audio']) }); /** @type {any} */ (this).onstop?.(); };
+      this.complete = () => { /** @type {Handlers} */ (this).ondataavailable?.({ data: new Blob(['recorded audio']) }); /** @type {Handlers} */ (this).onstop?.(); };
       if (!delayedStop) queueMicrotask(this.complete);
     }
   }
@@ -31,12 +33,13 @@ function environment(/** @type {any} */ { consent = async () => true, media, dec
     return { getTracks: () => [track], getAudioTracks: () => [track] };
   };
   class OfflineAudioContext { async decodeAudioData() { return decode ? decode() : { numberOfChannels: 1, length: 3, sampleRate: 16000, getChannelData: () => new Float32Array([.1, -.1, 0]) }; } }
-  const context = /** @type {any} */ ({ Worker, MediaRecorder, OfflineAudioContext, Blob, URL, Float32Array, queueMicrotask, ...clock,
+  const context = ({ Worker, MediaRecorder, OfflineAudioContext, Blob, URL, Float32Array, queueMicrotask, ...clock,
     window: { Worker, OfflineAudioContext, ...clock }, location: { href: 'https://example.test/page/' },
     navigator: { mediaDevices: { getUserMedia: async () => { prompts++; return media ? media(stream) : stream(); } } } });
   runInNewContext(built.outputFiles[0].text, context);
-  const capture = new context.Capture.SpeechCapture({ onConsent: consent, onInterim() {}, onFinal: text => transcripts.push(text), onState: active => states.push(active), onError: message => errors.push(message) },
-    () => 'en-US', 'https://example.test/runtime/', { engine: { script: 'engine.js', script_sha256: 'b'.repeat(64), script_size: 5, wasm: 'engine.wasm', wasm_sha256: 'c'.repeat(64), wasm_size: 6 }, url: 'model.bin', sha256: 'a'.repeat(64), size: 7 });
+  const loaded = /** @type {typeof context & { Capture: typeof import('../src/voice/capture.ts') }} */ (context); // the bundle sets it
+  const capture = new loaded.Capture.SpeechCapture({ onConsent: consent, onInterim() {}, onFinal: text => transcripts.push(text), onState: active => states.push(active), onError: message => errors.push(message) },
+    () => 'en-US', 'https://example.test/runtime/', { model: 'test-model', engine: { script: 'engine.js', script_sha256: 'b'.repeat(64), script_size: 5, wasm: 'engine.wasm', wasm_sha256: 'c'.repeat(64), wasm_size: 6 }, url: 'model.bin', sha256: 'a'.repeat(64), size: 7 });
   return { capture, workers, recordings, tracks, transcripts, states, errors, timers, stream, get prompts() { return prompts; },
     async ready() { const result = capture.prepare(); await tick(); workers.at(-1).respond('init'); await result; },
     expire(ms) { const found = [...timers.entries()].find(([, timer]) => timer.ms === ms); assert.ok(found, `No ${ms}ms deadline`); timers.delete(found[0]); found[1].fn(); } };
@@ -59,11 +62,11 @@ test('preparation is shared and inert until recording; concurrent recording cann
 });
 
 test('cancelled microphone permissions, recordings and decoding never deliver a late command', async () => {
-  let release; const waiting = environment(/** @type {any} */ ({ media: stream => new Promise(resolve => { release = () => resolve(stream()); }) }));
+  let release; const waiting = environment(({ media: stream => new Promise(resolve => { release = () => resolve(stream()); }) }));
   await waiting.ready(); const starting = waiting.capture.start(); await tick(); waiting.capture.cancel(); release(); await starting;
   assert.equal(waiting.tracks[0].readyState, 'ended'); assert.equal(waiting.recordings.length, 0); assert.deepEqual(waiting.transcripts, []); waiting.capture.dispose();
 
-  let decoded; const env = environment(/** @type {any} */ ({ decode: () => new Promise(resolve => { decoded = resolve; }) }));
+  let decoded; const env = environment(({ decode: () => new Promise(resolve => { decoded = resolve; }) }));
   await env.ready(); await env.capture.start(); env.capture.stop(); await tick(); env.capture.cancel();
   assert.equal(env.capture.listening, false); assert.equal(env.tracks[0].readyState, 'ended');
   decoded({ numberOfChannels: 1, length: 1, sampleRate: 16000, getChannelData: () => new Float32Array([0]) }); await tick();
@@ -78,7 +81,7 @@ test('cancelled microphone permissions, recordings and decoding never deliver a 
 
 test('cancelled and timed-out permission prompts retain settlement until late streams are stopped', async () => {
   let grant;
-  const env = environment(/** @type {any} */ ({ media: stream => new Promise(resolve => { grant = () => resolve(stream()); }) }));
+  const env = environment(({ media: stream => new Promise(resolve => { grant = () => resolve(stream()); }) }));
   await env.ready(); const starting = env.capture.start(); await tick();
   let settled = false; env.capture.microphoneSettled.then(() => { settled = true; });
   env.capture.cancel(); await starting; await tick(); assert.equal(settled, false); assert.equal(env.capture.listening, false);
@@ -87,7 +90,7 @@ test('cancelled and timed-out permission prompts retain settlement until late st
   assert.equal(env.recordings.length, 0); env.capture.dispose();
 
   let allow;
-  const timeout = environment(/** @type {any} */ ({ media: stream => new Promise(resolve => { allow = () => resolve(stream()); }) }));
+  const timeout = environment(({ media: stream => new Promise(resolve => { allow = () => resolve(stream()); }) }));
   await timeout.ready(); const pending = timeout.capture.start(); await tick(); timeout.expire(30000); await pending;
   assert.match(timeout.errors.at(-1), /permission request timed out/);
   await timeout.capture.start(); assert.equal(timeout.prompts, 1);

@@ -6,7 +6,11 @@ import { join } from 'node:path';
 import { attachOrOpenPageSession, buildAndPublishWorkspacePage, checkpointWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/page-publish.mjs';
 import { parseArgs } from '../lib/args.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 import { copyStarterTemplates } from './support/starter-templates.mjs';
+import { carrying } from '../../../scripts/test/helpers/present.mjs';
+
+/** A synced instance's account of its reducers. @typedef {{ action: string, reason?: string, imports?: string[], topics?: string[], notOnLog?: string[] }} Reducers */
 
 /** A workspace folder with the starter's real templates/ and a scripted page module set for `tiny`, removed with `t`. */
 async function workspaceFolder(t) {
@@ -30,12 +34,13 @@ async function workspaceFolder(t) {
 }
 function stubWorkspace(root) {
   const pages = {}, created = [];
-  const workspace = {
+  /** @type {import('../lib/workspace.mjs').Workspace} A partial fake: page records and creation. */
+  const workspace = fake({
     root, config: { pages }, paths: { pages: join(root, '.tendriller', 'pages') },
     async createPage(slug, body) { created.push({ slug, ...body }); pages[slug] = { id: `id${Object.keys(pages).length}`.padEnd(12, 'a') }; return { id: pages[slug].id, page_url: `https://${slug}.pages.example/` }; },
     async page(slug) { if (!pages[slug]) throw Object.assign(Error('unknown'), { code: 'page_unknown' }); return { slug, id: pages[slug].id, page_url: `https://${slug}.pages.example/` }; },
     async pageContext(slug) { return { page: { slug, id: pages[slug].id } }; },
-  };
+  });
   return { workspace, created };
 }
 
@@ -48,7 +53,6 @@ test('historical custom publication runs the selected commit scripts and rejects
   await writeFile(join(pageDir, 'build.mjs'), 'export function buildPage() { throw new Error("live checkout build"); }');
   await writeFile(join(pageDir, 'publish.mjs'), 'export function publishPage() { throw new Error("live checkout publisher"); }');
   const sha = 'a'.repeat(40);
-  const derivation = 'cas:sha256-' + 'b'.repeat(64);
   const files = new Map(Object.entries({
     'build.mjs': `import { mkdir, writeFile } from 'node:fs/promises';
       export async function buildPage(_page, { output }) {
@@ -59,22 +63,24 @@ test('historical custom publication runs the selected commit scripts and rejects
       export async function publishPage(_page, { root, derivation }) {
         return { derivation, pageBytes: await readFile(new URL('index.html', root), 'utf8') };
       }`,
-  }).map(([name, text]) => [name, { bytes: Buffer.from(text) }]));
-  const repo = {
+  }).map(([name, text]) => [name, { mode: '100644', bytes: Buffer.from(text) }]));
+  /** @type {import('@tendriller/core/source').SourceRepo} A partial fake: the reads a publication makes. */
+  const repo = fake({
     summary: async () => ({ defaultBranch: 'main' }),
     readAllFiles: async () => ({ commit: { sha }, files }),
-    derivation: async ({ ref }) => { assert.equal(ref, sha); return { derivation }; },
-  };
+    // A release on the page log names no derivation
+    derivation: async ({ ref } = {}) => { assert.equal(ref, sha); return { derivation: null }; },
+  });
   await assert.rejects(() => publishFromCommit(workspace, 'demo', { repo, publicationMode: 'encrypted' }),
     { code: 'encrypted_publication_unsupported' });
-  const published = await publishFromCommit(workspace, 'demo', { repo, session: {} });
+  const published = await publishFromCommit(workspace, 'demo', { repo, session: fake({}) });
   assert.equal(published.pageBytes, 'historical build');
-  assert.equal(published.derivation, derivation);
+  assert.equal(published.derivation, undefined, 'the publisher is handed no derivation');
 
   const staticDir = join(root, 'static');
   await mkdir(staticDir);
   await writeFile(join(staticDir, 'index.html'), 'static page');
-  await assert.rejects(() => publishFromSource(workspace, 'demo', { pageDir: staticDir, session: {}, group: 'restricted' }),
+  await assert.rejects(() => publishFromSource(workspace, 'demo', { pageDir: staticDir, repo, session: fake({}), group: 'restricted' }),
     { code: 'encrypted_publication_unsupported' });
 });
 
@@ -85,13 +91,14 @@ test('workspace publication honors branch groups and rejects attempts to publish
   await writeFile(join(pageDir, 'tendril.json'), JSON.stringify({
     format: 'tendriller-page/v1', name: 'Demo', publication: { mode: 'auto', genericWorker: true, branchGroups: { review: 'reviewers' } },
   }));
-  const workspace = {
+  /** @type {import('../lib/workspace.mjs').Workspace} A partial fake: one page's context. */
+  const workspace = fake({
     root, pageContext: async () => ({
       page: { applicationId: 'app', slug: 'demo' },
       signer: { publicKey: 'key' },
       readPrivate: async name => name === 'prepared.json' ? { applicationId: 'app', publisherKey: 'key' } : null,
     }),
-  };
+  });
   await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { branch: 'review', mode: 'public' }),
     { code: 'publication_mode_conflict' });
   await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { mode: 'public-typo' }),
@@ -101,7 +108,7 @@ test('workspace publication honors branch groups and rejects attempts to publish
     session: { extensions: { call: async name => name === 'privatePub.meta' ? { privateLog: false, paranoid: false } : null } },
     detach: async () => { detached = true; },
   });
-  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { branch: 'review', attach }),
+  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { branch: 'review', attach: fake(attach) }),
     { code: 'encrypted_publication_unsupported' });
   assert.equal(detached, true);
   detached = false;
@@ -109,14 +116,14 @@ test('workspace publication honors branch groups and rejects attempts to publish
     session: { extensions: { call: async () => { throw Error('offline'); } } },
     detach: async () => { detached = true; },
   });
-  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { attach: unknown }),
+  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { attach: fake(unknown) }),
     { code: 'publication_privacy_unknown' });
   assert.equal(detached, true);
   const privateOwner = async () => ({
     session: { extensions: { call: async () => ({ privateLog: true, paranoid: false }) } },
     detach: async () => {},
   });
-  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { attach: privateOwner, sandbox: true }),
+  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { attach: fake(privateOwner), sandbox: true }),
     { code: 'sandbox_session_required' });
   assert.equal(existsSync(join(pageDir, 'dist')), false);
 });
@@ -145,7 +152,7 @@ test('the starter ships manifests for the 4 core templates; session presets reso
   assert.deepEqual(monitor.chain, ['session-monitor', 'session']);
   assert.deepEqual(monitorByPreset.chain, ['session-monitor', 'session']);
   assert.equal(monitor.codeName, 'session');
-  assert.ok(monitor.manifest.params.layout.default.includes('metrics'));
+  assert.ok(/** @type {string[]} */ (monitor.manifest.params.layout.default).includes('metrics'));
   assert.ok(monitor.manifest.params.goal, 'base params are inherited');
   assert.equal(monitor.manifest.page.icon, '📈');
   assert.equal(monitor.manifest.page.name, '{{title}}', 'base page defaults are inherited');
@@ -169,15 +176,15 @@ test('params: defaults, coercion, unknown names and repeatable --param flags', a
 });
 
 test('a session names its page: stable slug from the session id, title from the repository and day', () => {
-  const a = sessionIdentity(/** @type {any} */ ({ id: 'abc-123', repo: '/work/shop-api', startedAt: new Date('2026-11-28T10:00:00Z') }));
+  const a = sessionIdentity(fake({ id: 'abc-123', repo: '/work/shop-api', startedAt: new Date('2026-11-28T10:00:00Z') }));
   assert.equal(a.title, 'shop-api · 2026-11-28');
   assert.match(a.slug, /^shop-api-[a-f0-9]{6}$/);
-  assert.equal(sessionIdentity(/** @type {any} */ ({ id: 'abc-123', repo: '/elsewhere/shop-api' })).slug, a.slug);
-  assert.notEqual(sessionIdentity(/** @type {any} */ ({ id: 'abc-124', repo: '/work/shop-api' })).slug, a.slug);
-  const titled = sessionIdentity(/** @type {any} */ ({ id: 'abc-123', title: 'Fix the flaky login test, again!' }));
+  assert.equal(sessionIdentity(fake({ id: 'abc-123', repo: '/elsewhere/shop-api' })).slug, a.slug);
+  assert.notEqual(sessionIdentity(fake({ id: 'abc-124', repo: '/work/shop-api' })).slug, a.slug);
+  const titled = sessionIdentity(fake({ id: 'abc-123', title: 'Fix the flaky login test, again!' }));
   assert.match(titled.slug, /^fix-the-flaky-login-test-again-[a-f0-9]{6}$/);
   assert.ok(titled.slug.length <= 48);
-  assert.throws(() => sessionIdentity(/** @type {any} */ ({ id: 'bad id with spaces' })), { code: 'session_id_invalid' });
+  assert.throws(() => sessionIdentity(fake({ id: 'bad id with spaces' })), { code: 'session_id_invalid' });
 });
 
 test('page new --template creates, initializes, builds and publishes a thin instance; the same session resumes it', async t => {
@@ -229,8 +236,10 @@ test('one-step template publication reports unconfirmed owner chat before an age
   globalThis.calls = [];
   const page = await createPageFromTemplate(workspace, { template: 'tiny', slug: 'chatty' });
   assert.equal(page.publicationId, 'p'.repeat(64));
-  assert.equal(page.conversationDelivery.finding.code, 'CONVERSATION_RECEIVER_UNCONFIRMED');
-  assert.equal(page.conversationDelivery.finding.severity, 'error');
+  const { finding } = /** @type {import('../lib/conversation-delivery.mjs').ConversationReport} */ (page.conversationDelivery);
+  assert.ok(finding);
+  assert.equal(finding.code, 'CONVERSATION_RECEIVER_UNCONFIRMED');
+  assert.equal(finding.severity, 'error');
 });
 
 test('one-step template publication uses the setup owner and does not probe or reopen its log', async t => {
@@ -242,7 +251,7 @@ test('one-step template publication uses the setup owner and does not probe or r
   const requests = [];
   workspace.pageContext = async slug => ({
     ...await originalContext(slug),
-    host: { async request(path) { requests.push(path); throw Error('unexpected host request'); } },
+    host: fake({ async request(path) { requests.push(path); throw Error('unexpected host request'); } }),
   });
   const template = join(root, 'templates', 'tiny');
   await writeFile(join(template, 'setup.mjs'), `
@@ -266,7 +275,8 @@ test('one-step template publication uses the setup owner and does not probe or r
     }
   `);
   globalThis.calls = [];
-  await assert.rejects(createPageFromTemplate(workspace, { template: 'tiny', slug: 'retry', genesis: { interrupt: true } }), /setup interrupted/);
+  const interrupting = { interrupt: true };
+  await assert.rejects(createPageFromTemplate(workspace, { template: 'tiny', slug: 'retry', genesis: /** @type {any} an option only the scripted setup reads, unknown to the real one */ (interrupting) }), /setup interrupted/);
   assert.deepEqual(globalThis.calls.map(call => call[0]), ['open', 'close']);
   const originalId = workspace.config.pages.retry.id;
   globalThis.calls = [];
@@ -301,7 +311,7 @@ test('sync-template republishes only instances whose template or runtime changed
   globalThis.calls = [];
   const synced = (await syncTemplateInstances(workspace, {})).instances[0];
   assert.equal(synced.action, 'synced');
-  assert.equal(synced.reducers.reason, 'agent_program_required');
+  assert.equal(/** @type {Reducers} */ (synced.reducers).reason, 'agent_program_required');
   assert.deepEqual(globalThis.calls.map(call => call[0]), ['build', 'publish']);
   assert.equal((await syncTemplateInstances(workspace, {})).instances[0].action, 'current');
   // A workspace upgrade moves the runtime under an unchanged template
@@ -348,13 +358,14 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
     },
     detach: async () => {},
   });
-  await assert.rejects(syncTemplateInstances(workspace, { attach }),/upgrade denied/);
+  await assert.rejects(syncTemplateInstances(workspace, { attach: fake(attach) }),/upgrade denied/);
   assert.equal((await syncTemplateInstances(workspace, { dryRun:true })).instances[0].action,'would-sync');
   refuse = false;
-  const synced = (await syncTemplateInstances(workspace, { attach })).instances[0];
+  const synced = (await syncTemplateInstances(workspace, { attach: fake(attach) })).instances[0];
   assert.equal(synced.action, 'synced');
   // A template topic the log does not have yet is bound too
-  assert.deepEqual({ action: synced.reducers.action, imports: synced.reducers.imports, topics: synced.reducers.topics, notOnLog: synced.reducers.notOnLog },
+  const reducers = /** @type {Reducers} */ (synced.reducers);
+  assert.deepEqual({ action: reducers.action, imports: reducers.imports, topics: reducers.topics, notOnLog: reducers.notOnLog },
     { action: 'published', imports: ['app/pipe'], topics: ['agent/message', 'later/topic'], notOnLog: undefined });
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0].sources, { 'app/pipe': source });
@@ -418,25 +429,25 @@ test('initializeWorkspacePage refuses a domain.mjs export no page log reads, wit
   await writeFile(join(kitDir, 'helpers', 'page-data.mjs'), 'export async function initializePageData() { return { initialized: true }; }\n');
   const domain = extra => `export const definition = { id: "kept" }; export const imports = { "app/x": "export default {};" }; export const topics = { x: { module: "app/x" } };\n${extra}\n`;
   // (a module is cached by its URL, so each case is its own page)
-  for (const [slug, withSetup, extra] of [
+  for (const [slug, withSetup, extra] of /** @type {[string, boolean, string][]} */ ([
     ['helpers-only', false, 'export const deriveView = () => null; export const VIEW_SOURCE = "export default {};";'],
     ['helpers-setup', true, 'export const deriveView = () => null;'],
     ['seals-only', false, 'export const seals = { frozen: ["x"] };'],
     ['seals-setup', true, 'export const seals = { frozen: ["x"] };'],
-  ]) {
+  ])) {
     await workspace.createPage(slug, { name: slug });
-    const dir = join(root, 'pages', /** @type {any} */ (slug));
+    const dir = join(root, 'pages', slug);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: slug, title: slug, entry: 'page.mjs', html: 'index.html' }));
     if (withSetup) await writeFile(join(dir, 'setup.mjs'), 'export async function initializePage() { return { setupRan: true }; }\n');
     await writeFile(join(dir, 'domain.mjs'), domain(extra));
-    if (/** @type {any} */ (slug).startsWith('helpers')) {
+    if (slug.startsWith('helpers')) {
       // Helpers the page's own files import are fine
       assert.ok(await initializeWorkspacePage(workspace, slug, { genesis: {} }), `${slug} initializes`);
       continue;
     }
     // A setting nothing reads fails by name, before anything is created
-    await assert.rejects(initializeWorkspacePage(workspace, slug, { genesis: {} }), (/** @type {any} */ error) => {
+    await assert.rejects(initializeWorkspacePage(workspace, slug, { genesis: {} }), (/** @type {Error & { code?: string, exit?: number }} */ error) => {
       assert.equal(error.code, 'DOMAIN_EXPORT_UNKNOWN');
       assert.equal(error.exit, 64);
       assert.match(error.message, new RegExp(`^pages/${slug}/domain\\.mjs exports 'seals', which page logs do not support\\.`, 'u'));
@@ -483,7 +494,7 @@ test('repo-scoped .tendriller/templates/ take precedence, extend workspace templ
 
   const inherited = await loadTemplate(root, 'repo-audit', { repoRoot: repo, preset: 'monitor' });
   assert.deepEqual(inherited.chain, ['repo-audit-monitor', 'repo-audit', 'session-review', 'session']);
-  assert.ok(inherited.manifest.params.layout.default.includes('metrics'));
+  assert.ok(/** @type {string[]} */ (inherited.manifest.params.layout.default).includes('metrics'));
 
   const custom = await scaffoldTemplate(root, 'repo-tiny', { from: 'tiny', repoRoot: repo, title: 'Repo Tiny' });
   assert.equal(custom.scope, 'repo');
@@ -561,7 +572,6 @@ test('standalone workspaces without a local templates/ folder fall back to built
   }
 });
 
-
 test('page new identifies literal schema violations and tells the caller to reuse the registered slug', async t => {
 
   const peer = import.meta.resolve('@chronolog/peer-session');
@@ -584,7 +594,7 @@ test('page new identifies literal schema violations and tells the caller to reus
     `);
     const { workspace, created } = stubWorkspace(root);
     const session = { id: 'existing-agent-session', host: 'claude-code', cwd: root };
-    await assert.rejects(createPageFromTemplate(workspace, { slug: name, template: 'tiny', session }), (/** @type {any} */ error) => {
+    await assert.rejects(createPageFromTemplate(workspace, { slug: name, template: 'tiny', session }), (/** @type {Error & { code?: string, hint: string, details: { member: string, file: string, path: string } }} */ error) => {
       assert.equal(error.code, code);
       assert.equal(error.details.member, name);
       assert.equal(error.details.file, 'domain.mjs');
@@ -628,15 +638,16 @@ test('checkpointWorkspacePage calls log.checkpoint through attached page session
     },
     detach: async () => { calls.push(['detach']); },
   });
-  const result = await checkpointWorkspacePage(workspace, 'chk', { domain: 'os', minDelta: 0, attach });
+  const result = await checkpointWorkspacePage(workspace, 'chk', { domain: 'os', minDelta: 0, attach: fake(attach) });
   assert.equal(result.slug, 'chk');
+  assert.equal(result.id, (await workspace.page('chk')).id);
   assert.equal(result.checkpoints.length, 1);
-  assert.equal(result.checkpoints[0].height, 140);
+  assert.equal(/** @type {{ height: number }} */ (result.checkpoints[0]).height, 140);
   assert.deepEqual(calls[0], ['log.checkpoint', ['os']]);
   assert.deepEqual(calls[1], ['detach']);
   calls.length = 0;
-  const due = await checkpointWorkspacePage(workspace, 'chk', { minDelta: 64, attach });
-  assert.deepEqual(due.checkpoints.map(item => item.domain), ['os']);
+  const due = await checkpointWorkspacePage(workspace, 'chk', { minDelta: 64, attach: fake(attach) });
+  assert.deepEqual(due.checkpoints.map(item => /** @type {{ domain: string }} */ (item).domain), ['os']);
   assert.deepEqual(calls, [
     ['log.checkpointStatus', []],
     ['log.checkpoint', ['os']],
@@ -649,24 +660,20 @@ test('attachOrOpenPageSession retries across BYTES_STORE_IN_USE and logs a singl
   let openCalls = 0;
   const notes = [];
   const fakeSession = { id: 'attached-session' };
-  const result = await attachOrOpenPageSession({ root: '/tmp/ws' }, 'chronolog-os-demo', { id: 'p1' }, {
+  const result = await attachOrOpenPageSession(fake({ root: '/tmp/ws' }), 'chronolog-os-demo', fake({ page: { id: 'p1' } }), {
     waitMs: 5_000,
     pollMs: 5,
     onWait: msg => notes.push(msg),
     attachPage: async () => {
       attachCalls += 1;
       if (attachCalls < 3) {
-        const err = /** @type {any} */ (new Error('owner unreachable'));
-        err.code = 'OWNER_UNREACHABLE';
-        throw err;
+        throw Object.assign(new Error('owner unreachable'), { code: 'OWNER_UNREACHABLE' });
       }
       return { session: fakeSession, detach: async () => {} };
     },
     openNativePage: async () => {
       openCalls += 1;
-      const err = /** @type {any} */ (new Error('locked'));
-      err.code = 'BYTES_STORE_IN_USE';
-      throw err;
+      throw Object.assign(new Error('locked'), { code: 'BYTES_STORE_IN_USE' });
     },
   });
   assert.equal(result.session, fakeSession);
@@ -686,22 +693,22 @@ test('Home instances resolve the declarative build and owner-only groups from th
   const source = await pageSource(root, 'home');
   assert.equal(source.kind, 'instance');
   assert.equal(source.manifest.format, 'tendriller-page/v1');
-  assert.equal(source.manifest.groups.access.agents, false);
+  assert.equal(/** @type {{ access: { agents: boolean } }} */ (source.manifest.groups).access.agents, false);
   assert.equal(source.output, join(dir, 'dist'));
 });
 
 test('publish-only Home can read a release without a participant and closes the temporary session', async () => {
-  const page = { id: 'personal-home' };
-  const session = { releases: async () => ({ main: { treeRoot: 'verified-root' } }) };
+  const page = /** @type {import('../lib/workspace.mjs').PageContext} */ (fake({ page: { id: 'personal-home' } }));
+  const session = { releases: async () => ({ main: { treeRoot: 'verified-root', files: {} } }) };
   let closed = 0;
-  const opened = await attachOrOpenPageSession({}, 'home', page, {
+  const opened = await attachOrOpenPageSession(fake({}), 'home', page, {
     attachPage: async () => { throw Object.assign(Error('no participant'), { code: 'OWNER_UNREACHABLE' }); },
     openNativePage: async context => {
       assert.equal(context, page);
-      return { session, close: async () => { closed++; } };
+      return { session: fake(session), close: async () => { closed++; } };
     },
   });
-  assert.equal((await opened.session.releases()).main.treeRoot, 'verified-root');
+  assert.equal(/** @type {{ main: { treeRoot: string } }} */ (await opened.session.releases?.()).main.treeRoot, 'verified-root');
   await opened.detach();
   assert.equal(closed, 1);
 });
@@ -709,13 +716,11 @@ test('publish-only Home can read a release without a participant and closes the 
 test('unified private shell SDK, public worker-extensions auto-wiring, HTML interpolation, and STANDARD_SANDBOX_SPEC', async t => {
   const { generateEncryptedPublicShell, interpolateHtml, STANDARD_SANDBOX_SPEC } = await import('@tendriller/core/sandbox-build');
   const { inspectPageBuildPlan, seedInitialSourceRepo } = await import('../lib/page-publish.mjs');
-  const wasmOsSetupSrc = await readFile(new URL('../../../docs/tutorial/shared/helpers/wasm-os-setup.mjs', import.meta.url), 'utf8');
 
-  // 1. Single shared STANDARD_SANDBOX_SPEC including `source` topic, re-exported by wasm-os-setup
-  assert.match(wasmOsSetupSrc, /export\s*\{\s*STANDARD_SANDBOX_SPEC,\s*STANDARD_SANDBOX_TOOLS\s*\}/u);
-  assert.ok(/** @type {any} */ (STANDARD_SANDBOX_SPEC.topics).includes('source'));
-  assert.ok(/** @type {any} */ (STANDARD_SANDBOX_SPEC.topics).includes('vfs'));
-  assert.ok(/** @type {any} */ (STANDARD_SANDBOX_SPEC.topics).includes('procs'));
+  // 1. Single shared STANDARD_SANDBOX_SPEC including `source` topic
+  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('source'));
+  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('vfs'));
+  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('procs'));
 
   // 2. Unified 2-line static private boot shell referencing @tendriller/kit/helpers/private-shell
   const publicFiles = generateEncryptedPublicShell({ configuration: { applicationId: 'app-test' } });
@@ -739,18 +744,18 @@ test('unified private shell SDK, public worker-extensions auto-wiring, HTML inte
   await writeFile(join(pageDir, 'page.mjs'), 'export default {};\n');
   await writeFile(join(pageDir, 'domain.mjs'), 'export const definition = { id: "ext-demo", commands: {}, queries: {} }; export const imports = {}; export const topics = {};\n');
   await writeFile(join(pageDir, 'worker-extensions.mjs'), 'export default () => ({ methods: {}, access: {} });\n');
-  const plan = /** @type {any} */ (await inspectPageBuildPlan({ root }, 'ext-demo', {
-    context: {
+  const plan = carrying(await inspectPageBuildPlan(fake({ root }), 'ext-demo', {
+    context: fake({
       page: { id: 'p-ext', applicationId: 'app-ext', name: 'Ext Demo', pageUrl: 'https://ext.example/' },
-      host: { baseUrl: 'https://host.example' },
+      host: { base: 'https://host.example' },
       service: 'https://host.example',
       signer: { publicKey: 'a'.repeat(64) },
       readPrivate: async name => (name === 'prepared.json' ? { applicationId: 'app-ext', publisherKey: 'a'.repeat(64) } : null),
-    },
-  }));
-  assert.equal(plan.params.configuration.worker?.extensions, './worker-extensions.mjs');
+    }),
+  }), 'params');
+  assert.equal(/** @type {{ worker?: { extensions?: string } }} */ (plan.params.configuration).worker?.extensions, './worker-extensions.mjs');
 
   // 5. seedInitialSourceRepo is a clean no-op when source is unbound
-  const res = await seedInitialSourceRepo({ extensions: { call: async () => ({ initialized: false }) } }, pageDir);
+  const res = await seedInitialSourceRepo(fake({ extensions: { call: async () => ({ initialized: false }) } }), pageDir);
   assert.equal(res.seeded, false);
 });

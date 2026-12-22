@@ -1,9 +1,25 @@
+/**
+ * One row of the `procs` tree.
+ * @typedef {object} ProcRow
+ * @property {string} pid
+ * @property {string} [parentPid]
+ * @property {string} status
+ * @property {string} [waitReason]
+ * @property {number} [step]
+ * @property {unknown} [openFds]
+ * @property {number} [fuelUsed]
+ * @property {number} [maxFuel]
+ * @property {number} [nextDeadlineMs]
+ * @property {number} [exitCode]
+ */
+
 // Re-render the live tree without losing a local draft or silently retargeting it.
+/** @param {HTMLElement} root @param {Pick<Awaited<ReturnType<typeof import('@tendriller/core/browser-owner').openBrowserOwner>>['session'], 'command'>} session */
 export function mountProcesses(root, session) {
-  const el = name => root.querySelector('[data-proc="' + name + '"]');
-  const form = el('controls'), pid = el('pid'), action = el('action'), value = el('value');
+  const el = (/** @type {string} */ name) => /** @type {PageElement} */ (root.querySelector('[data-proc="' + name + '"]'));
+  const form = el('controls'), pid = /** @type {HTMLSelectElement} */ (el('pid')), action = /** @type {HTMLSelectElement} */ (el('action')), value = /** @type {HTMLInputElement} */ (el('value'));
   let busy = false;
-  const terminal = p => p.status === 'exited' || p.status === 'killed';
+  const terminal = (/** @type {ProcRow} */ p) => p.status === 'exited' || p.status === 'killed';
   const updateForm = () => {
     value.hidden = action.value === 'signal';
     value.required = !value.hidden;
@@ -19,7 +35,7 @@ export function mountProcesses(root, session) {
     event.preventDefault();
     if (busy || !pid.value) return;
     const command = action.value;
-    const input = { pid: pid.value };
+    const input = /** @type {{ pid: string, childPid?: string, data?: string, kind?: string, step?: boolean, signal?: string }} */ ({ pid: pid.value });
     if (command === 'fork') {
       if (!/^[A-Za-z0-9._-]{1,64}$/u.test(value.value)) {
         el('status').textContent = 'Use a PID of 1–64 letters, digits, dots, underscores or dashes.';
@@ -44,15 +60,15 @@ export function mountProcesses(root, session) {
       if (pid.value === input.pid && value.value === submitted) value.value = '';
       el('status').textContent = command + ' accepted for ' + input.pid;
     } catch (error) {
-      el('status').textContent = error.message;
+      el('status').textContent = /** @type {Error} */ (error).message;
     } finally {
       busy = false;
       updateForm();
     }
   };
-  return (rows, member) => {
+  return (/** @type {ProcRow[] | null | undefined} */ rows, /** @type {boolean} */ member) => {
     root.hidden = !Array.isArray(rows);
-    if (root.hidden) return;
+    if (!rows || root.hidden) return;
     const selected = pid.value;
     const byId = new Map(rows.map(p => [p.pid, p]));
     const options = [new Option('Select PID', '')];
@@ -61,12 +77,12 @@ export function mountProcesses(root, session) {
       const line = document.createElement('li');
       const depth = new Set([p.pid]);
       let parent = p.parentPid;
-      while (byId.has(parent) && !depth.has(parent)) {
+      while (parent !== undefined && byId.has(parent) && !depth.has(parent)) {
         depth.add(parent);
-        parent = byId.get(parent).parentPid;
+        parent = byId.get(parent)?.parentPid;
       }
       line.style.paddingInlineStart = Math.min(depth.size - 1, 6) + 'rem';
-      const deadline = new Date(p.nextDeadlineMs);
+      const deadline = new Date(p.nextDeadlineMs ?? NaN);
       const label = document.createElement('strong');
       label.textContent = p.pid + (p.parentPid ? ' ← ' + p.parentPid : '');
       const fds = Array.isArray(p.openFds) ? p.openFds.join(', ') || 'none' : '—';

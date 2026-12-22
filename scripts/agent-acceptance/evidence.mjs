@@ -70,7 +70,7 @@ export class Evidence {
     if (['browser-to-agent', 'agent-to-browser', 'lost-command-response'].includes(value.check) && value.status === 'passed' &&
       !(e.operationId && /^[a-f0-9]{64}$/.test(e.opId ?? '') && e.facts?.stored === true && e.facts.excluded === false &&
         e.facts.materialized?.outcome === 'accepted' && e.facts.materialized.opId === e.opId &&
-        Array.isArray(e.facts.retained) && typeof e.facts.finalized === 'boolean' &&
+        typeof e.facts.finalized === 'boolean' &&
         e.query?.applicationId && e.query.revision?.digest && Array.isArray(e.query.value) &&
         JSON.stringify(e.query.revision) === JSON.stringify(e.facts.materialized.revision) &&
         e.marker && e.browserObserved === true && e.nativeObserved === true && e.native?.operation?.signatureVerified === true))

@@ -4,6 +4,15 @@
 import { accentColor, wallpaperSwatch } from './appearance.mjs';
 import { copyWithFeedback } from './desktop-design.mjs';
 
+/** @typedef {import('./appearance.mjs').DesktopStyle} DesktopStyle */
+/** The Shared VM this page is in. @typedef {{ visibility?: string, inviteUrl?: string | null, bareUrl?: string | null, parentOrigin?: string | null }} RoomMeta */
+/** A VM in the public directory. @typedef {{ origin: string, name?: string, description?: string, publicRead?: boolean, visibility?: string, participants?: number, participantCap?: number | null, updatedAt?: number, announcedAt?: number, expiresAt?: number, style?: DesktopStyle }} DirectoryRoom */
+/**
+ * What the host is asked for when a Shared VM is launched.
+ * @typedef {{ requestId: string, name: string, description?: string, mode: string, starter: string, announce: boolean, publicRead: boolean, publicWrite: boolean, keepParentWriters: boolean, lifetime: string, transitory: boolean, carryPrivateState: boolean, visibility: string, participantCap: number, style?: DesktopStyle }} RoomRequest
+ */
+/** @typedef {{ page_url: string, invite_url?: string | null, bare_url?: string | null }} RoomLinks */
+
 const DEFAULT_CAP = 10;
 const INSTANT_NAMES = Object.freeze([
   'Emerald Lounge', 'Amber Lab', 'Cedar Studio', 'Quartz Deck',
@@ -11,7 +20,7 @@ const INSTANT_NAMES = Object.freeze([
 ]);
 const pickInstantName = () => INSTANT_NAMES[Math.floor(Math.random() * INSTANT_NAMES.length)];
 
-function formatExpiry(expiresAt) {
+function formatExpiry(/** @type {number | undefined} */ expiresAt) {
   if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return '';
   const mins = Math.max(1, Math.round((expiresAt - Date.now()) / 60_000));
   if (mins < 60) return `${mins}m left`;
@@ -20,7 +29,7 @@ function formatExpiry(expiresAt) {
 }
 
 /**
- * @param {{ getDirectoryUrl?: any, createSharedFork?: any, currentStyle?: any, currentName?: any, isInSharedRoom?: (...args: any[]) => any, isPrivateMode?: (...args: any[]) => any, getRoomMeta?: (...args: any[]) => any, onClaimPermanent?: any, isSignedIn?: (...args: any[]) => any, getSignInUrl?: (...args: any[]) => any, onDirectoryUpdate?: any, activity?: any }} options
+ * @param {{ getDirectoryUrl: () => string, createSharedFork: (request: RoomRequest) => Promise<RoomLinks>, currentStyle?: () => DesktopStyle | null | undefined, currentName?: () => string | null | undefined, isInSharedRoom?: () => boolean, isPrivateMode?: () => boolean, getRoomMeta?: () => RoomMeta | null | undefined, onClaimPermanent?: (() => unknown) | null, isSignedIn?: () => boolean, getSignInUrl?: () => string | null | undefined, onDirectoryUpdate?: ((rooms: DirectoryRoom[]) => unknown) | null, activity?: Pick<ReturnType<typeof import('@tendriller/kit/helpers/activity-progress').createActivityTracker>, 'start'> | null }} options
  */
 export function mountSharedRooms({
   getDirectoryUrl,
@@ -36,15 +45,25 @@ export function mountSharedRooms({
   onDirectoryUpdate = null,
   activity = null,
 }) {
-  let dialog = null;
-  let listEl = null;
-  let statusEl = null;
-  let createBtn = null;
-  let createStatusEl = null;
-  let inviteResultEl = null;
-  let nameInput = null;
-  let descInput = null;
-  let visClosedRadio = null;
+  // All unset until ensureDialog builds the dialog, then set together
+  /** @type {HTMLDialogElement} */
+  let dialog;
+  /** @type {HTMLDivElement} */
+  let listEl;
+  /** @type {HTMLElement} */
+  let statusEl;
+  /** @type {HTMLButtonElement} */
+  let createBtn;
+  /** @type {HTMLSpanElement} */
+  let createStatusEl;
+  /** @type {HTMLDivElement} */
+  let inviteResultEl;
+  /** @type {HTMLInputElement} */
+  let nameInput;
+  /** @type {HTMLInputElement} */
+  let descInput;
+  /** @type {HTMLInputElement} */
+  let visClosedRadio;
   let loading = false;
 
   function ensureDialog() {
@@ -204,7 +223,7 @@ export function mountSharedRooms({
     visField.className = 'sr-vis';
     const visLegend = document.createElement('legend');
     visLegend.textContent = 'Access & visibility';
-    const makeRadio = (val, labelText, hintText, checked) => {
+    const makeRadio = (/** @type {string} */ val, /** @type {string} */ labelText, /** @type {string} */ hintText, /** @type {boolean} */ checked) => {
       const wrap = document.createElement('label');
       wrap.className = 'sr-radio';
       const inp = document.createElement('input');
@@ -247,7 +266,7 @@ export function mountSharedRooms({
     inviteResultEl.hidden = true;
 
     form.append(nameRow, descRow, visField, actions, createProgressEl);
-    async function launchRoom({ name, description, visibility, triggerBtn }) {
+    async function launchRoom(/** @type {{ name: string, description: string, visibility: 'open' | 'closed', triggerBtn: HTMLButtonElement }} */ { name, description, visibility, triggerBtn }) {
       const style = currentStyle?.() ?? undefined;
       createBtn.disabled = true;
       instantBtn.disabled = true;
@@ -319,7 +338,7 @@ export function mountSharedRooms({
         inviteResultEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
         void refreshList();
       } catch (err) {
-        createStatusEl.textContent = err?.message ?? 'Could not launch Shared VM.';
+        createStatusEl.textContent = /** @type {{ message?: string } | null | undefined} */ (err)?.message ?? 'Could not launch Shared VM.';
       } finally {
         clearInterval(progressTimer);
         roomActivity?.done();
@@ -376,7 +395,7 @@ export function mountSharedRooms({
     return dialog;
   }
 
-  function renderRooms(forks) {
+  function renderRooms(/** @type {DirectoryRoom[]} */ forks) {
     if (!listEl) return;
     const publicRooms = (Array.isArray(forks) ? forks : [])
       .filter(f => f && f.publicRead !== false && f.visibility !== 'closed')
@@ -453,7 +472,7 @@ export function mountSharedRooms({
       statusEl.textContent = 'Could not load Shared VMs';
       listEl?.replaceChildren(Object.assign(document.createElement('p'), {
         className: 'sr-empty',
-        textContent: `Could not reach Shared VM directory (${err?.message ?? err}).`,
+        textContent: `Could not reach Shared VM directory (${/** @type {{ message?: string } | null | undefined} */ (err)?.message ?? err}).`,
       }));
     } finally {
       loading = false;

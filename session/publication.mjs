@@ -8,23 +8,49 @@
 //   DAG refs): the release as content-addressed data, which the CAS mirror serves and a
 //   derivation names as its output.
 
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
+/** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
+/** @typedef {import('@chronolog/peer-session/log-service').BranchPolicy} LogBranchPolicy */
+/** @typedef {{ readonly path: string, readonly hash: string, readonly size: number, readonly type: string }} PublicationFile */
+/** @typedef {{ readonly hash: string, readonly bytes: string }} PublicationAsset A file's bytes (base64) under their SHA-256, for the host upload. */
+/** @typedef {{ readonly path: string, readonly bytes: Uint8Array, readonly type?: string }} PublicationEntry */
+/** @typedef {Record<string, { readonly hash: string, readonly size: number, readonly type: string }>} ReleaseFileRecord A release's files as the page log keeps them. */
+/** @typedef {(path: string, init?: { readonly method?: string, readonly body?: unknown }) => Promise<unknown>} PageHostRequest The page's host route: `'/log/assets'`, `'/log/page'`, `'/log/bootstrap-release'` with `{ method, body }`, answering parsed JSON. */
+/**
+ * What publishing needs of the page's log session; without a `logId` the host is asked for the page's log.
+ * @typedef {object} PublishingSession
+ * @property {string | null} [logId]
+ * @property {(release: { branch: string, treeRoot: string, entry: string, files: ReleaseFileRecord }) => unknown} [publishRelease]
+ */
+/** @typedef {{ branch: string, treeRoot: string, uploaded: number, version?: number, bootstrap?: true }} PublishedPageRelease */
+/**
+ * A release a page log branch held: `revision` counts its releases, oldest first.
+ * @typedef {{ readonly revision: number, readonly treeRoot: string, readonly entry: string, readonly files: Readonly<ReleaseFileRecord>, readonly author: string }} LogReleaseHistoryEntry
+ */
+/** @typedef {{ readonly path: string, readonly bytes?: Uint8Array | ArrayBuffer, readonly text?: string }} ReleaseEntryInput A built file as a page or an agent passes it. */
+
+/** @type {Readonly<Record<string, string>>} */
 const TYPES = Object.freeze({
   html: 'text/html; charset=utf-8', mjs: 'text/javascript', js: 'text/javascript', json: 'application/json', wasm: 'application/wasm',
   css: 'text/css', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', txt: 'text/plain; charset=utf-8',
 });
 
-/** The media type a publication serves `path` with. */
-export const publicationType = path => TYPES[path.split('.').at(-1)] ?? 'application/octet-stream';
+/**
+ * The media type a publication serves `path` with.
+ * @param {string} path
+ */
+export const publicationType = path => TYPES[path.split('.').at(-1) ?? ''] ?? 'application/octet-stream';
 
 /** SHA-256 of `bytes` as lowercase hex: a publication file's `hash`. */
-export async function publicationFileHash(bytes) {
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+export async function publicationFileHash(/** @type {Uint8Array} */ bytes) {
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
   let hex = '';
   for (const byte of digest) hex += byte.toString(16).padStart(2, '0');
   return hex;
 }
 
-const base64 = bytes => {
+const base64 = (/** @type {Uint8Array} */ bytes) => {
   if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -35,11 +61,12 @@ const base64 = bytes => {
  * A release's files from `entries` (`[{ path, bytes, type? }]`): `files` (sorted by path, for the
  * `release` fact), `assets` (unique `{ hash, bytes: base64 }` for the host upload), `treeRoot`
  * and its encoded `tree` node, and `blobs` (each file's bytes, to store as CAS blobs).
+ * @param {readonly PublicationEntry[]} entries
  */
 export async function preparePublication(entries) {
   const { computeBlobDagHash, computeCasHash, encodeTreeNode } = await import('@chronolog/peer-session/kernel');
   const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const files = [], assets = new Map(), tree = {};
+  const files = /** @type {PublicationFile[]} */ ([]), assets = /** @type {Map<string, PublicationAsset>} */ (new Map()), tree = /** @type {Record<string, string>} */ ({});
   for (const { path, bytes, type } of sorted) {
     const hash = await publicationFileHash(bytes);
     files.push({ path, hash, size: bytes.byteLength, type: type ?? publicationType(path) });
@@ -60,27 +87,34 @@ export const RELEASE_UPLOAD_MAX_FILES = 20;
 
 // A phase of a publication, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it
 // is when no tracer is installed (every normal run), else timed and nested by the tracer.
+/** @template T @param {string} name @param {() => T} run @returns {T} */
 const traceSpan = (name, run) => {
-  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  const tracer = /** @type {Record<symbol, { span: typeof traceSpan } | undefined>} */ (/** @type {unknown} */ (globalThis))[Symbol.for('tendriller.trace')];
   return tracer ? tracer.span(name, run) : run();
 };
 
-/** A release's files as the page log keeps them: keyed by path. */
+/**
+ * A release's files as the page log keeps them: keyed by path.
+ * @param {readonly PublicationFile[] | ReleaseFileRecord | null | undefined} files
+ * @returns {ReleaseFileRecord}
+ */
 export const releaseFileRecord = files => Array.isArray(files)
   ? Object.fromEntries(files.map(({ path, hash, size, type }) => [path, { hash, size, type }]))
-  : (files ?? {});
+  : /** @type {ReleaseFileRecord} */ (files ?? {});
 
 /**
  * Store the release files the page's host does not hold yet (`log/assets`). `request(path, init)`
  * is the page's host route (an agent's page API, or the page origin's `_tendril/` routes) taking
  * `'/log/assets'` and `{ method, body }` and answering parsed JSON; `files` and `assets` are
  * `preparePublication`'s. Returns how many files were uploaded.
+ * @param {PageHostRequest} request @param {readonly PublicationFile[]} files @param {readonly PublicationAsset[]} assets
  */
 export async function uploadReleaseAssets(request, files, assets) {
   const types = new Map(files.map(f => [f.hash, f.type]));
-  const { missing = [] } = await traceSpan('publish:assets-probe', () => request('/log/assets', { method: 'POST', body: { have: assets.map(a => a.hash) } }));
+  const { missing = [] } = /** @type {{ readonly missing?: readonly string[] }} */ (
+    await traceSpan('publish:assets-probe', () => request('/log/assets', { method: 'POST', body: { have: assets.map(a => a.hash) } })));
   const wanted = new Set(missing);
-  let batch = [], bytes = 0, uploaded = 0;
+  let /** @type {{ hash: string, bytes: string, type: string }[]} */ batch = [], bytes = 0, uploaded = 0;
   const flush = async () => {
     if (batch.length === 0) return;
     await traceSpan('publish:assets-upload', () => request('/log/assets', { method: 'POST', body: { assets: batch } }));
@@ -104,31 +138,37 @@ export async function uploadReleaseAssets(request, files, assets) {
  * it settles. Before the page has a log, a granted agent's release is the page's bootstrap release
  * (`log/bootstrap-release`), served until the log names one. `request` is as for
  * `uploadReleaseAssets`. Returns `{ branch, treeRoot, uploaded, version?, bootstrap? }`.
+ * @param {{ readonly request: PageHostRequest, readonly session?: PublishingSession | null, readonly files: readonly PublicationFile[], readonly assets: readonly PublicationAsset[], readonly treeRoot: string, readonly entry?: string, readonly branch?: string }} input
+ * @returns {Promise<PublishedPageRelease>}
  */
 export async function publishPageRelease({ request, session, files, assets, treeRoot, entry = 'index.html', branch }) {
   const uploaded = await uploadReleaseAssets(request, files, assets);
-  const logId = typeof session?.logId === 'string' ? session.logId : (await traceSpan('publish:log-probe', () => request('/log/page')))?.logId;
+  const logId = typeof session?.logId === 'string' ? session.logId
+    : /** @type {{ readonly logId?: string | null } | null | undefined} */ (await traceSpan('publish:log-probe', () => request('/log/page')))?.logId;
   if (logId === null || logId === undefined) {
-    const { version } = await request('/log/bootstrap-release', {
+    const { version } = /** @type {{ readonly version?: number }} */ (await request('/log/bootstrap-release', {
       method: 'POST', body: { ...(branch ? { branch } : {}), entry, files: files.map(({ path, hash, size, type }) => ({ path, hash, size, type })), treeRoot },
-    });
+    }));
     return { branch: branch ?? 'main', treeRoot, uploaded, version, bootstrap: true };
   }
-  if (typeof session?.publishRelease !== 'function') {
+  if (!session || typeof session.publishRelease !== 'function') {
     throw Object.assign(Error('This page has a log: publish through its session (start tendril agent run, or publish from the attached CLI).'), { code: 'OWNER_UNREACHABLE' });
   }
-  await traceSpan('publish:release', () => session.publishRelease({ branch: branch ?? 'main', treeRoot, entry, files: releaseFileRecord(files) }));
+  const { publishRelease } = session;
+  await traceSpan('publish:release', () => publishRelease.call(session, { branch: branch ?? 'main', treeRoot, entry, files: releaseFileRecord(files) }));
   return { branch: branch ?? 'main', treeRoot, uploaded };
 }
 
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
 const ROUTE_KEY = /^(?:account:.{1,256}|pk:[0-9a-f]{64,4096}|invite:[0-9a-f]{32,64}|link:.{1,256})$/u;
-const branchFailure = (code, message = code) => Object.assign(Error(message), { code });
+const branchFailure = (/** @type {string} */ code, message = code) => Object.assign(Error(message), { code });
 
 /**
  * A branch read policy as the page log keeps it (`branch_policy`): `kind`, `owner` and `read`.
  * Who may publish a branch is the log's `bind` capability, so a write policy other than the
  * default is refused (`branch_write_policy_unported`); labels and descriptions are not kept.
+ * @param {null | (Omit<LogBranchPolicy, 'read'> & { readonly read?: LogBranchPolicy['read'], readonly write?: { readonly mode?: string } })} policy
+ * @returns {LogBranchPolicy | null}
  */
 export function logBranchPolicy(policy) {
   if (policy === null) return null;
@@ -136,15 +176,19 @@ export function logBranchPolicy(policy) {
   const write = policy.write?.mode;
   if (write !== undefined && write !== 'publishers' && !(policy.kind === 'personal' && write === 'restricted'))
     throw branchFailure('branch_write_policy_unported', 'On the page log, whoever holds the bind capability publishes every branch; branch write rules are not available.');
-  const read = policy.read ?? { mode: 'all' };
+  const read = /** @type {LogBranchPolicy['read']} */ (policy.read ?? { mode: 'all' });
   return {
     ...(policy.kind === 'personal' ? { kind: 'personal' } : {}),
     ...(policy.owner ? { owner: policy.owner } : {}),
-    read: Object.fromEntries(['mode', 'accounts', 'keys', 'links', 'groups', 'hidden'].filter(k => read[k] !== undefined).map(k => [k, read[k]])),
+    read: /** @type {LogBranchPolicy['read']} */ (Object.fromEntries(/** @type {const} */ (['mode', 'accounts', 'keys', 'links', 'groups', 'hidden']).filter(k => read[k] !== undefined).map(k => [k, read[k]]))),
   };
 }
 
-/** The page log's branches: released branches, read policies, participant routes and the default branch. */
+/**
+ * The page log's branches: released branches, read policies, participant routes and the default branch.
+ * @param {Pick<LogApplicationSession, 'routes' | 'releases' | 'branchPolicies'>} app
+ * @returns {{ defaultBranch: string, branches: { name: string, treeRoot?: string, policy: LogBranchPolicy }[], routes: Record<string, string> }}
+ */
 export function readLogBranches(app) {
   const routes = app.routes();
   const releases = app.releases();
@@ -162,12 +206,15 @@ export function readLogBranches(app) {
  * authority: `{ revision, treeRoot, entry, files, author }` each time its release register changed
  * (`revision` counts them; a withdrawal is not one). The last is the current release, unless it
  * was withdrawn since.
+ * @param {LogApplicationSession} app @param {string} [branch]
+ * @returns {LogReleaseHistoryEntry[]}
  */
 export function logReleaseHistory(app, branch = 'main') {
   const view = app.session?.authority;
   if (!view) return [];
+  /** @type {LogReleaseHistoryEntry[]} */
   const out = [];
-  let last = null;
+  let /** @type {ReturnType<LogApplicationSession['releases']>[string] | null} */ last = null;
   // Walk distinct verified register snapshots, not the milliseconds between receipts.
   const snapshots = [];
   for (let end=view.latestTimeMs; end>=0;) {
@@ -190,25 +237,28 @@ export function logReleaseHistory(app, branch = 'main') {
 // What the log asks of each branch fact (Chronolog's datalog authority): a read policy needs `bind`,
 // which a page administrator holds (`administrator`: admins and up); a route needs `admin`, the
 // owner's governing action. Checked here first so the refusal names the page's words.
+/** @param {LogApplicationSession} app @param {AuthorityAssertion[]} assertions */
 async function submitBranchFacts(app, assertions) {
   if (assertions.some(a => a.relation === 'route') && !app.can('admin')) throw branchFailure('branch_admin_required', 'Only the page\'s owner sets where participants land.');
   if (!app.can('bind')) throw branchFailure('branch_admin_required', 'Only a page administrator sets who reads a branch.');
   const res = await app.session.submitAuthority(assertions);
-  if (!res.ok) throw branchFailure(res.code ?? 'branch_rejected', `${res.code}: ${res.reason ?? ''}`);
+  if (res.ok !== true) throw branchFailure(res.code ?? 'branch_rejected', `${res.code}: ${res.reason ?? ''}`);
   return res;
 }
 
+/** @param {string | URL} base @returns {PageHostRequest} */
 function createPageRequest(base) {
-  return async (path, init = {}) => {
+  return async (path, /** @type {{ readonly method?: string, readonly body?: unknown, readonly headers?: Record<string, string> }} */ init = {}) => {
     const clean = String(path || '').replace(/^\/+/u, '');
     const url = new URL(`_tendril/${clean}`, base);
+    /** @type {Record<string, string>} */
     const headers = { ...(init.headers ?? {}) };
     let body = init.body;
     if (body !== undefined && typeof body !== 'string' && !(body instanceof Uint8Array)) {
       headers['content-type'] ??= 'application/json';
       body = JSON.stringify(body);
     }
-    const res = await fetch(url, { method: init.method ?? 'GET', headers, body, credentials: 'include' });
+    const res = await fetch(url, { method: init.method ?? 'GET', headers, body: /** @type {string | Uint8Array<ArrayBuffer> | undefined} */ (body), credentials: 'include' });
     const text = await res.text();
     let parsed = null;
     try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
@@ -217,7 +267,9 @@ function createPageRequest(base) {
   };
 }
 
+/** @param {readonly (ReleaseEntryInput | null | undefined)[] | null | undefined} files */
 function normalizeReleaseEntries(files) {
+  /** @type {PublicationEntry[]} */
   const entries = [];
   const enc = new TextEncoder();
   for (const item of Array.isArray(files) ? files : []) {
@@ -243,34 +295,35 @@ function normalizeReleaseEntries(files) {
  * Owner extensions for a page log's branches (`branches.*`), served by the page Worker and the
  * agent program: list them and a branch's release history, set a read policy, route a participant or the default, and restrict a
  * branch to one invite while routing it there in the same authority fact.
+ * @param {LogApplicationSession} app @param {{ readonly base?: string | URL | null, readonly request?: PageHostRequest | null }} [options]
  */
 export function branchExtensions(app, { base = null, request = null } = {}) {
-  const name = branch => { if (typeof branch !== 'string' || !BRANCH_NAME.test(branch)) throw branchFailure('branch_name_invalid'); return branch; };
+  const name = (/** @type {string | null | undefined} */ branch) => { if (typeof branch !== 'string' || !BRANCH_NAME.test(branch)) throw branchFailure('branch_name_invalid'); return branch; };
   const pageRequest = request ?? (base ? createPageRequest(base) : null);
   const methods = {
     'branches.list': async () => readLogBranches(app),
-    'branches.history': async branch => logReleaseHistory(app, name(branch ?? 'main')),
-    'branches.setPolicy': async (branch, policy) => {
+    'branches.history': async (/** @type {string | null | undefined} */ branch) => logReleaseHistory(app, name(branch ?? 'main')),
+    'branches.setPolicy': async (/** @type {string} */ branch, /** @type {Parameters<typeof logBranchPolicy>[0]} */ policy) => {
       const value = logBranchPolicy(policy);
       await submitBranchFacts(app, [{ relation: 'branch_policy', branch: name(branch), policy: value }]);
       return { branch, policy: value };
     },
-    'branches.route': async (key, branch) => {
+    'branches.route': async (/** @type {string} */ key, /** @type {string | null} */ branch) => {
       if (key !== 'default' && (typeof key !== 'string' || !ROUTE_KEY.test(key))) throw branchFailure('route_key_invalid', 'Route account:<id>, pk:<key>, invite:<id>, link:<id> or default.');
       await submitBranchFacts(app, [{ relation: 'route', key, branch: branch === null ? null : name(branch) }]);
       return { key, branch };
     },
     /** `{ branch, inviteId, restricted?, hidden? }`: route the invite to the branch, and restrict the branch's reads to it. */
-    'branches.inviteRoute': async (/** @type {{ branch?: string, inviteId?: any, restricted?: boolean, hidden?: boolean }} */ { branch, inviteId, restricted = false, hidden = false } = {}) => {
+    'branches.inviteRoute': async (/** @type {{ branch?: string, inviteId?: string, restricted?: boolean, hidden?: boolean }} */ { branch, inviteId, restricted = false, hidden = false } = {}) => {
       if (typeof inviteId !== 'string' || !/^[0-9a-f]{32,64}$/u.test(inviteId)) throw branchFailure('invite_id_invalid');
-      const token = `invite:${inviteId}`;
-      /** @type {any[]} */
-      const assertions = [{ relation: 'route', key: token, branch: name(branch) }];
+      const token = `invite:${inviteId}`, routed = name(branch);
+      /** @type {AuthorityAssertion[]} */
+      const assertions = [{ relation: 'route', key: token, branch: routed }];
       if (restricted || hidden) {
-        const current = (app.branchPolicies?.() ?? {})[branch]?.read ?? { mode: 'all' };
-        const read = { ...current, mode: 'restricted', links: [...new Set([...(current.links ?? []), token])], ...(hidden ? { hidden: true } : {}) };
-        const prior = (app.branchPolicies?.() ?? {})[branch] ?? {};
-        assertions.unshift({ relation: 'branch_policy', branch, policy: { ...prior, read } });
+        const current = /** @type {LogBranchPolicy['read']} */ ((app.branchPolicies?.() ?? {})[routed]?.read ?? { mode: 'all' });
+        const read = { ...current, mode: /** @type {const} */ ('restricted'), links: [...new Set([...(current.links ?? []), token])], ...(hidden ? { hidden: true } : {}) };
+        const prior = (app.branchPolicies?.() ?? {})[routed] ?? {};
+        assertions.unshift({ relation: 'branch_policy', branch: routed, policy: { ...prior, read } });
       }
       await submitBranchFacts(app, assertions);
       return { branch, readLinkToken: token, ...(restricted || hidden ? { restricted: true, hidden: Boolean(hidden) } : {}) };
@@ -280,7 +333,7 @@ export function branchExtensions(app, { base = null, request = null } = {}) {
      * (`preview` or `main`). Verifies `bind` capability and optional `expectedTreeRoot` before
      * uploading assets and recording the signed release fact on the page log.
      */
-    'branches.publish': async ({ branch = 'preview', files = [], entry = 'index.html', expectedTreeRoot = null } = {}) => {
+    'branches.publish': async (/** @type {{ branch?: string, files?: readonly ReleaseEntryInput[], entry?: string, expectedTreeRoot?: string | null }} */ { branch = 'preview', files = [], entry = 'index.html', expectedTreeRoot = null } = {}) => {
       if (!app.can('bind')) throw branchFailure('branch_admin_required', 'Only a page administrator can publish a release branch.');
       if (!pageRequest) throw branchFailure('publication_host_unavailable', 'No host base URL configured for release uploads.');
       const targetBranch = name(branch);
@@ -306,5 +359,5 @@ export function branchExtensions(app, { base = null, request = null } = {}) {
       };
     },
   };
-  return { methods, access: { 'branches.list': 'read', 'branches.history': 'read', 'branches.setPolicy': 'write', 'branches.route': 'write', 'branches.inviteRoute': 'write', 'branches.publish': 'write' } };
+  return { methods, access: /** @type {OwnerAccess} */ ({ 'branches.list': 'read', 'branches.history': 'read', 'branches.setPolicy': 'write', 'branches.route': 'write', 'branches.inviteRoute': 'write', 'branches.publish': 'write' }) };
 }

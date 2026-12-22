@@ -13,18 +13,51 @@ import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 
 const review = () => Object.assign(Error('AGENT_CONSUMER_REVIEW_REQUIRED: reconcile the retained in-progress handler result before resuming.'),
   { code: 'AGENT_CONSUMER_REVIEW_REQUIRED' });
-const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const digest = (/** @type {unknown} */ value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const CHANNELS = new Set(['chat', 'agents']);
-const messageOf = event => ({ author: event.author, operationId: event.operationId,
-  channel: event.payload?.channel === 'agents' ? 'agents' : 'chat',
-  to: Array.isArray(event.payload?.to) ? [...event.payload.to] : [], text: String(event.payload?.text ?? ''),
-  ...(typeof event.payload?.data === 'string' ? { data: event.payload.data } : {}),
-  hopCount: Number.isSafeInteger(event.payload?.hopCount) ? event.payload.hopCount : 0,
-  expectReply: event.payload?.expectReply !== false });
+/** @typedef {import('@tendriller/kit/helpers/agent-requests').AgentMessage} AgentMessage */
+/** @typedef {import('@tendriller/kit/helpers/agent-consumer').ConsumerSession} ConsumerSession */
+/** @typedef {import('@tendriller/kit/helpers/agent-consumer').ConsumerExtensions} ConsumerExtensions */
+/**
+ * What a message worker needs of the page session.
+ * @typedef {ConsumerSession & import('@tendriller/kit/helpers/agent-requests').AgentPresenceSession & {
+ *   readonly identity: { readonly publicKey: string },
+ *   extensions?: ConsumerExtensions | null,
+ *   command(name: string, input: unknown, options: { operationId: string }): PromiseLike<{ materialized(options: { signal: AbortSignal }): PromiseLike<{ outcome: unknown }> }>,
+ *   query(name: string, input: null): unknown,
+ * }} WorkerSession
+ */
+/** An `agent/message` event's payload, as written by whoever sent it. @typedef {{ channel?: unknown, to?: unknown, text?: unknown, data?: unknown, hopCount?: unknown, expectReply?: unknown } | null | undefined} MessagePayload */
+/** @param {import('@tendriller/kit/helpers/agent-consumer').RetainedEvent} event */
+const messageOf = event => {
+  const payload = /** @type {MessagePayload} */ (event.payload);
+  return { author: event.author, operationId: event.operationId,
+    channel: /** @type {AgentMessage['channel']} */ (payload?.channel === 'agents' ? 'agents' : 'chat'),
+    to: /** @type {string[]} */ (Array.isArray(payload?.to) ? [...payload.to] : []), text: String(payload?.text ?? ''),
+    ...(typeof payload?.data === 'string' ? { data: payload.data } : {}),
+    hopCount: Number.isSafeInteger(payload?.hopCount) ? /** @type {number} */ (payload?.hopCount) : 0,
+    expectReply: payload?.expectReply !== false };
+};
+/** @typedef {{ eventId: string, request: ReturnType<typeof messageOf>, runId: string, phase: string, receiptId: string, answerId: string, idempotencyKey: string, answer?: string }} WorkRow */
+/** The checkpoint's value. @typedef {{ cursor?: string, pending: { sourceIds: string[], rows: WorkRow[] } | null }} WorkerState */
+/** @param {Partial<AgentMessage>} candidate @param {string} self @param {{ author: string, operationId: string }} message */
 const isReply = (candidate, self, message) => candidate.author === self
   && candidate.inReplyTo?.author === message.author && candidate.inReplyTo?.operationId === message.operationId;
 
-/** `roster` returns the page roster ({ primary_agent_id, is_primary, agents }) at read time. */
+/**
+ * `roster` returns the page roster ({ primary_agent_id, is_primary, agents }) at read time.
+ * @param {WorkerSession} session
+ * @param {{
+ *   consumerId: string,
+ *   topics: string[],
+ *   checkpointPath: string,
+ *   scope: unknown,
+ *   handleRequest: (request: ReturnType<typeof messageOf>, context: { signal: AbortSignal, idempotencyKey: string }) => unknown,
+ *   roster: (context: { signal: AbortSignal }) => unknown,
+ *   card?: NonNullable<Parameters<typeof announceAgentPresence>[1]>,
+ *   signal?: AbortSignal,
+ * }} options
+ */
 export async function runRequestWorker(session, {
   consumerId, topics, checkpointPath, scope, handleRequest, roster, card = {}, signal,
 }) {
@@ -34,14 +67,17 @@ export async function runRequestWorker(session, {
     || typeof handleRequest !== 'function' || scope === undefined) throw Error('AGENT_CONSUMER_OPTIONS_INVALID');
   const selectedTopics = [...new Set(topics)].sort(), runId = randomUUID();
   const stopped = new AbortController();
-  const lifetime = AbortSignal.any([session.signal, stopped.signal, signal].filter(Boolean));
+  const lifetime = AbortSignal.any([session.signal, stopped.signal, signal].filter(value => value !== undefined));
+  /** @type {import('@tendriller/kit/helpers/agent-consumer').ConsumerCheckpoint<WorkerState>} */
   const store = await openConsumerCheckpoint(checkpointPath, {
     scope: { protocol: 'agent-message-worker-v1', application: scope, peer: session.identity.publicKey,
       consumerId, topics: selectedTopics },
   });
-  let presence, state = store.read() ?? { cursor: undefined, pending: null };
+  /** @type {ReturnType<typeof announceAgentPresence> | undefined} */
+  let presence;
+  let state = store.read() ?? { cursor: undefined, pending: null };
   const save = () => store.save(state);
-  const submitted = async (command, input, operationId, operationSignal) => {
+  const submitted = async (/** @type {string} */ command, /** @type {unknown} */ input, /** @type {string} */ operationId, /** @type {AbortSignal} */ operationSignal) => {
     operationSignal.throwIfAborted();
     const attempt = await session.command(command, input, { operationId });
     const result = await attempt.materialized({ signal: AbortSignal.any([operationSignal, AbortSignal.timeout(30_000)]) });
@@ -75,7 +111,7 @@ export async function runRequestWorker(session, {
         const currentRoster = candidates.length ? await roster({ signal: batchSignal }) : null;
         batchSignal.throwIfAborted();
         const rows = batch.events.filter(event => previous.has(event.id) || (candidates.includes(event)
-          && shouldAgentRespond(messageOf(event), { selfPublicKey: self, roster: currentRoster }))).map(event => {
+          && shouldAgentRespond(messageOf(event), { selfPublicKey: self, roster: /** @type {import('@tendriller/kit/helpers/agent-requests').AgentRoster | null} */ (currentRoster) }))).map(event => {
           const request = messageOf(event);
           const saved = previous.get(event.id);
           if (saved) {
@@ -89,7 +125,7 @@ export async function runRequestWorker(session, {
         // Re-derivation after a stale cursor revisits handled messages; this agent's
         // durable reply (not the cursor) says they need no further work. Read the feed once.
         if (rows.some(row => row.phase === 'prepared')) {
-          const feed = (await session.query('agentFeed', null)).value;
+          const feed = /** @type {{ value?: Partial<import('@tendriller/kit/helpers/agent-requests').AgentFeed> }} */ (await session.query('agentFeed', null)).value;
           batchSignal.throwIfAborted();
           if (!Array.isArray(feed?.messages) || !Array.isArray(feed?.activity)) throw Error('AGENT_CONSUMER_FEED_INVALID');
           const all = [...feed.messages, ...feed.activity];
@@ -107,7 +143,8 @@ export async function runRequestWorker(session, {
           if (row.phase === 'completed') continue;
           if (row.phase === 'handling' || row.phase === 'uncertain') throw review();
           if (!['prepared', 'received', 'result'].includes(row.phase)) throw Error('AGENT_CONSUMER_CHECKPOINT_INVALID');
-          presence.setState('busy');
+          // `onReady` announced before the first batch.
+          /** @type {NonNullable<typeof presence>} */ (presence).setState('busy');
           if (row.phase === 'prepared') {
             await submitted('agentReceipt', { messageAuthor: row.request.author,
               messageOperationId: row.request.operationId, runId: row.runId, state: 'seen' }, row.receiptId, batchSignal);
@@ -137,7 +174,7 @@ export async function runRequestWorker(session, {
         // All results and exact signed attempts are durable before this watermark.
         state = { cursor: batch.cursor, pending: null };
         await save();
-        presence.setState('listening');
+        /** @type {NonNullable<typeof presence>} */ (presence).setState('listening');
       },
     });
   } finally {
@@ -159,8 +196,8 @@ export async function main(args = process.argv.slice(2)) {
   if (!values.workspace || !values.page || !values.consumer || !values.topics || !values.checkpoint
     || Boolean(values.echo) === Boolean(values.handler)) throw Error('Specify workspace, page, consumer, topics, checkpoint and exactly one of --echo or --handler.');
   const topics = JSON.parse(values.topics);
-  const handleRequest = values.echo ? async request => 'Echo: ' + request.text.slice(0, 7994)
-    : (await import(pathToFileURL(resolve(values.handler)).href)).handleRequest;
+  const handleRequest = values.echo ? async (/** @type {{ text: string }} */ request) => 'Echo: ' + request.text.slice(0, 7994)
+    : (await import(pathToFileURL(resolve(/** @type {string} */ (values.handler))).href)).handleRequest;
   const { openWorkspace, attachPage } = await import('@tendriller/tools/workspace');
   const lifetime = createCliLifetime();
   let attached;
@@ -171,13 +208,14 @@ export async function main(args = process.argv.slice(2)) {
      * @param {{ signal?: AbortSignal }} [options]
      */
     const roster = async ({ signal } = {}) => {
-      const info = await client.page(page.id).request('', { signal });
+      const info = /** @type {{ primary_agent_id?: unknown, is_primary?: unknown, agents?: unknown } | null} */ (await client.page(page.id).request('', { signal }));
       return { primary_agent_id: info?.primary_agent_id ?? null, is_primary: Boolean(info?.is_primary),
         agents: Array.isArray(info?.agents) ? info.agents : [] };
     };
     attached = await attachPage(workspace, values.page, { signal: lifetime.signal });
     lifetime.opened();
-    await runRequestWorker(attached.session, {
+    // The attach types only what every grant gives; the owner's page session has the rest.
+    await runRequestWorker(/** @type {WorkerSession} */ (/** @type {unknown} */ (attached.session)), {
       consumerId: values.consumer, topics, checkpointPath: resolve(values.checkpoint),
       scope: { pageId: page.id, workspace: resolve(values.workspace) },
       handleRequest, roster, card: { handle: workspace.config.agent?.handle ?? '' }, signal: lifetime.signal,

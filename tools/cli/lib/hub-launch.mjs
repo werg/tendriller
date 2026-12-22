@@ -5,14 +5,14 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const error = (code, message) => Object.assign(Error(message), { code });
+const error = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 export const HUB_CHECK_IN_TIMEOUT_MS = 45_000;
 
 /** One runner identity and claim store per local account, shared by its workspaces. */
-export async function localHubRunner(publicKey, directory = join(homedir(), '.tendriller', 'hub-runner')) {
+export async function localHubRunner(/** @type {string} */ publicKey, directory = join(homedir(), '.tendriller', 'hub-runner')) {
   const identity = join(directory, 'identity');
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  let hostId = await readFile(identity, 'utf8').catch(err => {
+  let hostId = await readFile(identity, 'utf8').catch((/** @type {NodeJS.ErrnoException} */ err) => {
     if (err.code !== 'ENOENT') throw err;
     return null;
   });
@@ -20,7 +20,7 @@ export async function localHubRunner(publicKey, directory = join(homedir(), '.te
     const temporary = join(directory, `identity-${randomBytes(16).toString('hex')}`);
     await writeFile(temporary, randomBytes(16).toString('hex'), { flag: 'wx', mode: 0o600, flush: true });
     try { await link(temporary, identity); }
-    catch (err) { if (err.code !== 'EEXIST') throw err; }
+    catch (err) { if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') throw err; }
     finally { await unlink(temporary); }
     hostId = await readFile(identity, 'utf8');
   }
@@ -31,17 +31,23 @@ export async function localHubRunner(publicKey, directory = join(homedir(), '.te
 }
 
 /** Filesystem exclusion also covers a restarted or replaying runner on this machine. */
+/** @param {{ id: string, directory: string }} runner @param {string} pageId @param {string} actionId */
 export async function reserveHostAction(runner, pageId, actionId) {
   const dir = join(runner.directory, 'claims');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const key = createHash('sha256').update(JSON.stringify([runner.id, pageId, actionId])).digest('hex');
   try { await writeFile(join(dir, key), '', { flag: 'wx', mode: 0o600, flush: true }); }
-  catch (err) { if (err.code === 'EEXIST') return false; throw err; }
+  catch (err) { if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') return false; throw err; }
   return true;
 }
 
+/** What a launch action asks for. @typedef {{ harness?: string, prompt?: string, handle?: string, channel?: string, repo?: string, branch?: string, target?: string }} LaunchRequest */
+/**
+ * @param {LaunchRequest} payload @param {Map<string, string>} repoPaths
+ * @param {(path: string) => { path: string, branch: string | null, bare: boolean }[]} listWorktrees
+ */
 export async function resolveHubCheckout(payload, repoPaths, listWorktrees) {
-  const path = repoPaths.get(payload.repo);
+  const path = repoPaths.get(/** @type {string} */ (payload.repo));
   if (!path) throw error('repo_not_configured', `Repository “${payload.repo}” is not configured on this runner.`);
   const worktrees = listWorktrees(path).filter(wt => !wt.bare);
   const target = String(payload.branch || payload.target || '').trim();
@@ -55,9 +61,15 @@ export async function resolveHubCheckout(payload, repoPaths, listWorktrees) {
     const requested = target ? `“${target}”` : 'the configured checkout';
     throw error('worktree_unavailable', `Expected one checkout for ${requested} in ${payload.repo}. Select a branch checked out on this runner or its worktree path.`);
   }
-  return { cwd: matches[0].canonical, ...(matches[0].branch ? { branch: matches[0].branch } : {}) };
+  return { cwd: /** @type {string} */ (matches[0].canonical), ...(matches[0].branch ? { branch: matches[0].branch } : {}) };
 }
 
+/** @typedef {{ pid: number | undefined, exited(): { code: number | null, signal: NodeJS.Signals | null, at: number } | undefined }} LaunchedHarness */
+/**
+ * @param {LaunchRequest} payload
+ * @param {{ cwd: string, workspaceRoot: string, slug: string, actionId: string, claim: string }} launch
+ * @returns {Promise<LaunchedHarness>}
+ */
 export async function launchHubHarness(payload, { cwd, workspaceRoot, slug, actionId, claim }) {
   const harness = String(payload.harness || 'codex').toLowerCase();
   const task = payload.prompt || 'Check the Project Hub channel for instructions.';
@@ -72,6 +84,7 @@ export async function launchHubHarness(payload, { cwd, workspaceRoot, slug, acti
   } else {
     throw error('unknown_harness', `Unsupported coding harness “${harness}”.`);
   }
+  /** @type {NodeJS.ProcessEnv} */
   const env = {
     ...process.env,
     TENDRIL_WORKSPACE: workspaceRoot,
@@ -85,6 +98,7 @@ export async function launchHubHarness(payload, { cwd, workspaceRoot, slug, acti
   };
   for (const key of ['CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'TENDRIL_SESSION']) delete env[key];
   const child = spawn(executable, args, { cwd, env, detached: true, stdio: 'ignore' });
+  /** @type {ReturnType<LaunchedHarness['exited']>} */
   let exit;
   child.once('exit', (code, signal) => { exit = { code, signal, at: Date.now() }; });
   await new Promise((resolveSpawn, rejectSpawn) => {
@@ -95,11 +109,14 @@ export async function launchHubHarness(payload, { cwd, workspaceRoot, slug, acti
   return { pid: child.pid, exited: () => exit };
 }
 
+/**
+ * @param {{ view(): Promise<{ hostActions: { id: string, status: string }[] }> }} hub @param {string} actionId @param {LaunchedHarness} child
+ */
 export async function waitForHubCheckIn(hub, actionId, child, /** @type {{ signal?: AbortSignal, timeoutMs?: number }} */ { signal, timeoutMs = HUB_CHECK_IN_TIMEOUT_MS } = {}) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     signal?.throwIfAborted();
-    const action = (await hub.view()).hostActions.find(item => item.id === actionId);
+    const action = (await hub.view()).hostActions.find((/** @type {{ id: string }} */ item) => item.id === actionId);
     if (action?.status === 'connected') return;
     const exit = child.exited();
     if (exit && (exit.code !== 0 || exit.signal || Date.now() - exit.at >= 2000)) {

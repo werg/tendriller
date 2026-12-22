@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.mjs';
@@ -12,7 +13,7 @@ function element(tag) {
   return { tag, children: [], style: {}, textContent: '', append(...nodes) { this.children.push(...nodes); }, focus() {} };
 }
 
-function environment(/** @type {any} */ { installed = false, persisted = false, online = true, globals = {}, store: shared, href = 'https://page.example/s/key/notes.html#n=1', base = '/s/key/' } = {}) {
+function environment(/** @type {{ installed?: boolean, persisted?: boolean, online?: boolean, globals?: Record<string, unknown>, store?: Map<string, string>, href?: string, base?: string }} */ { installed = false, persisted = false, online = true, globals = {}, store: shared, href = 'https://page.example/s/key/notes.html#n=1', base = '/s/key/' } = {}) {
   const calls = { persist: 0, persisted: 0, fetches: [], swMessages: [], unregistered: 0 };
   const store = shared ?? new Map([['tendril:utility-corner:https://page.example/s/key/', 'top-left'], ['unrelated', 'kept']]);
   const localStorage = {
@@ -30,18 +31,20 @@ function environment(/** @type {any} */ { installed = false, persisted = false, 
   };
   const documentElement = { replaced: null, replaceChildren(...nodes) { this.replaced = nodes; } };
   const window = new EventTarget();
-  const context = /** @type {any} */ ({ window, navigator, localStorage, URL, MessageChannel, console, setTimeout, clearTimeout,
+  const context = ({ window, navigator, localStorage, URL, MessageChannel, console, setTimeout, clearTimeout,
     location: new URL(href),
     document: { documentElement, createElement: element },
     fetch: async (url, init) => { calls.fetches.push({ url: String(url), method: init?.method }); return new Response(null, { status: 200 }); }, ...globals });
   runInNewContext(compiled.outputFiles[0].text, context);
+  // The bundle sets `Local`; `Storage` and `IDBFactory` are there when a test passes them as globals.
+  const loaded = /** @type {typeof context & { Local: typeof import('../src/device.ts'), Storage: new () => Storage, IDBFactory: new () => IDBFactory }} */ (context);
   const events = [];
   const bus = { on() { return () => {}; }, emit(type, payload) { events.push({ type, payload }); } };
   const installListeners = new Set();
-  const installation = { status: () => ({ state: installed ? 'installed' : 'manual', platform: 'android' }),
+  const installation = { status: () => ({ state: /** @type {'installed' | 'manual'} */ (installed ? 'installed' : 'manual'), platform: /** @type {const} */ ('android') }),
     on(listener) { installListeners.add(listener); return () => installListeners.delete(listener); } };
-  const controller = context.Local.createDevice({ base }, { bus, installation });
-  return { context, controller, calls, events, store, documentElement, window,
+  const controller = loaded.Local.createDevice(fake({ base }), fake({ bus, installation }));
+  return { context: loaded, controller, calls, events, store, documentElement, window,
     install() { installed = true; for (const listener of installListeners) listener({ state: 'installed', platform: 'android' }); } };
 }
 
@@ -62,7 +65,7 @@ function owner() {
 
 test('only a confirmed on-log removal of this device qualifies for a wipe', () => {
   const { context } = environment();
-  const { confirmedRemoval } = /** @type {any} */ (context).Local;
+  const { confirmedRemoval } = context.Local;
   assert.equal(confirmedRemoval({ phase: 'removed', selfRemoved: true }), true);
   for (const ambiguous of [
     null, undefined, {}, { phase: 'removed' }, { phase: 'removed', selfRemoved: 'true' }, { phase: 'removed', selfRemoved: false },
@@ -117,14 +120,14 @@ test('sign out keeps the copy and shows "Sign in to sync"; the other choice also
 test('local data closes when the removal starts: listeners run before any wipe, every registered wipe still runs, and Web Storage and IndexedDB stop writing at the close', async () => {
   class Storage { constructor() { this.map = new Map(); } setItem(key, value) { this.map.set(key, String(value)); } getItem(key) { return this.map.get(key) ?? null; } removeItem(key) { this.map.delete(key); } }
   class IDBFactory { open(name) { return { name }; } deleteDatabase(name) { return { name }; } }
-  const env = /** @type {any} */ (environment({ globals: { Storage, IDBFactory, DOMException } }));
+  const env = (environment({ globals: { Storage, IDBFactory, DOMException } }));
   const api = env.controller.api, order = [];
   const tab = new env.context.Storage(), idb = new env.context.IDBFactory();
   assert.equal(api.closed, false);
   // A page owner that detaches (unregistering its wipe) from its close listener is still wiped.
   const unregister = api.registerWipe(async () => {
     order.push(['wipe', api.closed]); tab.setItem('late', 'x');
-    assert.throws(() => idb.open('during'), (/** @type {any} */ error) => error.name === 'InvalidStateError', 'no database opens once local data closed');
+    assert.throws(() => idb.open('during'), (/** @type {Error & { code?: string, status?: number }} */ error) => error.name === 'InvalidStateError', 'no database opens once local data closed');
     assert.deepEqual(idb.deleteDatabase('chronolog-device:p'), { name: 'chronolog-device:p' }, 'deleting still works');
     order.push(['wiped']);
   });
@@ -138,7 +141,7 @@ test('local data closes when the removal starts: listeners run before any wipe, 
   assert.equal(tab.getItem('late'), null, 'setItem is a no-op once closed');
   tab.removeItem('before');
   assert.equal(tab.getItem('before'), null, 'removal still works');
-  assert.throws(() => idb.open('chronolog-views:p'), (/** @type {any} */ error) => error.name === 'InvalidStateError', 'no database is recreated after the wipes');
+  assert.throws(() => idb.open('chronolog-views:p'), (/** @type {Error & { code?: string, status?: number }} */ error) => error.name === 'InvalidStateError', 'no database is recreated after the wipes');
   let late = 0;
   api.onClose(() => { late++; });
   assert.equal(late, 1, 'a listener added after the close runs at once');
@@ -173,7 +176,7 @@ test('persistence is never requested at boot; installing requests it without a p
 
 test('the storage notice appears only once this device holds writes it could not deliver', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const env = /** @type {any} */ (environment()), source = owner();
+  const env = (environment()), source = owner();
   env.controller.attach(source);
   // An ordinary write is pushed within the grace period: no notice.
   source.push('delivery', { pending: 1 });
@@ -237,7 +240,7 @@ function origin() {
       async databases() { return [...databases].map(name => ({ name })); }
     }
     const localStorage = new Storage(), indexedDB = new IDBFactory();
-    const env = environment(/** @type {any} */ ({ store, href, base, globals: { Storage, IDBFactory, DOMException, BroadcastChannel, localStorage, indexedDB } }));
+    const env = environment(({ store, href, base, globals: { Storage, IDBFactory, DOMException, BroadcastChannel, localStorage, indexedDB } }));
     windows.add({ label, target: env.window });
     env.controller.api.onClose(() => log.push([label, 'closed']));
     env.controller.api.registerWipe(async () => { log.push([label, 'wipe']); indexedDB.deleteDatabase('chronolog-device:p'); indexedDB.deleteDatabase('chronolog-views:p'); });
@@ -250,7 +253,7 @@ const until = async (predicate, label) => { for (let i = 0; i < 400 && !predicat
 
 test('a sibling tab entered through another base closes on the confirming tab\'s close, before any database is deleted, and both end wiped', async () => {
   const page = origin();
-  const confirming = /** @type {any} */ (page.tab('a', { href: 'https://page.example/s/key/notes.html', base: '/s/key/' }));
+  const confirming = (page.tab('a', { href: 'https://page.example/s/key/notes.html', base: '/s/key/' }));
   // The other tab entered through the bare page URL: a different base, the same origin.
   const sibling = page.tab('b', { href: 'https://page.example/', base: '/' });
   const source = owner();
@@ -264,7 +267,7 @@ test('a sibling tab entered through another base closes on the confirming tab\'s
   assert.ok(page.log.findIndex(entry => entry[0] === 'b' && entry[1] === 'closed') < firstDelete, `every tab closed before the first delete: ${JSON.stringify(page.log)}`);
   assert.deepEqual([...page.databases], []);
   // A late write in the sibling recreates nothing.
-  assert.throws(() => sibling.indexedDB.open('chronolog-views:p'), (/** @type {any} */ error) => error.name === 'InvalidStateError');
+  assert.throws(() => sibling.indexedDB.open('chronolog-views:p'), (/** @type {Error & { code?: string, status?: number }} */ error) => error.name === 'InvalidStateError');
   sibling.localStorage.setItem('tendril-page:p:view', 'late');
   assert.equal(page.store.has('tendril-page:p:view'), false);
   // The runtime keys of both bases are gone; only the removal marker remains.
@@ -282,7 +285,7 @@ function closeToWipe(env) {
 
 test('a tab alone deletes within about 100 ms of its close: no live sibling to wait for', async () => {
   const page = origin();
-  const only = /** @type {any} */ (page.tab('a')), elapsed = closeToWipe(only), source = owner();
+  const only = (page.tab('a')), elapsed = closeToWipe(only), source = owner();
   only.controller.attach(source);
   source.push('admission', { phase: 'removed', selfRemoved: true });
   await until(() => heading(only), 'wiped');
@@ -293,7 +296,7 @@ test('a tab alone deletes within about 100 ms of its close: no live sibling to w
 
 test('with a live sibling, the closing tab waits for its acknowledgement before deleting anything', async () => {
   const page = origin();
-  const confirming = /** @type {any} */ (page.tab('a')), sibling = page.tab('b'), elapsed = closeToWipe(confirming);
+  const confirming = (page.tab('a')), sibling = page.tab('b'), elapsed = closeToWipe(confirming);
   await new Promise(resolve => setTimeout(resolve, 20)); // Both tabs have announced themselves.
   // The sibling is slow to acknowledge (a busy main thread).
   const channel = [...page.channels][1], send = channel.postMessage.bind(channel);
@@ -353,9 +356,9 @@ test('a tab opened or reloaded after the wipe boots to the removal page and crea
   await until(() => heading(removed), 'wiped');
   // The reload (any base): closed at boot, before the page could open its session.
   page.databases.add('chronolog-views:p');
-  const reloaded = /** @type {any} */ (page.tab('a2', { href: 'https://page.example/', base: '/' }));
+  const reloaded = (page.tab('a2', { href: 'https://page.example/', base: '/' }));
   assert.equal(reloaded.controller.api.closed, true, 'closed synchronously at boot');
-  assert.throws(() => reloaded.indexedDB.open('chronolog-device:p'), (/** @type {any} */ error) => error.name === 'InvalidStateError');
+  assert.throws(() => reloaded.indexedDB.open('chronolog-device:p'), (/** @type {Error & { code?: string, status?: number }} */ error) => error.name === 'InvalidStateError');
   await until(() => heading(reloaded), 'the reload shows the removal page');
   assert.equal(heading(reloaded), 'This device was removed');
   assert.deepEqual([...page.databases], [], 'a leftover database is swept');

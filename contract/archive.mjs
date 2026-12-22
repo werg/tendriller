@@ -2,20 +2,26 @@
 // Eliminates GNU tar/unzip/bash subprocess dependencies across Windows, macOS, Linux, and minimal containers.
 import { gunzipSync, gzipSync } from 'node:zlib';
 
+/** @typedef {{ readonly path: string, readonly bytes: Uint8Array | string, readonly mode?: number, readonly mtime?: number }} TarEntryInput */
+/** @typedef {{ readonly maxTotalBytes?: number, readonly maxEntries?: number }} UnpackLimits */
+
 const BLOCK = 512;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+/** @param {string} code @param {string} message */
 function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
+/** @param {Uint8Array} buf @param {number} offset @param {number} length @param {string} value */
 function writeString(buf, offset, length, value) {
   const bytes = encoder.encode(value);
   if (bytes.length > length) throw fail('ARCHIVE_FIELD_TOO_LONG', `Archive header field exceeds ${length} bytes: ${value}`);
   buf.set(bytes, offset);
 }
 
+/** @param {Uint8Array} buf @param {number} offset @param {number} length @param {number} value */
 function writeOctal(buf, offset, length, value) {
   const str = Math.max(0, Math.floor(value)).toString(8).padStart(length - 1, '0');
   if (str.length >= length) throw fail('ARCHIVE_NUMBER_OVERFLOW', `Archive octal field overflow: ${value}`);
@@ -23,6 +29,7 @@ function writeOctal(buf, offset, length, value) {
   buf[offset + length - 1] = 0;
 }
 
+/** @param {Uint8Array} buf @param {number} offset @param {number} length */
 function parseOctal(buf, offset, length) {
   const raw = decoder.decode(buf.subarray(offset, offset + length)).replace(/\0.*$/u, '').trim();
   if (!raw) return 0;
@@ -32,6 +39,7 @@ function parseOctal(buf, offset, length) {
   return value;
 }
 
+/** @param {string} name */
 function normalizeEntryName(name) {
   const normalized = String(name).replaceAll('\\', '/').replace(/^\.\//u, '');
   if (!normalized || normalized.startsWith('/') || /^[a-z]:/iu.test(normalized) || normalized.includes('\0') || normalized.split('/').some(seg => seg === '..' || seg === '.')) {
@@ -40,6 +48,7 @@ function normalizeEntryName(name) {
   return normalized;
 }
 
+/** @param {string} name */
 function splitUstarName(name) {
   const bytes = encoder.encode(name);
   if (bytes.length <= 100) return { name, prefix: '' };
@@ -55,6 +64,7 @@ function splitUstarName(name) {
 
 /**
  * Pack an array of `{ path, bytes, mode?, mtime? }` entries into a deterministic gzip-compressed ustar archive.
+ * @param {readonly TarEntryInput[]} entries @param {{ readonly mtime?: number }} [options]
  */
 export function packTarGz(entries, { mtime = 0 } = {}) {
   const sorted = [...entries]
@@ -66,6 +76,7 @@ export function packTarGz(entries, { mtime = 0 } = {}) {
     }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
+  /** @type {Uint8Array[]} */
   const chunks = [];
   for (const entry of sorted) {
     const header = new Uint8Array(BLOCK);
@@ -108,13 +119,17 @@ export function packTarGz(entries, { mtime = 0 } = {}) {
 /**
  * Decode a gzip-compressed tar archive into a Map<normalizedPath, Uint8Array>.
  * Rejects path traversal, symlinks, hardlinks, device nodes, and oversized archives.
+ * @param {Uint8Array} compressedBytes @param {UnpackLimits} [options]
  */
 export function unpackTarGz(compressedBytes, { maxTotalBytes = 128 * 1024 * 1024, maxEntries = 4096 } = {}) {
   const tar = new Uint8Array(gunzipSync(compressedBytes, { maxOutputLength: maxTotalBytes + BLOCK * maxEntries }));
+  /** @type {Map<string, Uint8Array>} */
   const files = new Map();
   let offset = 0;
   let totalBytes = 0;
-  let paxPath = null, headers = 0, ended = false;
+  /** @type {string | null} */
+  let paxPath = null;
+  let headers = 0, ended = false;
 
   while (offset + BLOCK <= tar.byteLength) {
     const header = tar.subarray(offset, offset + BLOCK);
@@ -191,10 +206,12 @@ export function unpackTarGz(compressedBytes, { maxTotalBytes = 128 * 1024 * 1024
   return files;
 }
 
+/** The archive's file paths, sorted. @param {Uint8Array} compressedBytes @param {UnpackLimits} [options] */
 export function listTarGz(compressedBytes, options) {
   return [...unpackTarGz(compressedBytes, options).keys()].sort();
 }
 
+/** One file's bytes. @param {Uint8Array} compressedBytes @param {string} targetPath @param {UnpackLimits} [options] */
 export function readTarGzFile(compressedBytes, targetPath, options) {
   const files = unpackTarGz(compressedBytes, options);
   const normalized = normalizeEntryName(targetPath);

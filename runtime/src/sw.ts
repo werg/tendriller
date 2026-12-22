@@ -109,20 +109,22 @@ function noStore(response: Response): boolean {
 }
 const safePath = validPublicationPath;
 
-function validManifest(value: any): value is PublicationManifest {
+function validManifest(input: unknown): input is PublicationManifest {
+  const value = input as PublicationManifest | null; // unchecked: each member is tested below
   if (!value || !/^[A-Za-z0-9_-]{1,128}$/.test(value.id) || !Array.isArray(value.assets) || !value.runtime) return false;
   try {
     const base = new URL(value.base, SCOPE), runtime = new URL(value.runtime.base, SCOPE), origin = new URL(SCOPE).origin;
     if (base.origin !== origin || runtime.origin !== origin || base.search || runtime.search || base.hash || runtime.hash) return false;
     if (!base.pathname.endsWith(`/_publications/${value.id}/`) || !/\/_tendril\/runtime\/[a-f0-9]{64}\/$/.test(runtime.pathname)) return false;
-    if (!safePath(value.entry) || !value.assets.some((asset: any) => asset.path === value.entry && typeof asset.type === "string" && /^text\/html(?:;|$)/i.test(asset.type))) return false;
-    return value.assets.every((asset: any) => safePath(asset.path) && /^[a-f0-9]{64}$/.test(asset.sha256) && typeof asset.type === "string");
+    if (!safePath(value.entry) || !value.assets.some(asset => asset.path === value.entry && typeof asset.type === "string" && /^text\/html(?:;|$)/i.test(asset.type))) return false;
+    return value.assets.every(asset => safePath(asset.path) && /^[a-f0-9]{64}$/.test(asset.sha256) && typeof asset.type === "string");
   } catch { return false; }
 }
 async function digest(response: Response): Promise<string> {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer()))].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
-function validResource(value: any): value is RuntimeResource {
+function validResource(input: unknown): input is RuntimeResource {
+  const value = input as RuntimeResource | null; // unchecked: each member is tested below
   if (!value || !/^[a-f0-9]{64}$/.test(value.sha256) || typeof value.type !== "string" || typeof value.url !== "string") return false;
   const base = SCOPE + "_tendril/assets/" + value.sha256 + "/";
   try {
@@ -213,7 +215,7 @@ async function savePublication(publication: PublicationManifest, selection?: num
   const runtime = await runtimeResponse.clone().json();
   const runtimeId = new URL(publication.runtime.base, SCOPE).pathname.split("/").filter(Boolean).at(-1);
   if (runtime.id !== runtimeId || runtime.version !== publication.runtime.version || !Array.isArray(runtime.assets)) throw new Error("Runtime identity mismatch");
-  if (!runtime.assets.every((asset: any) => safePath(asset.path) && /^[a-f0-9]{64}$/.test(asset.sha256))) throw new Error("Invalid runtime asset manifest");
+  if (!runtime.assets.every((asset: { path: string; sha256: string }) => safePath(asset.path) && /^[a-f0-9]{64}$/.test(asset.sha256))) throw new Error("Invalid runtime asset manifest");
   if (!Array.isArray(runtime.resources) || !runtime.resources.every(validResource)) throw new Error("Invalid runtime resource manifest");
   await cache.put(runtimeURL, runtimeResponse);
   // Saved means the release's whole boot closure is on this device: what its build's module graph

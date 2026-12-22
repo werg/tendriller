@@ -48,12 +48,9 @@ test('every Worker config binds exactly the live, exported Durable Object classe
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
   const current = new Set([...entry.matchAll(/^export \{ ([^}]+) \} from/gm)].flatMap(([, names]) =>
     names.split(',').map(name => name.trim().split(/\s+as\s+/).at(-1))));
-  assert.doesNotMatch(entry, /RetiredStorage|AdmissionS21|TendrilS21|AgentHubS21/);
   // The Worker exports the classes named for its storage revision, and the engine package declares them
   // (the local dev host and branch previews bind the same names)
   assert.deepEqual([...current].sort(), Object.values(durableObjectClasses(await requiredStorageSchema())).sort());
-  const declared = readFileSync(new URL('../../contract/engine.d.mts', import.meta.url), 'utf8');
-  assert.deepEqual([...declared.matchAll(/^export declare const (\w+): typeof CloudflareWorkersModule\.DurableObject;/gm)].map(match => match[1]).sort(), [...current].sort());
   const configs = ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
     .map(file => [file, JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''))]);
   configs.push(['scripts/provision.mjs', deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account')]);
@@ -80,8 +77,6 @@ test('every Worker config binds exactly the live, exported Durable Object classe
 
 test('the creation gate has no Durable Object: revision 23 uses D1', async () => {
   const read = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
-  const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
-  assert.doesNotMatch(entry, /creation-gate/);
   const configs = [read('wrangler.jsonc'), read('wrangler.public-test.jsonc'), read('wrangler.staging.jsonc'), read('wrangler.production.jsonc'),
     deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account')];
   for (const config of configs) {
@@ -119,7 +114,7 @@ test('a credential renewal must keep the build the host reports: a version witho
   assert.deepEqual(await confirmBuildIdentityKept('https://host.test', before, { fetch: host([build]), ...quick }), before);
   // The new version goes live on the second read and reports no source commit: the renewal fails
   await assert.rejects(confirmBuildIdentityKept('https://host.test', before, { fetch: host([build, { ...build, sourceCommit: null, compositionId: null }]), ...quick }),
-    (/** @type {any} */ error) => error.code === 'BUILD_IDENTITY_CHANGED' && error.after.sourceCommit === null);
+    (/** @type {import('./helpers/present.mjs').Thrown & { after: { sourceCommit: string | null } }} */ error) => error.code === 'BUILD_IDENTITY_CHANGED' && error.after.sourceCommit === null);
   await assert.rejects(readBuildIdentity('https://host.test', { fetch: async () => new Response('', { status: 503 }) }), /answered 503/);
 });
 

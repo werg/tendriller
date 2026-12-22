@@ -5,21 +5,27 @@
 // consumed step) makes a step that another continuation overtook a no-op.
 import { createHash } from 'node:crypto';
 
-function selectedTimers(config, pageId) {
+/** A process as the tree's queries answer it.
+ * @typedef {{ pid: string, lifecycle?: string, status?: string, waitReason?: string, nextDeadlineMs?: number, inboxLen?: number, inbox?: unknown[],
+ *   pendingContinuation?: { stepId?: string, incarnation?: unknown, checkpointRoot?: string, wakeAtMs?: number, reason?: string } | null }} ProcRow */
+/** @typedef {import('@chronolog/peer-session').LogApplicationSession} TimerApp */
+
+function selectedTimers(/** @type {string} */ config, /** @type {string} */ pageId) {
+  /** @type {Map<string, Set<string>>} */
   const topics = new Map();
   for (const item of config.split(',')) {
     const [id, topic, pid, ...extra] = item.trim().split(':');
     if (id !== pageId || !topic || !pid || extra.length || /[*\s]/u.test(topic + pid)) continue;
     if (!topics.has(topic)) topics.set(topic, new Set());
-    topics.get(topic).add(pid);
+    /** @type {Set<string>} */ (topics.get(topic)).add(pid);
   }
   return topics;
 }
 
-function timer(topic, row) {
+function timer(/** @type {string} */ topic, /** @type {ProcRow} */ row) {
   const { pid, pendingContinuation: pending, nextDeadlineMs: deadlineMs } = row;
-  const inbox = Number.isSafeInteger(row.inboxLen) && row.inboxLen > 0;
-  if (row.lifecycle !== 'resident' || !inbox && (!Number.isSafeInteger(deadlineMs) || deadlineMs < 0)
+  const inbox = Number.isSafeInteger(row.inboxLen) && /** @type {number} */ (row.inboxLen) > 0;
+  if (row.lifecycle !== 'resident' || !inbox && (!Number.isSafeInteger(deadlineMs) || /** @type {number} */ (deadlineMs) < 0)
     || !(row.status === 'waiting' && row.waitReason === 'input' || row.status === 'yielded' && row.waitReason === 'quantum')
     || !pending || pending.wakeAtMs !== deadlineMs || pending.reason !== row.waitReason
     || !pending.stepId || !pending.incarnation || !pending.checkpointRoot) return null;
@@ -28,9 +34,13 @@ function timer(topic, row) {
   // additional timer message. The wake still passes through the page alarm.
   const args = inbox ? { pid, fence } : { pid, deadlineMs, fence };
   const operationId = 'timer.' + createHash('sha256').update(JSON.stringify([topic, args])).digest('hex');
-  return { topic, args, operationId, at: inbox ? 0 : deadlineMs };
+  return { topic, args, operationId, at: inbox ? 0 : /** @type {number} checked above */ (deadlineMs) };
 }
 
+/**
+ * @param {{ pageId: string, app: TimerApp | null | undefined, request: (path: string, options: { method: string, body: object, signal: AbortSignal }) => Promise<unknown>,
+ *   report: (event: { state: string }) => unknown, signal?: AbortSignal, config?: string }} options
+ */
 export function createProcessTimers({ pageId, app, request, report, signal, config = process.env.TENDRIL_PROC_TIMERS ?? '' }) {
   const topics = selectedTimers(config, pageId);
   if (!topics.size || signal?.aborted) return;
@@ -38,26 +48,34 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
 
   const lifetime = new AbortController();
   const active = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]);
-  let scheduled, running, retry, dirty = false, wakeRequested = false;
+  /** @type {number | null | undefined} */
+  let scheduled;
+  /** @type {Promise<void> | undefined} */
+  let running;
+  /** @type {NodeJS.Timeout | undefined} */
+  let retry;
+  let dirty = false, wakeRequested = false;
   const refused = new Set();
   // Steps this agent submitted: not stepped again while the same continuation still shows
   const submitted = new Set();
 
   async function pendingTimers() {
+    const live = /** @type {TimerApp} checked before any timer runs */ (app);
+    /** @type {NonNullable<ReturnType<typeof timer>>[]} */
     const items = [];
     for (const [topic, pids] of topics) {
-      const domain = app.session.domainOfTopic(topic);
+      const domain = live.session.domainOfTopic(topic);
       if (!domain) continue;
-      const tree = await app.query(topic, { query: 'tree', arguments: {} });
+      const tree = /** @type {(ProcRow & { pid: string })[] | null | undefined} */ (await live.query(topic, { query: 'tree', arguments: {} }));
       for (const row of tree ?? []) {
         if (!pids.has(row.pid)) continue;
         // Some proc-tree versions omit inboxLen from tree summaries. Only
         // query the assigned PID locally, for the same continuation.
         let inboxLen = row.inboxLen;
-        if (inboxLen === undefined && row.pendingContinuation && ['input', 'quantum'].includes(row.waitReason)) {
-          const detail = await app.query(topic, { query: 'get', arguments: { pid: row.pid } });
+        if (inboxLen === undefined && row.pendingContinuation && ['input', 'quantum'].includes(/** @type {string} */ (row.waitReason))) {
+          const detail = /** @type {ProcRow | null | undefined} */ (await live.query(topic, { query: 'get', arguments: { pid: row.pid } }));
           if (detail?.pendingContinuation?.stepId !== row.pendingContinuation.stepId) throw new Error('proc_tree_changed');
-          inboxLen = detail.inbox?.length ?? 0;
+          inboxLen = /** @type {ProcRow} its continuation matched */ (detail).inbox?.length ?? 0;
         }
         const item = timer(topic, { ...row, inboxLen });
         if (item) items.push(item);
@@ -70,28 +88,30 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
     return items.filter(item => !refused.has(item.operationId) && !submitted.has(item.operationId));
   }
 
-  async function reconcile(wake) {
-    if (wake) { scheduled = undefined; await app.sync(); }
+  async function reconcile(/** @type {boolean} */ wake) {
+    const live = /** @type {TimerApp} */ (app);
+    if (wake) { scheduled = undefined; await live.sync(); }
     let items = await pendingTimers();
     if (wake) {
       for (const { topic, args, operationId, at } of items) {
         // The step is dated by this device's log clock: never before what it has seen in the domain
-        const authorTimeMs = app.session.nextAuthorTime(app.session.domainOfTopic(topic));
+        const authorTimeMs = live.session.nextAuthorTime(/** @type {string} a timer's topic has a domain */ (live.session.domainOfTopic(topic)));
         if (at > authorTimeMs) continue;
         active.throwIfAborted();
+        /** @type {{ topic: string, command: string, input: object }[]} */
         const updates = [{ topic, command: 'step', input: { command: 'step', arguments: args } }];
         // A quantum can exit with a file delta. Only the agent's own process
         // may apply it with this agent's signing authority, in the same fact.
-        const preview = await app.simulate({ updates, authorTimeMs });
-        const state = preview.states[topic];
+        const preview = await live.simulate({ updates, authorTimeMs });
+        const state = /** @type {{ drive?: string, procs?: Record<string, { ownerKey?: string }>, driveOutput?: { commands?: unknown[] } } | undefined} the tree's state */ (preview.states[topic]);
         if (preview.outcomes[0]?.outcome !== 'accepted') {
           refused.add(operationId);
           report({ state: 'proc_timer_rejected' });
           continue;
         }
         if (state?.driveOutput?.commands?.length) {
-          if (!app.publicKeyHex || state.procs?.[args.pid]?.ownerKey !== app.publicKeyHex ||
-              state.drive !== 'vfs' || app.session.domainOfTopic(state.drive) !== app.session.domainOfTopic(topic)) {
+          if (!live.publicKeyHex || state.procs?.[args.pid]?.ownerKey !== live.publicKeyHex ||
+              state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic)) {
             refused.add(operationId);
             report({ state: 'proc_timer_drive_denied' });
             continue;
@@ -99,8 +119,8 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
           updates.push({ topic: state.drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } });
         }
         active.throwIfAborted();
-        const op = await app.submit({ updates, authorTimeMs, operationId, target: 'log', attest: true });
-        await app.sync();
+        const op = await live.submit({ updates, authorTimeMs, operationId, target: 'log', attest: true });
+        await live.sync();
         // Folded here at its authored place; the fence makes a step that lost a race a no-op.
         const result = await op.materialized();
         if (result.outcome !== 'accepted') {

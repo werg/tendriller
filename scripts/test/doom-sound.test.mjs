@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSoundPlayer, decodeDmx, soundMix, wadSounds } from '../../docs/tutorial/templates/desktop/doom-sound.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // A DMX lump: format 3, rate, count (samples plus 32 padding bytes), 16 pad, samples, 16 pad
 function dmx(rate, samples) {
@@ -67,7 +68,7 @@ test('a sound is as loud and as far left or right as Doom mixes it for the viewe
 test('the player plays nothing until a gesture unlocks audio, and never more than eight voices', () => {
   const started = [];
   class FakeContext {
-    state = 'suspended';
+    state = /** @type {AudioContextState} */ ('suspended');
     destination = {};
     resume() { this.state = 'running'; return Promise.resolve(); }
     close() { return Promise.resolve(); }
@@ -79,7 +80,7 @@ test('the player plays nothing until a gesture unlocks audio, and never more tha
       return source;
     }
   }
-  const player = createSoundPlayer({ wad: wad([['DSPISTOL', dmx(11025, [128, 200])]]), AudioContextClass: FakeContext });
+  const player = createSoundPlayer({ wad: wad([['DSPISTOL', dmx(11025, [128, 200])]]), AudioContextClass: /** @type {typeof AudioContext} a partial one */ (fake(FakeContext)) });
   assert.equal(player.play([{ name: 'pistol' }], { x: 0, y: 0, angle: 0 }), 0, 'no context before a gesture');
   assert.equal(player.unlock(), true);
   assert.equal(player.running, true);

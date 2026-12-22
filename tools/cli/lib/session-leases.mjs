@@ -22,6 +22,13 @@ import { join } from 'node:path';
  * here with node: modules only: the tools archive loads this module at startup and bundles no
  * `@tendriller/core`.
  */
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/**
+ * @typedef {{ sessionId: string, host: string, slug: string | null, pid: number | null, bootId: string | null, acquiredAtMs: number, heartbeatAtMs: number, ttlMs: number }} Lease
+ */
+/** @typedef {{ pid: number, mode: 'on-demand' | 'standing', alive?: boolean }} DaemonState `daemon.json`, with `alive` added on reading */
+
+/** @param {string} ownerDir @returns {Promise<{ transport?: unknown, port?: unknown, address?: unknown } | null>} */
 async function readEndpoint(ownerDir) {
   const path = join(ownerDir, 'endpoint.json');
   try {
@@ -34,7 +41,7 @@ async function readEndpoint(ownerDir) {
   }
 }
 
-const sha32 = text => createHash('sha256').update(String(text)).digest('hex').slice(0, 32);
+const sha32 = (/** @type {string} */ text) => createHash('sha256').update(String(text)).digest('hex').slice(0, 32);
 
 /** Stable OS boot identity on Linux (so leases from before a reboot evict immediately). */
 export function currentBootId() {
@@ -46,12 +53,12 @@ export function currentBootId() {
 }
 
 /** True when a local PID still exists (EPERM means alive under another user; ESRCH or Linux zombie means dead). */
-export function defaultIsPidAlive(pid) {
+export function defaultIsPidAlive(/** @type {number} */ pid) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   try {
     process.kill(pid, 0);
   } catch (error) {
-    return error?.code === 'EPERM';
+    return /** @type {NodeJS.ErrnoException} */ (error)?.code === 'EPERM';
   }
   if (process.platform === 'linux') {
     try {
@@ -62,17 +69,18 @@ export function defaultIsPidAlive(pid) {
         if (state === 'Z' || state === 'X' || state === 'x') return false;
       }
     } catch (error) {
-      if (error?.code === 'ENOENT' || error?.code === 'ESRCH') return false;
+      const { code } = /** @type {NodeJS.ErrnoException} */ (error) ?? {};
+      if (code === 'ENOENT' || code === 'ESRCH') return false;
     }
   }
   return true;
 }
 
 /** Directory holding active session lease files for this workspace. */
-export const leasesDirectory = workspace => join(workspace.paths.secret, 'sessions', 'leases');
-export const leaseFilePath = (workspace, sessionId) => join(leasesDirectory(workspace), `${sha32(sessionId)}.json`);
-export const daemonStatePath = workspace => join(workspace.paths.agent, 'daemon.json');
-export const spawnLockPath = workspace => join(workspace.paths.agent, 'spawn.lock');
+export const leasesDirectory = (/** @type {Pick<Workspace, 'paths'>} */ workspace) => join(workspace.paths.secret, 'sessions', 'leases');
+export const leaseFilePath = (/** @type {Pick<Workspace, 'paths'>} */ workspace, /** @type {string} */ sessionId) => join(leasesDirectory(workspace), `${sha32(sessionId)}.json`);
+export const daemonStatePath = (/** @type {Pick<Workspace, 'paths'>} */ workspace) => join(workspace.paths.agent, 'daemon.json');
+export const spawnLockPath = (/** @type {Pick<Workspace, 'paths'>} */ workspace) => join(workspace.paths.agent, 'spawn.lock');
 
 /** Default lease TTLs: harnesses with SessionEnd get 4 h; harnesses without (Antigravity) get 20 min. */
 export const DEFAULT_LEASE_TTL_MS = Object.freeze({
@@ -82,21 +90,24 @@ export const DEFAULT_LEASE_TTL_MS = Object.freeze({
   agent: 60 * 60_000,
 });
 
+/** @param {string} path @param {unknown} value */
 async function writeAtomicJson(path, value) {
   const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
   await writeFile(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
   await rename(tmp, path);
 }
 
-async function readJsonSafe(path) {
+/** @returns {Promise<unknown>} one of this module's own files, which each reader checks */
+async function readJsonSafe(/** @type {string} */ path) {
   try { return JSON.parse(await readFile(path, 'utf8')); }
   catch { return null; }
 }
 
 /**
  * Record or refresh an active session lease.
- * @param {any} workspace
- * @param {{ sessionId?: any, host?: string, slug?: any, pid?: any, ttlMs?: any, now?: any, bootId?: any }} [options]
+ * @param {Workspace} workspace
+ * @param {{ sessionId?: string | null, host?: string, slug?: string | null, pid?: number | null, ttlMs?: number, now?: number, bootId?: string | null }} [options]
+ * @returns {Promise<Lease | null>}
  */
 export async function acquireLease(workspace, {
   sessionId,
@@ -111,15 +122,15 @@ export async function acquireLease(workspace, {
   const dir = leasesDirectory(workspace);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const path = leaseFilePath(workspace, sessionId);
-  const existing = await readJsonSafe(path);
-  const resolvedTtl = Number.isFinite(ttlMs) && ttlMs > 0
+  const existing = /** @type {Partial<Lease> | null} */ (await readJsonSafe(path));
+  const resolvedTtl = ttlMs !== undefined && Number.isFinite(ttlMs) && ttlMs > 0
     ? Math.round(ttlMs)
-    : (existing?.ttlMs ?? DEFAULT_LEASE_TTL_MS[host] ?? DEFAULT_LEASE_TTL_MS.agent);
+    : (existing?.ttlMs ?? DEFAULT_LEASE_TTL_MS[/** @type {keyof typeof DEFAULT_LEASE_TTL_MS} */ (host)] ?? DEFAULT_LEASE_TTL_MS.agent);
   const lease = {
     sessionId,
     host: host || existing?.host || 'agent',
     slug: slug ?? existing?.slug ?? null,
-    pid: Number.isInteger(pid) && pid > 1 ? pid : (existing?.pid ?? null),
+    pid: pid !== null && Number.isInteger(pid) && pid > 1 ? pid : (existing?.pid ?? null),
     bootId: bootId ?? existing?.bootId ?? null,
     acquiredAtMs: existing?.acquiredAtMs ?? now,
     heartbeatAtMs: now,
@@ -131,14 +142,14 @@ export async function acquireLease(workspace, {
 
 /**
  * Refresh an existing lease (no-op if no lease exists unless `create` is true).
- * @param {any} workspace
- * @param {any} sessionId
- * @param {{ slug?: any, ttlMs?: any, host?: any, pid?: any, bootId?: any, create?: boolean, now?: any }} [options]
+ * @param {Workspace} workspace
+ * @param {string | null | undefined} sessionId
+ * @param {{ slug?: string | null, ttlMs?: number, host?: string, pid?: number | null, bootId?: string | null, create?: boolean, now?: number }} [options]
  */
 export async function touchLease(workspace, sessionId, { slug, ttlMs, host, pid, bootId, create = false, now = Date.now() } = {}) {
   if (!sessionId) return null;
   const path = leaseFilePath(workspace, sessionId);
-  const existing = await readJsonSafe(path);
+  const existing = /** @type {Partial<Lease> | null} */ (await readJsonSafe(path));
   if (!existing && !create) return null;
   return acquireLease(workspace, {
     sessionId,
@@ -152,13 +163,13 @@ export async function touchLease(workspace, sessionId, { slug, ttlMs, host, pid,
 }
 
 /** Release a session's lease immediately. Idempotent. */
-export async function releaseLease(workspace, sessionId) {
+export async function releaseLease(/** @type {Workspace} */ workspace, /** @type {string | null | undefined} */ sessionId) {
   if (!sessionId) return false;
   try {
     await unlink(leaseFilePath(workspace, sessionId));
     return true;
   } catch (error) {
-    if (error?.code === 'ENOENT') return false;
+    if (/** @type {NodeJS.ErrnoException} */ (error)?.code === 'ENOENT') return false;
     throw error;
   }
 }
@@ -167,7 +178,7 @@ export async function releaseLease(workspace, sessionId) {
  * Inspect all leases in `.tendriller/sessions/leases/`, evicting stale entries
  * (previous OS boot, dead owner PID, expired TTL, or corrupt JSON).
  */
-export async function sweepLeases(workspace, {
+export async function sweepLeases(/** @type {Workspace} */ workspace, {
   now = Date.now(),
   bootId = currentBootId(),
   isPidAlive = defaultIsPidAlive,
@@ -176,25 +187,27 @@ export async function sweepLeases(workspace, {
   let names;
   try { names = await readdir(dir); }
   catch (error) {
-    if (error?.code === 'ENOENT') return { active: [], evicted: [] };
+    if (/** @type {NodeJS.ErrnoException} */ (error)?.code === 'ENOENT') return { active: [], evicted: [] };
     throw error;
   }
+  /** @type {Lease[]} */
   const active = [];
+  /** @type {{ sessionId: string, reason: string }[]} */
   const evicted = [];
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
     const path = join(dir, name);
-    const lease = await readJsonSafe(path);
+    const lease = /** @type {Partial<Lease> | null} */ (await readJsonSafe(path));
     let reason = null;
     if (!lease || typeof lease.sessionId !== 'string') reason = 'corrupt';
     else if (bootId && lease.bootId && lease.bootId !== bootId) reason = 'reboot';
-    else if (Number.isInteger(lease.pid) && lease.pid > 1 && !isPidAlive(lease.pid)) reason = 'pid_dead';
-    else if (Number.isFinite(lease.heartbeatAtMs) && Number.isFinite(lease.ttlMs) && now - lease.heartbeatAtMs > lease.ttlMs) reason = 'ttl_expired';
+    else if (Number.isInteger(lease.pid) && /** @type {number} */ (lease.pid) > 1 && !isPidAlive(/** @type {number} */ (lease.pid))) reason = 'pid_dead';
+    else if (Number.isFinite(lease.heartbeatAtMs) && Number.isFinite(lease.ttlMs) && now - /** @type {number} */ (lease.heartbeatAtMs) > /** @type {number} */ (lease.ttlMs)) reason = 'ttl_expired';
     if (reason) {
       await unlink(path).catch(() => {});
       evicted.push({ sessionId: lease?.sessionId ?? name, reason });
     } else {
-      active.push(lease);
+      active.push(/** @type {Lease} */ (lease));
     }
   }
   active.sort((a, b) => (a.acquiredAtMs ?? 0) - (b.acquiredAtMs ?? 0));
@@ -202,14 +215,14 @@ export async function sweepLeases(workspace, {
 }
 
 /** Write/clear the on-demand daemon state marker in `.tendriller/agent/daemon.json`. */
-export async function writeDaemonState(workspace, info) {
+export async function writeDaemonState(/** @type {Workspace} */ workspace, /** @type {Record<string, unknown>} */ info) {
   await mkdir(workspace.paths.agent, { recursive: true, mode: 0o700 });
   await writeAtomicJson(daemonStatePath(workspace), info);
 }
 
-export async function clearDaemonState(workspace, pid = process.pid) {
+export async function clearDaemonState(/** @type {Workspace} */ workspace, pid = process.pid) {
   const path = daemonStatePath(workspace);
-  const existing = await readJsonSafe(path);
+  const existing = /** @type {Partial<Lease> | null} */ (await readJsonSafe(path));
   if (existing && pid !== null && existing.pid !== pid) return false;
   await unlink(path).catch(() => {});
   return true;
@@ -220,8 +233,8 @@ export async function clearDaemonState(workspace, pid = process.pid) {
  * (a deploy, an attach): it asks that agent to stop (SIGTERM ends its run and closes its
  * supervisor) and waits until it has, so the user never meets "already has a live supervisor".
  * Returns the pid it stopped, or null when there was none. A standing agent is left alone.
- * @param {any} workspace
- * @param {{ timeoutMs?: number, kill?: (...args: any[]) => any, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {{ timeoutMs?: number, kill?: (pid: number, signal: NodeJS.Signals) => unknown, signal?: AbortSignal }} [options]
  */
 export async function takeOverOnDemandAgent(workspace, { timeoutMs = 20_000, kill = (pid, sig) => process.kill(pid, sig), signal } = {}) {
   const state = await readDaemonState(workspace);
@@ -243,11 +256,12 @@ export async function takeOverOnDemandAgent(workspace, { timeoutMs = 20_000, kil
   throw Object.assign(Error(`The on-demand agent (pid ${state.pid}) did not stop within ${Math.round(timeoutMs / 1000)} s; stop it, then run again.`), { code: 'OWNER_BUSY' });
 }
 
+/** @param {Workspace} workspace @returns {Promise<DaemonState | null>} */
 export async function readDaemonState(workspace) {
-  const state = await readJsonSafe(daemonStatePath(workspace));
+  const state = /** @type {Partial<DaemonState> | null} */ (await readJsonSafe(daemonStatePath(workspace)));
   if (!state) return null;
-  const alive = Number.isInteger(state.pid) && defaultIsPidAlive(state.pid);
-  return { ...state, alive };
+  const alive = Number.isInteger(state.pid) && defaultIsPidAlive(/** @type {number} */ (state.pid));
+  return /** @type {DaemonState} this module's own file */ ({ ...state, alive });
 }
 
 /**
@@ -256,22 +270,22 @@ export async function readDaemonState(workspace) {
  * path past 100 bytes lives in the runtime directory instead of `owner/owner.sock`, and a
  * restricted container listens on loopback TCP.
  */
-export async function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}) {
+export async function isAgentSocketReachable(/** @type {Workspace} */ workspace, { timeoutMs = 400 } = {}) {
   const descriptor = await readEndpoint(workspace.paths.owner);
   const target = descriptor?.transport === 'loopback-tcp' && Number.isInteger(descriptor.port)
-    ? { host: '127.0.0.1', port: descriptor.port }
+    ? { host: '127.0.0.1', port: /** @type {number} */ (descriptor.port) }
     : typeof descriptor?.address === 'string' && existsSync(descriptor.address) ? descriptor.address : null;
   if (!target) return false;
   return new Promise(resolve => {
     let settled = false;
-    const finish = ok => {
+    const finish = (/** @type {boolean} */ ok) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       socket.destroy();
       resolve(ok);
     };
-    const socket = connectNet(target);
+    const socket = typeof target === 'string' ? connectNet(target) : connectNet(target);
     const timer = setTimeout(() => finish(false), timeoutMs);
     socket.once('connect', () => finish(true));
     socket.once('error', () => finish(false));
@@ -299,11 +313,11 @@ export function inheritedNodeFlags(execArgv = process.execArgv) {
 }
 
 /**
- * @param {any} workspace
- * @param {{ cli?: any, execArgv?: any }} [options]
+ * @param {Pick<Workspace, 'root'>} workspace
+ * @param {{ cli?: string, execArgv?: string[] }} [options]
  */
 export function resolveTendrilSpawn(workspace, { cli, execArgv = process.execArgv } = {}) {
-  const node = script => ({ command: process.execPath, prefixArgs: [...inheritedNodeFlags(execArgv), script] });
+  const node = (/** @type {string} */ script) => ({ command: process.execPath, prefixArgs: [...inheritedNodeFlags(execArgv), script] });
   if (cli) {
     return /\.[mc]?js$/iu.test(cli)
       ? node(cli)
@@ -328,8 +342,8 @@ export function resolveTendrilSpawn(workspace, { cli, execArgv = process.execArg
  * - Reuses an already-running daemon (standing systemd/launchd OR an existing on-demand daemon).
  * - Otherwise atomically spawns one detached `tendril agent run --on-demand --idle-grace <sec>`
  *   and waits until its attach socket is ready.
- * @param {any} workspace
- * @param {{ cli?: any, idleGraceSec?: number, waitMs?: number, signal?: AbortSignal, spawnProcess?: any }} [options]
+ * @param {Workspace} workspace
+ * @param {{ cli?: string, idleGraceSec?: number, waitMs?: number, signal?: AbortSignal, spawnProcess?: typeof spawn }} [options]
  */
 export async function ensureAgentRunning(workspace, {
   cli,
@@ -351,9 +365,9 @@ export async function ensureAgentRunning(workspace, {
       acquiredLock = true;
       break;
     } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-      const lock = await readJsonSafe(lockPath);
-      const stale = !lock || (Date.now() - (lock.at ?? 0) > 20_000) || (Number.isInteger(lock.pid) && !defaultIsPidAlive(lock.pid));
+      if (/** @type {NodeJS.ErrnoException} */ (error)?.code !== 'EEXIST') throw error;
+      const lock = /** @type {{ at?: number, pid?: number } | null} */ (await readJsonSafe(lockPath));
+      const stale = !lock || (Date.now() - (lock.at ?? 0) > 20_000) || (Number.isInteger(lock.pid) && !defaultIsPidAlive(/** @type {number} */ (lock.pid)));
       if (stale) await unlink(lockPath).catch(() => {});
       else break;
     }

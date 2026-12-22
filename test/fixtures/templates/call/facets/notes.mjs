@@ -39,13 +39,14 @@ export function mount(root, ctx) {
   const refresh = async () => {
     if (ctx.signal.aborted || typeof session?.query !== 'function') return;
     try {
-      const [state, members] = await Promise.all([
+      const [reply, members] = await Promise.all([
         session.query('callState', { callId }),
         typeof session.members === 'function' ? Promise.resolve(session.members()).catch(() => []) : [],
       ]);
       if (ctx.signal.aborted) return;
       const labels = memberLabels(members);
       const nameOf = key => labels.get(String(key ?? '').toLowerCase()) ?? anonymousLabel(key);
+      const state = reply?.value;
       const notes = state?.notes ?? [], lines = state?.utterances ?? [];
       meta.textContent = notes.length || lines.length ? `${notes.length} noted · ${lines.length} saved lines` : 'Nothing yet';
       if (!notes.length && !lines.length) {

@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   ENGINE_FEATURES, missingFeatures, NEWER_BROWSERS, showUnsupported, unsupportedText,
 } from '../../docs/tutorial/templates/desktop/engine-support.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // The globals the preflight reads (globalThis's own are not enumerable, so they are listed).
 const base = () => ({ WebAssembly, AbortSignal, Promise, crypto: globalThis.crypto });
@@ -30,7 +31,7 @@ test('an engine without exnref is caught by its module alone', () => {
 test('a stubbed engine reports what it lacks, by name', () => {
   const lacking = new Set([ENGINE_FEATURES.find(f => f.id === 'bulk-memory').wasm]);
   const globals = { ...base(), AbortSignal: {} };
-  const missing = missingFeatures(/** @type {any} */ ({ globals, validate: bytes => !lacking.has(bytes) }));
+  const missing = missingFeatures(fake({ globals, validate: bytes => !lacking.has(bytes) }));
   assert.deepEqual(missing.map(m => m.id), ['bulk-memory', 'abort-signal-any']);
   assert.equal(unsupportedText(missing).title, 'This demo needs a newer browser');
   assert.equal(unsupportedText(missing).lead, `Open it in ${NEWER_BROWSERS}.`);
@@ -39,10 +40,10 @@ test('a stubbed engine reports what it lacks, by name', () => {
 });
 
 test('no WebAssembly (Lockdown Mode) and no HTTPS get their own words', () => {
-  const noWasm = missingFeatures(/** @type {any} */ ({ globals: { ...base(), WebAssembly: undefined } }));
+  const noWasm = missingFeatures(fake({ globals: { ...base(), WebAssembly: undefined } }));
   assert.deepEqual(noWasm.map(m => m.id), ['webassembly'], 'no WebAssembly is named as such');
   assert.match(unsupportedText(noWasm).lead, /Lockdown Mode/u);
-  const http = missingFeatures(/** @type {any} */ ({ globals: { ...base(), crypto: {} } }));
+  const http = missingFeatures(fake({ globals: { ...base(), crypto: {} } }));
   assert.deepEqual(http.map(m => m.id), ['secure-context']);
   assert.equal(unsupportedText(http).title, 'Open this page over HTTPS');
 });
@@ -51,8 +52,8 @@ test('the card names the browsers that work and lists what is missing', () => {
   const made = [];
   const el = tag => { const node = { tag, children: [], attrs: {}, style: {}, textContent: '', append(...c) { this.children.push(...c); }, setAttribute(k, v) { this.attrs[k] = v; } }; made.push(node); return node; };
   const doc = { createElement: el, body: el('body') };
-  const card = /** @type {any} */ (showUnsupported([{ id: 'exnref', name: 'WebAssembly exception handling (exnref)', why: 'Python uses it' }], /** @type {any} */ (doc)));
-  assert.equal(doc.body.children[0], card);
+  showUnsupported([{ id: 'exnref', name: 'WebAssembly exception handling (exnref)', why: 'Python uses it' }], fake(doc));
+  const [card] = doc.body.children;
   assert.equal(card.attrs.role, 'alert');
   const text = made.map(n => n.textContent).join('\n');
   assert.match(text, /This demo needs a newer browser/u);

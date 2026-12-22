@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOpenWatchdog, openBrowserOwner, openRetryDelay, transientOpenError } from '../../session/browser.mjs';
 import { startOpenHeartbeat } from '../../session/worker.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const coded = (code, message = code) => Object.assign(new Error(message), { code });
 
@@ -59,8 +60,10 @@ test('the Worker heartbeat posts its elapsed time until stopped, and stops by it
 
 /** A prestarted Worker stand-in: answers `boot` with heartbeats for `aliveMs`, then goes silent; never opens. */
 function slowWorker({ beatMs, aliveMs }) {
-  const /** @type {any} */ worker = new EventTarget();
-  worker.posted = [];
+  const worker = Object.assign(new EventTarget(), {
+    posted: /** @type {unknown[]} */ ([]), stop: /** @type {(() => void) | undefined} */ (undefined), terminate: () => {},
+    postMessage: (/** @type {{ type?: string, id?: unknown } | undefined} */ _message) => {},
+  });
   worker.postMessage = message => {
     worker.posted.push(message?.type);
     if (message?.type === 'retire') { queueMicrotask(() => worker.dispatchEvent(new MessageEvent('message', { data: { protocol: 'tendriller/tab-owner', type: 'retired', id: message.id } }))); return; }
@@ -77,13 +80,13 @@ function slowWorker({ beatMs, aliveMs }) {
 }
 
 test('opening waits for a Worker that keeps answering past timeoutMs, and fails with BOOT_TIMEOUT only once it goes silent', async () => {
-  const /** @type {any} */ worker = slowWorker({ beatMs: 40, aliveMs: 900 });
+  const worker = slowWorker({ beatMs: 40, aliveMs: 900 });
   const progress = [];
   const started = Date.now();
   await assert.rejects(openBrowserOwner({
     workerUrl: 'https://page.example/worker.mjs', profileId: 'p', applicationId: 'a'.repeat(64), retry: false,
-    timeoutMs: 200, runtime: { takeWorker: () => worker }, onProgress: value => progress.push(value.elapsedMs),
-  }), (/** @type {any} */ error) => error?.code === 'BOOT_TIMEOUT');
+    timeoutMs: 200, runtime: { takeWorker: () => /** @type {typeof fake<Worker>} */ (fake)(worker) }, onProgress: value => progress.push(value.elapsedMs),
+  }), (/** @type {Error & { code?: string }} */ error) => error?.code === 'BOOT_TIMEOUT');
   const elapsed = Date.now() - started;
   worker.stop?.();
   assert.ok(elapsed >= 900, `a Worker still answering was not cut off at timeoutMs (gave up after ${elapsed} ms)`);
@@ -94,12 +97,12 @@ test('opening waits for a Worker that keeps answering past timeoutMs, and fails 
 
 test('a tab without WebRTC tells its Worker so (`rtc: false`): the page session then opens no peer mesh', async () => {
   const boots = async options => {
-    const /** @type {any} */ worker = slowWorker({ beatMs: 20, aliveMs: 0 });
+    const worker = slowWorker({ beatMs: 20, aliveMs: 0 });
     const sent = [];
     const post = worker.postMessage;
     worker.postMessage = message => { if (message?.type === 'boot') sent.push(message); post(message); };
     await openBrowserOwner({ workerUrl: 'https://page.example/worker.mjs', profileId: 'p', applicationId: 'a'.repeat(64), retry: false,
-      timeoutMs: 100, runtime: { takeWorker: () => worker }, configuration: { applicationId: 'a'.repeat(64) }, ...options }).catch(() => {});
+      timeoutMs: 100, runtime: { takeWorker: () => /** @type {typeof fake<Worker>} */ (fake)(worker) }, configuration: { applicationId: 'a'.repeat(64) }, ...options }).catch(() => {});
     worker.stop?.();
     return sent.map(message => message.configuration);
   };

@@ -8,6 +8,7 @@ import { createEgressGateway } from '@chronolog/wasm-os/http';
 import {
   approvalMemory, approvalText, createApprover, egressApp, mountEgress, programLabel, storageJournal,
 } from '../../docs/tutorial/templates/desktop/egress-approval.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const memoryStorage = () => {
   const rows = new Map();
@@ -108,7 +109,7 @@ function fakeSession(procs) {
     async readView() {
       return { query: async (topic, input) => (topic === 'procs' && input.query === 'list' ? { procs } : []), release: () => released.push(1) };
     },
-    async submit(submission) { submitted.push(submission); return { materialized: async () => ({ outcome: 'accepted' }) }; },
+    async submit(submission) { submitted.push(submission); return { materialized: async () => ({ outcome: /** @type {const} */ ('accepted') }) }; },
     onChange(cb) { listener = cb; return () => { listener = null; }; },
     poke: () => listener?.({ changedTopics: ['procs'] }),
   };
@@ -122,7 +123,7 @@ const waiting = (pid, owner, url) => ({
 test('the page session works as the gateway’s app: views are released, simulations are the shared ones', async () => {
   const session = fakeSession({});
   const calls = [];
-  const app = egressApp(session, { simulate: (mode, submission) => { calls.push([mode, submission]); return { states: {} }; } });
+  const app = egressApp(fake(session), { simulate: (mode, submission) => { calls.push([mode, submission]); return { states: {} }; } });
   assert.deepEqual(await app.query('procs', { query: 'list', arguments: {} }), { procs: {} });
   assert.equal(session.released.length, 1);
   await app.simulate({ updates: [] });
@@ -137,7 +138,7 @@ test('a real gateway releases this owner’s approved request once, never anothe
   const fetched = [];
   const asked = [];
   const egress = mountEgress({
-    session, storage: memoryStorage(), createEgressGateway,
+    session: fake(session), storage: memoryStorage(), createEgressGateway,
     simulate: async () => ({ states: {} }),
     ask: async request => { asked.push(request); return 'always'; },
     gatewayOptions: { fetchFn: async url => { fetched.push(url); return new Response('hello', { status: 200, headers: { 'content-type': 'text/plain' } }); } },
@@ -160,11 +161,30 @@ test('a real gateway releases this owner’s approved request once, never anothe
   assert.equal(egress.memory.remembered('https://pypi.org'), true);
 });
 
+test('Retry network (nudge) releases a request that no change announced', async () => {
+  const procs = {};
+  const session = fakeSession(procs);
+  const fetched = [];
+  const egress = mountEgress({
+    session: fake(session), storage: memoryStorage(), createEgressGateway, simulate: async () => ({ states: {} }),
+    ask: async () => 'once',
+    gatewayOptions: { fetchFn: async url => { fetched.push(url); return new Response('x'); } },
+  });
+  egress.setOwner('acct-me');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  procs.mine = waiting('mine', 'acct-me', 'https://example.org/data.json');
+  assert.deepEqual(fetched, [], 'nothing told the gateway yet');
+  assert.equal(egress.nudge().activeCount, 1);
+  for (let i = 0; i < 50 && !session.submitted.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  egress.stop();
+  assert.deepEqual(fetched, ['https://example.org/data.json']);
+});
+
 test('nearest refused case: a denied request is delivered as a refusal and nothing is fetched', async () => {
   const session = fakeSession({ mine: waiting('mine', 'acct-me', 'https://example.org/data.json') });
   const fetched = [];
   const egress = mountEgress({
-    session, storage: memoryStorage(), createEgressGateway, simulate: async () => ({ states: {} }),
+    session: fake(session), storage: memoryStorage(), createEgressGateway, simulate: async () => ({ states: {} }),
     ask: async () => 'deny',
     gatewayOptions: { fetchFn: async url => { fetched.push(url); return new Response('x'); } },
   });
@@ -178,11 +198,11 @@ test('nearest refused case: a denied request is delivered as a refusal and nothi
 
 test('desktop HTTP listeners follow this owner’s waiting trees independently of duplicate child PIDs', () => {
   const events = [];
-  const egress = mountEgress({session:{}, storage:memoryStorage(), procTopic:'proc-tree',
+  const egress = mountEgress(fake({session:{}, storage:memoryStorage(), procTopic:'proc-tree',
     createEgressGateway: (_, options) => {
       assert.equal(options.watchFiles, false);
       return {start() { events.push('+' + options.procTopic); }, stop() { events.push('-' + options.procTopic); }};
-    }});
+    }}));
   const waiting = owner => ({child:{pid:'child', owner, httpRequest:{id:'r'}, status:'waiting'}});
   const trees = {'proc-tree/a':waiting('me'), 'proc-tree/b':waiting('other')};
   egress.setTrees(trees);
@@ -197,7 +217,7 @@ test('desktop HTTP listeners follow this owner’s waiting trees independently o
 test('desktop HTTP listeners match device-key processes when signed in with an account id', () => {
   const started = [];
   const deviceKey = 'ab'.repeat(32);
-  const egress = mountEgress({
+  const egress = mountEgress(fake({
     session: {},
     storage: memoryStorage(),
     procTopic: 'proc-tree',
@@ -206,7 +226,7 @@ test('desktop HTTP listeners match device-key processes when signed in with an a
       start() { started.push({ topic: options.procTopic, owner: options.owner }); },
       stop() {},
     }),
-  });
+  }));
   egress.setOwner('acc_signed_in_user');
   egress.setTrees({
     'proc-tree/npm-1': {

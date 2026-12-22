@@ -27,20 +27,20 @@ test('local storage and key prerequisites define readiness; network and finality
 });
 
 test('a missing writer grant or epoch key is not ready until the local prerequisite arrives', async () => {
-  const f = fixture({ ...ready, canAuthor: false, phase: 'awaiting-keys' });
+  const f = fixture({ ...ready, canAuthor: false, awaitingKeys: true });
   let finished = false;
   const waiting = f.observer.wait().then(value => { finished = true; return value; });
   await flush(); assert.equal(finished, false);
   assert.equal(f.observer.snapshot().awaitingKeys, true);
-  f.set({ phase: 'awaiting-keys', canAuthor: false, connectedPeers: 3 });
+  f.set({ canAuthor: false, connectedPeers: 3 });
   await flush(); assert.equal(finished, false, 'connected peers cannot substitute for keys');
-  f.set({ canAuthor: true, phase: 'ready' });
+  f.set({ canAuthor: true, awaitingKeys: false });
   assert.equal((await waiting).ready, true);
   assert.equal(f.listeners.size, 0);
 });
 
 test('an unseen older-epoch key does not block a device that can author with its current key', () => {
-  const value = describeLocalReadiness({ ...ready, phase: 'awaiting-keys', canAuthor: true });
+  const value = describeLocalReadiness({ ...ready, awaitingKeys: true, canAuthor: true });
   assert.equal(value.ready, true);
   assert.equal(value.awaitingKeys, true);
 });
@@ -64,13 +64,13 @@ test('failed local materialization and closure fail closed with distinct codes',
 test('abort and finite deadline release every listener and timer without reporting readiness', async () => {
   const f = fixture({ ...ready, canAuthor: false });
   const stop = new AbortController(), reason = Error('stop');
-  const waiting = f.observer.wait(/** @type {any} */ ({ signal: stop.signal }));
+  const waiting = f.observer.wait({ signal: stop.signal });
   assert.equal(f.listeners.size, 1);
   stop.abort(reason);
   await assert.rejects(waiting, error => error === reason);
   assert.equal(f.listeners.size, 0);
   const already = new AbortController(); already.abort(reason);
-  assert.throws(() => f.observer.wait(/** @type {any} */ ({ signal: already.signal })), error => error === reason);
+  assert.throws(() => f.observer.wait({ signal: already.signal }), error => error === reason);
   assert.equal(f.listeners.size, 0, 'a pre-aborted wait never subscribes');
   const g = fixture({ ...ready, canAuthor: false });
   await assert.rejects(g.observer.wait({ timeoutMs: 5 }), { code: 'LOCAL_READY_TIMEOUT' });

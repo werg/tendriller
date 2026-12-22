@@ -6,12 +6,18 @@ import { createSourceRepo } from '@tendriller/core/source';
 import { pageApiBase } from '../helpers/page-api.mjs';
 import { useStyle } from './foundation.mjs';
 
-const escapeHtml = value => String(value ?? '')
+/** @typedef {import('../helpers/boot-fetch.mjs').PageConfiguration} PageConfiguration */
+
+/** @typedef {import('@tendriller/core/browser-forks').BrowserForkRequest} BrowserForkRequest */
+/** What the person chose in the fork dialog. @typedef {{ name: string, starter: BrowserForkRequest['starter'], lifetime: 'ephemeral' | 'ad_hoc', keepLocalEdits: boolean }} StarterForkRequest */
+
+const escapeHtml = (/** @type {unknown} */ value) => String(value ?? '')
   .replaceAll('&', '&amp;')
   .replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;')
   .replaceAll('"', '&quot;');
 
+/** @param {number} expiresAt */
 function formatRemaining(expiresAt) {
   const ms = Math.max(0, Number(expiresAt) - Date.now());
   const hours = Math.floor(ms / 3_600_000);
@@ -28,7 +34,12 @@ function formatRemaining(expiresAt) {
  *   "Try with my agent (24h)" (real hosted ephemeral fork), "Fork to my Tendriller" (starter: state / clean),
  *   and "Inspect source" (in-browser viewer over the page's verified Git source repository).
  * - On a public open-write page: offers a clean "Fork my own copy" + "Inspect source" action.
- * @param {{ container?: any, session?: any, configuration?: PageConfiguration, openRead?: boolean, openWrite?: boolean, onStartLocalSandbox?: any, hasLocalSandboxEdits?: (...args: any[]) => any, onFork?: any, serviceOrigin?: any, pageId?: any }} [options]
+ * @param {{
+ *   container?: HTMLElement, session?: import('@tendriller/core/page-session').PageSession, configuration?: PageConfiguration,
+ *   openRead?: boolean, openWrite?: boolean, onStartLocalSandbox?: (() => unknown) | null, hasLocalSandboxEdits?: () => boolean,
+ *   onFork?: ((request: StarterForkRequest) => unknown) | null, serviceOrigin?: string, pageId?: string,
+ * }} [options]
+ * @returns {{ unmount(): void }}
  */
 export function mountPublicStarterBar({
   container = document.body,
@@ -42,7 +53,7 @@ export function mountPublicStarterBar({
   serviceOrigin = configuration.serviceOrigin ?? '',
   pageId = configuration.pageId ?? '',
 } = {}) {
-  let expiresAt = Number.isFinite(configuration.expiresAt) ? configuration.expiresAt : null;
+  let expiresAt = Number.isFinite(configuration.expiresAt) ? /** @type {number} */ (configuration.expiresAt) : null;
   const isEphemeral = expiresAt !== null && expiresAt > 0;
   const pageEndpoint = configuration.page_url ? new URL('_tendril/', pageApiBase(configuration)) : null;
   const forkPage = pageEndpoint && session?.extensions?.call ? createBrowserPageForkProvider({ session, configuration: /** @type {import('@tendriller/core/browser-forks').BrowserForkConfiguration} */ (configuration) }) : null;
@@ -67,10 +78,10 @@ export function mountPublicStarterBar({
   ].join(';');
 
   let sandboxActive = false;
-  let drawer = null;
-  let dialog = null;
-  let onKeydown = null;
-  let countdownTimer = null;
+  /** @type {HTMLElement | null} */ let drawer = null;
+  /** @type {HTMLElement | null} */ let dialog = null;
+  /** @type {((event: KeyboardEvent) => void) | null} */ let onKeydown = null;
+  /** @type {ReturnType<typeof setInterval> | undefined} */ let countdownTimer;
 
   const closeOverlays = () => {
     if (onKeydown) { document.removeEventListener('keydown', onKeydown); onKeydown = null; }
@@ -108,10 +119,11 @@ export function mountPublicStarterBar({
         <pre data-code style="margin:0;padding:14px;overflow:auto;white-space:pre-wrap;word-break:break-word">Select a file to inspect.</pre>
       </div>
     `;
-    drawer.querySelector('[data-close]').addEventListener('click', closeOverlays);
+    // The markup above holds all three.
+    /** @type {Element} */ (drawer.querySelector('[data-close]')).addEventListener('click', closeOverlays);
     bindEscape();
-    const nav = drawer.querySelector('[data-list]');
-    const pre = drawer.querySelector('[data-code]');
+    const nav = /** @type {Element} */ (drawer.querySelector('[data-list]'));
+    const pre = /** @type {Element} */ (drawer.querySelector('[data-code]'));
     const decoder = new TextDecoder();
     for (const file of files) {
       const item = document.createElement('button');
@@ -121,9 +133,10 @@ export function mountPublicStarterBar({
       item.addEventListener('click', async () => {
         pre.textContent = 'Loading...';
         try {
-          pre.textContent = decoder.decode((await repo.read(listed.commitSha, file.path)).bytes);
+          // There are files only when the repository listed them.
+          pre.textContent = decoder.decode((await /** @type {NonNullable<typeof repo>} */ (repo).read(/** @type {string} */ (/** @type {NonNullable<typeof listed>} */ (listed).commitSha), file.path)).bytes);
         } catch (err) {
-          pre.textContent = `Could not read ${file.path}: ${err.message}`;
+          pre.textContent = `Could not read ${file.path}: ${/** @type {Error} */ (err).message}`;
         }
       });
       nav.appendChild(item);
@@ -131,6 +144,7 @@ export function mountPublicStarterBar({
     document.body.appendChild(drawer);
   }
 
+  /** @param {StarterForkRequest} request */
   async function dispatchPublicFork({ name, starter, lifetime, keepLocalEdits }) {
     if (typeof onFork === 'function') {
       return onFork({ name, starter, lifetime, keepLocalEdits });
@@ -183,15 +197,15 @@ export function mountPublicStarterBar({
         </div>
       </form>
     `;
-    dialog.querySelector('[data-cancel]').addEventListener('click', closeOverlays);
-    dialog.querySelector('form').addEventListener('submit', async event => {
+    /** @type {Element} */ (dialog.querySelector('[data-cancel]')).addEventListener('click', closeOverlays);
+    /** @type {HTMLFormElement} */ (dialog.querySelector('form')).addEventListener('submit', async event => {
       event.preventDefault();
-      const fd = new FormData(event.currentTarget);
-      const form = event.currentTarget;
-      const button = form.querySelector('[type=submit]');
+      const form = /** @type {HTMLFormElement} */ (event.currentTarget);
+      const fd = new FormData(form);
+      const button = /** @type {HTMLButtonElement} */ (form.querySelector('[type=submit]'));
       button.disabled = true;
       try {
-        const starter = String(fd.get('starter') ?? 'state');
+        const starter = /** @type {StarterForkRequest['starter']} */ (String(fd.get('starter') ?? 'state'));
         await dispatchPublicFork({
           name: String(fd.get('name') ?? '').trim(),
           starter,
@@ -200,10 +214,11 @@ export function mountPublicStarterBar({
         });
         closeOverlays();
       } catch (error) {
-        const status = form.querySelector('[data-error]');
+        const failed = /** @type {Error & { code?: string }} */ (error);
+        const status = /** @type {HTMLElement} */ (form.querySelector('[data-error]'));
         status.hidden = false;
-        status.textContent = error.message;
-        if (error.code === 'account_sign_in_required' && pageId && serviceOrigin) {
+        status.textContent = failed.message;
+        if (failed.code === 'account_sign_in_required' && pageId && serviceOrigin) {
           const signIn = document.createElement('a');
           signIn.href = new URL(`/auth/page?tendril=${encodeURIComponent(pageId)}&bare=1`, serviceOrigin).href;
           signIn.textContent = 'Sign in';
@@ -239,7 +254,7 @@ export function mountPublicStarterBar({
           setTimeout(() => host.remove(), 4000);
         } catch (err) {
           btn.disabled = false;
-          btn.textContent = `Retry Keep (${err.message})`;
+          btn.textContent = `Retry Keep (${/** @type {Error} */ (err).message})`;
         }
       });
       return;
@@ -273,7 +288,7 @@ export function mountPublicStarterBar({
   render();
   if (expiresAt !== null) {
     countdownTimer = setInterval(() => {
-      if (expiresAt === null) { clearInterval(countdownTimer); countdownTimer = null; return; }
+      if (expiresAt === null) { clearInterval(countdownTimer); countdownTimer = undefined; return; }
       const span = host.querySelector('span');
       if (span && span.textContent?.includes('Temporary Tryout Fork')) {
         span.innerHTML = `<strong>Temporary Tryout Fork</strong> · ${escapeHtml(formatRemaining(expiresAt))} · Private &amp; agent-ready`;
@@ -292,7 +307,7 @@ export function mountPublicStarterBar({
 
   return {
     unmount() {
-      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = undefined; }
       closeOverlays();
       host.remove();
     },

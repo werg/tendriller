@@ -8,17 +8,21 @@ import { writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
+import { present } from '../../../scripts/test/helpers/present.mjs';
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('./support/run-cli.mjs', import.meta.url));
 const revision = {"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stateRoot":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","evidence":"cccccccccccccccccccccccccccccccc"};
-const change = { kind: 'materialized', revision, changedTopics: [] };
+const change = { kind: /** @type {const} */ ('materialized'), revision, changedTopics: [] };
 
 const page = (commands, next, more = false) => ({ commands, next, more });
-const quiet = signal => new Promise(resolve => { signal.addEventListener('abort', resolve, { once: true }); if (signal.aborted) resolve(); });
+const quiet = (/** @type {AbortSignal | undefined} */ given) => { const signal = present(given); return new Promise(resolve => { signal.addEventListener('abort', resolve, { once: true }); if (signal.aborted) resolve(); }); };
+
+/** What an event watch emits. @typedef {{ events: { factId: string }[], cursor: string }} Page */
 
 /** A history over `log` (`{ t, factId, final }`), paging by place like Chronolog's: final commands, then provisional ones. */
-const fakeHistory = (log, calls = []) => async (/** @type {any} */ { final = false, cursor, limit = 50, ...rest } = {}) => {
+const fakeHistory = (log, calls = []) => async (/** @type {{ final?: boolean, cursor?: string, limit?: number, topics?: readonly string[] }} */ { final = false, cursor, limit = 50, ...rest } = {}) => {
   calls.push({ final, ...rest });
   const place = c => `${String(c.t).padStart(9, '0')}:${c.factId}`;
   const after = cursor ?? '';
@@ -33,11 +37,11 @@ test('a quiet owner gives its history at once, without waiting for a new write',
   const stop = new AbortController(); let subscribed = false;
   const history = fakeHistory([{ t: 1, factId: 'settled', final: true }, { t: 2, factId: 'pending', final: false }]);
   const session = { revision,
-    async *changes({ signal }) { subscribed = true; await quiet(signal); },
+    async *changes(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) { subscribed = true; await quiet(signal); },
     async history(params) { assert.equal(subscribed, true, 'listen before reading so a write meanwhile is not lost'); return history(params); },
   };
   const output = [];
-  await watchSession({ session }, value => { output.push(value); stop.abort(); }, { signal: stop.signal, events: true });
+  await watchSession(fake({ session }), value => { output.push(value); stop.abort(); }, { signal: stop.signal, events: true });
   assert.equal(output.length, 1);
   assert.deepEqual(output[0].events.map(e => [e.factId, e.final]), [['settled', true], ['pending', false]]);
   assert.deepEqual({ ...output[0], events: undefined, cursor: undefined }, { kind: 'snapshot', revision, events: undefined, cursor: undefined, hasMore: false });
@@ -49,11 +53,12 @@ test('event watches page with backpressure, read on from the last cursor after e
   const log = [{ t: 1, factId: 'a', final: true }, { t: 2, factId: 'b', final: true }];
   const history = fakeHistory(log, calls);
   const session = { revision,
-    async *changes({ signal }) { await changed.promise; yield change; log.push({ t: 3, factId: 'c', final: false }); yield change; await quiet(signal); },
+    async *changes(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) { await changed.promise; yield change; log.push({ t: 3, factId: 'c', final: false }); yield change; await quiet(signal); },
     history,
   };
   const output = [];
-  const result = await watchSession({ session }, async value => {
+  const result = await watchSession(fake({ session }), async delivery => {
+    const value = /** @type {Page} */ (delivery);
     output.push(value.events.map(e => e.factId));
     if (value.events.some(e => e.factId === 'b')) changed.resolve();
     if (value.events.some(e => e.factId === 'c')) stop.abort();
@@ -61,17 +66,17 @@ test('event watches page with backpressure, read on from the last cursor after e
   // a, b one page each; the first change finds nothing new (no output); the second brings c, not final
   assert.deepEqual(output, [['a'], ['b'], ['c']]);
   assert.ok(calls.every(call => JSON.stringify(call.topics) === '["notes"]'));
-  assert.deepEqual([...decodeHistoryEventsCursor(result.cursor).pending.keys()], ['c']);
+  assert.deepEqual([...decodeHistoryEventsCursor(/** @type {string} */ (result.cursor)).pending.keys()], ['c']);
   assert.equal(result.reason, 'interrupted');
 });
 
 test('failed output keeps the cursor of the last page delivered', async () => {
   const failure = Error('stdout closed');
-  const session = { revision, async *changes({ signal }) { await quiet(signal); },
+  const session = { revision, async *changes(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) { await quiet(signal); },
     history: fakeHistory([{ t: 1, factId: 'a', final: true }, { t: 2, factId: 'b', final: true }]) };
   const delivered = [];
-  await assert.rejects(watchSession({ session }, value => { delivered.push(value.cursor); if (delivered.length === 2) throw failure; }, { events: true, limit: 1 }), (/** @type {any} */ error) => {
-    assert.equal(error, /** @type {any} */ (failure));
+  await assert.rejects(watchSession(fake({ session }), value => { delivered.push(/** @type {Page} */ (value).cursor); if (delivered.length === 2) throw failure; }, { events: true, limit: 1 }), (/** @type {Error & { code?: string, status?: number, watch: { cursor: unknown, revision: unknown } }} */ error) => {
+    assert.equal(/** @type {Error} */ (error), failure);
     assert.equal(error.watch.cursor, delivered[0]);
     return true;
   });
@@ -79,18 +84,18 @@ test('failed output keeps the cursor of the last page delivered', async () => {
 
 test('a read failure is a failure even when cancellation arrives meanwhile; cancellation alone is a normal stop', async () => {
   const stop = new AbortController(), failure = Object.assign(Error('CURSOR_INVALID'), { code: 'LOG_HISTORY_CURSOR_INVALID' });
-  const failing = { revision, async *changes({ signal }) { await quiet(signal); },
+  const failing = { revision, async *changes(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) { await quiet(signal); },
     async history() { stop.abort(Object.assign(Error('Invocation timed out'), { code: 'invocation_timeout' })); throw failure; } };
-  await assert.rejects(watchSession({ session: failing }, () => {}, { signal: stop.signal, events: true }), (/** @type {any} */ error) => error === failure && error.watch.cursor === null);
+  await assert.rejects(watchSession(fake({ session: failing }), () => {}, { signal: stop.signal, events: true }), (/** @type {Error & { code?: string, status?: number, watch: { cursor: unknown, revision: unknown } }} */ error) => error === failure && error.watch.cursor === null);
   const later = new AbortController();
-  const cancelled = { revision, async *changes({ signal }) { await quiet(signal); },
+  const cancelled = { revision, async *changes(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) { await quiet(signal); },
     async history() { later.abort(Object.assign(Error('Invocation timed out'), { code: 'invocation_timeout' })); const error = Error('aborted'); error.name = 'AbortError'; throw error; } };
-  assert.deepEqual(await watchSession({ session: cancelled }, () => {}, { signal: later.signal, events: true }), { mode: 'events', cursor: null, revision: null, reason: 'timeout' });
+  assert.deepEqual(await watchSession(fake({ session: cancelled }), () => {}, { signal: later.signal, events: true }), { mode: 'events', cursor: null, revision: null, reason: 'timeout' });
 });
 
 test('change watches preserve their output and reject an unexplained stream end', async () => {
   const output = [];
-  await assert.rejects(watchSession({ session: { async *changes() { yield change; } } }, value => output.push(value)), (/** @type {any} */ error) => {
+  await assert.rejects(watchSession(fake({ session: { async *changes() { yield change; } } }), value => output.push(value)), (/** @type {Error & { code?: string, status?: number, watch: { cursor: unknown, revision: unknown } }} */ error) => {
     assert.equal(error.code, 'SESSION_WATCH_ENDED');
     assert.deepEqual(error.watch, { mode: 'changes', cursor: null, revision });
     return true;
@@ -102,7 +107,7 @@ test('owner termination retains the exact cause without reporting normal complet
   const owner = new AbortController();
   const cause = Object.assign(Error('binding was revoked'), { code: 'SUPERVISOR_BINDING_REVOKED', status: 403 });
   const session = { signal: owner.signal, async *changes() { yield change; owner.abort(cause); } };
-  await assert.rejects(watchSession({ mode: 'attach', session }, () => {}), (/** @type {any} */ error) => {
+  await assert.rejects(watchSession(fake({ mode: 'attach', session }), () => {}), (/** @type {Error & { code?: string, status?: number, watch: { cursor: unknown, revision: unknown } }} */ error) => {
     assert.equal(error.code, cause.code); assert.equal(error.status, 403);
     assert.match(error.message, /Owner connection lost: binding was revoked/);
     assert.equal(error.watch.revision, revision);
@@ -113,7 +118,7 @@ test('owner termination retains the exact cause without reporting normal complet
 test('watch CLI rejects event options without event mode before importing a bootstrap', async () => {
   for (const flags of [['--cursor', 'old'], ['--topics', '[]'], ['--limit', '2'], ['--events', '--limit', '0'], ['--events', '--topics', '{}']]) {
     await assert.rejects(run(process.execPath, [cli, '--fixture', 'missing.mjs', 'watch', '--page', 'fixture', ...flags]),
-      (/** @type {any} */ error) => error.code === 64 && !error.stderr.includes('ERR_MODULE_NOT_FOUND'));
+      (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && !error.stderr.includes('ERR_MODULE_NOT_FOUND'));
   }
 });
 
@@ -135,7 +140,7 @@ export async function attach({signal}) {
   } });
   assert.deepEqual(result.stdout.trim().split('\n').map(line => JSON.parse(line).kind), ['status', 'materialized']);
   for (const [env, code] of [[{ FIXTURE_END: '1' }, 'SESSION_WATCH_ENDED'], [{ FIXTURE_CLEANUP_FAIL: '1' }, 'CLEANUP_FAILED']]) {
-    await assert.rejects(run(process.execPath, args, { env: { ...process.env, .../** @type {any} */ (env) } }), (/** @type {any} */ error) => {
+    await assert.rejects(run(process.execPath, args, { env: { ...process.env, .../** @type {Record<string, string>} */ (env) } }), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => {
       const result = JSON.parse(error.stderr);
       return error.code === 1 && result.error.code === code && result.watch.revision.digest === revision.digest;
     });

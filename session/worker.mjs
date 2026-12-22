@@ -2,6 +2,22 @@ import { isReducerWorkerScope, serveTabWorkerOwner } from '@chronolog/peer-sessi
 import { createWorkerRtcEndpoint } from './browser-rtc.mjs';
 import { mark, onTimeline, span, timeline } from './timeline.mjs';
 
+/**
+ * What the page session's peer mesh opens its links over (`openLogPage({ peers: { endpoint } })`): signed and
+ * signalled in this Worker, connected by the tab.
+ * @typedef {{ readonly rtcEndpoint: import('./browser-rtc.mjs').RtcEndpoint }} BrowserOwnerServices
+ */
+/** @typedef {import('@chronolog/peer-session/worker').TabWorkerConfiguration<BrowserOwnerServices>} BrowserOwnerConfiguration Opens the page's log application session (`openLogPage`) and what the Worker serves beside it. */
+/** @typedef {import('@chronolog/peer-session/worker').TabWorkerOwnerHandle} TabWorkerOwnerHandle */
+/** @typedef {import('./timeline.mjs').TimelineEntry} TimelineEntry */
+/** @typedef {EventTarget & { postMessage(message: unknown, transfer?: Transferable[]): void, close?(): void }} BrowserOwnerScope */
+/**
+ * The configuration itself, or a `load` that makes it from the page's configuration once the tab sent it.
+ * @typedef {(BrowserOwnerConfiguration & { readonly load?: undefined } | {
+ *   readonly load: (options: { readonly signal: AbortSignal, readonly configuration: unknown }) => BrowserOwnerConfiguration | Promise<BrowserOwnerConfiguration>,
+ * }) & { readonly scope?: BrowserOwnerScope }} ServeBrowserOwnerOptions
+ */
+
 const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
 const NAMESPACE = 'tendriller';
 /** While it opens, the Worker tells the tab it is alive this often (`{ type: 'alive' }`). */
@@ -12,6 +28,9 @@ export const OPEN_HEARTBEAT_LIMIT_MS = 15 * 60_000;
 /**
  * Posts `{ type: 'alive', elapsedMs }` every `intervalMs` until stopped (or `limitMs` passes), so
  * the tab can tell an open that is still working (folding a long history) from one that hangs.
+ * @param {(message: { readonly protocol: string, readonly type: 'alive', readonly elapsedMs: number }) => void} post
+ * @param {{ readonly intervalMs?: number, readonly limitMs?: number, readonly now?: () => number }} [options]
+ * @returns {() => void}
  */
 export function startOpenHeartbeat(post, { intervalMs = OPEN_HEARTBEAT_MS, limitMs = OPEN_HEARTBEAT_LIMIT_MS, now = Date.now } = {}) {
   const started = now();
@@ -38,13 +57,15 @@ export function startOpenHeartbeat(post, { intervalMs = OPEN_HEARTBEAT_MS, limit
  *   one that is still opening (a long history can take longer than any fixed limit).
  * - started as a reducer worker (a nested Worker from this script, Chronolog's
  *   `createBrowserReducerHost`), it serves reducer calls instead of an owner.
+ * @param {ServeBrowserOwnerOptions} options
+ * @returns {TabWorkerOwnerHandle}
  */
 export function serveBrowserOwner(options) {
-  const scope = options.scope ?? globalThis;
+  const scope = options.scope ?? /** @type {BrowserOwnerScope} */ (/** @type {unknown} */ (globalThis));
   // A reducer worker the session started from this same script (`createBrowserReducerHost`):
   // Chronolog serves reducer calls there, with no owner, timeline or services.
   if (isReducerWorkerScope(scope)) return serveTabWorkerOwner({ scope });
-  const post = value => { try { scope.postMessage(value); } catch { /* Tab closed. */ } };
+  const post = (/** @type {unknown} */ value) => { try { scope.postMessage(value); } catch { /* Tab closed. */ } };
 
   // Entries recorded before serving (module evaluation) go with the first batch. Only this
   // realm's own entries are forwarded: replayed ones carry a `source` (and in a shared realm,
@@ -64,7 +85,8 @@ export function serveBrowserOwner(options) {
   });
   timelineQueued = true; queueMicrotask(flushTimeline);
   let stopHeartbeat = () => {};
-  const onBoot = ({ data }) => {
+  const onBoot = (/** @type {Event} */ event) => {
+    const { data } = /** @type {MessageEvent} */ (event);
     if (data?.protocol !== TAB_OWNER_PROTOCOL || data.type !== 'boot') return;
     mark('worker:boot-received');
     stopHeartbeat();
@@ -72,6 +94,7 @@ export function serveBrowserOwner(options) {
   };
   scope.addEventListener('message', onBoot);
 
+  /** @param {BrowserOwnerConfiguration} config @returns {BrowserOwnerConfiguration} */
   const configure = config => ({
     ...config,
     async openSession(context) {
@@ -93,7 +116,7 @@ export function serveBrowserOwner(options) {
     protocol: TAB_OWNER_PROTOCOL,
     namespace: NAMESPACE,
     services: ({ scope: workerScope, signal, wake }) => {
-      const rtc = createWorkerRtcEndpoint(workerScope, { signal, onNetworkChange: wake });
+      const rtc = createWorkerRtcEndpoint(/** @type {import('@chronolog/peer-session/webrtc').ApplicationWorkerEndpoint} */ (workerScope), { signal, onNetworkChange: wake });
       return { context: { rtcEndpoint: rtc.endpoint }, close: () => rtc.close() };
     },
     ...(typeof options.load === 'function'

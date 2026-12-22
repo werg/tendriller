@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { check } from '../bench/gate.mjs';
+import { fake } from './helpers/fake.mjs';
 
 test('a failed optional or unbudgeted benchmark scenario cannot pass the gate', () => {
   const budgets = { scenarios: {}, newCounterAllowance: 200 };
@@ -20,15 +21,15 @@ test('timeouts and recorded errors fail without depending on an optional failure
 });
 
 test('desktop interactions only accept local URLs and explicit scenarios', async () => {
-  const { localUrl, runBench } = /** @type {any} */ (await import('../bench/desktop-interactions.mjs'));
+  const { localUrl, runBench } = (await import('../bench/desktop-interactions.mjs'));
   assert.equal(localUrl('https://room.pages.localhost:19871/s/demo/').port, '19871');
   assert.equal(localUrl('http://127.0.0.1:8000').hostname, '127.0.0.1');
   for (const url of ['https://localhost.example.com', 'https://localhost@public.example', 'https://fakelocalhost', 'file:///tmp/index.html']) {
     assert.throws(() => localUrl(url), /loopback/);
   }
-  await assert.rejects(runBench({ url: 'http://localhost', scenario: 'constructor' }), /Unknown scenario/);
-  await assert.rejects(runBench({ url: 'http://localhost/#\/app\/freedoom' }), /Desktop root/);
-  await assert.rejects(runBench({ url: 'http://localhost', runs: 0 }), /positive integer/);
+  await assert.rejects(runBench(fake({ url: 'http://localhost', scenario: 'constructor' })), /Unknown scenario/);
+  await assert.rejects(runBench(fake({ url: 'http://localhost/#\/app\/freedoom' })), /Desktop root/);
+  await assert.rejects(runBench(fake({ url: 'http://localhost', runs: 0 })), /positive integer/);
 });
 
 test('desktop command timing requires a new listing and returned prompt', async () => {

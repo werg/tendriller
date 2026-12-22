@@ -1,6 +1,12 @@
 // A write to a compute topic and a consuming update share a single intent.
 // Applications supply the request constructor and command admission policy.
 // Only the descriptor in the signed binding can authorize a program.
+/**
+ * The reducer source of a compute topic: `prepare` is JavaScript source declaring
+ * `prepare(tx, ctx)`.
+ * @param {string} prepare
+ * @returns {string}
+ */
 export function derivedCommandSource(prepare) {
   return `
 import { derive } from 'chronolog:derive';
@@ -37,14 +43,23 @@ export default {
 `;
 }
 
+/** @typedef {{ topic: string, command: string, args?: unknown }} DerivedUpdate */
+
+/**
+ * Submit `compute` and `consume` as one attested intent; throws unless both were accepted.
+ * @param {import('@chronolog/peer-session').LogApplicationSession} session
+ * @param {{ domain: string, operationId: string, compute: DerivedUpdate, consume: DerivedUpdate }} intent
+ */
 export async function submitDerivedCommand(session, { domain, operationId, compute, consume }) {
   const updates = [compute, consume].map(({ topic, command, args }) => ({
     topic,
     command,
     input: { command, arguments: args },
   }));
-  const op = await session.submit({ domain, operationId, attest: true, updates });
-  const result = await op.materialized();
+  // `domain` is not part of `LogSubmission`'s type; a variable passes it as before
+  const submission = { domain, operationId, attest: true, updates };
+  const op = await session.submit(submission);
+  const result = /** @type {import('./proc-operation.mjs').SettledWrite} */ (await op.materialized());
   if (result.outcome !== 'accepted' || result.conflictRecorded) {
     throw Object.assign(Error(result.rejectionCode || 'Derivation refused.'), {
       refusal:result.outcome === 'rejected' ? result.rejectionCode : null,

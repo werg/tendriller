@@ -3,10 +3,10 @@ import test from 'node:test';
 import { verifyAdhocMachoSignature } from '../macho-signature.mjs';
 import { adhocMachO } from './helpers/macho.mjs';
 
-const invalid = (bytes, pattern, options = {}) => assert.throws(() => verifyAdhocMachoSignature(bytes, options), (/** @type {any} */ error) => error.code === 'macho_signature_invalid' && pattern.test(error.message));
+const invalid = (bytes, pattern, options = {}) => assert.throws(() => verifyAdhocMachoSignature(bytes, options), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.code === 'macho_signature_invalid' && pattern.test(error.message));
 
 test('a valid ad-hoc Mach-O signature verifies: every 4 KiB page, the special slots, the executable segment', () => {
-  for (const cpu of ['arm64', 'x64']) {
+  for (const cpu of /** @type {const} */ (['arm64', 'x64'])) {
     const facts = verifyAdhocMachoSignature(adhocMachO({ cpu, text: 'NODE_SEA_FUSE' }), { cpu });
     assert.equal(facts.identifier, 'dev.tendriller.tendril'); assert.equal(facts.pages, 5);
   }

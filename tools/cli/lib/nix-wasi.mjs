@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const WASM_MAGIC = Buffer.from([0x00, 0x61, 0x73, 0x6d]);
 
-export function sanitizeToolName(raw, fallback = 'my-tool') {
+export function sanitizeToolName(/** @type {unknown} */ raw, fallback = 'my-tool') {
   const clean = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '');
   return clean || fallback;
 }
@@ -16,7 +16,7 @@ export function sanitizeToolName(raw, fallback = 'my-tool') {
  * Scaffold a reproducible Nix + Rust `wasm32-wasip1` starter package that builds into a
  * single WASI binary ready for `tendril os pkg build-nix` / `tendril os pkg install`.
  */
-export async function scaffoldNixWasiPackage(targetDir, /** @type {{ name?: string }} */ { name } = {}) {
+export async function scaffoldNixWasiPackage(/** @type {string} */ targetDir, /** @type {{ name?: string }} */ { name } = {}) {
   const dir = resolve(targetDir);
   const toolName = sanitizeToolName(name || basename(dir));
   const crateName = toolName.replace(/-/gu, '_');
@@ -109,9 +109,11 @@ tendril os pkg build-nix . --cargo --page <slug> --name ${toolName}
   return { dir, name: toolName, files: ['Cargo.toml', 'src/main.rs', 'flake.nix', 'README.md'] };
 }
 
-async function findWasmFiles(rootDir, depth = 0) {
+/** @returns {Promise<string[]>} */
+async function findWasmFiles(/** @type {string} */ rootDir, depth = 0) {
   if (depth > 4) return [];
   const entries = await readdir(rootDir, { withFileTypes: true }).catch(() => []);
+  /** @type {string[]} */
   const found = [];
   for (const entry of entries) {
     const full = join(rootDir, entry.name);
@@ -123,7 +125,7 @@ async function findWasmFiles(rootDir, depth = 0) {
   return found.sort();
 }
 
-export async function validateWasmBinary(wasmPath) {
+export async function validateWasmBinary(/** @type {string} */ wasmPath) {
   const bytes = await readFile(wasmPath);
   if (bytes.byteLength < 8 || !bytes.subarray(0, 4).equals(WASM_MAGIC)) {
     throw Object.assign(Error(`Not a valid WebAssembly binary: ${wasmPath}`), { code: 'WASM_INVALID_BINARY' });
@@ -136,7 +138,7 @@ export async function validateWasmBinary(wasmPath) {
  * Compile a Nix flake installable (e.g. `.`, `./pkg#tool`, `github:org/repo#pkg`) or a local
  * Cargo `wasm32-wasip1` crate (`useCargo: true`) and return the validated `.wasm` binary.
  */
-export async function buildNixWasiPackage(installable, /** @type {{ useCargo?: boolean, name?: string, signal?: AbortSignal }} */ { useCargo = false, name = '', signal } = {}) {
+export async function buildNixWasiPackage(/** @type {string | undefined} */ installable, /** @type {{ useCargo?: boolean, name?: string, signal?: AbortSignal }} */ { useCargo = false, name = '', signal } = {}) {
   const target = String(installable || '.').trim();
   let wasmPath = null;
   let buildTool = useCargo ? 'cargo' : 'nix';
@@ -163,7 +165,7 @@ export async function buildNixWasiPackage(installable, /** @type {{ useCargo?: b
       if (info?.isDirectory()) {
         const found = await findWasmFiles(outPath);
         if (found.length) {
-          wasmPath = found.find(p => name && basename(p, '.wasm') === name) ?? found[0];
+          wasmPath = found.find((/** @type {string} */ p) => name && basename(p, '.wasm') === name) ?? found[0];
           break;
         }
       }
@@ -183,7 +185,7 @@ export async function buildNixWasiPackage(installable, /** @type {{ useCargo?: b
  * Cargo/Nix project directory, or a Nix flake installable — check whether the exact SHA-256 is
  * already installed in the target VM's `/pkg` environment, and install it with provenance.
  */
-export async function resolveWasiPackageSpec(spec, /** @type {{ useCargo?: boolean, name?: string, signal?: AbortSignal }} */ { useCargo = false, name = '', signal } = {}) {
+export async function resolveWasiPackageSpec(/** @type {string} */ spec, /** @type {{ useCargo?: boolean, name?: string, signal?: AbortSignal }} */ { useCargo = false, name = '', signal } = {}) {
   const raw = String(spec || '').trim();
   if (!raw) throw Object.assign(Error('Package spec is required (path to .wasm, local directory, or Nix flake ref).'), { code: 'WASM_SPEC_REQUIRED' });
   const localPath = resolve(raw);
@@ -207,7 +209,7 @@ export async function resolveWasiPackageSpec(spec, /** @type {{ useCargo?: boole
   return { ...built, spec: raw };
 }
 
-export async function addNixOrWasiPackage(spec, /** @type {{ session?: any, pagePackageInstall?: any, discoverLogTools?: any, name?: string, kind?: string, title?: string, description?: string, useCargo?: boolean, preview?: boolean, force?: boolean, topic?: string, operationId?: string, signal?: AbortSignal }} */ {
+export async function addNixOrWasiPackage(/** @type {string} */ spec, /** @type {{ session?: import('../../../contract/sandbox-tools.mjs').SandboxSession, pagePackageInstall?: typeof import('../../../contract/sandbox-tools.mjs').pagePackageInstall, discoverLogTools?: typeof import('../../../contract/sandbox-tools.mjs').discoverLogTools, name?: string, kind?: string, title?: string, description?: string, useCargo?: boolean, preview?: boolean, force?: boolean, topic?: string, operationId?: string, signal?: AbortSignal }} */ {
   session,
   pagePackageInstall,
   discoverLogTools,
@@ -238,9 +240,10 @@ export async function addNixOrWasiPackage(spec, /** @type {{ session?: any, page
   }
   const osTopic = typeof topic === 'string' && topic
     ? topic
-    : ((await discoverLogTools?.(session).catch(() => []))?.find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop');
+    : ((await discoverLogTools?.(session).catch(() => []))?.find((/** @type {{ topic?: unknown }} */ t) => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop');
   if (!force && !preview && kind === 'cli') {
-    const env = await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null);
+    const env = /** @type {{ packages?: unknown, tools?: unknown } | null} */ (await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null));
+    /** @type {({ name?: unknown, id?: unknown, sha256?: unknown, ref?: unknown } | null)[]} */
     const existingList = Array.isArray(env?.packages)
       ? env.packages
       : Array.isArray(env?.tools)
@@ -270,7 +273,7 @@ export async function addNixOrWasiPackage(spec, /** @type {{ session?: any, page
       };
     }
   }
-  const res = await pagePackageInstall(session, {
+  const res = await /** @type {typeof import('../../../contract/sandbox-tools.mjs').pagePackageInstall} given with a session */ (pagePackageInstall)(session, {
     kind,
     name: resolved.name,
     ...(typeof title === 'string' ? { title } : {}),

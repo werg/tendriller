@@ -37,7 +37,7 @@ export async function waitForOutputLine(screen, line, { timeout = 60_000 } = {})
     await wanted.waitFor({ state: 'attached', timeout });
   } catch (error) {
     const held = await screen.first().textContent({ timeout: 2_000 }).catch(() => null);
-    throw new Error(`No output row ${String(line)} within ${timeout} ms; the screen's last rows:\n${held === null ? '(the screen is not there)' : screenTail(held)}\n${error.message}`, { cause: error });
+    throw new Error(`No output row ${String(line)} within ${timeout} ms; the screen's last rows:\n${held === null ? '(the screen is not there)' : screenTail(held)}\n${/** @type {Error} */ (error).message}`, { cause: error });
   }
 }
 

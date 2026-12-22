@@ -11,6 +11,10 @@ import { readReviewAccess } from './access.mjs';
 import { readFixtureHandle } from './fixture.mjs';
 import { preflightReviewDeployment, reviewProvenance } from './preflight.mjs';
 
+/** The sanitized record of one qualification run; the later members are filled in as it goes.
+ * @typedef {{ passed: boolean, cases: object[], checks: string[], publication?: unknown, deploymentAtCompletion?: unknown, error?: object, video?: { file: string, bytes: number, sha256: string },
+ *   recordingError?: object, [field: string]: unknown }} Report */
+
 /** The browser context is the already-initialized owner profile: its retained identity and keys read the checklist. */
 export async function recordReview({ project, accessPath, output, composition, video = true, frameMs = 1500, browser, context, page, token }) {
   project = resolve(project); output = resolve(output);
@@ -25,7 +29,7 @@ export async function recordReview({ project, accessPath, output, composition, v
   assert.equal(cases.positive.length, 6, 'Update the qualification when packaged cases change');
   assert.equal(cases.negative.length, 3, 'Update the qualification when packaged cases change');
   mkdirSync(output, { recursive: true, mode: 0o700 });
-  const report = /** @type {any} */ ({ passed: false, client: 'Codex app-server MCP', codex: execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim(),
+  const report = /** @type {Report} */ ({ passed: false, client: 'Codex app-server MCP', codex: execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim(),
     agentBehaviorEvaluated: false, chatgptWebVerified: false, usesModelTokens: false,
     ...reviewProvenance(composition, readiness), browserApplicationPeerQualified: false, firstAppKitQualified: false,
     nativeParticipant: 'optional; admitted from its signed host grant by the online browser owner; not required for browser reads or writes',
@@ -95,7 +99,7 @@ export async function recordReview({ project, accessPath, output, composition, v
     let operationId;
     const operationFile = resolve(project, '.tendriller/pages', handle.id, 'record-operation.json');
     try { const saved = JSON.parse(readFileSync(operationFile)); assert.equal(saved.applicationId, app.applicationId); operationId = saved.operationId; }
-    catch (error) { if (error.code !== 'ENOENT') throw error; operationId = randomUUID(); writeFileSync(operationFile, JSON.stringify({ ...app, operationId }), { flag: 'wx', mode: 0o600, flush: true }); }
+    catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error; operationId = randomUUID(); writeFileSync(operationFile, JSON.stringify({ ...app, operationId }), { flag: 'wx', mode: 0o600, flush: true }); }
     await positive(3, async () => {
       const args = { ...app, command: 'completeItem', input: { id: 'check-labels' }, operationId };
       const result = await call('call_application_command', args); assert(!result.isError);

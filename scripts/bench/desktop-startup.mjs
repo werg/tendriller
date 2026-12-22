@@ -76,8 +76,8 @@ try {
     if(!local) await wait('session-ready');
     const timings=await page.evaluate(()=>{
       const mark=n=>performance.getEntriesByName('desktop.'+n)[0];
-      const app=/** @type {any} */ (mark('app-ready')).detail;
-      const nav=/** @type {any} */ (performance.getEntriesByType('navigation')[0]);
+      const app=/** @type {PerformanceMark} */ (mark('app-ready')).detail;
+      const nav=/** @type {PerformanceNavigationTiming} */ (performance.getEntriesByType('navigation')[0]);
       return {version:window.__TENDRIL__?.version,firstByte:nav.responseStart,worker:nav.workerStart>0,
         firstPaint:performance.getEntriesByName('first-contentful-paint')[0]?.startTime,visible:mark('shell-visible').startTime,
         interactive:mark('interactive').startTime,prepared:mark('app-prepared')?.startTime,app:app.id,cached:app.cached,cachedApp:app.elapsedMs,

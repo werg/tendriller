@@ -14,6 +14,133 @@ import { anonymousLabel, memberLabel } from '../helpers/member-names.mjs';
 import { callParticipants, presenceOf } from '../helpers/presence.mjs';
 import { createSfuTransport, pageSfuApi } from './sfu-transport.mjs';
 
+/** @typedef {import('../helpers/presence.mjs').CallParticipant} CallParticipant */
+/** @typedef {import('./sfu-transport.mjs').SfuTransport} SfuTransport */
+/** @typedef {import('@chronolog/peer-session/webrtc').PeerDataStream} PeerDataStream */
+/** @typedef {import('@chronolog/peer-session/webrtc').PeerDataStreamOptions} PeerDataStreamOptions */
+/** @typedef {import('@tendriller/core/signals').SignalPayload} SignalPayload */
+/**
+ * The media half of a link to one participant; a sender is whatever `addTrack` returned, and each
+ * transport's `onTrack` event is its own.
+ * @typedef {{
+ *   readonly available: boolean,
+ *   addTrack(track: MediaStreamTrack, stream: MediaStream): unknown,
+ *   removeTrack(sender: unknown): void,
+ *   onTrack(listener: (event: { track: MediaStreamTrack, streams: readonly MediaStream[] }) => void): unknown,
+ *   onNegotiationFailed?(listener: (failure: { readonly failures: number }) => void): unknown,
+ * }} RoomPeerMedia
+ */
+/**
+ * A link to one participant: the mesh's, or the SFU's (no data streams).
+ * @typedef {object} RoomPeer
+ * @property {string} peerId
+ * @property {string | null} [peerSession]
+ * @property {'direct' | 'sfu'} [transportKind]
+ * @property {RoomPeerMedia} [media]
+ * @property {{ readonly available: boolean, open?(label: string, options?: PeerDataStreamOptions): PeerDataStream, onStream?(listener: (stream: PeerDataStream) => void): unknown }} [streams]
+ */
+/** @typedef {(event: { readonly type: 'connected' | 'disconnected', readonly peer: RoomPeer }) => void} RoomPeerListener */
+/**
+ * The page's peer links (`attachment.rtc`), as a call uses them.
+ * @typedef {object} RtcLinks
+ * @property {() => readonly RoomPeer[]} peers
+ * @property {(peerId: string, peerSession: string) => RoomPeer | undefined} getPeer
+ * @property {(listener: RoomPeerListener) => () => unknown} onPeer
+ * @property {(peerId: string, peerSession: string) => Promise<unknown>} connect
+ * @property {(peerId: string, peerSession: string) => unknown} release
+ * @property {() => Promise<IceStatus>} [ice]
+ * @property {() => Promise<RTCConfiguration>} [iceConfiguration]
+ * @property {(listener: (status: IceStatus) => void) => () => unknown} [onIce]
+ */
+/** The page host's ICE policy status, as far as the call reads it. @typedef {{ readonly sfuAvailable?: boolean } | null} IceStatus */
+/**
+ * What carries a call's media.
+ * @typedef {object} MediaTransport
+ * @property {'direct' | 'sfu'} kind
+ * @property {() => readonly RoomPeer[]} peers
+ * @property {(peerId: string) => RoomPeer | undefined} getPeer
+ * @property {(listener: RoomPeerListener) => () => unknown} onPeer
+ * @property {(sessionOf: (peerId: string) => string | null) => void} [useSessions]
+ * @property {(peerId: string) => Promise<unknown>} [connect]
+ * @property {(peerId: string) => unknown} [release]
+ */
+/** @typedef {{ callId: string, selfKey: string, onAnnounce(): void, onUsageLimit(): void, onSessionLost(): void }} SfuRoomOptions */
+/** @typedef {{ principalHex?: string, displayName?: string | null }} RoomMember */
+/**
+ * The page session, as far as a call uses it.
+ * @typedef {object} RoomSession
+ * @property {AbortSignal} [signal]
+ * @property {{ readonly publicKey: string } | null} [identity]
+ * @property {import('@tendriller/core/presence').PagePresence | null} [presence]
+ * @property {() => readonly RoomMember[] | Promise<readonly RoomMember[]>} [members]
+ * @property {(listener: () => void) => () => unknown} [onChange]
+ * @property {{
+ *   send(topic: string, payload: SignalPayload, options?: import('@tendriller/core/signals').SignalSendOptions): Promise<unknown>,
+ *   subscribe(options?: import('@tendriller/core/signals').SignalSubscribeOptions): AsyncIterable<{ readonly topic: string, readonly payload: unknown, readonly authorId: string }>,
+ * } | null} [signals]
+ * @property {(name: string, input: unknown, options: { operationId: string }) => Promise<unknown>} [command]
+ */
+/**
+ * One thing said in the call; `author` is the speaker's device key.
+ * @typedef {object} CallUtterance
+ * @property {string} utteranceId
+ * @property {string} callId
+ * @property {string} author
+ * @property {string} [displayName]
+ * @property {number} seq
+ * @property {string} text
+ * @property {number} startedAtMs
+ * @property {number} endedAtMs
+ * @property {string} [language]
+ * @property {boolean} [persisted]
+ */
+/**
+ * @typedef {object} RoomParticipant
+ * @property {string} peerId
+ * @property {string} displayName
+ * @property {'agent' | 'human'} kind
+ * @property {string | null} handle
+ * @property {CallParticipant['mode']} mode
+ * @property {boolean} joined
+ * @property {boolean} muted
+ * @property {boolean} cameraOn
+ * @property {boolean} screenSharing
+ * @property {boolean} speaking
+ * @property {'sfu' | 'direct' | 'failed' | 'connecting'} transportKind
+ * @property {boolean} mediaAvailable
+ * @property {number} negotiationFailures
+ * @property {MediaStream | null} stream
+ * @property {boolean} audioApproved
+ */
+/** @typedef {(message: { peerId: string, data: Uint8Array | string }) => unknown} DataListener */
+/** @typedef {PeerDataStream & { _pendingOutgoing?: (Uint8Array | string)[] }} DataChannel */
+/** @typedef {{ start(): Promise<unknown>, pause(): void, resume(): void, dispose(): void }} Transcriber */
+/** @typedef {{ utteranceId: string, text: string, startedAtMs: number, endedAtMs: number, language: string }} TranscriptSegment */
+/**
+ * What `snapshot()` answers and `onChange` hears.
+ * @typedef {object} MediaRoomSnapshot
+ * @property {string} callId
+ * @property {boolean} joined
+ * @property {string} selfKey
+ * @property {string} displayName
+ * @property {string} namesKey
+ * @property {boolean} audioEnabled
+ * @property {boolean} videoEnabled
+ * @property {boolean} screenSharing
+ * @property {number} speakingLevel
+ * @property {boolean} savingTranscript
+ * @property {MediaStream | null} localStream
+ * @property {MediaStream | null} screenStream
+ * @property {'sfu' | 'direct'} transportKind
+ * @property {boolean} sfuAvailable
+ * @property {'usage' | 'failed' | null} sfuStopped
+ * @property {{ code: 'mesh_full', message: string } | null} notice
+ * @property {RoomParticipant[]} participants
+ * @property {RoomParticipant[]} agents
+ * @property {RoomParticipant[]} humans
+ * @property {(CallUtterance & { displayName: string })[]} transcript
+ */
+
 /** People sending video a direct mesh carries; past this many the call needs the SFU. */
 export const MESH_VIDEO_SENDERS = 6;
 
@@ -24,28 +151,32 @@ export const MESH_VIDEO_SENDERS = 6;
  * own links: `useSessions(sessionOf)` names the session in the call for each participant (from its
  * presence member), and every call then addresses that session's link, not another tab's.
  */
+/**
+ * @param {RtcLinks | null | undefined} rtc
+ * @returns {MediaTransport}
+ */
 export function createDirectTransport(rtc) {
   if (typeof rtc?.connect !== 'function') throw Error('DIRECT_MEDIA_TRANSPORT_REQUIRES_ATTACHMENT_RTC');
   /** @type {(peerId: string) => string | null} */
   let sessionOf = () => null;
-  const sessionFor = peerId => { try { return sessionOf(peerId) ?? null; } catch { return null; } };
+  const sessionFor = (/** @type {string} */ peerId) => { try { return sessionOf(peerId) ?? null; } catch { return null; } };
   // Only the link to the participant's session in the call is the call's (not another tab of its device)
-  const ours = peer => { const session = sessionFor(peer.peerId); return session !== null && peer.peerSession === session; };
+  const ours = (/** @type {RoomPeer} */ peer) => { const session = sessionFor(peer.peerId); return session !== null && peer.peerSession === session; };
   const held = new Map(); // peerId -> the session its hold was asked for (released with the same)
   return Object.freeze({
     kind: 'direct',
-    useSessions(fn) { sessionOf = typeof fn === 'function' ? fn : () => null; },
+    useSessions(/** @type {typeof sessionOf} */ fn) { sessionOf = typeof fn === 'function' ? fn : () => null; },
     peers: () => rtc.peers().filter(ours),
-    getPeer: peerId => { const session = sessionFor(peerId); return session === null ? undefined : rtc.getPeer(peerId, session); },
-    onPeer: listener => rtc.onPeer(event => { if (ours(event.peer)) listener(event); }),
+    getPeer: (/** @type {string} */ peerId) => { const session = sessionFor(peerId); return session === null ? undefined : rtc.getPeer(peerId, session); },
+    onPeer: (/** @type {RoomPeerListener} */ listener) => rtc.onPeer(event => { if (ours(event.peer)) listener(event); }),
     // A participant whose session the call doesn't know yet (its presence hasn't arrived) is not dialed
-    connect: async peerId => {
+    connect: async (/** @type {string} */ peerId) => {
       const session = sessionFor(peerId);
       if (session === null) throw Object.assign(Error('This participant has no session in the call yet'), { code: 'CALL_SESSION_UNKNOWN' });
       held.set(peerId, session);
       return rtc.connect(peerId, session);
     },
-    release: async peerId => {
+    release: async (/** @type {string} */ peerId) => {
       const session = held.get(peerId);
       held.delete(peerId);
       if (session !== undefined) return rtc.release(peerId, session);
@@ -71,7 +202,10 @@ const RESEND_EVERY_MS = 20_000;
 // fresh transceivers (as `call/media.resend` does, at most once per RESEND_EVERY_MS).
 const RESEND_AFTER_STALLS = 2;
 
-/** Camera constraints for a sender whose video `peerCount` devices (itself included) receive. */
+/**
+ * Camera constraints for a sender whose video `peerCount` devices (itself included) receive.
+ * @param {number} peerCount
+ */
 export function adaptiveVideoConstraints(peerCount) {
   if (peerCount <= 2) return { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
   if (peerCount <= 4) return { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24 } };
@@ -79,7 +213,27 @@ export function adaptiveVideoConstraints(peerCount) {
 }
 
 /**
- * @param {{ runtime?: any, session?: any, attachment?: any, callId?: string, direct?: any, createSfu?: any, iceStatus?: any, onIceStatus?: any, meshVideoSenders?: any, transcription?: string, language?: any, persistTranscript?: boolean, agentAudio?: string, allowSyntheticGesture?: boolean, resendAfterMs?: any, loadVoice?: (...args: any[]) => any, onChange?: any, onUtterance?: any, onAgentAudioRequest?: any }} [options]
+ * @param {{
+ *   runtime?: Window['tendril'],
+ *   session?: RoomSession,
+ *   attachment?: { readonly rtc?: RtcLinks | null } | null,
+ *   callId?: string,
+ *   direct?: MediaTransport | null,
+ *   createSfu?: ((options: SfuRoomOptions) => SfuTransport) | null,
+ *   iceStatus?: (() => IceStatus | Promise<IceStatus>) | null,
+ *   onIceStatus?: ((listener: (status: IceStatus) => void) => () => unknown) | null,
+ *   meshVideoSenders?: number,
+ *   transcription?: 'model' | 'off' | ((input: { samples: Float32Array, language: string, signal: AbortSignal }) => Promise<string>),
+ *   language?: string,
+ *   persistTranscript?: boolean,
+ *   agentAudio?: 'ask' | 'allow' | 'deny',
+ *   allowSyntheticGesture?: boolean,
+ *   resendAfterMs?: number,
+ *   loadVoice?: () => Promise<import('@tendriller/core/voice').VoiceModule>,
+ *   onChange?: (snapshot: Readonly<MediaRoomSnapshot>) => unknown,
+ *   onUtterance?: (utterance: CallUtterance) => unknown,
+ *   onAgentAudioRequest?: (request: { agentKey: string, handle: string | null, mode: CallParticipant['mode'] }) => unknown,
+ * }} [options]
  */
 export function createMediaRoom({
   runtime = globalThis.window?.tendril,
@@ -88,10 +242,10 @@ export function createMediaRoom({
   callId = 'main',
   direct = attachment?.rtc ? createDirectTransport(attachment.rtc) : null,
   // The SFU, made when the call moves to it (`sfuAvailable` first)
-  createSfu = attachment?.rtc ? options => createSfuTransport({ api: pageSfuApi(runtime?.identity?.base), iceConfiguration: () => attachment.rtc.iceConfiguration(), ...options }) : null,
+  createSfu = attachment?.rtc ? (/** @type {SfuRoomOptions} */ options) => createSfuTransport({ api: pageSfuApi(runtime?.identity?.base), iceConfiguration: () => /** @type {Required<RtcLinks>} */ (attachment.rtc).iceConfiguration(), ...options }) : null,
   // The page host's ICE policy status (`{ sfuAvailable, turn, error }`) and its changes
-  iceStatus = attachment?.rtc?.ice ? () => attachment.rtc.ice() : null,
-  onIceStatus = attachment?.rtc?.onIce ? listener => attachment.rtc.onIce(listener) : null,
+  iceStatus = attachment?.rtc?.ice ? () => /** @type {Required<RtcLinks>} */ (attachment.rtc).ice() : null,
+  onIceStatus = attachment?.rtc?.onIce ? (/** @type {(status: IceStatus) => void} */ listener) => /** @type {Required<RtcLinks>} */ (attachment.rtc).onIce(listener) : null,
   meshVideoSenders = MESH_VIDEO_SENDERS,
   transcription = 'model', // 'model' | 'off' | custom transcribe fn
   language,
@@ -99,14 +253,14 @@ export function createMediaRoom({
   agentAudio = 'ask', // 'ask' | 'allow' | 'deny'
   allowSyntheticGesture = false,
   resendAfterMs = RESEND_AFTER_MS,
-  loadVoice = () => (typeof runtime?.loadVoice === 'function' ? runtime.loadVoice() : import(runtime.assetUrl('voice.mjs'))),
+  loadVoice = () => (typeof runtime?.loadVoice === 'function' ? runtime.loadVoice() : import(/** @type {Window['tendril']} */ (runtime).assetUrl('voice.mjs'))),
   onChange,
   onUtterance,
   onAgentAudioRequest,
 } = {}) {
   if (!session) throw Error('createMediaRoom requires a Chronolog session');
   const stop = new AbortController();
-  const lifetime = AbortSignal.any([stop.signal, session.signal].filter(Boolean));
+  const lifetime = AbortSignal.any(/** @type {AbortSignal[]} */ ([stop.signal, session.signal].filter(Boolean)));
   const myKey = session.identity?.publicKey ?? '';
   const presence = presenceOf(session);
 
@@ -118,50 +272,60 @@ export function createMediaRoom({
   let speakingLevel = 0;
   let seq = 0;
 
-  let localStream = null;
-  let screenStream = null;
-  let transcriber = null;
-  let micSensorHandle = null;
-  let camSensorHandle = null;
-  let screenSensorHandle = null;
-  let wakeLockLease = null;
+  /** @type {MediaStream | null} */ let localStream = null;
+  /** @type {MediaStream | null} */ let screenStream = null;
+  /** @type {Transcriber | null} */ let transcriber = null;
+  /** @typedef {import('@tendriller/core/contract').RegisteredSensorHandle} SensorHandle */
+  /** @type {SensorHandle | null | undefined} */ let micSensorHandle = null;
+  /** @type {SensorHandle | null | undefined} */ let camSensorHandle = null;
+  /** @type {SensorHandle | null | undefined} */ let screenSensorHandle = null;
+  /** @type {import('@tendriller/core/contract').WakeLockLease | null} */ let wakeLockLease = null;
 
   // Per peer, the direct link (tab peer handle) the state belongs to. A peer can reconnect
   // over a new link before the old one reports `disconnected`: state of another link is never
   // reused for, or deleted by, the current one.
-  const peerSenders = new Map(); // peerId -> { peer, audio?: sender, video?: sender, screen?: sender }
-  const remoteMedia = new Map(); // peerId -> { peer, stream: MediaStream, tracks: Map<track, streamId> }
+  /** @type {Map<string, { peer: RoomPeer, audio?: unknown, video?: unknown, screen?: unknown }>} by peer id */
+  const peerSenders = new Map();
+  /** @typedef {{ peer: RoomPeer, stream: MediaStream, tracks: Map<MediaStreamTrack, string | null> }} RemoteMedia `tracks` maps a track to its stream id */
+  /** @type {Map<string, RemoteMedia>} by peer id */
+  const remoteMedia = new Map();
   // The call's other participants, from the page's presence
-  let participants = new Map(); // peerId -> callParticipants entry
-  const infoOf = peerId => participants.get(peerId) ?? null;
+  /** @type {Map<string, Readonly<CallParticipant>>} */
+  let participants = new Map(); // by peer id
+  const infoOf = (/** @type {string} */ peerId) => participants.get(peerId) ?? null;
   // Media and streams go to the session in the call, not to another tab of the participant's device
   direct?.useSessions?.(peerId => infoOf(peerId)?.session ?? null);
   // The SFU, once the call moved to it; `sfuStatus` is the page host's ICE policy status
-  let sfu = null, sfuStatus = null, sfuStopped = null;
+  /** @type {SfuTransport | null} */ let sfu = null;
+  /** @type {IceStatus} */ let sfuStatus = null;
+  /** @type {'usage' | 'failed' | null} */ let sfuStopped = null;
   // Why this device sends audio only, when it does: the mesh was full and the page has no SFU
-  let notice = null;
+  /** @type {{ code: 'mesh_full', message: string } | null} */ let notice = null;
   const sfuAvailable = () => sfuStatus?.sfuAvailable === true && sfuStopped === null && typeof createSfu === 'function';
   /** The transport that carries media between this device and `peerId`: the SFU once both are on it. */
-  const routeOf = peerId => (sfu && infoOf(peerId)?.sfu ? sfu : direct);
-  const getPeer = peerId => routeOf(peerId)?.getPeer(peerId);
-  const peersNow = () => [...new Set([...(direct?.peers() ?? []), ...(sfu?.peers() ?? [])])];
-  const approvedAudioAgents = new Set();
-  const deniedAudioAgents = new Set();
-  const liveUtterances = [];
-  let durableUtterances = [];
-  const listeners = new Set();
-  const dataStreamSpecs = new Map(); // label -> { options, listeners, channels: Map<peerId, PeerDataStream> }
+  const routeOf = (/** @type {string} */ peerId) => (sfu && infoOf(peerId)?.sfu ? sfu : direct);
+  const getPeer = (/** @type {string} */ peerId) => /** @type {RoomPeer | undefined} */ (routeOf(peerId)?.getPeer(peerId));
+  const peersNow = () => /** @type {RoomPeer[]} */ ([...new Set([...(direct?.peers() ?? []), ...(sfu?.peers() ?? [])])]);
+  /** @type {Set<string>} */ const approvedAudioAgents = new Set();
+  /** @type {Set<string>} */ const deniedAudioAgents = new Set();
+  /** @type {CallUtterance[]} */ const liveUtterances = [];
+  /** @type {CallUtterance[]} */ let durableUtterances = [];
+  /** @type {Set<(snapshot: Readonly<MediaRoomSnapshot>) => unknown>} */ const listeners = new Set();
+  /** @typedef {{ options: PeerDataStreamOptions, listeners: Set<DataListener>, channels: Map<string, DataChannel> }} StreamSpec */
+  /** @type {Map<string, StreamSpec>} by label; `channels` by peer id */
+  const dataStreamSpecs = new Map();
 
   // Speakers are named by the page's members (`session.members()[].displayName`, the name each
   // person chose), never by what a presence signal claims: members without a name show as
   // "Anonymous · <alias>", agents without one by their handle.
-  let membersByKey = new Map(); // lowercase key -> member
+  /** @type {Map<string, RoomMember>} by lowercase key */
+  let membersByKey = new Map();
   let namesKey = '';
   let membersReadAt = 0;
-  let membersReading = null;
+  /** @type {Promise<void> | null} */ let membersReading = null;
   /**
-   * @param {any} key
-   * @param {{ handle?: any }} [options]
+   * @param {string | null | undefined} key
+   * @param {{ handle?: string | null }} [options]
    */
   const labelFor = (key, { handle } = {}) => {
     const member = membersByKey.get(String(key ?? '').toLowerCase());
@@ -174,7 +338,7 @@ export function createMediaRoom({
     return membersReading ??= (async () => {
       try {
         // In-process sessions return the list; attached owners forward a promise.
-        const members = await session.members();
+        const members = await session.members?.();
         if (!Array.isArray(members) || lifetime.aborted) return;
         const next = new Map();
         for (const member of members) {
@@ -187,7 +351,7 @@ export function createMediaRoom({
       } catch { /* Names stay as they were; labels fall back to anonymous aliases. */ } finally { membersReading = null; }
     })();
   };
-  const refreshMembersFor = key => {
+  const refreshMembersFor = (/** @type {string} */ key) => {
     if (!membersByKey.has(String(key ?? '').toLowerCase()) && Date.now() - membersReadAt >= MEMBERS_REFRESH_EVERY_MS) void refreshMembers();
   };
   const offMembers = typeof session.onChange === 'function' ? session.onChange(() => { void refreshMembers(); }) : null;
@@ -200,12 +364,12 @@ export function createMediaRoom({
 
   // Media goes only to participants in the call: a peer whose presence has not arrived yet (it
   // may be an agent that has not asked for audio), or who left, gets none until it is joined.
-  const inCall = info => Boolean(info);
-  const agentApproved = peerId => agentAudio === 'allow' || approvedAudioAgents.has(peerId);
+  const inCall = (/** @type {Readonly<CallParticipant> | null} */ info) => Boolean(info);
+  const agentApproved = (/** @type {string} */ peerId) => agentAudio === 'allow' || approvedAudioAgents.has(peerId);
 
-  const shouldSendAudioTo = peerId => {
+  const shouldSendAudioTo = (/** @type {string} */ peerId) => {
     const info = infoOf(peerId);
-    if (!inCall(info)) return false;
+    if (!info || !inCall(info)) return false;
     if (info.kind !== 'agent') return true;
     if (info.mode === 'transcript') return false;
     if (info.mode === 'audio' || info.mode === 'av') {
@@ -216,20 +380,20 @@ export function createMediaRoom({
     return false;
   };
 
-  const shouldSendVideoTo = peerId => {
+  const shouldSendVideoTo = (/** @type {string} */ peerId) => {
     const info = infoOf(peerId);
-    if (!inCall(info)) return false;
+    if (!info || !inCall(info)) return false;
     // An agent sees video only in 'av' mode, with the same explicit approval as audio.
     if (info.kind === 'agent') return info.mode === 'av' && agentApproved(peerId) && !deniedAudioAgents.has(peerId);
     return true;
   };
 
-  const syncTracksToPeer = peer => {
+  const syncTracksToPeer = (/** @type {RoomPeer | undefined} */ peer) => {
     if (!peer?.media?.available) return;
     let entry = peerSenders.get(peer.peerId);
     // A peer's media moved to another transport (the SFU, or back): the old link's senders go
     if (entry && entry.peer !== peer && getPeer(peer.peerId) === peer) {
-      for (const kind of ['audio', 'video', 'screen']) if (entry[kind]) { try { entry.peer.media.removeTrack(entry[kind]); } catch {} }
+      for (const kind of /** @type {const} */ (['audio', 'video', 'screen'])) if (entry[kind]) { try { entry.peer.media?.removeTrack(entry[kind]); } catch {} }
       entry = undefined;
     }
     if (getPeer(peer.peerId) !== peer) return;
@@ -239,9 +403,10 @@ export function createMediaRoom({
     const videoTrack = joined ? localStream?.getVideoTracks()[0] ?? null : null;
     const screenTrack = joined ? screenStream?.getVideoTracks()[0] ?? null : null;
 
+    // A track exists only while its stream does.
     if (audioTrack && shouldSendAudioTo(peer.peerId)) {
       if (!entry.audio) {
-        try { entry.audio = peer.media.addTrack(audioTrack, localStream); } catch {}
+        try { entry.audio = peer.media.addTrack(audioTrack, /** @type {MediaStream} */ (localStream)); } catch {}
       }
     } else if (entry.audio) {
       try { peer.media.removeTrack(entry.audio); } catch {}
@@ -250,7 +415,7 @@ export function createMediaRoom({
 
     if (videoTrack && shouldSendVideoTo(peer.peerId)) {
       if (!entry.video) {
-        try { entry.video = peer.media.addTrack(videoTrack, localStream); } catch {}
+        try { entry.video = peer.media.addTrack(videoTrack, /** @type {MediaStream} */ (localStream)); } catch {}
       }
     } else if (entry.video) {
       try { peer.media.removeTrack(entry.video); } catch {}
@@ -259,7 +424,7 @@ export function createMediaRoom({
 
     if (screenTrack && shouldSendVideoTo(peer.peerId)) {
       if (!entry.screen) {
-        try { entry.screen = peer.media.addTrack(screenTrack, screenStream); } catch {}
+        try { entry.screen = peer.media.addTrack(screenTrack, /** @type {MediaStream} */ (screenStream)); } catch {}
       }
     } else if (entry.screen) {
       try { peer.media.removeTrack(entry.screen); } catch {}
@@ -284,7 +449,7 @@ export function createMediaRoom({
   // track whose sender stopped (screen share ended, a link replaced) is muted and leaves the
   // stream, so the tile's video element never selects a dead track. Camera video comes before
   // the screen share (the sender names its screen stream in its presence).
-  const rebuildRemoteStream = peerId => {
+  const rebuildRemoteStream = (/** @type {string} */ peerId) => {
     const media = remoteMedia.get(peerId);
     if (!media) return;
     const screenStreamId = infoOf(peerId)?.screenStreamId ?? null;
@@ -308,7 +473,7 @@ export function createMediaRoom({
   const lastResendRequest = new Map(); // peerId -> ms
   const lastResend = new Map(); // peerId -> ms
   /** Ask `peer` to send its tracks again on fresh transceivers (at most once per RESEND_EVERY_MS). */
-  const requestResend = peer => {
+  const requestResend = (/** @type {RoomPeer} */ peer) => {
     if (lifetime.aborted || !joined) return;
     if (getPeer(peer.peerId) !== peer || !inCall(infoOf(peer.peerId))) return;
     const now = Date.now();
@@ -316,7 +481,7 @@ export function createMediaRoom({
     lastResendRequest.set(peer.peerId, now);
     void session.signals?.send(callSignalTopics.mediaResend, { callId, to: peer.peerId, atMs: now }, { ttlMs: 10_000, signal: lifetime }).catch(() => {});
   };
-  const watchTrackStart = (peer, track) => {
+  const watchTrackStart = (/** @type {RoomPeer} */ peer, /** @type {MediaStreamTrack} */ track) => {
     const timer = setTimeout(() => {
       track.removeEventListener?.('unmute', started);
       if (!track.muted || track.readyState === 'ended') return;
@@ -327,23 +492,24 @@ export function createMediaRoom({
     timer.unref?.();
   };
   /** Send our tracks to `peerId` again on fresh transceivers (its receivers never started). */
-  const resendTo = peerId => {
+  const resendTo = (/** @type {string} */ peerId) => {
     const peer = getPeer(peerId);
     const entry = peerSenders.get(peerId);
     if (!peer || !entry || entry.peer !== peer) return;
     const now = Date.now();
     if (now - (lastResend.get(peerId) ?? -Infinity) < RESEND_EVERY_MS) return;
     lastResend.set(peerId, now);
-    for (const kind of ['audio', 'video', 'screen']) {
-      if (entry[kind]) { try { peer.media.removeTrack(entry[kind]); } catch {} }
+    for (const kind of /** @type {const} */ (['audio', 'video', 'screen'])) {
+      if (entry[kind]) { try { peer.media?.removeTrack(entry[kind]); } catch {} }
     }
     peerSenders.set(peerId, { peer });
     syncTracksToPeer(peer);
   };
 
-  const negotiationFailures = new Map(); // peerId -> { peer, failures }
-  const attachedPeers = new WeakSet();
-  const attachIncomingPeer = peer => {
+  /** @type {Map<string, { peer: RoomPeer, failures: number }>} by peer id */
+  const negotiationFailures = new Map();
+  /** @type {WeakSet<RoomPeer>} */ const attachedPeers = new WeakSet();
+  const attachIncomingPeer = (/** @type {RoomPeer | null | undefined} */ peer) => {
     if (!peer || attachedPeers.has(peer)) return;
     attachedPeers.add(peer);
     if (peer.media?.available && typeof peer.media.onNegotiationFailed === 'function') {
@@ -355,16 +521,17 @@ export function createMediaRoom({
       });
     }
     if (peer.media?.available) {
-      peer.media.onTrack(({ track, streams }) => {
+      peer.media.onTrack((/** @type {{ track?: MediaStreamTrack, streams?: readonly MediaStream[] }} */ { track, streams }) => {
         if (!track) return;
         let media = remoteMedia.get(peer.peerId);
         if (!media || media.peer !== peer) remoteMedia.set(peer.peerId, media = { peer, stream: new MediaStream(), tracks: new Map() });
         if (!media.tracks.has(track)) {
           media.tracks.set(track, streams?.[0]?.id ?? null);
           if (track.muted) watchTrackStart(peer, track);
+          const tracks = media.tracks, link = media;
           const refresh = () => {
-            if (remoteMedia.get(peer.peerId) !== media) return;
-            if (track.readyState === 'ended') media.tracks.delete(track);
+            if (remoteMedia.get(peer.peerId) !== link) return;
+            if (track.readyState === 'ended') tracks.delete(track);
             rebuildRemoteStream(peer.peerId);
             emitChange();
           };
@@ -377,7 +544,8 @@ export function createMediaRoom({
       });
     }
     if (peer.streams?.available) {
-      peer.streams.onStream(stream => {
+      // An available controller has both `onStream` and `open`.
+      peer.streams.onStream?.(stream => {
         const spec = dataStreamSpecs.get(stream.label);
         if (!spec) return;
         spec.channels.set(peer.peerId, stream);
@@ -397,7 +565,7 @@ export function createMediaRoom({
       for (const [label, spec] of dataStreamSpecs) {
         if (!spec.channels.has(peer.peerId) && myKey < peer.peerId) {
           try {
-            const ch = peer.streams.open(label, spec.options);
+            const ch = /** @type {Required<NonNullable<RoomPeer['streams']>>} */ (peer.streams).open(label, spec.options);
             spec.channels.set(peer.peerId, ch);
             void (async () => {
               try {
@@ -416,7 +584,7 @@ export function createMediaRoom({
     emitChange();
   };
 
-  const onLink = transport => ({ type, peer }) => {
+  const onLink = (/** @type {MediaTransport | null} */ transport) => (/** @type {Parameters<RoomPeerListener>[0]} */ { type, peer }) => {
     if (type === 'connected') attachIncomingPeer(peer);
     else {
       // Only the link this state belongs to may retire it (a replacement may already be up).
@@ -427,10 +595,11 @@ export function createMediaRoom({
     }
   };
   const offDirect = direct?.onPeer(onLink(direct));
-  let offSfu = null;
+  /** @type {(() => unknown) | null} */ let offSfu = null;
 
   // This device's `call` section of the page's presence, while joined
-  let speakingPublishedAt = 0, speakingTimer = null;
+  let speakingPublishedAt = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */ let speakingTimer = null;
   const publishPresence = () => {
     if (lifetime.aborted || !presence) return Promise.resolve();
     const announcement = sfu?.announcement() ?? null;
@@ -454,12 +623,13 @@ export function createMediaRoom({
 
   // The SFU: entered past the mesh's video cap or after a direct link failed, if the page has one
   const videoSenders = () => [...participants.values()].filter(info => info.mode === 'av').length + (joined && localStream?.getVideoTracks().length ? 1 : 0);
-  const directFailed = new Map(); // peerId -> ms of the failed attempt
+  /** @type {Map<string, number>} peer id to the ms of the failed attempt */
+  const directFailed = new Map();
   const wantsSfu = () => joined && sfuAvailable()
     && (videoSenders() > meshVideoSenders || directFailed.size > 0 || [...participants.values()].some(info => info.sfu));
   const enterSfu = () => {
     if (sfu || !wantsSfu()) return;
-    sfu = createSfu({
+    sfu = /** @type {NonNullable<typeof createSfu>} */ (createSfu)({ // `sfuAvailable` checked it
       callId, selfKey: myKey,
       onAnnounce: () => { void publishPresence(); },
       onUsageLimit: () => { void leaveSfu('usage'); },
@@ -470,7 +640,7 @@ export function createMediaRoom({
     sfu.follow([...participants.values()]);
     emitChange();
   };
-  async function leaveSfu(reason) {
+  async function leaveSfu(/** @type {'usage' | 'failed' | null} */ reason) {
     if (!sfu) return;
     const old = sfu;
     sfu = null;
@@ -486,8 +656,8 @@ export function createMediaRoom({
   // While joined, hold a direct link to every participant this device exchanges media with over
   // the mesh, and let it go when they leave; a link that could not be made even with TURN counts
   // toward moving to the SFU, and is asked for again after DIRECT_RETRY_MS meanwhile.
-  const held = new Set();
-  const wantsDirect = info => routeOf(info.peerId) === direct && (info.kind !== 'agent' || info.mode === 'transcript' || shouldSendAudioTo(info.peerId));
+  /** @type {Set<string>} */ const held = new Set();
+  const wantsDirect = (/** @type {Readonly<CallParticipant>} */ info) => routeOf(info.peerId) === direct && (info.kind !== 'agent' || info.mode === 'transcript' || shouldSendAudioTo(info.peerId));
   function connectDirect() {
     if (typeof direct?.connect !== 'function') return;
     const now = Date.now();
@@ -504,7 +674,7 @@ export function createMediaRoom({
       if (held.has(peerId) || !wantsDirect(info)) continue;
       if (now - (directFailed.get(peerId) ?? -Infinity) < DIRECT_RETRY_MS) continue;
       held.add(peerId);
-      void Promise.resolve().then(() => direct.connect(peerId)).then(() => { directFailed.delete(peerId); emitChange(); }, () => {
+      void Promise.resolve().then(() => direct.connect?.(peerId)).then(() => { directFailed.delete(peerId); emitChange(); }, () => {
         held.delete(peerId);
         directFailed.set(peerId, Date.now());
         enterSfu();
@@ -515,7 +685,8 @@ export function createMediaRoom({
   // A participant whose presence says its camera is on but whose video has not played here for
   // resendAfterMs (a renegotiated or re-added transceiver whose receiver stays muted, which fires
   // no new track event) is asked to send again, like a track that never started.
-  const videoMissingSince = new Map(); // peerId -> ms
+  /** @type {Map<string, number>} peer id to ms */
+  const videoMissingSince = new Map();
   const checkMissingVideo = () => {
     const now = Date.now();
     for (const info of joined ? participants.values() : []) {
@@ -562,7 +733,7 @@ export function createMediaRoom({
   };
   const offPresence = presence?.onChange(readParticipants) ?? null;
   // The page host's ICE policy says whether it has an SFU
-  const adoptIce = status => { sfuStatus = status ?? null; enterSfu(); emitChange(); };
+  const adoptIce = (/** @type {IceStatus} */ status) => { sfuStatus = status ?? null; enterSfu(); emitChange(); };
   const offIce = onIceStatus?.(adoptIce) ?? null;
   if (iceStatus) void Promise.resolve().then(iceStatus).then(adoptIce, () => {});
 
@@ -575,8 +746,9 @@ export function createMediaRoom({
         mode: 'all',
         signal: lifetime,
       })) {
-        const payload = frame.payload;
-        if (!payload || typeof payload !== 'object') continue;
+        if (!frame.payload || typeof frame.payload !== 'object') continue;
+        // Another participant's signal: each field is checked or coerced where it is used.
+        const payload = /** @type {{ callId?: unknown, to?: unknown, utteranceId?: unknown, seq?: unknown, text?: unknown, startedAtMs?: unknown, endedAtMs?: unknown, language?: unknown }} */ (frame.payload);
         if (frame.topic === callSignalTopics.mediaResend) {
           if (payload.callId === callId && payload.to === myKey && frame.authorId !== myKey && joined) resendTo(frame.authorId);
         } else if (frame.topic === callSignalTopics.final) {
@@ -590,7 +762,7 @@ export function createMediaRoom({
             text: String(payload.text),
             startedAtMs: Number(payload.startedAtMs) || Date.now(),
             endedAtMs: Number(payload.endedAtMs) || Date.now(),
-            language: payload.language,
+            language: typeof payload.language === 'string' ? payload.language : undefined,
             persisted: false,
           };
           liveUtterances.push(utterance);
@@ -602,7 +774,7 @@ export function createMediaRoom({
     } catch { /* Closed. */ }
   })();
 
-  const handleLocalSegment = async segment => {
+  const handleLocalSegment = async (/** @type {TranscriptSegment} */ segment) => {
     const utterance = {
       utteranceId: segment.utteranceId,
       callId,
@@ -678,7 +850,7 @@ export function createMediaRoom({
     if (!joined) return;
     joined = false;
     notice = null;
-    clearTimeout(speakingTimer); speakingTimer = null;
+    clearTimeout(speakingTimer ?? undefined); speakingTimer = null;
     await stopHardware();
     connectDirect();
     await leaveSfu(null);
@@ -691,8 +863,8 @@ export function createMediaRoom({
   globalThis.window?.addEventListener?.('pagehide', onPageHide);
 
   /**
-   * @param {any} event
-   * @param {{ audio?: boolean, video?: boolean, deviceIds?: any }} [options]
+   * @param {{ readonly isTrusted?: boolean } | null | undefined} event
+   * @param {{ audio?: boolean, video?: boolean, deviceIds?: { audio?: string, video?: string } | null }} [options]
    */
   const join = async (event, { audio = true, video = true, deviceIds } = {}) => {
     if (!allowSyntheticGesture && event && event.isTrusted !== true) {
@@ -757,14 +929,14 @@ export function createMediaRoom({
               stream: localStream,
               language,
               ...(typeof transcription === 'function' ? { transcribe: transcription } : {}),
-              onSegment: segment => { void handleLocalSegment(segment); },
-              onLevel: level => {
+              onSegment: (/** @type {TranscriptSegment} */ segment) => { void handleLocalSegment(segment); },
+              onLevel: (/** @type {number} */ level) => {
                 const wasSpeaking = speakingLevel > 0.08;
                 speakingLevel = level;
                 if ((level > 0.08) !== wasSpeaking) { publishSpeaking(); emitChange(); }
               },
             });
-            void transcriber.start().catch(() => {});
+            void transcriber?.start().catch(() => {});
           }
         } catch { /* Transcription stays optional; call audio/video keeps working. */ }
       }
@@ -778,7 +950,7 @@ export function createMediaRoom({
     }
   };
 
-  const setAudioEnabled = enabled => {
+  const setAudioEnabled = (/** @type {boolean} */ enabled) => {
     audioEnabled = Boolean(enabled);
     for (const track of localStream?.getAudioTracks() ?? []) track.enabled = audioEnabled;
     if (audioEnabled) transcriber?.resume(); else transcriber?.pause();
@@ -786,14 +958,14 @@ export function createMediaRoom({
     emitChange();
   };
 
-  const setVideoEnabled = enabled => {
+  const setVideoEnabled = (/** @type {boolean} */ enabled) => {
     videoEnabled = Boolean(enabled);
     for (const track of localStream?.getVideoTracks() ?? []) track.enabled = videoEnabled;
     void publishPresence();
     emitChange();
   };
 
-  const startScreenShare = async event => {
+  const startScreenShare = async (/** @type {{ readonly isTrusted?: boolean } | null | undefined} */ event) => {
     if (!allowSyntheticGesture && event && event.isTrusted !== true) {
       throw Error('Screen sharing requires a trusted user gesture.');
     }
@@ -828,7 +1000,7 @@ export function createMediaRoom({
     emitChange();
   };
 
-  const approveAgentAudio = (agentKey, allow) => {
+  const approveAgentAudio = (/** @type {string} */ agentKey, /** @type {boolean} */ allow) => {
     if (allow) { approvedAudioAgents.add(agentKey); deniedAudioAgents.delete(agentKey); }
     else { deniedAudioAgents.add(agentKey); approvedAudioAgents.delete(agentKey); }
     connectDirect();
@@ -837,13 +1009,13 @@ export function createMediaRoom({
     emitChange();
   };
 
-  const setPersistTranscript = enabled => {
+  const setPersistTranscript = (/** @type {boolean} */ enabled) => {
     savingTranscript = Boolean(enabled);
     void publishPresence();
     emitChange();
   };
 
-  const sendOnChannel = (ch, data) => {
+  const sendOnChannel = (/** @type {DataChannel} */ ch, /** @type {Uint8Array | string} */ data) => {
     if (ch.readyState === 'open') {
       try { ch.send(data); } catch {}
       return;
@@ -852,10 +1024,10 @@ export function createMediaRoom({
     // Newly created DCEP DataChannels spend a few ms in 'connecting' before SCTP opens them.
     let pending = ch._pendingOutgoing;
     if (!pending) {
-      pending = ch._pendingOutgoing = [];
+      const queued = pending = ch._pendingOutgoing = /** @type {(Uint8Array | string)[]} */ ([]);
       const flush = () => {
         if (ch.readyState === 'open') {
-          for (const item of pending.splice(0)) { try { ch.send(item); } catch {} }
+          for (const item of queued.splice(0)) { try { ch.send(item); } catch {} }
           return;
         }
         if (ch.readyState === 'connecting' && !lifetime.aborted) setTimeout(flush, 10);
@@ -865,7 +1037,7 @@ export function createMediaRoom({
     if (pending.length < 32) pending.push(data);
   };
 
-  const dataStream = (label, options = {}) => {
+  const dataStream = (/** @type {string} */ label, /** @type {PeerDataStreamOptions} */ options = {}) => {
     let spec = dataStreamSpecs.get(label);
     if (!spec) {
       spec = { options, listeners: new Set(), channels: new Map() };
@@ -873,7 +1045,7 @@ export function createMediaRoom({
       for (const peer of peersNow()) {
         if (!peer.streams?.available || getPeer(peer.peerId) !== peer) continue;
         try {
-          const ch = peer.streams.open(label, options);
+          const ch = /** @type {Required<NonNullable<RoomPeer['streams']>>} */ (peer.streams).open(label, options);
           spec.channels.set(peer.peerId, ch);
           void (async () => {
             try {
@@ -887,32 +1059,34 @@ export function createMediaRoom({
         } catch {}
       }
     }
+    const room = spec;
     return Object.freeze({
       label,
-      directPeers: () => [...spec.channels.keys()],
-      send(data, targetPeerId = null) {
+      directPeers: () => [...room.channels.keys()],
+      send(/** @type {Uint8Array | string} */ data, /** @type {string | null} */ targetPeerId = null) {
         if (targetPeerId) {
-          const target = spec.channels.get(targetPeerId);
+          const target = room.channels.get(targetPeerId);
           if (target) sendOnChannel(target, data);
           return;
         }
-        for (const ch of spec.channels.values()) sendOnChannel(ch, data);
+        for (const ch of room.channels.values()) sendOnChannel(ch, data);
       },
-      onMessage(listener) {
-        spec.listeners.add(listener);
-        return () => { spec.listeners.delete(listener); };
+      onMessage(/** @type {DataListener} */ listener) {
+        room.listeners.add(listener);
+        return () => { room.listeners.delete(listener); };
       },
       close() {
-        for (const ch of spec.channels.values()) { try { ch.close(); } catch {} }
-        spec.channels.clear();
-        spec.listeners.clear();
+        for (const ch of room.channels.values()) { try { ch.close(); } catch {} }
+        room.channels.clear();
+        room.listeners.clear();
         dataStreamSpecs.delete(label);
       },
     });
   };
 
+  /** @returns {Readonly<MediaRoomSnapshot>} */
   function snapshot() {
-    const list = [];
+    /** @type {RoomParticipant[]} */ const list = [];
     // The call's other participants (never this device itself), in key order
     for (const info of participants.values()) {
       const peerId = info.peerId;
@@ -930,7 +1104,7 @@ export function createMediaRoom({
         screenSharing: Boolean(info.screenStreamId),
         speaking: info.speaking,
         // `connecting` until a link (or the SFU) carries media; `failed` when a direct link could not be made even with TURN
-        transportKind: hasMedia ? (peer.transportKind === 'sfu' ? 'sfu' : 'direct') : directFailed.has(peerId) ? 'failed' : 'connecting',
+        transportKind: hasMedia ? (peer?.transportKind === 'sfu' ? 'sfu' : 'direct') : directFailed.has(peerId) ? 'failed' : 'connecting',
         mediaAvailable: hasMedia,
         // Renegotiations of the current link Chronolog gave up on (rolled back and retried).
         negotiationFailures: (() => { const f = negotiationFailures.get(peerId); return f && f.peer === peer ? f.failures : 0; })(),
@@ -968,7 +1142,7 @@ export function createMediaRoom({
     });
   }
 
-  const setDurableUtterances = items => {
+  const setDurableUtterances = (/** @type {CallUtterance[] | null | undefined} */ items) => {
     durableUtterances = Array.isArray(items) ? items : [];
     emitChange();
   };
@@ -1008,7 +1182,7 @@ export function createMediaRoom({
     /** The label for a key: its page member name, an agent's `@handle`, else "Anonymous · <alias>". */
     labelFor,
     dataStream,
-    subscribe(listener) {
+    subscribe(/** @type {(state: Readonly<MediaRoomSnapshot>) => unknown} */ listener) {
       listeners.add(listener);
       try { listener(snapshot()); } catch {}
       return () => { listeners.delete(listener); };

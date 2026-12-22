@@ -2,10 +2,11 @@
 // button and a QR code for a phone. The QR code comes from the runtime's own encoder
 // (`window.tendril.qrSvg`); nothing leaves the browser.
 
+/** @type {HTMLDialogElement | undefined} */
 let dialog;
 
 function build() {
-  dialog = document.createElement('dialog');
+  const built = dialog = document.createElement('dialog');
   dialog.className = 'invite-dialog';
   dialog.setAttribute('aria-labelledby', 'invite-title');
   dialog.innerHTML = `
@@ -19,10 +20,10 @@ function build() {
       <div class="invite-qr"></div>
       <div class="invite-actions"><button value="close">Done</button></div>
     </form>`;
-  const input = dialog.querySelector('input');
+  const input = /** @type {HTMLInputElement} in the markup above */ (dialog.querySelector('input'));
   input.addEventListener('focus', () => input.select());
-  dialog.querySelector('[data-invite=copy]').addEventListener('click', async event => {
-    const button = event.currentTarget;
+  /** @type {HTMLElement} */ (dialog.querySelector('[data-invite=copy]')).addEventListener('click', async event => {
+    const button = /** @type {HTMLElement} */ (event.currentTarget);
     try {
       await navigator.clipboard.writeText(input.value);
       button.textContent = 'Copied';
@@ -31,23 +32,26 @@ function build() {
       button.textContent = 'Press Ctrl+C to copy';
     }
   });
-  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener('click', event => { if (event.target === built) built.close(); });
   document.body.append(dialog);
 }
 
 /**
  * Show the link `url` to window `title`, with `note` saying who can use it. `caption` replaces the
  * line under the QR code (the desktop's own invite opens the page, not a window).
+ * @param {{ url: string, title: string, note: string, caption?: string }} invite
  */
 export function showInvite({ url, title, note, caption = 'Scan with a phone camera to open this window there.' }) {
   if (!dialog) build();
-  dialog.querySelector('#invite-title').textContent = `Invite someone to ${title}`;
-  dialog.querySelector('.invite-note').textContent = note;
-  dialog.querySelector('input').value = url;
-  dialog.querySelector('[data-invite=copy]').textContent = 'Copy link';
-  const qr = dialog.querySelector('.invite-qr');
+  const shown = /** @type {HTMLDialogElement} */ (dialog);
+  const part = (/** @type {string} */ selector) => /** @type {PageElement} in build's markup */ (shown.querySelector(selector));
+  part('#invite-title').textContent = `Invite someone to ${title}`;
+  part('.invite-note').textContent = note;
+  part('input').value = url;
+  part('[data-invite=copy]').textContent = 'Copy link';
+  const qr = part('.invite-qr');
   let svg = null;
-  try { svg = globalThis.tendril?.qrSvg?.(url, { sizePx: 184, label: caption }) ?? null; } catch { svg = null; }
+  try { svg = /** @type {Partial<Window>} */ (/** @type {unknown} */ (globalThis)).tendril?.qrSvg?.(url, { sizePx: 184, label: caption }) ?? null; } catch { svg = null; }
   if (svg) {
     qr.innerHTML = svg;
     const small = document.createElement('small');
@@ -55,6 +59,6 @@ export function showInvite({ url, title, note, caption = 'Scan with a phone came
     qr.append(small);
   } else qr.replaceChildren();
   qr.hidden = !svg;
-  (document.fullscreenElement ?? document.body).append(dialog);
-  if (!dialog.open) dialog.showModal();
+  (document.fullscreenElement ?? document.body).append(shown);
+  if (!shown.open) shown.showModal();
 }

@@ -2,6 +2,15 @@ import { createObservationSource } from './browser.mjs';
 import { id, retentionInput, validRetentionInput } from './protocol.mjs';
 import { guardStorage } from '../helpers/page-storage.mjs';
 
+/** @typedef {import('./browser.mjs').SourceSnapshot} SourceSnapshot */
+/** The one retention in flight or last made, as kept in storage. @typedef {{ operationId: string, input: import('./protocol.mjs').RetentionInput, stored?: boolean, opId?: unknown }} Pending */
+/** A page session bound to `domain.mjs`'s definition. @typedef {import('@tendriller/core/page-session').PageSession & Pick<import('@chronolog/peer-session').BoundApplicationSession, 'command'>} PageSession */
+
+/**
+ * @param {Pick<Storage, 'getItem'>} storage
+ * @param {string} key
+ * @returns {Pending | null}
+ */
 function loadPending(storage, key) {
   try {
     const parsed = JSON.parse(storage.getItem(key) ?? 'null');
@@ -17,9 +26,10 @@ function loadPending(storage, key) {
  * Mount into an authored page after its authenticated session is connected. The pending
  * observation and its draft are removed with this device's local data; once that starts
  * (`tendril.local.closed`) the panel closes and stops writing.
+ * @param {Omit<import('./browser.mjs').SourceOptions, 'session' | 'onState'> & { session: PageSession, container: Element, storage?: Storage, local?: Window['tendril']['local'] }} options
  */
 export function mountObservations({
-  container, session, runtime, nativeDeviceId, storage: given = globalThis.localStorage, local = globalThis.tendril?.local, ...options
+  container, session, runtime, nativeDeviceId, storage: given = globalThis.localStorage, local = /** @type {Partial<Window>} */ (/** @type {unknown} */ (globalThis)).tendril?.local, ...options
 }) {
   const storage = guardStorage(given, { runtime: { get local() { return local; } } });
   container.innerHTML = `<section aria-label="Reviewed live observation">
@@ -41,15 +51,18 @@ export function mountObservations({
     <p id="observation-result" role="status">No durable command submitted.</p>
   </section>`;
 
-  const $ = selector => container.querySelector(selector);
+  // Every selector names an element of the markup above.
+  const $ = (/** @type {string} */ selector) => /** @type {HTMLElement & { value: string, disabled: boolean, readOnly: boolean }} */ (container.querySelector(selector));
   const key = `observation-pending:${session.applicationId}:${session.identity.publicKey}`;
   const panelOwner = new AbortController();
-  let closed = false, pending = loadPending(storage, key), saving = false, savedSample = null, latestState = null;
+  let closed = false, pending = loadPending(storage, key), saving = false;
+  /** @type {string | null} */ let savedSample = null;
+  /** @type {SourceSnapshot | null} */ let latestState = null;
 
-  const showError = error => { if (!closed) $('#observation-result').textContent = error.message ?? String(error); };
-  const bindings = [];
-  function bind(selector, fn) {
-    const listener = event => {
+  const showError = (/** @type {unknown} */ error) => { if (!closed) $('#observation-result').textContent = /** @type {Error} */ (error).message ?? String(error); };
+  /** @type {(() => void)[]} */ const bindings = [];
+  function bind(/** @type {string} */ selector, /** @type {(event: Event) => unknown} */ fn) {
+    const listener = (/** @type {Event} */ event) => {
       try { Promise.resolve(fn(event)).catch(showError); }
       catch (error) { showError(error); }
     };
@@ -57,7 +70,7 @@ export function mountObservations({
     bindings.push(() => $(selector).removeEventListener('click', listener));
   }
 
-  const render = state => {
+  const render = (/** @type {SourceSnapshot | null} */ state) => {
     if (closed || !state) return;
     latestState = state;
     $('#observation-state').textContent = `${state.sharing ? 'Sharing' : 'Not sharing'}; source ${state.phase}; native receiver ${state.receiver}.${state.error ? ` ${state.error}` : ''}`;
@@ -77,10 +90,11 @@ export function mountObservations({
   };
 
   const source = createObservationSource({ session, runtime, nativeDeviceId, ...options, onState: render });
-  const requireGesture = event => { if (event?.isTrusted !== true) throw Error('Use a deliberate local action.'); };
+  const requireGesture = (/** @type {Event} */ event) => { if (event?.isTrusted !== true) throw Error('Use a deliberate local action.'); };
 
-  const settle = inspection => {
-    if (!inspection || inspection.operationId !== pending?.operationId) return;
+  /** @typedef {Awaited<ReturnType<Awaited<ReturnType<PageSession['command']>>['inspect']>>} Inspection */
+  const settle = (/** @type {Inspection | null | undefined} */ inspection) => {
+    if (!inspection || !pending || inspection.operationId !== pending.operationId) return;
     const acknowledgedBefore = pending.stored === true;
     if (inspection.stored) {
       savedSample = `${pending.input.streamId}/${pending.input.sequence}`;
@@ -88,10 +102,11 @@ export function mountObservations({
       storage.setItem(key, JSON.stringify(pending));
       if (!acknowledgedBefore && $('#observation-review').value === pending.input.text) { $('#observation-review').value = ''; storage.removeItem(key + ':draft'); }
     }
-    if (!closed) $('#observation-result').textContent = `Operation ${inspection.operationId}. Stored locally: ${inspection.stored}. Materialized: ${inspection.materialized?.outcome ?? 'pending'}${inspection.materialized?.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : ''} (revisable). Retained by peers: ${inspection.retained.filter(row => row?.payload?.peer !== session.identity.publicKey).length}. Finalized: ${inspection.finalized}. Excluded: ${inspection.excluded}. Original signed intent remains inspectable.`;
+    if (!closed) $('#observation-result').textContent = `Operation ${inspection.operationId}. Stored locally: ${inspection.stored}. Materialized: ${inspection.materialized?.outcome ?? 'pending'}${inspection.materialized?.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : ''} (revisable). Finalized: ${inspection.finalized}. Excluded: ${inspection.excluded}. Original signed intent remains inspectable.`;
   };
-  async function observeOperation(operation) { settle(await operation.inspect()); }
-  let inspectionTask, inspectDirty = false;
+  async function observeOperation(/** @type {{ inspect(): Inspection | Promise<Inspection> }} */ operation) { settle(await operation.inspect()); }
+  /** @type {Promise<void> | undefined} */ let inspectionTask;
+  let inspectDirty = false;
   function inspectPending() {
     inspectDirty = true;
     return inspectionTask ??= (async () => {
@@ -104,10 +119,11 @@ export function mountObservations({
       }
     })().finally(() => { inspectionTask = undefined; });
   }
-  // Peer retention and finality are facts about the original operation that never change the
-  // materialization revision, so session.onChange alone would leave them stale. Observe only the
+  // Finality is a fact about the original operation that never changes the
+  // materialization revision, so session.onChange alone would leave it stale. Observe only the
   // one pending operation, rebinding when its ID changes and closing the iterator on rebind/close.
-  let factsFor = null, stopFacts = () => {};
+  /** @type {string | null} */ let factsFor = null;
+  let stopFacts = () => {};
   function observeFacts() {
     const operationId = pending?.operationId ?? null;
     if (closed || operationId === factsFor) return;
@@ -151,7 +167,7 @@ export function mountObservations({
     try {
       await observeOperation(await session.command('retainObservation', input, { operationId: attempt.operationId }));
     } catch (error) {
-      throw Error(`Operation ${attempt.operationId} is unresolved. Inspect or retry this exact identity. ${error.message}`);
+      throw Error(`Operation ${attempt.operationId} is unresolved. Inspect or retry this exact identity. ${/** @type {Error} */ (error).message}`);
     } finally {
       saving = false;
       render(latestState);
@@ -163,14 +179,15 @@ export function mountObservations({
     requireGesture(event); if (!pending || saving) return; saving = true; render(latestState);
     try {
       const original = await session.operations.get(pending.operationId);
-      await observeOperation(original ? await session.operations.retry(pending.operationId) : await session.command('retainObservation', pending.input, { operationId: pending.operationId }));
+      // An operation `get` just found can be retried.
+      await observeOperation(original ? /** @type {NonNullable<typeof original>} */ (await session.operations.retry(pending.operationId)) : await session.command('retainObservation', pending.input, { operationId: pending.operationId }));
     } finally { saving = false; render(latestState); }
   });
 
   if (pending) {
     observeFacts();
     $('#observation-review').value = pending.input.text;
-    $('#observation-result').textContent = `Retained original operation ${pending.operationId}. Inspect stored/materialized/retained/finalized facts; current outcomes can revise.`;
+    $('#observation-result').textContent = `Retained original operation ${pending.operationId}. Inspect stored/materialized/finalized facts; current outcomes can revise.`;
   }
 
   try { $('#observation-review').value = storage.getItem(key + ':draft') ?? $('#observation-review').value; } catch (error) { showError(error); }
@@ -196,7 +213,7 @@ export function mountObservations({
     await source.close();
   };
   // The wipe stays registered after close: a removal closes the panel before the wipes run.
-  let offClose;
+  /** @type {(() => unknown) | undefined} */ let offClose;
   try {
     local?.registerWipe?.(async () => { given.removeItem(key); given.removeItem(key + ':draft'); });
     offClose = local?.onClose?.(() => { void close(); });

@@ -29,7 +29,7 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 function partitionableHost() {
   const seqIdentity = createLogIdentity();
   const service = new LogService({ identity: seqIdentity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null;
   const offline = new Set();
   const makeFetch = tag => async (input, init = {}) => {
@@ -69,6 +69,9 @@ function partitionableHost() {
   };
 }
 
+/** The `notes` topic. @param {{ topic(name: string): unknown }} app */
+const notes = app => /** @type {{ id: string }[]} */ (app.topic('notes'));
+
 test('offline owner devices and collaborator rewrap across epoch rotation with preserved opIds while removed member writes are dropped', { timeout: 120_000 }, async t => {
   const host = partitionableHost();
   t.after(() => host.close());
@@ -82,16 +85,16 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
   assert.equal(roles.ok, true);
   await host.syncOnline();
 
-  const /** @type {any} */ phone = await host.open({ tag: 'phone', account: 'acct:owner', role: 'owner' });
-  const /** @type {any} */ carol = await host.open({ tag: 'carol', account: 'acct:carol', role: 'guest' });
-  const /** @type {any} */ eve = await host.open({ tag: 'eve', account: 'acct:eve', role: 'guest' });
+  const phone = await host.open({ tag: 'phone', account: 'acct:owner', role: 'owner' });
+  const carol = await host.open({ tag: 'carol', account: 'acct:carol', role: 'guest' });
+  const eve = await host.open({ tag: 'eve', account: 'acct:eve', role: 'guest' });
   await host.syncOnline();
 
   // Baseline note proves every device holds epoch 1 key
   await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { id: 'base-1', text: 'epoch 1 baseline' } })).finalized();
   await host.syncOnline();
   for (const dev of [laptop, phone, carol, eve]) {
-    assert.deepEqual(dev.app.topic('notes').map(n => n.id), ['base-1']);
+    assert.deepEqual(notes(dev.app).map(n => n.id), ['base-1']);
   }
 
   // 2. Partition phone, carol, and eve OFFLINE
@@ -106,9 +109,9 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
   const eveOp = await eve.app.write('notes', 'add', { command: 'add', arguments: { id: 'eve-off-1', text: 'eve unauthorized edit' } }, { operationId: 'op-eve-1' });
 
   // Provisionally visible locally while offline
-  assert.ok(phone.app.topic('notes').some(n => n.id === 'phone-off-1'));
-  assert.ok(carol.app.topic('notes').some(n => n.id === 'carol-off-1'));
-  assert.ok(eve.app.topic('notes').some(n => n.id === 'eve-off-1'));
+  assert.ok(notes(phone.app).some(n => n.id === 'phone-off-1'));
+  assert.ok(notes(carol.app).some(n => n.id === 'carol-off-1'));
+  assert.ok(notes(eve.app).some(n => n.id === 'eve-off-1'));
 
   // 3. While they are offline, laptop removes eve -> rotates the page key group to epoch 2 and bumps minWriteEpoch!
   await laptop.app.removeMember(eve.app.publicKeyHex);
@@ -141,10 +144,10 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
 
   // Every honest device converges on the exact same 5 notes (zero duplicates, zero Eve writes)
   const expectedIds = ['base-1', 'carol-off-1', 'laptop-e2', 'phone-off-1', 'phone-off-2'];
-  for (const [name, dev] of [['laptop', laptop], ['phone', phone], ['carol', carol]]) {
-    const ids = dev.app.topic('notes').map(n => n.id).sort();
+  for (const [name, dev] of /** @type {const} */ ([['laptop', laptop], ['phone', phone], ['carol', carol]])) {
+    const ids = notes(dev.app).map(n => n.id).sort();
     assert.deepEqual(ids, expectedIds, `${name} converged cleanly after epoch rotation & rewrap`);
     // Ensure zero duplicate entries
-    assert.equal(dev.app.topic('notes').length, expectedIds.length, `${name} has no duplicate ops`);
+    assert.equal(notes(dev.app).length, expectedIds.length, `${name} has no duplicate ops`);
   }
 });

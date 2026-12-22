@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { createSignalBinding } from '../signals.mjs';
 
@@ -7,8 +8,8 @@ test('uninstalled signals fail immediately and are never replayed after installa
   assert.equal(binding.available, false);
   await assert.rejects(binding.send('typing', true), { code: 'signal_unavailable' });
   assert.throws(() => binding.subscribe(), { code: 'signal_unavailable' });
-  /** @type {any} */
-  const provider = { async send(...args) { calls.push(args); }, async *subscribe() {} };
+  /** @type {import('../signals.mjs').Signals} */
+  const provider = { async send(...args) { calls.push(args); return fake({}); }, async *subscribe() {} };
   binding.install(provider);
   assert.equal(await binding.ready(), provider);
   assert.equal(binding.available, true);
@@ -19,10 +20,10 @@ test('uninstalled signals fail immediately and are never replayed after installa
 test('signals preserve cancellation, delivery mode, sender context and dispatch failures', async () => {
   const controller = new AbortController(), payload = { active: true };
   const options = { ttlMs: 1000, signal: controller.signal };
-  const subscription = /** @type {any} */ ({ topics: ['typing'], mode: 'latest', signal: controller.signal });
-  const event = { payload }, failure = Error('route closed');
+  const subscription = /** @type {import('../signals.mjs').SignalSubscribeOptions} */ ({ topics: ['typing'], mode: 'latest', signal: controller.signal });
+  const event = /** @type {import('../signals.mjs').EphemeralSignal} */ (fake({ payload })), failure = Error('route closed');
   let calls = 0;
-  /** @type {any} */
+  /** @type {import('../signals.mjs').Signals} */
   const provider = {
     async send(topic, data, opts) {
       assert.equal(this, provider); assert.equal(topic, 'typing'); assert.equal(data, payload); assert.equal(opts, options);
@@ -39,7 +40,7 @@ test('signals preserve cancellation, delivery mode, sender context and dispatch 
 
 test('invalid signal installations leave the independent port available for correct composition', () => {
   const binding = createSignalBinding();
-  for (const value of /** @type {any[]} */ ([null, {}, { send() {} }, binding]))
+  for (const value of /** @type {any[]} */ ([null, {}, { send() {} }, binding])) // deliberately not signal providers
     assert.throws(() => binding.install(value), { code: 'invalid_signals' });
   assert.equal(binding.available, false);
 });

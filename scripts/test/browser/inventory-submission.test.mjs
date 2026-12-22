@@ -6,8 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
 
+/** The page runtime's stand-in: any member left out, each one given typed as the runtime's.
+ * @typedef {import('../helpers/fake.mjs').Fake<NonNullable<Window['tendril']>>} FakeRuntime */
+
 // Globals of the page under test, named only inside page.evaluate callbacks.
-/** @type {any} */
+
 var FixtureTransport, FixtureUpdates;
 
 // The actual docs/tutorial inventory page, helpers and DOM in Chromium. The deterministic boundary is the browser owner:
@@ -61,7 +64,7 @@ async function bundles() {
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
-            retained: [], finalized: false, excluded: false });
+            finalized: false, excluded: false });
           const handle = op => ({ id: op.opId, operationId: op.operationId, stored: true, inspect: () => inspection(op) });
           // A tiny deterministic domain: only the commands the page issues in these scenarios.
           const run = op => {
@@ -167,10 +170,11 @@ async function open(t, context, { history = null } = {}) {
     window.fixtureReloads = 0;
     window.fixtureUpdates = FixtureUpdates.watchPublicationUpdates({ base: '/', version: 1, publication: {} },
       { pinned: false, watch: true, reload: () => { window.fixtureReloads++; } });
-    window.tendril = /** @type {any} */ ({ transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
-      host: { peers: { application: async () => ({ authority: null }), challenge: async () => { throw Error('not used'); } } },
+    /** @type {FakeRuntime} */
+    const runtime = { transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
       publication: { saveOffline: async () => ({ id: 'fixture-publication' }) }, ready() { window.tendrilReady = true; },
-      sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } });
+      sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll: () => 0 } };
+    window.tendril = /** @type {NonNullable<Window['tendril']>} */ (runtime);
   };
   await page.addInitScript({ content: built.updates + ';' + built.transport + ';(' + runtimeFixture.toString() + ')();' });
   await page.goto(url);
@@ -337,7 +341,7 @@ test('saving a count clears the actual runtime draft guard and releases a deferr
   assert.equal(await page.evaluate(() => window.fixtureReloads), 0);
   await page.locator('#bin-form button[value=add]').click();
   await page.waitForFunction(() => window.fixtureReloads === 1).catch(async error => {
-    t.diagnostic(JSON.stringify(await page.evaluate(() => ({ phase: window.fixtureUpdates.phase, reasons: window.fixtureUpdates.reasons, controls: [...document.querySelectorAll('#bin-form input')].map((/** @type {any} */ e) => ({ id: e.id, value: e.value, defaultValue: e.defaultValue })), result: document.querySelector('#result')?.textContent }))));
+    t.diagnostic(JSON.stringify(await page.evaluate(() => ({ phase: window.fixtureUpdates.phase, reasons: window.fixtureUpdates.reasons, controls: [...document.querySelectorAll('#bin-form input')].map(found => { const e = /** @type {HTMLInputElement} */ (/** @type {Element} */ (found)); return { id: e.id, value: e.value, defaultValue: e.defaultValue }; }), result: document.querySelector('#result')?.textContent }))));
     throw error;
   });
   assert.match(await units(page, 'new-shelf'), /7 units/);

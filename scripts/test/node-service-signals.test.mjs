@@ -31,11 +31,11 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
     const a = await open(owner);
     await a.sync();
     await a.admitMember({ principalHex: bob.publicKeyHex, role: 'writer' });
-    const /** @type {any} */ b = await open(bob);
+    const b = await open(bob);
     try {
       await b.sync();
       // Both watches are up once a signal from one reaches the other
-      const heard = (async () => { for await (const signal of b.signals.subscribe({ topics: ['hello'], mode: 'all' })) return signal; })();
+      const heard = (async () => { for await (const signal of b.signals.subscribe({ topics: ['hello'] })) return signal; })();
       let delivered;
       for (let attempt = 0; attempt < 50 && !delivered; attempt++) {
         await a.signals.send('hello', 'up', { ttlMs: 10_000 });
@@ -43,7 +43,7 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
       }
       assert.equal(delivered?.payload, 'up');
       assert.equal(delivered.authorId, owner.publicKeyHex, 'The service names the authenticated sender');
-      const settledAtB = n => poll(() => b.topic('notes').length, n);
+      const settledAtB = n => poll(() => /** @type {unknown[]} */ (b.topic('notes')).length, n);
       const write = async text => {
         const op = await a.write('notes', 'add', { text });
         // Both readers have deliberately slow idle timers. Only the writer syncs explicitly and
@@ -81,7 +81,7 @@ test('signals travel over the Node signal socket only: a dropped socket reconnec
     const a = await open(owner, host);
     await a.sync();
     await a.admitMember({ principalHex: bob.publicKeyHex, role: 'writer' });
-    const /** @type {any} */ b = await open(bob, connect());
+    const b = await open(bob, connect());
     try {
       await b.sync();
       assert.equal(a.signals.canSend, true);
@@ -102,7 +102,7 @@ test('signals travel over the Node signal socket only: a dropped socket reconnec
       assert.ok(Date.now() - dropped <= 3_000, 'both sessions reconnect within three seconds');
       // A presence frame set after the reconnect arrives over the new sockets
       await a.presence.set({ status: 'back' });
-      await poll(() => b.presence.get(owner.publicKeyHex)?.state?.status ?? null, 'back', 10_000);
+      await poll(() => /** @type {{ status?: string } | undefined} */ (b.presence.get(owner.publicKeyHex)?.state)?.status ?? null, 'back', 10_000);
       assert.deepEqual(signalPosts, [], 'no signal goes by request');
     } finally { await a.close(); await b.close(); }
   } finally { await server.close(); }

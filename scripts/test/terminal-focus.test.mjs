@@ -5,7 +5,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { refocusAfterCommand } from '../../docs/tutorial/shared/helpers/terminal-focus.mjs';
 
-const body = { name: 'body' }, textarea = { name: 'xterm-helper-textarea' }, taskbarButton = { name: 'taskbar button' };
+// Stand-ins for elements: only their identity matters
+const element = (/** @type {string} */ name) => /** @type {HTMLElement} only its identity is compared */ (/** @type {object} */ ({ name }));
+const body = element('body'), textarea = element('xterm-helper-textarea'), taskbarButton = element('taskbar button');
 
 test('a terminal takes the caret back after a command only if it still has it, or nobody does', () => {
   const terminal = { contains: other => other === textarea };

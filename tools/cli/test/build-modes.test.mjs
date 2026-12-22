@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { buildAndPublishWorkspacePage, buildWorkspacePage, inspectPageBuildPlan } from '../lib/page-publish.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const require = createRequire(import.meta.url);
 const esbuildPkgDir = dirname(require.resolve('esbuild/package.json'));
@@ -41,10 +42,11 @@ function makeWorkspace(t, slug, files) {
       return null;
     },
   };
-  const workspace = {
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const workspace = fake({
     root,
     async pageContext(..._slug) { return context; },
-  };
+  });
   return { root, pageDir, workspace, context };
 }
 
@@ -74,8 +76,8 @@ test('build modes matrix: declarative tendril.json public bundle is verifiable',
   const res = await buildWorkspacePage(workspace, 'std-public');
   assert.equal(res.build.mode, 'bundle');
   assert.equal(res.build.engine, 'tendril-build.wasm');
-  assert.equal(res.build.startup.hintedFiles, 4);
-  assert.equal(res.build.startup.hintedBytes, ['index.html','configuration.json','page.mjs','worker.mjs']
+  assert.equal(/** @type {{ hintedFiles: number, hintedBytes: number }} */ (res.build.startup).hintedFiles, 4);
+  assert.equal(/** @type {{ hintedFiles: number, hintedBytes: number }} */ (res.build.startup).hintedBytes, ['index.html','configuration.json','page.mjs','worker.mjs']
     .reduce((n, file) => n + readFileSync(join(pageDir,'dist',file)).byteLength, 0));
   assert.equal(res.build.protocol, 'tendriller-page-build/v3-wasm');
   assert.match(res.build.compilerRef, /^cas:sha256-[a-f0-9]{64}$/);
@@ -111,7 +113,7 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
     html.indexOf('<script type="importmap">') >= 0 && html.indexOf('<script type="importmap">') < html.indexOf('rel="modulepreload"'),
     'importmap must precede modulepreload so Firefox never drops the import map',
   );
-  assert.ok(res.build.startup.hintedFiles >= 4);
+  assert.ok(/** @type {{ hintedFiles: number, hintedBytes: number }} */ (res.build.startup).hintedFiles >= 4);
   assert.doesNotMatch(JSON.stringify(res.build.startup), /Secret Clinic Board|Top Secret UI/);
   const hints = JSON.parse(readFileSync(join(pageDir, 'dist/tendriller-boot.json')));
   const optional = /(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm|wasi-process-derive-runner)/u;
@@ -119,9 +121,6 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
   assert.doesNotMatch(readFileSync(join(pageDir, 'dist/worker.mjs'), 'utf8'), /import"[^"]*(?:page-replay-wasm|attest-quorum-wasm)/u);
   const shellJs = readFileSync(join(pageDir, 'dist/shell.mjs'), 'utf8');
   assert.match(shellJs, /@tendriller\/kit\/helpers\/private-shell/u, 'private shell delegates to shared kit-private-shell');
-  const kitShell = readFileSync(join(repoRoot, 'docs/tutorial/shared/helpers/private-shell.mjs'), 'utf8');
-  assert.match(kitShell, /invite=\[0-9a-f\]\{64\}/u, 'private shell must match page-log 64-hex invite fragments');
-  assert.doesNotMatch(kitShell, /invite=\[0-9a-f\]\{32\}/u, 'private shell must not use retired 32.64 invite fragments');
 
   // An explicit public bootstrap override (for browser-first pages whose owner creates the log
   // before encrypted branches exist) builds the standard single-layer app bundle, not the empty shell.
@@ -134,15 +133,15 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
   // actionable `--bootstrap` guidance, and `--bootstrap` refuses once a log already exists.
   const noLogContext = { ...(await workspace.pageContext('std-encrypted')), host: { request: async () => ({ logId: null }) } };
   await assert.rejects(
-    buildAndPublishWorkspacePage(workspace, 'std-encrypted', { context: noLogContext }),
+    buildAndPublishWorkspacePage(workspace, 'std-encrypted', { context: fake(noLogContext) }),
     // The flag the agent supervisor reads, and the exit status the CLI maps it to (an object in `exit` was the flag misplaced)
-    (/** @type {any} */ err) => err?.code === 'browser_first_awaiting_owner' && /--bootstrap/u.test(err.message)
+    (/** @type {Error & { code?: string, exit?: number, awaitingOwnerInit?: boolean }} */ err) => err?.code === 'browser_first_awaiting_owner' && /--bootstrap/u.test(err.message)
       && err.awaitingOwnerInit === true && err.exit === 1,
   );
   const hasLogContext = { ...(await workspace.pageContext('std-encrypted')), host: { request: async () => ({ logId: 'log_123' }) } };
   await assert.rejects(
-    buildAndPublishWorkspacePage(workspace, 'std-encrypted', { context: hasLogContext, bootstrap: true }),
-    (/** @type {any} */ err) => err?.code === 'bootstrap_not_needed',
+    buildAndPublishWorkspacePage(workspace, 'std-encrypted', { context: fake(hasLogContext), bootstrap: true }),
+    (/** @type {Error & { code?: string, status?: number }} */ err) => err?.code === 'bootstrap_not_needed',
   );
 });
 

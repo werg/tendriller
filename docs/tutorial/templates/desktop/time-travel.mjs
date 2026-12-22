@@ -23,6 +23,38 @@ import { registerTourStep } from './tour.mjs';
 import { createForkShelf, diffSections, diffSummary } from './machine-forks.mjs';
 import { addWindowMenuItem } from './window-menu.mjs';
 
+/** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
+/** @typedef {import('@chronolog/wasm-os/timeline').PastView} PastView */
+/** @typedef {import('./machine-timeline.mjs').Moment} Moment a moment of the timeline bar */
+/** @typedef {import('./machine-timeline.mjs').TimelineState<PastView>} TimelineState */
+/** The state while an earlier moment is shown. @typedef {TimelineState & { selected: Moment }} PastState */
+/** @typedef {ReturnType<typeof createMachineTimeline<PastView>>} Timeline */
+/** @typedef {import('@chronolog/wasm-os/shapes').TopicReader} TopicReader */
+/** The present, a moment or a fork: anything that answers topic queries. @typedef {TopicReader & { at?: PastView['at'] }} Machine */
+/** A fork open in this tab. @typedef {Machine & { id: string, discard: () => unknown }} ForkHandle */
+/** @typedef {import('./machine-forks.mjs').ForkEntry<ForkHandle>} ForkEntry */
+/** A fork as the window manager lists it (domain.mjs `recordFork`). @typedef {{ id: string, name: string, branch: string, genesis: Parameters<import('@chronolog/peer-session').LogApplicationSession['joinBranch']>[0], moment?: string | null, maker?: string, author: string, at: number }} ForkRecord */
+/** @typedef {import('./machine-forks.mjs').DiffItem} DiffItem */
+/** One side of a comparison. @typedef {{ label: string, machine: Machine, open: (item: DiffItem) => unknown, opens?: (kind: string) => boolean }} Side */
+/** What a restore copies from. @typedef {{ machine: Machine, key: string, label: string, what: string }} RestoreSource */
+/** A `vfs` tree entry, as the file list reads it. @typedef {{ path: string, kind?: string }} FileRow */
+/**
+ * What the timeline is mounted over.
+ * @typedef {object} TimeTravelDeps
+ * @property {import('@tendriller/core/browser-owner').BrowserPageSession} session the page session itself, not the guarded one
+ * @property {() => DesktopWindow[]} windows
+ * @property {(win: DesktopWindow) => import('@chronolog/wasm-os/shapes').ProcRecord | undefined} procOf
+ * @property {(id: string) => boolean} focusWindow
+ * @property {(path: string) => unknown} [openFile]
+ * @property {(window: string | null | undefined, cell: number | string) => import('@tendriller/kit/helpers/deep-link').DeepLinkResult | Promise<import('@tendriller/kit/helpers/deep-link').DeepLinkResult>} [openCell]
+ * @property {() => unknown} [hasAccount] a separate page needs one
+ * @property {() => unknown} [openForks] the separate-page copies
+ */
+/** An error with the code a refusal carries. @typedef {Error & { code?: string, paths?: string[] }} Failure */
+/** A caught value, read as a failure. */
+const failureOf = (/** @type {unknown} */ error) => /** @type {Failure} */ (error);
+/** @typedef {import('@tendriller/kit/helpers/deep-link').DeepLink} DeepLink */
+
 const loadTimeline = () => import('@chronolog/wasm-os/timeline');
 const loadFork = () => import('@chronolog/wasm-os/fork');
 const PREVIEW_BYTES = 16 * 1024;
@@ -72,12 +104,20 @@ const STYLE = `
 .tt-dialog .tt-actions{display:flex;flex-wrap:wrap;gap:var(--os-space-2)}
 `;
 
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {Document} doc
+ * @param {K} tag
+ * @param {Record<string, unknown>} [props]
+ * @param {...(Node | string | null | false | undefined | (Node | string | null | false | undefined)[])} children
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 const el = (doc, tag, props = {}, ...children) => {
   const node = doc.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
     if (key === 'dataset') Object.assign(node.dataset, value);
-    else if (key in node) node[key] = value;
-    else node.setAttribute(key, value);
+    else if (key in node) Object.assign(node, { [key]: value });
+    else node.setAttribute(key, String(value));
   }
   node.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
   return node;
@@ -89,9 +129,9 @@ const PAST_REFUSED = {
   TIME_TRAVEL_NO_ACCESS: 'This moment includes a private part you cannot see, so its files are not shown.',
   TIME_TRAVEL_UNKNOWN_FACT: 'This moment is not in this computer\'s history on this device.',
 };
-const stamp = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).replace(':', '.');
-const depth = path => path.split('/').length - 2;
-const parentOf = path => path.slice(0, path.lastIndexOf('/')) || '/';
+const stamp = (/** @type {number} */ ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).replace(':', '.');
+const depth = (/** @type {string} */ path) => path.split('/').length - 2;
+const parentOf = (/** @type {string} */ path) => path.slice(0, path.lastIndexOf('/')) || '/';
 
 /**
  * The Desktop's time travel. `guard(session)` is the session the rest of the page writes through:
@@ -99,42 +139,54 @@ const parentOf = path => path.slice(0, path.lastIndexOf('/')) || '/';
  * timeline once the workspace is open. Until then links wait.
  */
 export function createTimeTravel({ doc = globalThis.document } = {}) {
-  let timeline = null;
-  let deps = null;
+  /** @type {Timeline} unset until the bar first opens */
+  let timeline;
+  /** @type {TimeTravelDeps} set by `attach` */
+  let deps;
+  /** @type {DeepLink | null} */
   let pending = null;
+  /** @type {Map<string, Set<(detail: any) => unknown>>} detail differs by event name, passed on unread here */
   const listeners = new Map();
-  const emit = (name, detail) => { for (const fn of [...(listeners.get(name) ?? [])]) { try { fn(detail); } catch {} } };
-  const on = (name, fn) => {
+  const emit = (/** @type {'restored' | 'forked' | 'viewed'} */ name, /** @type {unknown} */ detail) => { for (const fn of [...(listeners.get(name) ?? [])]) { try { fn(detail); } catch {} } };
+  const on = (/** @type {'restored' | 'forked' | 'viewed'} */ name, /** @type {(detail: any) => unknown} */ fn) => {
     if (!listeners.has(name)) listeners.set(name, new Set());
-    listeners.get(name).add(fn);
+    listeners.get(name)?.add(fn);
     return () => listeners.get(name)?.delete(fn);
   };
   const gate = { canWrite: () => !timeline || timeline.canWrite() };
   // What the past view shows besides the moment, kept in the address while it is shown
-  let focus = { file: null, window: null };
+  let focus = /** @type {{ file: string | null, window: string | null }} */ ({ file: null, window: null });
   let ownsAddress = false;
-  let ui = null;
+  /** @type {ReturnType<typeof mountUi>} set by `attach` */
+  let ui;
+  /** @type {Map<string, string>} display names by member */
   let names = new Map();
   // Forks of the whole computer: each a shared branch of the page's log, recorded in the window
   // manager (`recordFork`) so its link opens for anyone who can read the page. The shelf holds
   // the ones open in this tab (machine-forks.mjs).
   const shelf = createForkShelf({ fork: ({ at, label }) => newFork({ at, label }), onChange: () => void refreshForks() });
-  const wmUpdate = (command, args) => ({ topic: 'wm', command, input: { command, arguments: args } });
+  const wmUpdate = (/** @type {string} */ command, /** @type {Record<string, unknown>} */ args) => ({ topic: 'wm', command, input: { command, arguments: args } });
+  /** @type {Record<string, string | undefined>} */
   const FORK_REFUSED = {
     'wm:fork_limit': 'This page keeps as many forks as it allows for you. Discard one first.',
     'wm:not_fork_maker': 'Only whoever made a fork, or an administrator, can discard it.',
     'wm:invalid_fork': 'This fork could not be recorded.',
   };
-  async function submitWm(command, args, operationId) {
+  // wasm-os's types name their own copy of peer-session until a release ships them: the same session
+  const osSession = () => /** @type {import('@chronolog/wasm-os/shapes').Session & import('@chronolog/wasm-os/shapes').OsApp} */ (/** @type {unknown} */ (deps.session));
+  async function submitWm(/** @type {string} */ command, /** @type {Record<string, unknown>} */ args, /** @type {string} */ operationId) {
     // A fork's record changes the present on purpose, also while the past is shown: the session itself
-    const op = await deps.session.submit({ domain: resolveDesktopDomain(deps.session), operationId, updates: [wmUpdate(command, args)] });
+    const op = await /** @type {import('./page.mjs').DesktopSession} a page log with domains submits OS updates */ (/** @type {unknown} */ (deps.session))
+      .submit({ domain: resolveDesktopDomain(deps.session), operationId, updates: [wmUpdate(command, args)] });
     const done = await op.materialized();
-    if (done.outcome !== 'accepted') throw Object.assign(Error(FORK_REFUSED[done.rejectionCode] ?? `Refused: ${done.rejectionCode ?? 'unknown reason'}`), { code: done.rejectionCode });
+    if (done.outcome !== 'accepted') throw Object.assign(Error(FORK_REFUSED[done.rejectionCode ?? ''] ?? `Refused: ${done.rejectionCode ?? 'unknown reason'}`), { code: done.rejectionCode });
   }
-  async function newFork({ at, label }) {
+  /** @returns {Promise<ForkHandle>} */
+  async function newFork(/** @type {{ at: import('./machine-forks.mjs').Moment, label: string }} */ { at, label }) {
     const { forkComputer } = await loadFork();
-    const handle = await forkComputer(deps.session, { domain: resolveDesktopDomain(deps.session), shared: true, follow: false, ...(at ? { at } : {}) });
-    const { logId, genesis } = handle.branch;
+    const handle = await forkComputer(osSession(), { domain: resolveDesktopDomain(deps.session), shared: true, follow: false, ...(at ? { at } : {}) });
+    const { genesis } = handle.branch;
+    const logId = /** @type {string} */ (handle.branch.logId); // a shared branch has one
     const id = 'fork-' + logId.slice(0, 16);
     try {
       await submitWm('recordFork', { id, name: label, branch: logId, genesis: JSON.stringify(genesis), ...(at ? { moment: at.factId } : {}) }, 'fork.' + logId);
@@ -145,12 +197,13 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     return Object.assign(handle, { id });
   }
   // Open a recorded fork in this tab: join its branch once
-  const joinFork = record => shelf.make({ id: record.id, label: record.name, at: record.moment ? { factId: record.moment } : null, open: async () => {
+  const joinFork = (/** @type {ForkRecord} */ record) => shelf.make({ id: record.id, label: record.name, at: record.moment ? { factId: record.moment } : null, open: async () => {
     const branch = await deps.session.joinBranch(record.genesis);
-    return { id: record.id, branch, query: (topic, input) => branch.query(topic, input), discard: () => branch.close() };
+    return { id: record.id, branch, query: (/** @type {string} */ topic, /** @type {unknown} */ input) => branch.query(topic, input), discard: () => branch.close() };
   } });
+  /** @returns {Promise<ForkRecord[]>} */
   async function forkRecords() {
-    const wm = await deps.session.query('wm', { query: 'wm', arguments: {} }).catch(() => null);
+    const wm = await deps.session.query('wm', { query: 'wm', arguments: {} }).then(answer => /** @type {{ forkList?: ForkRecord[] } | null} */ (answer), () => null);
     return Array.isArray(wm?.forkList) ? wm.forkList : [];
   }
   async function refreshForks() {
@@ -174,7 +227,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     }
   }
 
-  const who = moment => {
+  const who = (/** @type {Partial<Moment> & { account?: string | null } | null | undefined} */ moment) => {
     if (!moment?.author) return null;
     if (moment.author === deps?.session?.publicKeyHex) return 'You';
     return names.get(moment.author) ?? moment.account ?? null;
@@ -183,15 +236,16 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   async function loadNames() {
     try {
       const members = await deps.session.members?.();
-      names = new Map((members ?? []).filter(m => m?.principalHex && m.displayName).map(m => [m.principalHex, m.displayName]));
+      names = new Map((members ?? []).flatMap(m => (m?.principalHex && m.displayName ? [/** @type {[string, string]} */ ([m.principalHex, m.displayName])] : [])));
     } catch { /* Names are a nicety: the moment's text stays without them */ }
   }
 
+  /** @returns {Timeline} */
   function ensureTimeline() {
     if (timeline) return timeline;
     timeline = createMachineTimeline({
       listMoments: async args => (await loadTimeline()).machineMoments(deps.session, args),
-      openPast: async moment => (await loadTimeline()).openPast(deps.session, { factId: moment.id }),
+      openPast: async moment => (await loadTimeline()).openPast(osSession(), { factId: moment.id }),
       onChange: state => {
         ui?.render(state);
         syncAddress();
@@ -205,17 +259,17 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   /** Open the timeline bar and load its moments (lazy: nothing loads before this). */
   async function open() {
     if (!deps) return;
-    ensureTimeline();
+    const shown = ensureTimeline();
     ui.showBar(true);
     void refreshForks();
-    await timeline.load();
+    await shown.load();
   }
 
-  function linkFor(target) {
+  function linkFor(/** @type {DeepLink} */ target) {
     return deepLinkUrl(target);
   }
 
-  async function copyLink(target, what) {
+  async function copyLink(/** @type {DeepLink} */ target, /** @type {string} */ what) {
     const url = linkFor(target);
     if (await copyDeepLink(url)) toast(`Link to ${what} copied`, { tone: 'ok' });
     else openDialog({ title: 'Copy this link', body: [el(doc, 'p', { className: 'tt-note' }, 'Your browser did not allow copying. Select the link and copy it.'),
@@ -245,6 +299,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     if (taskbar?.parentNode) taskbar.parentNode.insertBefore(bar, taskbar); else chassis.append(bar);
 
     // Scrubbing shows the moment's text at once and opens the machine there when the thumb rests
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
     let settle;
     const moments = () => timeline?.state.moments ?? [];
     range.addEventListener('input', () => {
@@ -260,13 +315,14 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     if (getComputedStyle(layout).position === 'static') layout.style.position = 'relative';
     layout.append(pastLayer);
 
-    function showBar(shown) {
+    function showBar(/** @type {boolean} */ shown) {
       bar.hidden = !shown;
       if (shown) range.focus({ preventScroll: true });
     }
 
+    /** @type {string | null} */
     let renderedFor = null;
-    function render(state) {
+    function render(/** @type {TimelineState} */ state) {
       const count = state.moments.length;
       range.max = String(Math.max(0, count - 1));
       range.disabled = count < 2;
@@ -283,14 +339,15 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       if (desktop) desktop.inert = past;
       pastLayer.hidden = !past;
       if (!past) { if (renderedFor) announce('Back to now'); renderedFor = null; focus = { file: null, window: null }; pastLayer.replaceChildren(); return; }
-      const key = state.selected.id + '|' + (state.opening ? 'opening' : state.past ? 'open' : state.pastError?.code ?? '');
+      const shown = /** @type {PastState} */ (state); // a past state names its moment
+      const key = shown.selected.id + '|' + (state.opening ? 'opening' : state.past ? 'open' : state.pastError?.code ?? '');
       if (key === renderedFor) return;
-      if (renderedFor?.split('|')[0] !== state.selected.id) announce('Viewing ' + momentText(state.selected, { who }));
+      if (renderedFor?.split('|')[0] !== shown.selected.id) announce('Viewing ' + momentText(shown.selected, { who }));
       renderedFor = key;
-      renderPast(state);
+      renderPast(shown);
     }
 
-    function renderPast(state) {
+    function renderPast(/** @type {PastState} */ state) {
       const moment = state.selected;
       // A step at or before the moment that this device never answered: a fork would have to run it
       const desktopDomain = resolveDesktopDomain(deps.session);
@@ -312,8 +369,9 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     }
 
     // What this view of the moment could not show, said plainly (Chronolog's LogMoment)
-    function pastNotes(at) {
+    function pastNotes(/** @type {PastView['at'] | undefined} */ at) {
       if (!at) return [];
+      /** @type {[kind: string, text: string][]} */
       const notes = [];
       if (at.final === false) notes.push(['provisional', 'This moment may still change: a change made earlier elsewhere can still arrive.']);
       if (at.pending?.length) notes.push(['pending', `Some changes here were never run on this device, so ${at.pending.length === 1 ? 'one part shows' : 'those parts show'} how things were just before them.`]);
@@ -325,9 +383,9 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     }
 
     // Files then: the drive at that moment, from one tree query; a file's preview reads 16 KiB
-    function filesPanel(state) {
+    function filesPanel(/** @type {PastState} */ state) {
       if (!state.past) {
-        const why = PAST_REFUSED[state.pastError?.code] ?? state.pastError?.message ?? 'The files at this moment are not available.';
+        const why = PAST_REFUSED[/** @type {keyof typeof PAST_REFUSED} */ (state.pastError?.code)] ?? state.pastError?.message ?? 'The files at this moment are not available.';
         return panel({ title: 'Files then', body: [el(doc, 'p', { className: 'tt-note', dataset: { ttFiles: 'unavailable' } }, why)], doc });
       }
       const source = pastSource(state);
@@ -342,29 +400,32 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
         },
       });
       ui.selectFile = browser.select;
-      if (focus.file) void browser.ready.then(() => browser.select(focus.file));
+      // Still wanted once the drive is read: going back to now clears it
+      const wanted = focus.file;
+      if (wanted) void browser.ready.then(() => (focus.file === wanted ? browser.select(wanted) : undefined));
       return panel({ title: 'Files then', body: browser.nodes, doc });
     }
 
     // Windows then: from the past window manager when it can be read, else what each window kept
-    function windowsPanel(state) {
+    function windowsPanel(/** @type {PastState} */ state) {
       const list = el(doc, 'div', {});
       const host = panel({ title: 'Windows then', body: [list], doc });
-      const card = (id, title, lines, screen) => {
+      const card = (/** @type {string} */ id, /** @type {string} */ title, /** @type {string[]} */ lines, /** @type {string | null} */ screen = null) => {
         const node = el(doc, 'div', { className: 'tt-win', dataset: { window: id, highlight: String(focus.window === id) } },
           el(doc, 'strong', {}, title), ...lines.map(line => el(doc, 'span', { className: 'tt-note' }, line)), screen ? el(doc, 'pre', { 'aria-label': 'Screen then' }, screen) : null,
           el(doc, 'div', { className: 'tt-actions' }, button('Copy link', { size: 'sm', onClick: () => void copyLink({ at: state.selected.id, window: id }, title) })));
         return node;
       };
-      const tail = text => (typeof text === 'string' && text ? (text.length > SCREEN_CHARS ? '…' + text.slice(-SCREEN_CHARS) : text) : null);
-      if (state.past) {
+      const tail = (/** @type {unknown} */ text) => (typeof text === 'string' && text ? (text.length > SCREEN_CHARS ? '…' + text.slice(-SCREEN_CHARS) : text) : null);
+      const past = state.past;
+      if (past) {
         list.append(el(doc, 'p', { className: 'tt-note', role: 'status' }, 'Reading the windows…'));
         void (async () => {
-          const wm = await state.past.query('wm', { query: 'wm', arguments: {} }).catch(() => null);
+          const wm = /** @type {Partial<import('./desktop-store.mjs').WmState> | null} */ (await past.query('wm', { query: 'wm', arguments: {} }).catch(() => null));
           const wins = Array.isArray(wm?.list) ? wm.list : Object.values(wm?.windows ?? {});
           const cards = await Promise.all(wins.map(async win => {
             const point = win.points?.at?.(-1);
-            const proc = win.pid ? await state.past.query(win.procTopic, { query: 'get', arguments: { pid: win.pid } }).catch(() => null) : null;
+            const proc = /** @type {import('@chronolog/wasm-os/shapes').ProcRecord | null} */ (win.pid ? await past.query(/** @type {string} */ (win.procTopic), { query: 'get', arguments: { pid: win.pid } }).catch(() => null) : null);
             return card(win.id, win.title || win.appName || win.kind, [point ? 'At: ' + (point.action?.summary || point.label || 'a saved step') : proc ? `Step ${proc.step ?? 0} · ${proc.status ?? ''}` : 'Open'], tail(proc?.stdout));
           }));
           list.replaceChildren(...(cards.length ? cards : [el(doc, 'p', { className: 'tt-note' }, 'No shared windows were open.')]));
@@ -375,10 +436,10 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       const wins = deps.windows();
       const kept = retainedAt(wins, state.selected.atMs ?? 0, { proc: deps.procOf });
       const cards = kept.map(k => {
-        const win = wins.find(w => w.id === k.id);
+        const win = /** @type {DesktopWindow} */ (wins.find(w => w.id === k.id)); // `kept` is one per window of `wins`
         const title = win.title || win.appName || win.kind || 'Window';
         if (k.status === 'point') return card(k.id, title, ['At: ' + (k.point.action?.summary || k.point.label || 'a saved step') + (Number.isFinite(k.point.time) ? ' · ' + new Date(k.point.time).toLocaleTimeString() : ''), 'Its History shows this point in full.']);
-        if (k.status === 'step') return card(k.id, title, [`Step ${k.step.step} · ${new Date(k.step.timeMs).toLocaleTimeString()}`], tail(k.step.stdout));
+        if (k.status === 'step') return card(k.id, title, [`Step ${k.step.step} · ${new Date(/** @type {number} */ (k.step.timeMs)).toLocaleTimeString()}`], tail(k.step.stdout));
         if (k.status === 'later') return card(k.id, title, ['Opened after this moment.']);
         if (k.status === 'not-kept') return card(k.id, title, ['Its history no longer reaches back this far.']);
         return card(k.id, title, ['This window keeps no history of its own.']);
@@ -388,8 +449,9 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     }
 
     // Compare: the moment shown against now; either side opens what it lists
-    function showCompare(state) {
-      const then = { label: 'Then', machine: state.past, open: item => (item.kind === 'file' ? ui.selectFile?.(item.id) : item.kind === 'window' ? ui.highlightWindow?.(item.id) : null) };
+    function showCompare(/** @type {PastState} */ state) {
+      /** @type {Side} */
+      const then = { label: 'Then', machine: /** @type {PastView} */ (state.past), open: item => (item.kind === 'file' ? ui.selectFile?.(item.id) : item.kind === 'window' ? ui.highlightWindow?.(item.id) : null) };
       void compareMachines(then, presentSide(), { title: 'Changed since then' });
     }
 
@@ -400,10 +462,10 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
 
     return {
       showBar, render,
-      renderForks(records) { forksBtn.textContent = records.length ? `Forks (${records.length})` : 'Forks'; },
-      selectFile: null,
-      highlightWindow(id) {
-        for (const node of pastLayer.querySelectorAll('.tt-win')) node.dataset.highlight = String(node.dataset.window === id);
+      renderForks(/** @type {ForkRecord[]} */ records, /** @type {ForkEntry[]} */ _open) { forksBtn.textContent = records.length ? `Forks (${records.length})` : 'Forks'; },
+      selectFile: /** @type {((path: string) => Promise<void>) | null} */ (null),
+      highlightWindow(/** @type {string | null | undefined} */ id) {
+        for (const node of pastLayer.querySelectorAll('.tt-win')) { const card = /** @type {HTMLElement} */ (node); card.dataset.highlight = String(card.dataset.window === id); }
         pastLayer.querySelector(`.tt-win[data-window="${CSS.escape(id ?? '')}"]`)?.scrollIntoView({ block: 'nearest' });
       },
       layer: pastLayer,
@@ -413,14 +475,15 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   // ─────────────────────────────────────────────── machines: files, compare, restore
   // A drive as a list to browse: search, folders that open, a file's start, actions for what is chosen
   /**
-   * @param {any} machine
-   * @param {{ label?: any, missing?: any, actions?: any, current?: (...args: any[]) => any, onSelect?: (...args: any[]) => any }} options
+   * @param {Machine} machine
+   * @param {{ label: string, missing: (path: string) => string, actions: (entry: FileRow) => Node[], current?: () => string | null, onSelect?: (path: string) => unknown }} options
    */
   function filesBrowser(machine, { label, missing, actions, current = () => null, onSelect = () => {} }) {
     const list = el(doc, 'ul', { 'aria-label': label });
     const detail = el(doc, 'div', { role: 'region', 'aria-label': 'Selected file' });
     const filter = el(doc, 'input', { type: 'search', placeholder: 'Find a file', 'aria-label': 'Find a file', className: 'os-input' });
     const expanded = new Set(['/', '/home', '/shared']);
+    /** @type {FileRow[]} */
     let entries = [];
     const draw = () => {
       const q = filter.value.trim().toLowerCase();
@@ -440,7 +503,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       if (!shown.length) list.append(el(doc, 'li', { className: 'tt-note' }, q ? 'No file matches.' : 'The drive is empty.'));
     };
     filter.oninput = draw;
-    async function show(path) {
+    async function show(/** @type {string} */ path) {
       onSelect(path);
       const entry = entries.find(e => e.path === path);
       detail.replaceChildren();
@@ -449,20 +512,23 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       detail.append(el(doc, 'p', {}, el(doc, 'code', {}, path)), row);
       if (entry.kind !== 'file') return;
       try {
-        const res = await machine.query('vfs', { query: 'readRange', arguments: { path, length: PREVIEW_BYTES, encoding: 'utf8' } });
+        const res = /** @type {string | { text?: unknown, size?: number } | null | undefined} */ (await machine.query('vfs', { query: 'readRange', arguments: { path, length: PREVIEW_BYTES, encoding: 'utf8' } }));
         const text = typeof res === 'string' ? res : res?.text;
-        detail.insertBefore(typeof text === 'string' ? el(doc, 'pre', {}, text + ((res?.size ?? 0) > PREVIEW_BYTES ? '\n…' : ''))
+        detail.insertBefore(typeof text === 'string' ? el(doc, 'pre', {}, text + (((typeof res === 'string' ? 0 : res?.size) ?? 0) > PREVIEW_BYTES ? '\n…' : ''))
           : el(doc, 'p', { className: 'tt-note' }, 'This file is stored by reference: it is copied whole.'), row);
-      } catch (error) { detail.insertBefore(el(doc, 'p', { className: 'tt-note' }, 'Could not read it: ' + error.message), row); }
+      } catch (error) { detail.insertBefore(el(doc, 'p', { className: 'tt-note' }, 'Could not read it: ' + failureOf(error).message), row); }
     }
-    async function select(path) {
+    /** @returns {Promise<void>} */
+    async function select(/** @type {string} */ path) {
       await ready;
       for (let p = parentOf(path); p !== '/'; p = parentOf(p)) expanded.add(p);
       draw();
       await show(path);
     }
     list.append(el(doc, 'li', { className: 'tt-note', role: 'status' }, 'Reading the drive…'));
-    const ready = machine.query('vfs', { query: 'tree', arguments: {} }).then(tree => {
+    /** @type {Promise<void>} */
+    const ready = machine.query('vfs', { query: 'tree', arguments: {} }).then(answer => {
+      const tree = /** @type {{ entries?: FileRow[] } | null | undefined} */ (answer);
       entries = (tree?.entries ?? []).filter(e => typeof e?.path === 'string' && e.path !== '/').sort((a, b) => (a.path < b.path ? -1 : 1));
       draw();
     }, error => { list.replaceChildren(el(doc, 'li', { className: 'tt-note' }, 'Could not read the drive: ' + error.message)); });
@@ -470,6 +536,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   }
 
   // The present as a side of a comparison: opening leaves the past first
+  /** @returns {Side} */
   const presentSide = (label = 'Now') => ({
     label, machine: deps.session,
     open: item => {
@@ -478,17 +545,18 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       else if (item.kind === 'window') deps.focusWindow?.(item.id);
     },
   });
-  const forkSide = entry => ({
-    label: entry.label, machine: entry.handle,
+  /** @returns {Side} */
+  const forkSide = (/** @type {ForkEntry} */ entry) => ({
+    label: entry.label, machine: /** @type {ForkHandle} */ (entry.handle), // an entry `make` resolved has its handle
     open: item => (item.kind === 'file' ? showForkFiles(entry, item.id) : null),
     opens: kind => kind === 'file',
   });
-  const pastSource = state => ({ machine: state.past, key: state.selected.id, label: stamp(state.selected.atMs ?? Date.now()), what: 'at that moment' });
+  const pastSource = (/** @type {PastState} */ state) => /** @type {RestoreSource} */ ({ machine: state.past, key: state.selected.id, label: stamp(state.selected.atMs ?? Date.now()), what: 'at that moment' });
   // A fork keeps changing, so each look at it restores under its own operation id
-  const forkSource = entry => ({ machine: entry.handle, key: `${entry.id}.${crypto.randomUUID()}`, label: entry.label, what: 'in ' + entry.label });
+  const forkSource = (/** @type {ForkEntry} */ entry) => /** @type {RestoreSource} */ ({ machine: entry.handle, key: `${entry.id}.${crypto.randomUUID()}`, label: entry.label, what: 'in ' + entry.label });
 
   /** Compare two machines (`{ label, machine, open(item), opens?(kind) }`) in a dialog: what differs, each side openable. */
-  async function compareMachines(left, right, { title = `${left.label} and ${right.label}` } = {}) {
+  async function compareMachines(/** @type {Side} */ left, /** @type {Side} */ right, { title = `${left.label} and ${right.label}` } = {}) {
     const body = el(doc, 'div', { className: 'tt-dialog' }, el(doc, 'p', { className: 'tt-note', role: 'status' }, 'Comparing…'));
     const dialog = openDialog({ title, body: [body], label: 'Compare' });
     dialog.dialog.dataset.compare = `${left.label}|${right.label}`;
@@ -497,7 +565,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       const sections = diffSections(await diffMachines(left.machine, right.machine, { wmTopic: 'wm' }), { left: left.label, right: right.label });
       const summary = diffSummary(sections);
       announce(summary);
-      const sideButton = (side, item) => {
+      const sideButton = (/** @type {string} */ side, /** @type {DiffItem} */ item) => {
         const target = side === 'left' ? left : right;
         if (target.opens && !target.opens(item.kind)) return null;
         if (item.kind === 'process') return null;
@@ -510,12 +578,12 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
           section.more ? el(doc, 'li', { className: 'tt-note' }, `and ${section.more} more`) : null),
       ]));
     } catch (error) {
-      body.replaceChildren(el(doc, 'p', { className: 'tt-note' }, 'Could not compare: ' + error.message));
+      body.replaceChildren(el(doc, 'p', { className: 'tt-note' }, 'Could not compare: ' + failureOf(error).message));
     }
   }
 
   // Restore `path` from a source (a moment, a fork) into the present, in one operation
-  async function restore(source, path, onConflict = 'refuse') {
+  async function restore(/** @type {RestoreSource} */ source, /** @type {string} */ path, /** @type {'refuse' | 'replace' | 'keep-both'} */ onConflict = 'refuse') {
     // A moment with a change this device never ran shows how things were just before it: say so first
     if (onConflict === 'refuse' && source.machine?.at?.pending?.some(p => p.domain === resolveDesktopDomain(deps.session))) {
       const { closed } = openDialog({
@@ -528,26 +596,28 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     const { restoreFromPast, restoreOperationId } = await loadTimeline();
     try {
       // Restore writes to the present on purpose: through the session itself, not the guarded one
-      const result = await restoreFromPast(deps.session, source.machine, path, {
+      const result = await restoreFromPast(osSession(), source.machine, path, {
         onConflict, label: source.label,
         operationId: await restoreOperationId(source.key, path, onConflict),
       });
-      const done = result.operation ? await result.operation.materialized() : { outcome: 'accepted' };
+      const done = /** @type {{ outcome: string, rejectionCode?: string | null }} */ (result.operation ? await /** @type {import('@chronolog/peer-session').LogOperation} */ (result.operation).materialized() : { outcome: 'accepted' });
       if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode === 'vfs:version_conflict'
         ? 'Someone changed it while you restored. Nothing was restored; try again.' : 'The restore was refused: ' + (done.rejectionCode ?? 'unknown reason')), { code: done.rejectionCode });
       const count = result.created.length + result.replaced.length + result.kept.length;
       toast(count ? `Restored ${path}${result.kept.length ? ' beside the newer copy' : ''}` : `${path} is already as it was`, {
         tone: 'ok', ...(timeline?.state.mode === 'past' ? { action: { text: 'Back to now', onClick: () => timeline.backToNow() } } : {}) });
       emit('restored', { path, source: source.key });
-    } catch (error) {
+    } catch (caught) {
+      const error = failureOf(caught);
       if (error?.code !== 'RESTORE_CONFLICT') {
         toast(error?.code === 'RESTORE_NOT_FOUND' ? `${path} is not there ${source.what}.` : error.message, { tone: 'danger' });
         return;
       }
-      const listed = error.paths.slice(0, 8).map(p => el(doc, 'li', {}, el(doc, 'code', {}, p)));
+      const paths = error.paths ?? []; // a RESTORE_CONFLICT lists them
+      const listed = paths.slice(0, 8).map(p => el(doc, 'li', {}, el(doc, 'code', {}, p)));
       const { closed } = openDialog({
         title: 'Newer here now',
-        body: [el(doc, 'p', {}, `${error.paths.length} ${error.paths.length === 1 ? 'path holds' : 'paths hold'} something different now:`), el(doc, 'ul', {}, listed),
+        body: [el(doc, 'p', {}, `${paths.length} ${paths.length === 1 ? 'path holds' : 'paths hold'} something different now:`), el(doc, 'ul', {}, listed),
           el(doc, 'p', { className: 'tt-note' }, 'Keep both puts the copy beside what is there now. Replace writes over it.')],
         actions: [{ text: 'Keep both', variant: 'primary', value: 'keep-both' }, { text: 'Replace', variant: 'danger', value: 'replace' }, { text: 'Cancel', variant: 'ghost', value: 'cancel' }],
       });
@@ -564,7 +634,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     TIME_TRAVEL_NO_ACCESS: 'That moment includes a private part you cannot see.',
     TIME_TRAVEL_UNKNOWN_FACT: 'That moment is not in this computer\'s history.',
   };
-  async function makeFork({ at = null, label = null } = {}) {
+  async function makeFork(/** @type {{ at?: import('./machine-forks.mjs').Moment, label?: string | null }} */ { at = null, label = null } = {}) {
     try {
       const entry = await shelf.make({ at, label: label ?? `Fork ${stamp(Date.now())}` });
       emit('forked', { moment: at?.factId ?? null, fork: entry.id });
@@ -573,27 +643,28 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
         { tone: 'ok', ...(separate ? { action: separate } : {}) });
       return entry;
     } catch (error) {
-      toast(FORK_AT_REFUSED[error.code] ?? 'Could not fork: ' + error.message, { tone: 'danger' });
+      const failure = failureOf(error);
+      toast(FORK_AT_REFUSED[/** @type {keyof typeof FORK_AT_REFUSED} */ (failure.code)] ?? 'Could not fork: ' + failure.message, { tone: 'danger' });
       return null;
     }
   }
 
-  function forkHere(state) {
+  function forkHere(/** @type {PastState} */ state) {
     return makeFork({ at: { factId: state.selected.id }, label: `From ${stamp(state.selected.atMs ?? Date.now())}` });
   }
 
-  async function discardFork(id) {
+  async function discardFork(/** @type {string} */ id) {
     try {
       await submitWm('discardFork', { id }, `fork.discard.${id}`);
       await shelf.discard(id);
       toast('Fork discarded');
-    } catch (error) { toast(error.message, { tone: 'danger' }); }
+    } catch (error) { toast(failureOf(error).message, { tone: 'danger' }); }
   }
 
   // A fork's files, read-only, with Bring to now (a restore from the fork into the present)
-  function showForkFiles(entry, path = null) {
+  function showForkFiles(/** @type {ForkEntry} */ entry, /** @type {string | null} */ path = null) {
     const source = forkSource(entry);
-    const browser = filesBrowser(entry.handle, {
+    const browser = filesBrowser(/** @type {ForkHandle} */ (entry.handle), {
       label: `Files in ${entry.label}`, missing: p => `${p} is not in ${entry.label}.`,
       actions: item => [button(item.kind === 'dir' ? 'Bring this folder to now' : 'Bring this file to now', { variant: 'primary', onClick: () => void restore(source, item.path) }),
         button('Compare with now', { onClick: () => void compareMachines(presentSide('Main'), forkSide(entry)) }),
@@ -605,17 +676,18 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   }
 
   // The Forks dialog: the page's forks, anyone's, and for each its files, Compare, a link and Discard
+  /** @type {{ render: (records: ForkRecord[], open: ForkEntry[]) => void } | null} */
   let forksDialog = null;
   function showForks() {
     const body = el(doc, 'div', { className: 'tt-dialog' });
     const make = button('Fork this computer now', { variant: 'shared', title: 'A copy of the whole computer as it is now, that others can open', onClick: () => void makeFork() });
     make.dataset.action = 'tt-fork-now';
     const dialog = openDialog({ title: 'Forks of this computer', body: [body] });
-    const withOpen = (record, run) => async () => {
+    const withOpen = (/** @type {ForkRecord} */ record, /** @type {(entry: ForkEntry) => unknown} */ run) => async () => {
       try { const entry = await joinFork(record); dialog.close('open'); run(entry); }
-      catch (error) { toast('Could not open the fork: ' + error.message, { tone: 'danger' }); }
+      catch (error) { toast('Could not open the fork: ' + failureOf(error).message, { tone: 'danger' }); }
     };
-    const render = (records, open) => {
+    const render = (/** @type {ForkRecord[]} */ records, /** @type {ForkEntry[]} */ open) => {
       if (!dialog.dialog.open) return;
       const making = open.filter(f => f.status === 'making' && !records.some(r => r.id === f.id));
       const rows = records.map(record => {
@@ -632,7 +704,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
               const [a, b] = await Promise.all([joinFork(other), joinFork(record)]);
               dialog.close('compare');
               void compareMachines(forkSide(a), forkSide(b));
-            } catch (error) { toast('Could not open the forks: ' + error.message, { tone: 'danger' }); }
+            } catch (error) { toast('Could not open the forks: ' + failureOf(error).message, { tone: 'danger' }); }
           } })] : []),
           button('Copy link', { size: 'sm', onClick: () => void copyLink({ fork: record.id }, record.name) }),
           button('Discard', { size: 'sm', variant: 'danger', onClick: () => void discardFork(record.id) }),
@@ -657,7 +729,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
 
   // ─────────────────────────────────────────────── links
   /** Follow a deep link (`parseDeepLink`): its moment, then its window and file in it (or now). */
-  async function follow(link) {
+  async function follow(/** @type {(DeepLink & { invalid?: readonly import('@tendriller/kit/helpers/deep-link').DeepLinkPart[] }) | null | undefined} */ link) {
     if (!link) return null;
     if (!deps) { pending = link; return null; }
     let forkLinked = false;
@@ -702,9 +774,10 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       },
       // A cell opens in its window's app in the present (the page's openCell)
       ...(deps.openCell ? { cell: cell => {
+        const openCell = /** @type {NonNullable<TimeTravelDeps['openCell']>} */ (deps.openCell);
         if (forkLinked) return { status: 'unsupported', message: 'Cells open in the computer now, not in a fork. The fork\'s files are shown.' };
         if (timeline?.state.mode === 'past') return { status: 'not-yet', message: 'The cell opens in the present. Go back to now to see it.' };
-        return deps.openCell(link.window, cell);
+        return openCell(link.window, cell);
       } } : {}),
     });
     syncAddress();
@@ -715,16 +788,16 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
 
   return {
     /** The session every other part of the page writes through. */
-    guard: session => guardSession(session, gate),
+    guard: /** @type {<S extends object>(session: S) => S} */ (session => guardSession(session, gate)),
     get state() { return timeline?.state ?? null; },
     /** Hear `restored`, `forked` and `viewed` (a moment shown). */
     on,
     /** The forks of this computer made in this tab (machine-forks.mjs). */
     forks: shelf,
     /** Compare two of: the present (`'now'`), a recorded fork's id. */
-    async compare(leftId, rightId) {
+    async compare(/** @type {string} */ leftId, /** @type {string} */ rightId) {
       const records = await forkRecords();
-      const side = async id => {
+      const side = async (/** @type {string} */ id) => {
         if (id === 'now') return presentSide('Main');
         const record = records.find(r => r.id === id);
         if (!record) throw Object.assign(Error('That fork was discarded.'), { code: 'FORK_UNKNOWN' });
@@ -742,7 +815,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
      * `windows()`, `procOf(win)`, `focusWindow(id)` → bool, `openFile(path)`, `openCell?(window,
      * cell)`, `hasAccount()` (a separate page needs one), `openForks()` (the separate-page copies).
      */
-    attach(next) {
+    attach(/** @type {TimeTravelDeps} */ next) {
       if (deps) return;
       deps = next;
       ui = mountUi();
@@ -755,6 +828,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
         run: () => timeline?.backToNow() });
       registerRewindStep();
       // New moments join the bar while it is open (one load a second at most); a closed bar reads nothing
+      /** @type {ReturnType<typeof setTimeout> | null} */
       let refresh = null;
       deps.session.onChange?.(() => {
         if (!timeline || doc.getElementById('tt-bar')?.hidden || refresh) return;
@@ -776,9 +850,9 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       },
       act: { label: 'Delete it for me', run: async ctx => { await ctx.runShared?.('rm -rf ~/project && ls ~'); void open(); } },
       // Done on a real restore or fork; on a page that cannot read the past yet, on viewing an earlier moment
-      done: (_ctx, signal) => new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
+      done: (_ctx, signal) => new Promise(/** @param {(value?: unknown) => void} resolve */ resolve => {
         const offs = [on('restored', () => finish()), on('forked', () => finish()),
-          on('viewed', state => { if (state.pastError?.code === 'TIME_TRAVEL_UNAVAILABLE') finish(); })];
+          on('viewed', (/** @type {TimelineState} */ state) => { if (state.pastError?.code === 'TIME_TRAVEL_UNAVAILABLE') finish(); })];
         function finish() { for (const off of offs) off(); resolve(); }
         signal?.addEventListener('abort', finish, { once: true });
       }),

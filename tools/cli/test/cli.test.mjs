@@ -29,22 +29,22 @@ test('public CLI advertises the workspace, one agent program and page-scoped com
   assert.doesNotMatch(result.stdout, /--session|--mode|--tendril|token create|TENDRIL_TOKEN|\bnew \[name\]/);
   // Commands the page log replaced or does not have are plain unknown commands
   for (const command of ['state', 'stream', 'workflow', 'ack', 'rollback', 'new', 'token', 'peer', 'serve', 'checkpoint', 'registry', 'mount', 'builders', 'derive', 'publish', 'publication-history']) {
-    await assert.rejects(run(process.execPath, [cli, command]), (/** @type {any} */ error) => error.code === 64 && /Unknown command/.test(error.stderr));
+    await assert.rejects(run(process.execPath, [cli, command]), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && /Unknown command/.test(error.stderr));
   }
   for (const flag of ['--session', '--mode', '--tendril', '--profile'])
-    await assert.rejects(run(process.execPath, [cli, 'self', flag, 'x']), (/** @type {any} */ error) => error.code === 64 && /does not accept/.test(error.stderr));
+    await assert.rejects(run(process.execPath, [cli, 'self', flag, 'x']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && /does not accept/.test(error.stderr));
 });
 test('genesis settings the page log does not take are unknown flags, and help does not list them', async () => {
   const { stdout } = await run(process.execPath, [cli, '--help']);
   assert.doesNotMatch(stdout, /--admission-schedule|--signal-policy|--fuel|--consensus|--execution-environment|--seals|--authority|--open-read|--open-write|page signals|page agent-grant|page group /);
   for (const flag of ['admission-schedule', 'seals', 'signal-policy', 'fuel', 'consensus', 'execution-environment', 'authority', 'open-read', 'open-write'])
     await assert.rejects(run(process.execPath, [cli, 'page', 'new', 'notes', '--template', 'notes', `--${flag}`, '{}']),
-      (/** @type {any} */ error) => error.code === 64 && error.stderr.includes(`page does not accept --${flag}.`), flag);
+      (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && error.stderr.includes(`page does not accept --${flag}.`), flag);
 });
 test('session waiter help and invalid session IDs point to the working selectors', async () => {
   const { stdout } = await run(process.execPath, [cli, 'session', 'wait', '--help']);
   assert.match(stdout, /session wait \[--page SLUG\] \[--agent-session ID\]/);
-  await assert.rejects(run(process.execPath, [cli, 'session', 'wait', '--session-id', 'test-session']), (/** @type {any} */ error) =>
+  await assert.rejects(run(process.execPath, [cli, 'session', 'wait', '--session-id', 'test-session']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) =>
     error.code === 64 && /Use --agent-session ID.*--page SLUG/.test(error.stderr));
 });
 
@@ -72,7 +72,7 @@ test('feedback, os and source --repo are registered: the executable accepts the 
     ['os', 'presence', 'announce', '--page', 'desktop', '--label', 'Antigravity', '--phase', 'inspecting', '--summary', 'Connected'],
     ['os', 'fs', 'list', '/shared', '--page', 'desktop'],
     ['source', 'status', 'pages/notes', '--repo', 'repo.docs'],
-  ]) await assert.rejects(run(process.execPath, [cli, ...argv], { env, cwd: dir }), (/** @type {any} */ error) => !refusals.test(error.stderr), argv.join(' '));
+  ]) await assert.rejects(run(process.execPath, [cli, ...argv], { env, cwd: dir }), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => !refusals.test(error.stderr), argv.join(' '));
   assert.deepEqual(parseArgs(['os', 'pkg', 'build-nix', '.', '--install', '--page', 'desktop']),
     { cmd: 'os', args: ['pkg', 'build-nix', '.'], flags: { install: true, page: 'desktop' } });
   assert.deepEqual(parseArgs(['os', 'snapshot', '--url', 'https://demo.tendriller.site/']),
@@ -98,22 +98,22 @@ test('feedback, os and source --repo are registered: the executable accepts the 
 });
 
 test('removed ordering commands are not accepted as aliases', async () => {
-  for (const command of ['reapply', 'recovery']) await assert.rejects(run(process.execPath, [cli, command]), (/** @type {any} */ error) => error.code === 64 && /Unknown command/.test(error.stderr));
+  for (const command of ['reapply', 'recovery']) await assert.rejects(run(process.execPath, [cli, command]), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && /Unknown command/.test(error.stderr));
 });
 
 test('CLI deadline remains explicit when cancellation closes an in-flight session', async t => {
   const root = ownedTempDir('tendril-timeout-'), path = join(root, 'session.mjs');
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(path, `export async function attach(){let reject;return {session:{query(){return new Promise((_,r)=>{reject=r})}},detach(){reject(Error('APPLICATION_SESSION_CLOSED'))}}}`);
-  await assert.rejects(run(process.execPath, [runner, '--fixture', path, '--page', 'notes', 'query', 'notes', 'null', '--timeout', '1']), (/** @type {any} */ error) => {
+  await assert.rejects(run(process.execPath, [runner, '--fixture', path, '--page', 'notes', 'query', 'notes', 'null', '--timeout', '1']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => {
     const result = JSON.parse(error.stderr);
     return result.error.code === 'invocation_timeout' && /Invocation timed out/.test(result.error.message);
   });
 });
 
 /**
- * @param {any} t
- * @param {(...args: any[]) => any} [respond]
+ * @param {import('node:test').TestContext} t
+ * @param {(request: import('node:http').IncomingMessage, origin: string) => { status?: number, body?: unknown } | undefined} [respond]
  */
 async function fixture(t, respond = () => undefined) {
   const root = ownedTempDir('tendril-guide-');
@@ -169,7 +169,7 @@ test('readiness reports current mode anonymously', async t => {
   const result = await run(process.execPath, [cli, 'readiness', '--server', origin], { env });
   assert.equal(JSON.parse(result.stdout).creation.available, false);
   assert.deepEqual(calls, [{ path: '/api/readiness', method: 'GET', authorization: undefined }]);
-  await assert.rejects(run(process.execPath, [cli, 'readiness'], { env }), (/** @type {any} */ error) => error.code === 64 && /selected connector service origin/.test(error.stderr));
+  await assert.rejects(run(process.execPath, [cli, 'readiness'], { env }), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && /selected connector service origin/.test(error.stderr));
 });
 
 test('public service discovery is anonymous and rejects unsafe origins without echoing them', async t => {
@@ -185,9 +185,9 @@ test('public service discovery is anonymous and rejects unsafe origins without e
     { path: '/api/service', authorization: undefined, method: 'GET' },
   ]);
   await assert.rejects(run(process.execPath, [cli, 'guide', '--page', 'notes'], { env }),
-    (/** @type {any} */ error) => error.code === 64 && /does not accept --page/.test(error.stderr));
+    (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && /does not accept --page/.test(error.stderr));
   await assert.rejects(run(process.execPath, [cli, 'guide', '--server', 'https://user:secret@example.com'], { env }),
-    (/** @type {any} */ error) => error.code === 64 && !/secret/.test(error.stderr));
+    (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && !/secret/.test(error.stderr));
   assert.equal(calls.length, 2);
 });
 
@@ -216,7 +216,7 @@ test('documented upstream flags reach workspace validation through the real exec
     ['source','merge-upstream','home','--upstream','https://templates.example/','--preview-branch','upgrade-home','--dry-run','--publish-preview'],
     ['source','upstream','home','--set','https://templates.example/','--log-id','a'.repeat(64),'--policy','manual','--check'],
     ['source','propagate','home'],
-  ])await assert.rejects(run(process.execPath,[cli,...args,'--workspace','/nonexistent-upstream-test-workspace']),(/** @type {any} */ error)=>{
+  ])await assert.rejects(run(process.execPath,[cli,...args,'--workspace','/nonexistent-upstream-test-workspace']),(/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error)=>{
     assert.doesNotMatch(error.stderr,/does not accept|needs a value|Invalid arguments/);return true;
   });
 });

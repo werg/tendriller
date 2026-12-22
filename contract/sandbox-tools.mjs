@@ -5,10 +5,64 @@
  * Zero `@chronolog/*` or `node:*` imports — operates purely against the session contract.
  */
 
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxBranchResult} SandboxBranchResult */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxUpdate} SandboxUpdate */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxOutcome} SandboxOutcome */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxDomain} SandboxDomain */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxContent} SandboxContent */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxReader} SandboxReader */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxBranch} SandboxBranch */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxSession} SandboxSession */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxWriter} SandboxWriter */
+/** @typedef {import('./sandbox-tools-types.mjs').DesktopMeta} DesktopMeta */
+/** @typedef {import('./sandbox-tools-types.mjs').DesktopPreviewStatus} DesktopPreviewStatus */
+/** @typedef {import('./sandbox-tools-types.mjs').PackageInstall} PackageInstall */
+/** @typedef {import('./sandbox-tools-types.mjs').DriveStat} DriveStat */
+/** @typedef {import('./sandbox-tools-types.mjs').DriveChunk} DriveChunk */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxCommandResult} SandboxCommandResult */
+/** @typedef {import('./sandbox-tools-types.mjs').DriveCommand} DriveCommand */
+/** @typedef {import('./sandbox-tools-types.mjs').OsTopicState} OsTopicState */
+/** @typedef {import('./sandbox-tools-types.mjs').EnvPackage} EnvPackage */
+/** @typedef {import('./sandbox-tools-types.mjs').OsEnvironment} OsEnvironment */
+/** @typedef {import('./sandbox-tools-types.mjs').EnvLock} EnvLock */
+/** @typedef {import('./sandbox-tools-types.mjs').LogTool} LogTool */
+/** @typedef {import('./sandbox-tools-types.mjs').InvokeLogToolOptions} InvokeLogToolOptions */
+/** @typedef {import('./sandbox-tools-types.mjs').LogToolRun} LogToolRun */
+/** @typedef {import('./sandbox-tools-types.mjs').OsCommandRun} OsCommandRun */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxFile} SandboxFile */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxSourceFiles} SandboxSourceFiles */
+/** @typedef {import('./sandbox-tools-types.mjs').PreparedPublication} PreparedPublication */
+/** @typedef {import('./sandbox-tools-types.mjs').PrepareEntries} PrepareEntries */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxPageBuildOptions} SandboxPageBuildOptions */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxPageBuildHooks} SandboxPageBuildHooks */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxLintReport} SandboxLintReport */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxLintFile} SandboxLintFile */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxBuildReport} SandboxBuildReport */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxBuildResult} SandboxBuildResult */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxEdit} SandboxEdit */
+/** @typedef {import('./sandbox-tools-types.mjs').CodeSymbol} CodeSymbol */
+/** @typedef {import('./sandbox-tools-types.mjs').PageFsOptions} PageFsOptions */
+/** @typedef {import('./sandbox-tools-types.mjs').PageFsResult} PageFsResult */
+/** @typedef {import('./sandbox-tools-types.mjs').ProcRecord} ProcRecord */
+/** @typedef {import('./sandbox-tools-types.mjs').TerminalJournal} TerminalJournal */
+/** @typedef {import('./sandbox-tools-types.mjs').SandboxTopics} SandboxTopics */
+/** @typedef {import('./sandbox-tools-types.mjs').KernelFrame} KernelFrame */
+/** @typedef {import('./sandbox-tools-types.mjs').DesktopPoint} DesktopPoint */
+/** @typedef {import('./sandbox-tools-types.mjs').DesktopWindow} DesktopWindow */
+/** @typedef {import('./sandbox-tools-types.mjs').DesktopPackage} DesktopPackage */
+/** @typedef {import('./sandbox-tools-types.mjs').DesktopState} DesktopState */
+/** @typedef {import('./sandbox-tools-types.mjs').ExcalidrawShape} ExcalidrawShape */
+/** @typedef {import('./sandbox-tools-types.mjs').ExcalidrawElement} ExcalidrawElement */
+
+/** @import { SourceContentRef, SourceQueryAnswers } from './source-types.mjs' */
+
 export const CHRONOLOG_TOOL_FORMAT = 'chronolog-tool/v1';
 export const SANDBOX_BUILD_PROTOCOL = 'tendriller-page-build/v3-wasm';
 export const DEFAULT_SDK_IMPORTMAP_PATH = '/pkg/tendriller-sdk/lib/importmap.json';
 
+const errorText = (/** @type {unknown} */ error) => /** @type {{ message?: string } | null | undefined} */ (error)?.message ?? String(error);
+
+/** @type {Readonly<Record<string, string>>} */
 const PUBLICATION_TYPES = Object.freeze({
   html: 'text/html; charset=utf-8',
   mjs: 'text/javascript',
@@ -22,8 +76,10 @@ const PUBLICATION_TYPES = Object.freeze({
   txt: 'text/plain; charset=utf-8',
 });
 
-export const publicationMediaType = path => PUBLICATION_TYPES[String(path).split('.').at(-1)] ?? 'application/octet-stream';
+/** @param {string} path @returns {string} */
+export const publicationMediaType = path => PUBLICATION_TYPES[String(path).split('.').at(-1) ?? ''] ?? 'application/octet-stream';
 
+/** @param {string} b64 @returns {Uint8Array} */
 export function decodeBase64Bytes(b64) {
   if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64);
   if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(b64, 'base64'));
@@ -33,9 +89,10 @@ export function decodeBase64Bytes(b64) {
   return out;
 }
 
-import { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
+import { DRIVE_FILE_LIST_FORMAT, buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
 export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
 
+/** @param {Uint8Array} bytes @returns {string} */
 export function encodeBase64Bytes(bytes) {
   if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
   if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
@@ -44,6 +101,7 @@ export function encodeBase64Bytes(bytes) {
   return btoa(bin);
 }
 
+/** A guest path (`/mnt/...`) as the drive's own. @param {string} osPath */
 export function toVfsPath(osPath) {
   const norm = String(osPath).replace(/\/+/gu, '/').replace(/\/$/u, '') || '/';
   if (norm === '/mnt') return '/';
@@ -51,17 +109,22 @@ export function toVfsPath(osPath) {
   return norm.startsWith('/') ? norm : `/${norm}`;
 }
 
+/** @param {unknown} arg */
 export function shellQuote(arg) {
   return `'${String(arg).replace(/'/gu, `'\\''`)}'`;
 }
 
-/** Discover every bound topic on `session` that exposes `chronolog-tool/v1`. */
 /**
  * Resolve the target Chronolog domain for sandbox/desktop operations.
  * Supports both unified single-domain Desktop VMs (`'app'`) and legacy two-domain logs (`'os'`).
+ * @param {SandboxTopics | null | undefined} session
+ * @param {string | null} [explicitDomain]
+ * @param {string | null} [topic]
+ * @returns {string}
  */
 export function resolveSandboxDomain(session, explicitDomain = null, topic = null) {
   if (typeof explicitDomain === 'string' && explicitDomain.trim()) return explicitDomain.trim();
+  /** @type {Pick<SandboxSession, 'domainOfTopic' | 'genesis'> | null | undefined} */
   const s = session?.session ?? session;
   const fromTopic = (topic && s?.domainOfTopic?.(topic))
     || s?.domainOfTopic?.('vfs')
@@ -83,10 +146,16 @@ export function resolveSandboxDomain(session, explicitDomain = null, topic = nul
   return 'os';
 }
 
+/**
+ * Discover every bound topic on `session` that exposes `chronolog-tool/v1`.
+ * @param {SandboxTopics & Pick<SandboxReader, 'query'>} session
+ * @returns {Promise<LogTool[]>}
+ */
 export async function discoverLogTools(session) {
   const bindings = session.session?.authority?.latest()?.registers?.bindings
     ?? session.authority?.latest()?.registers?.bindings
     ?? null;
+  /** @type {{ topic: string, domain: string | null }[]} */
   const topics = [];
   if (bindings && typeof bindings.entries === 'function') {
     for (const [topic, binding] of bindings.entries()) {
@@ -100,15 +169,16 @@ export async function discoverLogTools(session) {
 
   const candidateTopics = topics.filter(({ topic }) => !topic.startsWith('$'));
   const described = await Promise.all(candidateTopics.map(async ({ topic, domain }) => {
+    /** @type {Pick<LogTool, 'format'> | null} */
     let desc = null;
     try {
-      const a = await session.query(topic, { query: 'describe' });
-      if (a && typeof a === 'object' && a.format === CHRONOLOG_TOOL_FORMAT) desc = a;
+      const a = /** @type {Partial<LogTool> | null} */ (await session.query(topic, { query: 'describe' }));
+      if (a && typeof a === 'object' && a.format === CHRONOLOG_TOOL_FORMAT) desc = { ...a, format: a.format };
     } catch {}
     if (desc === null) {
       try {
-        const b = await session.query(topic, { query: 'describe', arguments: {} });
-        if (b && typeof b === 'object' && b.format === CHRONOLOG_TOOL_FORMAT) desc = b;
+        const b = /** @type {Partial<LogTool> | null} */ (await session.query(topic, { query: 'describe', arguments: {} }));
+        if (b && typeof b === 'object' && b.format === CHRONOLOG_TOOL_FORMAT) desc = { ...b, format: b.format };
       } catch {}
     }
     if (desc === null) return null;
@@ -118,7 +188,7 @@ export async function discoverLogTools(session) {
       ...desc,
     };
   }));
-  return described.filter(Boolean);
+  return described.filter(tool => tool !== null);
 }
 
 const MUTATING_BINS = new Set([
@@ -127,6 +197,7 @@ const MUTATING_BINS = new Set([
   'dos2unix', 'unix2dos', 'make', 'cmake', 'ninja',
   'cc', 'clang', 'clang++', 'c++', 'gcc', 'g++', 'wcc', 'ld', 'wasm-ld', 'ar', 'ranlib', 'strip', 'objcopy',
 ]);
+/** @type {Readonly<Record<string, ReadonlySet<string>>>} */
 const MUTATING_SUBCMDS = {
   git: new Set(['init', 'clone', 'add', 'rm', 'mv', 'commit', 'checkout', 'switch', 'merge', 'rebase', 'reset', 'cherry-pick', 'revert', 'apply', 'stash', 'tag', 'branch', 'clean', 'config', 'pull', 'fetch']),
   npm: new Set(['install', 'i', 'ci', 'uninstall', 'update', 'init', 'pkg', 'link', 'unlink', 'prune']),
@@ -139,14 +210,9 @@ const MUTATING_SUBCMDS = {
   chronolog: new Set(['pkg', 'preview', 'env']),
 };
 
-/**
- * Conservative static hint for whether a shell command is likely to mutate VFS or staged state.
- * Skipping the speculative `session.simulate()` pass on known-mutating compiler/build commands
- * avoids executing heavy Wasm toolchains (Clang, wcc, make, tendril-build) twice.
- */
 const CHRONOLOG_VIRTUAL_ROOTS = new Set(['src', 'db', 'www', 'proc', 'sys']);
 
-/** Whether `path` targets the unified Chronolog POSIX / Plan 9 namespace (`/src`, `/db`, `/www`, `/proc`, `/sys`). */
+/** Whether `path` targets the unified Chronolog POSIX / Plan 9 namespace (`/src`, `/db`, `/www`, `/proc`, `/sys`). @param {unknown} path */
 export function isChronologVirtualPath(path) {
   const raw = String(path ?? '').trim();
   if (!raw.startsWith('/')) return false;
@@ -159,12 +225,18 @@ const SQL_MUTATING_RE = /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|REPLACE|VAC
 /**
  * Infer Chronolog topics written by a shell command via the unified POSIX / Plan 9 mounts
  * (`/src/...`, `/db/exec`, `/db/<topic>/exec`, writable `sqlite3 /db/<name>.sqlite`, `/sys/topics/<topic>/ctl`).
+ * @param {string | null} [cmd]
+ * @param {readonly unknown[] | null} [argv]
+ * @param {string | null} [cwd]
+ * @param {readonly string[] | null} [availableTopics]
+ * @returns {string[]}
  */
 export function inferChronologWriteTopics(cmd = null, argv = null, cwd = null, availableTopics = null) {
+  /** @type {Set<string>} */
   const found = new Set();
   const text = Array.isArray(argv) ? argv.map(String).join(' ') : String(cmd ?? '');
   const available = Array.isArray(availableTopics) ? new Set(availableTopics) : null;
-  const add = (t) => {
+  const add = (/** @type {string | undefined} */ t) => {
     if (!t) return;
     if (available && !available.has(t)) return;
     found.add(t);
@@ -210,9 +282,17 @@ export function inferChronologWriteTopics(cmd = null, argv = null, cwd = null, a
   return [...found].sort();
 }
 
+/**
+ * Conservative static hint for whether a shell command is likely to mutate VFS or staged state.
+ * Skipping the speculative `session.simulate()` pass on known-mutating compiler/build commands
+ * avoids executing heavy Wasm toolchains (Clang, wcc, make, tendril-build) twice.
+ * @param {string | null} [cmd]
+ * @param {readonly unknown[] | null} [argv]
+ * @returns {boolean}
+ */
 export function likelyMutatingShellCommand(cmd = null, argv = null) {
   if (Array.isArray(argv) && argv.length > 0) {
-    const bin = String(argv[0]).split('/').at(-1);
+    const bin = String(argv[0]).split('/').at(-1) ?? '';
     if (MUTATING_BINS.has(bin)) return true;
     if (bin === 'sqlite3' && SQL_MUTATING_RE.test(argv.slice(1).map(String).join(' '))) return true;
     if (bin === 'sed' && argv.some(a => a === '-i' || String(a).startsWith('-i'))) return true;
@@ -230,7 +310,7 @@ export function likelyMutatingShellCommand(cmd = null, argv = null) {
     let idx = 0;
     while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[idx])) idx++;
     if (idx >= tokens.length) continue;
-    const bin = tokens[idx].split('/').at(-1);
+    const bin = tokens[idx].split('/').at(-1) ?? '';
     if (MUTATING_BINS.has(bin)) return true;
     if (bin === 'sqlite3' && SQL_MUTATING_RE.test(seg)) return true;
     if (bin === 'sed' && tokens.slice(idx + 1).some(a => a === '-i' || a.startsWith('-i'))) return true;
@@ -240,11 +320,20 @@ export function likelyMutatingShellCommand(cmd = null, argv = null) {
   return false;
 }
 
+/** Why a submission was refused: the update that failed says it, those rolled back with it do not. @param {readonly SandboxOutcome[] | null | undefined} outcomes */
+export function refusalReason(outcomes) {
+  const refused = outcomes?.filter(o => o.outcome !== 'accepted') ?? [];
+  return (refused.find(o => o.reason !== 'ATOMIC_FACT_ROLLED_BACK' && o.reason !== 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE') ?? refused[0])?.reason;
+}
+
 /**
  * Invoke any `chronolog-tool/v1` topic (`os/<name>`, `procs`, `proc/<id>`, `vm/<name>`).
  * Defaults to `preview: true` on an isolated ephemeral `session.branch({ domain })`.
+ * @param {SandboxSession} session
+ * @param {InvokeLogToolOptions} options
+ * @returns {Promise<LogToolRun>}
  */
-export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: any, command?: string, cmd?: any, argv?: any, cwd?: any, stdin?: any, input?: any, writes?: any, drive?: string, preview?: boolean, ephemeral?: string, attest?: any, operationId?: string }} */ {
+export async function invokeLogTool(session, {
   topic,
   domain = null,
   command = 'run',
@@ -259,7 +348,7 @@ export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: 
   ephemeral = 'auto',
   attest = undefined,
   operationId = undefined,
-} = {}) {
+}) {
   const resolvedDomain = resolveSandboxDomain(session, domain, topic);
   const isOs = topic.startsWith('os/');
   const isVm = topic.startsWith('vm/');
@@ -273,6 +362,7 @@ export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: 
     : [];
   const effectiveWrites = [...new Set([...writes, ...inferredWrites])];
 
+  /** @type {Readonly<Record<string, unknown>>} */
   let payload;
   if (isOsOrVm && command === 'run' && input === undefined) {
     payload = {
@@ -304,7 +394,7 @@ export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: 
     const branch = await session.branch({ domain: resolvedDomain });
     try {
       const res = await branch.submit({ operationId: opId, updates });
-      const topicState = res.states?.[topic] ?? await branch.query(topic, null).catch(() => null);
+      const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await branch.query(topic, null).catch(() => null));
       const latestResult = Array.isArray(topicState?.results)
         ? topicState.results[topicState.results.length - 1]?.result ?? null
         : null;
@@ -327,9 +417,9 @@ export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: 
     ephemeral === 'always' ||
     ((ephemeral === 'auto' || ephemeral === 'smart') && !likelyMutatingShellCommand(cmd, argv))
   );
-  if (shouldTryEphemeral) {
+  if (shouldTryEphemeral && session.simulate) {
     const sim = await session.simulate({ updates });
-    const topicState = sim.states?.[topic];
+    const topicState = /** @type {OsTopicState | null | undefined} */ (sim.states?.[topic]);
     const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
     const modified = allAccepted && (
       (Array.isArray(topicState?.driveOutput?.commands) && topicState.driveOutput.commands.length > 0) ||
@@ -344,11 +434,7 @@ export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: 
         ephemeral: true,
         modified: false,
         accepted: allAccepted,
-        rejectionCode: allAccepted ? null : (
-          sim.outcomes?.find(o => o.outcome !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK' && o.reason !== 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE')?.reason
-          ?? sim.outcomes?.find(o => o.outcome !== 'accepted')?.reason
-          ?? 'refused'
-        ),
+        rejectionCode: allAccepted ? null : refusalReason(sim.outcomes) ?? 'refused',
         topic,
         operationId: opId,
         result: allAccepted ? latestResult : null,
@@ -370,7 +456,7 @@ export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: 
   }
   let result = null;
   if (isOsOrVm && command === 'run') {
-    const found = await session.query(topic, { query: 'result', operationId: opId }).catch(() => null);
+    const found = /** @type {{ result?: SandboxCommandResult | null } | null} */ (await session.query(topic, { query: 'result', operationId: opId }).catch(() => null));
     result = found?.result ?? null;
   }
   return {
@@ -389,6 +475,9 @@ export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: 
  * Resolve the active `os/<name>` Chronolog OS topic on `session`.
  * Checks explicit topic first, then authority bindings, then `discoverLogTools(session)`.
  * Returns `null` when no OS topic is bound (unlike `resolveOsTopic`, which throws).
+ * @param {SandboxTopics & Pick<SandboxReader, 'query'>} session
+ * @param {string | null} [explicitTopic]
+ * @returns {Promise<string | null>}
  */
 export async function findOsTopic(session, explicitTopic = null) {
   if (typeof explicitTopic === 'string' && explicitTopic.trim()) return explicitTopic.trim();
@@ -405,6 +494,7 @@ export async function findOsTopic(session, explicitTopic = null) {
   return osTool?.topic ?? null;
 }
 
+/** @param {SandboxTopics & Pick<SandboxReader, 'query'>} session @param {string | null} [topic] */
 async function resolveOsTopic(session, topic) {
   const found = await findOsTopic(session, topic);
   if (!found) {
@@ -413,7 +503,13 @@ async function resolveOsTopic(session, topic) {
   return found;
 }
 
-export async function execOsCmd(target, /** @type {{ topic?: any, domain?: any, drive?: string, cmd?: string, argv?: any[], isBranch?: boolean, applyDrive?: boolean }} */ { topic, domain, drive, cmd, argv, isBranch, applyDrive = true }) {
+/**
+ * Run one command on an OS topic, keeping the drive writes it staged. With `isBranch` the target is a branch.
+ * @param {SandboxSession | SandboxBranch} target
+ * @param {{ topic: string, domain?: string, drive?: string, cmd?: string, argv?: readonly unknown[], isBranch?: boolean, applyDrive?: boolean }} options
+ * @returns {Promise<OsCommandRun>}
+ */
+export async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBranch, applyDrive = true }) {
   const opId = `build.${globalThis.crypto.randomUUID()}`;
   const commandInput = Array.isArray(argv) ? { argv: argv.map(String) } : { cmd };
   const updates = [
@@ -421,10 +517,10 @@ export async function execOsCmd(target, /** @type {{ topic?: any, domain?: any, 
     ...(applyDrive && drive ? [{ topic: drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }] : []),
   ];
   if (isBranch) {
-    const res = await target.submit({ operationId: opId, updates });
-    const topicState = res.states?.[topic] ?? await target.query(topic, null).catch(() => null);
+    const res = await /** @type {SandboxBranch} */ (target).submit({ operationId: opId, updates });
+    const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await target.query(topic, null).catch(() => null));
     const result = Array.isArray(topicState?.results) ? topicState.results[topicState.results.length - 1]?.result ?? null : null;
-    const rejectionCode = res.accepted ? null : (res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'refused');
+    const rejectionCode = res.accepted ? null : (refusalReason(res.outcomes) ?? 'refused');
     return {
       accepted: res.accepted,
       rejectionCode,
@@ -432,13 +528,14 @@ export async function execOsCmd(target, /** @type {{ topic?: any, domain?: any, 
       driveCommands: Array.isArray(topicState?.driveOutput?.commands) ? topicState.driveOutput.commands : [],
     };
   }
-  const op = await target.submit({ domain, operationId: opId, attest: true, updates });
+  const session = /** @type {SandboxSession} */ (target);
+  const op = await session.submit({ domain, operationId: opId, attest: true, updates });
   const done = await op.materialized();
-  if (typeof target.sync === 'function') await target.sync();
-  const [found, topicState] = await Promise.all([
-    target.query(topic, { query: 'result', operationId: opId }).catch(() => null),
-    target.query(topic, null).catch(() => null),
-  ]);
+  if (typeof session.sync === 'function') await session.sync();
+  const [found, topicState] = /** @type {[{ result?: SandboxCommandResult | null } | null, OsTopicState | null]} */ (await Promise.all([
+    session.query(topic, { query: 'result', operationId: opId }).catch(() => null),
+    session.query(topic, null).catch(() => null),
+  ]));
   return {
     accepted: done.outcome === 'accepted',
     rejectionCode: done.rejectionCode ?? null,
@@ -447,22 +544,29 @@ export async function execOsCmd(target, /** @type {{ topic?: any, domain?: any, 
   };
 }
 
+/**
+ * Write a build's source files under its page folder.
+ * @param {SandboxSession | SandboxBranch} target
+ * @param {{ domain: string, drive: string, pageDir: string, sourceFiles: SandboxSourceFiles, isBranch: boolean, blobHost?: SandboxReader | null }} options
+ */
 async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, isBranch, blobHost = null }) {
   const baseVfs = toVfsPath(pageDir);
-  const refusedStage = reason => Object.assign(new Error(`The source files could not be written to the page drive (${reason ?? 'refused'}).`), { code: 'sandbox_stage_refused', reason: reason ?? 'refused' });
+  const refusedStage = (/** @type {string | null | undefined} */ reason) => Object.assign(new Error(`The source files could not be written to the page drive (${reason ?? 'refused'}).`), { code: 'sandbox_stage_refused', reason: reason ?? 'refused' });
+  /** @param {readonly SandboxUpdate[]} updates @param {readonly string[] | null} [content] */
   const flush = async (updates, content = null) => {
     if (updates.length === 0) return;
     const opId = `stage.${globalThis.crypto.randomUUID()}`;
     if (isBranch) {
-      const res = await target.submit({ operationId: opId, ...(content?.length ? { content } : {}), updates });
-      if (!res?.accepted) throw refusedStage(res?.rejectionCode ?? res?.outcomes?.find?.(o => o.outcome !== 'accepted' && o.status !== 'accepted')?.reason);
+      const res = await /** @type {SandboxBranch} */ (target).submit({ operationId: opId, ...(content?.length ? { content } : {}), updates });
+      if (!res?.accepted) throw refusedStage(refusalReason(res?.outcomes));
     } else {
-      const op = await target.submit({ domain, operationId: opId, attest: true, ...(content?.length ? { content } : {}), updates });
+      const op = await /** @type {SandboxSession} */ (target).submit({ domain, operationId: opId, attest: true, ...(content?.length ? { content } : {}), updates });
       const done = await op.materialized();
-      if (done?.outcome !== 'accepted') throw refusedStage(done?.rejectionCode ?? done?.reason);
+      if (done?.outcome !== 'accepted') throw refusedStage(done?.rejectionCode);
     }
   };
 
+  /** @type {import('./vfs-write-tree.mjs').VfsWriteEntry[]} */
   let remainingEntries = Object.entries(sourceFiles).map(([rel, content]) => {
     const cleanRel = String(rel).replace(/^\/+/u, '');
     const fullVfs = baseVfs === '/' ? `/${cleanRel}` : `${baseVfs}/${cleanRel}`;
@@ -472,8 +576,8 @@ async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, i
   // Fast CAS path for bulk staging and large individual files (>= 24 KiB).
   const putBlob = await resolveVfsBlobUploader(blobHost ?? target, { domain });
   if (putBlob) {
-    const checkDirExists = async dirPath => {
-      const st = await target.query(drive, { query: 'stat', arguments: { path: dirPath } }).catch(() => null);
+    const checkDirExists = async (/** @type {string} */ dirPath) => {
+      const st = /** @type {DriveStat | null} */ (await target.query(drive, { query: 'stat', arguments: { path: dirPath } }).catch(() => null));
       return Boolean(st);
     };
     const { facts, inlineEntries } = await buildVfsCasWriteFacts(remainingEntries, {
@@ -487,14 +591,19 @@ async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, i
     remainingEntries = inlineEntries;
   }
 
+  const synced = async () => {
+    if (!isBranch && 'sync' in target && typeof target.sync === 'function') await target.sync();
+  };
   if (remainingEntries.length === 0) {
-    if (!isBranch && typeof target.sync === 'function') await target.sync();
+    await synced();
     return;
   }
 
+  /** @type {Set<string>} */
   const dirs = new Set();
+  /** @type {{ bytes: number, update: SandboxUpdate }[]} */
   const pending = [];
-  const addParents = vfsPath => {
+  const addParents = (/** @type {string} */ vfsPath) => {
     const parts = vfsPath.split('/').filter(Boolean);
     for (let i = 1; i < parts.length; i++) {
       const dir = '/' + parts.slice(0, i).join('/');
@@ -519,15 +628,15 @@ async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, i
   for (const entry of remainingEntries) {
     const fullVfs = entry.path;
     addParents(fullVfs);
-    const args = entry.bytes !== undefined
-      ? { path: fullVfs, base64: encodeBase64Bytes(entry.bytes), parents: true }
-      : { path: fullVfs, text: entry.text, parents: true };
+    const body = entry.bytes !== undefined ? { base64: encodeBase64Bytes(entry.bytes) } : { text: entry.text ?? '' };
+    const args = { path: fullVfs, ...body, parents: true };
     pending.push({
-      bytes: fullVfs.length + (args.base64 ? args.base64.length : args.text.length) + 64,
+      bytes: fullVfs.length + (body.base64 ?? body.text ?? '').length + 64,
       update: { topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: args } },
     });
   }
   if (pending.length === 0) return;
+  /** @type {SandboxUpdate[]} */
   let batch = [];
   let batchBytes = 0;
   for (const item of pending) {
@@ -540,9 +649,14 @@ async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, i
     batchBytes += item.bytes;
   }
   await flush(batch);
-  if (!isBranch && typeof target.sync === 'function') await target.sync();
+  await synced();
 }
 
+/**
+ * A source file's symbols, from the builder's AST.
+ * @param {SandboxSession} session
+ * @param {{ topic?: string, domain?: string | null, path: string }} options
+ */
 export async function inspectPageAstOnSandbox(session, { topic = undefined, domain = null, path }) {
   if (typeof path !== 'string' || !path.trim()) {
     throw Object.assign(new Error('inspectPageAst requires a VFS path (e.g. /mnt/page.tsx).'), { code: 'invalid_arguments' });
@@ -557,15 +671,17 @@ export async function inspectPageAstOnSandbox(session, { topic = undefined, doma
   if (!run.accepted || run.result?.exitCode !== 0) {
     return { ok: false, topic: osTopic, path, exitCode: run.result?.exitCode ?? 1, stderr: run.result?.stderr ?? '' };
   }
-  return { ok: true, topic: osTopic, path, ast: JSON.parse(run.result.stdout) };
+  return { ok: true, topic: osTopic, path, ast: /** @type {unknown} */ (JSON.parse(run.result.stdout ?? '')) };
 }
 
+/** @param {unknown} rawLint @returns {SandboxLintReport | null} */
 function normalizeLintReport(rawLint) {
   if (!rawLint || typeof rawLint !== 'object') return null;
-  const files = Array.isArray(rawLint.files) ? rawLint.files : [];
+  const lint = /** @type {SandboxLintReport} */ (rawLint);
+  const files = Array.isArray(lint.files) ? lint.files : [];
   const builtins = [...new Set(files.flatMap(f => Array.isArray(f.builtins) ? f.builtins : []))].sort();
   const diagnostics = files.flatMap(f => Array.isArray(f.violations) ? f.violations.map(v => ({ path: f.path, ...v })) : []);
-  return { ...rawLint, builtins, diagnostics };
+  return { ...lint, builtins, diagnostics };
 }
 
 /**
@@ -577,6 +693,10 @@ function normalizeLintReport(rawLint) {
  * - Uses `--incremental` on persistent builds so unchanged files are reused without re-parsing or VFS churn.
  * - In `preview: true` mode, skips `vfs.applyFrom` completely and reads emitted bytes straight from
  *   `os/<name>` `driveOutput.commands` (zero VFS fold fuel and zero per-file VFS readback RPCs).
+ * @param {SandboxSession | SandboxBranch} session on a branch, a preview builds on it
+ * @param {SandboxPageBuildOptions} options
+ * @param {SandboxPageBuildHooks} hooks
+ * @returns {Promise<SandboxBuildResult>}
  */
 export async function runSandboxPageBuild(session, {
   topic = undefined,
@@ -591,11 +711,14 @@ export async function runSandboxPageBuild(session, {
   incremental = undefined,
   preview = true,
   sourceFiles = null,
-} = {}, /** @type {{ prepareEntries?: any, persistCas?: any, readBranchRefs?: any }} */ { prepareEntries, persistCas = null, readBranchRefs = null } = {}) {
+} = {}, { prepareEntries, persistCas = null, readBranchRefs = null }) {
   const started = Date.now();
   const osTopic = await resolveOsTopic(session, topic);
   const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
-  const target = preview ? await session.branch({ domain: resolvedDomain }) : session;
+  // A branch cannot branch again: a preview given one builds on it, and leaves it open
+  const ownsBranch = preview && 'branch' in session;
+  const branch = ownsBranch ? await session.branch({ domain: resolvedDomain }) : preview ? /** @type {SandboxBranch} */ (session) : null;
+  const target = branch ?? session;
   try {
     if (sourceFiles && typeof sourceFiles === 'object' && Object.keys(sourceFiles).length > 0) {
       await stageSourceFiles(target, { domain: resolvedDomain, drive, pageDir, sourceFiles, isBranch: preview, blobHost: session });
@@ -628,12 +751,13 @@ export async function runSandboxPageBuild(session, {
         if (String(probe.result?.stdout ?? '').trim() === 'yes') domainOsPath = `${cleanPageDir}/domain.mjs`;
       } else {
         const domainVfs = toVfsPath(`${cleanPageDir}/domain.mjs`);
-        const domainStat = await target.query(drive, { query: 'stat', arguments: { path: domainVfs } }).catch(() => null);
+        const domainStat = /** @type {DriveStat | null} */ (await target.query(drive, { query: 'stat', arguments: { path: domainVfs } }).catch(() => null));
         if (domainStat) domainOsPath = `${cleanPageDir}/domain.mjs`;
       }
     }
 
     if (lintOnly) {
+      /** @type {SandboxLintReport | null} */
       let lintResult = null;
       if (domainOsPath) {
         const lintRun = await execOsCmd(target, {
@@ -679,13 +803,13 @@ export async function runSandboxPageBuild(session, {
       useDirectArgv = true;
     } else if (importmapPath.startsWith('/pkg/')) {
       const pkgName = importmapPath.slice(5).split('/')[0];
-      const osEnv = await target.query(osTopic, { query: 'environment' }).catch(() => null);
+      const osEnv = /** @type {OsEnvironment | null} */ (await target.query(osTopic, { query: 'environment' }).catch(() => null));
       if (osEnv?.packages && Object.hasOwn(osEnv.packages, pkgName)) {
         hasImportmap = true;
         useDirectArgv = true;
       }
     } else if (importmapPath.startsWith('/mnt/')) {
-      const st = await target.query(drive, { query: 'stat', arguments: { path: toVfsPath(importmapPath) } }).catch(() => null);
+      const st = /** @type {DriveStat | null} */ (await target.query(drive, { query: 'stat', arguments: { path: toVfsPath(importmapPath) } }).catch(() => null));
       hasImportmap = Boolean(st && st.kind === 'file');
       useDirectArgv = true;
     }
@@ -696,7 +820,7 @@ export async function runSandboxPageBuild(session, {
     if (domainOsPath) argv.push('--lint', domainOsPath);
     if (useDirectArgv && hasImportmap && importmapPath) argv.push('--importmap', importmapPath);
 
-    const canSkipBranchVfsApply = Boolean(preview && typeof readBranchRefs === 'function' && typeof target.exportCas === 'function');
+    const canSkipBranchVfsApply = Boolean(typeof readBranchRefs === 'function' && typeof branch?.exportCas === 'function');
     const buildRun = useDirectArgv
       ? await execOsCmd(target, {
           topic: osTopic,
@@ -715,6 +839,7 @@ export async function runSandboxPageBuild(session, {
           applyDrive: !canSkipBranchVfsApply,
         });
 
+    /** @type {SandboxBuildReport | null} */
     let report = null;
     try { report = JSON.parse(buildRun.result?.stdout ?? 'null'); } catch {}
     let lintResult = report?.lint ? normalizeLintReport(report.lint) : null;
@@ -766,13 +891,16 @@ export async function runSandboxPageBuild(session, {
 
     const vfsOutBase = toVfsPath(outDir);
     const outPrefix = vfsOutBase === '/' ? '/' : `${vfsOutBase}/`;
-    const relPaths = Object.keys(report.files ?? {}).sort();
+    const relPaths = Object.keys(report?.files ?? {}).sort();
 
     // Fast path: index files written directly by this build's `driveOutput.commands` (both per-file
     // `writeFile` and bulk Merkle `writeTree`) so we avoid redundant VFS `stat` + `readRange` roundtrips
     // (and in `preview: true`, skip `vfs.applyFrom` altogether!).
+    /** @type {Map<string, NonNullable<DriveCommand['arguments']>>} */
     const emittedWrites = new Map();
+    /** @type {string[]} */
     const blobHashes = [];
+    /** @type {{ prefix: string, hash: string }[]} */
     const treeRefs = [];
     for (const cmd of buildRun.driveCommands ?? []) {
       if (cmd?.command === 'writeFile' && typeof cmd.arguments?.path === 'string' && cmd.arguments.path.startsWith(outPrefix)) {
@@ -791,11 +919,13 @@ export async function runSandboxPageBuild(session, {
       }
     }
     const unpacked = (typeof readBranchRefs === 'function' && (blobHashes.length > 0 || treeRefs.length > 0))
-      ? await readBranchRefs(preview ? target : null, { blobHashes: [...new Set(blobHashes)], treeRefs }).catch(() => null)
+      ? await readBranchRefs(branch, { blobHashes: [...new Set(blobHashes)], treeRefs }).catch(() => null)
       : null;
 
     const contentApi = target.content ?? session.content;
+    /** @type {SandboxFile[]} */
     const entries = new Array(relPaths.length);
+    /** @type {{ i: number, relPath: string, written: DriveCommand['arguments'] }[]} */
     const missing = [];
     for (let i = 0; i < relPaths.length; i++) {
       const relPath = relPaths[i];
@@ -820,10 +950,11 @@ export async function runSandboxPageBuild(session, {
 
     if (missing.length > 0) {
       // Batch-stat reused incremental outputs on one consistent readView when available.
+      /** @type {Map<number, DriveStat>} */
       const statsByIdx = new Map();
       const needStat = missing.filter(m => !m.written?.casRef && !m.written?.ref);
-      if (needStat.length > 1 && typeof target.readView === 'function') {
-        const view = await target.readView().catch(() => null);
+      if (needStat.length > 1 && !branch && 'readView' in session && typeof session.readView === 'function') {
+        const view = await session.readView().catch(() => null);
         if (view) {
           try {
             if (typeof view.queryMany === 'function') {
@@ -835,7 +966,8 @@ export async function runSandboxPageBuild(session, {
                 }))).catch(() => null);
                 if (Array.isArray(res) && res.length === slice.length) {
                   for (let k = 0; k < slice.length; k++) {
-                    if (res[k]?.ok && res[k].value) statsByIdx.set(slice[k].i, res[k].value);
+                    const read = res[k];
+                    if (read?.ok && read.value) statsByIdx.set(slice[k].i, /** @type {DriveStat} */ (read.value));
                   }
                 }
               }
@@ -852,6 +984,7 @@ export async function runSandboxPageBuild(session, {
       await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, missing.length) }, async () => {
         while (nextIdx < missing.length) {
           const { i, relPath, written } = missing[nextIdx++];
+          /** @type {Uint8Array | null} */
           let bytes = null;
           const directRef = written?.casRef ?? written?.ref;
           const st = statsByIdx.get(i) ?? null;
@@ -864,7 +997,7 @@ export async function runSandboxPageBuild(session, {
           if (!bytes) {
             const vfsPath = vfsOutBase === '/' ? `/${relPath}` : `${vfsOutBase}/${relPath}`;
             bytes = await readVfsBinary(target, drive, vfsPath, contentApi).catch(err => {
-              throw Object.assign(new Error(`Missing built output file in VFS: ${vfsPath} (${err?.message ?? err})`), { code: 'sandbox_build_output_missing', cause: err });
+              throw Object.assign(new Error(`Missing built output file in VFS: ${vfsPath} (${errorText(err)})`), { code: 'sandbox_build_output_missing', cause: err });
             });
           }
           entries[i] = { path: relPath, bytes, type: publicationMediaType(relPath) };
@@ -883,19 +1016,35 @@ export async function runSandboxPageBuild(session, {
       outDir,
       preview,
       buildMs: Date.now() - started,
-      totalBytes: report.totalBytes,
-      entry: report.entry ?? 'index.html',
-      html: report.html ?? 'index.html',
+      totalBytes: report?.totalBytes,
+      entry: report?.entry ?? 'index.html',
+      html: report?.html ?? 'index.html',
       treeRoot: pub.treeRoot,
       files: pub.files,
       assets: pub.assets,
       entries,
-      report,
+      report: report ?? undefined,
       lint: lintResult,
     };
   } finally {
-    if (preview && typeof target.close === 'function') await target.close();
+    if (ownsBranch && typeof branch?.close === 'function') await branch.close();
   }
+}
+
+/**
+ * The files a `writeTree` writes, from its `chronolog-file-list/v1` blob; null when it cannot be read.
+ * @param {string | undefined} tree
+ * @param {((hash: string) => Promise<Uint8Array | null>) | null} readBlob
+ * @returns {Promise<{ path: string, ref: string, size: number }[] | null>}
+ */
+async function readDriveFileList(tree, readBlob) {
+  if (!readBlob || typeof tree !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(tree)) return null;
+  try {
+    const bytes = await readBlob(tree.slice('cas:sha256-'.length));
+    const list = /** @type {{ format?: string, files?: [string, string, number][] } | null} */ (bytes && JSON.parse(UTF8_DECODER.decode(bytes)));
+    if (list?.format !== DRIVE_FILE_LIST_FORMAT || !Array.isArray(list.files)) return null;
+    return list.files.map(([path, ref, size]) => ({ path, ref, size }));
+  } catch { return null; }
 }
 
 /**
@@ -904,6 +1053,9 @@ export async function runSandboxPageBuild(session, {
  * Caches output bytes across consecutive edits so incremental rebuilds skip re-reading
  * unchanged files from VFS/CAS and return exact `{ changedCss, changedModules, removedFiles }`
  * patches ready for `postHmrPatch()` (sub-100ms edit-to-paint in Live Preview!).
+ * @param {SandboxSession} session
+ * @param {Pick<SandboxPageBuildOptions, 'topic' | 'domain' | 'drive' | 'pageDir' | 'outDir' | 'importmapPath' | 'minify'>} [options]
+ * @param {Partial<Pick<SandboxPageBuildHooks, 'prepareEntries'>>} [callbacks]
  */
 export function createIncrementalHmrSession(session, {
   topic = undefined,
@@ -914,10 +1066,12 @@ export function createIncrementalHmrSession(session, {
   importmapPath = DEFAULT_SDK_IMPORTMAP_PATH,
   minify = false,
 } = {}, callbacks = {}) {
+  /** @type {Map<string, SandboxFile>} */
   const cachedEntries = new Map(); // relPath -> { bytes, type, size }
   let buildSeq = 0;
 
   return {
+    /** @param {{ sourceFiles?: SandboxSourceFiles | null }} [options] */
     async rebuild({ sourceFiles = null } = {}) {
       const started = Date.now();
       const osTopic = await resolveOsTopic(session, topic);
@@ -932,7 +1086,7 @@ export function createIncrementalHmrSession(session, {
       if (minify) argv.push('--minify');
       if (importmapPath && importmapPath.startsWith('/pkg/')) {
         const pkgName = importmapPath.slice(5).split('/')[0];
-        const osEnv = await session.query(osTopic, { query: 'environment' }).catch(() => null);
+        const osEnv = /** @type {OsEnvironment | null} */ (await session.query(osTopic, { query: 'environment' }).catch(() => null));
         if (osEnv?.packages && Object.hasOwn(osEnv.packages, pkgName)) {
           argv.push('--importmap', importmapPath);
         }
@@ -947,6 +1101,7 @@ export function createIncrementalHmrSession(session, {
         applyDrive: true,
       });
 
+      /** @type {SandboxBuildReport | null} */
       let report = null;
       try { report = JSON.parse(buildRun.result?.stdout ?? 'null'); } catch {}
       if (!buildRun.accepted || buildRun.result?.exitCode !== 0 || report?.ok === false) {
@@ -961,7 +1116,7 @@ export function createIncrementalHmrSession(session, {
 
       const vfsOutBase = toVfsPath(outDir);
       const outPrefix = vfsOutBase === '/' ? '/' : `${vfsOutBase}/`;
-      const relPaths = Object.keys(report.files ?? {}).sort();
+      const relPaths = Object.keys(report?.files ?? {}).sort();
       const relSet = new Set(relPaths);
       const removedFiles = [];
       for (const prev of [...cachedEntries.keys()]) {
@@ -972,23 +1127,55 @@ export function createIncrementalHmrSession(session, {
       }
 
       // Only read files that were actually emitted by this incremental build or missing from warm cache!
+      /** @type {Map<string, NonNullable<DriveCommand['arguments']>>} */
       const emittedWrites = new Map();
+      /** Which of them a `writeTree` wrote: it writes a whole tree, unchanged files too. @type {Set<string>} */
+      const treeWrites = new Set();
+      const readBlob = await resolveVfsBlobReader(session);
       for (const cmd of buildRun.driveCommands ?? []) {
-        if (cmd?.command === 'writeFile' && typeof cmd.arguments?.path === 'string' && cmd.arguments.path.startsWith(outPrefix)) {
-          emittedWrites.set(cmd.arguments.path.slice(outPrefix.length), cmd.arguments);
+        const args = cmd?.arguments;
+        if (cmd?.command === 'move' && typeof args?.to === 'string') {
+          // The command names no content: a moved file, or each below a moved folder, is read from the drive
+          for (const relPath of relPaths) {
+            const full = outPrefix + relPath;
+            if (full !== args.to && !full.startsWith(`${args.to}/`)) continue;
+            emittedWrites.set(relPath, { path: full });
+            treeWrites.delete(relPath);
+          }
+        }
+        if (typeof args?.path !== 'string') continue;
+        if (cmd.command === 'writeFile' && args.path.startsWith(outPrefix)) {
+          emittedWrites.set(args.path.slice(outPrefix.length), args);
+          treeWrites.delete(args.path.slice(outPrefix.length));
+        } else if (cmd.command === 'writeTree') {
+          const base = args.path === '/' ? '/' : `${args.path.replace(/\/+$/u, '')}/`;
+          if (!base.startsWith(outPrefix) && !outPrefix.startsWith(base)) continue;
+          const listed = await readDriveFileList(args.tree, readBlob);
+          // A list that cannot be read may have written any file below its path
+          const written = listed ?? relPaths.map(p => outPrefix + p).filter(p => p.startsWith(base)).map(p => ({ path: p.slice(base.length) }));
+          for (const { path, ...where } of written) {
+            const full = base + path;
+            if (!full.startsWith(outPrefix)) continue;
+            emittedWrites.set(full.slice(outPrefix.length), { path: full, ...where });
+            treeWrites.add(full.slice(outPrefix.length));
+          }
         }
       }
 
-      const readBlob = await resolveVfsBlobReader(session);
       const contentApi = session.content;
       const changedFiles = [];
+      /** @type {{ path: string, text: string }[]} */
       const changedCss = [];
+      /** @type {{ path: string, text: string }[]} */
       const changedModules = [];
 
       for (const relPath of relPaths) {
         const written = emittedWrites.get(relPath);
-        if (!written && cachedEntries.has(relPath)) continue; // Warm cache hit — 0 VFS/CAS reads!
+        const cached = cachedEntries.get(relPath);
+        if (!written && cached) continue; // Warm cache hit — 0 VFS/CAS reads!
+        if (cached && treeWrites.has(relPath) && written?.ref === `cas:sha256-${await sha256Hex(cached.bytes)}`) continue; // The tree holds the same bytes
 
+        /** @type {Uint8Array | null} */
         let bytes = null;
         if (written) {
           const ref = written.casRef ?? written.ref;
@@ -1009,7 +1196,7 @@ export function createIncrementalHmrSession(session, {
         else if (/\.(?:mjs|js)$/iu.test(relPath)) changedModules.push({ path: relPath, text: UTF8_DECODER.decode(bytes) });
       }
 
-      const entries = relPaths.map(p => cachedEntries.get(p));
+      const entries = relPaths.flatMap(p => cachedEntries.get(p) ?? []);
       const pub = typeof callbacks.prepareEntries === 'function' ? await callbacks.prepareEntries(entries) : null;
       return {
         ok: true,
@@ -1039,6 +1226,7 @@ const WRITE_CONFLICT_EXIT = 75;
 const KERNEL_MARK = '\x1echronolog-kernel/1 ';
 const SAFE_PID = /^[A-Za-z0-9._-]{1,64}$/u;
 
+/** @param {unknown} rawPath */
 function normalizeSafeVfsPath(rawPath) {
   if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0') || rawPath.includes('\\')) {
     throw Object.assign(new Error(`Invalid VFS path: ${String(rawPath)}`), { code: 'invalid_path' });
@@ -1051,14 +1239,15 @@ function normalizeSafeVfsPath(rawPath) {
   return parts.length ? '/' + parts.join('/') : '/';
 }
 
-async function readVfsTextAndStat(target, drive, vfsPath) {
-  const st = await target.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null);
+/** A drive file's stat and text (null when it is no file, or its bytes cannot be read). @param {SandboxReader} target @param {string} drive @param {string} vfsPath @returns {Promise<{ stat: DriveStat | null, text: string | null }>} */
+export async function readVfsTextAndStat(target, drive, vfsPath) {
+  const st = /** @type {DriveStat | null} */ (await target.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null));
   if (!st || st.kind !== 'file') return { stat: st, text: null };
   if (!st.pageRoot && typeof st.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(st.ref) && typeof target.content?.get === 'function') {
     const raw = await target.content.get(st.ref.slice('cas:sha256-'.length));
     if (raw) return { stat: st, text: UTF8_DECODER.decode(raw) };
   }
-  const chunk = await target.query(drive, { query: 'readRange', arguments: { path: vfsPath } }).catch(() => null);
+  const chunk = /** @type {DriveChunk | null} */ (await target.query(drive, { query: 'readRange', arguments: { path: vfsPath } }).catch(() => null));
   if (!chunk) return { stat: st, text: null };
   if (typeof chunk.base64 === 'string') return { stat: st, text: UTF8_DECODER.decode(decodeBase64Bytes(chunk.base64)) };
   if (typeof chunk.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(chunk.ref) && typeof target.content?.get === 'function') {
@@ -1072,8 +1261,10 @@ async function readVfsTextAndStat(target, drive, vfsPath) {
  * CLI-equivalent shell execution on a page's `os/<name>` Wasm OS topic.
  * Auto-discovers the bound `os/*` topic when `topic` is omitted; non-modifying commands run
  * ephemerally by default (`ephemeral: 'auto'`), while writes commit atomically to the shared drive.
+ * @param {SandboxSession | SandboxBranch} session a branch takes `ephemeral: 'always'` runs only: it can simulate them
+ * @param {Omit<InvokeLogToolOptions, 'topic' | 'command' | 'input' | 'writes' | 'drive'> & { topic?: string | null }} [options]
  */
-export async function execOsSandbox(session, /** @type {{ topic?: any, domain?: any, cmd?: any, argv?: any, cwd?: any, stdin?: any, preview?: boolean, ephemeral?: string, attest?: any, operationId?: string }} */ {
+export async function execOsSandbox(session, {
   topic,
   domain = null,
   cmd,
@@ -1086,7 +1277,7 @@ export async function execOsSandbox(session, /** @type {{ topic?: any, domain?: 
   operationId,
 } = {}) {
   const osTopic = await resolveOsTopic(session, topic);
-  const out = await invokeLogTool(session, {
+  const out = await invokeLogTool(/** @type {SandboxSession} */ (session), {
     topic: osTopic,
     domain,
     command: 'run',
@@ -1100,7 +1291,7 @@ export async function execOsSandbox(session, /** @type {{ topic?: any, domain?: 
     ...(typeof operationId === 'string' ? { operationId } : {}),
   });
   const res = out.result ?? {};
-  const exitCode = Number.isInteger(res.exitCode) ? res.exitCode : (out.accepted ? 0 : 1);
+  const exitCode = res.exitCode !== undefined && Number.isInteger(res.exitCode) ? res.exitCode : (out.accepted ? 0 : 1);
   return {
     ok: Boolean(out.accepted) && exitCode === 0,
     exitCode,
@@ -1119,8 +1310,10 @@ export async function execOsSandbox(session, /** @type {{ topic?: any, domain?: 
 /**
  * Exact search-and-replace edit on a shared VFS file with optimistic concurrency (`expectedVersion`).
  * Refuses missing files, unmatched text, ambiguous matches (unless `replaceAll: true`), and stale versions.
+ * @param {SandboxWriter} session
+ * @param {Pick<PageFsOptions, 'path' | 'oldText' | 'newText' | 'replaceAll' | 'drive' | 'domain' | 'operationId'>} [options]
  */
-export async function editVfsFile(session, /** @type {{ path?: string, oldText?: any, newText?: any, replaceAll?: boolean, drive?: string, domain?: any, operationId?: string }} */ {
+export async function editVfsFile(session, {
   path,
   oldText,
   newText,
@@ -1192,8 +1385,11 @@ export async function editVfsFile(session, /** @type {{ path?: string, oldText?:
  *   - `rm`: delete a file or directory
  *   - `symbols`: zero-commit AST/declaration symbol outline with 1-based line numbers
  *   - `search`: zero-commit ripgrep search across `/mnt`
+ * @param {SandboxSession} session
+ * @param {PageFsOptions} [options]
+ * @returns {Promise<PageFsResult>}
  */
-export async function pageFsOp(session, /** @type {{ op?: string, path?: string, content?: any, oldText?: any, newText?: any, replaceAll?: boolean, recursive?: boolean, pattern?: any, glob?: any, ignoreCase?: boolean, drive?: string, topic?: any, domain?: any, operationId?: string, expectedVersion?: any }} */ {
+export async function pageFsOp(session, {
   op = 'read',
   path = '/',
   content,
@@ -1288,13 +1484,14 @@ export async function pageFsOp(session, /** @type {{ op?: string, path?: string,
         throw Object.assign(new Error('oldText must be a non-empty string and newText a string.'), { code: 'invalid_edit' });
       }
       const cur = await pageFsOp(session, { op: 'read', path: clean, drive, topic: osTopic, domain: resolvedDomain });
-      const first = cur.content.indexOf(oldText);
+      const before = cur.content ?? '';
+      const first = before.indexOf(oldText);
       if (first < 0) {
         throw Object.assign(new Error(`oldText not found in ${clean}`), { code: 'edit_target_not_found' });
       }
       const updated = replaceAll
-        ? cur.content.split(oldText).join(newText)
-        : cur.content.slice(0, first) + newText + cur.content.slice(first + oldText.length);
+        ? before.split(oldText).join(newText)
+        : before.slice(0, first) + newText + before.slice(first + oldText.length);
       // Written only if the file is still what was read (when the read could hash it)
       const written = await pageFsOp(session, { op: 'write', path: clean, content: updated, drive, topic: osTopic, domain: resolvedDomain, operationId,
         ...(cur.version ? { expectedVersion: cur.version } : {}) });
@@ -1313,7 +1510,7 @@ export async function pageFsOp(session, /** @type {{ op?: string, path?: string,
     }
     if (op === 'symbols') {
       const cur = await pageFsOp(session, { op: 'read', path: clean, drive, topic: osTopic, domain: resolvedDomain });
-      return { op: 'symbols', path: clean, symbols: extractCodeSymbols(cur.content, clean) };
+      return { op: 'symbols', path: clean, symbols: extractCodeSymbols(cur.content ?? '', clean) };
     }
     if (op === 'search') {
       const run = await invokeLogTool(session, {
@@ -1331,8 +1528,8 @@ export async function pageFsOp(session, /** @type {{ op?: string, path?: string,
   }
   if (op === 'list') {
     const vfsPath = normalizeSafeVfsPath(path);
-    const res = await session.query(drive, { query: 'readdir', arguments: { path: vfsPath } }).catch(() => null);
-    const entries = Array.isArray(res?.entries) ? res.entries : Array.isArray(res) ? res : [];
+    const res = /** @type {DriveStat[] | { entries?: DriveStat[] } | null} */ (await session.query(drive, { query: 'readdir', arguments: { path: vfsPath } }).catch(() => null));
+    const entries = Array.isArray(res) ? res : Array.isArray(res?.entries) ? res.entries : [];
     return { op: 'list', path: vfsPath, entries };
   }
   if (op === 'symbols') {
@@ -1350,9 +1547,10 @@ export async function pageFsOp(session, /** @type {{ op?: string, path?: string,
     if (vfsPath === '/') throw Object.assign(new Error('Cannot write to drive root /.'), { code: 'invalid_path' });
     const bytes = UTF8_ENCODER.encode(content);
     const parent = vfsPath.slice(0, vfsPath.lastIndexOf('/')) || '/';
+    /** @type {SandboxUpdate[]} */
     const updates = [];
     if (parent !== '/') {
-      const st = await session.query(drive, { query: 'stat', arguments: { path: parent } }).catch(() => null);
+      const st = /** @type {DriveStat | null} */ (await session.query(drive, { query: 'stat', arguments: { path: parent } }).catch(() => null));
       if (!st) updates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
     }
     // `expectedVersion` (the version a read returned): written only if the file is still that version
@@ -1382,11 +1580,13 @@ export async function pageFsOp(session, /** @type {{ op?: string, path?: string,
   throw Object.assign(new Error(`Unknown page_fs op: ${String(op)}`), { code: 'invalid_request' });
 }
 
-/** Extract top-level symbol declarations with 1-based line numbers (zero execution). */
+/** Extract top-level symbol declarations with 1-based line numbers (zero execution). @param {string} source @param {string} [path] @returns {CodeSymbol[]} */
 export function extractCodeSymbols(source, path = '') {
   const ext = String(path).split('.').pop()?.toLowerCase() ?? '';
   const lines = String(source ?? '').split('\n');
+  /** @type {CodeSymbol[]} */
   const symbols = [];
+  /** @param {string} kind @param {string} name @param {number} line @param {string} sig */
   const push = (kind, name, line, sig) => symbols.push({ name, kind, line, signature: sig.trim().slice(0, 140) });
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -1420,8 +1620,11 @@ export function extractCodeSymbols(source, path = '') {
 
 /**
  * Zero-commit code search (using `rg` inside an ephemeral preview) or symbol outline (direct VFS read).
+ * @param {SandboxSession} session
+ * @param {Pick<PageFsOptions, 'pattern' | 'path' | 'glob' | 'ignoreCase' | 'topic' | 'domain' | 'drive'> & { symbolsPath?: string }} [options]
+ * @returns {Promise<Pick<PageFsResult, 'mode' | 'path' | 'symbols' | 'pattern' | 'matches' | 'count' | 'stderr'>>}
  */
-export async function searchSandboxCode(session, /** @type {{ pattern?: any, path?: string, glob?: any, ignoreCase?: boolean, symbolsPath?: any, topic?: any, domain?: any, drive?: string }} */ {
+export async function searchSandboxCode(session, {
   pattern,
   path = '/mnt',
   glob,
@@ -1466,8 +1669,10 @@ export async function searchSandboxCode(session, /** @type {{ pattern?: any, pat
  * Run optional edits and a shell command speculatively inside an O(1) branch, compute the exact
  * VFS file diff in O(touched paths) (never crawling the entire VFS!), and optionally publish on
  * pass or save a reviewable proposal under `/shared/proposals/`.
+ * @param {SandboxSession} session
+ * @param {{ cmd?: string, edits?: readonly SandboxEdit[], topic?: string | null, domain?: string | null, drive?: string, publishOnPass?: boolean, proposeTitle?: string | null, proposalPath?: string | null }} [options]
  */
-export async function forkAndTestSandbox(session, /** @type {{ cmd?: string, edits?: any, topic?: any, domain?: any, drive?: string, publishOnPass?: boolean, proposeTitle?: any, proposalPath?: any }} */ {
+export async function forkAndTestSandbox(session, {
   cmd = '',
   edits = [],
   topic,
@@ -1490,8 +1695,11 @@ export async function forkAndTestSandbox(session, /** @type {{ cmd?: string, edi
     throw error;
   }
   try {
+    /** @type {SandboxUpdate[]} */
     const branchUpdates = [];
-    const touchedPaths = new Map(); // vfsPath -> { kind: 'write' | 'delete', base64?, ref?, text?, bytes? }
+    /** @type {Map<string, { kind: 'write' | 'delete', base64?: string, ref?: string, text?: string, size?: number, heldAt?: string }>} `heldAt`: where the branch holds a moved file */
+    const touchedPaths = new Map(); // by drive path
+    /** @type {Set<string>} */
     const createdDirs = new Set();
     for (const edit of Array.isArray(edits) ? edits : []) {
       const vfsPath = normalizeSafeVfsPath(edit.path);
@@ -1530,7 +1738,7 @@ export async function forkAndTestSandbox(session, /** @type {{ cmd?: string, edi
     if (typeof cmd === 'string' && cmd.trim()) {
       const ran = await execOsCmd(branch, { topic: osTopic, domain: resolvedDomain, drive, cmd, isBranch: true, applyDrive: false });
       const res = ran.result ?? {};
-      const exitCode = Number.isInteger(res.exitCode) ? res.exitCode : (ran.accepted ? 0 : 1);
+      const exitCode = res.exitCode !== undefined && Number.isInteger(res.exitCode) ? res.exitCode : (ran.accepted ? 0 : 1);
       execResult = { ok: Boolean(ran.accepted) && exitCode === 0, exitCode, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
       for (const dc of ran.driveCommands ?? []) {
         const c = dc?.command;
@@ -1546,23 +1754,31 @@ export async function forkAndTestSandbox(session, /** @type {{ cmd?: string, edi
           });
         } else if (c === 'delete' && typeof a.path === 'string') {
           touchedPaths.set(normalizeSafeVfsPath(a.path), { kind: 'delete' });
-        } else if (c === 'rename' && typeof a.from === 'string' && typeof a.to === 'string') {
+        } else if (c === 'move' && typeof a.from === 'string' && typeof a.to === 'string') {
           const from = normalizeSafeVfsPath(a.from);
           const to = normalizeSafeVfsPath(a.to);
-          const prev = touchedPaths.get(from);
-          touchedPaths.set(from, { kind: 'delete' });
-          touchedPaths.set(to, prev && prev.kind === 'write' ? prev : { kind: 'write', fromBranch: true });
+          // The run's drive writes are not applied to the branch: it still holds what moved at its old path
+          const held = await filesBelow(branch, drive, from);
+          const below = [...touchedPaths.keys()].filter(p => p === from || p.startsWith(`${from}/`));
+          for (const p of new Set([...held, ...below])) {
+            const moved = touchedPaths.get(p) ?? { kind: /** @type {const} */ ('write'), heldAt: p };
+            touchedPaths.set(p, { kind: 'delete' });
+            if (moved.kind === 'write') touchedPaths.set(to + p.slice(from.length), moved);
+          }
         }
       }
     }
 
     // The agent's changes, against the fork's base, in O(touched paths) (never a crawl of the VFS).
     // A touched path the agent left as the base had it is no change and is never written.
+    /** @type {{ path: string, change: 'added' | 'modified' | 'deleted', size?: number }[]} */
     const diff = [];
+    /** @type {{ path: string, base: Uint8Array | null, ours: Uint8Array | null }[]} */
     const changes = [];
     const contentApi = branch.content ?? session.content;
     const touchedList = [...touchedPaths.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     for (const [p, entry] of touchedList) {
+      /** @type {Uint8Array | null} */
       let ours = null;
       if (entry.kind !== 'delete') {
         if (typeof entry.base64 === 'string') ours = decodeBase64Bytes(entry.base64);
@@ -1570,7 +1786,7 @@ export async function forkAndTestSandbox(session, /** @type {{ cmd?: string, edi
         else if (typeof entry.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(entry.ref) && typeof contentApi?.get === 'function') {
           ours = await contentApi.get(entry.ref.slice('cas:sha256-'.length)).catch(() => null);
         }
-        if (!(ours instanceof Uint8Array)) ours = (await readVfsEntry(branch, drive, p, contentApi).catch(() => ({ bytes: null }))).bytes;
+        if (!(ours instanceof Uint8Array)) ours = (await readVfsEntry(branch, drive, entry.heldAt ?? p, contentApi).catch(() => ({ bytes: null }))).bytes;
         if (!(ours instanceof Uint8Array)) continue;
       }
       const { bytes: baseBytes } = await readVfsEntry(base, drive, p, base.content ?? session.content);
@@ -1581,13 +1797,16 @@ export async function forkAndTestSandbox(session, /** @type {{ cmd?: string, edi
 
     let published = false;
     let savedProposalPath = null;
+    /** @type {{ path: string, reason: string }[]} */
     const conflicts = [];
+    /** @type {string[]} */
     const merged = [];
     let publishRejection = null;
     if (publishOnPass && execResult.ok && changes.length > 0) {
       // Each changed file against the page as it is now: unchanged since the fork takes the agent's
       // version; changed on the page takes a clean three-way merge of a text file; anything else is
       // a conflict, and then nothing is written (the agent rebases on the page as it is now)
+      /** @type {SandboxUpdate[]} */
       const publishUpdates = [];
       const pubDirs = new Set();
       for (const change of changes) {
@@ -1675,14 +1894,23 @@ export async function forkAndTestSandbox(session, /** @type {{ cmd?: string, edi
   }
 }
 
-/** A VFS path's stat and bytes (null when it is no file; an empty file is empty bytes). */
+/** A VFS path's stat and bytes (null when it is no file; an empty file is empty bytes). @param {SandboxReader} target @param {string} drive @param {string} path @param {SandboxContent} [contentApi] @returns {Promise<{ stat: DriveStat | null, bytes: Uint8Array | null }>} */
 async function readVfsEntry(target, drive, path, contentApi) {
-  const stat = await target.query(drive, { query: 'stat', arguments: { path } }).catch(() => null);
+  const stat = /** @type {DriveStat | null} */ (await target.query(drive, { query: 'stat', arguments: { path } }).catch(() => null));
   if (!stat || stat.kind !== 'file') return { stat, bytes: null };
   if (Number(stat.size ?? 0) === 0) return { stat, bytes: new Uint8Array(0) };
   return { stat, bytes: await readVfsBinary(target, drive, path, contentApi) };
 }
 
+/** The files at or below a drive path. @param {SandboxReader} target @param {string} drive @param {string} path @returns {Promise<string[]>} */
+async function filesBelow(target, drive, path) {
+  const stat = /** @type {DriveStat | null} */ (await target.query(drive, { query: 'stat', arguments: { path } }));
+  if (stat?.kind !== 'dir') return stat?.kind === 'file' ? [path] : [];
+  const children = /** @type {readonly { path: string }[]} */ (await target.query(drive, { query: 'readdir', arguments: { path } }));
+  return (await Promise.all(children.map(child => filesBelow(target, drive, child.path)))).flat();
+}
+
+/** @param {Uint8Array | null} a @param {Uint8Array | null} b */
 function sameBytes(a, b) {
   if (a === null || b === null) return a === b;
   if (a.byteLength !== b.byteLength) return false;
@@ -1691,13 +1919,13 @@ function sameBytes(a, b) {
 }
 
 const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
-const textLines = bytes => {
+const textLines = (/** @type {Uint8Array} */ bytes) => {
   const text = STRICT_UTF8.decode(bytes);
   if (text.includes('\0')) throw new TypeError('binary');
   return text === '' ? [] : text.split(/(?<=\n)/u);
 };
 
-/** Line matches of `a` in `b` (a longest common subsequence): `map[i]` is `a[i]`'s line in `b`, or -1. Null past the size bound. */
+/** Line matches of `a` in `b` (a longest common subsequence): `map[i]` is `a[i]`'s line in `b`, or -1. Null past the size bound. @param {readonly string[]} a @param {readonly string[]} b */
 function lineMatches(a, b) {
   const n = a.length, m = b.length;
   const map = new Int32Array(n).fill(-1);
@@ -1728,14 +1956,19 @@ function lineMatches(a, b) {
 /**
  * Three-way line merge of text files (diff3): the agent's change (`ours`) and the page's (`live`)
  * against the fork's `base`. Null on overlapping changes, binary content or a file too big to match.
+ * @param {Uint8Array} baseBytes
+ * @param {Uint8Array} oursBytes
+ * @param {Uint8Array} liveBytes
  */
 function mergeText3(baseBytes, oursBytes, liveBytes) {
   let base, ours, live;
   try { base = textLines(baseBytes); ours = textLines(oursBytes); live = textLines(liveBytes); } catch { return null; }
   const mo = lineMatches(base, ours), ml = lineMatches(base, live);
   if (!mo || !ml) return null;
+  /** @type {string[]} */
   const out = [];
-  const same = (x, y) => x.length === y.length && x.every((line, t) => line === y[t]);
+  const same = (/** @type {string[]} */ x, /** @type {string[]} */ y) => x.length === y.length && x.every((line, t) => line === y[t]);
+  /** @param {string[]} b @param {string[]} o @param {string[]} l */
   const resolve = (b, o, l) => {
     if (same(o, b)) { out.push(...l); return true; }
     if (same(l, b) || same(o, l)) { out.push(...o); return true; }
@@ -1752,7 +1985,9 @@ function mergeText3(baseBytes, oursBytes, liveBytes) {
   }
 }
 
+/** @param {string | undefined} stdout @returns {KernelFrame[]} */
 function parseKernelFramesLocal(stdout) {
+  /** @type {KernelFrame[]} */
   const frames = [];
   for (const line of String(stdout ?? '').split('\n')) {
     if (!line.startsWith(KERNEL_MARK)) continue;
@@ -1764,6 +1999,7 @@ function parseKernelFramesLocal(stdout) {
   return frames;
 }
 
+/** @param {ProcRecord | null | undefined} proc @param {string | null} pid @param {string | null} [deviceKey] */
 function summarizeKernelProc(proc, pid, deviceKey = null) {
   if (!proc || typeof proc !== 'object') {
     return { state: 'missing', pid: pid ?? null, step: null, checkpointRoot: null, ownerKey: null, canContinue: false, waitingForOtherOwner: false, waiting: null };
@@ -1805,6 +2041,8 @@ function summarizeKernelProc(proc, pid, deviceKey = null) {
  *   - `continue`: cooperatively step a yielded shared kernel up to `maxQuanta` steps
  *   - `run`: deliver a cell to an existing shared kernel `pid` (fenced by `inputAfter`) and return its reply
  *   - `fork`: O(1) fork a shared kernel into a child PID for safe experimentation
+ * @param {SandboxSession} session
+ * @param {{ op?: string, pid?: string | null, cell?: string, source?: string, childPid?: string | null, maxQuanta?: number, topic?: string, domain?: string | null, deviceKey?: string | null }} [options]
  */
 export async function notebookSandboxOp(session, {
   op = 'status',
@@ -1818,20 +2056,20 @@ export async function notebookSandboxOp(session, {
   deviceKey = null,
 } = {}) {
   const resolvedDomain = resolveSandboxDomain(session, domain, topic);
-  const getProc = id => session.query(topic, { query: 'get', arguments: { pid: id } });
+  const getProc = async (/** @type {string} */ id) => /** @type {ProcRecord | null} */ (await session.query(topic, { query: 'get', arguments: { pid: id } }));
   if (op === 'status') {
     if (typeof pid === 'string' && pid.trim()) {
       if (!SAFE_PID.test(pid)) throw Object.assign(new Error('Invalid kernel pid.'), { code: 'invalid_pid' });
       return summarizeKernelProc(await getProc(pid), pid, deviceKey);
     }
-    const tree = await session.query(topic, { query: 'tree', arguments: {} }).catch(() => null);
+    const tree = /** @type {{ procs?: Readonly<Record<string, ProcRecord>> } | null} */ (await session.query(topic, { query: 'tree', arguments: {} }).catch(() => null));
     const procs = tree?.procs && typeof tree.procs === 'object' ? tree.procs : {};
     const kernels = Object.entries(procs)
       .filter(([id, p]) => id.startsWith('nb-') || parseKernelFramesLocal(p?.stdout).some(f => f.type === 'ready'))
       .map(([id, p]) => summarizeKernelProc(p, id, deviceKey));
     return { kernels };
   }
-  if (!SAFE_PID.test(pid ?? '')) throw Object.assign(new Error('A valid kernel pid is required.'), { code: 'invalid_pid' });
+  if (!pid || !SAFE_PID.test(pid)) throw Object.assign(new Error('A valid kernel pid is required.'), { code: 'invalid_pid' });
   if (op === 'outputs') {
     const proc = await getProc(pid);
     const frames = parseKernelFramesLocal(proc?.stdout);
@@ -1846,6 +2084,7 @@ export async function notebookSandboxOp(session, {
     if (!proc) throw Object.assign(new Error(`Kernel process not found: ${pid}`), { code: 'kernel_missing' });
     const nextPid = typeof childPid === 'string' && SAFE_PID.test(childPid)
       ? childPid : `${pid.slice(0, 48)}-f${globalThis.crypto.randomUUID().slice(0, 6)}`;
+    /** @type {{ pid: string, childPid: string, fromStep?: number, fromCheckpointRoot?: string }} */
     const args = { pid, childPid: nextPid };
     if (Number.isSafeInteger(proc.step)) args.fromStep = proc.step;
     if (typeof proc.checkpointRoot === 'string') args.fromCheckpointRoot = proc.checkpointRoot;
@@ -1910,19 +2149,23 @@ export async function notebookSandboxOp(session, {
   throw Object.assign(new Error(`Unknown notebook op: ${String(op)}`), { code: 'invalid_request' });
 }
 
+/** @param {Uint8Array} bytes */
 async function gunzipBytes(bytes) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const stream = new Blob([/** @type {Uint8Array<ArrayBuffer>} */ (bytes)]).stream().pipeThrough(new DecompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+/** @param {Uint8Array} bytes */
 async function sha256Hex(bytes) {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', /** @type {Uint8Array<ArrayBuffer>} */ (bytes));
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
 /**
  * Single-call desktop VM snapshot: open windows, desktopMeta, Live Preview build/console errors,
  * installed packages, /shared VFS listing, and recent terminal journal outputs.
+ * @param {Pick<SandboxReader, 'query'>} session
+ * @param {{ vfsPath?: string, journalLimit?: number, wmTopic?: string, vfsTopic?: string, journalTopic?: string }} [options]
  */
 export async function desktopSnapshot(session, {
   vfsPath = '/shared',
@@ -1931,12 +2174,12 @@ export async function desktopSnapshot(session, {
   vfsTopic = 'vfs',
   journalTopic = 'os/journals',
 } = {}) {
-  const [snapRaw, vfsEntries, journalsRaw] = await Promise.all([
+  const [snapRaw, vfsEntries, journalsRaw] = /** @type {[DesktopState | null, DriveStat[] | null, TerminalJournal[] | null]} */ (await Promise.all([
     session.query(wmTopic, { query: 'desktopSnapshot', arguments: {} })
       .catch(() => session.query(wmTopic, { query: 'wm', arguments: {} }).catch(() => null)),
     session.query(vfsTopic, { query: 'readdir', arguments: { path: vfsPath } }).catch(() => []),
     session.query(journalTopic, { query: 'list', arguments: {} }).catch(() => null),
-  ]);
+  ]));
   const openWindows = Array.isArray(snapRaw?.openWindows)
     ? snapRaw.openWindows
     : (Array.isArray(snapRaw?.list) ? snapRaw.list.map(w => ({
@@ -1980,7 +2223,7 @@ export async function desktopSnapshot(session, {
     openWindows,
     installedPackages,
     registeredApps,
-    forkCount: Number.isFinite(snapRaw?.forkCount) ? snapRaw.forkCount : Object.keys(snapRaw?.forks ?? {}).length,
+    forkCount: Number.isFinite(snapRaw?.forkCount) ? snapRaw?.forkCount : Object.keys(snapRaw?.forks ?? {}).length,
     vfsPath,
     files,
     recentTerminal: recentTerminal.slice(-Math.max(1, Math.min(32, Number(journalLimit) || 10))),
@@ -1989,6 +2232,8 @@ export async function desktopSnapshot(session, {
 
 /**
  * Ergonomic Desktop app launcher (`openWindow` on `wm`).
+ * @param {SandboxWriter} session
+ * @param {{ app?: string, id?: string | null, title?: string | null, seed?: string | null, build?: string | null, guests?: string | null, pinned?: boolean, wmTopic?: string, domain?: string | null, operationId?: string | null }} [options]
  */
 export async function desktopOpenApp(session, {
   app = 'terminal',
@@ -2040,10 +2285,10 @@ export async function desktopOpenApp(session, {
 // Excalidraw's element order keys: the `fractional-indexing` keys (base 62) its scenes use, so new
 // elements sort after the scene's last element (`generateKeyBetween(last, null)`)
 const INDEX_DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
-const indexIntegerLength = head => (head >= 'a' && head <= 'z' ? head.charCodeAt(0) - 95
+const indexIntegerLength = (/** @type {string} */ head) => (head >= 'a' && head <= 'z' ? head.charCodeAt(0) - 95
   : head >= 'A' && head <= 'Z' ? 92 - head.charCodeAt(0) : null);
 
-/** Whether `key` is a valid fractional index (an integer part, then a fraction not ending in 0). */
+/** Whether `key` is a valid fractional index (an integer part, then a fraction not ending in 0). @param {unknown} key @returns {key is string} */
 function validFractionalIndex(key) {
   if (typeof key !== 'string' || key === '' || key === `A${'0'.repeat(26)}`) return false;
   if ([...key].some(c => !INDEX_DIGITS.includes(c))) return false;
@@ -2051,13 +2296,14 @@ function validFractionalIndex(key) {
   return length !== null && length <= key.length && !key.slice(length).endsWith('0');
 }
 
-/** A key between fraction `a` and the end (`fractional-indexing` midpoint with no upper bound). */
+/** A key between fraction `a` and the end (`fractional-indexing` midpoint with no upper bound). @param {string} a @returns {string} */
 function indexMidpoint(a) {
   const digit = a ? INDEX_DIGITS.indexOf(a[0]) : 0;
   if (INDEX_DIGITS.length - digit > 1) return INDEX_DIGITS[Math.round(0.5 * (digit + INDEX_DIGITS.length))];
   return INDEX_DIGITS[digit] + indexMidpoint(a.slice(1));
 }
 
+/** @param {string} x */
 function incrementIndexInteger(x) {
   const head = x[0];
   const digits = x.slice(1).split('');
@@ -2076,15 +2322,17 @@ function incrementIndexInteger(x) {
   return next + digits.join('');
 }
 
-/** The key after `a` (`generateKeyBetween(a, null)`; `a0` for an empty scene). */
+/** The key after `a` (`generateKeyBetween(a, null)`; `a0` for an empty scene). @param {string | null} a */
 function fractionalIndexAfter(a) {
   if (a === null) return 'a0';
-  const integer = a.slice(0, indexIntegerLength(a[0]));
+  const integer = a.slice(0, indexIntegerLength(a[0]) ?? undefined);
   const next = incrementIndexInteger(integer);
   return next === null ? integer + indexMidpoint(a.slice(integer.length)) : next;
 }
 
+/** @param {readonly ExcalidrawShape[]} shapes @param {{ after?: string | null }} [options] @returns {ExcalidrawElement[]} */
 function makeExcalidrawElements(shapes, { after = null } = {}) {
+  /** @type {ExcalidrawElement[]} */
   const out = [];
   const now = Date.now();
   let seq = 1;
@@ -2092,7 +2340,7 @@ function makeExcalidrawElements(shapes, { after = null } = {}) {
   const nextIndex = () => { seq += 1; return (lastIndex = fractionalIndexAfter(lastIndex)); };
   for (const s of Array.isArray(shapes) ? shapes : []) {
     if (!s || typeof s !== 'object') continue;
-    const type = ['rectangle', 'ellipse', 'diamond', 'text', 'arrow', 'line'].includes(s.type) ? s.type : 'rectangle';
+    const type = s.type && ['rectangle', 'ellipse', 'diamond', 'text', 'arrow', 'line'].includes(s.type) ? s.type : 'rectangle';
     const id = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `ag-${globalThis.crypto.randomUUID().slice(0, 10)}`;
     const x = Number.isFinite(Number(s.x)) ? Number(s.x) : 80 + (seq - 1) * 180;
     const y = Number.isFinite(Number(s.y)) ? Number(s.y) : 80;
@@ -2123,7 +2371,7 @@ function makeExcalidrawElements(shapes, { after = null } = {}) {
       version: 1,
       versionNonce: Math.floor(Math.random() * 1e9),
       isDeleted: false,
-      boundElements: [],
+      boundElements: /** @type {{ id: string, type: string }[]} */ ([]),
       updated: now,
       link: null,
       locked: false,
@@ -2211,6 +2459,8 @@ function makeExcalidrawElements(shapes, { after = null } = {}) {
 /**
  * Draw or update an Excalidraw scene directly on the shared desktop (`wm.saveGui`), merging with
  * existing elements unless `replace: true`.
+ * @param {SandboxWriter} session
+ * @param {{ windowId?: string | null, shapes?: readonly ExcalidrawShape[], replace?: boolean, label?: string, wmTopic?: string, domain?: string | null, operationId?: string | null }} [options]
  */
 export async function desktopDrawExcalidraw(session, {
   windowId = null,
@@ -2222,7 +2472,7 @@ export async function desktopDrawExcalidraw(session, {
   operationId = null,
 } = {}) {
   const resolvedDomain = resolveSandboxDomain(session, domain, wmTopic);
-  const wm = await session.query(wmTopic, { query: 'wm', arguments: {} });
+  const wm = /** @type {DesktopState | null} */ (await session.query(wmTopic, { query: 'wm', arguments: {} }));
   const list = Array.isArray(wm?.list) ? wm.list : Object.values(wm?.windows ?? {});
   const win = windowId
     ? list.find(w => w.id === windowId)
@@ -2234,12 +2484,15 @@ export async function desktopDrawExcalidraw(session, {
     );
   }
   const head = Array.isArray(win.points) ? (win.points.at(-1) ?? null) : null;
+  /** @type {ExcalidrawElement[]} */
   let existingElements = [];
   let appState = { viewBackgroundColor: '#ffffff' };
+  /** @type {unknown[]} */
   let files = [];
   if (!replace && head?.content && typeof session.content?.get === 'function') {
     // The desktop saves most drawings gzipped (gui-runtime.mjs `encode`). A scene this cannot read
     // is refused, not started over: the new point would become the window's drawing without it
+    /** @type {{ elements?: unknown, appState?: unknown, files?: unknown } | null} */
     let parsed = null;
     try {
       let prevBytes = await session.content.get(head.content, { cache: true });
@@ -2318,6 +2571,8 @@ export async function desktopDrawExcalidraw(session, {
 /**
  * Convenience wrapper to run Python code in an open Desktop Notebook window's kernel (auto-discovering
  * its `procTopic` and `pid` from `wm` when not supplied).
+ * @param {SandboxSession} session
+ * @param {{ windowId?: string | null, pid?: string | null, topic?: string | null, cell?: string, source?: string, maxQuanta?: number, wmTopic?: string, domain?: string | null, deviceKey?: string | null }} [options]
  */
 export async function desktopNotebookRun(session, {
   windowId = null,
@@ -2333,7 +2588,7 @@ export async function desktopNotebookRun(session, {
   let targetPid = pid;
   let targetTopic = topic;
   if (!targetPid || !targetTopic) {
-    const wm = await session.query(wmTopic, { query: 'wm', arguments: {} }).catch(() => null);
+    const wm = /** @type {DesktopState | null} */ (await session.query(wmTopic, { query: 'wm', arguments: {} }).catch(() => null));
     const list = Array.isArray(wm?.list) ? wm.list : Object.values(wm?.windows ?? {});
     const nbWin = windowId
       ? list.find(w => w.id === windowId)
@@ -2354,9 +2609,14 @@ export async function desktopNotebookRun(session, {
   });
 }
 
+/** The ref a package entry names. @param {EnvPackage | undefined} entry */
+const packageRef = entry => (typeof entry === 'string' ? entry : (entry?.ref ?? entry?.root ?? null));
+
 /**
  * Diff or apply a declarative `chronolog-env/v1` manifest/lock (`packages`, `seeds`, `sql`, `policy`)
  * to the page's Wasm OS topic (`os/desktop` or `os/dev`). Defaults to `preview: true`!
+ * @param {SandboxWriter} session
+ * @param {{ lock?: EnvLock | null, topic?: string | null, drive?: string, sqlTopic?: string, domain?: string | null, prune?: boolean, preview?: boolean, operationId?: string | null }} [options]
  */
 export async function pageEnvApply(session, {
   lock = null,
@@ -2373,15 +2633,20 @@ export async function pageEnvApply(session, {
   }
   const osTopic = (await findOsTopic(session, topic)) || 'os/desktop';
   const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
-  const current = await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null);
+  const current = /** @type {OsEnvironment | null} */ (await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null));
+  /** @type {Readonly<Record<string, EnvPackage>>} */
   const currentPkgs = current?.packages && typeof current.packages === 'object' ? current.packages : {};
+  /** @type {Readonly<Record<string, EnvPackage>>} */
   const desiredPkgs = lock.packages && typeof lock.packages === 'object' ? lock.packages : {};
+  /** @type {{ name: string, ref: string | null }[]} */
   const addedPackages = [];
+  /** @type {{ name: string, from: string, to: string }[]} */
   const updatedPackages = [];
+  /** @type {string[]} */
   const removedPackages = [];
   for (const [name, spec] of Object.entries(desiredPkgs)) {
-    const desiredRef = typeof spec === 'string' ? spec : (spec?.ref ?? spec?.root ?? null);
-    const curRef = typeof currentPkgs[name] === 'string' ? currentPkgs[name] : (currentPkgs[name]?.ref ?? currentPkgs[name]?.root ?? null);
+    const desiredRef = packageRef(spec);
+    const curRef = packageRef(currentPkgs[name]);
     if (!curRef) addedPackages.push({ name, ref: desiredRef });
     else if (desiredRef && curRef !== desiredRef) updatedPackages.push({ name, from: curRef, to: desiredRef });
   }
@@ -2405,23 +2670,26 @@ export async function pageEnvApply(session, {
   };
   if (preview !== false || !plan.changed) return plan;
 
+  /** @type {SandboxUpdate[]} */
   const updates = [];
   if (addedPackages.length || updatedPackages.length || removedPackages.length || lock.policy) {
+    /** @type {Record<string, { ref: string, description?: string }>} */
     const addMap = {};
+    /** @type {Record<string, string | null>} */
     const expectedMap = {};
     for (const [name, spec] of Object.entries(desiredPkgs)) {
-      const desiredRef = typeof spec === 'string' ? spec : (spec?.ref ?? spec?.root ?? null);
-      const curRef = typeof currentPkgs[name] === 'string' ? currentPkgs[name] : (currentPkgs[name]?.ref ?? currentPkgs[name]?.root ?? null);
+      const desiredRef = packageRef(spec);
+      const curRef = packageRef(currentPkgs[name]);
       if (desiredRef && desiredRef !== curRef) {
         addMap[name] = {
           ref: desiredRef,
-          ...(typeof spec?.description === 'string' ? { description: spec.description } : {}),
+          ...(typeof spec === 'object' && typeof spec?.description === 'string' ? { description: spec.description } : {}),
         };
         expectedMap[name] = curRef ?? null;
       }
     }
     for (const name of removedPackages) {
-      const curRef = typeof currentPkgs[name] === 'string' ? currentPkgs[name] : (currentPkgs[name]?.ref ?? currentPkgs[name]?.root ?? null);
+      const curRef = packageRef(currentPkgs[name]);
       expectedMap[name] = curRef ?? null;
     }
     updates.push({
@@ -2438,7 +2706,7 @@ export async function pageEnvApply(session, {
   }
   for (const [rawPath, text] of seeds) {
     const cleanPath = normalizeSafeVfsPath(rawPath);
-    const exists = await session.query(drive, { query: 'stat', arguments: { path: cleanPath } }).catch(() => null);
+    const exists = /** @type {DriveStat | null} */ (await session.query(drive, { query: 'stat', arguments: { path: cleanPath } }).catch(() => null));
     if (!exists) {
       updates.push({
         topic: drive,
@@ -2469,6 +2737,7 @@ const ALLOWED_WASI_EXT_IMPORTS = new Set([
   'dup2', 'pipe', 'posix_spawn', 'proc_ids', 'fd_stat', 'path_stat', 'sig_next', 'tty_get', 'tty_set', 'waitpid',
 ]);
 
+/** @param {Uint8Array} bytes */
 function stripCustomWasmSections(bytes) {
   if (bytes.length < 8 || bytes[0] !== 0x00 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d) {
     return bytes;
@@ -2499,10 +2768,11 @@ function stripCustomWasmSections(bytes) {
   return out;
 }
 
+/** @param {SandboxReader} session @param {string} drive @param {string} rawPath @param {SandboxContent | null} [contentOverride] @returns {Promise<Uint8Array>} */
 async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
   const contentApi = contentOverride ?? session.content;
   const vfsPath = normalizeSafeVfsPath(rawPath);
-  const st = await session.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null);
+  const st = /** @type {DriveStat | null} */ (await session.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null));
   if (!st || st.kind !== 'file') {
     throw Object.assign(new Error(`Compiled Wasm file not found in VFS: ${vfsPath}`), { code: 'file_not_found' });
   }
@@ -2518,10 +2788,11 @@ async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
     }
   }
   // Read full file (in chunks when larger than a single readRange response)
+  /** @type {Uint8Array[]} */
   const chunks = [];
   let offset = 0;
   while (offset < size) {
-    const res = await session.query(drive, { query: 'readRange', arguments: { path: vfsPath, offset, length: Math.min(256 * 1024, size - offset) } });
+    const res = /** @type {DriveChunk | null} */ (await session.query(drive, { query: 'readRange', arguments: { path: vfsPath, offset, length: Math.min(256 * 1024, size - offset) } }));
     if (!res) break;
     if (!res.pageRoot && typeof res.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(res.ref) && typeof contentApi?.get === 'function') {
       const blob = await contentApi.get(res.ref.slice('cas:sha256-'.length));
@@ -2550,8 +2821,11 @@ async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
  * from local `wasmBase64` OR directly from an in-VM compiled file (`vfsPath`, e.g. built with
  * `/pkg/cc`, `/pkg/wcc`, or `make`) — OR a versioned Wasm GUI app (`kind: 'gui'`) into
  * `wm.installPackage` (with CAS content upload and `preview: true` default).
+ * @param {SandboxWriter} session
+ * @param {{ kind?: string, name?: string, title?: string | null, description?: string | null, vfsPath?: string | null, wasmBase64?: string | null, packageBase64?: string | null, strip?: boolean, base?: string | null, remove?: boolean, topic?: string | null, wmTopic?: string, drive?: string, domain?: string | null, preview?: boolean, operationId?: string | null }} [options]
+ * @returns {Promise<PackageInstall>}
  */
-export async function pagePackageInstall(session, /** @type {{ kind?: string, name?: string, title?: any, description?: any, vfsPath?: any, wasmBase64?: any, packageBase64?: any, strip?: boolean, base?: any, remove?: boolean, topic?: any, wmTopic?: string, drive?: string, domain?: any, preview?: boolean, operationId?: string }} */ {
+export async function pagePackageInstall(session, {
   kind = 'cli',
   name,
   title = null,
@@ -2585,8 +2859,10 @@ export async function pagePackageInstall(session, /** @type {{ kind?: string, na
     if (!remove && !bytes.byteLength) throw Object.assign(new Error('packageBase64 or vfsPath is required to install a GUI package.'), { code: 'invalid_package' });
     if (bytes.byteLength > 1048576) throw Object.assign(new Error('GUI package exceeds 1 MiB limit.'), { code: 'package_too_large' });
     const build = remove ? null : await sha256Hex(bytes);
+    /** @type {PackageInstall} */
     const plan = { kind: 'gui', name: pkgId, title: title || pkgId, build, bytes: bytes.byteLength, ...(vfsPath ? { vfsPath: normalizeSafeVfsPath(vfsPath) } : {}), remove: Boolean(remove), preview: preview !== false };
     if (preview !== false) return plan;
+    /** @type {SandboxUpdate[]} */
     const updates = [];
     if (!remove) {
       const CHUNK = 180 * 1024;
@@ -2634,9 +2910,10 @@ export async function pagePackageInstall(session, /** @type {{ kind?: string, na
   }
   const rawLen = rawBytes.byteLength;
   const bytes = (!remove && strip !== false) ? stripCustomWasmSections(rawBytes) : rawBytes;
+  /** @type {PackageInstall['abi'] | null} */
   let abi = null;
   if (!remove && typeof WebAssembly?.compile === 'function') {
-    const mod = await WebAssembly.compile(bytes);
+    const mod = await WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
     const exports = WebAssembly.Module.exports(mod);
     const imports = WebAssembly.Module.imports(mod);
     const hasStart = exports.some(e => e.name === '_start' && e.kind === 'function');
@@ -2654,6 +2931,7 @@ export async function pagePackageInstall(session, /** @type {{ kind?: string, na
     abi = { format: 'wasi-proc-v3', posixExt: usesPosixExt, importCount: imports.length, exportCount: exports.length };
   }
   const digest = remove ? null : await sha256Hex(bytes);
+  /** @type {PackageInstall} */
   const plan = {
     kind: 'cli',
     topic: osTopic,
@@ -2670,13 +2948,16 @@ export async function pagePackageInstall(session, /** @type {{ kind?: string, na
   if (preview !== false) return plan;
 
   let ref = null;
+  /** @type {string[]} */
   let contentHashes = [];
   if (!remove) {
     if (typeof session.content?.put !== 'function') {
       throw Object.assign(new Error('Session does not support content.put for WASI binary upload.'), { code: 'content_unsupported' });
     }
     const stored = await session.content.put(bytes, { domain: resolvedDomain, deduplicate: true, mediaType: 'application/wasm' });
-    ref = typeof stored === 'string' ? stored : (stored?.ref ?? (stored?.hash ? `cas:sha256-${stored.hash}` : `cas:sha256-${digest}`));
+    ref = typeof stored === 'string' ? stored : (stored?.ref ?? (stored?.hash ? `cas:sha256-${stored.hash}` : null));
+    // An encrypted page keeps content by a key's reference, not by hash: a package cannot name it
+    if (!ref) throw Object.assign(new Error('This page encrypts its content, so a CLI package cannot be installed from here.'), { code: 'content_unsupported' });
     if (ref.startsWith('cas:sha256-')) contentHashes = [ref.slice('cas:sha256-'.length)];
   }
   const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-cli.${globalThis.crypto.randomUUID()}`;
@@ -2703,6 +2984,7 @@ export async function pagePackageInstall(session, /** @type {{ kind?: string, na
 
 export const SOURCE_CHECK_FORMAT = 'tendriller-source-check/v1';
 
+/** @param {readonly SandboxFile[]} entries @returns {Promise<PreparedPublication>} */
 async function defaultPrepareCheckEntries(entries) {
   const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const files = [];
@@ -2716,7 +2998,7 @@ async function defaultPrepareCheckEntries(entries) {
   return { files, assets: [], treeRoot: `cas:sha256-${treeHash}`, tree: { bytes: new Uint8Array(), links: [] }, blobs: [] };
 }
 
-const sourceUnreadable = (commitSha, why) => Object.assign(
+const sourceUnreadable = (/** @type {string} */ commitSha, /** @type {string} */ why) => Object.assign(
   new Error(`The source of ${commitSha.slice(0, 12)} could not be read (${why}), so it cannot be checked.`),
   { code: 'source_ref_unreadable', commitSha },
 );
@@ -2725,12 +3007,16 @@ const sourceUnreadable = (commitSha, why) => Object.assign(
  * `ref`'s commit on `chronolog/source` and, with `withFiles`, every file of its tree. A tree or file
  * it cannot read refuses the check (`source_ref_unreadable`): checking part of a commit, or the
  * drive in its place, would report a result for code it did not check.
+ * @param {SandboxReader} session
+ * @param {string | null} ref
+ * @param {{ withFiles?: boolean }} [options]
+ * @returns {Promise<{ commitSha: string | null, files: Record<string, Uint8Array> | null, defaultBranch?: string }>}
  */
 async function readSourceSnapshotForCheck(session, ref, { withFiles = true } = {}) {
   let commitSha = null;
   let defaultBranch;
   try {
-    const summary = await session.query('source', { kind: 'summary' });
+    const summary = /** @type {SourceQueryAnswers['summary'] | null} */ (await session.query('source', { kind: 'summary' }));
     if (!summary || typeof summary !== 'object') return { commitSha: null, files: null };
     defaultBranch = typeof summary.defaultBranch === 'string' ? summary.defaultBranch : 'main';
     if (typeof ref === 'string' && ref.trim()) {
@@ -2738,11 +3024,11 @@ async function readSourceSnapshotForCheck(session, ref, { withFiles = true } = {
       if (/^[0-9a-f]{40}$/u.test(clean)) {
         commitSha = clean;
       } else {
-        const resolved = await session.query('source', {
+        const resolved = /** @type {SourceQueryAnswers['resolve'] | null} */ (await session.query('source', {
           kind: 'resolve',
           ref: clean.startsWith('refs/') ? clean : `refs/heads/${clean}`,
           peel: true,
-        });
+        }));
         commitSha = typeof resolved?.sha === 'string' ? resolved.sha : null;
       }
     } else if (typeof summary.head === 'string') {
@@ -2752,23 +3038,29 @@ async function readSourceSnapshotForCheck(session, ref, { withFiles = true } = {
     return { commitSha: null, files: null };
   }
   if (!commitSha || !withFiles) return { commitSha, files: null, defaultBranch };
-  const commitsRes = await session.query('source', { kind: 'commits', shas: [commitSha] }).catch(() => null);
+  const commitsRes = /** @type {SourceQueryAnswers['commits'] | null} */ (await session.query('source', { kind: 'commits', shas: [commitSha] }).catch(() => null));
   const head = commitsRes?.commits?.[0];
   if (!head?.treeRef) throw sourceUnreadable(commitSha, 'no commit tree');
-  if (typeof session.content?.get !== 'function') throw sourceUnreadable(commitSha, 'no content store');
+  const content = session.content;
+  if (typeof content?.get !== 'function') throw sourceUnreadable(commitSha, 'no content store');
   const dec = new TextDecoder();
+  /** @type {Record<string, Uint8Array>} */
   const files = {};
-  const read = async ref => {
-    const bytes = await session.content.get(ref).catch(() => null);
+  const read = async (/** @type {SourceContentRef} */ ref) => {
+    const bytes = await content.get(ref).catch(() => null);
     if (!bytes) throw sourceUnreadable(commitSha, `missing ${String(ref).slice(0, 24)}`);
     return bytes;
   };
+  /** @param {SourceContentRef} treeRef @param {string} prefix @returns {Promise<void>} */
   const walk = async (treeRef, prefix) => {
-    const parsed = JSON.parse(dec.decode(await read(treeRef)));
+    const parsed = /** @type {{ entries?: [name: string, mode: string, sha: string, ref: SourceContentRef | null][] } | null} */ (JSON.parse(dec.decode(await read(treeRef))));
     for (const item of Array.isArray(parsed?.entries) ? parsed.entries : []) {
       const [name, mode, _sha, childRef] = item;
       const rel = prefix ? `${prefix}/${name}` : name;
-      if (mode === '40000' || mode === '040000') await walk(childRef, rel);
+      if (mode === '40000' || mode === '040000') {
+        if (!childRef) throw sourceUnreadable(commitSha, `missing ${rel}`);
+        await walk(childRef, rel);
+      }
       else if (childRef) files[rel] = await read(childRef);
     }
   };
@@ -2783,6 +3075,9 @@ async function readSourceSnapshotForCheck(session, ref, { withFiles = true } = {
  * 2. Lints `domain.mjs` via `tendril-build` + optional QuickJS reducer dry-run
  * 3. Compiles the full page with Oxc Wasm (`tendril-build.wasm`)
  * 4. Optionally executes a shell test command (`cmd`) inside the same isolated OS sandbox
+ * @param {SandboxSession} session
+ * @param {{ ref?: string | null, topic?: string | null, domain?: string | null, drive?: string, cmd?: string | null, lint?: boolean, build?: boolean, minify?: boolean, sourceFiles?: SandboxSourceFiles | null }} [options]
+ * @param {{ prepareEntries?: PrepareEntries | null, dryRunReducer?: ((path: string, source: string) => unknown) | null }} [hooks]
  */
 export async function runSourceCheck(session, {
   ref = null,
@@ -2824,7 +3119,7 @@ export async function runSourceCheck(session, {
         await dryRunReducer('domain.mjs', domainSource);
         reducerDryRun = { ok: true, path: 'domain.mjs' };
       } catch (err) {
-        reducerDryRun = { ok: false, path: 'domain.mjs', error: err?.message ?? String(err) };
+        reducerDryRun = { ok: false, path: 'domain.mjs', error: errorText(err) };
       }
     }
   }

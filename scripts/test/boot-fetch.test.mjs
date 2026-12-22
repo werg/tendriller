@@ -9,7 +9,7 @@ const json = body => new Response(body, { status: 200, headers: { 'content-type'
 test('a network error, a 5xx and a truncated body are retried until the configuration arrives', async () => {
   const { calls, fetch } = answers([new TypeError('Failed to fetch'), new Response('down', { status: 503 }), json('{"applicationId":"ab'), json('{"applicationId":"ab"}')]);
   const retries = [];
-  const value = await fetchBootJson('https://page.example/configuration.json', { fetch, notice: null, random: () => 0, onRetry: r => retries.push(r.error.code) });
+  const value = await fetchBootJson('https://page.example/configuration.json', { fetch, notice: null, random: () => 0, onRetry: r => retries.push(/** @type {{ code?: string }} */ (r.error).code) });
   assert.deepEqual(value, { applicationId: 'ab' });
   assert.deepEqual(retries, ['host_unreachable', 'host_unavailable', 'host_unavailable']);
   assert.equal(calls[0].cache, undefined, 'the first attempt can use the preload');

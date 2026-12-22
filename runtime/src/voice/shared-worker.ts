@@ -2,6 +2,7 @@
 // Consolidates dictation, tap-to-talk, meeting stream transcription, and local wake spotting
 // onto a single verified ~18 MB WASM worker per tab.
 import type { RuntimeArtifactFeatures } from "../../../contract/index.mjs";
+import type { SpeechReply } from "./resources";
 
 type SpeechResources = NonNullable<RuntimeArtifactFeatures["speech"]>;
 
@@ -60,7 +61,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
   private nextId = 0;
   private streamSeq = 0;
   private progressListeners = new Set<(text: string) => void>();
-  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  private pending = new Map<number, { resolve: (v: SpeechReply) => void; reject: (e: Error) => void }>();
 
   constructor(private readonly workerUrl: string, private readonly onIdle: () => void) {}
 
@@ -127,7 +128,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
     transfer: Transferable[] = [],
     timeoutMs = 30_000,
     fatalOnTimeout = false,
-  ): Promise<any> {
+  ): Promise<SpeechReply> {
     const worker = this.ensureWorker();
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
@@ -377,7 +378,7 @@ export async function decodeAudioToPcm16k(
   }
   const buffer = input instanceof ArrayBuffer ? input.slice(0) : await input.arrayBuffer();
   if (!buffer.byteLength) throw new Error("No audio data was provided.");
-  const Offline = typeof OfflineAudioContext !== "undefined" ? OfflineAudioContext : (window as any).webkitOfflineAudioContext;
+  const Offline = typeof OfflineAudioContext !== "undefined" ? OfflineAudioContext : window.webkitOfflineAudioContext!;
   if (!Offline) throw new Error("This browser cannot decode audio files locally (missing OfflineAudioContext).");
   const decoder = new Offline(1, 1, 16000);
   const decoded = await decoder.decodeAudioData(buffer);

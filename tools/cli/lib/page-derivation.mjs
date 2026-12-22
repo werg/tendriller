@@ -48,22 +48,42 @@ export {
   writePageOutput,
 };
 
+/** @typedef {Map<string, Uint8Array>} BuildFiles file bytes by path (virtual inputs, or published outputs) */
+/** `importer\0specifier` to the virtual file it resolved to; null stays an import. @typedef {{ format: string, resolutions: Record<string, string | null> }} PageLock */
+/**
+ * What a caller says about a build; `root` is filled in by the collection for bundles.
+ * @typedef {{ root?: string, entry?: string, workerEntry?: string | null, modules?: string[], copy?: string[], configuration?: unknown,
+ *   html?: { path?: string, pageName?: string, params?: object }, sharedRuntime?: boolean, runtimeGroups?: number, compactPage?: boolean,
+ *   compactWorker?: boolean, worker?: unknown }} PageParams
+ */
+/** The full params a derivation records. @typedef {PageParams & { protocol: string, mode?: string }} PageBuildParams */
+/** @typedef {Pick<typeof import('esbuild-wasm'), 'build' | 'transform'>} Esbuild */
+/** Where the collection reads from (see `collectPageBuild`).
+ * @typedef {{ workspaceRoot: string, pageDir: string, rootDir?: string, entry?: string, workerEntry?: string | null, sharedDir?: string | null }} CollectInputs */
+/** @typedef {{ files: BuildFiles, deps: BuildFiles, lock: PageLock | null, params: PageBuildParams }} PreparedPageBuild */
+/** @typedef {import('@chronolog/peer-session/log-service').ContentAddressedStore} Cas */
+/** @typedef {import('esbuild-wasm').Metafile} Metafile */
+
 // Chronolog loads lazily, like every CLI library: the tools archive runs without it installed.
+/** @type {ReturnType<typeof loadKernel> | undefined} */
 let chronolog;
-const kernel = () => chronolog ??= Promise.all([import('@chronolog/peer-session/kernel'), import('@tendriller/core/source')])
+const loadKernel = () => Promise.all([import('@chronolog/peer-session/kernel'), import('@tendriller/core/source')])
   .then(([k, source]) => ({ ...k, readPublicSourceTree: source.readPublicSourceTree }));
+const kernel = () => chronolog ??= loadKernel();
 
 export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v5';
 export const PAGE_LOCK_FORMAT = 'tendriller-page-lock/v1';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
-const failure = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
-const casRef = hash => `cas:sha256-${hash}`;
-const sortKeys = value => Array.isArray(value) ? value.map(sortKeys)
-  : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, sortKeys(value[k])])) : value;
-const sortedJson = value => Array.isArray(value) ? `[${value.map(sortedJson).join(',')}]`
-  : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${sortedJson(value[k])}`).join(',')}}`
+const failure = (/** @type {string} */ code, /** @type {string} */ message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+const casRef = (/** @type {string} */ hash) => `cas:sha256-${hash}`;
+/** @returns {unknown} */
+const sortKeys = (/** @type {unknown} */ value) => Array.isArray(value) ? value.map(sortKeys)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, sortKeys(/** @type {Record<string, unknown>} */ (value)[k])])) : value;
+/** @returns {string} */
+const sortedJson = (/** @type {unknown} */ value) => Array.isArray(value) ? `[${value.map(sortedJson).join(',')}]`
+  : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${sortedJson(/** @type {Record<string, unknown>} */ (value)[k])}`).join(',')}}`
     : JSON.stringify(value);
 
 /** The bundler options of every page build (part of the protocol, never read from the host). */
@@ -72,8 +92,9 @@ const BUNDLER = Object.freeze({
   outExtension: { '.js': '.mjs' }, chunkNames: 'chunks/[name]-[hash]', assetNames: 'assets/[name]-[hash]',
   sourcemap: false, legalComments: 'none', charset: 'utf8', metafile: true, write: false, logLevel: 'silent',
 });
+/** @type {Readonly<Record<string, import('esbuild-wasm').Loader>>} */
 const LOADERS = Object.freeze({ '.mjs': 'js', '.js': 'js', '.cjs': 'js', '.jsx': 'jsx', '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.json': 'json', '.css': 'css', '.wasm': 'file', '.txt': 'text' });
-const loaderOf = path => {
+const loaderOf = (/** @type {string} */ path) => {
   const loader = LOADERS[posix.extname(path)];
   if (!loader) throw failure('page_build_loader_unknown', `The pinned page build has no loader for ${path}.`);
   return loader;
@@ -85,6 +106,7 @@ const generatedWorkerSource = (hasExtensions = false) => hasExtensions
   ? `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport * as domain from './domain.mjs';\nimport registerExtensions from './worker-extensions.mjs';\nservePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n  extensions: registerExtensions,\n});\n`
   : `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport * as domain from './domain.mjs';\nservePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n});\n`;
 
+/** @type {Promise<{ esbuild: Esbuild, descriptor: Uint8Array, ref: string }> | undefined} */
 let builder;
 /** `{ esbuild, descriptor, ref }`: @chronolog/pack's pinned esbuild-wasm (each file hash-checked) under this protocol. */
 export function loadPageBuilder() {
@@ -92,7 +114,7 @@ export function loadPageBuilder() {
     const pack = await import('@chronolog/pack');
     let esbuild;
     try { esbuild = await pack.loadPinnedEsbuild(); }
-    catch (cause) { throw failure('page_builder_unavailable', `The pinned esbuild-wasm ${pack.ESBUILD_WASM_VERSION} is not installed (${cause.message}).`, { cause }); }
+    catch (cause) { throw failure('page_builder_unavailable', `The pinned esbuild-wasm ${pack.ESBUILD_WASM_VERSION} is not installed (${/** @type {Error} */ (cause).message}).`, { cause }); }
     const bytes = encoder.encode(sortedJson({ format: 'chronolog-builder/v1', tool: 'tendriller-page-build', protocol: PAGE_BUILD_PROTOCOL, esbuild: JSON.parse(decoder.decode(pack.ESBUILD_BUILDER_DESCRIPTOR)) }));
     return { esbuild, descriptor: bytes, ref: casRef((await kernel()).computeCasHash(bytes, [])) };
   })().catch(error => { builder = undefined; throw error; });
@@ -102,16 +124,18 @@ export function loadPageBuilder() {
 // ---------------------------------------------------------------------------------------------
 // The build itself: virtual inputs -> output files. Shared by the publisher and every verifier.
 
-const outPath = p => posix.relative('dist', posix.normalize(p.replace(/^\/+/u, '')));
-function outputsOf(metafile) {
+const outPath = (/** @type {string} */ p) => posix.relative('dist', posix.normalize(p.replace(/^\/+/u, '')));
+/** @typedef {Metafile['outputs'][string]} Output */
+/** @returns {Map<string, Output>} */
+function outputsOf(/** @type {Metafile | undefined} */ metafile) {
   return new Map(Object.entries(metafile?.outputs ?? {}).map(([path, value]) => [outPath(path), value]));
 }
 const SESSION_PACKAGES = /(?:^|[/:])node_modules\/(?:@chronolog\/|@jitl\/quickjs-|quickjs-emscripten)/u;
-const staticEdges = (outputs, path, kind) => (outputs.get(path)?.imports ?? [])
+const staticEdges = (/** @type {Map<string, Output>} */ outputs, /** @type {string} */ path, /** @type {string} */ kind) => (outputs.get(path)?.imports ?? [])
   .filter(item => !item.external && item.kind === kind).map(item => outPath(item.path)).filter(target => outputs.has(target));
 
 /** `entry` and the modules it statically imports directly (what the document preloads). */
-function firstLevelImports(outputs, entry) {
+function firstLevelImports(/** @type {Map<string, Output>} */ outputs, /** @type {string} */ entry) {
   if (!outputs.has(entry)) return [];
   return [entry, ...new Set(staticEdges(outputs, entry, 'import-statement').filter(p => p.endsWith('.mjs') && (outputs.get(p)?.bytes ?? 1) > 0))];
 }
@@ -128,8 +152,9 @@ const LAZY_DYNAMIC_TARGET = /\bimport\(\s*\/\*!?[^*]*@chronolog-lazy[^*]*\*\/\s*
  * Lower tiny internal dynamic `import()` boundaries inside bundled runtime packages into
  * synchronous chunks while preserving every `@chronolog-lazy` and external `import(...)`.
  */
-async function lowerEagerDynamicImports(source, esbuild) {
+async function lowerEagerDynamicImports(/** @type {string} */ source, /** @type {Esbuild} */ esbuild) {
   if (!source.includes('import(')) return null;
+  /** @type {string[]} */
   const saved = [];
   const masked = source.replace(PRESERVED_IMPORT_CALL, match => {
     const idx = saved.push(match) - 1;
@@ -150,6 +175,7 @@ async function lowerEagerDynamicImports(source, esbuild) {
  * source files, using esbuild's metafile import graph (works for both relative and bare specifiers,
  * even when esbuild minification strips inline comments from emitted output).
  */
+/** @param {Metafile | undefined} metafile @param {(input: string) => string | Promise<string>} readInput */
 async function collectLazyInputPaths(metafile, readInput) {
   const lazy = new Set();
   for (const [inp, meta] of Object.entries(metafile?.inputs ?? {})) {
@@ -181,7 +207,8 @@ async function collectLazyInputPaths(metafile, readInput) {
  * `<asset>` is a copied release-root asset (not present under `chunks/`), preventing split-chunk
  * 404s platform-wide across every Tendriller page.
  */
-export function rewriteChunkRootAssetUrls(out) {
+export function rewriteChunkRootAssetUrls(/** @type {BuildFiles} */ out) {
+  /** @type {{ chunk: string, asset: string }[]} */
   const rewritten = [];
   for (const [path, bytes] of out) {
     if (!path.startsWith('chunks/') || !path.endsWith('.mjs')) continue;
@@ -206,7 +233,7 @@ export function rewriteChunkRootAssetUrls(out) {
  * Minify inline `<style>` blocks deterministically using the pinned esbuild CSS minifier.
  * Leaves non-CSS style tags untouched and falls back verbatim on any parse warning/error.
  */
-export async function minifyHtmlStyles(html, esbuild) {
+export async function minifyHtmlStyles(/** @type {string} */ html, /** @type {Partial<Pick<Esbuild, 'transform'>> | undefined} */ esbuild) {
   if (!html || !esbuild?.transform || !/<style\b/iu.test(html)) return html;
   const parts = [];
   const re = /(<style\b([^>]*)>)([\s\S]*?)(<\/style>)/giu;
@@ -235,11 +262,12 @@ export async function minifyHtmlStyles(html, esbuild) {
 }
 
 /** The session's eager chunks reachable from `entry` that it does not load statically. */
+/** @param {Map<string, Output>} outputs @param {string} entry @param {Set<string>} [lazyTargets] */
 function sessionChunks(outputs, entry, lazyTargets) {
   if (!outputs.has(entry)) return [];
-  const closure = (start, into) => {
+  const closure = (/** @type {string[]} */ start, /** @type {Set<string>} */ into) => {
     for (const stack = [...start]; stack.length;) {
-      const path = stack.pop();
+      const path = /** @type {string} */ (stack.pop());
       if (into.has(path) || !path.endsWith('.mjs')) continue;
       into.add(path);
       stack.push(...staticEdges(outputs, path, 'import-statement'));
@@ -258,7 +286,7 @@ function sessionChunks(outputs, entry, lazyTargets) {
   return [...loaded].filter(path => !initial.has(path)).sort();
 }
 /** WASM of a heavy builtin the Worker loads only when a program needs it (never compiled at start). */
-const LAZY_BUILTIN_WASM = Object.freeze({ 'chronolog:sqlite': /(?:^|\/)sqlite-cas-[^/]*\.wasm$/u });
+const LAZY_BUILTIN_WASM = /** @type {Readonly<Record<string, RegExp>>} */ (Object.freeze({ 'chronolog:sqlite': /(?:^|\/)sqlite-cas-[^/]*\.wasm$/u }));
 /** WASM loaded strictly on explicit user action (e.g. proof verification), never preloaded at boot. */
 const ON_DEMAND_WASM = /(?:^|\/)sequence-verifier-[^/]*\.wasm$/u;
 
@@ -267,13 +295,18 @@ const ON_DEMAND_WASM = /(?:^|\/)sequence-verifier-[^/]*\.wasm$/u;
  * (`wasm`), and the WASM of builtins it loads on demand (`builtins`, by builtin name). The host
  * preloads a builtin's WASM only for a page whose programs use it (server/src/log-builtins.ts).
  */
-function staticGraph(outputs, entry, eager) {
-  const seen = new Set(), wasm = new Set(), builtins = {};
+function staticGraph(/** @type {Map<string, Output>} */ outputs, /** @type {string} */ entry, /** @type {string[]} */ eager) {
+  /** @type {Set<string>} */
+  const seen = new Set();
+  /** @type {Set<string>} */
+  const wasm = new Set();
+  /** @type {Record<string, string>} */
+  const builtins = {};
   for (const stack = [entry, ...eager]; stack.length;) {
-    const path = stack.pop();
+    const path = /** @type {string} */ (stack.pop());
     if (seen.has(path) || !outputs.has(path)) continue;
     seen.add(path);
-    for (const item of outputs.get(path).imports ?? []) {
+    for (const item of /** @type {Output} */ (outputs.get(path)).imports ?? []) {
       if (item.external) continue;
       if (item.kind === 'import-statement') stack.push(outPath(item.path));
       else if (item.kind === 'file-loader' && item.path.endsWith('.wasm')) {
@@ -284,21 +317,22 @@ function staticGraph(outputs, entry, eager) {
     }
   }
   const modules = [...seen].filter(p => p.endsWith('.mjs'));
-  return { modules: [entry, ...modules.filter(p => p !== entry).sort()], wasm: [...wasm].sort(), builtins: sortKeys(builtins) };
+  return { modules: [entry, ...modules.filter(p => p !== entry).sort()], wasm: [...wasm].sort(), builtins: /** @type {Record<string, string>} */ (sortKeys(builtins)) };
 }
 
-const escapeHtml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const attr = value => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-function fillHtml(text, params, pageName) {
+const escapeHtml = (/** @type {unknown} */ value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const attr = (/** @type {string} */ value) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+function fillHtml(/** @type {string} */ text, /** @type {object} */ params, /** @type {string} */ pageName) {
   return text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_match, key) => {
-    const value = key === 'pageName' ? pageName : params[key];
+    const value = key === 'pageName' ? pageName : /** @type {Record<string, unknown>} */ (params)[key];
     if (value === undefined || value === null) return key === 'title' ? escapeHtml(pageName) : '';
     return escapeHtml(Array.isArray(value) ? value.join(', ') : value);
   });
 }
 
 /** The virtual-file-system plugin: resolve only through `lock`, load only `files`. */
-function vfsPlugin(files, lock) {
+/** @returns {import('esbuild-wasm').Plugin} */
+function vfsPlugin(/** @type {BuildFiles} */ files, /** @type {PageLock} */ lock) {
   return {
     name: 'tendriller-pinned-vfs',
     setup(build) {
@@ -322,9 +356,9 @@ function vfsPlugin(files, lock) {
   };
 }
 
-const isReservedPubPath = p => /^(?:_tendril|_publications)(?:\/|$)/u.test(p) || p.startsWith('~');
+const isReservedPubPath = (/** @type {string} */ p) => /^(?:_tendril|_publications)(?:\/|$)/u.test(p) || p.startsWith('~');
 
-function entriesOf(params) {
+function entriesOf(/** @type {Pick<PageParams, 'root' | 'entry' | 'workerEntry'>} */ params) {
   return {
     page: `${params.root}/${params.entry}`,
     worker: params.workerEntry ? `${params.root}/${params.workerEntry}` : `${params.root}/${GENERATED_WORKER}`,
@@ -334,8 +368,9 @@ function entriesOf(params) {
 /**
  * Run the pinned build: `files` (virtual path -> bytes, the page source under `page/`), `lock`
  * and `params` -> `Map<published path, bytes>`.
- * @param {{ files?: any, lock?: any, params?: any }} options
- * @param {{ esbuild?: any }} options2
+ * @param {{ files: BuildFiles, lock?: PageLock | null, params: PageBuildParams }} options
+ * @param {{ esbuild?: Esbuild }} options2 a copy needs no builder
+ * @returns {Promise<BuildFiles>}
  */
 export async function runPageBuild({ files, lock, params }, { esbuild }) {
   if (params?.protocol !== PAGE_BUILD_PROTOCOL) throw failure('page_build_protocol', `Unsupported page build ${params?.protocol}.`);
@@ -353,17 +388,26 @@ export async function runPageBuild({ files, lock, params }, { esbuild }) {
   }
   if (params.mode !== 'bundle') throw failure('page_build_mode', `Unknown page build mode ${params.mode}.`);
   if (lock?.format !== PAGE_LOCK_FORMAT) throw failure('page_build_lock', 'The page build lock is missing or invalid.');
-  return bundlePage(files, params, esbuild, vfs => vfsPlugin(vfs, lock));
+  return bundlePage(files, params, /** @type {Esbuild} */ (esbuild), (/** @type {BuildFiles} */ vfs) => vfsPlugin(vfs, lock));
 }
 
 // Separate protocol. No changes to the v2 resolver or published v2 bytes.
 export const RUNTIME_PAGE_PROTOCOL = 'tendriller-page-build/v3-sdk';
+/**
+ * @param {{ files: BuildFiles, params: PageBuildParams, esbuild: BundleBuilder, plugin: (vfs: BuildFiles) => import('esbuild-wasm').Plugin, imports: Record<string, string> }} options
+ */
 export async function runRuntimePageBuild({ files, params, esbuild, plugin, imports }) {
   if (params.protocol !== RUNTIME_PAGE_PROTOCOL) throw failure('page_build_protocol', 'Expected a pinned SDK page build.');
   return bundlePage(files, params, esbuild, plugin, imports, params.html?.path);
 }
 
+/** A builder that may lack `transform`, which only an import-mapped build does without. @typedef {Pick<Esbuild, 'build'> & Partial<Pick<Esbuild, 'transform'>>} BundleBuilder */
+/**
+ * @param {BuildFiles} files @param {PageBuildParams} params @param {BundleBuilder} esbuild
+ * @param {(vfs: BuildFiles) => import('esbuild-wasm').Plugin} plugin @param {Record<string, string>} [imports] the SDK import map of a runtime build
+ */
 async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = 'index.html') {
+  /** @type {BuildFiles} */
   const out = new Map();
   const vfs = new Map(files);
   if (!params.workerEntry) vfs.set(`${params.root}/${GENERATED_WORKER}`, encoder.encode(generatedWorkerSource(vfs.has(`${params.root}/worker-extensions.mjs`))));
@@ -377,15 +421,15 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   if (params.runtimeGroups === 1 && !imports) {
     await Promise.all([...workerVfs].map(async ([path, bytes]) => {
       if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.mjs$/u.test(path)) return;
-      const lowered = await lowerEagerDynamicImports(new TextDecoder().decode(bytes), esbuild);
+      const lowered = await lowerEagerDynamicImports(new TextDecoder().decode(bytes), /** @type {Esbuild} the pinned builder */ (esbuild));
       if (lowered !== null) workerVfs.set(path, new TextEncoder().encode(lowered));
     }));
   }
   const entries = entriesOf(params);
   const options = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(workerVfs)] };
   const pageOptions = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
-  const add = result => {
-    for (const file of result.outputFiles) {
+  const add = (/** @type {{ outputFiles?: import('esbuild-wasm').OutputFile[] }} */ result) => {
+    for (const file of /** @type {import('esbuild-wasm').OutputFile[]} BUNDLER sets write: false */ (result.outputFiles)) {
       const path = outPath(file.path);
       const prior = out.get(path);
       if (prior && Buffer.compare(prior, file.contents) !== 0) throw failure('page_build_collision', `${path} was built twice with different bytes.`);
@@ -444,7 +488,13 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   return new Map([...out].sort(([a], [b]) => a < b ? -1 : 1));
 }
 
+/**
+ * @template T, R
+ * @param {T[]} items @param {number} concurrency @param {(item: T, index: number) => Promise<R>} fn
+ * @returns {Promise<R[]>}
+ */
 async function mapBounded(items, concurrency, fn) {
+  /** @type {R[]} */
   const out = new Array(items.length);
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -460,7 +510,7 @@ async function mapBounded(items, concurrency, fn) {
  * Store output files as public CAS blobs and their chronolog-tree/v1: the release `treeRoot`,
  * computed exactly as every publisher names it (`@tendriller/core/publication`).
  */
-export async function putOutputTree(cas, files, partition = 'public') {
+export async function putOutputTree(/** @type {Cas} */ cas, /** @type {BuildFiles} */ files, /** @type {import('@chronolog/peer-session/kernel').CasPartition} */ partition = 'public') {
   const { putBlobDag } = await kernel();
   const { preparePublication } = await import('@tendriller/core/publication');
   const release = await preparePublication([...files].map(([path, bytes]) => ({ path, bytes })));
@@ -474,11 +524,12 @@ export async function putOutputTree(cas, files, partition = 'public') {
  * The verifier: a `runners['wasi-cas-v1'][PAGE_BUILDER_REF]` runner that re-derives a release from CAS alone.
  * A private page's source is not public CAS: pass `readSource(sourceRef)` (a member's
  * `Map<path, bytes>` of that tree) to verify one.
- * @param {{ esbuild?: any, readSource?: any }} [options]
+ * @param {{ esbuild?: Esbuild, readSource?: (sourceRef: string) => Promise<BuildFiles> }} [options]
  */
 export function createPageBuildRunner({ esbuild, readSource } = {}) {
-  return async (drv, inputs, cas, partition) => {
+  return async (/** @type {{ params: PageBuildParams }} */ drv, /** @type {{ source: string, deps?: string, lock?: string }} */ inputs, /** @type {Cas} */ cas, /** @type {'public' | 'private'} */ partition) => {
     const { decodeTreeNode, parseCasRef, readBlobDag, readPublicSourceTree } = await kernel();
+    /** @type {BuildFiles} */
     const files = new Map();
     const source = readSource ? await readSource(inputs.source) : new Map([...await readPublicSourceTree(cas, inputs.source)].map(([p, f]) => [p, f.bytes]));
     for (const [path, bytes] of source) files.set(`page/${path}`, bytes);
@@ -492,7 +543,7 @@ export function createPageBuildRunner({ esbuild, readSource } = {}) {
         files.set(path, bytes);
       }
     }
-    if (inputs.lock) lock = JSON.parse(decoder.decode(await readBlobDag(cas, parseCasRef(inputs.lock), 'any')));
+    if (inputs.lock) lock = JSON.parse(decoder.decode(/** @type {Uint8Array} a missing blob fails the parse */ (await readBlobDag(cas, parseCasRef(inputs.lock), 'any'))));
     const built = await runPageBuild({ files, lock, params: drv.params }, { esbuild: esbuild ?? (await loadPageBuilder()).esbuild });
     return putOutputTree(cas, built, 'public');
   };
@@ -504,7 +555,7 @@ export function createPageBuildRunner({ esbuild, readSource } = {}) {
 const WASM_OS = /^@chronolog\/wasm-os(?:\/|$)/u;
 
 /** Where a workspace without @chronolog/wasm-os has Chronolog OS: the kit's copy, in the workspace or the SEA runtime. */
-function bundledWasmOsDirs(workspaceRoot, sharedDir) {
+function bundledWasmOsDirs(/** @type {string} */ workspaceRoot, /** @type {string | null | undefined} */ sharedDir) {
   const dirs = [...(sharedDir ? [join(sharedDir, 'wasm-os')] : []), join(workspaceRoot, 'node_modules/@tendriller/kit/wasm-os')];
   try { dirs.push(join(dirname(createRequire(join(workspaceRoot, 'package.json')).resolve('@tendriller/kit/package.json')), 'wasm-os')); } catch { /* no kit installed */ }
   if (process.env.TENDRIL_SEA_RUNTIME_DIR) dirs.push(join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules/@tendriller/kit/wasm-os'));
@@ -519,7 +570,7 @@ function bundledWasmOsDirs(workspaceRoot, sharedDir) {
  * page builds from the kit's copy. Only the workspace's own packages count, as for every other
  * input of the page's build. Returns the file, or null when no copy exports the subpath.
  */
-export async function bundledWasmOsModule(specifier, workspaceRoot, sharedDir) {
+export async function bundledWasmOsModule(/** @type {string} */ specifier, /** @type {string} */ workspaceRoot, /** @type {string | null | undefined} */ sharedDir = undefined) {
   const subpath = `.${specifier.slice('@chronolog/wasm-os'.length)}`;
   for (const dir of bundledWasmOsDirs(workspaceRoot, sharedDir)) {
     const manifest = await readFile(join(dir, 'package.json'), 'utf8').then(JSON.parse, () => null);
@@ -541,9 +592,13 @@ export async function bundledWasmOsModule(specifier, workspaceRoot, sharedDir) {
  * workspace path (an instance's own folder among them), npm files to `node_modules/…`.
  * `pageSource`: the `page/` files are the page folder's own (committed), not a template's.
  */
-export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDir, entry = 'page.mjs', workerEntry, modules = [], copy = [], sharedDir }) {
+/**
+ * @param {CollectInputs & { esbuild: Pick<Esbuild, 'build'>, modules?: string[], copy?: string[] }} options
+ */
+export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDir = pageDir, entry = 'page.mjs', workerEntry, modules = [], copy = [], sharedDir }) {
   const root = resolve(workspaceRoot), source = resolve(rootDir ?? pageDir);
-  const toVirtual = abs => {
+  /** @returns {string} */
+  const toVirtual = (/** @type {string} */ abs) => {
     const fromSource = relative(source, abs);
     if (!fromSource.startsWith('..') && !isAbsolute(fromSource) && !fromSource.split(sep).includes('node_modules'))
       return posix.join('page', fromSource.split(sep).join('/'));
@@ -562,19 +617,23 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
     }
     throw failure('page_build_input_outside', `The page build reads ${abs}, outside the workspace and any package.`);
   };
-  const hostOf = new Map(), packageNames = new Map();
+  /** @type {Map<string, string>} virtual path to host path */
+  const hostOf = new Map();
+  /** @type {Map<string, string>} */
+  const packageNames = new Map();
   // esbuild's resolver answers a specifier by the importing directory and import kind alone, so
   // each is resolved once for the whole collection. Resolution is most of a collection's time
   // under esbuild-wasm, which reaches the file system through Go-to-Node calls (minutes for a page
   // whose Worker and page share the session SDK); the lock records the same targets either way.
+  /** @type {Map<string, Promise<import('esbuild-wasm').ResolveResult>>} */
   const resolved = new Map();
-  const resolveOnce = (build, path, kind, resolveDir) => {
+  const resolveOnce = (/** @type {import('esbuild-wasm').PluginBuild} */ build, /** @type {string} */ path, /** @type {import('esbuild-wasm').ImportKind} */ kind, /** @type {string} */ resolveDir) => {
     const key = `${resolveDir}\0${kind}\0${path}`;
     if (!resolved.has(key)) resolved.set(key, build.resolve(path, { kind, resolveDir, pluginData: { collect: true } }));
-    return resolved.get(key);
+    return /** @type {Promise<import('esbuild-wasm').ResolveResult>} */ (resolved.get(key));
   };
   /** Record the package (nearest package.json with a name) that holds `abs`. */
-  const notePackage = async abs => {
+  const notePackage = async (/** @type {string} */ abs) => {
     for (let dir = dirname(abs); dir !== dirname(dir); dir = dirname(dir)) {
       if (packageNames.has(dir)) return;
       const manifest = await readFile(join(dir, 'package.json'), 'utf8').then(JSON.parse, () => null);
@@ -582,14 +641,18 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
     }
   };
   const vroot = toVirtual(resolve(rootDir));
-  const files = new Map(), resolutions = {};
-  const kitCandidates = spec => {
+  /** @type {BuildFiles} */
+  const files = new Map();
+  /** @type {Record<string, string | null>} */
+  const resolutions = {};
+  const kitCandidates = (/** @type {string} */ spec) => {
     if (!sharedDir) return [];
     const sub = spec === '@tendriller/kit' ? 'index.mjs' : spec.slice('@tendriller/kit/'.length);
     return [join(sharedDir, sub), join(sharedDir, `${sub}.mjs`), join(sharedDir, sub, 'index.mjs'), ...(sub === 'starter-bar' ? [join(sharedDir, 'ui/public-starter-bar.mjs')] : [])];
   };
   const generated = posix.join(vroot, GENERATED_WORKER);
   hostOf.set(generated, join(resolve(rootDir), GENERATED_WORKER));
+  /** @type {import('esbuild-wasm').Plugin} */
   const plugin = {
     name: 'tendriller-page-collect',
     setup(build) {
@@ -612,7 +675,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
           abs = kitCandidates(args.path).find(candidate => existsSync(candidate)) ?? null;
           if (!abs) return { errors: [{ text: `Cannot resolve ${args.path} in ${sharedDir}` }] };
         } else {
-          const found = await resolveOnce(build, args.path, args.kind, dirname(hostOf.get(args.importer)));
+          const found = await resolveOnce(build, args.path, args.kind, dirname(/** @type {string} every vfs importer was recorded */ (hostOf.get(args.importer))));
           if (found.errors.length) {
             // Emscripten output names Node's own modules without `node:`
             if (args.kind === 'dynamic-import' && isBuiltin(args.path)) { resolutions[key] = null; return { path: args.path, external: true }; }
@@ -632,7 +695,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
         return { path: target, namespace: 'vfs' };
       });
       build.onLoad({ filter: /.*/, namespace: 'vfs' }, async args => {
-        const bytes = args.path === generated ? encoder.encode(generatedWorkerSource(existsSync(join(resolve(rootDir), 'worker-extensions.mjs')))) : new Uint8Array(await readFile(hostOf.get(args.path)));
+        const bytes = args.path === generated ? encoder.encode(generatedWorkerSource(existsSync(join(resolve(rootDir), 'worker-extensions.mjs')))) : new Uint8Array(await readFile(/** @type {string} */ (hostOf.get(args.path))));
         if (args.path !== generated) files.set(args.path, bytes);
         reportProgress({ step: 'build:collect', modules: files.size, resolved: resolved.size });
         return { contents: bytes, loader: loaderOf(args.path) };
@@ -656,17 +719,19 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
   return { files, root: vroot, pageSource: source === resolve(pageDir), lock: { format: PAGE_LOCK_FORMAT, resolutions: sorted } };
 }
 
+/** @type {Map<string, Promise<Esbuild | null>> | undefined} */
 let natives;
 const nativeBuilders = new WeakSet();
 /** Which builder runs: the workspace's native esbuild (`native-esbuild`, seconds) or the pinned wasm (`esbuild-wasm`, minutes on a large page). */
-export async function pageBuilderEngine(workspaceRoot) {
+export async function pageBuilderEngine(/** @type {string} */ workspaceRoot) {
   return nativeBuilders.has(await localEsbuild(resolve(workspaceRoot))) ? 'native-esbuild' : 'esbuild-wasm';
 }
 /**
  * The workspace's native esbuild when it is the pinned version, else the pinned esbuild-wasm:
  * it collects inputs (resolution only) and runs `fast` builds. The wasm loads only when needed.
  */
-async function localEsbuild(workspaceRoot) {
+/** @returns {Promise<Esbuild>} */
+async function localEsbuild(/** @type {string} */ workspaceRoot) {
   natives ??= new Map();
   if (!natives.has(workspaceRoot)) {
     natives.set(workspaceRoot, (async () => {
@@ -687,11 +752,17 @@ async function localEsbuild(workspaceRoot) {
  * file system, lock and full params. Each page file the bundler reads must be in `pageFiles`
  * byte for byte (`page_build_uncommitted`).
  */
-export async function preparePageBuild({ pageFiles, mode, collect, params }) {
+/**
+ * @param {{ pageFiles: BuildFiles, mode?: string, collect?: CollectInputs, params: PageParams }} options bundles need `collect`
+ * @returns {Promise<PreparedPageBuild>}
+ */
+export async function preparePageBuild({ pageFiles, mode, collect: from, params }) {
   const files = new Map([...pageFiles].map(([path, bytes]) => [`page/${path}`, bytes]));
+  /** @type {BuildFiles} */
   const deps = new Map();
   const full = { protocol: PAGE_BUILD_PROTOCOL, mode, ...params };
   if (mode !== 'bundle') return { files, deps, lock: null, params: full };
+  const collect = /** @type {CollectInputs} */ (from);
   const collected = await collectPageBuild({ esbuild: await localEsbuild(resolve(collect.workspaceRoot)), ...collect, modules: params.modules ?? [], copy: params.copy ?? [] });
   full.root = collected.root;
   for (const [path, bytes] of collected.files) {
@@ -716,8 +787,8 @@ export async function preparePageBuild({ pageFiles, mode, collect, params }) {
  * verifiers run) or `'fast'` (the workspace's native esbuild when it is the pinned version, else
  * the pinned one). Both compile the same esbuild source deterministically, so their output is
  * byte-identical (page-derivation.test checks this); `tendril page build` uses `fast`.
- * @param {any} prepared
- * @param {{ engine?: string, workspaceRoot?: any }} [options]
+ * @param {Pick<PreparedPageBuild, 'files' | 'lock' | 'params'>} prepared
+ * @param {{ engine?: string, workspaceRoot?: string }} [options]
  */
 export async function runPreparedBuild(prepared, { engine = 'pinned', workspaceRoot } = {}) {
   const esbuild = engine === 'fast' && workspaceRoot ? await localEsbuild(resolve(workspaceRoot)) : (await loadPageBuilder()).esbuild;
@@ -725,13 +796,14 @@ export async function runPreparedBuild(prepared, { engine = 'pinned', workspaceR
 }
 
 /** Store a prepared build's builder descriptor, `deps` tree and `lock` in `cas`: the derivation's `fn` and inputs. */
-export async function recordPageBuild(cas, prepared) {
+export async function recordPageBuild(/** @type {Cas} */ cas, /** @type {PreparedPageBuild} */ prepared) {
   const { encodeTreeNode, putBlobDag } = await kernel();
   const { descriptor, ref: fn } = await loadPageBuilder();
   await cas.put(descriptor, [], 'public');
   if (prepared.params.mode !== 'bundle') return { fn, inputs: {} };
+  /** @type {Record<string, string>} */
   const deps = {};
-  const depPairs = await mapBounded([...prepared.deps], 16, async ([path, bytes]) => [path, casRef((await putBlobDag(cas, bytes, 'public')).hash)]);
+  const depPairs = await mapBounded([...prepared.deps], 16, async ([path, bytes]) => /** @type {const} */ ([path, casRef((await putBlobDag(cas, bytes, 'public')).hash)]));
   for (const [path, ref] of depPairs) deps[path] = ref;
   const tree = encodeTreeNode({ format: 'chronolog-tree/v1', entries: deps });
   return {
@@ -747,6 +819,7 @@ export async function recordPageBuild(cas, prepared) {
  * The publisher's whole pinned build for `commitFiles`: the derivation fields for
  * `repo.derivation()` (`fn`, `params`, `inputs`), the built files and their `treeRoot`.
  */
+/** @param {{ cas: Cas, commitFiles: BuildFiles, mode?: string, collect?: CollectInputs, params: PageParams }} options */
 export async function pinnedPageBuild({ cas, commitFiles, mode, collect, params }) {
   const prepared = await preparePageBuild({ pageFiles: commitFiles, mode, collect, params });
   const [{ fn, inputs }, built] = await Promise.all([recordPageBuild(cas, prepared), runPreparedBuild(prepared)]);
@@ -758,14 +831,15 @@ export async function pinnedPageBuild({ cas, commitFiles, mode, collect, params 
  * Build a page folder into `output` (`tendril page build`). `pageFiles` defaults to the folder's
  * files a commit would hold, so the result is byte-identical to `source publish` of that commit.
  * Fails closed: on any error no `output` remains.
- * @param {{ workspaceRoot: string, pageDir: string, rootDir?: string, output: any, mode?: string, params: any, pageFiles?: any, sharedDir?: string, label?: string, engine?: string }} options
+ * @param {{ workspaceRoot: string, pageDir: string, rootDir?: string, output: string, mode?: string, params: PageParams, pageFiles?: BuildFiles, sharedDir?: string | null, label?: string, engine?: string }} options
  */
 export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pageDir, output, mode = 'bundle', params, pageFiles, sharedDir, label = 'Page', engine = 'fast' }) {
   try {
     const built = await buildPageFiles({ workspaceRoot, pageDir, rootDir, mode, params, pageFiles, sharedDir, engine });
     await writePageOutput(output, built.files);
     return { output, ...built };
-  } catch (cause) {
+  } catch (thrown) {
+    const cause = /** @type {Error & { code?: string }} */ (thrown);
     const { rm } = await import('node:fs/promises');
     await rm(output, { recursive: true, force: true });
     throw Object.assign(new Error(`${label} build failed; no publishable dist/ remains. ${cause.message}`, { cause }), { code: cause.code ?? 'page_build_failed' });
@@ -773,7 +847,8 @@ export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pag
 }
 
 /**
- * @param {{ workspaceRoot?: any, pageDir?: any, rootDir?: any, mode?: string, params?: any, pageFiles?: any, sharedDir?: any, engine?: string, [key: string]: any }} options
+ * @param {{ workspaceRoot: string, pageDir: string, rootDir?: string, mode?: string, params: PageParams, pageFiles?: BuildFiles, sharedDir?: string | null, engine?: string,
+ *   entry?: string, workerEntry?: string | null }} options
  */
 export async function buildPageFiles({ workspaceRoot, pageDir, rootDir = pageDir, mode = 'bundle', params, pageFiles, sharedDir, engine = 'fast' }) {
   if (!pageFiles) {

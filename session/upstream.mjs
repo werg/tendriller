@@ -17,6 +17,43 @@ import { normalizeReleaseChannelSource, readVerifiedReleaseEntry } from './relea
 
 export { normalizeReleaseChannelSource, readVerifiedReleaseChannel, readVerifiedReleaseEntry } from './release-channel.mjs';
 
+/** @typedef {import('../contract/release-channel.mjs').ReleaseChannelSource} ReleaseChannelSource */
+/** @typedef {import('./upstream-types.mjs').ApplicationSession} ApplicationSession */
+/** @typedef {import('./upstream-types.mjs').UpstreamReadSession} UpstreamReadSession */
+/** @typedef {import('./upstream-types.mjs').UpstreamConfiguration} UpstreamConfiguration */
+/** @typedef {import('./upstream-types.mjs').UpstreamSpec} UpstreamSpec */
+/** @typedef {import('./upstream-types.mjs').UpstreamDescriptor} UpstreamDescriptor */
+/** @typedef {import('./upstream-types.mjs').UpstreamReleaseHead} UpstreamReleaseHead */
+/** @typedef {import('./upstream-types.mjs').UpstreamInspection} UpstreamInspection */
+/** @typedef {import('./upstream-types.mjs').UpstreamSourceOptions} UpstreamSourceOptions */
+/** @typedef {import('./upstream-types.mjs').RollbackRelease} RollbackRelease */
+/** @typedef {import('./upstream-types.mjs').RollbackTarget} RollbackTarget */
+/** @typedef {import('./upstream-types.mjs').ReleasePlace} ReleasePlace */
+/** @typedef {import('./upstream-types.mjs').PublishPublicRelease} PublishPublicRelease */
+/** @typedef {import('./upstream-types.mjs').FastForwardOptions} FastForwardOptions */
+/** @typedef {import('./upstream-types.mjs').FastForwardResult} FastForwardResult */
+/** @typedef {import('./upstream-types.mjs').WatchdogStorage} WatchdogStorage */
+/** @typedef {import('./upstream-types.mjs').UpgradeWatchdogRecord} UpgradeWatchdogRecord */
+/** @typedef {import('./upstream-types.mjs').UpgradeWatchdog} UpgradeWatchdog */
+/** @typedef {import('./upstream-types.mjs').RollbackOptions} RollbackOptions */
+/** @typedef {import('./upstream-types.mjs').PromoteOptions} PromoteOptions */
+/** @typedef {import('./upstream-types.mjs').VerifiedUpstreamCheck} VerifiedUpstreamCheck */
+/** @typedef {import('./upstream-types.mjs').UpstreamWatchState} UpstreamWatchState */
+/** @typedef {import('./upstream-types.mjs').UpstreamHint} UpstreamHint */
+/** @typedef {import('./upstream-types.mjs').UpstreamWatcherOptions} UpstreamWatcherOptions */
+/** @typedef {import('./upstream-types.mjs').UpstreamWatcher} UpstreamWatcher */
+/** @typedef {import('./upstream-types.mjs').HomeBundleManifest} HomeBundleManifest */
+/** @typedef {import('./release-channel.mjs').ReleaseChannelReadOptions} ReleaseChannelReadOptions */
+/** @typedef {import('@chronolog/peer-session').ReleaseChannelEntry} ReleaseChannelEntry */
+/** @typedef {import('./publication.mjs').PublicationEntry} PublicationEntry */
+/** @typedef {import('./publication.mjs').PublicationFile} PublicationFile */
+/** @typedef {import('../contract/private-publication.mjs').PrivateReleasesState} PrivateReleasesState */
+/** @typedef {import('../contract/private-publication.mjs').OpenedFile} OpenedFile */
+/** @typedef {import('../contract/source-types.mjs').SourceSession} SourceSession */
+/** @typedef {import('./log-primitives.mjs').Caught} Caught */
+/** A release a branch held, as `branches.history` or `privatePub.history` answers it. @typedef {RollbackRelease & Partial<Omit<import('../contract/private-publication.mjs').PrivateRelease, 'files'>> & { readonly publishedAtMs?: number | null }} EarlierRelease */
+/** A followed source's settings. @typedef {{ readonly sourceId: string, readonly kind: string, check(options: { readonly signal: AbortSignal, readonly hint?: UpstreamHint }): Promise<VerifiedUpstreamCheck | null>, readonly mode: 'hint-driven' | 'poll' | 'manual', readonly pollIntervalMs: number, readonly checkOnStart?: boolean, readonly now?: () => number }} FollowSourceOptions */
+
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const GIT_SHA_RE = /^[0-9a-f]{40}$/u;
 const HEX64_RE = /^[0-9a-f]{64}$/u;
@@ -27,8 +64,22 @@ const MAX_RELEASE_FILE_BYTES = 32 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-const fail = (code, message, detail = {}) => Object.assign(new Error(message), { code, ...detail });
+const fail = (/** @type {string} */ code, /** @type {string | undefined} */ message = undefined, /** @type {object} */ detail = {}) => Object.assign(new Error(message), { code, ...detail });
 
+/** The page's repository. A session without the owner's extensions has none to read: its reads are refused, as before `source.init`. @param {UpstreamReadSession} session */
+const sourceRepo = session => createSourceRepo(/** @type {SourceSession} */ (/** @type {unknown} */ (session)));
+
+/** The page owner's own methods, which a session served over its port has. @param {UpstreamReadSession | null | undefined} session */
+const ownerExtensions = session => session && 'extensions' in session && typeof session.extensions?.call === 'function' ? session.extensions : null;
+
+/** Ask the page's owner. @param {UpstreamReadSession} session @param {string} name @param {readonly unknown[]} args */
+function askOwner(session, name, args) {
+  const extensions = ownerExtensions(session);
+  if (!extensions) throw fail('PRIVATE_RELEASE_OWNER_REQUIRED', 'Private releases are published and opened by the page\'s owner session.');
+  return extensions.call(name, args);
+}
+
+/** @param {string} raw */
 function isAllowedHttpUrl(raw) {
   try {
     const u = new URL(String(raw));
@@ -38,13 +89,15 @@ function isAllowedHttpUrl(raw) {
   } catch { return false; }
 }
 
+/** @param {unknown} text */
 function escapeHtml(text) {
   return String(text).replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;').replace(/"/gu, '&quot;');
 }
 
-/** Validate and normalize an upstream template specification. */
-export function normalizeUpstreamSpec(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+/** Validate and normalize an upstream template specification. @param {unknown} value @returns {UpstreamSpec | null} */
+export function normalizeUpstreamSpec(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = /** @type {{ readonly [K in keyof UpstreamSpec]?: unknown }} */ (value);
   const url = typeof raw.url === 'string' ? redactGitRemoteUrl(raw.url.trim()) : '';
   if (!url || !isAllowedHttpUrl(url)) return null;
   const kind = raw.kind === 'home-bundle' || url.endsWith('/_tendril/home-bundle/manifest.json')
@@ -53,18 +106,19 @@ export function normalizeUpstreamSpec(raw) {
   const branch = typeof raw.branch === 'string' && raw.branch.trim() ? raw.branch.trim() : 'main';
   const logId = typeof raw.logId === 'string' && LOG_ID_RE.test(raw.logId) ? raw.logId : null;
   const baseCommitSha = typeof raw.baseCommitSha === 'string' && GIT_SHA_RE.test(raw.baseCommitSha) ? raw.baseCommitSha : null;
-  const baseReleaseRev = Number.isInteger(raw.baseReleaseRev) && raw.baseReleaseRev >= 0 ? raw.baseReleaseRev : null;
+  const baseReleaseRev = typeof raw.baseReleaseRev === 'number' && Number.isInteger(raw.baseReleaseRev) && raw.baseReleaseRev >= 0 ? raw.baseReleaseRev : null;
   const baseTreeRoot = typeof raw.baseTreeRoot === 'string' && raw.baseTreeRoot.startsWith('cas:sha256-') ? raw.baseTreeRoot : null;
   const bundleHash = typeof raw.bundleHash === 'string' && HEX64_RE.test(raw.bundleHash) ? raw.bundleHash : null;
   const version = typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : null;
   const sourceCommit = typeof raw.sourceCommit === 'string' && GIT_SHA_RE.test(raw.sourceCommit) ? raw.sourceCommit : null;
   const policy = raw.policy === 'auto' || raw.policy === 'auto-ff' || raw.policy === 'prompt' || raw.policy === 'manual' ? raw.policy : 'auto';
-  const releaseChannel = normalizeReleaseChannelSource(raw.releaseChannel == null ? null : {
-    ...raw.releaseChannel,
-    viewName: raw.releaseChannel.viewName ?? raw.channel,
+  const givenChannel = /** @type {Partial<ReleaseChannelSource> | null | undefined} */ (raw.releaseChannel); // Checked by the call
+  const releaseChannel = normalizeReleaseChannelSource(givenChannel == null ? null : {
+    ...givenChannel,
+    viewName: givenChannel.viewName ?? raw.channel,
   });
   const releaseKey = raw.releaseKey ?? 'template/home';
-  if (!TEMPLATE_KEY_RE.test(releaseKey)) throw fail('UPSTREAM_RELEASE_KEY_INVALID', 'The release key must name a template.');
+  if (typeof releaseKey !== 'string' || !TEMPLATE_KEY_RE.test(releaseKey)) throw fail('UPSTREAM_RELEASE_KEY_INVALID', 'The release key must name a template.');
   const channel = releaseChannel?.viewName ?? (typeof raw.channel === 'string' && /^channel\/[a-z0-9][a-z0-9._-]{0,63}$/u.test(raw.channel.trim())
     ? raw.channel.trim()
     : 'channel/production');
@@ -92,12 +146,17 @@ export function normalizeUpstreamSpec(raw) {
   });
 }
 
-/** Resolve the effective upstream spec from `source` (`tendril.json` + refs) or `configuration.params.upstream`. */
+/**
+ * Resolve the effective upstream spec from `source` (`tendril.json` + refs) or `configuration.params.upstream`.
+ * @param {UpstreamReadSession | null | undefined} session
+ * @param {UpstreamSourceOptions} [options]
+ * @returns {Promise<UpstreamSpec | null>}
+ */
 export async function resolveConfiguredUpstream(session, { upstream = null, configuration = null, serviceOrigin = null } = {}) {
   const domBundleCommit = typeof globalThis.document?.querySelector === 'function'
     ? globalThis.document.querySelector('meta[name="tendriller-bundle-commit"]')?.getAttribute('content')?.trim() || null
     : null;
-  const withDomCommit = spec => {
+  const withDomCommit = (/** @type {UpstreamSpec | null} */ spec) => {
     if (!spec) return null;
     if (spec.kind === 'home-bundle' && !spec.sourceCommit && !spec.bundleHash && domBundleCommit && GIT_SHA_RE.test(domBundleCommit)) {
       return normalizeUpstreamSpec({ ...spec, sourceCommit: domBundleCommit, baseCommitSha: domBundleCommit });
@@ -107,7 +166,7 @@ export async function resolveConfiguredUpstream(session, { upstream = null, conf
   if (upstream) return withDomCommit(normalizeUpstreamSpec(upstream));
   if (session) {
     let fromSource = null;
-    try { fromSource = await createSourceRepo(session).upstream(); } catch { /* source topic optional */ }
+    try { fromSource = await sourceRepo(session).upstream(); } catch { /* source topic optional */ }
     if (fromSource) return withDomCommit(normalizeUpstreamSpec(fromSource));
   }
   const paramUpstream = configuration?.params?.upstream;
@@ -132,10 +191,13 @@ export async function resolveConfiguredUpstream(session, { upstream = null, conf
  * Fetch an upstream template's current release descriptor: a host-seeded
  * `tendriller-home-bundle/v1` manifest, or a public Tendril page's release read from its page log
  * (`kind: 'tendril'`).
+ * @param {UpstreamSpec} upstream
+ * @param {ReleaseChannelReadOptions} [options]
+ * @returns {Promise<UpstreamDescriptor>}
  */
-export async function fetchUpstreamDescriptor(upstream, /** @type {{ fetcher?: typeof fetch, signal?: AbortSignal, store?: any }} */ { fetcher = globalThis.fetch, signal, store } = {}) {
+export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.fetch, signal, store } = {}) {
   if (!upstream) throw fail('UPSTREAM_REQUIRED', 'Upstream specification is required.');
-  let release = null;
+  let /** @type {ReleaseChannelEntry | null} */ release = null;
   if (upstream.releaseChannel) {
     ({ entry: release } = await readVerifiedReleaseEntry(upstream.releaseChannel, {
       key: upstream.releaseKey, fetcher, signal, store,
@@ -158,13 +220,14 @@ export async function fetchUpstreamDescriptor(upstream, /** @type {{ fetcher?: t
   if (await publicationFileHash(manifestBytes) !== pinnedManifestHash) {
     // The host's manifest comes along only as its claim (never evidence): inspectUpstream uses it to
     // tell a host serving this page's own build ahead of the channel from an unrelated manifest
-    let hostManifest = null;
+    let /** @type {HomeBundleManifest | null} */ hostManifest = null;
     try { hostManifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes)); } catch { /* malformed */ }
     throw fail('UPSTREAM_MANIFEST_HASH_MISMATCH', 'The release manifest does not match the independently pinned artifact hash.', {
       ...(release ? { release } : {}),
       ...(hostManifest && typeof hostManifest === 'object' && !Array.isArray(hostManifest) ? { hostManifest } : {}),
     });
   }
+  /** @type {HomeBundleManifest | null} */
   const manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes));
   if (manifest?.format !== 'tendriller-home-bundle/v1' || !Array.isArray(manifest.files) || manifest.files.length === 0) {
     throw fail('UPSTREAM_MANIFEST_INVALID', 'Upstream manifest is not a valid tendriller-home-bundle/v1 document.');
@@ -179,8 +242,8 @@ export async function fetchUpstreamDescriptor(upstream, /** @type {{ fetcher?: t
   const paths = new Set();
   const files = manifest.files.map(f => {
     const path = normalizeSourcePath(f.path);
-    const hash = f.sha256 ?? f.hash;
-    if (path !== f.path || paths.has(path) || !HEX64_RE.test(hash ?? '') ||
+    const hash = f.sha256 ?? f.hash ?? '';
+    if (path !== f.path || paths.has(path) || !HEX64_RE.test(hash) ||
         !Number.isSafeInteger(f.size) || f.size < 0 || f.size > MAX_RELEASE_FILE_BYTES) {
       throw fail('UPSTREAM_MANIFEST_INVALID', `Invalid or duplicated manifest file ${path}.`);
     }
@@ -197,7 +260,7 @@ export async function fetchUpstreamDescriptor(upstream, /** @type {{ fetcher?: t
     kind: 'home-bundle',
     logId: null,
     branch: upstream.branch,
-    revision: release?.seq ?? (Number.isSafeInteger(manifest.revision) ? manifest.revision : null),
+    revision: release?.seq ?? (typeof manifest.revision === 'number' && Number.isSafeInteger(manifest.revision) ? manifest.revision : null),
     version: release?.version ?? (typeof manifest.version === 'string' ? manifest.version : null),
     sourceCommit: release?.commitSha ?? (typeof manifest.sourceCommit === 'string' ? manifest.sourceCommit : null),
     bundleHash,
@@ -218,23 +281,25 @@ export async function fetchUpstreamDescriptor(upstream, /** @type {{ fetcher?: t
  * The release register names each file's hash, size and type; the bytes come from the page's served
  * release and are checked against those hashes when applied. `trustedSigners` (when set) names
  * the devices whose releases this page takes.
+ * @param {UpstreamSpec} upstream
+ * @param {{ readonly fetcher: typeof fetch, readonly signal?: AbortSignal, readonly channelRelease: ReleaseChannelEntry | null }} options
  */
 async function fetchTendrilUpstream(upstream, { fetcher, signal, channelRelease }) {
   const pageUrl = new URL('./', upstream.url).href;
-  const doFetch = (input, init = {}) => fetcher(input, { ...init, ...(signal ? { signal } : {}) });
+  const doFetch = (/** @type {RequestInfo | URL} */ input, /** @type {RequestInit} */ init = {}) => fetcher(input, { ...init, ...(signal ? { signal } : {}) });
   let logId = upstream.logId;
   if (logId === null) {
     const res = await doFetch(new URL('_tendril/log/page', pageUrl).href, { headers: { Accept: 'application/json' }, credentials: 'omit' });
     if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `The upstream page did not answer for its log (${res.status}).`, { status: res.status });
-    logId = (await res.json())?.logId ?? null;
-    if (!LOG_ID_RE.test(logId ?? '')) throw fail('UPSTREAM_FETCH_FAILED', 'The upstream page has no page log yet.');
+    logId = /** @type {{ readonly logId?: string | null } | null} */ (await res.json())?.logId ?? null;
+    if (logId === null || !LOG_ID_RE.test(logId)) throw fail('UPSTREAM_FETCH_FAILED', 'The upstream page has no page log yet.');
   }
   const { openPublicLog } = await import('./log-public-reader.mjs');
   let reader;
   try {
     reader = await openPublicLog(pageUrl, logId, { fetch: doFetch });
   } catch (error) {
-    if (error?.code === 'PUBLIC_LOG_PRIVATE') throw fail('UPSTREAM_PRIVATE', 'The upstream page is private: only a public page can be followed as an upstream.');
+    if (/** @type {Caught} */ (error)?.code === 'PUBLIC_LOG_PRIVATE') throw fail('UPSTREAM_PRIVATE', 'The upstream page is private: only a public page can be followed as an upstream.');
     throw error;
   }
   try {
@@ -247,11 +312,12 @@ async function fetchTendrilUpstream(upstream, { fetcher, signal, channelRelease 
     if (upstream.trustedSigners.length > 0 && !upstream.trustedSigners.includes(release.author)) {
       throw fail('UPSTREAM_SIGNER_UNTRUSTED', 'The upstream release was published by a device this page does not trust (trustedSigners).');
     }
-    const defaultBranch = registers.routes?.get('default') ?? 'main';
+    const defaultBranch = registers?.routes?.get('default') ?? 'main';
     const base = upstream.branch === defaultBranch ? pageUrl : new URL(`~${encodeURIComponent(upstream.branch)}/`, pageUrl).href;
     const files = Object.entries(release.files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, f]) => ({
       path, type: String(f.type || 'application/octet-stream'), size: Number(f.size || 0), hash: String(f.hash), url: new URL(path, base).href,
     }));
+    /** @type {UpstreamDescriptor} */
     const descriptor = {
       kind: 'tendril',
       logId,
@@ -275,12 +341,13 @@ async function fetchTendrilUpstream(upstream, { fetcher, signal, channelRelease 
   }
 }
 
+/** @param {Response} response @param {number} maximum */
 async function boundedResponseBytes(response, maximum) {
   const declared = Number(response.headers.get('content-length'));
   if (declared > maximum) throw fail('UPSTREAM_WITNESS_LIMIT', 'The source evidence exceeds the download limit.');
   const reader = response.body?.getReader();
   if (!reader) throw fail('UPSTREAM_HISTORY_REQUIRED');
-  const chunks = []; let size = 0;
+  const chunks = /** @type {Uint8Array[]} */ ([]); let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -298,8 +365,11 @@ async function boundedResponseBytes(response, maximum) {
 /**
  * Inspect upstream vs local page state and classify whether an agent-free fast-forward
  * upgrade is safe, whether the page has diverged (requiring an agent merge), or is blocked.
+ * @param {UpstreamReadSession | null | undefined} session
+ * @param {UpstreamSourceOptions & ReleaseChannelReadOptions} [options]
+ * @returns {Promise<UpstreamInspection>}
  */
-export async function inspectUpstream(session, /** @type {{ upstream?: any, configuration?: any, serviceOrigin?: any, fetcher?: typeof fetch, signal?: AbortSignal, store?: any }} */ { upstream = null, configuration = null, serviceOrigin = null, fetcher = globalThis.fetch, signal, store } = {}) {
+export async function inspectUpstream(session, { upstream = null, configuration = null, serviceOrigin = null, fetcher = globalThis.fetch, signal, store } = {}) {
   const resolved = await resolveConfiguredUpstream(session, { upstream, configuration, serviceOrigin });
   if (!resolved) {
     return { status: 'none', fastForwardEligible: false, blockedReason: null, upstream: null, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
@@ -312,12 +382,14 @@ export async function inspectUpstream(session, /** @type {{ upstream?: any, conf
   let remote;
   try {
     remote = await fetchUpstreamDescriptor(resolved, { fetcher, signal, store });
-  } catch (err) {
+  } catch (caught) {
+    const err = /** @type {Caught & import('./upstream-types.mjs').ManifestMismatchDetail} */ (caught);
     if (err?.code === 'UPSTREAM_MANIFEST_HASH_MISMATCH' && resolved.releaseChannel && err.release) {
       // The host serves a manifest the signed release entry does not pin. Only that signed entry is
       // evidence: what the host's manifest claims never makes the page verified, and never hides a
       // newer signed release behind "up to date".
       const rel = err.release;
+      /** @type {UpstreamReleaseHead} */
       const signed = {
         kind: 'home-bundle',
         branch: resolved.branch,
@@ -327,6 +399,7 @@ export async function inspectUpstream(session, /** @type {{ upstream?: any, conf
         treeRoot: rel.treeRoot ?? null,
         verified: true,
       };
+      /** @param {UpstreamInspection['status']} status @param {Partial<Omit<UpstreamInspection, 'fastForwardEligible' | 'upstream'>>} extra @returns {UpstreamInspection} */
       const settled = (status, extra) => ({ status, fastForwardEligible: false, blockedReason: null, upstream: resolved,
         remote: null, ahead: 0, behind: 0, changelog: [], derivation: null, verified: false, ...extra });
       const alreadyOnSigned = Boolean(
@@ -352,7 +425,7 @@ export async function inspectUpstream(session, /** @type {{ upstream?: any, conf
       ));
       if (hostServesThisBuild) return settled('up-to-date', { awaitingSignedRelease: true, signedRelease: signed });
     }
-    throw err;
+    throw caught;
   }
 
   // Enforce monotonic revision against pinned baseline (no silent downgrades).
@@ -390,10 +463,10 @@ export async function inspectUpstream(session, /** @type {{ upstream?: any, conf
   // Check local `chronolog/source` Git divergence when `source` is initialized.
   let ahead = 0;
   let behind = 1;
-  let divStatus = 'fast-forward';
+  let /** @type {'fast-forward' | 'diverged'} */ divStatus = 'fast-forward';
   if (session) {
     try {
-      const repo = createSourceRepo(session);
+      const repo = sourceRepo(session);
       if (await repo.isInitialized()) {
         const div = await repo.divergence({
           branch: resolved.branch,
@@ -424,8 +497,12 @@ export async function inspectUpstream(session, /** @type {{ upstream?: any, conf
 /**
  * Apply a verified agent-free fast-forward upgrade directly in the browser or Node,
  * reusing upstream's verified build outputs (public or re-encrypted in-Worker for private releases).
+ * @param {ApplicationSession} session
+ * @param {UpstreamInspection} inspection
+ * @param {FastForwardOptions} [options]
+ * @returns {Promise<FastForwardResult>}
  */
-export async function applyFastForwardUpgrade(session, inspection, /** @type {{ fetcher?: typeof fetch, configuration?: any, pageBaseUrl?: any, encrypted?: boolean, group?: string, branch?: string, publishPublicRelease?: any, onProgress?: any, signal?: AbortSignal }} */ {
+export async function applyFastForwardUpgrade(session, inspection, {
   fetcher = globalThis.fetch,
   configuration = null,
   pageBaseUrl = null,
@@ -433,7 +510,7 @@ export async function applyFastForwardUpgrade(session, inspection, /** @type {{ 
   group = 'default',
   branch = 'main',
   publishPublicRelease = null,
-  onProgress = /** @type {(progress: any) => void} */ (() => {}),
+  onProgress = () => {},
   signal,
 } = {}) {
   if (!inspection || !inspection.fastForwardEligible || !inspection.remote) {
@@ -446,13 +523,13 @@ export async function applyFastForwardUpgrade(session, inspection, /** @type {{ 
   await assertUpstreamApplicable(session, upstream, remote);
   onProgress({ step: 'fetch', message: `Downloading ${remote.files.length} verified release files…` });
 
-  const entries = [];
-  const original = [];
+  const entries = /** @type {PublicationEntry[]} */ ([]);
+  const original = /** @type {PublicationEntry[]} */ ([]);
   const title = configuration?.params?.title || 'My Home';
   for (const file of remote.files) {
     const res = await fetcher(file.url, { signal });
     if (!res.ok) throw fail('UPSTREAM_ASSET_FETCH_FAILED', `Could not download ${file.path} (${res.status}).`);
-    let bytes = await boundedResponseBytes(res, MAX_RELEASE_FILE_BYTES);
+    let /** @type {Uint8Array} */ bytes = await boundedResponseBytes(res, MAX_RELEASE_FILE_BYTES);
     if (!HEX64_RE.test(file.hash)) throw fail('UPSTREAM_FILE_HASH_REQUIRED', `Missing signed asset hash for ${file.path}.`);
     if (file.hash) {
       const actualHash = await publicationFileHash(bytes);
@@ -514,7 +591,7 @@ export async function applyFastForwardUpgrade(session, inspection, /** @type {{ 
   onProgress({ step: 'publish', message: encrypted ? 'Re-encrypting release for your key group…' : 'Signing and publishing verified release…' });
 
   const appId = configuration?.applicationId || session?.applicationId || null;
-  const finishWithWatchdog = result => {
+  const finishWithWatchdog = (/** @type {Omit<FastForwardResult, 'previousRelease'>} */ result) => {
     if (appId && previousRelease) {
       armUpgradeWatchdog(appId, {
         previousRelease,
@@ -531,7 +608,8 @@ export async function applyFastForwardUpgrade(session, inspection, /** @type {{ 
 
   if (encrypted) {
     // The page's owner seals the files as the group's private content (private releases carry no provenance claim yet)
-    const published = await session.extensions.call('privatePub.publish', [{ files: entries, entry: remote.entry || 'index.html', group, branch }], { timeoutMs: 300_000 });
+    const published = /** @type {import('../contract/private-publication.mjs').PublishedPrivateRelease} */ (
+      await askOwner(session, 'privatePub.publish', [{ files: entries, entry: remote.entry || 'index.html', group, branch }]));
     return finishWithWatchdog({
       upgraded: true,
       mode: 'encrypted',
@@ -544,7 +622,7 @@ export async function applyFastForwardUpgrade(session, inspection, /** @type {{ 
 
   const prepared = await preparePublication(entries);
   if (typeof publishPublicRelease === 'function') {
-    const receipt = await publishPublicRelease({ prepared, remote, upstream, branch });
+    const receipt = /** @type {{ readonly revision?: number } | null | undefined} */ (await publishPublicRelease({ prepared, remote, upstream, branch }));
     return finishWithWatchdog({
       upgraded: true,
       mode: 'public',
@@ -571,16 +649,24 @@ export async function applyFastForwardUpgrade(session, inspection, /** @type {{ 
 }
 
 
-/** State a public release on the page log (`publishRelease`, needs `bind`). */
+/**
+ * State a public release on the page log (`publishRelease`, needs `bind`).
+ * @param {ApplicationSession} session
+ * @param {{ readonly branch: string, readonly entry: string, readonly treeRoot: string, readonly files: Parameters<typeof releaseFileRecord>[0] }} release
+ */
 async function publishLogRelease(session, { branch, entry, treeRoot, files }) {
   try {
     await session.publishRelease({ branch, entry, treeRoot, files: releaseFileRecord(files) });
   } catch (error) {
-    throw fail('UPSTREAM_PUBLICATION_REJECTED', error?.message || 'The page did not accept the release.', { cause: error });
+    throw fail('UPSTREAM_PUBLICATION_REJECTED', /** @type {Caught} */ (error)?.message || 'The page did not accept the release.', { cause: error });
   }
 }
 
-/** POST to the page origin's `_tendril/log/assets` route. */
+/**
+ * POST to the page origin's `_tendril/log/assets` route.
+ * @param {string} pageBaseUrl @param {unknown} body @param {{ readonly fetcher: typeof fetch, readonly signal?: AbortSignal }} options
+ * @returns {Promise<{ readonly missing?: readonly string[] }>}
+ */
 async function logAssetsRequest(pageBaseUrl, body, { fetcher, signal }) {
   const endpoint = new URL('_tendril/log/assets', pageBaseUrl.endsWith('/') ? pageBaseUrl : `${pageBaseUrl}/`).href;
   const res = await fetcher(endpoint, {
@@ -595,9 +681,13 @@ async function logAssetsRequest(pageBaseUrl, body, { fetcher, signal }) {
   return reply;
 }
 
-/** Store the release files (`assets`: `{ hash, bytes: base64 }`) the page's host does not hold yet. */
+/**
+ * Store the release files (`assets`: `{ hash, bytes: base64 }`) the page's host does not hold yet.
+ * @param {string} pageBaseUrl @param {readonly PublicationFile[]} files @param {readonly import('./publication.mjs').PublicationAsset[]} assets
+ * @param {Parameters<typeof logAssetsRequest>[2]} options
+ */
 function uploadLogAssets(pageBaseUrl, files, assets, options) {
-  return uploadReleaseAssets((_path, init) => logAssetsRequest(pageBaseUrl, init.body, options), files, assets);
+  return uploadReleaseAssets((_path, init) => logAssetsRequest(pageBaseUrl, init?.body, options), files, assets);
 }
 
 // ============================================================================
@@ -607,11 +697,15 @@ function uploadLogAssets(pageBaseUrl, files, assets, options) {
 const WATCHDOG_PREFIX = 'tendril:upgrade-watchdog:';
 export const UPGRADE_WATCHDOG_TTL_MS = 45_000;
 
+/** @returns {WatchdogStorage | null} */
 function defaultStorage() {
   try { return globalThis.localStorage ?? null; } catch { return null; }
 }
 
-/** Arm a short-lived local watchdog right before reloading after an in-browser upgrade. */
+/**
+ * Arm a short-lived local watchdog right before reloading after an in-browser upgrade.
+ * @param {string | null | undefined} appId @param {UpgradeWatchdogRecord} record @param {WatchdogStorage | null} [storage]
+ */
 export function armUpgradeWatchdog(appId, record, storage = defaultStorage()) {
   if (!appId || !storage || !record?.previousRelease?.treeRoot) return false;
   try {
@@ -624,7 +718,12 @@ export function armUpgradeWatchdog(appId, record, storage = defaultStorage()) {
   } catch { return false; }
 }
 
-/** Read an active boot-failure watchdog (returns null if absent, already healthy, or expired). */
+/**
+ * Read an active boot-failure watchdog (returns null if absent, already healthy, or expired).
+ * @param {string | null | undefined} appId
+ * @param {{ readonly storage?: WatchdogStorage | null, readonly nowMs?: number, readonly includeHealthy?: boolean }} [options]
+ * @returns {UpgradeWatchdog | null}
+ */
 export function readUpgradeWatchdog(appId, { storage = defaultStorage(), nowMs = Date.now(), includeHealthy = false } = {}) {
   if (!appId || !storage) return null;
   try {
@@ -639,7 +738,10 @@ export function readUpgradeWatchdog(appId, { storage = defaultStorage(), nowMs =
   } catch { return null; }
 }
 
-/** Mark the freshly upgraded page healthy once it has mounted cleanly without boot errors. */
+/**
+ * Mark the freshly upgraded page healthy once it has mounted cleanly without boot errors.
+ * @param {string | null | undefined} appId @param {WatchdogStorage | null} [storage]
+ */
 export function markUpgradeHealthy(appId, storage = defaultStorage()) {
   if (!appId || !storage) return false;
   try {
@@ -652,6 +754,7 @@ export function markUpgradeHealthy(appId, storage = defaultStorage()) {
   } catch { return false; }
 }
 
+/** @param {string | null | undefined} appId @param {WatchdogStorage | null} [storage] */
 export function clearUpgradeWatchdog(appId, storage = defaultStorage()) {
   if (!appId || !storage) return;
   try { storage.removeItem(`${WATCHDOG_PREFIX}${appId}`); } catch { /* ignore */ }
@@ -660,11 +763,14 @@ export function clearUpgradeWatchdog(appId, storage = defaultStorage()) {
 /**
  * A branch's current release on the page log: its public release register, or (`encrypted`) the
  * key group's private release. Null when the branch has none or the session cannot say.
+ * @param {UpstreamReadSession | null | undefined} session @param {ReleasePlace} [place]
+ * @returns {Promise<(RollbackRelease & Required<Pick<RollbackTarget, 'revision' | 'version' | 'entry' | 'files'>>) | null>}
  */
 async function currentRelease(session, { branch = 'main', encrypted = false, group = 'default' } = {}) {
   try {
     if (encrypted) {
-      const listed = await session?.extensions?.call?.('privatePub.list', []);
+      const listed = /** @type {{ readonly publicationsByGroup?: Readonly<Record<string, PrivateReleasesState>> | null } | null | undefined} */ (
+        await ownerExtensions(session)?.call('privatePub.list', []));
       const entry = listed?.publicationsByGroup?.[group]?.branches?.[branch];
       if (!entry?.current?.treeRoot) return null;
       return { ...entry.current, revision: entry.revision ?? null, version: entry.revision != null ? `v${entry.revision}` : null };
@@ -679,24 +785,30 @@ async function currentRelease(session, { branch = 'main', encrypted = false, gro
  * The releases a branch held, oldest first: the log's release register as its authority settled
  * it (`branches.history`), or a key group's settled private releases (`privatePub.history`). A
  * session served by a page owner answers through its extensions; an owned log session directly.
+ * @param {UpstreamReadSession | null | undefined} session @param {Required<ReleasePlace>} place
+ * @returns {Promise<readonly EarlierRelease[]>}
  */
 async function releaseHistory(session, { branch, encrypted, group }) {
-  const call = typeof session?.extensions?.call === 'function' ? (name, args) => session.extensions.call(name, args) : null;
-  if (encrypted) return call ? call('privatePub.history', [{ group, branch }]) : [];
-  return call ? call('branches.history', [branch]) : logReleaseHistory(session, branch);
+  const extensions = ownerExtensions(session);
+  if (encrypted) return extensions ? /** @type {Promise<readonly EarlierRelease[]>} */ (extensions.call('privatePub.history', [{ group, branch }])) : [];
+  if (extensions) return /** @type {Promise<readonly EarlierRelease[]>} */ (extensions.call('branches.history', [branch]));
+  return logReleaseHistory(/** @type {import('./log-primitives.mjs').LogApplicationSession} */ (session), branch);
 }
 
 /**
  * List the earlier releases of a branch available for 1-click rollback, newest first: the page
  * log's release history (public, or a key group's private releases), then the locally retained
  * watchdog baseline. The current release is never one.
+ * @param {ApplicationSession | null | undefined} session
+ * @param {ReleasePlace & { readonly appId?: string | null, readonly storage?: WatchdogStorage | null }} [options]
+ * @returns {Promise<RollbackTarget[]>}
  */
 export async function listRollbackTargets(session, { branch = 'main', encrypted = false, group = 'default', appId = null, storage = defaultStorage() } = {}) {
-  const targets = [];
+  const targets = /** @type {RollbackTarget[]} */ ([]);
   const seenRoots = new Set();
   const current = await currentRelease(session, { branch, encrypted, group });
   if (current) seenRoots.add(current.treeRoot);
-  let history = [];
+  let /** @type {readonly EarlierRelease[]} */ history = [];
   try { history = await releaseHistory(session, { branch, encrypted, group }) ?? []; } catch { /* the log cannot say */ }
   for (let i = history.length - 1; i >= 0; i--) {
     const rel = history[i];
@@ -724,7 +836,7 @@ export async function listRollbackTargets(session, { branch = 'main', encrypted 
       revision: wd.previousRelease.revision ?? null,
       treeRoot: wd.previousRelease.treeRoot,
       entry: wd.previousRelease.entry || 'index.html',
-      files: Array.isArray(wd.previousRelease.files) ? wd.previousRelease.files : [],
+      files: wd.previousRelease.files ?? [],
       version: wd.previousRelease.version ?? (wd.previousRelease.revision != null ? `v${wd.previousRelease.revision}` : 'previous'),
       publishedAtMs: wd.armedAtMs ?? null,
       branch: wd.previousRelease.branch ?? branch,
@@ -739,8 +851,12 @@ export async function listRollbackTargets(session, { branch = 'main', encrypted 
 /**
  * Append-only 1-click rollback: publishes a new page log release (or private group release)
  * pointing to a verified prior release's `treeRoot` — never rewrites log history.
+ * @param {ApplicationSession} session
+ * @param {RollbackRelease} target
+ * @param {RollbackOptions} [options]
+ * @returns {Promise<{ readonly rolledBack: true, readonly mode: 'public' | 'encrypted', readonly branch: string, readonly treeRoot: string, readonly revision: number | null }>}
  */
-export async function rollbackToRelease(session, target, /** @type {{ branch?: string, encrypted?: any, group?: string, appId?: any, pageBaseUrl?: any, fetcher?: typeof fetch, publishPublicRelease?: any, storage?: any, signal?: AbortSignal }} */ {
+export async function rollbackToRelease(session, target, {
   branch = target?.branch ?? 'main',
   encrypted = Boolean(target?.encrypted),
   group = target?.group ?? 'default',
@@ -753,20 +869,24 @@ export async function rollbackToRelease(session, target, /** @type {{ branch?: s
 } = {}) {
   if (!target?.treeRoot) throw fail('ROLLBACK_TARGET_INVALID', 'A rollback target with a verified treeRoot is required.');
   if (encrypted) {
-    const opened = await session.extensions.call('privatePub.open', [{ release: target }]);
+    const opened = /** @type {Omit<import('../contract/private-publication.mjs').OpenedPrivateRelease, 'readFile'>} */ (await askOwner(session, 'privatePub.open', [{ release: target }]));
     const files = [...opened.files];
-    for (const lazy of opened.lazy ?? []) files.push(await session.extensions.call('privatePub.readFile', [{ release: target, path: lazy.path }]));
-    const result = await session.extensions.call('privatePub.publish', [{ files: files.map(f => ({ path: f.path, bytes: f.bytes, type: f.type })),
-      entry: opened.entry, css: opened.css, params: opened.params, group, branch }], { timeoutMs: 300_000 });
+    for (const lazy of opened.lazy ?? []) {
+      const file = /** @type {OpenedFile | null} */ (await askOwner(session, 'privatePub.readFile', [{ release: target, path: lazy.path }]));
+      if (!file) throw fail('ROLLBACK_FILE_MISSING', `The release's file ${lazy.path} could not be opened.`, { path: lazy.path });
+      files.push(file);
+    }
+    const result = /** @type {import('../contract/private-publication.mjs').PublishedPrivateRelease} */ (await askOwner(session, 'privatePub.publish', [{ files: files.map(f => ({ path: f.path, bytes: f.bytes, type: f.type })),
+      entry: opened.entry, css: opened.css, params: opened.params, group, branch }]));
     if(appId)clearUpgradeWatchdog(appId,storage);
     return {rolledBack:true,mode:'encrypted',branch,treeRoot:result.treeRoot,revision:result.revision};
   }
   if (typeof publishPublicRelease === 'function') {
-    const receipt = await publishPublicRelease({ target, branch, rollback: true });
+    const receipt = /** @type {{ readonly revision?: number } | null | undefined} */ (await publishPublicRelease({ target, branch, rollback: true }));
     if (appId) clearUpgradeWatchdog(appId, storage);
     return { rolledBack: true, mode: 'public', branch, treeRoot: target.treeRoot, revision: receipt?.revision ?? null };
   }
-  const files = releaseFileRecord(Array.isArray(target.files) ? target.files : target.files ?? []);
+  const files = releaseFileRecord(target.files ?? []);
   // The host serves a restored release only while it still holds its files
   if (pageBaseUrl) {
     const hashes = [...new Set(Object.values(files).map(f => f.hash))];
@@ -782,11 +902,15 @@ export async function rollbackToRelease(session, target, /** @type {{ branch?: s
 // Item 3: Preview Branch (`P~upgrade-upstream/` / `#~upgrade-upstream/`) Bar Helpers
 // ============================================================================
 
-/** Detect whether the current page URL/branch is an `upgrade-*` preview branch. */
+/**
+ * Detect whether the current page URL/branch is an `upgrade-*` preview branch.
+ * @param {{ readonly branch?: string | null, readonly location?: { readonly hash?: string, readonly pathname?: string } }} [options]
+ * @returns {{ readonly name: string, readonly transport: 'explicit' | 'public' | 'confidential' } | null}
+ */
 export function detectActivePreviewBranch({ branch = null, location = globalThis.location } = {}) {
-  const candidates = [];
+  const candidates = /** @type {{ readonly name: string, readonly transport: 'explicit' | 'public' | 'confidential' }[]} */ ([]);
   if (typeof branch === 'string' && branch.trim()) candidates.push({ name: branch.trim(), transport: 'explicit' });
-  const runtimeBranch = globalThis.window?.tendril?.identity?.branch?.id;
+  const runtimeBranch = /** @type {{ readonly tendril?: { readonly identity?: { readonly branch?: { readonly id?: unknown } } } } | undefined} */ (globalThis.window)?.tendril?.identity?.branch?.id;
   if (typeof runtimeBranch === 'string' && runtimeBranch.trim()) candidates.push({ name: runtimeBranch.trim(), transport: 'public' });
   const hash = typeof location?.hash === 'string' ? location.hash : '';
   const hashMatch = /^#~([a-zA-Z0-9._-]+)(?:\/|$)/u.exec(hash);
@@ -800,27 +924,35 @@ export function detectActivePreviewBranch({ branch = null, location = globalThis
   return null;
 }
 
-/** Inspect commits, file diff, and current published release of an `upgrade-*` preview branch vs `baseBranch`. */
-export async function inspectPreviewBranch(session, /** @type {{ branch?: string, baseBranch?: string, encrypted?: boolean, group?: string }} */ { branch, baseBranch = 'main', encrypted = false, group = 'default' } = {}) {
+/**
+ * Inspect commits, file diff, and current published release of an `upgrade-*` preview branch vs `baseBranch`.
+ * @param {ApplicationSession} session
+ * @param {ReleasePlace & { readonly branch: string, readonly baseBranch?: string }} options
+ */
+export async function inspectPreviewBranch(session, { branch, baseBranch = 'main', encrypted = false, group = 'default' } = /** @type {{ branch: string }} */ ({})) {
   if (!branch) throw fail('PREVIEW_BRANCH_REQUIRED', 'Preview branch name is required.');
   const release = await currentRelease(session, { branch, encrypted, group });
-  let commits = [];
-  let diffFiles = [];
+  let /** @type {readonly import('../contract/source.mjs').SourceCommit[]} */ commits = [];
+  let /** @type {Awaited<ReturnType<import('../contract/source.mjs').SourceRepo['diff']>>['changes']} */ diffFiles = [];
   try {
-    const repo = createSourceRepo(session);
+    const repo = sourceRepo(session);
     if (await repo.isInitialized()) {
       const logRes = await repo.log?.({ ref: `refs/heads/${branch}`, limit: 12 }).catch(() => null);
-      if (Array.isArray(logRes?.commits)) commits = logRes.commits;
+      if (logRes) commits = logRes.commits;
       const diffRes = await repo.diff?.(`refs/heads/${baseBranch}`, `refs/heads/${branch}`).catch(() => null);
-      if (Array.isArray(diffRes?.files)) diffFiles = diffRes.files;
-      else if (Array.isArray(diffRes?.changes)) diffFiles = diffRes.changes;
+      if (diffRes) diffFiles = diffRes.changes;
     }
   } catch { /* source optional */ }
   return { branch, baseBranch, release, commits, diffFiles };
 }
 
-/** Promote a verified `upgrade-*` preview branch release onto `targetBranch` (`main`). */
-export async function promotePreviewBranch(session, /** @type {{ branch?: string, targetBranch?: string, encrypted?: boolean, group?: string, appId?: any, pageBaseUrl?: any, fetcher?: typeof fetch, publishPublicRelease?: any, storage?: any, signal?: AbortSignal }} */ {
+/**
+ * Promote a verified `upgrade-*` preview branch release onto `targetBranch` (`main`).
+ * @param {ApplicationSession} session
+ * @param {PromoteOptions} options
+ * @returns {Promise<{ readonly promoted: true, readonly sourceWarning: string | null, readonly branch: string, readonly targetBranch: string, readonly treeRoot: string, readonly revision: number | null, readonly previousRelease: RollbackTarget | null }>} `sourceWarning` is set when the release landed but its source branch still needs attention.
+ */
+export async function promotePreviewBranch(session, {
   branch,
   targetBranch = 'main',
   encrypted = false,
@@ -831,7 +963,7 @@ export async function promotePreviewBranch(session, /** @type {{ branch?: string
   publishPublicRelease = null,
   storage = defaultStorage(),
   signal,
-} = {}) {
+} = /** @type {PromoteOptions} */ ({})) {
   if (!branch || branch === targetBranch) throw fail('PREVIEW_BRANCH_INVALID', 'Preview branch must differ from target branch.');
   const info = await inspectPreviewBranch(session, { branch, baseBranch: targetBranch, encrypted, group });
   if (!info.release?.treeRoot) {
@@ -862,9 +994,9 @@ export async function promotePreviewBranch(session, /** @type {{ branch?: string
       group,
     }, storage);
   }
-  let sourceWarning=null;
+  let /** @type {string | null} */ sourceWarning=null;
   try {
-    const repo=createSourceRepo(session);
+    const repo=sourceRepo(session);
     if(await repo.isInitialized()){
       const page=await repo.refs();
       const preview=page.refs.find(ref=>ref.name===`refs/heads/${branch}`);
@@ -873,29 +1005,35 @@ export async function promotePreviewBranch(session, /** @type {{ branch?: string
       if(preview.sha!==target?.sha)await repo.push({ref:`refs/heads/${targetBranch}`,newSha:preview.sha,expectedOldSha:target?.sha??null});
       // Keep the preview ref as a recovery point; discarding is a separate reviewed action.
     }
-  }catch(error){sourceWarning=`Page published, but its source branch still needs attention: ${error.message}`;}
+  }catch(error){sourceWarning=`Page published, but its source branch still needs attention: ${/** @type {Error} */ (error).message}`;}
 
   return { promoted: true, sourceWarning, branch, targetBranch, treeRoot: info.release.treeRoot, revision: promoted.revision, previousRelease };
 }
 
-/** Discard an `upgrade-*` preview branch (removes preview ref and unpublishes preview branch when supported). */
-export async function discardPreviewBranch(session, /** @type {{ branch?: string, encrypted?: boolean, group?: string }} */ { branch, encrypted = false, group = 'default' } = {}) {
+/**
+ * Discard an `upgrade-*` preview branch (removes preview ref and unpublishes preview branch when supported).
+ * @param {ApplicationSession} session
+ * @param {ReleasePlace & { readonly branch: string }} options
+ * @returns {Promise<{ readonly discarded: true, readonly sourceWarning: string | null, readonly branch: string, readonly deletedRef: boolean }>} `sourceWarning` is set when the preview was hidden but its source ref still needs cleanup.
+ */
+export async function discardPreviewBranch(session, { branch, encrypted = false, group = 'default' } = /** @type {{ branch: string }} */ ({})) {
   if (!branch || branch === 'main') throw fail('PREVIEW_BRANCH_INVALID', 'Cannot discard main branch.');
   try {
-    if (encrypted) await session.extensions.call('privatePub.unpublish', [{ group, branch }]);
+    if (encrypted) await askOwner(session, 'privatePub.unpublish', [{ group, branch }]);
     else await session.unpublishRelease(branch);
-  } catch (error) {
+  } catch (caught) {
+    const error = /** @type {Caught} */ (caught);
     throw fail('PREVIEW_DISCARD_REJECTED', error?.code || error?.message || 'The page refused to discard this preview.', { cause: error });
   }
-  let deletedRef=false,sourceWarning=null;
+  let deletedRef=false,/** @type {string | null} */ sourceWarning=null;
   try{
-    const repo=createSourceRepo(session);
+    const repo=sourceRepo(session);
     if(await repo.isInitialized()){
       const refs=await repo.refs();
       const ref=refs.refs.find(item=>item.name===`refs/heads/${branch}`);
       if(ref){await repo.deleteRef({ref:ref.name,expectedOldSha:ref.sha});deletedRef=true;}
     }
-  }catch(error){sourceWarning=`Preview hidden, but its source ref still needs cleanup: ${error.message}`;}
+  }catch(error){sourceWarning=`Preview hidden, but its source ref still needs cleanup: ${/** @type {Error} */ (error).message}`;}
 
   return { discarded: true, branch, deletedRef, sourceWarning };
 }
@@ -905,23 +1043,26 @@ export async function discardPreviewBranch(session, /** @type {{ branch?: string
  * mode only) or a timer (`poll` mode) only wakes a check, never supplies its result, and a check's
  * result replaces the last only when its revision does not go back. Overlapping wake-ups fold into
  * one follow-up check; a failed check retries with backoff (2 s doubling to 60 s).
+ * @param {FollowSourceOptions} options
  */
 function followSource({ sourceId, kind, check, mode, pollIntervalMs, checkOnStart = true, now = () => Date.now() }) {
-  const listeners = new Set(), controller = new AbortController();
-  let state = { sourceId, kind, phase: 'idle', verified: null, lastCheckedAtMs: null, lastHintAtMs: null, consecutiveErrors: 0, error: null };
-  let stopped = false, inFlight = null, followUp = false, pendingHint, retryTimer = null, pollTimer = null;
+  const listeners = /** @type {Set<(states: Readonly<Record<string, UpstreamWatchState>>) => void>} */ (new Set()), controller = new AbortController();
+  let /** @type {UpstreamWatchState} */ state = { sourceId, kind, phase: 'idle', verified: null, lastCheckedAtMs: null, lastHintAtMs: null, consecutiveErrors: 0, error: null };
+  let stopped = false, /** @type {Promise<void> | null} */ inFlight = null, followUp = false, /** @type {UpstreamHint | undefined} */ pendingHint;
+  let /** @type {ReturnType<typeof setTimeout> | undefined} */ retryTimer, /** @type {ReturnType<typeof setInterval> | undefined} */ pollTimer;
   const snapshot = () => ({ [sourceId]: state });
   const emit = () => { const snap = snapshot(); for (const fn of listeners) { try { fn(snap); } catch { /* a listener never stops the follower */ } } };
-  const settle = patch => { state = { ...state, ...patch }; emit(); };
+  const settle = (/** @type {Partial<UpstreamWatchState>} */ patch) => { state = { ...state, ...patch }; emit(); };
   const retry = () => {
     clearTimeout(retryTimer);
     const delay = Math.min(60_000, 2_000 * 2 ** Math.min(6, Math.max(0, state.consecutiveErrors - 1)));
-    retryTimer = setTimeout(() => { retryTimer = null; if (!stopped) void run(); }, delay);
+    retryTimer = setTimeout(() => { retryTimer = undefined; if (!stopped) void run(); }, delay);
   };
+  /** @param {UpstreamHint} [hint] @returns {Promise<void>} */
   const run = hint => {
     if (stopped) return Promise.resolve();
     if (inFlight) { followUp = true; if (hint) pendingHint = hint; return inFlight; }
-    clearTimeout(retryTimer); retryTimer = null;
+    clearTimeout(retryTimer); retryTimer = undefined;
     inFlight = (async () => {
       let active = hint;
       for (;;) {
@@ -944,7 +1085,7 @@ function followSource({ sourceId, kind, check, mode, pollIntervalMs, checkOnStar
     })().finally(() => { inFlight = null; });
     return inFlight;
   };
-  const notifyHint = (hint, { force = false } = {}) => {
+  const notifyHint = (/** @type {UpstreamHint} */ hint, { force = false } = {}) => {
     // A paranoid page polls: it takes no host hints unless forced
     if (stopped || (mode !== 'hint-driven' && !force) || hint.sourceId !== sourceId) return;
     const prev = state.verified, digest = hint.commitSha ?? hint.treeRoot ?? null;
@@ -959,7 +1100,7 @@ function followSource({ sourceId, kind, check, mode, pollIntervalMs, checkOnStar
     snapshot,
     notifyHint,
     checkNow: () => run(),
-    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    subscribe: (/** @type {(states: Readonly<Record<string, UpstreamWatchState>>) => void} */ listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     stop() {
       if (stopped) return;
       stopped = true; controller.abort(); clearInterval(pollTimer); clearTimeout(retryTimer); listeners.clear();
@@ -972,6 +1113,9 @@ function followSource({ sourceId, kind, check, mode, pollIntervalMs, checkOnStar
  * verification (a paranoid watcher: no host hints). Resolves to the inspection that permits a
  * fast-forward; throws why it does not (`checkNow` itself resolves to nothing: the outcome is the
  * watcher's state).
+ * @param {ApplicationSession | null | undefined} session
+ * @param {Pick<UpstreamWatcherOptions, 'configuration' | 'serviceOrigin' | 'pageBaseUrl' | 'fetcher'> & { readonly upstream: UpstreamSpec | null, readonly pin: string }} options
+ * @returns {Promise<UpstreamInspection>}
  */
 export async function verifyPinnedUpstream(session, { upstream, pin, configuration, serviceOrigin, pageBaseUrl, fetcher }) {
   const watcher = createUpstreamWatcher(session, {
@@ -998,6 +1142,9 @@ export async function verifyPinnedUpstream(session, { upstream, pin, configurati
  * - Non-Paranoid pages use `hint-driven` mode (untrusted host hints pulled on attach wake up
  *   Layer-1 verification; automatically registers the host watch once on attach).
  * - Paranoid pages use `poll` mode (direct client checks, zero host watches or hints).
+ * @param {ApplicationSession | null | undefined} session
+ * @param {UpstreamWatcherOptions} [options]
+ * @returns {Readonly<UpstreamWatcher>}
  */
 export function createUpstreamWatcher(session, {
   upstream = null,
@@ -1045,7 +1192,7 @@ export function createUpstreamWatcher(session, {
         credentials: 'same-origin',
       });
       if (listRes.ok) {
-        const data = await listRes.json().catch(() => null);
+        const data = /** @type {{ readonly paranoid?: boolean, readonly watches?: readonly ({ readonly url?: unknown, readonly branch?: unknown } | null)[] } | null} */ (await listRes.json().catch(() => null));
         if (data?.paranoid) return false;
         const watches = Array.isArray(data?.watches) ? data.watches : [];
         const already = watches.some(w => w?.url === configured.url && w?.branch === configured.branch);
@@ -1080,7 +1227,7 @@ export function createUpstreamWatcher(session, {
       const url = new URL('_tendril/upstream/hints', pageBaseUrl.endsWith('/') ? pageBaseUrl : `${pageBaseUrl}/`).href;
       const res = await fetcher(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
       if (!res.ok) return [];
-      const data = await res.json();
+      const data = /** @type {{ readonly paranoid?: boolean, readonly hints?: readonly { readonly latestRev?: unknown, readonly commitSha?: unknown, readonly treeRoot?: unknown, readonly observedAtMs?: unknown }[] } | null} */ (await res.json());
       if (data?.paranoid) return [];
       const hints = Array.isArray(data?.hints) ? data.hints : [];
       for (const h of hints) {
@@ -1100,7 +1247,7 @@ export function createUpstreamWatcher(session, {
     mode,
     snapshot: () => watcher.snapshot()[sourceId] ?? null,
     checkNow: () => watcher.checkNow(),
-    notifyHint: hint => watcher.notifyHint({ ...hint, sourceId }),
+    notifyHint: (/** @type {Omit<UpstreamHint, 'sourceId'>} */ hint) => watcher.notifyHint({ ...hint, sourceId }),
     pullHostHints,
     ensureHostWatch,
     stop() {
@@ -1113,11 +1260,14 @@ export function createUpstreamWatcher(session, {
 /**
  * Deterministic 3-way merge preview for cleanly mergeable diverged forks (works in browsers,
  * Workers, and Node with zero `node:*` imports; mirrors `runDeterministicThreeWayMerge` in `@chronolog/pack`).
+ * @template T
+ * @param {{ readonly base?: Readonly<Record<string, T>>, readonly ours?: Readonly<Record<string, T>>, readonly theirs?: Readonly<Record<string, T>> }} [files] Each side's files by path; text merges by line.
+ * @returns {{ clean: boolean, merged: Record<string, T | string>, conflicts: string[] }}
  */
 export function previewThreeWayMerge({ base = {}, ours = {}, theirs = {} } = {}) {
   const allPaths = [...new Set([...Object.keys(base), ...Object.keys(ours), ...Object.keys(theirs)])].sort();
-  const merged = {};
-  const conflicts = [];
+  const merged = /** @type {Record<string, T | string>} */ ({});
+  const conflicts = /** @type {string[]} */ ([]);
   for (const path of allPaths) {
     const b = base[path], o = ours[path], t = theirs[path];
     if (o === t) { if (o !== undefined) merged[path] = o; continue; }

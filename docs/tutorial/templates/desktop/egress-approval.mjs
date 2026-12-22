@@ -21,39 +21,53 @@ import { resolveDesktopDomain } from './domain-id.mjs';
 //   mountEgress({ ... })             one gateway per owner on the shared workspace
 //   askWithDialog / showApprovals    the dialogs (desktop-design.mjs primitives)
 
+/** @import { GatewayApp, HttpApproval, HttpJournal, HttpJournalRow, CreateEgressGatewayOptions } from '@chronolog/wasm-os/http' */
+/** @typedef {Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>} Store page storage */
+/** @typedef {import('./page.mjs').DesktopSession} Session */
+/** @typedef {(submission: import('@chronolog/wasm-os/shapes').LogSubmission) => ReturnType<GatewayApp['simulate']>} Simulate */
+/** @typedef {(scope: 'shared', submission: Parameters<Simulate>[0]) => ReturnType<Simulate>} PageSimulate the page's `sandbox.simulate` */
+/** A question for the person. @typedef {{ origin: string, method: string, program: string | null, pid: string | null, url: string | null, canRemember: boolean }} ApprovalRequest */
+/** @typedef {(request: ApprovalRequest) => Promise<string>} Ask resolves to 'once', 'always' or 'deny' */
+/** A process as far as the gateway's owner is matched. @typedef {Partial<import('@chronolog/wasm-os/shapes').ProcRecord> & { ownerKey?: string }} OwnedProc */
+/** @typedef {Record<string, Record<string, OwnedProc> | null | undefined>} Trees */
+/** @typedef {typeof import('./desktop-design.mjs').openDialog} OpenDialog */
+
 const MEMORY_KEY = 'egress-approvals:v1';
 const JOURNAL_PREFIX = 'egress-journal:v1:';
 const SAFE_METHODS = new Set(['GET', 'HEAD']);
 
-const parse = text => { try { return JSON.parse(text); } catch { return null; } };
+const parse = (/** @type {string} */ text) => { try { return /** @type {unknown} */ (JSON.parse(text)); } catch { return null; } };
+
+/** @typedef {{ origin: string, program?: string | null, at?: number }} Approved a remembered site */
 
 /**
  * The sites this profile always allows, in `storage` (a Web Storage-shaped object).
- * @param {any} storage
- * @param {{ now?: (...args: any[]) => any }} [options]
+ * @param {Store | null | undefined} storage
+ * @param {{ now?: () => number }} [options]
  */
 export function approvalMemory(storage, { now = () => Date.now() } = {}) {
   const read = () => {
     const rows = parse(storage?.getItem(MEMORY_KEY) ?? 'null');
-    return Array.isArray(rows) ? rows.filter(row => typeof row?.origin === 'string') : [];
+    return Array.isArray(rows) ? /** @type {(Approved | null | undefined)[]} */ (rows).filter(/** @returns {row is Approved} */ row => typeof row?.origin === 'string') : [];
   };
-  const write = rows => { try { storage?.setItem(MEMORY_KEY, JSON.stringify(rows)); } catch { /* Storage full or closed. */ } };
+  const write = (/** @type {Approved[]} */ rows) => { try { storage?.setItem(MEMORY_KEY, JSON.stringify(rows)); } catch { /* Storage full or closed. */ } };
+  /** @type {Set<() => unknown>} */
   const listeners = new Set();
   const changed = () => { for (const listener of listeners) try { listener(); } catch {} };
   return {
     /** Remembered sites, newest first: `{ origin, program, at }`. */
     list: () => read().sort((a, b) => (b.at ?? 0) - (a.at ?? 0)),
-    remembered: origin => read().some(row => row.origin === origin),
-    remember(origin, program = null) {
+    remembered: (/** @type {string} */ origin) => read().some(row => row.origin === origin),
+    remember(/** @type {string} */ origin, /** @type {string | null} */ program = null) {
       write([...read().filter(row => row.origin !== origin), { origin, program, at: now() }]);
       changed();
     },
-    revoke(origin) {
+    revoke(/** @type {string} */ origin) {
       const rows = read();
       const kept = rows.filter(row => row.origin !== origin);
       if (kept.length !== rows.length) { write(kept); changed(); }
     },
-    onChange(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    onChange(/** @type {() => unknown} */ listener) { listeners.add(listener); return () => listeners.delete(listener); },
   };
 }
 
@@ -62,15 +76,15 @@ export function approvalMemory(storage, { now = () => Date.now() } = {}) {
  * otherwise `ask(request)` resolves to 'once', 'always' or 'deny'. One question at a time, so a
  * burst of requests (pip's index page, then its files) never stacks dialogs; a site allowed
  * always while others waited answers them too.
- * @param {{ memory: any, ask: (request: any) => Promise<string> }} options
+ * @param {{ memory: Pick<ReturnType<typeof approvalMemory>, 'remembered' | 'remember'>, ask: Ask }} options
  */
 export function createApprover({ memory, ask }) {
   /** @type {Promise<unknown>} */
   let queue = Promise.resolve();
-  return /** @param {{ origin?: string, method?: string, program?: any, pid?: any, url?: any }} [request] */ function approve({ origin, method = 'GET', program = null, pid = null, url = null } = {}) {
+  return /** @param {{ origin: string, method?: string, program?: string | null, pid?: string | null, url?: string | null }} request */ function approve({ origin, method = 'GET', program = null, pid = null, url = null }) {
     const verb = String(method || 'GET').toUpperCase();
     const download = SAFE_METHODS.has(verb);
-    const turn = queue.then(async () => {
+    const turn = queue.then(/** @returns {Promise<HttpApproval>} */ async () => {
       if (download && memory.remembered(origin)) return 'origin';
       let choice;
       try { choice = await ask({ origin, method: verb, program, pid, url, canRemember: download }); }
@@ -85,7 +99,7 @@ export function createApprover({ memory, ask }) {
 }
 
 /** A program's name in plain words, from its process (`argv`). */
-export function programLabel(proc) {
+export function programLabel(/** @type {{ argv?: unknown, pid?: unknown } | null | undefined} */ proc) {
   const argv = Array.isArray(proc?.argv) ? proc.argv.map(String) : [];
   const base = (argv[0] ?? '').split('/').filter(Boolean);
   const name = (base.at(-1) ?? '').replace(/\.wasm$/u, '');
@@ -103,20 +117,26 @@ export function programLabel(proc) {
 /**
  * The page session as the `app` createEgressGateway expects: reads through a read view,
  * simulations through the page's `sandbox.simulate`, submissions through the session.
+ * @param {Session & { session?: unknown }} session
+ * @param {{ simulate: PageSimulate }} page
+ * @returns {GatewayApp}
  */
 export function egressApp(session, { simulate }) {
   return {
     get logId() { return session.logId; },
     get publicKeyHex() { return session.publicKeyHex; },
-    ...(session.session ? { session: session.session } : {}),
+    // The cast: the OS package's types name their own copy of peer-session's LogSession
+    ...(session.session ? { session: /** @type {GatewayApp['session']} */ (/** @type {unknown} */ (session.session)) } : {}),
     content: session.content,
-    async query(topic, input) {
+    async query(/** @type {string} */ topic, /** @type {unknown} */ input) {
       const view = await session.readView();
       try { return await view.query(topic, input); } finally { await view.release?.(); }
     },
-    simulate: submission => simulate('shared', submission),
-    submit: submission => session.submit(submission),
-    onChange: listener => session.onChange(listener),
+    simulate: (/** @type {Parameters<Simulate>[0]} */ submission) => simulate('shared', submission),
+    submit: (/** @type {Parameters<Session['submit']>[0]} */ submission) => session.submit(submission),
+    onChange: (/** @type {Parameters<Session['onChange']>[0]} */ listener) => session.onChange(listener),
+    // Which deliveries are final, so the journal can drop their rows
+    get operations() { return session.operations; },
   };
 }
 
@@ -124,31 +144,36 @@ export function egressApp(session, { simulate }) {
  * The gateway's journal in page storage: a dispatch mark before a request leaves and its receipt
  * after, so a reload neither fetches a write twice nor forgets a response. Keeps the newest
  * `keep` rows.
- * @param {any} storage
- * @param {{ keep?: number, now?: (...args: any[]) => any }} [options]
+ * @param {Store | null | undefined} storage
+ * @param {{ keep?: number, now?: () => number }} [options]
+ * @returns {HttpJournal}
  */
 export function storageJournal(storage, { keep = 128, now = () => Date.now() } = {}) {
-  const keyOf = key => JOURNAL_PREFIX + key;
+  const keyOf = (/** @type {string} */ key) => JOURNAL_PREFIX + key;
   const index = () => {
     const rows = parse(storage?.getItem(JOURNAL_PREFIX + 'index') ?? 'null');
-    return Array.isArray(rows) ? rows : [];
+    return Array.isArray(rows) ? /** @type {{ key: string, at: number }[]} */ (rows) : [];
   };
   return {
-    async get(key) { return parse(storage?.getItem(keyOf(key)) ?? 'null'); },
+    async get(key) { return /** @type {HttpJournalRow | null} */ (parse(storage?.getItem(keyOf(key)) ?? 'null')); },
     async set(key, value) {
       try {
-        storage.setItem(keyOf(key), JSON.stringify(value));
+        // Without storage this throws, and is caught
+        const store = /** @type {Store} */ (storage);
+        store.setItem(keyOf(key), JSON.stringify(value));
         const rows = [...index().filter(row => row.key !== key), { key, at: now() }];
-        for (const old of rows.splice(0, Math.max(0, rows.length - keep))) storage.removeItem(keyOf(old.key));
-        storage.setItem(JOURNAL_PREFIX + 'index', JSON.stringify(rows));
+        for (const old of rows.splice(0, Math.max(0, rows.length - keep))) store.removeItem(keyOf(old.key));
+        store.setItem(JOURNAL_PREFIX + 'index', JSON.stringify(rows));
       } catch { /* Storage full or closed: the gateway still works, as with a memory journal. */ }
     },
     async delete(key) {
       try {
-        storage.removeItem(keyOf(key));
-        storage.setItem(JOURNAL_PREFIX + 'index', JSON.stringify(index().filter(row => row.key !== key)));
+        const store = /** @type {Store} */ (storage);
+        store.removeItem(keyOf(key));
+        store.setItem(JOURNAL_PREFIX + 'index', JSON.stringify(index().filter(row => row.key !== key)));
       } catch {}
     },
+    async keys() { return index().map(row => row.key); },
   };
 }
 
@@ -157,20 +182,34 @@ export function storageJournal(storage, { keep = 128, now = () => Date.now() } =
  * (the account id the process tree records, or this device's key without an account) starts it,
  * and starts a new one when the owner changes; `stop()` ends it. `createEgressGateway` is
  * passed in so this module loads without the OS package.
- * @param {{ session?: any, simulate?: any, storage?: any, createEgressGateway?: any, ask?: any, procTopic?: string, deviceKey?: any, onError?: any, onReceipt?: any, gatewayOptions?: Record<string, any> }} options
+ * @param {object} options
+ * @param {Session} options.session
+ * @param {PageSimulate} options.simulate
+ * @param {Store | null | undefined} options.storage
+ * @param {typeof import('@chronolog/wasm-os/http').createEgressGateway} options.createEgressGateway
+ * @param {Ask} options.ask
+ * @param {string} [options.procTopic]
+ * @param {string | null} [options.deviceKey]
+ * @param {CreateEgressGatewayOptions['onError']} [options.onError]
+ * @param {CreateEgressGatewayOptions['onReceipt']} [options.onReceipt]
+ * @param {Partial<CreateEgressGatewayOptions>} [options.gatewayOptions]
  */
 export function mountEgress({ session, simulate, storage, createEgressGateway, ask, procTopic = 'procs', deviceKey = null, onError, onReceipt, gatewayOptions = {} }) {
   const memory = approvalMemory(storage);
   const approve = createApprover({ memory, ask });
   const app = egressApp(session, { simulate });
   const journal = storageJournal(storage);
+  /** @type {Map<string, ReturnType<typeof import('@chronolog/wasm-os/http').createEgressGateway>>} */
   const gateways = new Map();
-  let owner = null, trees = {};
+  /** @type {string | null} */
+  let owner = null;
+  /** @type {Trees | null} */
+  let trees = {};
   const reset = () => {
     for (const gateway of gateways.values()) gateway.stop();
     gateways.clear();
   };
-  const matchesOwner = proc => Boolean(
+  const matchesOwner = (/** @type {OwnedProc | null | undefined} */ proc) => Boolean(
     proc && proc.httpRequest && proc.status === 'waiting' && (
       (owner && proc.owner === owner)
       || (deviceKey && (proc.owner === deviceKey || proc.ownerKey === deviceKey))
@@ -181,17 +220,19 @@ export function mountEgress({ session, simulate, storage, createEgressGateway, a
     // The drive gateway already owns file requests. Process deliveries
     // are scoped to a tree and only need a listener during an HTTP wait.
     const family = procTopic === 'proc-tree';
+    /** @type {Map<string, { topic: string, effectiveOwner: string }>} */
     const wanted = new Map();
     if (family) {
       for (const [topic, procs] of Object.entries(trees ?? {})) {
         for (const proc of Object.values(procs ?? {})) {
           if (!matchesOwner(proc)) continue;
-          const effectiveOwner = proc.owner || owner || deviceKey;
+          // One of them matched
+          const effectiveOwner = /** @type {string} */ (proc.owner || owner || deviceKey);
           wanted.set(`${topic}\0${effectiveOwner}`, { topic, effectiveOwner });
         }
       }
     } else if (owner || deviceKey) {
-      const effectiveOwner = owner || deviceKey;
+      const effectiveOwner = /** @type {string} */ (owner || deviceKey);
       wanted.set(`${procTopic}\0${effectiveOwner}`, { topic: procTopic, effectiveOwner });
     }
     for (const [key, gateway] of gateways) {
@@ -211,27 +252,26 @@ export function mountEgress({ session, simulate, storage, createEgressGateway, a
   }
   return {
     memory,
-    setOwner(next) {
+    setOwner(/** @type {unknown} */ next) {
       if (typeof next !== 'string' || !next || next === owner) return;
       owner = next;
       reconcile();
     },
-    setTrees(next) { trees = next ?? {}; reconcile(); },
+    setTrees(/** @type {Trees | null | undefined} */ next) { trees = next ?? {}; reconcile(); },
     nudge() {
       reconcile();
-      for (const gateway of gateways.values()) {
-        try { gateway.scan?.(); } catch { /* scan is optional */ }
-      }
+      // "Retry network": look again, even when no change announced the waiting request
+      for (const gateway of gateways.values()) void gateway.tick?.().catch(error => onError?.(error, 'scan'));
       return { ready: Boolean(owner || deviceKey), activeCount: gateways.size };
     },
     stop() { reset(); owner = null; },
   };
 }
 
-const hostOf = origin => { try { return new URL(origin).host; } catch { return String(origin); } };
+const hostOf = (/** @type {string} */ origin) => { try { return new URL(origin).host; } catch { return String(origin); } };
 
 /** The question, in plain words: who asks, for what, and what happens to the answer. */
-export function approvalText({ origin, method, program, pid, url, canRemember }) {
+export function approvalText(/** @type {Omit<ApprovalRequest, 'program' | 'pid' | 'url'> & Partial<ApprovalRequest>} */ { origin, method, program, pid, url, canRemember }) {
   const site = hostOf(origin);
   const who = program ?? 'A program';
   const what = canRemember ? `download from ${site}` : `send data to ${site} (${method})`;
@@ -245,11 +285,14 @@ export function approvalText({ origin, method, program, pid, url, canRemember })
   };
 }
 
-/** `ask` for createApprover, as a dialog (desktop-design.mjs `openDialog`). */
+/**
+ * `ask` for createApprover, as a dialog (desktop-design.mjs `openDialog`).
+ * @param {{ openDialog: OpenDialog, doc?: Document, onManage?: (() => unknown) | null }} options
+ */
 export function askWithDialog({ openDialog, doc = globalThis.document, onManage = null }) {
-  return async request => {
+  return async (/** @type {ApprovalRequest} */ request) => {
     const text = approvalText(request);
-    const p = (cls, content) => { const node = doc.createElement('p'); if (cls) node.className = cls; node.textContent = content; return node; };
+    const p = (/** @type {string | null} */ cls, /** @type {string} */ content) => { const node = doc.createElement('p'); if (cls) node.className = cls; node.textContent = content; return node; };
     const detail = doc.createElement('code');
     detail.className = 'egress-url';
     detail.textContent = text.detail;
@@ -262,6 +305,7 @@ export function askWithDialog({ openDialog, doc = globalThis.document, onManage 
       manage.addEventListener('click', () => onManage());
       body.push(manage);
     }
+    /** @type {NonNullable<NonNullable<Parameters<OpenDialog>[0]>['actions']>} */
     const actions = [{ text: 'Don’t allow', value: 'deny' }];
     if (text.always) actions.push({ text: text.always, value: 'always' });
     actions.push({ text: 'Allow once', variant: 'primary', value: 'once' });
@@ -271,7 +315,10 @@ export function askWithDialog({ openDialog, doc = globalThis.document, onManage 
   };
 }
 
-/** "Network access you allowed": every remembered site, with when and for what, and Revoke. */
+/**
+ * "Network access you allowed": every remembered site, with when and for what, and Revoke.
+ * @param {{ memory: ReturnType<typeof approvalMemory>, openDialog: OpenDialog, doc?: Document }} options
+ */
 export function showApprovals({ memory, openDialog, doc = globalThis.document }) {
   const list = doc.createElement('ul');
   list.className = 'egress-approvals';
@@ -289,7 +336,7 @@ export function showApprovals({ memory, openDialog, doc = globalThis.document })
       site.textContent = hostOf(row.origin);
       const meta = doc.createElement('span');
       meta.className = 'egress-meta';
-      meta.textContent = `${row.program ? `for ${row.program}, ` : ''}${new Date(row.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
+      meta.textContent = `${row.program ? `for ${row.program}, ` : ''}${new Date(/** @type {number} rows are remembered with their time */ (row.at)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
       const revoke = doc.createElement('button');
       revoke.type = 'button';
       revoke.className = 'os-btn sm';
@@ -313,10 +360,21 @@ export function showApprovals({ memory, openDialog, doc = globalThis.document })
  * The Desktop's egress, ready before the OS package loads: `setOwner(owner)` loads the gateway
  * and the dialogs on first use and (re)starts it for that owner; `showApprovals()` opens the
  * list of allowed sites; `stop()` ends it (page hide).
+ * @param {{ session: Session, simulate: PageSimulate, storage: Store | null | undefined, procTopic?: string, onError?: ((error: unknown) => unknown) | null }} options
  */
 export function desktopEgress({ session, simulate, storage, procTopic = 'procs', onError = null }) {
-  let mounted = null, loading = null, owner = null, stopped = false, trees = {};
+  /** @typedef {{ egress: ReturnType<typeof mountEgress>, manage: () => unknown }} Mounted */
+  /** @type {Mounted | null} */
+  let mounted = null;
+  /** @type {Promise<Mounted> | null} */
+  let loading = null;
+  /** @type {string | null} */
+  let owner = null;
+  let stopped = false;
+  /** @type {Trees} */
+  let trees = {};
   const load = () => (loading ??= Promise.all([import('@chronolog/wasm-os/http'), import('./desktop-design.mjs')]).then(([http, design]) => {
+    /** @type {ReturnType<typeof mountEgress>} */
     let egress;
     const manage = () => showApprovals({ memory: egress.memory, openDialog: design.openDialog });
     egress = mountEgress({ session, simulate, storage, procTopic, deviceKey: session?.publicKeyHex ?? null,
@@ -329,12 +387,12 @@ export function desktopEgress({ session, simulate, storage, procTopic = 'procs',
     return mounted;
   }));
   return {
-    setOwner(next) {
+    setOwner(/** @type {unknown} */ next) {
       if (stopped || typeof next !== 'string' || !next || next === owner) return;
       owner = next;
       void load().then(m => { if (!stopped) m.egress.setOwner(owner); }).catch(error => onError?.(error));
     },
-    setTrees(next) { trees = next; mounted?.egress.setTrees(next); },
+    setTrees(/** @type {Trees} */ next) { trees = next; mounted?.egress.setTrees(next); },
     nudge() {
       if (mounted) return mounted.egress.nudge();
       if (owner) void load().then(m => { if (!stopped) { m.egress.setTrees(trees); m.egress.setOwner(owner); m.egress.nudge(); } }).catch(error => onError?.(error));

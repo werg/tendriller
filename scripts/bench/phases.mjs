@@ -19,7 +19,7 @@ export async function readTrace(path) {
 /** The phase tree of `records` within [start, end]: the root, one node per process, one per span. */
 function phaseNodes(records, start, end) {
   const root = { id: 'root', path: 'bench', start, end, depth: 0 };
-  const nodes = new Map(/** @type {[string, any][]} */ ([['root', root]]));
+  const nodes = new Map(/** @type {[string, { id: string, path?: string, start: number, end: number, depth?: number, parentId?: string, parentRecord?: string, pid?: number, name?: string }][]} */ ([['root', root]]));
   const exits = new Map(records.filter(r => r.type === 'process-exit').map(r => [r.pid, r.end]));
   const lastSeen = new Map();
   for (const r of records) lastSeen.set(r.pid, Math.max(lastSeen.get(r.pid) ?? -Infinity, r.end ?? r.start ?? -Infinity));

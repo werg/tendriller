@@ -74,7 +74,7 @@ test('connection colors inherit before mounting and remain readable across state
           // Re-render the actual helper in the same inherited container; no
           // public token is set on the card, even after the stylesheet exists.
           await page.evaluate(async () => {
-            const { mountConnectionView } = await import(/** @type {any} */ ('../connect-view.mjs'));
+            const { mountConnectionView } = await import(('../connect-view.mjs'));
             const old = document.querySelector('#connection-card'), container = old.parentElement;
             old.remove(); window.connectionView = mountConnectionView(container);
             window.connectionActions = 0;
@@ -152,7 +152,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         await episode.focus(); await page.keyboard.press('Enter');
         await page.waitForURL(/item=episode-17/);
         assert.equal(await page.getByRole('heading', { name:'The missing delivery', exact:true }).isVisible(), true);
-        assert.equal(await page.locator('details.context').evaluate((/** @type {any} */ element) => element.open), false);
+        assert.equal(await page.locator('details.context').evaluate((/** @type {HTMLDetailsElement} */ element) => element.open), false);
         assert.equal(await page.getByRole('link', { name:'Customer support training run' }).isVisible(), true);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
         assert.equal(await page.locator('h2').evaluate(element => document.activeElement === element), true);
@@ -216,7 +216,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
     try {
       await page.goto(base + '?states=1');
       await page.evaluate(async () => {
-        const { mountListDetail } = await import(/** @type {any} */ ('./patterns.mjs'));
+        const { mountListDetail } = /** @type {typeof import('../../../docs/tutorial/shared/ui/patterns.mjs')} */ (await import(/** @type {string} */ ('./patterns.mjs')));
         const root = document.querySelector('#workspace'); root.replaceChildren();
         window.records = [{id:'first',title:'First record'}, {id:'second',title:'Second record'}];
         window.collection = mountListDetail(root, {
@@ -258,7 +258,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
     try {
       await page.goto(base);
       await page.evaluate(async () => {
-        const { mountInlineReview, mountComparison } = await import(/** @type {any} */ ('./patterns.mjs'));
+        const { mountInlineReview, mountComparison } = /** @type {typeof import('../../../docs/tutorial/shared/ui/patterns.mjs')} */ (await import(/** @type {string} */ ('./patterns.mjs')));
         document.querySelector('#workspace').replaceChildren();
         window.saves = 0;
         window.editor = mountInlineReview(document.querySelector('#workspace'), {
@@ -290,7 +290,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       try {
         await page.goto(base + '?states=1&item=first&unrelated=kept');
         await page.evaluate(async () => {
-          const { mountListDetail, mountInlineReview } = await import(/** @type {any} */ ('./patterns.mjs'));
+          const { mountListDetail, mountInlineReview } = /** @type {typeof import('../../../docs/tutorial/shared/ui/patterns.mjs')} */ (await import(/** @type {string} */ ('./patterns.mjs')));
           const root = document.querySelector('#workspace'); root.replaceChildren(); root.className = '';
           window.records = [
             { id:'first', title:'A very long record heading that must wrap while Back to list remains legible on a narrow phone screen',
@@ -300,7 +300,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
           window.mounts = []; window.disposals = []; window.calls = [];
           window.collection = mountListDetail(root, {
             records:window.records,
-            renderDetail(record, container) {
+            renderDetail(/** @type {import('../../../docs/tutorial/shared/ui/patterns.mjs').ListRecord & { summary?: string }} */ record, container) {
               window.mounts.push(record.id);
               const summary = document.createElement('p'), metadata = document.createElement('p');
               summary.className = 'live-summary'; metadata.className = 'live-metadata';
@@ -341,11 +341,11 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
           return new Set([...range.getClientRects()].map(rect => rect.top)).size;
         }), 1, 'Back text stays on one visual line beside a long title');
         await input.fill('my draft');
-        await input.evaluate((/** @type {any} */ field) => field.setSelectionRange(2, 5));
+        await input.evaluate((/** @type {HTMLInputElement} */ field) => field.setSelectionRange(2, 5));
         await page.evaluate(() => window.snapshot({ subtitle:'Fresh metadata' }));
         assert.equal(await input.inputValue(), 'my draft');
         assert.equal(await input.evaluate(field => document.activeElement === field), true);
-        assert.deepEqual(await input.evaluate((/** @type {any} */ field) => [field.selectionStart, field.selectionEnd]), [2, 5]);
+        assert.deepEqual(await input.evaluate((/** @type {HTMLInputElement} */ field) => [field.selectionStart, field.selectionEnd]), [2, 5]);
         assert.equal(await page.locator('.live-metadata').textContent(), 'Fresh metadata');
         await review.click();
         await page.evaluate(() => window.snapshot({ subtitle:'Another coherent snapshot' }));
@@ -450,21 +450,21 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       try {
         await page.goto(base + '?states=1&item=first');
         await page.evaluate(async () => {
-          const { mountListDetail, mountInlineReview } = await import(/** @type {any} */ ('./patterns.mjs'));
+          const { mountListDetail, mountInlineReview } = /** @type {typeof import('../../../docs/tutorial/shared/ui/patterns.mjs')} */ (await import(/** @type {string} */ ('./patterns.mjs')));
           const root = document.querySelector('#workspace'); root.replaceChildren(); root.className = '';
           window.calls = [];
           window.records = [{ id:'first', title:'First record', status:'open', summary:'original' }];
           const dispatch = change => {
             window.calls.push(change);
-            return new Promise(resolve => { /** @type {any} */ (window).confirm = resolve; });
+            return new Promise(resolve => { Object.assign(window, { confirm: resolve }); });
           };
           window.collection = mountListDetail(root, {
             records:window.records, filters:[['open', 'Open']],
-            renderDetail(record, container) {
+            renderDetail(/** @type {import('../../../docs/tutorial/shared/ui/patterns.mjs').ListRecord & { summary?: string }} */ record, container) {
               const editor = mountInlineReview(container, {
                 label:'Concurrent summary', value:record.summary, onSave:dispatch, onUndo:dispatch,
               });
-              return { update(next) { editor.observe(next.summary); }, close() { editor.close(); } };
+              return { update(/** @type {import('../../../docs/tutorial/shared/ui/patterns.mjs').ListRecord & { summary?: string }} */ next) { editor.observe(next.summary); }, close() { editor.close(); } };
             },
           });
           window.snapshot = summary => {
@@ -482,10 +482,10 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         const navigateSameRecord = async (query, status) => {
           // The collection is hidden beside the selected inspector on a phone.
           // Exercise its real input/change handlers, then actual browser history.
-          await page.getByLabel('Search records').evaluate((/** @type {any} */ input, value) => {
+          await page.getByLabel('Search records').evaluate((/** @type {HTMLInputElement} */ input, value) => {
             input.value = value; input.dispatchEvent(new Event('input', { bubbles:true }));
           }, query);
-          await page.getByLabel('Status', { exact:true }).evaluate((/** @type {any} */ select, value) => {
+          await page.getByLabel('Status', { exact:true }).evaluate((/** @type {HTMLSelectElement} */ select, value) => {
             select.value = value; select.dispatchEvent(new Event('change', { bubbles:true }));
           }, status);
           await page.goBack(); await page.goForward();
@@ -500,7 +500,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         // observation, or a successful confirmation falsely conflicts with it.
         await input.fill('navigation edit'); await review.click(); await save.click();
         await navigateSameRecord('First', 'open');
-        await page.evaluate(() => /** @type {any} */ (window).confirm({ confirmed:true, value:'navigation edit' }));
+        await page.evaluate(() => /** @type {(answer: { confirmed: boolean, value: string }) => void} */ (/** @type {Function} the stand-in set above takes the answer */ (window.confirm))({ confirmed:true, value:'navigation edit' }));
         await page.getByText('Change saved.', { exact:true }).waitFor();
         assert.equal(await conflict.isVisible(), false);
         assert.equal(await undo.isEnabled(), true);
@@ -511,7 +511,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         // An Undo waiting for confirmation is equally unaffected by navigation.
         await undo.click();
         await navigateSameRecord('record', '');
-        await page.evaluate(() => /** @type {any} */ (window).confirm({ confirmed:true, value:'original' }));
+        await page.evaluate(() => /** @type {(answer: { confirmed: boolean, value: string }) => void} */ (/** @type {Function} the stand-in set above takes the answer */ (window.confirm))({ confirmed:true, value:'original' }));
         await page.getByText('Saved change undone.', { exact:true }).waitFor();
         assert.equal(await conflict.isVisible(), false);
         assert.equal(await input.inputValue(), 'original');
@@ -522,7 +522,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         await input.fill('saved edit'); await review.click(); await save.click();
         await page.evaluate(() => window.collection.setRecords(window.records));
         assert.equal(await input.isDisabled(), true);
-        await page.evaluate(() => /** @type {any} */ (window).confirm({ confirmed:true, value:'saved edit' }));
+        await page.evaluate(() => /** @type {(answer: { confirmed: boolean, value: string }) => void} */ (/** @type {Function} the stand-in set above takes the answer */ (window.confirm))({ confirmed:true, value:'saved edit' }));
         await page.getByText('Change saved.', { exact:true }).waitFor();
         assert.equal(await input.inputValue(), 'saved edit');
         assert.equal(await conflict.isVisible(), true);
@@ -534,7 +534,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         // With no observation during confirmation, retain the original behavior.
         // Idle repetitions of that confirmed value must also remain harmless.
         await input.fill('saved edit'); await review.click(); await save.click();
-        await page.evaluate(() => /** @type {any} */ (window).confirm({ confirmed:true, value:'saved edit' }));
+        await page.evaluate(() => /** @type {(answer: { confirmed: boolean, value: string }) => void} */ (/** @type {Function} the stand-in set above takes the answer */ (window.confirm))({ confirmed:true, value:'saved edit' }));
         await page.getByText('Change saved.', { exact:true }).waitFor();
         await page.evaluate(() => { window.snapshot('saved edit'); window.collection.setRecords(window.records); });
         assert.equal(await input.inputValue(), 'saved edit');
@@ -545,7 +545,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         // edit must survive an older confirmation of the undo operation.
         await undo.click();
         await page.evaluate(() => window.collection.setRecords(window.records));
-        await page.evaluate(() => /** @type {any} */ (window).confirm({ confirmed:true, value:'original' }));
+        await page.evaluate(() => /** @type {(answer: { confirmed: boolean, value: string }) => void} */ (/** @type {Function} the stand-in set above takes the answer */ (window.confirm))({ confirmed:true, value:'original' }));
         await page.getByText('Saved change undone.', { exact:true }).waitFor();
         assert.equal(await input.inputValue(), 'original');
         assert.equal(await conflict.isVisible(), true);

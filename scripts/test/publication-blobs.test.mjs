@@ -22,6 +22,7 @@ function withRelease(session, files, entries) {
 }
 
 /** A content store keyed like Chronolog public blobs (`key`: blob-DAG hash by default). */
+/** @returns {any} a session with only its content */
 function createMockBlobSession({ key = dagHash } = {}) {
   const blobs = new Map();
   const pinned = new Set();
@@ -188,6 +189,20 @@ test('content pinner rescans only changed topics, unpins dropped references and 
   assert.ok(session.pinned.size <= 2, 'at most 250 bytes of 100-byte items stay pinned');
   assert.equal(session.pinned.has(items[1].id), false, 'the oldest pin is released first');
   pinner.close();
+});
+
+test('the pinner evicts what nothing references once the cache is over its budget', { timeout: 30_000 }, async t => {
+  const [{ pageClient, pageLogHost }, { agentPipe }] = await Promise.all([import('./page-log-fixture.mjs'), import('../../docs/tutorial/shared/helpers/agent-pipe.mjs')]);
+  const host = pageLogHost(), pipe = agentPipe();
+  t.after(() => host.close());
+  const session = pageClient(await host.open({ account: 'agent:keeper', imports: pipe.imports, topics: pipe.topics }));
+  for (let i = 0; i < 4; i++) await session.content.put(new Uint8Array(1000).fill(i + 1));
+  const cached = async () => (await session.content.store.stats()).totalBytes;
+  assert.ok(await cached() >= 4000, `cached ${await cached()}`);
+  const pinner = attachAgentContentPinner(session, { maxBytes: 2000 });
+  t.after(() => pinner.close());
+  await pinner.scanNow();
+  assert.ok(await cached() <= 2000, `cached ${await cached()}`);
 });
 
 test('a release the host pruned is recovered from the page log content another device retained', { timeout: 30_000 }, async t => {

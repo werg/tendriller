@@ -2,6 +2,7 @@ import { BOOT_HINTS_FILE, pageBootHints } from '../tools/cli/lib/page-config.mjs
 import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
 import { releaseSharedRoots } from "./lib/os-images.mjs";
 import { installKitWasmOs } from "./lib/kit-wasm-os.mjs";
+import { typedExports, writeEntryTypes, writePackageTypes } from "./lib/package-types.mjs";
 import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { createBuildCache, buildCacheEnabled } from "./lib/build-cache.mjs";
@@ -133,10 +134,8 @@ export async function buildPublicArtifacts() {
     '  X-Robots-Tag: noindex, nofollow',
     '',
   ].join('\n'));
-  copyFileSync(join(root, "runtime/types/kernel.d.mts"), join(runtime, "kernel.d.mts"));
-  copyFileSync(join(root, "runtime/types/voice.d.mts"), join(runtime, "voice.d.mts"));
-  const runtimeExports = { "./kernel": { types: "./kernel.d.mts", import: "./assets/kernel.mjs" }, "./voice": { types: "./voice.d.mts", import: "./assets/voice.mjs" }, "./manifest": "./assets/manifest.json", "./assets/*": "./assets/*" };
-  writeJson(join(runtime, "package.json"), { name: "@tendriller/runtime", version: CORE_RELEASE, type: "module", description: "Tendriller browser composition, sensors and explicit voice", exports: runtimeExports, files: ["assets", "kernel.d.mts", "voice.d.mts", "inputs.json", "build-metrics.json"], tendriller: { contract: CONTRACT_VERSION, runtime: id } });
+  const runtimeExports = { "./kernel": { types: "./types/kernel.d.ts", import: "./assets/kernel.mjs" }, "./voice": { types: "./types/voice/index.d.ts", import: "./assets/voice.mjs" }, "./manifest": "./assets/manifest.json", "./assets/*": "./assets/*" };
+  writeJson(join(runtime, "package.json"), { name: "@tendriller/runtime", version: CORE_RELEASE, type: "module", description: "Tendriller browser composition, sensors and explicit voice", exports: runtimeExports, files: ["assets", "types", "inputs.json", "build-metrics.json"], tendriller: { contract: CONTRACT_VERSION, runtime: id } });
   for (const file of readdirSync(join(root, "contract"))) if (/\.(mjs|mts|json)$/.test(file) && !["tsconfig.json", "engine.d.mts", "testing.d.mts", "signatures.mjs"].includes(file)) copyFileSync(join(root, "contract", file), join(sdk, file));
   // Broadcast verification is part of the ordinary SDK/browser contract. Inline only
   // the portable ML-DSA primitive so SDK consumers need no separate crypto package.
@@ -329,7 +328,7 @@ export async function buildPublicArtifacts() {
   // `@chronolog/wasm-os` installed separately in the consumer workspace.
   const wasmOsPkg = JSON.parse(readFileSync(join(kit, 'wasm-os/package.json'), 'utf8'));
   const wasmOsExports = Object.entries(wasmOsPkg.exports ?? {})
-    .filter(([, target]) => typeof target === 'string')
+    .map(([subpath, target]) => [subpath, typeof target === 'string' ? target : target.default])
     .map(([subpath, target]) => [
       subpath === '.' ? '@chronolog/wasm-os' : `@chronolog/wasm-os/${subpath.slice(2)}`,
       `../wasm-os/${target.slice(2)}`,
@@ -346,12 +345,16 @@ export async function buildPublicArtifacts() {
     }
     if (after !== before) writeFileSync(full, after);
   }
+  writePackageTypes({ root, sdk, kit });
+  writeEntryTypes({ root, sdk, project: 'runtime/tsconfig.types.json', source: 'runtime/src', entries: ['kernel.d.ts', 'voice/index.d.ts'], out: runtime });
+  const sdkManifest = JSON.parse(readFileSync(join(sdk, "package.json"), "utf8"));
+  writeJson(join(sdk, "package.json"), { ...sdkManifest, exports: typedExports(sdk, sdkManifest.exports) });
   writeJson(join(kit, "package.json"), {
     name: "@tendriller/kit",
     version: CORE_RELEASE,
     type: "module",
     description: "Versioned UI, worker, media, build helpers and starter templates for self-hosted Tendriller pages",
-    exports: {
+    exports: typedExports(kit, {
       ".": "./index.mjs",
       "./package.json": "./package.json",
       "./starter-bar": "./ui/public-starter-bar.mjs",
@@ -366,7 +369,7 @@ export async function buildPublicArtifacts() {
       "./ui/*": "./ui/*.mjs",
       "./media/*": "./media/*.mjs",
       "./observation/*": "./observation/*.mjs",
-    },
+    }),
     peerDependencies: { "@tendriller/core": CORE_RELEASE, "@chronolog/peer-session": "*" },
     peerDependenciesMeta: { "@chronolog/peer-session": { optional: true } },
     tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource },
@@ -709,7 +712,6 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   ]);
   assertNoCompiler([sdkOut], root);
   writeFileSync(join(sdkOut, "chronolog-sequence-verifier.mjs"), 'export default "/_tendril/sequence-verifier.wasm";\n');
-  copyFileSync(join(wasmOsDir, "src/os-topic.mjs"), join(sdkOut, "os-topic.mjs"));
   const importmap = { imports: buildSdkImportmap("/_tendril/sdk") };
   writeJson(join(sdkOut, "importmap.json"), importmap);
 }
@@ -781,7 +783,7 @@ if (!process.argv.includes("--skip-initial")) await buildAll();
 if (watching) {
   let timer, building = false, again = false;
   const rebuild = async () => { if (building) { again = true; return; } building = true; do { again = false; try { await buildAll(); } catch (error) { console.error(error); } } while (again); building = false; };
-  const watchers = ["runtime/src", "runtime/resources.mjs", "runtime/types", "server/src", "contract", "session", "docs", "deploy", "legal", "agent.md", "AGENTS.md", "llms.txt"].map(path => watch(join(root, path), { recursive: true }, (_event, name) => {
+  const watchers = ["runtime/src", "runtime/resources.mjs", "server/src", "contract", "session", "docs", "deploy", "legal", "agent.md", "AGENTS.md", "llms.txt"].map(path => watch(join(root, path), { recursive: true }, (_event, name) => {
     if (name === "runtime-release.json" || name === "release-changelog.json") return;
     clearTimeout(timer); timer = setTimeout(rebuild, 120);
   }));

@@ -259,7 +259,7 @@ async function gotoAndReady(peer, url, { dismissWelcome = true } = {}) {
       hasShellBtn: Boolean(document.getElementById('open-local-shell')),
       bodyHead: (document.body?.innerText ?? '').slice(0, 180),
     })).catch(() => null);
-    throw new Error(`${String(err.message ?? err).split('\n')[0]} [interactive diag=${JSON.stringify(diag)} errs=${JSON.stringify(peer.net.pageErrors.slice(-2))}]`);
+    throw new Error(`${String(/** @type {Error} */ (err).message ?? err).split('\n')[0]} [interactive diag=${JSON.stringify(diag)} errs=${JSON.stringify(peer.net.pageErrors.slice(-2))}]`);
   }
   const interactiveMs = Math.round(performance.now() - t0);
   await peer.page.waitForFunction(() => performance.getEntriesByName('desktop.session-ready', 'mark').length > 0, null, { timeout: 60_000 });
@@ -372,7 +372,7 @@ async function waitTermText(peer, winId, regex, { timeout = 35_000, fromOffset =
     }, { id: winId, src: regex.source, flags: regex.flags, offset: fromOffset, prevText: beforeText, needle: afterNeedle, needPrompt: requirePromptAfter }, { timeout });
   } catch (err) {
     const tail = (await readTermText(peer, winId).catch(() => '')).slice(-320).replace(/\s+/gu, ' ');
-    throw new Error(`${err.message} [${peer.label} tail: ${tail}]`);
+    throw new Error(`${/** @type {Error} */ (err).message} [${peer.label} tail: ${tail}]`);
   }
 }
 
@@ -430,7 +430,7 @@ async function measure(name, actor, _observers, fn, { budgetMs = targetMs } = {}
     }
     return entry;
   } catch (err) {
-    const msg = String(err?.message ?? err).split('\n')[0];
+    const msg = String(/** @type {Error} */ (err)?.message ?? err).split('\n')[0];
     const entry = { name, pass: false, failed: true, error: msg };
     report.results.push(entry);
     console.log(`[FAIL] ${name}: ${msg}`);
@@ -951,7 +951,7 @@ try {
           const note = await cell.locator('.note').innerText().catch(() => '');
           const out = await cell.locator('.outputs').innerText().catch(() => '');
           const banner = await fA.locator('.banner, #banner').innerText().catch(() => '');
-          throw new Error(`[cell=${cellId} actor=${actor.label} note=${JSON.stringify(note)} out=${JSON.stringify(out.slice(0, 120))} banner=${JSON.stringify(banner.slice(0, 120))}] ${String(err.message ?? err).split('\n')[0]}`);
+          throw new Error(`[cell=${cellId} actor=${actor.label} note=${JSON.stringify(note)} out=${JSON.stringify(out.slice(0, 120))} banner=${JSON.stringify(banner.slice(0, 120))}] ${String(/** @type {Error} */ (err).message ?? err).split('\n')[0]}`);
         }
         const actorMs = Math.round(performance.now() - t0);
         await Promise.all(peers.filter(p => p !== actor).map(p =>

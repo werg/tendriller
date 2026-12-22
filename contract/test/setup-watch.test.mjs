@@ -4,20 +4,23 @@ import { watchApplicationSetup, validateSetupNotice } from '../setup-watch.mjs';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const ready = { type: 'setup', version: 1, assistant: { proposalId: null, approved: false, revision: null } };
 function socket() {
-  const ws = /** @type {any} */ (new EventTarget()); ws.readyState = 0;
-  ws.close = (code = 1000) => {
-    if (code !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException('Invalid code', 'InvalidAccessError');
-    ws.readyState = 3; ws.dispatchEvent(Object.assign(new Event('close'), { code }));
-  };
-  ws.open = () => { ws.readyState = 1; ws.dispatchEvent(new Event('open')); };
-  ws.message = value => ws.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(value) }));
+  const ws = Object.assign(new EventTarget(), {
+    readyState: 0,
+    close(code = 1000) {
+      if (code !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException('Invalid code', 'InvalidAccessError');
+      ws.readyState = 3; ws.dispatchEvent(Object.assign(new Event('close'), { code }));
+    },
+    open() { ws.readyState = 1; ws.dispatchEvent(new Event('open')); },
+    message(/** @type {unknown} */ value) { ws.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(value) })); },
+  });
   return ws;
 }
 /**
- * @param {(...args: any[]) => any} [respond]
+ * @param {(path: string, init?: import('../client-types.mjs').RequestOptions) => unknown} [respond]
  */
 const fakePage = (respond = () => { throw Error('healthy sockets must not probe'); }) => ({ socket() { throw Error('unused'); },
-  async request(path, init) { return respond(path, init); } });
+  /** @template T @param {string} path @param {import('../client-types.mjs').RequestOptions} [init] @returns {Promise<T>} */
+  async request(path, init) { return /** @type {T} */ (respond(path, init)); } }); // the caller names the response shape
 const httpError = (status, code) => Object.assign(Error(code ?? 'HTTP ' + status), { status, code: code ?? 'http_error' });
 test('healthy setup sockets remain inert for 48 hours and emit only validated host state', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });

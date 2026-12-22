@@ -8,6 +8,9 @@ import { expectedRetainedText } from './text.mjs';
 import { ACCOUNTS, launchProfile, markUiVersion, uiMarker, OWNER_PROFILE } from './environment.mjs';
 import { HISTORY_BY_EMPTY_STATE, leftoverLocalData } from './invariants.mjs';
 
+/** @typedef {{ invariant: string, [detail: string]: unknown }} Violation A broken invariant, with what shows it. */
+/** What a tab action reports; each action adds its own members.
+ * @typedef {{ skipped?: string, operationId?: string | null, violations?: Violation[], status?: string | null, usableMs?: number | null, [detail: string]: unknown }} TabResult */
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // `reducer.slow`: the agent program installs this topic on a page on first use. One call spins
@@ -250,7 +253,7 @@ async function admitFromOnlineMember(world, runtime, page, slug) {
 }
 
 /** Navigate a page to a slug; a browser not yet admitted there is admitted automatically by an online member. */
-/** @returns {Promise<any>} */
+/** @returns {Promise<{ violation?: Violation, error?: string }>} */
 async function openSlug(world, runtime, page, profileId, slug, { enrollMs = 90_000, readyMs = 60_000 } = {}) {
   await gotoLikeAPerson(runtime, page, entryUrl(world, runtime, profileId, slug));
   const known = runtime.deviceOf.has(`${profileId}/${slug}`);
@@ -534,7 +537,7 @@ export const EXECUTORS = {
     const page = runtime.profiles.get(params.profile)?.tabs.get(params.tab);
     if (!page || page.isClosed()) return { skipped: 'tab-closed' };
     try { await installSlowReducer(world, runtime, model, params); }
-    catch (error) { throw Error(`Slow reducer not installed: ${String(error.stderr || error.message).slice(-800)}`); }
+    catch (error) { throw Error(`Slow reducer not installed: ${String(/** @type {import('node:child_process').ExecException} */ (error).stderr || /** @type {Error} */ (error).message).slice(-800)}`); }
     const spin = Math.round(params.burn * SLOW_FUEL * SLOW_SPIN_PER_FUEL);
     const operationId = `chaos-slow-${params.slug}-${params.seq}`;
     // Every open, online tab (of any page: all share their hosts' and the agent program's load) and the agent.
@@ -596,11 +599,11 @@ export const EXECUTORS = {
     if (replay.outcome !== 'accepted') {
       // Where the call stands on the submitting device and in the agent program, and the tab's last boot/fold steps.
       const diagnosis = await page.evaluate(async ({ id }) => {
-        const operation = await /** @type {Promise<any>} */ (window.tendril.application.backend.operations.get(id)).catch(error => ({ error: String(error?.message ?? error) }));
-        const inspected = operation?.inspect ? await operation.inspect().catch(error => ({ error: String(error?.message ?? error) })) : operation;
-        const perf = /** @type {any} */ (window.tendril?.perf?.());
+        const operation = await Promise.resolve(window.tendril.application.backend.operations.get(id)).catch(error => /** @type {{ error: string, inspect?: never }} */ ({ error: String(error?.message ?? error) }));
+        const inspected = operation?.inspect ? await Promise.resolve(operation.inspect()).catch(error => ({ error: String(error?.message ?? error) })) : operation;
+        const perf = /** @type {import('../../contract/index.mjs').RuntimePerf | undefined} */ (window.tendril?.perf?.());
         return { inspected: JSON.parse(JSON.stringify(inspected ?? null, (_k, v) => typeof v === 'bigint' ? String(v) : v)),
-          perf: perf?.entries?.slice(-25).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) ?? null };
+          perf: perf?.entries?.slice(-25).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(/** @type {{ error?: unknown, scopes?: unknown } | undefined} */ (e.detail)?.error ? { error: /** @type {{ error?: unknown }} */ (e.detail).error } : {}) })) ?? null };
       }, { id: submitted.id }).catch(error => ({ error: String(error?.message ?? error).slice(0, 300) }));
       const agent = await world.tendril(['--page', params.slug, 'operation', operationId], { timeoutMs: 30_000 }).catch(error => ({ error: String(error.stderr || error.message).slice(-300) }));
       throw Error(`The slow operation was not accepted: ${JSON.stringify(replay)} diagnosis: ${JSON.stringify({ tab: diagnosis, agent }).slice(0, 3_000)}`);
@@ -626,7 +629,7 @@ export const EXECUTORS = {
     world.agentSkewMs = params.skewMs;
     const exit = await world.killAgent('SIGTERM');
     try { await world.startAgent(); }
-    catch (error) { return { exit, ms: Date.now() - started, violations: [{ invariant: 'agent-restarts', skewMs: params.skewMs, error: error.message.slice(0, 2_000) }] }; }
+    catch (error) { return { exit, ms: Date.now() - started, violations: [{ invariant: 'agent-restarts', skewMs: params.skewMs, error: /** @type {Error} */ (error).message.slice(0, 2_000) }] }; }
     return { exit, ms: Date.now() - started };
   },
 };
@@ -650,7 +653,7 @@ async function dismissComposerOverlay(page) {
 export async function composerUnusable(page, { timeoutMs = 5_000 } = {}) {
   const submission = await page.locator('#submission-status').textContent({ timeout: 1_000 }).catch(() => null);
   const shown = page.evaluate(() => {
-    const navigation = /** @type {any} */ (performance.getEntriesByType('navigation')[0]);
+    const navigation = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType('navigation')[0]);
     const publication = window.tendril?.publication;
     const submit = document.querySelector('#submit');
     return {
@@ -677,7 +680,7 @@ export async function composerUnusable(page, { timeoutMs = 5_000 } = {}) {
  * overlay dismissed, a reload into a new release, the page still opening), and `storedMs` from the
  * click until the page shows the save stored on this device.
  */
-/** @returns {Promise<any>} */
+/** @returns {Promise<TabResult>} */
 async function addNoteIn(world, page, params) {
   const startedAt = Date.now();
   await dismissComposerOverlay(page);
@@ -729,7 +732,7 @@ async function addNoteIn(world, page, params) {
   }, id).catch(() => false);
   const facts = id => page.evaluate(async id => {
     const pending = document.querySelector(`#outbox li[data-operation-id="${CSS.escape(id)}"]`);
-    const operation = await /** @type {Promise<any>} */ (window.tendril.application.backend.operations.get(id)).catch(() => null);
+    const operation = await Promise.resolve(window.tendril.application.backend.operations.get(id)).catch(() => null);
     const inspection = operation ? await operation.inspect() : null;
     return `Operation: ${id}\nStored locally: ${inspection?.stored ? 'yes' : 'no'}\nMaterialized: ${inspection?.materialized?.outcome ?? 'none'}\nExcluded: ${inspection?.excluded ? 'yes' : 'no'}`
       + (pending ? `\nNeeds attention (${pending.dataset.state}): ${pending.querySelector('.why')?.textContent ?? ''}` : '');
@@ -819,7 +822,8 @@ Object.assign(EXECUTORS, {
     const opened = await Promise.all(params.open.map(async id => {
       const page = await newTab(runtime, params.profile, id);
       if (!early.has(id)) {
-        const result = await openSlug(world, runtime, page, params.profile, params.slug).catch(error => ({ error: error.message }));
+        const result = await openSlug(world, runtime, page, params.profile, params.slug)
+          .catch(/** @returns {Awaited<ReturnType<typeof openSlug>>} */ error => ({ error: error.message }));
         if (result.violation) violations.push(result.violation);
         return { id, ...(result.error ? { error: result.error.slice(0, 200) } : {}) };
       }
@@ -897,7 +901,7 @@ Object.assign(EXECUTORS, {
       const reply = await nativeCommand(world, params);
       sample(runtime, 'native.command', Date.now() - at);
       return { ...reply, at };
-    } catch (error) { return { uncertain: true, at, error: String(error.stderr || error.message).slice(-800) }; }
+    } catch (error) { return { uncertain: true, at, error: String(/** @type {import('node:child_process').ExecException} */ (error).stderr || /** @type {Error} */ (error).message).slice(-800) }; }
   },
   async 'agent.kill'(world) { return { exit: await world.killAgent('SIGKILL') }; },
 
@@ -909,7 +913,7 @@ Object.assign(EXECUTORS, {
     const started = Date.now();
     try { await world.startAgent(); return { ms: Date.now() - started }; }
     catch (error) {
-      return { ms: Date.now() - started, violations: [{ invariant: 'agent-restarts', error: error.message.slice(0, 2_000) }] };
+      return { ms: Date.now() - started, violations: [{ invariant: 'agent-restarts', error: /** @type {Error} */ (error).message.slice(0, 2_000) }] };
     }
   },
   async 'agent.pause'(world) { world.signalAgent('SIGSTOP'); return {}; },
@@ -924,7 +928,7 @@ Object.assign(EXECUTORS, {
       const reply = await world.tendril(['page', 'publish', params.slug], { timeoutMs: 120_000 });
       const id = reply.treeRoot ?? null;
       return { published: Boolean(id), id, marker: uiMarker(params.version), ...(id ? {} : { reply: JSON.stringify(reply).slice(0, 600) }) };
-    } catch (error) { return { published: false, error: String(error.stderr || error.message).slice(-800) }; }
+    } catch (error) { return { published: false, error: String(/** @type {import('node:child_process').ExecException} */ (error).stderr || /** @type {Error} */ (error).message).slice(-800) }; }
   },
 
   async 'host.restart'(world) {
@@ -957,7 +961,7 @@ Object.assign(EXECUTORS, {
 export async function readTabRows(page) {
   const result = await page.evaluate(async () => {
     const isSql = Boolean(document.getElementById('stock'));
-    const backend = /** @type {any} */ (window.tendril?.application?.backend);
+    const backend = window.tendril?.application?.backend;
     if (!backend) throw Error('No installed application backend');
     if (isSql) {
       const dom = [...document.querySelectorAll('#stock a.ds-item[data-ds-item]')].map(link => link.dataset.dsItem);
@@ -1056,9 +1060,9 @@ export async function readExcludedFacts(page, operationIds) {
   return page.evaluate(async ids => {
     const out = {};
     for (const id of ids) {
-      const operation = await /** @type {Promise<any>} */ (window.tendril.application.backend.operations.get(id)).catch(error => ({ error: error.message }));
+      const operation = await Promise.resolve(window.tendril.application.backend.operations.get(id)).catch(error => /** @type {{ error: string }} */ ({ error: error.message }));
       if (!operation) { out[id] = null; continue; }
-      if (operation.error) { out[id] = { error: operation.error }; continue; }
+      if ('error' in operation) { out[id] = { error: operation.error }; continue; }
       const facts = await operation.inspect();
       out[id] = { stored: facts.stored, excluded: facts.excluded, finalized: facts.finalized, materialized: facts.materialized?.outcome ?? null };
     }
@@ -1196,7 +1200,7 @@ function watchRemovalWipe(runtime, removal, model) {
           removal.wipedAt = Date.now(); sample(runtime, 'removal.wipe', removal.wipedAt - removal.at);
           // Each tab's own wipe marks (`local:ack-window`, `local:wiped`), ms after the removal.
           removal.wipeMarks = await Promise.all(pages.map(item => item.isClosed() ? null : item.evaluate(at => {
-            const perf = /** @type {any} */ (window.tendril?.perf?.());
+            const perf = (window.tendril?.perf?.());
             return (perf?.entries ?? []).filter(e => e.name.startsWith('local:')).map(e => ({ t: Math.round(perf.timeOrigin + e.t - at), name: e.name, ...(e.detail ? { detail: e.detail } : {}) }));
           }, removal.at).catch(() => null)));
           return;
@@ -1213,8 +1217,8 @@ function watchRemovalWipe(runtime, removal, model) {
 /** The removed tab's timeline entries since the removal (ms after it), plus what is still open. */
 async function removedTimeline(page, at) {
   return page.evaluate(at => {
-    const perf = /** @type {any} */ (window.tendril?.perf?.());
-    const entries = (perf?.entries ?? []).map(e => ({ t: Math.round(perf.timeOrigin + e.t - at), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.scopes ? { scopes: e.detail.scopes } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) }))
+    const perf = /** @type {import('../../contract/index.mjs').RuntimePerf | undefined} */ (window.tendril?.perf?.());
+    const entries = (perf?.entries ?? []).map(e => ({ t: Math.round(perf.timeOrigin + e.t - at), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(/** @type {{ error?: unknown, scopes?: unknown } | undefined} */ (e.detail)?.scopes ? { scopes: /** @type {{ scopes?: unknown }} */ (e.detail).scopes } : {}), ...(/** @type {{ error?: unknown, scopes?: unknown } | undefined} */ (e.detail)?.error ? { error: /** @type {{ error?: unknown }} */ (e.detail).error } : {}) }))
       .filter(e => e.t >= -2_000);
     return { entries: entries.slice(-80), closed: Boolean(window.tendril?.local?.closed) };
   }, at);

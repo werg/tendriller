@@ -33,8 +33,12 @@ export default {
 export const imports = { 'app/review': reducerSource };
 export const topics = { checklist: { module: 'app/review' } };
 
-/** One coherent derivation, shared by the native query and the signed browser page's live view. */
-export async function deriveChecklist(view) { return view.query('checklist', { query: 'checklist', arguments: null }); }
+/** @typedef {{ id: string, label: string, complete: boolean }} ReviewItem */
+/**
+ * One coherent derivation, shared by the native query and the signed browser page's live view.
+ * @param {import('@chronolog/peer-session').LogReadView} view
+ */
+export async function deriveChecklist(view) { return /** @type {ReviewItem[]} */ (await view.query('checklist', { query: 'checklist', arguments: null })); }
 
 export const definition = defineApplication({
   id: 'tendriller-review-checklist',

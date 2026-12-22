@@ -5,6 +5,7 @@ import test from 'node:test';
 import { collectUpgradeAdvisories, formatUpgradeAdvisoriesNotice } from '../lib/upgrade-advisories.mjs';
 import { describeWorkspace } from '../lib/workspace.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 async function makeWorkspaceFixture(prefix = 'tendriller-advisories-') {
   const root = ownedTempDir(prefix);
@@ -20,7 +21,8 @@ async function makeWorkspaceFixture(prefix = 'tendriller-advisories-') {
     JSON.stringify({ name: '@chronolog/peer-session', version: '0.2.1' }),
     'utf8',
   );
-  const workspace = {
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const workspace = fake({
     root,
     config: {
       service: 'https://tendriller.example',
@@ -35,7 +37,7 @@ async function makeWorkspaceFixture(prefix = 'tendriller-advisories-') {
     async pages() {
       return [];
     },
-  };
+  });
   return { root, workspace };
 }
 
@@ -179,7 +181,7 @@ test('unified sovereign upstream (auto default + pinned manifestHash), CAS-pinne
   // Unpinned home-bundle manifest fails closed (`UPSTREAM_MANIFEST_HASH_REQUIRED`)
   await assert.rejects(
     fetchUpstreamDescriptor(spec, { fetcher: async () => new Response('{}', { status: 200 }) }),
-    (/** @type {any} */ err) => err.code === 'UPSTREAM_MANIFEST_HASH_REQUIRED',
+    (/** @type {Error & { code?: string, status?: number }} */ err) => err.code === 'UPSTREAM_MANIFEST_HASH_REQUIRED',
   );
 
   const cleanMerge = previewThreeWayMerge({

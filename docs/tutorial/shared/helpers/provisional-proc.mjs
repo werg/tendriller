@@ -8,9 +8,120 @@
 import { interactionUpdates, procBasis, processNotSent, sameProcBasis } from './proc-operation.mjs';
 export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTemplatePermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal, writeRefusal } from './proc-operation.mjs';
 
+/** @typedef {import('@chronolog/wasm-os/shapes').ProcRecord} ProcRecord */
+/** @typedef {import('@chronolog/wasm-os/shapes').CommandUpdate} CommandUpdate */
+/** @typedef {import('@chronolog/wasm-os/proc-interactions').ProcBasis} ProcBasis */
+/** @typedef {import('@chronolog/wasm-os/proc-interactions').DriveReads} DriveReads */
+/** @typedef {import('@chronolog/wasm-os/proc-interactions').ProcessSubmission} ProcessSubmission */
+/** @typedef {import('@chronolog/wasm-os/proc-interactions').ProcOperation} ProcOperation */
+/** @typedef {import('./canvas-view.mjs').CanvasGhost} DraftOverlay */
+/**
+ * One input a person queued for a process: `opKind` is `stdin`, `resize`, `signal`, `message` or
+ * `interaction`, and the fields beside it go with that kind.
+ * @typedef {object} ProvisionalOp
+ * @property {string} [id]
+ * @property {string} opKind
+ * @property {unknown} [data]
+ * @property {number} [cols]
+ * @property {number} [rows]
+ * @property {string} [signal]
+ * @property {readonly { data?: string, expect?: { status?: string, write?: string } }[]} [steps]
+ * @property {string} [replaceKey] a later op with the same key replaces it
+ * @property {boolean} [deferPreview]
+ * @property {boolean} [predicted] the widget already painted it
+ * @property {boolean} [barrier] commit at once
+ * @property {boolean} [flushVfs]
+ * @property {boolean} [dropIfStale]
+ * @property {readonly string[]} [dependsOn]
+ * @property {number} [createdAtMs]
+ * @property {number} [updatedAtMs]
+ */
+/** What orders batches the same way on every replica. @typedef {{ baseStep?: number, createdAtMs?: number, authorId?: string, authorTimeMs?: number, batchId?: string }} BatchOrder */
+/**
+ * A tab's inputs not yet settled, frozen when they commit.
+ * @typedef {object} ProvisionalBatch
+ * @property {string} batchId
+ * @property {string} [authorId]
+ * @property {string} [authorLabel]
+ * @property {number} rev
+ * @property {number} baseStep
+ * @property {string | null} [baseCheckpointRoot]
+ * @property {ProcBasis} [baseBasis]
+ * @property {boolean} [waitForPeer]
+ * @property {DriveReads} [expectedReads] a staged draft's file heads
+ * @property {string[]} [paths] the files a staged draft depends on
+ * @property {string | null} [parentBatchId]
+ * @property {readonly string[]} [dependsOn]
+ * @property {number} createdAtMs
+ * @property {number} updatedAtMs
+ * @property {number} authorTimeMs
+ * @property {'draft' | 'provisional' | 'committing' | 'committed' | 'dropped'} status
+ * @property {boolean} [conflict]
+ * @property {boolean} [forceImmediate]
+ * @property {boolean} [lastPredicted]
+ * @property {boolean} [lineModeRebase]
+ * @property {string} [lastError]
+ * @property {ProvisionalOp[]} ops
+ */
+/** A peer's batch as its signal last said. @typedef {ProvisionalBatch & { receivedAt: number, committedStep?: number, committedBasis?: ProcBasis }} RemoteBatch */
+/** A `chronolog-provisional-proc/v1` signal. @typedef {RemoteBatch & { format: string, pid: string, authorId: string, draftOverlay?: DraftOverlay | null }} ProvisionalMessage */
+/** What a preview evaluates for one batch. @typedef {{ batchId: string, authorId?: string, operationId?: string, authorTimeMs?: number, dependsOn?: readonly string[], updates: readonly CommandUpdate[] }} PreviewBatch */
+/** @typedef {{ proc?: ProcRecord | null, batchResults?: readonly { batchId: string, accepted?: boolean, conflict?: boolean, reason?: string | null }[] }} PreviewAnswer */
+/** @typedef {{ acceptedIndices?: readonly number[], rejected?: readonly { index: number, reason: string }[] }} ConflictAnswer */
+/**
+ * A window group's `signals`, as far as previews are shared.
+ * @typedef {object} ProvisionalSignals
+ * @property {boolean} [available]
+ * @property {(topic: string, payload: Record<string, unknown>) => Promise<unknown>} send
+ * @property {(options: { topics: string[], signal: AbortSignal }) => AsyncIterable<{ payload?: unknown }>} subscribe
+ */
+/** @typedef {string | { stage?: unknown, detail?: unknown, received?: unknown, total?: unknown, fraction?: unknown } | null | undefined} PrepareProgress */
+/**
+ * What `prepareOperation` is asked to plan.
+ * @typedef {object} PrepareAttempt
+ * @property {string} operationId
+ * @property {CommandUpdate[]} updates
+ * @property {ProcBasis | undefined} expected
+ * @property {true} includePreview
+ * @property {boolean} [conditional]
+ * @property {DriveReads} [expectedReads]
+ * @property {boolean} effectFree
+ * @property {boolean} ordered
+ * @property {number} authorTimeMs
+ * @property {readonly string[]} dependsOn
+ */
+/** @typedef {ReturnType<typeof import('./proc-operation.mjs').createProcOutbox>} ProcOutbox */
+/** How far a transfer the commit waits for has got. @typedef {{ received: number, total: number | null, fraction: number | null }} CommitTransfer */
+/**
+ * What the input pill shows.
+ * @typedef {object} ProvisionalStatus
+ * @property {boolean} pendingExit
+ * @property {'idle' | 'conflict' | 'queued' | 'committing' | 'provisional' | 'remote' | 'rebased' | 'settled'} phase
+ * @property {boolean} heldLine
+ * @property {boolean} awaitingConfirmation
+ * @property {boolean} staleDraft
+ * @property {string} text
+ * @property {string | null} commitStage
+ * @property {string} commitDetail
+ * @property {CommitTransfer | null} commitProgress
+ * @property {boolean} canCancelCommit
+ * @property {boolean} timedOut
+ * @property {number} localRev
+ * @property {number} localOpCount
+ * @property {number} deferredCount
+ * @property {(string | undefined)[]} remoteAuthors
+ * @property {boolean} hasConflict
+ * @property {boolean} canFlushNow
+ * @property {boolean} hasDraft
+ * @property {boolean} receiptUnknown
+ * @property {boolean} refused
+ * @property {number} pendingReceipts
+ */
+/** How a preview is shown beside the process. @typedef {{ provisional: boolean, remoteCount: number, localCount: number, hasConflict?: boolean }} DisplayInfo */
+
 export const PROVISIONAL_SIGNAL_FORMAT = 'chronolog-provisional-proc/v1';
 
-export const provisionalTopicFor = pid => `os-proc-provisional:${pid}`;
+export const provisionalTopicFor = (/** @type {string} */ pid) => `os-proc-provisional:${pid}`;
 
 const RETRYABLE_CONFLICT_PATTERNS = [
   'proc:http_pending',
@@ -19,7 +130,7 @@ const RETRYABLE_CONFLICT_PATTERNS = [
   'proc:deadline_not_due',
 ];
 
-export function isRetryableConflictReason(reason) {
+export function isRetryableConflictReason(/** @type {unknown} */ reason) {
   const text = String(reason ?? '');
   return RETRYABLE_CONFLICT_PATTERNS.some(code => text.includes(code));
 }
@@ -31,6 +142,11 @@ export function isRetryableConflictReason(reason) {
  * - Consecutive resizes replace one another. Across terminal input, preserve both.
  * - Ops carrying `replaceKey` (e.g. `view:filter`) overwrite earlier pending ops
  *   with the same key.
+ *
+ * @param {readonly ProvisionalOp[] | null | undefined} existingOps
+ * @param {ProvisionalOp | null | undefined} incomingOp
+ * @param {{ orderedInput?: boolean }} [options]
+ * @returns {ProvisionalOp[]}
  */
 export function compactProvisionalOps(existingOps, incomingOp, { orderedInput = false } = {}) {
   const ops = Array.isArray(existingOps) ? existingOps.map(op => ({ ...op })) : [];
@@ -82,21 +198,40 @@ export function compactProvisionalOps(existingOps, incomingOp, { orderedInput = 
  *   into `proc.inbox` (`step: false`) and the final op runs one continuation quantum (`step: true`).
  * - `stepMode: 'each'` emits an array of single-op update arrays (each with `step: true`) for
  *   incremental per-op conflict probing.
+ *
+ * @overload
+ * @param {string} pid
+ * @param {readonly ProvisionalOp[] | null | undefined} ops
+ * @param {{ topic?: string, stepMode: 'each' }} options
+ * @returns {CommandUpdate[][]}
+ */
+/**
+ * @overload
+ * @param {string} pid
+ * @param {readonly ProvisionalOp[] | null | undefined} ops
+ * @param {{ topic?: string, stepMode?: 'final' | 'editor' }} [options]
+ * @returns {CommandUpdate[]}
+ */
+/**
+ * @param {string} pid
+ * @param {readonly ProvisionalOp[] | null | undefined} ops
+ * @param {{ topic?: string, stepMode?: 'final' | 'editor' | 'each' }} [options]
+ * @returns {CommandUpdate[] | CommandUpdate[][]}
  */
 export function buildProcUpdates(pid, ops, { topic = 'procs', stepMode = 'final' } = {}) {
   const list = Array.isArray(ops) ? ops : [];
-  if (list.some(op=>op.opKind==='interaction')) return interactionUpdates(pid,list,topic);
+  if (list.some(op=>op.opKind==='interaction')) return interactionUpdates(pid,/** @type {readonly import('@chronolog/wasm-os/proc-interactions').TerminalOp[]} it refuses any other shape */ (list),topic);
   // Nano suppresses the intervening redraw when text and the save shortcut
   // are already queued together. Execute that boundary inside the same fact.
   if (stepMode === 'editor' && list.length === 1 && list[0].opKind === 'stdin') {
-    const {data} = list[0];
+    const data = /** @type {string} a terminal's text */ (list[0].data);
     const boundary = Math.max(data.lastIndexOf('\x18'),data.lastIndexOf('\x0f'));
     if (boundary > 0) {
       return buildProcUpdates(pid, [data.slice(0,boundary),data.slice(boundary)].map(data =>
         ({...list[0],data})), {topic,stepMode:'each'}).flat();
     }
   }
-  const toUpdate = (op, step) => {
+  const toUpdate = (/** @type {ProvisionalOp} */ op, /** @type {boolean} */ step) => {
     if (op.opKind === 'resize') {
       return {
         topic,
@@ -130,10 +265,13 @@ export function buildProcUpdates(pid, ops, { topic = 'procs', stepMode = 'final'
 /**
  * Deterministic ordering of concurrent provisional batches across all peers so every replica
  * folds multi-author overlays in the exact same order.
+ *
+ * @template {BatchOrder} B
+ * @param {readonly B[]} batches
  */
 export function orderProvisionalBatches(batches) {
   // Code-unit order, not localeCompare: collation depends on the browser's locale and ICU.
-  const byCode = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+  const byCode = (/** @type {string} */ x, /** @type {string} */ y) => (x < y ? -1 : x > y ? 1 : 0);
   return [...batches].sort((a, b) =>
     (Number(a.baseStep ?? 0) - Number(b.baseStep ?? 0))
     || (Number(a.createdAtMs ?? 0) - Number(b.createdAtMs ?? 0))
@@ -144,7 +282,7 @@ export function orderProvisionalBatches(batches) {
     || byCode(String(a.batchId ?? ''), String(b.batchId ?? '')));
 }
 
-function summarizeBatchOps(ops) {
+function summarizeBatchOps(/** @type {readonly ProvisionalOp[]} */ ops) {
   let keys = 0;
   let actions = 0;
   let resizes = 0;
@@ -160,6 +298,7 @@ function summarizeBatchOps(ops) {
   return '0 ops';
 }
 
+/** @param {ProvisionalOp[]} ops @param {ProcRecord | null | undefined} committedProc @param {number} batchBaseStep */
 function filterObsoleteOps(ops, committedProc, batchBaseStep) {
   if (!committedProc) return ops;
   const moved = Number(committedProc.step ?? 0) > Number(batchBaseStep ?? 0);
@@ -171,6 +310,7 @@ function filterObsoleteOps(ops, committedProc, batchBaseStep) {
   });
 }
 
+/** @param {ProcRecord} proc @param {Pick<RemoteBatch, 'committedStep' | 'committedBasis'>} preview */
 function reachedPreview(proc, preview) {
   return Number(proc.step ?? 0) > Number(preview.committedStep ?? 0) ||
     Number(proc.step ?? 0) === Number(preview.committedStep ?? 0) &&
@@ -186,7 +326,49 @@ function defaultMakeId() {
 
 /**
  * Create a provisional-to-cascade input controller for one interactive process (`pid`).
- * @param {{ pid?: any, mode?: string, topic?: string, authorId?: any, authorLabel?: string, signals?: any, canWrite?: (...args: any[]) => any, getCommittedProc?: any, getDraftReads?: any, draftPaths?: (...args: any[]) => any, stagedEditor?: boolean, previewProvisional?: any, resolveConflict?: any, commitUpdates?: any, operationJournal?: any, prepareOperation?: any, orderedInput?: boolean, rebaseLineMode?: boolean | (() => boolean), allowOrdered?: (...args: any[]) => any, holdForBarrier?: boolean, refreshCommitted?: any, onDisplayProc?: any, onStatus?: any, onRemoteDraft?: any, onError?: any, debounceMs?: number, maxWaitMs?: number, previewDebounceMs?: number, previewMaxWaitMs?: number, maxOpsPerBatch?: number, signalThrottleMs?: number, remoteTtlMs?: number, noticeTtlMs?: number, prepareTimeoutMs?: number, prepareMaxTimeoutMs?: any, sendTimeoutMs?: number, now?: (...args: any[]) => any, makeId?: any }} [options]
+ *
+ * @typedef {object} ProvisionalControllerOptions
+ * @property {string} pid
+ * @property {'shared' | 'private'} [mode]
+ * @property {string} [topic]
+ * @property {string} [authorId] this tab
+ * @property {string} [authorLabel]
+ * @property {ProvisionalSignals | null} [signals]
+ * @property {() => unknown} [canWrite]
+ * @property {() => ProcRecord | null | undefined} getCommittedProc
+ * @property {(() => DriveReads | null | undefined) | null} [getDraftReads] makes a shared draft staged
+ * @property {(proc: ProcRecord | null | undefined) => string[]} [draftPaths]
+ * @property {boolean} [stagedEditor]
+ * @property {(request: { mode: 'shared' | 'private', pid: string, topic: string, batches: PreviewBatch[] }) => Promise<PreviewAnswer | null | undefined>} previewProvisional
+ * @property {(request: { mode: 'shared' | 'private', pid: string, topic: string, opUpdates: CommandUpdate[][], authorTimeMs: number, dependencies: number[][] }) => Promise<ConflictAnswer>} resolveConflict
+ * @property {(submission: ProcessSubmission) => unknown} [commitUpdates] used without `operationJournal`
+ * @property {ProcOutbox | null} [operationJournal]
+ * @property {((attempt: PrepareAttempt, options: { signal: AbortSignal, onProgress: (update: PrepareProgress) => void }) => unknown) | null} [prepareOperation] resolves with a ProcOperation, or `{ task, preview }`
+ * @property {boolean} [orderedInput]
+ * @property {boolean | (() => boolean)} [rebaseLineMode]
+ * @property {() => unknown} [allowOrdered]
+ * @property {boolean} [holdForBarrier]
+ * @property {(() => Promise<ProcRecord | null | undefined>) | null} [refreshCommitted]
+ * @property {(proc: ProcRecord, info: DisplayInfo) => unknown} [onDisplayProc]
+ * @property {((status: ProvisionalStatus) => unknown) | null} [onStatus]
+ * @property {((author: string, label: string, overlay: DraftOverlay | null) => unknown) | null} [onRemoteDraft]
+ * @property {((error: Error, context?: { operationId?: string }) => unknown) | null} [onError]
+ * @property {number} [debounceMs]
+ * @property {number} [maxWaitMs]
+ * @property {number} [previewDebounceMs]
+ * @property {number} [previewMaxWaitMs]
+ * @property {number} [maxOpsPerBatch]
+ * @property {number} [signalThrottleMs]
+ * @property {number} [remoteTtlMs]
+ * @property {number} [noticeTtlMs]
+ * @property {number} [prepareTimeoutMs]
+ * @property {number | null} [prepareMaxTimeoutMs]
+ * @property {number} [sendTimeoutMs]
+ * @property {() => number} [now]
+ * @property {() => string} [makeId]
+ */
+/**
+ * @param {ProvisionalControllerOptions} options
  */
 export function createProvisionalProcController({
   pid,
@@ -227,7 +409,7 @@ export function createProvisionalProcController({
   sendTimeoutMs = 30_000,
   now = () => Date.now(),
   makeId = defaultMakeId,
-} = {}) {
+} = /** @type {ProvisionalControllerOptions} a caller passes them */ ({})) {
   const staged = mode === 'shared' && Boolean(getDraftReads);
   if (staged) {
     if (!prepareOperation) throw Error('A staged draft requires conditional operation planning.');
@@ -235,7 +417,7 @@ export function createProvisionalProcController({
     signals = null;
   }
   const isRebaseLineMode = () => typeof rebaseLineMode === 'function' ? Boolean(rebaseLineMode()) : Boolean(rebaseLineMode);
-  const canRebaseLineProc = (proc, baseBasis) => Boolean(
+  const canRebaseLineProc = (/** @type {ProcRecord | null | undefined} */ proc, /** @type {ProcBasis | undefined} */ baseBasis) => Boolean(
     isRebaseLineMode() && !holdForBarrier && !staged
     && proc?.incarnation != null && proc.incarnation === baseBasis?.incarnation
     && proc.status === 'waiting' && proc.waitReason === 'stdin'
@@ -243,74 +425,76 @@ export function createProvisionalProcController({
   );
   const stepMode = staged && stagedEditor ? 'editor' : 'final';
   const signalTopic = provisionalTopicFor(pid);
-  const batchKey = (author, id) => JSON.stringify([author, id]);
+  const batchKey = (/** @type {string | undefined} */ author, /** @type {string} */ id) => JSON.stringify([author, id]);
   const signalAc = new AbortController();
 
   let destroyed = false;
-  let releasePeerWait;
-  let localDraft = null;        // Active mutable provisional batch (`status: 'provisional'`)
-  let committingBatch = null;   // Frozen batch currently promoting to a cascade commit
-  let deferredOps = [];         // Retryable ops temporarily blocked (e.g. `proc:http_pending`)
-  let localDraftOverlay = null; // Live mid-drag canvas ghost
-  const finishedBatches = new Map();
-  const remoteBatches = new Map(); // key `${authorId}:${batchId}` -> latest remote batch message
-  const remoteDrafts = new Map();  // authorId -> { label, overlay, updatedAtMs }
+  let releasePeerWait = /** @type {(() => void) | null | undefined} */ (undefined);
+  let localDraft = /** @type {ProvisionalBatch | null} */ (null);        // Active mutable provisional batch (`status: 'provisional'`)
+  let committingBatch = /** @type {ProvisionalBatch | null} */ (null);   // Frozen batch currently promoting to a cascade commit
+  let deferredOps = /** @type {ProvisionalOp[]} */ ([]);         // Retryable ops temporarily blocked (e.g. `proc:http_pending`)
+  let localDraftOverlay = /** @type {DraftOverlay | null} */ (null); // Live mid-drag canvas ghost
+  const finishedBatches = /** @type {Map<string, number>} */ (new Map());
+  const remoteBatches = /** @type {Map<string, RemoteBatch>} */ (new Map()); // key `${authorId}:${batchId}` -> latest remote batch message
+  const remoteDrafts = /** @type {Map<string, { label: string, overlay: DraftOverlay, updatedAtMs: number }>} */ (new Map());  // by authorId
 
-  let debounceTimer = null;
-  let maxWaitTimer = null;
-  let previewDebounceTimer = null;
-  let previewMaxWaitTimer = null;
-  let signalTimer = null;
+  /** @typedef {ReturnType<typeof setTimeout>} Timer */
+  let debounceTimer = /** @type {Timer | undefined} */ (undefined);
+  let maxWaitTimer = /** @type {Timer | undefined} */ (undefined);
+  let previewDebounceTimer = /** @type {Timer | undefined} */ (undefined);
+  let previewMaxWaitTimer = /** @type {Timer | undefined} */ (undefined);
+  let signalTimer = /** @type {Timer | undefined} */ (undefined);
   let lastSignalSentAt = 0;
-  let remotePruneTimer = null;
-  let noticeTimer = null;
-  let transientNotice = null;   // { kind: 'rebased' | 'conflict' | 'queued', text: string }
+  let remotePruneTimer = /** @type {ReturnType<typeof setInterval> | undefined} */ (undefined);
+  let noticeTimer = /** @type {Timer | undefined} */ (undefined);
+  let transientNotice = /** @type {{ kind: 'rebased' | 'conflict' | 'queued' | 'settled', text: string } | null} */ (null);
   // Signed input the log refused after this tab showed it: it stays on the pill until the user
   // dismisses it (dismissRefusal), never only a notice that times out
-  let refusedInput = null;      // { id, text }
+  let refusedInput = /** @type {{ id: string, text: string } | null} */ (null);
 
-  let plannedPreview = null;
+  let plannedPreview = /** @type {{ proc: ProcRecord, basis: ProcBasis } | null} */ (null);
   let previewInFlight = false;
   let previewDirty = false;
   let lastPreviewSig = '';
   let lastDisplayedKey = '';
 
   let commitInFlight = false;
-  let commitWaiters = [];
+  let commitWaiters = /** @type {((value?: unknown) => void)[]} */ ([]);
   // Facts fold in authored order (authorTimeMs, factId). A batch typed in the
   // same millisecond as the one before it would otherwise fold ahead of it
   // half the time and arrive before the prompt it answers.
   // Each new batch is authored strictly after every earlier one.
   let lastAuthorTimeMs = -Infinity;
-  let recoveryTimer;
+  let recoveryTimer = /** @type {Timer | undefined} */ (undefined);
   let staleDraft = false;
   // Only an echo-enabled cooked terminal can predict a complete partial
   // line. Raw keys, controls, resizes and a line terminator need the guest.
-  const echoOnly = batch => Boolean(batch?.ops.length && !batch.forceImmediate &&
+  const echoOnly = (/** @type {ProvisionalBatch | null | undefined} */ batch) => Boolean(batch?.ops.length && !batch.forceImmediate &&
     batch.ops.every(op => op.opKind === 'stdin' && op.deferPreview === true));
-  let suspendedBatch = null;
-  let suspendedReason = null;
+  let suspendedBatch = /** @type {ProvisionalBatch | null} */ (null);
+  let suspendedReason = /** @type {string | null} */ (null);
   let suspendedTimedOut = false;
   let retrySuspended = false;
-  let commitStage = null;
+  let commitStage = /** @type {string | null} */ (null);
   let commitDetail = '';
-  let commitProgress = null;
-  let commitAbortController = null;
+  let commitProgress = /** @type {CommitTransfer | null} */ (null);
+  let commitAbortController = /** @type {AbortController | null} */ (null);
   let commitSigned = false;
   const resolvedPrepareTimeoutMs = Number.isFinite(prepareTimeoutMs) && prepareTimeoutMs > 0 ? prepareTimeoutMs : 0;
   const resolvedPrepareMaxTimeoutMs = resolvedPrepareTimeoutMs > 0
-    ? (Number.isFinite(prepareMaxTimeoutMs) && prepareMaxTimeoutMs > 0
+    ? (prepareMaxTimeoutMs !== null && Number.isFinite(prepareMaxTimeoutMs) && prepareMaxTimeoutMs > 0
       ? Math.max(resolvedPrepareTimeoutMs, prepareMaxTimeoutMs)
       : Math.max(resolvedPrepareTimeoutMs * 4, resolvedPrepareTimeoutMs))
     : 0;
   const resolvedSendTimeoutMs = Number.isFinite(sendTimeoutMs) && sendTimeoutMs > 0 ? sendTimeoutMs : 0;
   // Keep the original operation until its receipt settles.
-  const signedBatches = [];
+  /** @typedef {{ operationId: string, batch: ProvisionalBatch, expected: ProcBasis | undefined, projection: ProcBasis | null, held: boolean, sending: boolean, early: import('./proc-operation.mjs').OutboxSettlement | null }} SignedBatch */
+  const signedBatches = /** @type {SignedBatch[]} */ ([]);
   // Input the session refused against its own order waits for settlement.
   // Later input must not be signed ahead of it.
   const inputHeld = () => signedBatches.some(entry => entry.held);
 
-  const committedBaseKey = proc => `${proc?.stateRoot ?? ''}:${proc?.step ?? -1}:${proc?.checkpointRoot ?? ''}:${proc?.stdout?.length ?? 0}:${proc?.frame?.count ?? 0}:${proc?.tty?.cols ?? 0}x${proc?.tty?.rows ?? 0}`;
+  const committedBaseKey = (/** @type {ProcRecord | null | undefined} */ proc) => `${proc?.stateRoot ?? ''}:${proc?.step ?? -1}:${proc?.checkpointRoot ?? ''}:${proc?.stdout?.length ?? 0}:${proc?.frame?.count ?? 0}:${proc?.tty?.cols ?? 0}x${proc?.tty?.rows ?? 0}`;
 
   const emitStatus = () => {
     if (!onStatus || destroyed) return;
@@ -325,7 +509,7 @@ export function createProvisionalProcController({
 
     const delivery = operationJournal?.status();
     const heldLine = !staleDraft && echoOnly(localDraft);
-    let phase = 'idle';
+    let phase = /** @type {ProvisionalStatus['phase']} */ ('idle');
     let text = '';
     if (delivery?.unreadable || delivery?.unknown) {
       phase = 'conflict';
@@ -345,7 +529,7 @@ export function createProvisionalProcController({
     } else if (isCommitting) {
       phase = 'committing';
       const defaultText = pendingExit ? (pendingExit.flushVfs ? 'Saving and closing…' : 'Closing…') :
-        mode === 'private' ? 'Applying input…' : `Committing ${summarizeBatchOps(committingBatch.ops)}…`;
+        mode === 'private' ? 'Applying input…' : `Committing ${summarizeBatchOps(/** @type {ProvisionalBatch} */ (committingBatch).ops)}…`;
       text = commitDetail || defaultText;
     } else if (hasLocal) {
       phase = hasConflict ? 'conflict' : 'provisional';
@@ -392,7 +576,7 @@ export function createProvisionalProcController({
     });
   };
 
-  const setNotice = (kind, text) => {
+  const setNotice = (/** @type {NonNullable<typeof transientNotice>['kind']} */ kind, /** @type {string | null} */ text) => {
     clearTimeout(noticeTimer);
     transientNotice = text ? { kind, text } : null;
     emitStatus();
@@ -404,7 +588,7 @@ export function createProvisionalProcController({
     }
   };
 
-  const sendSignalNow = payload => {
+  const sendSignalNow = (/** @type {Partial<ProvisionalBatch> & { committedStep?: number, committedBasis?: ProcBasis, draftOverlay?: DraftOverlay | null }} */ payload) => {
     if (destroyed || mode !== 'shared' || !signals?.available) return;
     lastSignalSentAt = now();
     void signals.send(signalTopic, {
@@ -420,7 +604,7 @@ export function createProvisionalProcController({
     if (destroyed || mode !== 'shared' || !signals?.available) return;
     const emit = () => {
       clearTimeout(signalTimer);
-      signalTimer = null;
+      signalTimer = undefined;
       const active = staleDraft || echoOnly(localDraft) ? null : localDraft ?? committingBatch;
       if (active) {
         // Cooked line-mode REPLs (e.g. Python, SQLite, bc) commit signed attested steps on Enter;
@@ -466,17 +650,19 @@ export function createProvisionalProcController({
     }
   };
 
-  function draftMoved(batch, proc) {
-    const reads = getDraftReads();
-    if (!proc || !sameProcBasis(batch.baseBasis, procBasis(proc)) || !reads || !batch.expectedReads) return true;
-    return batch.paths.some(path => {
-      const was = batch.expectedReads[path], current = reads[path];
+  function draftMoved(/** @type {ProvisionalBatch} */ batch, /** @type {ProcRecord | null | undefined} */ proc) {
+    // Only a staged draft asks, and reads are what stage it
+    const reads = /** @type {NonNullable<typeof getDraftReads>} */ (getDraftReads)();
+    if (!proc || !batch.baseBasis || !sameProcBasis(batch.baseBasis, procBasis(proc)) || !reads || !batch.expectedReads) return true;
+    const expected = batch.expectedReads;
+    return /** @type {string[]} a staged batch names its files */ (batch.paths).some(path => {
+      const was = expected[path], current = reads[path];
       return was?.version !== current?.version || was?.opId !== current?.opId ||
         was?.pageRoot !== current?.pageRoot || was?.kind !== current?.kind;
     });
   }
 
-  function interruptDraft(batch, proc) {
+  function interruptDraft(/** @type {ProvisionalBatch} */ batch, /** @type {ProcRecord | null | undefined} */ proc) {
     if (!localDraft) localDraft = { ...batch, status:'provisional' };
     else if (batch.batchId !== localDraft.batchId) {
       // Settlement may arrive after more typing. Keep the original and the
@@ -497,7 +683,7 @@ export function createProvisionalProcController({
 
   const collectActiveOverlayBatches = () => {
     const t = now();
-    const list = [];
+    const list = /** @type {ProvisionalBatch[]} */ ([]);
     for (const [key, remote] of remoteBatches.entries()) {
       if (t - remote.receivedAt > remoteTtlMs) {
         remoteBatches.delete(key);
@@ -511,7 +697,7 @@ export function createProvisionalProcController({
     if (localDraft && localDraft.ops.length > 0) list.push(localDraft);
     const ordered = orderProvisionalBatches(list);
     const current = procBasis(getCommittedProc?.());
-    const available = new Set();
+    const available = /** @type {Set<string>} */ (new Set());
     return ordered.filter(batch => {
       if (staged && (staleDraft || draftMoved(batch, getCommittedProc?.()))) return false;
       if (batch === localDraft && staleDraft) return false;
@@ -522,16 +708,16 @@ export function createProvisionalProcController({
     });
   };
 
-  const computeOverlaySig = (committed, batches) => [
+  const computeOverlaySig = (/** @type {ProcRecord | null | undefined} */ committed, /** @type {readonly ProvisionalBatch[]} */ batches) => [
     committedBaseKey(committed),
     ...batches.map(b => `${b.authorId}:${b.batchId}:r${b.rev}:${b.status}:${b.ops.length}`),
   ].join('|');
 
   const clearPreviewTimers = () => {
     clearTimeout(previewDebounceTimer);
-    previewDebounceTimer = null;
+    previewDebounceTimer = undefined;
     clearTimeout(previewMaxWaitTimer);
-    previewMaxWaitTimer = null;
+    previewMaxWaitTimer = undefined;
   };
 
   const schedulePreview = ({ immediate = true } = {}) => {
@@ -587,9 +773,9 @@ export function createProvisionalProcController({
             lastDisplayedKey = 'P:' + sig;
             try {
               onDisplayProc?.(plannedPreview.proc, {
-                provisional: true, localCount: committingBatch.ops.length, remoteCount: 0, hasConflict: false,
+                provisional: true, localCount: /** @type {ProvisionalBatch} it is the one batch */ (committingBatch).ops.length, remoteCount: 0, hasConflict: false,
               });
-            } catch (error) { onError?.(error); }
+            } catch (error) { onError?.(/** @type {Error} */ (error)); }
           }
           emitStatus();
           break;
@@ -607,7 +793,7 @@ export function createProvisionalProcController({
           operationId: b.authorId === authorId ? `proc.${b.batchId}` : undefined,
           authorTimeMs: Number.isSafeInteger(b.authorTimeMs) && b.authorTimeMs >= 0 ? b.authorTimeMs : undefined,
           dependsOn: b.parentBatchId ? [batchKey(b.authorId, b.parentBatchId)] : [],
-          updates: buildProcUpdates(pid, b.ops, { topic, stepMode }),
+          updates: stepMode === 'editor' ? buildProcUpdates(pid, b.ops, { topic, stepMode }) : buildProcUpdates(pid, b.ops, { topic, stepMode }),
         }));
         try {
           const res = await previewProvisional({ mode, pid, topic, batches: payloadBatches });
@@ -654,7 +840,7 @@ export function createProvisionalProcController({
             onDisplayProc?.(latestCommitted, { provisional: false, remoteCount: 0, localCount: 0 });
           }
         } catch (err) {
-          onError?.(err);
+          onError?.(/** @type {Error} */ (err));
         }
         emitStatus();
       } while (previewDirty && !destroyed);
@@ -666,9 +852,9 @@ export function createProvisionalProcController({
 
   const clearDebounceTimers = () => {
     clearTimeout(debounceTimer);
-    debounceTimer = null;
+    debounceTimer = undefined;
     clearTimeout(maxWaitTimer);
-    maxWaitTimer = null;
+    maxWaitTimer = undefined;
   };
 
   const resolveWaiters = () => {
@@ -678,7 +864,7 @@ export function createProvisionalProcController({
     for (const resolve of waiters) resolve();
   };
 
-  const setCommitProgress = (stage, detail = '', transfer = null) => {
+  const setCommitProgress = (/** @type {string | null} */ stage, detail = '', /** @type {CommitTransfer | null} */ transfer = null) => {
     commitStage = stage ?? null;
     commitDetail = typeof detail === 'string' ? detail : '';
     commitProgress = transfer ? { ...transfer } : null;
@@ -693,14 +879,14 @@ export function createProvisionalProcController({
     commitSigned = false;
   };
 
-  const makePrepareTimeoutNotice = stage => {
+  const makePrepareTimeoutNotice = (/** @type {string} */ stage) => {
     if (stage === 'downloading') return 'Timed out downloading checkpoint data · retry or discard';
     if (stage === 'waiting-content') return 'Timed out waiting for peer checkpoint data · retry or discard';
     if (stage === 'executing') return 'Timed out running process step · retry or discard';
     return 'Timed out preparing input · retry or discard';
   };
 
-  const abortableDelay = (ms, signal) => new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+  const abortableDelay = (/** @type {number} */ ms, /** @type {AbortSignal} */ signal) => new Promise(/** @param {(value?: unknown) => void} resolve */ (resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason ?? Object.assign(new Error('Commit cancelled.'), { name: 'AbortError', code: 'PROC_COMMIT_CANCELLED', cancelled: true, userNotice: 'Commit cancelled · retry or discard' }));
       return;
@@ -716,9 +902,10 @@ export function createProvisionalProcController({
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 
+  /** @template T @param {Promise<T>} promise @param {number} timeoutMs @returns {Promise<T>} */
   const raceSendTimeout = (promise, timeoutMs) => {
     if (!(timeoutMs > 0)) return promise;
-    let timer = null;
+    let timer = /** @type {Timer | undefined} */ (undefined);
     return new Promise((resolve, reject) => {
       timer = setTimeout(() => {
         reject(Object.assign(new Error(`Sending process input timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s.`), {
@@ -734,16 +921,18 @@ export function createProvisionalProcController({
     });
   };
 
-  function interruptAttempt(batch, err, operationId) {
+  /** @typedef {Error & { unsent?: boolean, outcome?: string, code?: string, cancelled?: boolean, timedOut?: boolean, userNotice?: unknown, cause?: { code?: string, message?: string, cancelled?: boolean, timedOut?: boolean, userNotice?: unknown } }} AttemptError */
+  function interruptAttempt(/** @type {ProvisionalBatch} */ batch, /** @type {unknown} */ error, /** @type {string} */ operationId) {
+    const err = /** @type {Partial<AttemptError> | null | undefined} */ (error);
     if (err?.unsent) {
       suspendedBatch = batch;
-      const cause = err.cause ?? err;
+      const cause = err.cause ?? /** @type {AttemptError} */ (err);
       suspendedReason = typeof cause?.userNotice === 'string' && cause.userNotice
         ? cause.userNotice : 'Input unsent · retry send';
       suspendedTimedOut = Boolean(cause?.timedOut);
       retrySuspended = false;
       setNotice('conflict', suspendedReason);
-      if (!cause?.cancelled) onError?.(err, { operationId });
+      if (!cause?.cancelled) onError?.(/** @type {Error} thrown here or by the session */ (error), { operationId });
       return true;
     }
     // A transport exception can arrive after the operation is durable.
@@ -751,32 +940,43 @@ export function createProvisionalProcController({
     setNotice('conflict', 'Receipt unknown · retry delivery');
     sendSignalNow({batchId:batch.batchId,rev:batch.rev+1,status:'dropped',ops:[]});
     if (orderedInput && localDraft?.parentBatchId === batch.batchId) staleDraft = true;
-    onError?.(err, {operationId});
+    onError?.(/** @type {Error} */ (error), {operationId});
     return true;
   }
 
   // Move unsigned input typed on top of our own signed input onto the state
   // that input actually produced, so it is not mistaken for a changed prompt.
-  const rebaseDrafts = (froms, next) => {
+  const rebaseDrafts = (/** @type {readonly (ProcBasis | undefined)[]} */ froms, /** @type {ProcRecord | ProcBasis | null | undefined} */ next) => {
     if (!next) return;
     for (const draft of [localDraft, suspendedBatch]) {
-      if (!draft?.baseBasis || !froms.some(from => from && sameProcBasis(procBasis(draft.baseBasis), procBasis(from)))) continue;
-      draft.baseBasis = procBasis(next);
+      const basis = draft?.baseBasis;
+      // A basis reads back as itself
+      if (!draft || !basis || !froms.some(from => from && sameProcBasis(procBasis(/** @type {ProcRecord} */ (basis)), procBasis(/** @type {ProcRecord} */ (from))))) continue;
+      draft.baseBasis = procBasis(/** @type {ProcRecord} */ (next));
       draft.baseStep = next.step ?? draft.baseStep;
       draft.baseCheckpointRoot = next.checkpointRoot ?? null;
     }
   };
 
-  const isTransientContentError = err => {
+  const isTransientContentError = (/** @type {unknown} */ error) => {
+    const err = /** @type {Partial<AttemptError> | null | undefined} */ (error);
     const code = err?.code ?? err?.cause?.code;
     if (code === 'FOLD_INTERRUPTED') return true;
     const msg = `${err?.message ?? ''} ${err?.cause?.message ?? ''}`;
     return /FOLD_INTERRUPTED|CONTENT_MISSING|MISSING_DEPENDENCY|CAS_MISSING_NODE|waiting for content/u.test(msg);
   };
 
+  /**
+   * Sign and send `ops`; resolves with the state they should leave when `prepareOperation` says.
+   * @param {ProvisionalBatch} batch
+   * @param {readonly ProvisionalOp[]} ops
+   * @param {string} [suffix]
+   * @param {ProcBasis | undefined} [expected]
+   * @returns {Promise<unknown>}
+   */
   const submitAttempt = async (batch, ops, suffix = '', expected = batch.baseBasis) => {
     const operationId = `proc.${batch.batchId}${suffix}`;
-    const updates = buildProcUpdates(pid, ops, { topic, stepMode });
+    const updates = stepMode === 'editor' ? buildProcUpdates(pid, ops, { topic, stepMode }) : buildProcUpdates(pid, ops, { topic, stepMode });
     if (prepareOperation) {
       const basis = expected;
       const ordered = orderedInput && ops.some(op => op.opKind === 'stdin' || op.opKind === 'signal');
@@ -784,10 +984,10 @@ export function createProvisionalProcController({
       commitAbortController = ac;
       commitSigned = false;
       setCommitProgress('preparing', '');
-      let prepared;
+      let prepared = /** @type {ProcOperation | undefined} */ (undefined);
       for (let contentRetry = 0; ; contentRetry++) {
-        let stallTimer = null;
-        let maxTimer = null;
+        let stallTimer = /** @type {Timer | undefined} */ (undefined);
+        let maxTimer = /** @type {Timer | undefined} */ (undefined);
         let lastReceived = 0;
         const armStallTimer = () => {
           if (!(resolvedPrepareTimeoutMs > 0)) return;
@@ -820,13 +1020,13 @@ export function createProvisionalProcController({
           }, resolvedPrepareMaxTimeoutMs);
         }
         armStallTimer();
-        const onProgress = update => {
+        const onProgress = (/** @type {PrepareProgress} */ update) => {
           if (destroyed || ac.signal.aborted || commitSigned || committingBatch !== batch) return;
           const nextStage = typeof update === 'object' && update?.stage ? String(update.stage) : (commitStage || 'preparing');
           const nextDetail = typeof update === 'string'
             ? update
             : (typeof update?.detail === 'string' ? update.detail : commitDetail);
-          let transfer = null;
+          let transfer = /** @type {CommitTransfer | null} */ (null);
           if (update && typeof update === 'object') {
             const received = Number(update.received);
             const total = Number(update.total);
@@ -849,9 +1049,9 @@ export function createProvisionalProcController({
           setCommitProgress(nextStage, nextDetail, transfer);
         };
         try {
-          const result = await new Promise((resolve, reject) => {
+          const result = /** @type {ProcOperation & { task?: ProcOperation, preview?: ProcRecord | null }} */ (await new Promise(/** @param {(value: unknown) => void} resolve */ (resolve, reject) => {
             let settled = false;
-            const finish = (fn, value) => {
+            const finish = (/** @type {(value: unknown) => void} */ fn, /** @type {unknown} */ value) => {
               if (settled) return;
               settled = true;
               clearTimeout(stallTimer);
@@ -870,7 +1070,7 @@ export function createProvisionalProcController({
             };
             if (ac.signal.aborted) { onAbort(); return; }
             ac.signal.addEventListener('abort', onAbort, { once: true });
-            const attemptPayload = {
+            const attemptPayload = /** @type {PrepareAttempt} */ ({
               operationId,
               updates,
               expected: basis,
@@ -880,7 +1080,7 @@ export function createProvisionalProcController({
               ordered,
               authorTimeMs: batch.authorTimeMs,
               dependsOn: operationJournal?.dependencies() ?? [],
-            };
+            });
             let prepPromise;
             try {
               prepPromise = Promise.resolve(prepareOperation(attemptPayload, { signal: ac.signal, onProgress }));
@@ -891,17 +1091,17 @@ export function createProvisionalProcController({
               value => finish(resolve, value),
               error => finish(reject, ac.signal.aborted && ac.signal.reason instanceof Error ? ac.signal.reason : error),
             );
-          });
+          }));
           prepared = result.task ?? result;
           if (!suffix && result.preview && committingBatch === batch) {
-            plannedPreview = { proc: result.preview, basis: prepared.basis };
+            plannedPreview = { proc: result.preview, basis: /** @type {ProcBasis} */ (/** @type {unknown} */ (prepared.basis)) };
             if (!localDraft && !remoteBatches.size) schedulePreview();
           }
           break;
         } catch (error) {
           clearTimeout(stallTimer);
           clearTimeout(maxTimer);
-          if (error?.outcome === 'rejected') throw error;
+          if (/** @type {Partial<AttemptError> | null | undefined} */ (error)?.outcome === 'rejected') throw error;
           // Transient missing content from a peer's in-flight background upload: wait briefly and retry
           // before locking the terminal in `suspendedBatch`.
           if (!destroyed && !ac.signal.aborted && contentRetry < 2 && isTransientContentError(error)) {
@@ -927,25 +1127,27 @@ export function createProvisionalProcController({
         'sending',
         mode === 'private' ? 'Applying input…' : `Committing ${summarizeBatchOps(batch.ops)} · sending…`,
       );
+      // The loop left only with a plan
+      const planned = /** @type {ProcOperation} */ (prepared);
       if (!operationJournal) {
-        await raceSendTimeout(Promise.resolve().then(() => commitUpdates(prepared.intent.submission)), resolvedSendTimeoutMs);
-        return prepared.intent.projection;
+        await raceSendTimeout(Promise.resolve().then(() => /** @type {NonNullable<typeof commitUpdates>} */ (commitUpdates)(planned.intent.submission)), resolvedSendTimeoutMs);
+        return planned.intent.projection;
       }
-      const entry = { operationId, batch, expected: basis, projection: prepared.intent.projection,
-        held: false, sending: true, early: null };
+      const entry = /** @type {SignedBatch} */ ({ operationId, batch, expected: basis, projection: planned.intent.projection,
+        held: false, sending: true, early: null });
       signedBatches.push(entry);
       try {
         const sendPromise = Promise.resolve().then(() => (
           resolvedSendTimeoutMs > 0
-            ? operationJournal.send(prepared, { timeoutMs: resolvedSendTimeoutMs })
-            : operationJournal.send(prepared)
+            ? operationJournal.send(planned, { timeoutMs: resolvedSendTimeoutMs })
+            : operationJournal.send(planned)
         ));
         // Give createProcOutbox first shot at timing out so it runs observe() and clears entry.sending cleanly;
         // fallback guard still protects against custom/mock journals that ignore { timeoutMs }.
-        const materialized = await raceSendTimeout(
+        const materialized = /** @type {{ outcome?: string } | null | undefined} */ (await raceSendTimeout(
           sendPromise,
           resolvedSendTimeoutMs > 0 ? resolvedSendTimeoutMs + 50 : 0,
-        );
+        ));
         entry.held = Boolean(materialized?.outcome && materialized.outcome !== 'accepted');
       } catch (error) {
         const index = signedBatches.indexOf(entry);
@@ -954,14 +1156,15 @@ export function createProvisionalProcController({
       } finally {
         entry.sending = false;
       }
-      if (entry.early) queueMicrotask(() => operationSettled(entry.early));
-      return prepared.intent.projection;
+      const early = entry.early;
+      if (early) queueMicrotask(() => operationSettled(early));
+      return planned.intent.projection;
     }
     commitAbortController = null;
     commitSigned = true;
     setCommitProgress('sending', '');
     return raceSendTimeout(
-      Promise.resolve().then(() => commitUpdates({ updates, operationId, authorTimeMs: batch.authorTimeMs, flushVfs: ops.some(op => op.flushVfs) })),
+      Promise.resolve().then(() => /** @type {NonNullable<typeof commitUpdates>} */ (commitUpdates)(/** @type {ProcessSubmission & { flushVfs: boolean }} a sole writer assumes nothing */ (/** @type {unknown} */ ({ updates, operationId, authorTimeMs: batch.authorTimeMs, flushVfs: ops.some(op => op.flushVfs) })))),
       resolvedSendTimeoutMs,
     );
   };
@@ -969,28 +1172,30 @@ export function createProvisionalProcController({
   // A resize changes no input semantics. Input typed while one commits applies to whatever the
   // resize drew, even a frame other than its projection (a scratchpad run's), so it follows the
   // resize's step and is never held as a changed prompt.
-  const resizeOnly = ops => ops.length > 0 && ops.every(op => op.opKind === 'resize');
+  const resizeOnly = (/** @type {readonly ProvisionalOp[]} */ ops) => ops.length > 0 && ops.every(op => op.opKind === 'resize');
 
-  function advancePipelined(batch, previous, next, projection) {
+  /** @param {ProvisionalBatch} batch @param {ProcRecord | null | undefined} previous @param {ProcRecord | null | undefined} next @param {unknown} projected */
+  function advancePipelined(batch, previous, next, projected) {
+    const projection = /** @type {ProcBasis | null | undefined} */ (projected);
     if (!localDraft || !next || localDraft.baseStep !== batch.baseStep ||
         next.step !== (previous?.step ?? 0) + 1) return;
     if (orderedInput && projection && !resizeOnly(batch.ops) && !sameProcBasis(projection, procBasis(next)) && !canRebaseLineProc(next, localDraft.baseBasis)) {
       staleDraft = true;
       return;
     }
-    localDraft.baseStep = next.step;
+    localDraft.baseStep = /** @type {number} it was compared above */ (next.step);
     localDraft.baseCheckpointRoot = next.checkpointRoot ?? null;
     localDraft.baseBasis = procBasis(next);
     localDraft.dependsOn = operationJournal?.dependencies() ?? [];
     localDraft.parentBatchId = null;
   }
 
-  const commitBatchWithFallback = async batch => {
+  const commitBatchWithFallback = async (/** @type {ProvisionalBatch} */ batch) => {
     // A gesture may be based on a frame we just rendered from a peer's
     // preview. Give its signed update time to arrive before choosing a base.
     // The preview itself cannot advance our checkpoint or block us indefinitely.
     if (batch.waitForPeer && getCommittedProc?.()?.step === batch.baseStep) {
-      await new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
+      await new Promise(/** @param {(value?: unknown) => void} resolve */ resolve => {
         const done = () => {
           clearTimeout(timer);
           releasePeerWait = null;
@@ -1038,15 +1243,16 @@ export function createProvisionalProcController({
         });
         return;
       } catch (fastErr) {
-        if (ops.some(op=>op.opKind==='interaction') && fastErr?.outcome==='rejected') {
+        const err = /** @type {Partial<AttemptError> | null | undefined} */ (fastErr);
+        if (ops.some(op=>op.opKind==='interaction') && err?.outcome==='rejected') {
           interruptDraft(batch, committed);
           return;
         }
-        if (fastErr?.unsent && isTransientContentError(fastErr) && !destroyed) {
+        if (err?.unsent && isTransientContentError(err) && !destroyed) {
           // A peer's background content upload may still be in flight; refresh and let the rebase
           // path retry cleanly instead of locking the terminal in `suspendedBatch`.
           await new Promise(resolve => setTimeout(resolve, 400));
-          batch.lastError = String(fastErr?.message ?? fastErr);
+          batch.lastError = String(err?.message ?? fastErr);
         } else {
           if (interruptAttempt(batch,fastErr,`proc.${batch.batchId}`)) return;
           if (staged) {
@@ -1055,7 +1261,7 @@ export function createProvisionalProcController({
             return;
           }
           // Fall through into smart conflict / rebase resolution!
-          batch.lastError = String(fastErr?.message ?? fastErr);
+          batch.lastError = String(err?.message ?? fastErr);
         }
       }
     }
@@ -1077,7 +1283,7 @@ export function createProvisionalProcController({
       ops.every(op=>op.opKind==='stdin' || op.opKind==='resize');
     const mayRetype=needsReview && allowOrdered() && prepareOperation && !holdForBarrier &&
       committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
-      committed.step>batch.baseStep && committed.stepHistory?.some(p=>p.step===batch.baseStep &&
+      /** @type {number} */ (committed.step)>batch.baseStep && committed.stepHistory?.some(p=>p.step===batch.baseStep &&
         p.checkpointRoot===batch.baseCheckpointRoot) &&
       ops.every(op=>op.opKind==='resize' || (op.opKind==='stdin' && !op.flushVfs && !op.barrier &&
         typeof op.data==='string' && !/[\x00-\x1f\x7f-\x9f]/u.test(op.data)));
@@ -1101,7 +1307,7 @@ export function createProvisionalProcController({
     // rebase latency in half, and retrying up to 6 attempts with small jittered backoff breaks
     // thundering-herd collisions when 3+ peers submit simultaneously.
     const maxRebaseAttempts = lineModeRebase && prepareOperation ? 6 : 1;
-    let refusal;
+    let refusal = /** @type {string | null | undefined} */ (undefined);
     for (let attempt = 1; attempt <= maxRebaseAttempts; attempt++) {
       if (attempt > 1) {
         if (lineModeRebase && !destroyed) {
@@ -1157,14 +1363,15 @@ export function createProvisionalProcController({
         }
         return;
       } catch (rebaseErr) {
-        if (rebaseErr?.unsent && !rebaseErr?.cause?.cancelled && !rebaseErr?.cause?.timedOut && isTransientContentError(rebaseErr) && attempt < maxRebaseAttempts && !destroyed) {
+        const err = /** @type {Partial<AttemptError> | null | undefined} */ (rebaseErr);
+        if (err?.unsent && !err?.cause?.cancelled && !err?.cause?.timedOut && isTransientContentError(rebaseErr) && attempt < maxRebaseAttempts && !destroyed) {
           setCommitProgress('waiting-content', `Waiting for peer checkpoint data (retry ${attempt}/${maxRebaseAttempts})…`);
           await new Promise(resolve => setTimeout(resolve, 600));
-          batch.lastError = String(rebaseErr?.message ?? rebaseErr);
+          batch.lastError = String(err?.message ?? rebaseErr);
           continue;
         }
         if (interruptAttempt(batch, rebaseErr, `proc.${batch.batchId}${suffix}`)) return;
-        batch.lastError = String(rebaseErr?.message ?? rebaseErr);
+        batch.lastError = String(err?.message ?? rebaseErr);
       }
     }
 
@@ -1188,28 +1395,28 @@ export function createProvisionalProcController({
 
     // 2b. Incremental Per-Op Partial Fallback ("falling back to what CAN go through")
     const perOpUpdates = buildProcUpdates(pid, ops, { topic, stepMode: 'each' });
-    let resolved = { acceptedIndices: [], rejected: [] };
+    let resolved = /** @type {ConflictAnswer} */ ({ acceptedIndices: [], rejected: [] });
     try {
       const preceding = new Map(ops.map((op, index) => [op.id, index]));
       const dependencies = ops.map(op => (op.dependsOn ?? []).map(id => preceding.get(id)).filter(index => index !== undefined));
       resolved = await resolveConflict({ mode, pid, topic, opUpdates: perOpUpdates, authorTimeMs: batch.authorTimeMs, dependencies });
     } catch (err) {
       // If conflict resolution itself failed transiently, defer retryable ops or report cleanly
-      const reason = String(err?.message ?? err);
+      const reason = String(/** @type {Partial<Error> | null | undefined} */ (err)?.message ?? err);
       if (isRetryableConflictReason(reason) || isRetryableConflictReason(batch.lastError)) {
         deferredOps.push(...ops);
         setNotice('queued', `⏳ Queued ${deferredOps.length} op${deferredOps.length === 1 ? '' : 's'} (busy)`);
       } else {
         setNotice('conflict', `⚠ Conflict: ${reason.slice(0, 40)}`);
-        onError?.(err);
+        onError?.(/** @type {Error} */ (err));
       }
       sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
       return;
     }
 
     const acceptedOps = (resolved.acceptedIndices ?? []).map(i => ops[i]).filter(Boolean);
-    const retryableOps = [];
-    const droppedOps = [];
+    const retryableOps = /** @type {ProvisionalOp[]} */ ([]);
+    const droppedOps = /** @type {{ op: ProvisionalOp, reason: string }[]} */ ([]);
     for (const rej of resolved.rejected ?? []) {
       const op = ops[rej.index];
       if (!op) continue;
@@ -1237,9 +1444,9 @@ export function createProvisionalProcController({
         });
       } catch (fbErr) {
         if (interruptAttempt(batch,fbErr,`proc.${batch.batchId}.fb`)) return;
-        const fbReason = String(fbErr?.message ?? fbErr);
+        const fbReason = String(/** @type {Partial<Error> | null | undefined} */ (fbErr)?.message ?? fbErr);
         if (isRetryableConflictReason(fbReason)) retryableOps.unshift(...acceptedOps);
-        else onError?.(fbErr);
+        else onError?.(/** @type {Error} */ (fbErr));
         sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
       }
     } else {
@@ -1263,12 +1470,12 @@ export function createProvisionalProcController({
     }
   };
 
-  function refuseInput(id, text) {
+  function refuseInput(/** @type {string} */ id, /** @type {string} */ text) {
     refusedInput = { id, text };
     emitStatus();
   }
 
-  function operationSettled(receipt) {
+  function operationSettled(/** @type {import('./proc-operation.mjs').OutboxSettlement} */ receipt) {
     if (destroyed || settleSigned(receipt)) return;
     if (receipt.status !== 'accepted') {
       if (localDraft && orderedInput) {
@@ -1288,7 +1495,7 @@ export function createProvisionalProcController({
   }
 
   // A definitive refusal never signs a replacement for the same input.
-  function settleSigned(receipt) {
+  function settleSigned(/** @type {import('./proc-operation.mjs').OutboxSettlement} */ receipt) {
     const index = signedBatches.findIndex(entry => entry.operationId === receipt.id);
     if (index < 0) return false;
     const entry = signedBatches[index];
@@ -1344,8 +1551,10 @@ export function createProvisionalProcController({
         } else {
           // A staged draft can be minutes old. Order its fact at submission,
           // so an intervening edit is checked against the original heads.
-          if (staged) localDraft.authorTimeMs = lastAuthorTimeMs = Math.max(now(), lastAuthorTimeMs + 1);
-          committingBatch = { ...localDraft, status: 'committing' };
+          // The loop goes on only with a suspended batch or a draft
+          const draft = /** @type {ProvisionalBatch} */ (localDraft);
+          if (staged) draft.authorTimeMs = lastAuthorTimeMs = Math.max(now(), lastAuthorTimeMs + 1);
+          committingBatch = { ...draft, status: 'committing' };
           localDraft = null;
         }
         emitStatus();
@@ -1380,13 +1589,13 @@ export function createProvisionalProcController({
     }
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      debounceTimer = null;
+      debounceTimer = undefined;
       if (!destroyed && localDraft) void runCommitLoop();
     }, debounceMs);
     if (!maxWaitTimer) {
       const remaining = Math.max(0, maxWaitMs - (now() - localDraft.createdAtMs));
       maxWaitTimer = setTimeout(() => {
-        maxWaitTimer = null;
+        maxWaitTimer = undefined;
         if (!destroyed && localDraft) void runCommitLoop();
       }, remaining);
     }
@@ -1418,7 +1627,7 @@ export function createProvisionalProcController({
       }
       if (!remoteBatches.size && !remoteDrafts.size && !finishedBatches.size) {
         clearInterval(remotePruneTimer);
-        remotePruneTimer = null;
+        remotePruneTimer = undefined;
       }
     };
 
@@ -1426,7 +1635,7 @@ export function createProvisionalProcController({
       try {
         for await (const sig of signals.subscribe({ topics: [signalTopic], signal: signalAc.signal })) {
           if (destroyed) break;
-          const msg = sig?.payload;
+          const msg = /** @type {Partial<ProvisionalMessage> & { rev: number, status: ProvisionalMessage['status'], ops: ProvisionalOp[] } | null | undefined} checked here */ (sig?.payload);
           if (!msg || msg.format !== PROVISIONAL_SIGNAL_FORMAT || msg.pid !== pid || msg.authorId === authorId) continue;
           if (typeof msg.authorId !== 'string' || typeof msg.batchId !== 'string' || msg.batchId.length > 128 ||
               !Number.isSafeInteger(msg.rev) || msg.rev < 0 ||
@@ -1439,11 +1648,11 @@ export function createProvisionalProcController({
           if (finishedBatches.has(key) || (prev && Number(msg.rev)<Number(prev.rev))) continue;
           if (msg.status==='dropped' || msg.status==='committed') {
             finishedBatches.set(key,now());
-            if (finishedBatches.size>1024) finishedBatches.delete(finishedBatches.keys().next().value);
+            if (finishedBatches.size>1024) finishedBatches.delete(/** @type {string} over 1024, so it has a first */ (finishedBatches.keys().next().value));
           }
           if (!remotePruneTimer) {
             remotePruneTimer = setInterval(prune, Math.max(1000, Math.min(2500, Math.floor(remoteTtlMs / 3))));
-            remotePruneTimer.unref?.();
+            /** @type {{ unref?: () => void }} Node's timers only */ (/** @type {unknown} */ (remotePruneTimer)).unref?.();
           }
           // Live canvas drag ghost overlay (even without committed/provisional ops)
           if ('draftOverlay' in msg) {
@@ -1467,10 +1676,10 @@ export function createProvisionalProcController({
             if (committed && reachedPreview(committed, msg)) {
               remoteBatches.delete(key);
             } else {
-              remoteBatches.set(key, { ...prev, ...msg, ops: prev?.ops ?? [], receivedAt: now() });
+              remoteBatches.set(key, /** @type {RemoteBatch} */ ({ ...prev, ...msg, ops: prev?.ops ?? [], receivedAt: now() }));
             }
           } else if (Array.isArray(msg.ops) && msg.ops.length > 0 && !isRebaseLineMode()) {
-            remoteBatches.set(key, { ...msg, conflict: false, receivedAt: now() });
+            remoteBatches.set(key, /** @type {RemoteBatch} */ ({ ...msg, conflict: false, receivedAt: now() }));
           } else {
             remoteBatches.delete(key);
           }
@@ -1487,7 +1696,7 @@ export function createProvisionalProcController({
   function pollRecovery() {
     if (destroyed || !operationJournal) return;
     clearTimeout(recoveryTimer);
-    void operationJournal.recover().catch(error => onError?.(error)).finally(() => {
+    void operationJournal.recover().catch(error => onError?.(/** @type {Error} */ (error))).finally(() => {
       if (destroyed) return;
       emitStatus();
       // Pending input polls every 1.5 s for prompt recovery; already-folded operations watched until
@@ -1501,14 +1710,14 @@ export function createProvisionalProcController({
 
   return {
     /** Enqueue a user input op into the active replaceable provisional batch. */
-    enqueue(rawOp) {
+    enqueue(/** @type {ProvisionalOp} */ rawOp) {
       if (destroyed || staleDraft) return;
       if (mode === 'shared' && !canWrite()) return;
       const t = now();
       const committed = getCommittedProc?.();
-      const op = { ...rawOp, id: rawOp.id ?? makeId(), createdAtMs: rawOp.createdAtMs ?? t };
+      const op = /** @type {ProvisionalOp} */ ({ ...rawOp, id: rawOp.id ?? makeId(), createdAtMs: rawOp.createdAtMs ?? t });
       if (op.deferPreview && (!op.predicted || op.barrier || op.flushVfs || committingBatch ||
-          !/^[\x20-\x7f]+$/u.test(op.data))) delete op.deferPreview;
+          !/^[\x20-\x7f]+$/u.test(/** @type {string} */ (op.data)))) delete op.deferPreview;
 
       if (!localDraft) {
         localDraft = {
@@ -1522,7 +1731,7 @@ export function createProvisionalProcController({
             && lastDisplayedKey.startsWith('P:') && collectActiveOverlayBatches().some(
               b => b.authorId !== authorId && b.baseStep === committed?.step),
           baseBasis: procBasis(committed),
-          ...(staged ? { expectedReads: getDraftReads(), paths: draftPaths(committed) } : {}),
+          ...(staged ? { expectedReads: /** @type {DriveReads | undefined} */ (/** @type {NonNullable<typeof getDraftReads>} */ (getDraftReads)() ?? undefined), paths: draftPaths(committed) } : {}),
           parentBatchId: committingBatch?.batchId ?? suspendedBatch?.batchId ?? null,
           dependsOn: operationJournal?.dependencies() ?? [],
           createdAtMs: t,
@@ -1583,7 +1792,7 @@ export function createProvisionalProcController({
     },
 
     /** Update and broadcast a live ephemeral drag overlay (e.g. canvas pen/line/rect ghost). */
-    setDraftOverlay(overlay) {
+    setDraftOverlay(/** @type {DraftOverlay | null | undefined} */ overlay) {
       if (destroyed) return;
       const had = localDraftOverlay !== null;
       localDraftOverlay = overlay ?? null;
@@ -1594,34 +1803,36 @@ export function createProvisionalProcController({
 
     // A drive refresh alone can invalidate a target. Avoid replaying an
     // unchanged preview whenever some other process advances.
-    checkDraft(proc) {
+    checkDraft(/** @type {ProcRecord | null | undefined} */ proc) {
       if (!destroyed && staged && localDraft && !staleDraft && (!canWrite() || draftMoved(localDraft, proc))) {
         interruptDraft(localDraft, proc);
       }
     },
 
     /** Notify the controller that the authoritative committed `proc` state updated. */
-    onCommittedProc(proc) {
+    onCommittedProc(/** @type {ProcRecord | null | undefined} */ proc) {
       if (destroyed || !proc) return;
+      // What echoes is the local draft, which names its basis
+      const echoing = /** @type {ProvisionalBatch & { baseBasis: ProcBasis }} */ (localDraft);
       if (!staleDraft && echoOnly(localDraft) &&
-          (!sameProcBasis(localDraft.baseBasis, procBasis(proc)) || mode === 'shared' && !canWrite())) {
-        if ((mode !== 'shared' || canWrite()) && canRebaseLineProc(proc, localDraft.baseBasis)) {
-          localDraft.baseBasis = procBasis(proc);
-          localDraft.baseStep = proc.step ?? localDraft.baseStep;
-          localDraft.baseCheckpointRoot = proc.checkpointRoot ?? null;
+          (!sameProcBasis(echoing.baseBasis, procBasis(proc)) || mode === 'shared' && !canWrite())) {
+        if ((mode !== 'shared' || canWrite()) && canRebaseLineProc(proc, echoing.baseBasis)) {
+          echoing.baseBasis = procBasis(proc);
+          echoing.baseStep = proc.step ?? echoing.baseStep;
+          echoing.baseCheckpointRoot = proc.checkpointRoot ?? null;
           lastDisplayedKey = `C:${committedBaseKey(proc)}`;
-          onDisplayProc?.(proc, { provisional: false, remoteCount: 0, localCount: localDraft.ops.length });
+          onDisplayProc?.(proc, { provisional: false, remoteCount: 0, localCount: echoing.ops.length });
           emitStatus();
           return;
         }
-        interruptDraft(localDraft, proc);
+        interruptDraft(echoing, proc);
         return;
       }
       if (staged && localDraft && !staleDraft && (!canWrite() || draftMoved(localDraft, proc))) {
         interruptDraft(localDraft, proc);
         return;
       }
-      if (proc.step > committingBatch?.baseStep) releasePeerWait?.();
+      if (/** @type {number} */ (proc.step) > /** @type {number} none committing compares false */ (committingBatch?.baseStep)) releasePeerWait?.();
       for (const [key, remote] of remoteBatches.entries()) {
         if (remote.status === 'committed' && reachedPreview(proc, remote)) {
           remoteBatches.delete(key);
@@ -1721,7 +1932,7 @@ export function createProvisionalProcController({
           await refreshCommitted?.();
         } catch (error) {
           if (requireSaved) throw error;
-          onError?.(error);
+          onError?.(/** @type {Error} */ (error));
         } finally {
           pollRecovery();
         }

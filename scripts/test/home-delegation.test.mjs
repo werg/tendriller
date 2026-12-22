@@ -15,12 +15,12 @@ import { bytesToHex } from '@chronolog/peer-session';
 import { openLogPage as openPageLog } from '../../session/log-page.mjs';
 // These tests follow Home as each open keeps the page in step: wait for that housekeeping
 const openLogPage = async options => { const opened = await openPageLog(options); await opened.background; return opened; };
-import { admissionExtensions as admissionExtensionsImpl } from '../../session/log-admission.mjs';
+import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { homeFollowing } from '../../session/log-home-delegation.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
+import { fake } from './helpers/fake.mjs';
 // The extension's methods answer `unknown`; these tests read their answers.
-const admissionExtensions = /** @type {(...args: any[]) => { methods: Record<string, (...args: any[]) => any> }} */ (admissionExtensionsImpl);
 
 const PAGE = 'https://notes.test/', HOME = 'https://home.test/', PAGE_ID = 'abcdefghijkl';
 
@@ -32,7 +32,7 @@ const PAGE = 'https://notes.test/', HOME = 'https://home.test/', PAGE_ID = 'abcd
 function host({ owner = 'acct:owner', home = null, team = false } = {}) {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null, central = null, homeInbox = null;
   const homeSeal = homeSealSlot();
   // The team's roster log: its only member is a keyring the host keeps; the host publishes its view
@@ -111,7 +111,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   const homeDevice = await openHome('acct:owner');
   const pageHost = host({ home: homeHost });
   let inboxKey = null;
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}),
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: fake(async () => ({})),
     inbox: async input => { if (input) inboxKey = input.wrapKeyHex; return { wrapKeyHex: inboxKey }; },
     pages: homePageRoutes(HOME, async (input, init = {}) => {
       // Home's route to the page (`_tendril/account/t/<page>/log/<sub>`): the access summary and the log service
@@ -147,7 +147,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   const status = await homeMethods['homeDelegation.status']();
   assert.deepEqual(status.grants.map(g => [g.accountId, g.role]), [['acct:friend', 'writer'], ['acct:owner', 'admin'], ['acct:partner', 'admin']]);
   // Nothing changed: no new cut
-  assert.equal(/** @type {any} */ (await homeMethods['homeDelegation.publish']()).published, false);
+  assert.equal((await homeMethods['homeDelegation.publish']()).published, false);
 
   // The owner's laptop creates a private page with central access; linking to Home follows Home's list
   pageHost.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);
@@ -228,7 +228,7 @@ test('a paranoid page follows Home\'s list through its members, with no host mov
   const openHome = account => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
     definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:owner');
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: fake(async () => ({})) }).methods;
   assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:friend'), role: 'writer', target: 'page' }])).ok, true);
   const friendHome = await openHome('acct:friend');
   await homeDevice.app.sync();
@@ -288,7 +288,7 @@ test('an organization Home and its team pages follow the host\'s roster log: a m
   // Home's own log follows the roster (the host names it in log/page), up to administrator
   assert.deepEqual(homeDevice.app.delegations().map(d => [d.alias, d.max, d.sourceLogId]), [['roster', 'admin', homeHost.rosterLogId]]);
   assert.equal(signedInRoleOf(registersOf(homeDevice.app)), null);
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: fake(async () => ({})) }).methods;
   // Home's sheet lists the roster's members, device or not; Home's own view lists only what Home's
   // own log decides (its steward): pages follow the roster themselves
   const sheet = homeRoster(homeDevice.app);
@@ -360,7 +360,7 @@ test('a Personal Home follows no roster: it lists its own people, and an account
   const homeHost = host();
   const homeDevice = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
     definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: fake(async () => ({})) }).methods;
   assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:friend'), role: 'writer', target: 'page' }])).ok, true);
   assert.deepEqual(homeDevice.app.delegations(), []);
   assert.equal(homeRoster(homeDevice.app).rosterLogId, undefined);
@@ -376,7 +376,7 @@ test('a page an agent opens follows Home before the owner\'s browser opens it', 
   const openHome = account => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
     definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:owner');
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: fake(async () => ({})) }).methods;
   assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:friend'), role: 'writer', target: 'page' }])).ok, true);
   const friendHome = await openHome('acct:friend');
   await homeDevice.app.sync();

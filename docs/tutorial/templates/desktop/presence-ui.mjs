@@ -5,10 +5,14 @@
 // the page's presence. Nothing here is simulated: with nobody else here it draws nothing.
 import { attachLivePresence, presenceColor, presenceInitials, readPresencePayload } from '@tendriller/kit/helpers/live-presence';
 
+/** Someone who has a window open. @typedef {{ device: string, label?: string | null, kind?: string }} Viewer */
+/** @typedef {ReturnType<typeof attachLivePresence>} LivePresence */
+/** Another viewer's live state. @typedef {{ key: string, label: string, color: string, cell?: unknown, at?: readonly number[] | null, on?: unknown, typing?: unknown }} LiveViewer */
+
 const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-function cursorEl(viewer) {
+function cursorEl(/** @type {LiveViewer} */ viewer) {
   const el = document.createElement('div');
   el.className = 'live-cursor';
   el.dataset.viewer = viewer.key;
@@ -24,7 +28,7 @@ function cursorEl(viewer) {
 }
 
 /** One avatar: initials on the person's colour, their name as its accessible label. */
-export function avatarEl({ device, label, focused = false }) {
+export function avatarEl(/** @type {{ device: string, label: string, focused?: boolean }} */ { device, label, focused = false }) {
   const el = document.createElement('span');
   el.className = `live-avatar${focused ? ' focused' : ''}`;
   el.style.setProperty('--who', presenceColor(device));
@@ -39,7 +43,7 @@ export function avatarEl({ device, label, focused = false }) {
  * Title-bar avatars of a window: `viewers` (kit presenceViewers: who has it open), a ring for the
  * devices in `focused`. At most four, then "+n".
  */
-export function renderWindowAvatars(host, viewers, focused = new Set()) {
+export function renderWindowAvatars(/** @type {HTMLElement} */ host, /** @type {readonly Viewer[]} */ viewers, /** @type {Set<unknown>} */ focused = new Set()) {
   const shown = viewers.slice(0, 4).map(person => avatarEl({ device: person.device, label: person.label ?? (person.kind === 'agent' ? 'Agent' : 'Visitor'), focused: focused.has(person.device) }));
   if (viewers.length > 4) {
     const more = document.createElement('span');
@@ -59,11 +63,16 @@ export function renderWindowAvatars(host, viewers, focused = new Set()) {
  * line; 'tui' shares only that someone is typing). Returns `{ destroy() }`.
  */
 // This visitor's name, as its live presence shows it (the newest window that mounted presence)
+/** @type {string | (() => string) | null | undefined} */
 let selfLabel = null;
 export function myLabel() {
   try { return String((typeof selfLabel === 'function' ? selfLabel() : selfLabel) ?? '').slice(0, 48) || null; } catch { return null; }
 }
 
+/**
+ * @param {HTMLElement} body
+ * @param {{ group?: ReturnType<typeof import('@tendriller/kit/helpers/window-group').joinWindowGroup> | null, tabId: string, label?: string | (() => string), kind?: string }} options
+ */
 export function mountWindowPresence(body, { group, tabId, label, kind }) {
   selfLabel = label;
   if (!group?.signals) return { destroy() {} };
@@ -84,9 +93,10 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
   const bodyObserver = typeof MutationObserver === 'function' ? new MutationObserver(keepAttached) : null;
   bodyObserver?.observe(body, { childList: true });
   stop.signal.addEventListener('abort', () => bodyObserver?.disconnect(), { once: true });
+  /** @type {Map<string, HTMLElement>} */
   const cursors = new Map();
 
-  function draw(list) {
+  function draw(/** @type {readonly LiveViewer[]} */ list) {
     keepAttached();
     const seen = new Set();
     const canvas = body.querySelector('canvas');
@@ -102,7 +112,7 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
       let el = cursors.get(viewer.key);
       if (!el) { el = cursorEl(viewer); cursors.set(viewer.key, el); layer.append(el); }
       el.style.setProperty('--who', viewer.color);
-      el.querySelector('span').textContent = viewer.label;
+      /** @type {HTMLSpanElement} cursorEl made it */ (el.querySelector('span')).textContent = viewer.label;
       el.classList.toggle('still', reducedMotion());
       // A point on the drawing surface lands on the same cell here, whatever the window's size
       const box = viewer.on === 'canvas' && canvas ? canvas.getBoundingClientRect() : area;
@@ -123,14 +133,16 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
   }
 
   const live = attachLivePresence(group.signals, {
-    tab: tabId, label, signal: stop.signal,
+    tab: tabId, label: /** @type {() => string} it takes a string too */ (label), signal: stop.signal,
     viewers: () => group.isOpen && group.viewers().length > 0,
     onChange: draw,
   });
 
   // This tab's pointer, relative to the drawing surface when it is over one
-  let frame = 0, last = null;
-  const onMove = event => {
+  let frame = 0;
+  /** @type {{ at: number[], on: string } | null} */
+  let last = null;
+  const onMove = (/** @type {PointerEvent} */ event) => {
     if (event.pointerType === 'touch' && event.type === 'pointermove' && !event.isPrimary) return;
     const canvas = event.target instanceof Element ? event.target.closest('canvas') : null;
     const box = (canvas && body.contains(canvas) ? canvas : body).getBoundingClientRect();
@@ -140,7 +152,7 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
     last = { at: [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000], on: canvas ? 'canvas' : 'body' };
     frame ||= requestAnimationFrame(() => { frame = 0; live.set(last); });
   };
-  const onLeave = event => {
+  const onLeave = (/** @type {PointerEvent} */ event) => {
     if (event && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
       const childFrame = body.querySelector('iframe');
       if (childFrame) {
@@ -158,7 +170,7 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
   // `{ cell, at, surface }`, `at` in 0..1 of the app's surface (or of `body` when relayed from an iframe).
   // A bad value is dropped here, as every other device would drop it.
   body.addEventListener('app-presence', event => {
-    const { cell, at, surface } = event.detail ?? {};
+    const { cell, at, surface } = /** @type {CustomEvent<{ cell?: unknown, at?: unknown, surface?: unknown } | null>} */ (event).detail ?? {};
     const on = at ? (surface === 'body' ? 'body' : 'app') : null;
     const fields = { ...(cell !== undefined ? { cell: cell ?? null } : {}), ...(at !== undefined ? { at: at ?? null, on } : {}) };
     if (Object.keys(fields).length && readPresencePayload({ v: 1, tab: 'app', n: 0, ...fields })) live.set(fields);
@@ -171,14 +183,15 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
   // Typing: a shell shares its command line as it is typed (everyone sees the command run anyway);
   // a full-screen program shares only that someone is typing
   if (kind === 'terminal' || kind === 'tui') {
-    let idle = null;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let idle;
     const quiet = () => { clearTimeout(idle); idle = setTimeout(() => live.set({ typing: null }), kind === 'tui' ? 1_500 : 8_000); };
     // The shell's command line (kit xterm-terminal `terminal-line`). Keys that reach a program
     // instead (nano in the terminal, a full-screen app) carry no text: only "is typing".
     let lined = false;
     body.addEventListener('terminal-line', event => {
       lined = true;
-      const line = String(event.detail?.line ?? '');
+      const line = String(/** @type {CustomEvent<{ line?: unknown } | null>} */ (event).detail?.line ?? '');
       live.set({ typing: line ? line.slice(0, 160) : null });
       quiet();
     }, { signal: stop.signal });

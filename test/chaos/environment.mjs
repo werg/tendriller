@@ -164,7 +164,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
 
   await run('tar', ['-xzf', archives.engine, '-C', engine]);
   log('chaos setup: start isolated packed host');
-  const host = await startPackedHost(/** @type {any} */ ({ root, engine, directory, kit, port }));
+  const host = await startPackedHost(({ root, engine, directory, kit, port }));
   let agent, owner, setupFront;
   try {
     const SERVICE = host.service;
@@ -185,7 +185,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
           archives.sdk, ...(profileSpec.packages.includes('kit') ? [archives.kit] : []), archives.tools, archives[profileSpec.session]], { cwd: app });
         break;
       } catch (error) {
-        if (attempt >= 3 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN|network/i.test(String(error.stderr ?? error.message))) throw error;
+        if (attempt >= 3 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN|network/i.test(String(/** @type {import('node:child_process').ExecException} */ (error).stderr ?? /** @type {Error} */ (error).message))) throw error;
         log(`chaos setup: npm install failed (${attempt}), retrying`);
       }
     }
@@ -296,7 +296,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     }
 
     const events = [];
-    agent = startAgentProgram(/** @type {any} */ ({ cwd: app, preload, cli, events }));
+    agent = startAgentProgram(({ cwd: app, preload, cli, events }));
     await agent.waitFor(value => value.hub === 'connected', 'a hub connection');
     for (const page of Object.values(media)) {
       await agent.waitFor(value => value.page === page.id && value.canAuthor === true, `media page ${page.slug} agent admitted`, 90_000).catch(async error => {
@@ -393,7 +393,7 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
   const repository = resolve(import.meta.dirname, '../..');
   // The shared front Worker (scripts/harness/front-worker.mjs) logs every request and
   // shapes traffic on demand; `rateLimit` raises the host's rate limits (stress runs).
-  const host = await startPackedHost(/** @type {any} */ ({ root: rateLimit ? await benchConfigRoot({ root: repository, directory, rateLimit }) : repository,
+  const host = await startPackedHost(({ root: rateLimit ? await benchConfigRoot({ root: repository, directory, rateLimit }) : repository,
     engine, directory, port: golden.port, seed: false, proxyScript: frontWorkerSource({ trackSockets: true }),
     // Hosted MCP actions (hosted preset) mint their own grant with the application scopes.
     oauthScopes: ['tendrils:create', 'tendrils:list', 'applications:read', 'applications:write'] }));

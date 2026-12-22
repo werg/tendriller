@@ -5,6 +5,10 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+/** What Antigravity passes a Stop hook on stdin. @typedef {{ continuationActive?: unknown, terminationReason?: unknown, fullyIdle?: unknown, cwd?: unknown, workspacePaths?: unknown, conversationId?: unknown }} StopPayload */
+/** What consumers/antigravity-bridge.mjs writes about itself. @typedef {{ conversationId?: string, state?: string, pendingCount?: number, pendingByPage?: Record<string, number> }} BridgeStatus */
+
+/** @returns {Promise<string>} */
 function readStdin() {
   return new Promise(resolvePromise => {
     let data = '';
@@ -17,6 +21,7 @@ function readStdin() {
 
 async function main() {
   const raw = await readStdin();
+  /** @type {StopPayload} */
   let payload = {};
   try { payload = raw.trim() ? JSON.parse(raw) : {}; } catch { /* ignore */ }
 
@@ -32,6 +37,7 @@ async function main() {
     return;
   }
 
+  /** @type {Set<string>} */
   const dirs = new Set();
   if (typeof payload.cwd === 'string' && payload.cwd) dirs.add(resolve(payload.cwd));
   if (Array.isArray(payload.workspacePaths)) {
@@ -49,9 +55,9 @@ async function main() {
       const statusPath = join(base, entry.name, 'bridge-status.json');
       if (!existsSync(statusPath)) continue;
       try {
-        const st = JSON.parse(readFileSync(statusPath, 'utf8'));
+        const st = /** @type {BridgeStatus} */ (JSON.parse(readFileSync(statusPath, 'utf8')));
         if (String(st.conversationId ?? '').toLowerCase() !== convId) continue;
-        if (st.state === 'running' && Number.isSafeInteger(st.pendingCount) && st.pendingCount > 0) {
+        if (st.state === 'running' && st.pendingCount !== undefined && Number.isSafeInteger(st.pendingCount) && st.pendingCount > 0) {
           const pages = Object.entries(st.pendingByPage ?? {})
             .filter(([, count]) => Number(count) > 0)
             .map(([slug, count]) => `${slug} (${count})`);

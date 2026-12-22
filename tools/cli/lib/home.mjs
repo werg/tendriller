@@ -12,8 +12,22 @@ import {
   writeInstalledTemplate,
 } from './template-library.mjs';
 
-const failure = (code, message, exit = 64) => Object.assign(new Error(message), { code, exit });
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** @typedef {import('./args.mjs').Flags} Flags */
+/** @typedef {import('./template-library.mjs').LibraryTarget} LibraryTarget */
+/** @typedef {import('./template-library.mjs').SourceLibraryOpener} SourceLibraryOpener */
+/** @typedef {Awaited<ReturnType<Awaited<ReturnType<Workspace['client']>>['home']['get']>>['home']} HostHomes */
+/** A Home as the host lists it, with this workspace's name for it.
+ * @typedef {NonNullable<HostHomes['account']> & { url: string | null, slug?: string }} WorkspaceHome */
+/** @typedef {{ account: WorkspaceHome | null, orgs: (WorkspaceHome & { scope: string, display_name: string })[] }} WorkspaceHomes */
 
+const failure = (/** @type {string} */ code, /** @type {string} */ message, exit = 64) => Object.assign(new Error(message), { code, exit });
+
+/**
+ * @template T
+ * @param {Workspace} workspace @param {string} pageRef @param {(attached: Awaited<ReturnType<typeof attachPage>>) => Promise<T>} fn
+ * @param {AbortSignal | undefined} signal
+ */
 async function withAttached(workspace, pageRef, fn, signal, attach = attachPage) {
   const attached = await attach(workspace, pageRef, { signal });
   try { return await fn(attached); }
@@ -21,11 +35,12 @@ async function withAttached(workspace, pageRef, fn, signal, attach = attachPage)
 }
 
 /** Resolve Personal & Org Home Tendrils from the host `/api/agent/home` merged with local workspace slugs. */
-export async function resolveWorkspaceHomes(workspace, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
+export async function resolveWorkspaceHomes(/** @type {Workspace} */ workspace, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const localById = new Map();
   for (const [slug, entry] of Object.entries(workspace.config?.pages ?? {})) {
     if (entry?.id) localById.set(entry.id, slug);
   }
+  /** @type {HostHomes} */
   let remote = { account: null, orgs: [] };
   try {
     const client = await workspace.client();
@@ -33,19 +48,20 @@ export async function resolveWorkspaceHomes(workspace, /** @type {{ signal?: Abo
     if (res?.home) remote = res.home;
   } catch { /* offline: fall back to workspace pointers */ }
 
-  const decorate = entry => entry ? {
+  /** @template {NonNullable<HostHomes['account']> & { url?: string }} T @param {T} entry */
+  const decorate = entry => ({
     ...entry,
     url: entry.bare_url ?? entry.url ?? null,
-    ...(localById.has(entry.id) ? { slug: localById.get(entry.id) } : {}),
-  } : null;
+    ...(localById.has(entry.id) ? { slug: /** @type {string} */ (localById.get(entry.id)) } : {}),
+  });
 
   return {
-    account: decorate(remote.account),
+    account: remote.account ? decorate(remote.account) : null,
     orgs: (remote.orgs ?? []).map(decorate),
   };
 }
 
-async function resolveLibrarySlug(workspace, target) {
+async function resolveLibrarySlug(/** @type {Workspace} */ workspace, /** @type {LibraryTarget} */ target) {
   if (target?.slug) return target.slug;
   if (target?.id) {
     for (const [slug, entry] of Object.entries(workspace.config?.pages ?? {})) {
@@ -56,7 +72,8 @@ async function resolveLibrarySlug(workspace, target) {
   throw failure('home_not_configured', 'No Home Tendril configured for this source.');
 }
 
-function makeSourceLibraryOpener(workspace, signal) {
+/** @returns {SourceLibraryOpener} */
+function makeSourceLibraryOpener(/** @type {Workspace} */ workspace, /** @type {AbortSignal | undefined} */ signal) {
   return async (target, fn) => {
     const { createSourceRepo } = await import('@tendriller/core/source');
     const slug = await resolveLibrarySlug(workspace, target);
@@ -66,7 +83,8 @@ function makeSourceLibraryOpener(workspace, signal) {
   };
 }
 
-function resolveTendrilTargetFromSpecifier(spec, homeInfo) {
+/** @returns {{ label: string, target: LibraryTarget }} */
+function resolveTendrilTargetFromSpecifier(/** @type {string} */ spec, /** @type {WorkspaceHomes} */ homeInfo) {
   if (spec === 'account') {
     if (!homeInfo.account) throw failure('home_not_configured', 'No Personal Home Tendril is configured yet. Run `tendril home init` for the setup link.');
     return { label: 'account', target: homeInfo.account };
@@ -88,7 +106,7 @@ function resolveTendrilTargetFromSpecifier(spec, homeInfo) {
 }
 
 /** Run `tendril template sources|search|install|update|publish`. */
-export async function templateLibraryCommand(workspace, action, args, flags, /** @type {{ signal?: AbortSignal, openSourceLibrary?: (target: any, fn: any) => Promise<any> }} */ { signal, openSourceLibrary = makeSourceLibraryOpener(workspace, signal) } = {}) {
+export async function templateLibraryCommand(/** @type {Workspace} */ workspace, /** @type {string | undefined} */ action, /** @type {string[]} */ args, /** @type {Flags} */ flags, /** @type {{ signal?: AbortSignal, openSourceLibrary?: SourceLibraryOpener }} */ { signal, openSourceLibrary = makeSourceLibraryOpener(workspace, signal) } = {}) {
   const repoRoot = flags.repo ? flags.repo : detectRepoRoot(process.cwd());
   const homeInfo = await resolveWorkspaceHomes(workspace, { signal });
   const serviceOrigin = workspace.config?.service ?? null;
@@ -147,7 +165,7 @@ export async function templateLibraryCommand(workspace, action, args, flags, /**
     for (const item of targets) {
       const src = item.lock.source;
       if (src === 'global' || /^https?:\/\//u.test(src)) {
-        const dl = await downloadHttpTemplate(item.lock.sourceUrl, item.name, { signal });
+        const dl = await downloadHttpTemplate(/** @type {string} an unusable one is refused there */ (item.lock.sourceUrl), item.name, { signal });
         updated.push(await writeInstalledTemplate(workspace.root, item.name, dl.files, {
           source: src,
           sourceUrl: dl.catalogUrl,
@@ -185,7 +203,7 @@ export async function templateLibraryCommand(workspace, action, args, flags, /**
 }
 
 /** Run `tendril home show|init|set|clear|link`. */
-export async function homeCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
+export async function homeCommand(/** @type {Workspace} */ workspace, /** @type {string[]} */ args, /** @type {Flags} */ flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const [action, targetArg] = args;
   if (action === 'show' || !action) {
     return { home: await resolveWorkspaceHomes(workspace, { signal }) };
@@ -222,9 +240,10 @@ export async function homeCommand(workspace, args, flags, /** @type {{ signal?: 
 }
 
 /** First-class Teams CLI (`tendril team list|show|create|invite|mount|unmount|transfer`) with owner review for mutations. */
-export async function teamCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
+export async function teamCommand(/** @type {Workspace} */ workspace, /** @type {string[]} */ args, /** @type {Flags} */ flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const [action, slug, arg3, arg4] = args;
   const usage = 'Use: tendril team actions | setup-releases <slug> | request <id> | list | show <slug> | create <slug> [--name "..."] [--description "..."] | invite <slug> [--role member|admin|billing|owner] [--email "..."] [--label "..."] | mount <slug> <path> <page-slug-or-id> [--kind page|template] | unmount <slug> <path> | transfer <slug> <page-slug-or-id> [--path <path>] [--kind page|template]';
+  /** @type {Record<string, number>} */
   const counts = { actions: 1, 'setup-releases': 2, request: 2, list: 1, show: 2, create: 2, invite: 2, mount: 4, unmount: 3, transfer: 3 };
   if (!Object.hasOwn(counts, action) || args.length !== counts[action]) throw failure('invalid_arguments', usage);
   if (flags.role !== undefined && !['member','admin','billing','owner'].includes(flags.role)) throw failure('invalid_arguments', 'Team role must be member, admin, billing, or owner.');
@@ -236,12 +255,12 @@ export async function teamCommand(workspace, args, flags, /** @type {{ signal?: 
   if (readHome && !homeId) throw failure('home_not_configured', 'Team reads need host:read on Personal Home. Owner review requests work without that grant.');
   if (action === 'request' && !/^[a-f0-9-]{36}$/.test(slug)) throw failure('invalid_arguments', usage);
   const token = (await workspace.credential()).token;
-  const serviceOrigin = String(workspace.config?.service || workspace.service || '').replace(/\/+$/u, '');
+  const serviceOrigin = String(workspace.config?.service || '').replace(/\/+$/u, '');
   if (!token || !serviceOrigin) {
     throw failure('agent_credential_required', 'Workspace agent credential and service URL are required.');
   }
 
-  async function callTeamApi(subPath, body) {
+  async function callTeamApi(/** @type {string} */ subPath, /** @type {unknown} */ body = undefined) {
     const method = body ? 'POST' : 'GET';
     const res = await fetch(`${serviceOrigin}/api/agent/${subPath}`, {
       method,
@@ -262,17 +281,17 @@ export async function teamCommand(workspace, args, flags, /** @type {{ signal?: 
     return data;
   }
 
-  async function resolvePageId(ref) {
+  async function resolvePageId(/** @type {string} */ ref) {
     if (/^[a-z2-7]{12}$/u.test(ref || '')) return ref;
     const p = await workspace.page(ref);
     return p.id;
   }
 
-  if (readHome) return callTeamApi(`pages/${encodeURIComponent(homeId)}/account/teams` + (action === 'show' ? '/' + encodeURIComponent(slug) : ''));
+  if (readHome) return callTeamApi(`pages/${encodeURIComponent(/** @type {string} checked for team reads above */ (homeId))}/account/teams` + (action === 'show' ? '/' + encodeURIComponent(slug) : ''));
   if (action === 'actions') return callTeamApi('actions');
   if (action === 'request') return callTeamApi('actions/' + slug);
   if (!slug) throw failure('invalid_arguments', usage);
-  const runAction = (name, params) => callTeamApi(flags.check ? 'actions/check' : 'actions', { action: name, params });
+  const runAction = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ params) => callTeamApi(flags.check ? 'actions/check' : 'actions', { action: name, params });
   if (action === 'setup-releases') return runAction('team.releases', { slug, op: 'setup' });
   if (action === 'create') return runAction('team.create', { slug, ...(flags.name !== undefined ? { name: flags.name } : {}), ...(flags.description !== undefined ? { description: flags.description } : {}) });
   if (action === 'invite') return runAction('team.invite', { slug, role: flags.role ?? 'member', ...(flags.email !== undefined ? { email: flags.email } : {}), ...(flags.label !== undefined ? { label: flags.label } : {}) });
@@ -283,7 +302,7 @@ export async function teamCommand(workspace, args, flags, /** @type {{ signal?: 
 }
 
 /** Run `tendril action list | check <action> [--input JSON] | run <action> [--input JSON] | status <id> | delegation [scoped|review]`. */
-export async function actionCommand(workspace, args, flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
+export async function actionCommand(/** @type {Workspace} */ workspace, /** @type {string[]} */ args, /** @type {Flags} */ flags, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   const [sub, target] = args;
   const usage = 'Use: tendril action list | check <action> [--input JSON] | run <action> [--input JSON] | status <id> | delegation [scoped|review]';
   if (!sub || !['list', 'check', 'run', 'status', 'delegation'].includes(sub)) throw failure('invalid_arguments', usage);
@@ -300,11 +319,11 @@ export async function actionCommand(workspace, args, flags, /** @type {{ signal?
     }
   }
   const token = (await workspace.credential()).token;
-  const serviceOrigin = String(workspace.config?.service || workspace.service || '').replace(/\/+$/u, '');
+  const serviceOrigin = String(workspace.config?.service || '').replace(/\/+$/u, '');
   if (!token || !serviceOrigin) {
     throw failure('agent_credential_required', 'Workspace agent credential and service URL are required.');
   }
-  async function callApi(path, method = 'GET', body = undefined) {
+  async function callApi(/** @type {string} */ path, method = 'GET', /** @type {unknown} */ body = undefined) {
     const res = await fetch(`${serviceOrigin}/api/agent/${path}`, {
       method,
       headers: {

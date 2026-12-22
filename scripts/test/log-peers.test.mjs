@@ -29,7 +29,7 @@ const until = async (check, label, timeoutMs = 30_000) => {
 };
 
 /** A page with its owner's device and a second member's (an agent account), both on the mesh. */
-async function twoMembers(t, /** @type {any} */ { gate } = {}) {
+async function twoMembers(t, /** @type {{ gate?: Parameters<ReturnType<typeof pageLogHost>['open']>[0]['gate'] }} */ { gate } = {}) {
   const host = pageLogHost();
   const owner = await host.open({ ...PAGE, peers: PEERS, syncIntervalMs: 500 });
   const agent = await host.open({ ...PAGE, account: 'agent:scribe', peers: PEERS, syncIntervalMs: 500, ...(gate ? { gate } : {}) });
@@ -107,7 +107,7 @@ test('a held link is to members only, never this device; native handles carry me
   await assert.rejects(ownerPeers.connect('not-a-key', agentSession), /Expected a peer device key/);
   await assert.rejects(ownerPeers.connect(agent.app.publicKeyHex, 'not-a-session'), /Expected a peer session id/);
   // A link is to one session of a device: a call that names none is refused
-  await assert.rejects(/** @type {any} */ (ownerPeers).connect(agent.app.publicKeyHex), /Expected a peer session id/);
+  await assert.rejects(ownerPeers.connect(agent.app.publicKeyHex, /** @type {any} any: deliberately no session */ (undefined)), /Expected a peer session id/);
 
   await Promise.all([ownerPeers.connect(agent.app.publicKeyHex, agentSession), agentPeers.connect(owner.app.publicKeyHex, ownerSession)]);
   const mine = ownerPeers.getPeer(agent.app.publicKeyHex, agentSession), theirs = agentPeers.getPeer(owner.app.publicKeyHex, ownerSession);
@@ -118,7 +118,7 @@ test('a held link is to members only, never this device; native handles carry me
   // A handle names the session it links (a device's tabs and processes each link on their own)
   assert.equal(mine.peerSession, agentSession);
   assert.equal(ownerPeers.getPeer(agent.app.publicKeyHex, 'f'.repeat(32)), undefined);
-  assert.equal(/** @type {any} */ (ownerPeers).getPeer(agent.app.publicKeyHex), undefined, 'a handle is found by its session only');
+  assert.equal(ownerPeers.getPeer(agent.app.publicKeyHex, /** @type {any} any: deliberately no session */ (undefined)), undefined, 'a handle is found by its session only');
   // Asking again while linked is a no-op
   await ownerPeers.connect(agent.app.publicKeyHex, agentSession);
   assert.equal(ownerPeers.peers().length, 1);

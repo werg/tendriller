@@ -13,8 +13,45 @@ import { presencePeople } from '@tendriller/kit/helpers/presence';
 
 // The page wears the kit's tokens; its amber accent comes from <meta name="theme-color">.
 adoptTokens(document);
+/** A claimed `/home/<name>` with its Linux user's account. @typedef {{ name: string, displayName: string | null, at: number, owner: string | null }} Home */
+/** @typedef {{ id: string, by: string, displayName: string | null, text: string, at: number }} Post A wall post. */
+/** @typedef {{ name: string, path: string, kind: string, size: number }} DirEntry */
+/** A command as os/commons keeps it. @typedef {{ cmd?: string, argv?: string[], cwd?: string | null }} KeptCommand */
+/** @typedef {{ exitCode?: number, stdout?: string, stderr?: string, cwd?: string, user?: string }} CommandResult */
+/**
+ * The parts of os/commons's state the page shows.
+ * @typedef {object} MachineState
+ * @property {Record<string, { user: string }>} [accounts] By principal.
+ * @property {number} [commands]
+ * @property {Record<string, unknown>} [packages]
+ * @property {{ operationId: string, result?: CommandResult, command?: KeptCommand, user?: string, timeMs?: number }[]} [results]
+ */
+/** A file shown in place, its text null when it is not text. @typedef {{ path: string, text: string | null }} ShownFile */
+/** What the page shows, derived from one captured view. */
+/**
+ * @typedef {object} CommonsView
+ * @property {Home[]} homes
+ * @property {Post[]} wall Newest first.
+ * @property {DirEntry[]} shared
+ * @property {{ plan: string | null, files: DirEntry[] } | null} mine
+ * @property {Parameters<ReturnType<typeof mountProcesses>>[0]} [processes]
+ * @property {Record<string, MachineState | null>} machines
+ * @property {{ name: string, plan: string | null, files: DirEntry[], shown: ShownFile | null } | null} finger
+ * @property {ShownFile | null} [sharedShown]
+ */
+/** A command this browser ran, kept in local storage. @typedef {{ machine: string, cmd: string, cwd: string, operationId: string, at: number, error?: string, ephemeralResult?: CommandResult }} Run */
+/** One transcript row. @typedef {{ id: string, pending?: boolean, error?: string | null, result?: CommandResult | null, ephemeral?: boolean, command: { text: string, cwd: string | null } | null, user: string | null, at: number | null, mine: boolean }} Entry */
+/** @typedef {import('@chronolog/peer-session').LogReadView} ReadView */
+
 /** @param {string} id @returns {PageElement} */
 const $ = id => /** @type {PageElement} */ (document.getElementById(id));
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {Partial<Omit<HTMLElementTagNameMap[K], 'style'>> & { style?: string }} [props]
+ * @param {...(Node | string | null)} children
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 const node = (tag, props = {}, ...children) => {
   const el = Object.assign(document.createElement(tag), props);
   el.append(...children.filter(c => c !== null && c !== undefined));
@@ -27,12 +64,12 @@ const SOURCE_TOPIC = 'source/commons';
 const OUTPUT_LINES = 14;
 const WAIT_NOTE_MS = 120_000;
 /** What a person typed and where, from a command as os/commons kept it. */
-const commandText = command => {
+const commandText = (/** @type {KeptCommand | undefined} */ command) => {
   if (!command) return null;
   return { text: command.cmd ?? (command.argv ?? []).join(' '), cwd: command.cwd ?? null };
 };
 /** Extract stdout and structured working directory from an os/commons result. */
-const splitCwd = (resultOrStdout) => {
+const splitCwd = (/** @type {CommandResult | string | null | undefined} */ resultOrStdout) => {
   if (resultOrStdout && typeof resultOrStdout === 'object') {
     const out = typeof resultOrStdout.stdout === 'string' ? resultOrStdout.stdout : '';
     const cwd = typeof resultOrStdout.cwd === 'string' && resultOrStdout.cwd.startsWith('/') ? resultOrStdout.cwd : null;
@@ -41,15 +78,16 @@ const splitCwd = (resultOrStdout) => {
   return { out: typeof resultOrStdout === 'string' ? resultOrStdout : '', cwd: null };
 };
 
-const ago = ms => {
+const ago = (/** @type {number} */ ms) => {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(ms).toLocaleDateString();
 };
 
-const readText = async (view, path) => (await view.query('vfs', { query: 'readRange', arguments: { path, encoding: 'utf8' } }))?.text ?? null;
+const readText = async (/** @type {ReadView} */ view, /** @type {string} */ path) => /** @type {{ text?: string | null } | null} */ (await view.query('vfs', { query: 'readRange', arguments: { path, encoding: 'utf8' } }))?.text ?? null;
+/** @param {ReadView} view @param {string} path @returns {Promise<DirEntry[]>} */
 const readdir = async (view, path) => {
   const entries = await view.query('vfs', { query: 'readdir', arguments: { path } });
-  return (Array.isArray(entries) ? entries : []).map(e => ({ name: e.path.slice(e.path.lastIndexOf('/') + 1), path: e.path, kind: e.kind, size: e.size ?? 0 }))
+  return (/** @type {{ path: string, kind: string, size?: number }[]} */ (Array.isArray(entries) ? entries : [])).map(e => ({ name: e.path.slice(e.path.lastIndexOf('/') + 1), path: e.path, kind: e.kind, size: e.size ?? 0 }))
     .sort((a, b) => a.name.localeCompare(b.name));
 };
 
@@ -66,7 +104,7 @@ async function boot() {
 
   const attachment = await openBrowserOwner({
     workerUrl: new URL('./worker.mjs', import.meta.url), profileId: browserProfileId(configuration.applicationId),
-    applicationId: configuration.applicationId, configuration, timeoutMs: 30_000,
+    applicationId: configuration.applicationId, configuration: /** @type {import('@tendriller/core/browser-owner').BrowserPageConfiguration} */ (configuration), timeoutMs: 30_000,
     onRetry: ({ delayMs }) => { $('status').textContent = `Can't reach the server. Trying again in ${Math.ceil(delayMs / 1000)} s.`; },
   });
   const session = attachment.session;
@@ -75,27 +113,30 @@ async function boot() {
   // Your home is the one this browser claimed (a claim by its owner succeeds again on any device)
   const homeKey = `commons-home:${configuration.pageId}`;
   let myName = localStorage.getItem(homeKey);
-  let member = Boolean(session.status?.canAuthor), names = null, fingered = null, shown = null;
-  let data = { homes: [], wall: [], shared: [], mine: null, machines: {}, finger: null };
+  let member = Boolean(session.status?.canAuthor);
+  let names = /** @type {{ account?: string | null, guestWrites?: boolean, signedIn?: boolean } | null} */ (null);
+  let fingered = /** @type {string | null} */ (null), shown = /** @type {string | null} */ (null);
+  let data = /** @type {CommonsView} */ ({ homes: [], wall: [], shared: [], mine: null, machines: {}, finger: null });
 
   const canWrite = () => member || Boolean(names?.guestWrites);
   const signedIn = () => member || Boolean(names?.signedIn);
 
   // Wasm-native OS reducer (`os/<name>`)
-  const topicOf = name => `os/${name}`;
-  const machineOf = async (view, name) => {
+  const topicOf = (/** @type {string} */ name) => `os/${name}`;
+  const machineOf = async (/** @type {ReadView} */ view, /** @type {string} */ name) => {
     try {
       const state = await view.query(topicOf(name), null);
-      if (state && typeof state === 'object') return state;
+      if (state && typeof state === 'object') return /** @type {MachineState} */ (state);
     } catch {}
     return null;
   };
   // Live ephemeral presence over session.signals (zero log writes!)
-  const stored = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
+  /** @template T @param {string} key @param {T} fallback @returns {T} */
+  const stored = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback; } catch { return fallback; } };
   // The commands this browser ran, by operation id: shown while they run, and with their text
   // where the machine keeps only results
   const runsKey = `commons-runs:${configuration.pageId}`;
-  let runs = stored(runsKey, []);
+  let runs = stored(runsKey, /** @type {Run[]} */ ([]));
   const keepRuns = () => { runs = runs.slice(-60); localStorage.setItem(runsKey, JSON.stringify(runs)); };
   // The shared Wasm OS (`os/commons`):
   // - `fresh`: shared machine (read-only commands auto-run ephemerally; writes commit atomically)
@@ -105,7 +146,10 @@ async function boot() {
   const machine = COMMONS;
   const savedMode = localStorage.getItem(modeKey);
   let mode = savedMode === 'local' ? 'local' : 'fresh';
-  let localBranch = null, localEntries = [], localBusy = false;
+  let localBranch = /** @type {Awaited<ReturnType<typeof session.branch>> | null} */ (null);
+  /** @type {Entry[]} */
+  let localEntries = [];
+  let localBusy = false;
   const ensureLocalBranch = async () => {
     if (!localBranch) localBranch = await session.branch({ domain: 'os' });
     return localBranch;
@@ -137,12 +181,15 @@ async function boot() {
       localBusy = false; render();
     }
   };
-  const cwdKey = name => `commons-cwd:${configuration.pageId}:${name}`;
+  const cwdKey = (/** @type {string} */ name) => `commons-cwd:${configuration.pageId}:${name}`;
   const homeDir = () => myName ? `/mnt/home/${myName}` : '/mnt';
-  const cwdOf = name => localStorage.getItem(cwdKey(name)) || homeDir();
+  const cwdOf = (/** @type {string} */ name) => localStorage.getItem(cwdKey(name)) || homeDir();
   const expanded = new Set();
-  let lastBuild = null, buildBusy = false;
+  /** The last build, or a staged shell preview (`shell`). @typedef {Partial<import('@tendriller/core/sandbox-build').SandboxBuildResult> & { shell?: boolean, branch?: string }} LastBuild */
+  let lastBuild = /** @type {LastBuild | null} */ (null);
+  let buildBusy = false;
 
+  /** @param {ReadView} view @returns {Promise<CommonsView>} */
   async function derive(view) {
     const [commons, processes, rawHomes, board, shared, sharedShownText] = await Promise.all([
       machineOf(view, COMMONS),
@@ -154,8 +201,8 @@ async function boot() {
     ]);
     // A home's owner is its Linux user on the commons machine (principal -> user there)
     const ownerOf = Object.fromEntries(Object.entries(commons?.accounts ?? {}).map(([principal, a]) => [a.user, principal]));
-    const homes = (rawHomes ?? []).map(h => ({ ...h, owner: ownerOf[h.name] ?? null }));
-    const wall = board?.posts ?? [];
+    const homes = (/** @type {Omit<Home, 'owner'>[] | null} */ (rawHomes) ?? []).map(h => ({ ...h, owner: ownerOf[h.name] ?? null }));
+    const wall = /** @type {{ posts?: Post[] } | null} */ (board)?.posts ?? [];
     const own = myName && homes.some(h => h.name === myName) ? myName : null;
     const fingerTarget = fingered && homes.some(h => h.name === fingered) ? fingered : null;
     const [ownPlan, ownFiles, fingerPlan, fingerFiles, fingerShownText] = await Promise.all([
@@ -176,11 +223,12 @@ async function boot() {
         }
       : null;
     return {
-      homes, wall, shared, mine, processes, machines, finger,
+      homes, wall, shared, mine, processes: /** @type {CommonsView['processes']} */ (processes), machines, finger,
       sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: sharedShownText } : null,
     };
   }
 
+  /** @param {string} command @param {{ path?: string, from?: string, to?: string, text?: string, mediaType?: string }} args */
   async function write(command, args) {
     const op = await session.write('vfs', command, { command, arguments: args });
     const done = await op.materialized();
@@ -197,6 +245,8 @@ async function boot() {
     throw error;
   }
   // Several topics in one fact: all of it happens, or none
+  /** @typedef {Parameters<typeof session.submit>[0] extends { updates?: infer U } ? NonNullable<U> : never} Updates */
+  /** @param {Updates} updates */
   async function submitAll(updates) {
     const op = await session.submit({ operationId: `commons.${crypto.randomUUID()}`, updates });
     const done = await op.materialized();
@@ -206,6 +256,7 @@ async function boot() {
   }
   // Claim a home: with the commons machine up, the home's name is your Linux user there, taken in
   // the same fact (on another device of yours, you have the user already: the home alone)
+  /** @param {string} name */
   async function claim(name) {
     const home = { topic: 'vfs', command: 'claimHome', input: { command: 'claimHome', arguments: { name } } };
     if (!data.machines?.[COMMONS]) throw Object.assign(new Error('commons:machine_starting'), { code: 'commons:machine_starting' });
@@ -215,7 +266,7 @@ async function boot() {
     try {
       await submitAll([{ topic, command: 'account', input: { name } }, home, ...hook]);
     } catch (error) {
-      if (error.code !== 'os:already_has_account') throw error;
+      if (codeOf(error) !== 'os:already_has_account') throw error;
       await submitAll([home, ...hook]);
     }
   }
@@ -224,10 +275,11 @@ async function boot() {
   // whoever triggers it, so nobody else may plant one), run on the commons machine by the person
   // whose operation the event is, as their own Linux user, with the event's details as arguments. Their output is in the transcript like any command's. Only an executable hook
   // costs a run; with none, nothing runs.
+  /** @param {string} event @param {string[]} args */
   async function hookParts(event, args) {
     const view = await session.readView();
     let entry = null;
-    try { entry = await view.query('vfs', { query: 'stat', arguments: { path: `/system/hooks/${event}` } }); } catch {} finally { view.release?.(); }
+    try { entry = /** @type {{ kind?: string, mode?: number } | null} */ (await view.query('vfs', { query: 'stat', arguments: { path: `/system/hooks/${event}` } })); } catch {} finally { view.release?.(); }
     if (!entry || entry.kind !== 'file' || ((entry.mode ?? 0o644) & 0o111) === 0) return [];
     const topic = topicOf(COMMONS);
     return [
@@ -235,9 +287,10 @@ async function boot() {
       { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
     ];
   }
-  const say = text => { $('note').textContent = text; $('note').hidden = !text; };
+  const say = (/** @type {string} */ text) => { $('note').textContent = text; $('note').hidden = !text; };
 
-  const explain = error => ({
+  const codeOf = (/** @type {unknown} */ error) => /** @type {{ code?: string } | null | undefined} */ (error)?.code;
+  const explain = (/** @type {unknown} */ error) => /** @type {Record<string, string>} */ ({
     'commons:not_yours': 'that is someone else\'s home',
     name_taken: 'that name is taken',
     invalid_name: 'names are 2-31 of a-z, 0-9 and dashes, starting with a letter',
@@ -251,7 +304,7 @@ async function boot() {
     'os:not_owner': 'only its owner runs commands here',
     'os:admin_only': 'only an administrator installs packages',
     'os:wasi:fuel_exhausted': 'the command ran too long',
-  })[error?.code] ?? error?.message ?? String(error);
+  })[codeOf(error) ?? ''] ?? /** @type {{ message?: string } | null | undefined} */ (error)?.message ?? String(error);
 
   function showStatus() {
     const status = $('status');
@@ -260,7 +313,7 @@ async function boot() {
     } else if (!canWrite()) {
       status.textContent = 'This commons is read-only for you.';
     } else if (data.mine) {
-      status.replaceChildren('You are ', node('code', { textContent: myName }), '. Your home is ', node('code', { textContent: `/home/${myName}` }), '.');
+      status.replaceChildren('You are ', node('code', { textContent: String(myName) }), '. Your home is ', node('code', { textContent: `/home/${myName}` }), '.');
     } else {
       status.textContent = 'Pick a name: it is your home here, /home/<name>, and your Linux user on every machine.';
     }
@@ -271,8 +324,8 @@ async function boot() {
   }
 
   /**
-   * @param {any} files
-   * @param {{ onOpen?: any, onDelete?: any }} [options]
+   * @param {DirEntry[]} files
+   * @param {{ onOpen?: (file: DirEntry) => void, onDelete?: (file: DirEntry) => void }} [options]
    */
   const fileList = (files, { onOpen, onDelete } = {}) => files.length
     ? files.map(f => node('li', {},
@@ -292,7 +345,7 @@ async function boot() {
     // Presence may change between pointerdown and click. Keep each person's
     // button and its children attached when updating the list in place.
     const list = $('people');
-    const previous = new Map(Array.from(list.children, (/** @type {HTMLElement} */ button) => [button.dataset.name, button]));
+    const previous = new Map(Array.from(/** @type {HTMLCollectionOf<HTMLElement>} */ (list.children), button => [button.dataset.name, button]));
     for (const [index, { name, displayName, at }] of people.entries()) {
       let button = previous.get(name);
       if (!button) {
@@ -303,9 +356,10 @@ async function boot() {
       }
       previous.delete(name);
       button.className = `person${name === myName ? ' me' : ''}`;
-      button.firstElementChild.firstElementChild.className = `dot${online.has(name) ? ' on' : ''}`;
+      /** @type {HTMLElement} */ (button.firstElementChild?.firstElementChild).className = `dot${online.has(name) ? ' on' : ''}`;
       const label = [displayName, online.has(name) ? 'around now' : `since ${ago(at)}`].filter(Boolean).join(' · ');
-      if (button.lastElementChild.textContent !== label) button.lastElementChild.textContent = label;
+      const since = /** @type {HTMLElement} */ (button.lastElementChild);
+      if (since.textContent !== label) since.textContent = label;
       if (list.children[index] !== button) list.insertBefore(button, list.children[index] ?? null);
     }
     for (const removed of previous.values()) removed.remove();
@@ -340,7 +394,7 @@ async function boot() {
   }
 
   // A directory as a shell prompt shows it to `user`: their home is ~, someone else's ~name
-  const short = (path, user = myName) => {
+  const short = (/** @type {string | null | undefined} */ path, /** @type {string | null | undefined} */ user = myName) => {
     const home = /^[/]mnt[/]home[/]([^/]+)(.*)$/u.exec(path ?? '');
     if (!home) return path ?? '';
     return `~${home[1] === user ? '' : home[1]}${home[2]}`;
@@ -348,7 +402,7 @@ async function boot() {
 
   function renderMachines() {
     const state = data.machines?.[machine] ?? null;
-    const modeButtons = [['fresh', 'commons'], ['local', 'try locally']].map(([m, label]) => node('button', {
+    const modeButtons = /** @type {const} */ ([['fresh', 'commons'], ['local', 'try locally']]).map(([m, label]) => node('button', {
       type: 'button', className: m === mode ? 'on' : '', textContent: label,
       onclick: () => { mode = m; localStorage.setItem(modeKey, m); render(); },
     }));
@@ -385,11 +439,15 @@ async function boot() {
     const mineById = new Map(runs.filter(r => r.machine === machine).map(r => [r.operationId, r]));
     const results = state?.results ?? [];
     const seen = new Set(results.map(r => r.operationId));
+    /** @type {Entry[]} */
     const entries = mode === 'local'
       ? localEntries
       : [
-          ...results.map(r => ({ id: r.operationId, result: r.result, command: commandText(r.command) ?? (mineById.has(r.operationId) ? { text: mineById.get(r.operationId).cmd, cwd: mineById.get(r.operationId).cwd } : null),
-            user: r.user ?? r.result?.user ?? null, at: r.timeMs ?? mineById.get(r.operationId)?.at ?? null, mine: mineById.has(r.operationId) })),
+          ...results.map(r => {
+            const own = mineById.get(r.operationId);
+            return { id: r.operationId, result: r.result, command: commandText(r.command) ?? (own ? { text: own.cmd, cwd: own.cwd } : null),
+              user: r.user ?? r.result?.user ?? null, at: r.timeMs ?? own?.at ?? null, mine: Boolean(own) };
+          }),
           ...[...mineById.values()].filter(r => !seen.has(r.operationId)).map(r => ({
             id: r.operationId,
             pending: !r.error && !r.ephemeralResult,
@@ -427,7 +485,7 @@ async function boot() {
 
   // Whether the page's source topic is bound. Its program runs on SQLite, so only someone running
   // a command asks (a visitor who only reads the commons loads no SQLite). Once bound it stays bound.
-  let sourceBound = null;
+  let sourceBound = /** @type {boolean | null} */ (null);
   async function hasSource() {
     if (sourceBound) return true;
     const view = await session.readView();
@@ -435,6 +493,7 @@ async function boot() {
     return sourceBound;
   }
 
+  /** @param {string} name @param {string} cmd */
   async function runOnMachine(name, cmd) {
     const topic = topicOf(name), cwd = cwdOf(name);
     const useSource = await hasSource();
@@ -449,7 +508,7 @@ async function boot() {
       ...(useSource ? [{ topic: SOURCE_TOPIC, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }] : []),
     ];
     if (mode === 'local') {
-      const entry = { id: operationId, pending: true, error: null, result: null, command: { text: cmd, cwd }, user: myName, at: Date.now(), mine: true };
+      const entry = /** @type {Entry} */ ({ id: operationId, pending: true, error: null, result: null, command: { text: cmd, cwd }, user: myName, at: Date.now(), mine: true });
       localEntries.push(entry); render();
       try {
         const branch = await ensureLocalBranch();
@@ -459,7 +518,7 @@ async function boot() {
           const reason = submitted.outcomes.find(o => o.outcome !== 'accepted')?.reason ?? 'refused';
           entry.error = explain({ code: String(reason).split(': ')[0], message: reason });
         } else {
-          const vmState = submitted.states?.[topic];
+          const vmState = /** @type {MachineState | undefined} */ (submitted.states?.[topic]);
           const latest = Array.isArray(vmState?.results) ? vmState.results[vmState.results.length - 1] : null;
           entry.result = latest?.result ?? null;
           const moved = splitCwd(entry.result).cwd;
@@ -472,7 +531,7 @@ async function boot() {
       render();
       return;
     }
-    const run = { machine: name, cmd, cwd, operationId, at: Date.now() };
+    const run = /** @type {Run} */ ({ machine: name, cmd, cwd, operationId, at: Date.now() });
     runs.push(run); keepRuns(); render();
     try {
       // 1. Execution-proven auto-ephemeral reads for svelte Wasm OS (`os/commons`):
@@ -527,12 +586,12 @@ async function boot() {
   // at once on the next visit.
   const live = createLiveView(session, derive, {
     pauseWhenHidden: true,
-    onError: (/** @type {Error} */ error) => { $('status').textContent = `Not current: ${error.message}`; },
+    onError: error => { $('status').textContent = `Not current: ${/** @type {Error} */ (error).message}`; },
     persistKey: liveViewKey('commons'), storage: liveViewStorage(browserProfileId(configuration.applicationId)),
   });
   // Account id -> principal key, matching domain.mjs's identity() and os/commons's signerPrincipal
-  let myPrincipal = null;
-  const principalOf = async id => {
+  let myPrincipal = /** @type {string | null} */ (null);
+  const principalOf = async (/** @type {unknown} */ id) => {
     if (typeof id !== 'string' || !id) return null;
     if (/^[A-Za-z0-9_.-]{1,128}$/.test(id)) return id;
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
@@ -547,9 +606,10 @@ async function boot() {
     localStorage.setItem(homeKey, myName);
     void live.refresh();
   };
-  live.subscribe(snapshot => { if (snapshot?.value) { data = snapshot.value; recognize(); render(); } });
+  live.subscribe(snapshot => { if (snapshot?.value) { data = /** @type {CommonsView} */ (snapshot.value); recognize(); render(); } });
   session.onStatus(status => { member = Boolean(status.canAuthor); render(); });
-  session.extensions?.call?.('name.state', [])?.then(async (/** @type {any} */ state) => {
+  session.extensions?.call?.('name.state', [])?.then(async answer => {
+    const state = /** @type {NonNullable<typeof names> | null} */ (answer);
     names = state;
     myPrincipal = await principalOf(state?.account);
     recognize();
@@ -564,7 +624,7 @@ async function boot() {
   announce();
   $('claim').addEventListener('submit', async event => {
     event.preventDefault();
-    const name = $('claim-name').value.trim().toLowerCase();
+    const name = ($('claim-name').value ?? '').trim().toLowerCase();
     $('claim-button').disabled = true;
     try {
       await claim(name);
@@ -581,14 +641,14 @@ async function boot() {
   $('plan-form').addEventListener('submit', async event => {
     event.preventDefault();
     try {
-      await write('writeFile', { path: `/home/${myName}/.plan`, text: $('plan').value.slice(0, 4000) });
+      await write('writeFile', { path: `/home/${myName}/.plan`, text: ($('plan').value ?? '').slice(0, 4000) });
       delete $('plan').dataset.dirty;
       $('plan-note').textContent = 'Saved.';
     } catch (error) { $('plan-note').textContent = `Not saved: ${explain(error)}`; }
   });
-  const fileForm = (form, nameInput, textInput, dir) => $(form).addEventListener('submit', async event => {
+  const fileForm = (/** @type {string} */ form, /** @type {string} */ nameInput, /** @type {string} */ textInput, /** @type {() => string} */ dir) => $(form).addEventListener('submit', async event => {
     event.preventDefault();
-    const name = $(nameInput).value.trim();
+    const name = ($(nameInput).value ?? '').trim();
     if (!FILE_NAME.test(name)) { say('File names are letters, digits, dot, dash and underscore.'); return; }
     try {
       await write('writeFile', { path: `${dir()}/${name}`, text: $(textInput).value, mediaType: 'text/plain' });
@@ -600,7 +660,7 @@ async function boot() {
   fileForm('shared-form', 'shared-name', 'shared-text', () => '/shared');
   $('post-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const text = $('post-text').value.trim();
+    const text = ($('post-text').value ?? '').trim();
     if (!text) return;
     $('post-button').disabled = true;
     try {
@@ -621,7 +681,7 @@ async function boot() {
     finally { $('post-button').disabled = false; }
   });
   const cmdHistKey = `commons-cmd-hist:${configuration.pageId}`;
-  let cmdHist = stored(cmdHistKey, []);
+  let cmdHist = stored(cmdHistKey, /** @type {string[]} */ ([]));
   let cmdHistIdx = cmdHist.length;
   $('machine-cmd').addEventListener('keydown', async event => {
     const input = $('machine-cmd');
@@ -635,7 +695,7 @@ async function boot() {
       input.value = cmdHist[cmdHistIdx] ?? '';
     } else if (event.key === 'Tab') {
       event.preventDefault();
-      const text = input.value;
+      const text = input.value ?? '';
       const parts = text.split(/\s+/u);
       const token = parts[parts.length - 1] ?? '';
       const slash = token.lastIndexOf('/');
@@ -654,7 +714,7 @@ async function boot() {
   });
   $('machine-form').addEventListener('submit', event => {
     event.preventDefault();
-    const cmd = $('machine-cmd').value.trim();
+    const cmd = ($('machine-cmd').value ?? '').trim();
     if (!cmd) return;
     if (cmdHist[cmdHist.length - 1] !== cmd) {
       cmdHist.push(cmd);
@@ -667,12 +727,12 @@ async function boot() {
   });
 
   // In-browser live-edit -> on-sandbox Oxc Wasm build -> publish ~branch flow
-  const setBuildNote = (statusText, outputText = null) => {
+  const setBuildNote = (/** @type {string} */ statusText, /** @type {string | null} */ outputText = null) => {
     $('build-status').textContent = statusText;
     $('build-output').hidden = !outputText;
     if (outputText !== null) $('build-output').textContent = outputText;
   };
-  const vfsPathFromMnt = p => {
+  const vfsPathFromMnt = (/** @type {string} */ p) => {
     const clean = String(p ?? '').trim().replace(/\/+$/u, '');
     if (clean === '/mnt') return '/';
     return clean.startsWith('/mnt/') ? clean.slice(4) : (clean.startsWith('/') ? clean : `/${clean}`);
@@ -736,7 +796,7 @@ async function boot() {
         setBuildNote(`· build failed (${built.stage})`, built.stderr || built.stdout || JSON.stringify(built.lint ?? built, null, 2));
       } else {
         lastBuild = built;
-        const list = built.files.map(f => `  ${f.path} (${f.size} B)`).join('\n');
+        const list = (built.files ?? []).map(f => `  ${f.path} (${f.size} B)`).join('\n');
         setBuildNote(`· built ${built.totalBytes} B`, `treeRoot: ${built.treeRoot}\nfiles:\n${list}`);
         // Render an instant live same-origin preview of the Oxc-Wasm-compiled bundle (imports
         // resolve directly against served `/_tendril/sdk/*`). Admitted owners can also publish to ~branch.
@@ -763,7 +823,8 @@ async function boot() {
     try {
       const { handleOsPreview } = await loadBuildTools();
       const staged = await handleOsPreview(session, { osName: COMMONS, branch });
-      lastBuild = { ...staged, ok: true, shell: true };
+      // A staged preview's files carry no contents; publishing it reads `treeRoot` and `branch` only
+      lastBuild = /** @type {LastBuild} */ (/** @type {unknown} */ ({ ...staged, ok: true, shell: true }));
       setBuildNote(`· staged for ~${branch}`, [staged.treeRoot, ...staged.files.map(f => `${f.path} (${f.size} B) ${f.hash}`)].join('\n'));
     } catch (error) {
       setBuildNote('· could not load shell preview', explain(error));
@@ -782,8 +843,8 @@ async function boot() {
       const base = new URL('./', location.href);
       base.pathname = base.pathname.replace(/\/~[^/]+\/$/u, '/');
       /**
-       * @param {any} path
-       * @param {{ method?: string, body?: any }} [options]
+       * @param {string} path
+       * @param {{ method?: string, body?: unknown }} [options]
        */
       const request = async (path, { method = 'POST', body } = {}) => {
         const rel = `_tendril${path.startsWith('/') ? path : `/${path}`}`;
@@ -800,7 +861,7 @@ async function boot() {
       const { handleOsPreview, publishSandboxBuild } = await loadBuildTools();
       if (lastBuild.shell) {
         if (branch !== lastBuild.branch) throw Error('Review the selected branch first.');
-        await handleOsPreview(session, { request, branch, osName: COMMONS, treeRoot: lastBuild.treeRoot });
+        await handleOsPreview(session, { request, branch, osName: COMMONS, treeRoot: /** @type {string} */ (lastBuild.treeRoot) });
       } else {
         await publishSandboxBuild({ request, session, built: lastBuild, branch });
       }

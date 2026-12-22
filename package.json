@@ -30,7 +30,7 @@
     "test:first-app": "node scripts/private-tmp.mjs node scripts/test-first-app.mjs",
     "test:browser": "npm run build:artifacts && node scripts/private-tmp.mjs node scripts/test-browser.mjs",
     "check": "npm run check:build && npm --ignore-scripts run test:ci && npm run test:contract && npm run test:collaboration && npm run test:runtime-unit && npm run test:server && npm run test:consumer && npm run test:tools",
-    "check:build": "npm run check:conflicts && npm run programs:check && npm run contract:check && npm run check:bootstrap && npm run build && npm run typecheck && npm run build:tools && npm run test:guide-contract && npm run check:boundaries",
+    "check:build": "npm run check:conflicts && npm run programs:check && npm run contract:check && npm run check:bootstrap && npm run build && npm run typecheck && npm run build:tools && node scripts/check-package-types.mjs && npm run test:guide-contract && npm run check:boundaries",
     "pretest:ci": "npm run build",
     "test:ci": "node scripts/test-cache/run.mjs ci-main ci-agentic ci-hub-chaos",
     "test:sea": "node scripts/private-tmp.mjs --strict node --test --test-concurrency=1 --test-timeout=1800000 scripts/test/sea/*.test.mjs",

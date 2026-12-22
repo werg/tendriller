@@ -19,23 +19,33 @@ function resolveWorkspaceRoot() {
 export const workspaceRoot = resolveWorkspaceRoot();
 export const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 
+/** A page's Node-side context, as the workspace gives it. @typedef {Awaited<ReturnType<Awaited<ReturnType<typeof openWorkspace>>['pageContext']>>} PageContext */
+/** @typedef {Parameters<Awaited<ReturnType<typeof openWorkspace>>['pageContext']>[1]} PageContextOptions */
+
+/**
+ * @param {unknown} slug
+ * @returns {string}
+ */
 export function requireSlug(slug) {
   if (typeof slug !== 'string' || !SLUG.test(slug)) throw Object.assign(Error('Name the page with a slug of lowercase letters, digits and dashes, e.g. tendril page init notes'), { code: 'page_slug_required' });
   return slug;
 }
 /** The slug of the page folder that contains `moduleUrl` (pages/<slug>/...). */
-export const slugOf = moduleUrl => basename(dirname(fileURLToPath(moduleUrl)));
+export const slugOf = (/** @type {string | URL} */ moduleUrl) => basename(dirname(fileURLToPath(moduleUrl)));
 
 export async function workspace() { return openWorkspace({ root: workspaceRoot }); }
 
 /** Everything a page's Node modules need: its page client, private records and a
- * device opened with the workspace's one shared signing key. */
+ * device opened with the workspace's one shared signing key.
+ * @param {unknown} slug
+ * @param {PageContextOptions} [options] */
 export async function pageContext(slug, options) {
   return (await workspace()).pageContext(requireSlug(slug), options);
 }
 
 // A page folder that already holds files is not evidence of a fresh page. Retained
 // source, build output or a checkpoint belongs to an existing application.
+/** @param {unknown} slug */
 export async function requireEmptyPageFolder(slug) {
   const folder = join(workspaceRoot, 'pages', requireSlug(slug));
   const files = await readdir(folder).catch(error => { if (error.code === 'ENOENT') return []; throw error; });

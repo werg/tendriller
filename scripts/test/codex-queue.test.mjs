@@ -9,6 +9,7 @@ import { checkCodexQueueSupport, consumeCodexRequests, runCodexQueueBridge } fro
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 import { feedQuery } from './helpers/feed-view.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { present } from './helpers/present.mjs';
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
 const deviceId = '11'.repeat(1952), author = '22'.repeat(1952);
@@ -74,12 +75,15 @@ function sessionFor(events, { answers = [], wait = false } = {}) {
     attach: async () => ({ session, async detach() { detach++; } }), get detaches() { return detach; } };
 }
 
+/** @typedef {import('../../docs/tutorial/consumers/codex-queue.mjs').RequestState} RequestState */
+/** The checkpoint as these tests read it.
+ * @typedef {Omit<Awaited<ReturnType<typeof openConsumerCheckpoint>>, 'read'> & { read(): RequestState }} SavedCheckpoint */
 async function durable(t) {
   const directory = ownedTempDir('codex-queue-');
   const path = join(directory, 'checkpoint.json'), scope = { threadId, cwd: options.cwd, page: page.id };
   let current = await openConsumerCheckpoint(path, { scope });
   t.after(async () => { await current.close(); await rm(directory, { recursive: true, force: true }); });
-  return { get checkpoint() { return current; }, directory,
+  return { get checkpoint() { return /** @type {SavedCheckpoint} */ (current); }, directory,
     async reopen() { await current.close(); current = await openConsumerCheckpoint(path, { scope }); return current; } };
 }
 
@@ -120,8 +124,8 @@ test('exit zero with resume warning persists queued state and never blindly enqu
     stderr: `Warning: message was queued, but could not resume thread ${threadId}: active writer\n` }; };
   await assert.rejects(consume(f.session, state.checkpoint, { execute }), { code: 'CODEX_QUEUE_RESUME_UNCONFIRMED' });
   assert.equal(state.checkpoint.read().cursor, null);
-  assert.equal(state.checkpoint.read().pending.requests[0].status, 'resume-unconfirmed');
-  assert.equal(state.checkpoint.read().pending.requests[0].queuedSubmissionId, 'retained-queue-id');
+  assert.equal(present(state.checkpoint.read().pending).requests[0].status, 'resume-unconfirmed');
+  assert.equal(present(state.checkpoint.read().pending).requests[0].queuedSubmissionId, 'retained-queue-id');
   await state.reopen();
   await assert.rejects(consume(sessionFor([request('wake')]).session, state.checkpoint, { execute }), { code: 'CODEX_QUEUE_REVIEW_REQUIRED' });
   assert.equal(calls, 1);
@@ -131,7 +135,7 @@ test('uncertain subprocess completion retains original work and blocks automatic
   const state = await durable(t); let calls = 0;
   const execute = async () => { calls++; throw Object.assign(Error('deadline'), { killed: true }); };
   await assert.rejects(consume(sessionFor([request('uncertain')]).session, state.checkpoint, { execute }), { code: 'CODEX_QUEUE_DELIVERY_UNCERTAIN' });
-  assert.equal(state.checkpoint.read().pending.requests[0].status, 'uncertain');
+  assert.equal(present(state.checkpoint.read().pending).requests[0].status, 'uncertain');
   await state.reopen();
   await assert.rejects(consume(sessionFor([request('uncertain')]).session, state.checkpoint, { execute }), { code: 'CODEX_QUEUE_REVIEW_REQUIRED' });
   assert.equal(calls, 1); assert.equal(state.checkpoint.read().cursor, null);
@@ -145,7 +149,7 @@ test('acknowledged outbox survives a failed cursor commit and skips delivered re
     await state.checkpoint.save(value);
   } };
   await assert.rejects(consume(sessionFor([request('first')]).session, failedCommit, { execute }), /simulated final checkpoint failure/);
-  assert.equal(state.checkpoint.read().pending.requests[0].status, 'queued');
+  assert.equal(present(state.checkpoint.read().pending).requests[0].status, 'queued');
   await state.reopen();
   await assert.rejects(consume(sessionFor([request('first'), request('second')]).session, state.checkpoint, { execute }), /AGENT_CONSUMER_STREAM_ENDED/);
   assert.equal(calls, 2, 'first request was not sent again');
@@ -185,7 +189,7 @@ test('an uncertain notice survives stale-snapshot rescans with its full request 
   // A late request lands before the handled one, so the saved cursor is stale; delivering it is uncertain.
   await assert.rejects(consume(sessionFor([request('second'), request('first')]).session, state.checkpoint,
     { execute: async () => { throw Error('outcome unknown'); } }), { code: 'CODEX_QUEUE_DELIVERY_UNCERTAIN' });
-  const retained = state.checkpoint.read().pending.requests.find(row => row.status === 'uncertain');
+  const retained = present(state.checkpoint.read().pending).requests.find(row => row.status === 'uncertain');
   assert.equal(retained.request.messageOperationId, 'second');
   assert.equal(retained.request.messageAuthor, author, 'the full original message reference is retained');
   assert.equal(state.checkpoint.read().delivered.length, 1, 'the earlier delivery stays recorded');
@@ -195,7 +199,7 @@ test('an uncertain notice survives stale-snapshot rescans with its full request 
     await assert.rejects(consume(sessionFor(order.map(id => request(id))).session, state.checkpoint,
       { execute: ok }), { code: 'CODEX_QUEUE_REVIEW_REQUIRED' });
     assert.equal(sent.length, 1, 'no new notice is sent while an uncertain admission is retained');
-    assert.deepEqual(state.checkpoint.read().pending.requests.find(row => row.status === 'uncertain').request, retained.request);
+    assert.deepEqual(present(state.checkpoint.read().pending).requests.find(row => row.status === 'uncertain').request, retained.request);
   }
 });
 
@@ -269,7 +273,7 @@ test('active input is steered into the observed current turn with persisted iden
   const f = rpcFor({ snapshots: [{ runtime: 'active', status: 'inProgress', id: 'turn-active' }],
     steer: async params => {
       sent = params;
-      const row = state.checkpoint.read().pending.requests[0];
+      const row = present(state.checkpoint.read().pending).requests[0];
       assert.equal(row.status, 'invoking'); assert.equal(row.source, 'turn/steer');
       assert.equal(row.expectedTurnId, 'turn-active'); assert.equal(row.clientUserMessageId, params.clientUserMessageId);
       assert.deepEqual(row.input, params.input);
@@ -294,7 +298,7 @@ test('known turn completion before steer re-reads metadata and queues only the o
   await assert.rejects(consume(sessionFor([request('race')]).session, state.checkpoint, {
     connect: async () => f.client, execute: async (_binary, argv) => {
       queued++; assert.ok(argv.includes('--resume'));
-      assert.equal(argv[argv.indexOf('--message') + 1], state.checkpoint.read().pending.requests[0].input[0].text);
+      assert.equal(argv[argv.indexOf('--message') + 1], present(state.checkpoint.read().pending).requests[0].input[0].text);
       return ack('race-queue');
     }, onState: value => { notice = value; },
   }), /AGENT_CONSUMER_STREAM_ENDED/);
@@ -345,11 +349,11 @@ test('uncertain or unqualified steering never falls back to queue, including aft
   ]) {
     const state = await durable(t); let steers = 0, queued = 0;
     const f = rpcFor({ snapshots: [{ runtime: 'active', status: 'inProgress', id: 'turn-a' }],
-      steer: async params => { steers++; return /** @type {any} */ (outcome)(params); } });
+      steer: async () => { steers++; return outcome(); } });
     const selected = { connect: async () => f.client, execute: async () => { queued++; return ack('unexpected'); } };
     await assert.rejects(consume(sessionFor([request('uncertain-steer')]).session, state.checkpoint, selected),
       { code: 'CODEX_QUEUE_DELIVERY_UNCERTAIN' });
-    const retained = state.checkpoint.read().pending.requests[0];
+    const retained = present(state.checkpoint.read().pending).requests[0];
     assert.equal(retained.status, 'uncertain'); assert.equal(retained.source, 'turn/steer');
     assert.ok(retained.clientUserMessageId); assert.ok(retained.input[0].text);
     await state.reopen();
@@ -371,7 +375,7 @@ test('bounded active-turn churn stops with retained known rejection instead of s
   await assert.rejects(consume(sessionFor([request('churn')]).session, state.checkpoint, {
     connect: async () => f.client, execute: async () => assert.fail('Churn is not permission to enqueue.'),
   }), { code: 'CODEX_QUEUE_REVIEW_REQUIRED' });
-  assert.equal(steers, 2); assert.equal(state.checkpoint.read().pending.requests[0].status, 'steer-rejected');
+  assert.equal(steers, 2); assert.equal(present(state.checkpoint.read().pending).requests[0].status, 'steer-rejected');
 });
 
 test('selected workspace mismatch stops before any mutation and keeps prepared input', async t => {
@@ -379,7 +383,7 @@ test('selected workspace mismatch stops before any mutation and keeps prepared i
   await assert.rejects(consume(sessionFor([request('wrong-workspace')]).session, state.checkpoint, {
     connect: async () => f.client, execute: async () => assert.fail('Wrong workspace must not queue.'),
   }), { code: 'CODEX_QUEUE_THREAD_UNAVAILABLE' });
-  assert.equal(state.checkpoint.read().pending.requests[0].status, 'prepared');
+  assert.equal(present(state.checkpoint.read().pending).requests[0].status, 'prepared');
   assert.ok(!f.calls.some(call => call.method === 'turn/steer'));
 });
 
@@ -521,7 +525,7 @@ test('multi-page bridge preflights request-feed capabilities, names unsupported 
     pages: [unsupportedPage],
     execute: async () => ({ stdout: '--thread --message --resume --remote', stderr: '' }),
     onState: s => allBadStates.push(s),
-  }), (/** @type {any} */ err) => {
+  }), (/** @type {import('./helpers/present.mjs').Thrown} */ err) => {
     assert.equal(err.code, 'CODEX_QUEUE_REQUEST_FEED_MISSING');
     assert.match(err.message, /recovery/);
     assert.match(err.message, /agentFeed/);

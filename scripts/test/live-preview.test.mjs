@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildPreviewDocument, dispatchPreviewRequest } from '../../docs/tutorial/templates/desktop/live-preview.mjs';
+import { fake } from './helpers/fake.mjs';
 
 test('buildPreviewDocument inlines relative VFS scripts/styles and injects the fetch bridge', () => {
   const html = '<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>';
@@ -43,7 +44,7 @@ test('dispatchPreviewRequest routes /api/* to dynamic WASI handlers, serves stat
   };
 
   // Dynamic JS handler
-  const dyn = await dispatchPreviewRequest(fakeOs, { method: 'POST', url: '/api/items?a=1', headers: {}, body: '{"name":"x"}' }, {
+  const dyn = await dispatchPreviewRequest(fake(fakeOs), { method: 'POST', url: '/api/items?a=1', headers: {}, body: '{"name":"x"}' }, {
     appDir: '/shared/app',
     handlerPath: '/shared/app/api.mjs',
   });
@@ -54,7 +55,7 @@ test('dispatchPreviewRequest routes /api/* to dynamic WASI handlers, serves stat
   assert.match(calls[0].cmd, /^js -e /u);
 
   // Dynamic Python handler auto-detected from .py extension
-  const py = await dispatchPreviewRequest(fakeOs, { method: 'GET', url: '/api/ping', headers: {}, body: '' }, {
+  const py = await dispatchPreviewRequest(fake(fakeOs), { method: 'GET', url: '/api/ping', headers: {}, body: '' }, {
     appDir: '/shared/app',
     handlerPath: '/shared/app/api.py',
   });
@@ -62,7 +63,7 @@ test('dispatchPreviewRequest routes /api/* to dynamic WASI handlers, serves stat
   assert.match(calls[1].cmd, /^python3 -c /u);
 
   // Dynamic handler failure -> 500 JSON error
-  const fail = await dispatchPreviewRequest(fakeOs, { method: 'GET', url: '/api/boom', headers: {}, body: '' }, {
+  const fail = await dispatchPreviewRequest(fake(fakeOs), { method: 'GET', url: '/api/boom', headers: {}, body: '' }, {
     appDir: '/shared/app',
     handlerPath: '/shared/app/api.mjs',
   });
@@ -71,18 +72,18 @@ test('dispatchPreviewRequest routes /api/* to dynamic WASI handlers, serves stat
   assert.match(fail.body, /PREVIEW_HANDLER_FAILED/u);
 
   // Static VFS file serving
-  const stat = await dispatchPreviewRequest(fakeOs, { method: 'GET', url: '/data.json' }, { appDir: '/shared/app' });
+  const stat = await dispatchPreviewRequest(fake(fakeOs), { method: 'GET', url: '/data.json' }, { appDir: '/shared/app' });
   assert.equal(stat.status, 200);
   assert.equal(stat.mode, 'static');
   assert.equal(stat.headers['content-type'], 'application/json; charset=utf-8');
   assert.equal(stat.body, '{"v":1}');
 
   // Missing static file -> 404
-  const missing = await dispatchPreviewRequest(fakeOs, { method: 'GET', url: '/nope.js' }, { appDir: '/shared/app' });
+  const missing = await dispatchPreviewRequest(fake(fakeOs), { method: 'GET', url: '/nope.js' }, { appDir: '/shared/app' });
   assert.equal(missing.status, 404);
 
   // Path traversal rejected with 400
-  const traversal = await dispatchPreviewRequest(fakeOs, { method: 'GET', url: '/../etc/passwd' }, { appDir: '/shared/app' });
+  const traversal = await dispatchPreviewRequest(fake(fakeOs), { method: 'GET', url: '/../etc/passwd' }, { appDir: '/shared/app' });
   assert.equal(traversal.status, 400);
 });
 

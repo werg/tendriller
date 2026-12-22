@@ -31,7 +31,7 @@ async function bundle() {
 }
 
 const baseState = phase => ({
-  phase, publicKey: SELF, wrapKey: 'c'.repeat(2368), subject: 'device', mode: 'attested', openRead: false, administrator: phase === 'admitted',
+  phase, publicKey: SELF, wrapKey: 'c'.repeat(2368), subject: 'device', mode: 'attested', access: 'private', administrator: phase === 'admitted',
   canAdmit: phase === 'admitted', canWrite: phase === 'admitted', ownerGrant: { reader: true, writer: true, administrator: true },
   members: phase === 'admitted' ? [{ publicKey: SELF, label: 'This laptop', administrator: true, writer: true, reader: true, self: true, subject: 'device', via: 'creator' }] : [],
   pending: [], invites: [], notices: [], error: null,
@@ -106,7 +106,7 @@ test('phone: a waiting phone is told to open the page on a computer and shows no
 });
 
 test('open pages never show the waiting code', async () => {
-  const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport: { width: 1280, height: 800 }, state: { openRead: true } });
+  const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport: { width: 1280, height: 800 }, state: { access: 'read' } });
   try {
     await page.waitForTimeout(4600);
     assert.equal(await page.locator('.device-link-qr svg').count(), 0);

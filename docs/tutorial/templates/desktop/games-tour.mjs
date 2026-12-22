@@ -5,12 +5,12 @@
 import { registerTourStep } from './tour.mjs';
 
 /** How much input app `app`'s matches on this desktop hold: sealed segments plus open ones. */
-export function simInputs(windows = [], app = 'life') {
+export function simInputs(/** @type {readonly Partial<import('./desktop-store.mjs').DesktopWindow>[]} */ windows = [], app = 'life') {
   let total = 0;
   for (const w of windows) if (w?.appName === app && w.sim) total += w.sim.sealed - w.sim.start + (w.sim.open?.length ?? 0);
   return total;
 }
-export const lifeInputs = windows => simInputs(windows, 'life');
+export const lifeInputs = (/** @type {readonly Partial<import('./desktop-store.mjs').DesktopWindow>[]} */ windows) => simInputs(windows, 'life');
 
 registerTourStep({
   id: 'freedoom', order: 15, title: 'Play a Doom clone',

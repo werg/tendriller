@@ -2,9 +2,29 @@ import {
   TOPICS, MAX_AGE_MS, deviceId, validFix, validReply, validRequest, fresh, connected, observeConnection,
 } from './protocol.mjs';
 
+/** @typedef {import('./protocol.mjs').Sample} Sample */
+/** @typedef {import('./protocol.mjs').Fix} Fix */
+/** @typedef {import('./protocol.mjs').ObservationRequest} ObservationRequest */
+/** @typedef {import('@tendriller/core/contract').RegisteredSensorHandle} RegisteredSensorHandle */
+/** @typedef {{ phase: 'stopped' | 'pending' | 'sharing', sharing: boolean, receiver: 'waiting' | 'accepted' | 'stale' | 'disconnected', error: string | null, sample: Sample | null }} SourceState */
+/** @typedef {SourceState & { request: ObservationRequest | null }} SourceSnapshot */
+/**
+ * @typedef {object} SourceOptions
+ * @property {import('./protocol.mjs').ObservationSession} session
+ * @property {Pick<Window['tendril'], 'on' | 'sensors' | 'capabilities'>} runtime
+ * @property {string} nativeDeviceId
+ * @property {(state: SourceSnapshot) => unknown} [onState]
+ * @property {number} [coalesceMs]
+ * @property {() => number} [now]
+ * @property {Pick<Navigator, 'geolocation'>} [navigator]
+ * @property {Document} [document]
+ * @property {Pick<Window, 'addEventListener' | 'removeEventListener'>} [window]
+ */
+/** One capture run. @typedef {{ handle: RegisteredSensorHandle, queued: Fix | null, watch: number | undefined, producer: ReturnType<typeof setInterval> | undefined, timer: ReturnType<typeof setTimeout> | null, sending: boolean, inFlight: Promise<unknown> | null, lastSendAt: number, streamId: string, sequence: number, requestId: string | null }} Run */
+
 /**
  * Standard APIs plus cooperative lifecycle; remote requests only display a prompt.
- * @param {{ session?: any, runtime?: any, nativeDeviceId?: any, onState?: (...args: any[]) => any, coalesceMs?: number, now?: any, navigator?: any, document?: Document, window?: any }} options
+ * @param {SourceOptions} options
  */
 export function createObservationSource({
   session, runtime, nativeDeviceId, onState = () => {},
@@ -18,9 +38,12 @@ export function createObservationSource({
   const lifetime = AbortSignal.any([owner.signal, session.signal]);
   lifetime.throwIfAborted();
 
-  let run = null, closed = false, request = null, latestAccepted = null;
-  let state = { phase: 'stopped', sharing: false, receiver: 'waiting', error: null, sample: null };
-  const sent = new Map();
+  /** @type {Run | null} */ let run = null;
+  /** @type {ObservationRequest | null} */ let request = null;
+  /** @type {Sample | null} */ let latestAccepted = null;
+  let closed = false;
+  /** @type {SourceState} */ let state = { phase: 'stopped', sharing: false, receiver: 'waiting', error: null, sample: null };
+  /** @type {Map<string, Sample>} */ const sent = new Map();
 
   const snapshot = () => structuredClone({ ...state, request });
   const notify = () => { if (!closed) onState(snapshot()); };
@@ -65,7 +88,7 @@ export function createObservationSource({
 
         // Sent to this device alone (`to`); the payload names its recipient too
         const value = envelope.payload;
-        if (value?.recipient !== session.identity.publicKey) continue;
+        if (/** @type {{ recipient?: unknown } | null | undefined} */ (value)?.recipient !== session.identity.publicKey) continue;
 
         if (envelope.topic === TOPICS.request) {
           if (validRequest(value, now())) {
@@ -104,7 +127,7 @@ export function createObservationSource({
       if (!lifetime.aborted) {
         stop();
         state.receiver = 'disconnected';
-        state.error = error.message;
+        state.error = /** @type {Error} */ (error).message;
         notify();
         throw error;
       }
@@ -142,7 +165,7 @@ export function createObservationSource({
       request = null;
       notify();
     },
-    start(event, source = 'simulated') {
+    start(/** @type {{ readonly isTrusted?: boolean } | null | undefined} */ event, source = 'simulated') {
       lifetime.throwIfAborted();
       if (closed || event?.isTrusted !== true) {
         throw Error('Start sharing from a deliberate local button or keyboard action.');
@@ -157,11 +180,12 @@ export function createObservationSource({
       sent.clear();
       latestAccepted = null;
 
+      /** @type {Run} */
       const current = {
-        handle: null,
+        handle: /** @type {RegisteredSensorHandle} */ (/** @type {unknown} */ (null)), // set by `register` below
         queued: null,
         watch: undefined,
-        producer: null,
+        producer: undefined,
         timer: null,
         sending: false,
         inFlight: null,
@@ -178,7 +202,7 @@ export function createObservationSource({
         state: 'pending',
         stop() {
           clearInterval(current.producer);
-          clearTimeout(current.timer);
+          clearTimeout(current.timer ?? undefined);
           current.timer = null;
           if (current.watch !== undefined) navigator.geolocation.clearWatch(current.watch);
           current.queued = null;
@@ -245,7 +269,7 @@ export function createObservationSource({
           requestId: current.requestId,
           fix,
         };
-        if (sent.size >= 16) sent.delete(sent.keys().next().value);
+        if (sent.size >= 16) sent.delete(/** @type {string} */ (sent.keys().next().value));
         sent.set(`${sample.streamId}/${sample.sequence}`, sample);
         current.sending = true;
         current.lastSendAt = now();
@@ -258,7 +282,7 @@ export function createObservationSource({
           await current.inFlight;
         } catch (error) {
           if (!current.handle.signal.aborted && run === current) {
-            state.error = error.message;
+            state.error = /** @type {Error} */ (error).message;
             state.receiver = 'disconnected';
             notify();
           }
@@ -269,7 +293,7 @@ export function createObservationSource({
         }
       };
 
-      const capture = fix => {
+      const capture = (/** @type {Fix} */ fix) => {
         if (current.handle.signal.aborted || run !== current) return;
         if (!validFix(fix) || !fresh(fix, now())) {
           state.error = 'Ignoring an inaccurate, invalid, or stale fix.';
@@ -287,7 +311,7 @@ export function createObservationSource({
       if (source === 'simulated') {
         let index = 0;
         const sample = () => capture({
-          source,
+          source: 'simulated',
           sampledAtMs: now(),
           latitude: 52.52 + (++index % 100) / 100_000,
           longitude: 13.405,
@@ -299,7 +323,7 @@ export function createObservationSource({
         try {
           const watch = navigator.geolocation.watchPosition(
             position => capture({
-              source,
+              source: 'location',
               sampledAtMs: Math.round(position.timestamp),
               latitude: position.coords.latitude,
               longitude: position.coords.longitude,
@@ -315,7 +339,7 @@ export function createObservationSource({
           current.watch = watch;
           if (current.handle.signal.aborted) navigator.geolocation.clearWatch(watch);
         } catch (error) {
-          state.error = error.message;
+          state.error = /** @type {Error} */ (error).message;
           current.handle.unregister();
           throw error;
         }

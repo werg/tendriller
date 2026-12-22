@@ -5,6 +5,8 @@ import { keyLabel } from './desktop-keys.mjs';
 /** What the full-screen button says where a page cannot go full screen (iPhone Safari). */
 export const FULLSCREEN_UNAVAILABLE = 'This browser shows only videos full screen. On an iPhone, Share → Add to Home Screen opens the Desktop without Safari\'s bars.';
 
+/** One row of the command palette. @typedef {{ cat: string, icon?: string, label: string, hint: string, run: () => unknown, keepWelcome?: boolean }} PaletteItem */
+
 /** @param {string} id @returns {PageElement} */
 const $ = id => /** @type {PageElement} */ (document.getElementById(id));
 
@@ -14,7 +16,27 @@ export function closeDesktopDock() {
 }
 
 /**
- * @param {{ getOs?: any, launchProcApp?: any, launchDemoWorkspace?: any, openLocalWorkspaceApp?: any, openFileInWorkspace?: any, focusAnyWindow?: any, reportError?: (...args: any[]) => any, openConnectAgent?: (...args: any[]) => any, openTerminal?: any, openPrivately?: (...args: any[]) => any, openCustomize?: any, openSharedRooms?: any, toggleTheme?: any, showDesktop?: any, commands?: (...args: any[]) => any, setTour?: any, getWindows?: any, onFullscreenToggle?: (...args: any[]) => any, toggleLayout?: any, toggleFollow?: any }} options
+ * @param {object} options
+ * @param {() => import('./page.mjs').DesktopOs | undefined} options.getOs
+ * @param {(name: string, options: Parameters<import('./page.mjs').DesktopContext['startProcApp']>[1]) => unknown} options.launchProcApp
+ * @param {() => unknown} options.launchDemoWorkspace
+ * @param {(id: string, title: string, kind: string) => unknown} options.openLocalWorkspaceApp
+ * @param {(path: string) => unknown} options.openFileInWorkspace
+ * @param {(win: import('./desktop-store.mjs').DesktopWindow) => unknown} options.focusAnyWindow
+ * @param {(error: unknown) => void} [options.reportError]
+ * @param {() => unknown} [options.openConnectAgent]
+ * @param {(options: { forceNew: boolean }) => Promise<unknown>} options.openTerminal
+ * @param {(button: HTMLElement) => (() => unknown) | null} [options.openPrivately]
+ * @param {(() => unknown) | null} [options.openCustomize]
+ * @param {(() => unknown) | null} [options.openSharedRooms]
+ * @param {(() => unknown) | null} [options.toggleTheme]
+ * @param {(() => unknown) | null} [options.showDesktop]
+ * @param {() => (PaletteItem | null | undefined)[]} [options.commands]
+ * @param {(on: boolean) => unknown} options.setTour
+ * @param {() => import('./desktop-store.mjs').DesktopWindow[]} options.getWindows
+ * @param {(on: boolean) => unknown} [options.onFullscreenToggle]
+ * @param {() => unknown} [options.toggleLayout]
+ * @param {() => unknown} [options.toggleFollow]
  */
 export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
   openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, reportError = () => {},
@@ -35,7 +57,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     closeDesktopDock();
     openLocalWorkspaceApp('local-forks-gallery', 'Remix Workspace', 'forks-gallery');
   };
-  if (typeof window !== 'undefined') window.__tendrilOpenForks = () => $('open-forks')?.click();
+  if (typeof window !== 'undefined') /** @type {Window & { __tendrilOpenForks?: () => void }} */ (window).__tendrilOpenForks = () => $('open-forks')?.click();
   if ($('open-forks')) $('open-forks').onclick = openForksGallery;
   if ($('open-connect-agent')) $('open-connect-agent').onclick = () => openConnectAgent();
   if ($('open-connect-agent-side')) $('open-connect-agent-side').onclick = () => openConnectAgent();
@@ -46,11 +68,11 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     const open = $('sidebar').classList.toggle('dock-open');
     $('dock-toggle').setAttribute('aria-expanded', String(open));
   };
-  function updateConfiguration(configuration) {
+  function updateConfiguration(/** @type {{ page_url?: string } | null | undefined} */ configuration) {
     if (!configuration?.page_url || !$('open-forks')) return;
     fetch(new URL('_tendril/forks', configuration.page_url), { credentials: 'same-origin', cache: 'no-store' })
       .then(r => (r.ok ? r.json() : null))
-      .then(data => {
+      .then((/** @type {{ forks?: unknown } | null} */ data) => {
         const n = Array.isArray(data?.forks) ? data.forks.length : 0;
         const forksBtn = $('open-forks');
         if (n > 0 && forksBtn) {
@@ -65,7 +87,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     setTour(false);
     openLocalWorkspaceApp('local-procs', 'Process Manager', 'procs');
   };
-  $('follow-toggle').onclick = toggleFollow;
+  $('follow-toggle').onclick = toggleFollow ?? null;
   // The page already fills the window; full screen hides the browser too.
   document.addEventListener('fullscreenchange', () => {
     const on = Boolean(document.fullscreenElement);
@@ -112,8 +134,9 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
 
   // --- Quick Command Palette (Ctrl+K / Cmd+K) & Ctrl/Cmd+1..9 window switcher ---
   const paletteEl = $('cmd-palette');
-  const paletteInput = $('palette-input');
+  const paletteInput = /** @type {HTMLInputElement} */ ($('palette-input'));
   const paletteList = $('palette-list');
+  /** @type {PaletteItem[]} */
   let paletteItems = [];
   let paletteIdx = 0;
 
@@ -122,7 +145,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
   function buildStaticPaletteItems() {
     const launchers = [...document.querySelectorAll('#sidebar .dock-grid > button[id^="open-"]')]
       .filter(button => !button.hidden && !button.disabled);
-    const appItem = button => ({
+    const appItem = (/** @type {PageElement} */ button) => /** @type {PaletteItem} */ ({
       cat: 'App',
       icon: button.querySelector('.app-icon')?.dataset?.icon || 'app',
       label: button.querySelector('.app-name')?.textContent?.trim() || button.textContent.trim(),
@@ -140,7 +163,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     if (openCustomize) items.push({ cat: 'Action', icon: 'palette', label: 'Customize OS · Wallpaper, Theme & Name', hint: 'Appearance', run: () => openCustomize() });
     if (toggleTheme) items.push({ cat: 'Action', icon: 'palette', label: 'Toggle Dark / Light Theme', hint: 'Theme', run: () => toggleTheme() });
     // What the status bar keeps in popovers (session, agent, trust, time travel) is one search away here.
-    try { items.push(...commands().filter(Boolean)); } catch (error) { reportError(error); }
+    try { items.push(.../** @type {PaletteItem[]} */ (commands().filter(Boolean))); } catch (error) { reportError(error); }
     if (allWins.length > 0 && showDesktop) items.push({ cat: 'Action', icon: 'home', label: 'Show Desktop (Minimize all windows)', hint: 'Windows', run: () => showDesktop() });
     if (allWins.length > 1 && toggleLayout) items.push({ cat: 'Action', icon: 'app', label: 'Switch Side-by-Side / Focus Layout', hint: 'Layout', run: () => toggleLayout() });
     // Small screens hide the full-screen button in the status bar; it stays one search away here.
@@ -205,8 +228,9 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     selected?.scrollIntoView?.({ block: 'nearest' });
   }
   // Where focus goes back to when the palette closes: what had it when it opened
+  /** @type {Element | null} */
   let paletteReturn = null;
-  const shown = node => node?.isConnected && node !== document.body && node.getClientRects().length > 0 && !node.closest('[inert], [hidden]');
+  const shown = (/** @type {Element | null} */ node) => node?.isConnected && node !== document.body && node.getClientRects().length > 0 && !node.closest('[inert], [hidden]');
 
   function openPalette() {
     const seq = ++paletteSeq;
@@ -223,6 +247,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     if (!os) return;
     void os.tree('/shared').walk(3).then(files => {
       if (seq !== paletteSeq || paletteEl.hidden) return;
+      /** @type {PaletteItem[]} */
       const fileItems = [];
       for (const f of files) {
         if (f.kind === 'file') {
@@ -242,7 +267,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     // Back to what had focus (a terminal, a window), else the Search button, else Apps (Search hides on a phone)
     const back = [paletteReturn, $('open-palette'), $('dock-toggle')].find(shown);
     paletteReturn = null;
-    back?.focus({ preventScroll: true });
+    /** @type {HTMLElement | undefined} */ (back)?.focus({ preventScroll: true });
   }
 
   $('open-palette').onclick = () => void openPalette();

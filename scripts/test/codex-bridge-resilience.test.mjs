@@ -20,6 +20,8 @@ import {
 import { feedQuery } from './helpers/feed-view.mjs';
 import { presenceNetwork } from './presence-fixture.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+import { present } from './helpers/present.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
 const deviceId = '11'.repeat(1952);
@@ -78,6 +80,7 @@ function createMockSignalPair(agentPublicKey = deviceId) {
           const frame = { topic, payload, authorId: side === 'native' ? agentPublicKey : '99'.repeat(1952), sentAtMs: Date.now() };
           ring[other].push(frame);
           for (const listener of subs[other]) listener(frame);
+          return { seq: ring[other].length };
         },
         async *subscribe({ topics, signal }) {
           const combined = AbortSignal.any([stop.signal, signal].filter(Boolean));
@@ -110,6 +113,12 @@ function createMockSignalPair(agentPublicKey = deviceId) {
 
   return { native: makeSide('native'), browser: makeSide('browser') };
 }
+
+/** @typedef {import('@tendriller/kit/helpers/agent-requests').AgentMessage} AgentMessage */
+/** A partial session: the probe reads its signals, presence, members and status only. @param {unknown} fake */
+const bridgeSession = fake => /** @type {import('../../docs/tutorial/consumers/codex-queue.mjs').BridgeSession} */ (fake);
+/** A consumer checkpoint's saved value, as these tests read it. @param {{ read(): unknown }} checkpoint */
+const saved = checkpoint => /** @type {{ pending?: { requests: { status: string }[] } | null }} */ (checkpoint.read());
 
 const waitUntil = async (fn, timeoutMs = 2_000) => {
   const deadline = Date.now() + timeoutMs;
@@ -146,7 +155,7 @@ test('#145 recovers stale locks after reboot, dead process, and reused PID while
   });
   assert.equal(recovered.length, 1);
   assert.equal(recovered[0].reason, 'reboot');
-  assert.ok(afterReboot.read().pending, 'checkpoint contents must be preserved intact across stale-lock recovery');
+  assert.ok(saved(afterReboot).pending, 'checkpoint contents must be preserved intact across stale-lock recovery');
 
   // 2. Live contender on the SAME boot, SAME PID+startTime must fail closed with AGENT_CONSUMER_LOCKED.
   await assert.rejects(openConsumerCheckpoint(path, {
@@ -490,8 +499,8 @@ test('#149 one conversation liveness probe covers multiple pages, tracks active/
   const liveness = createCodexConversationLiveness({
     ...baseOptions,
     sessions: [
-      { page: { id: 'page-a', slug: 'notes' }, session: pageA.native },
-      { page: { id: 'page-b', slug: 'inventory' }, session: pageB.native },
+      { page: { id: 'page-a', slug: 'notes' }, session: bridgeSession(pageA.native) },
+      { page: { id: 'page-b', slug: 'inventory' }, session: bridgeSession(pageB.native) },
     ],
     handle: 'atlas',
     isPrimary: true,
@@ -513,8 +522,8 @@ test('#149 one conversation liveness probe covers multiple pages, tracks active/
   await waitUntil(() => watcherA.snapshot()[deviceId]?.state === 'busy' && watcherB.snapshot()[deviceId]?.state === 'busy');
 
   // 3. Queued user request not yet read stays 'delivered' (liveness never infers seen/answered!)
-  const userMsg = { author, operationId: 'user-q-1', channel: 'chat', to: [], text: 'Are you there?' };
-  assert.equal(messageDelivery(userMsg, { messages: [userMsg], activity: [], receipts: {} }), 'delivered');
+  const userMsg = { author, operationId: 'user-q-1', channel: /** @type {const} */ ('chat'), to: [], text: 'Are you there?' };
+  assert.equal(messageDelivery(userMsg, { messages: /** @type {AgentMessage[]} partial rows */ (fake([userMsg])), activity: [], receipts: {} }), 'delivered');
 
   // 4. Resumed turn finishes -> back to online (listening)
   currentMode = { runtime: 'idle', status: 'completed', id: 'turn-2', fail: false };
@@ -543,7 +552,7 @@ test('#150 supports parent --thread-cwd for subdirectory app workspace (active s
   const parentDir = '/workspace/agent';
   const subWorkspace = '/workspace/agent/v2';
 
-  const makeRpc = (/** @type {any} */ { threadCwd = parentDir, snapshots = [{ runtime: 'idle', status: 'completed', id: 'turn-1' }], steer } = {}) => {
+  const makeRpc = (/** @type {{ threadCwd?: string, snapshots?: { runtime: string, status: string, id: string }[], steer?: (params: { expectedTurnId: string }) => unknown }} */ { threadCwd = parentDir, snapshots = [{ runtime: 'idle', status: 'completed', id: 'turn-1' }], steer } = {}) => {
     let idx = -1;
     return {
       async request(method, params) {
@@ -669,14 +678,14 @@ test('#150 supports parent --thread-cwd for subdirectory app workspace (active s
   await assert.rejects(consumeCodexRequests({
     ...baseOptions,
     cwd: subWorkspace,
-    page: { id: 'page-mig', slug: 'notes', roster: async () => ({ primary_agent_id: null, is_primary: false, agents: [] }) },
+    page: { id: 'page-mig', slug: 'notes' },
     session: makePageSession([reqMig]),
     checkpoint: cpBefore,
     roster: async () => ({ primary_agent_id: null, is_primary: false, agents: [] }),
     connect: async () => makeRpc({ threadCwd: parentDir }), // Fails with CODEX_QUEUE_THREAD_UNAVAILABLE before delivery!
     execute: async () => { throw Error('must not queue'); },
   }), { code: 'CODEX_QUEUE_THREAD_UNAVAILABLE' });
-  assert.equal(cpBefore.read().pending.requests[0].status, 'prepared', 'request stays safely prepared');
+  assert.equal(present(saved(cpBefore).pending).requests[0].status, 'prepared', 'request stays safely prepared');
   await cpBefore.close();
 
   // Reopen with --thread-cwd added and the manual reply present in agentFeed -> recognized as answered, zero redelivery!
@@ -693,7 +702,7 @@ test('#150 supports parent --thread-cwd for subdirectory app workspace (active s
       ...baseOptions,
       cwd: subWorkspace,
       threadCwd: parentDir,
-      page: { id: 'page-mig', slug: 'notes', roster: async () => ({ primary_agent_id: null, is_primary: false, agents: [] }) },
+      page: { id: 'page-mig', slug: 'notes' },
       session: doneSession,
       checkpoint: cpAfter,
       roster: async () => ({ primary_agent_id: null, is_primary: false, agents: [] }),
@@ -702,7 +711,7 @@ test('#150 supports parent --thread-cwd for subdirectory app workspace (active s
       execute: async () => { deliveredAfter++; return ack('never'); },
     }), /AGENT_CONSUMER_STREAM_ENDED/);
     assert.equal(deliveredAfter, 0, 'answered retained request must not be redelivered');
-    assert.equal(cpAfter.read().pending, null);
+    assert.equal(saved(cpAfter).pending, null);
   } finally {
     await cpAfter.close();
   }
@@ -720,7 +729,7 @@ test('#163 presence claims idle wake only after a notice queued to the idle thre
   let evidence = idleWakeEvidence(cp);
   let mode = { runtime: 'active', status: 'inProgress', id: 'turn-1' };
   const liveness = createCodexConversationLiveness({ ...baseOptions, idleWake: evidence, probeIntervalMs: 60_000,
-    sessions: [{ page: { id: 'page-a', slug: 'notes' }, session: page.native }],
+    sessions: [{ page: { id: 'page-a', slug: 'notes' }, session: bridgeSession(page.native) }],
     connect: async () => rpcFor({ snapshots: [mode] }).client });
   t.after(() => liveness.close());
   // Active-turn steering availability is not idle-wake evidence.

@@ -3,34 +3,47 @@
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const cancelled = () => new DOMException('Camera input cancelled.', 'AbortError');
 
-function fromGesture(event) {
+function fromGesture(/** @type {{ readonly isTrusted?: boolean } | null | undefined} */ event) {
   if (event?.isTrusted !== true) throw Error('Start the camera from a deliberate button or keyboard action.');
 }
+/**
+ * @template T
+ * @param {T | PromiseLike<T>} task
+ * @param {AbortSignal} signal
+ * @returns {Promise<T>}
+ */
 function abortable(task, signal) {
   return new Promise((resolve, reject) => {
-    const finish = (callback, value) => { signal.removeEventListener('abort', abort); callback(value); };
+    const finish = /** @type {<V>(callback: (value: V) => void, value: V) => void} */ ((callback, value) => { signal.removeEventListener('abort', abort); callback(value); });
     const abort = () => finish(reject, signal.reason ?? cancelled());
     signal.addEventListener('abort', abort, { once: true });
     Promise.resolve(task).then(value => finish(resolve, value), error => finish(reject, error));
     if (signal.aborted) abort();
   });
 }
-function stopTracks(stream) { for (const track of stream?.getTracks() ?? []) track.stop(); }
+function stopTracks(/** @type {MediaStream | null | undefined} */ stream) { for (const track of stream?.getTracks() ?? []) track.stop(); }
+
+/** @typedef {'idle' | 'requesting' | 'preview' | 'capturing' | 'error' | 'closed'} CameraPhase */
+/** @typedef {{ phase: CameraPhase, error: string | null, sensors: { active: import('@tendriller/core/contract').SensorKind[], pending: import('@tendriller/core/contract').SensorKind[] } }} CameraSnapshot */
 
 /**
  * Bind start(event) to a trusted DOM action. capture() returns an unsubmitted
  * Blob; the caller supplies its previously captured task context to review.
  * useFile(file) supplies the same candidate path without opening a camera.
- * @param {{ runtime?: any, video?: any, onStatus?: (...args: any[]) => any, maxBytes?: number }} options
+ * @param {{ runtime: Window['tendril'], video: HTMLVideoElement, onStatus?: (snapshot: CameraSnapshot) => unknown, maxBytes?: number }} options
  */
 export function createCameraController({ runtime, video, onStatus = () => {}, maxBytes = 8 * 1024 * 1024 }) {
   if (!runtime?.sensors || typeof runtime.on !== 'function') throw Error('Install the Tendriller runtime before camera controls.');
   if (!video || typeof video.play !== 'function') throw Error('Supply the authored preview video element.');
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 128 * 1024 * 1024) throw Error('Invalid evidence byte limit.');
-  let phase = 'idle', error = null, stream = null, controller = null, generation = 0, disposed = false;
-  let endedListeners = [];
+  let phase = /** @type {CameraPhase} */ ('idle'), generation = 0, disposed = false;
+  /** @type {string | null} */ let error = null;
+  /** @type {MediaStream | null} */ let stream = null;
+  /** @type {AbortController | null} */ let controller = null;
+  /** @type {[MediaStreamTrack, () => void][]} */ let endedListeners = [];
   video.muted = true; video.playsInline = true;
 
+  /** @returns {CameraSnapshot} */
   const snapshot = () => {
     const sensors = runtime.sensors.status();
     return { phase, error, sensors: { active: [...sensors.active], pending: [...sensors.pending] } };
@@ -64,7 +77,7 @@ export function createCameraController({ runtime, video, onStatus = () => {}, ma
 
   return {
     snapshot,
-    async start(event) {
+    async start(/** @type {{ readonly isTrusted?: boolean }} */ event) {
       usable(); fromGesture(event);
       if (!navigator.mediaDevices?.getUserMedia) throw Error('Camera access is unavailable. Choose an image file instead.');
       stop();
@@ -90,7 +103,8 @@ export function createCameraController({ runtime, video, onStatus = () => {}, ma
         await abortable(video.play(), owner.signal);
         owner.signal.throwIfAborted();
         phase = 'preview'; notify();
-      } catch (failure) {
+      } catch (cause) {
+        const failure = /** @type {Error} */ (cause);
         if (!disposed && current === generation) {
           release(); phase = failure.name === 'AbortError' ? 'idle' : 'error'; error = failure.name === 'AbortError' ? null : failure.message; notify();
         }
@@ -112,9 +126,9 @@ export function createCameraController({ runtime, video, onStatus = () => {}, ma
       // The preview frame is now independent of the live camera. Stop tracks
       // before the asynchronous encoder and keep the original review context.
       release(); phase = 'capturing'; notify();
-      let timer;
+      /** @type {ReturnType<typeof setTimeout> | undefined} */ let timer;
       try {
-        const encoding = new Promise((resolve, reject) => {
+        const encoding = new Promise(/** @param {(blob: Blob) => void} resolve */ (resolve, reject) => {
           timer = setTimeout(() => reject(Error('Frame encoding timed out. Choose a file or try again.')), 10_000);
           canvas.toBlob(blob => blob ? resolve(blob) : reject(Error('The camera frame could not be encoded.')), type, quality);
         });
@@ -124,12 +138,13 @@ export function createCameraController({ runtime, video, onStatus = () => {}, ma
         if (!IMAGE_TYPES.has(blob.type)) throw Error('The browser produced an unsupported image type.');
         phase = 'idle'; notify();
         return blob;
-      } catch (failure) {
+      } catch (cause) {
+        const failure = /** @type {Error} */ (cause);
         if (!disposed && current === generation) { phase = failure.name === 'AbortError' ? 'idle' : 'error'; error = failure.name === 'AbortError' ? null : failure.message; notify(); }
         throw failure;
       } finally { clearTimeout(timer); canvas.width = canvas.height = 0; }
     },
-    useFile(file) {
+    useFile(/** @type {unknown} */ file) {
       usable();
       if (!(file instanceof Blob) || !IMAGE_TYPES.has(file.type) || !file.size || file.size > maxBytes) throw Error('Choose a JPEG, PNG or WebP image within the evidence byte limit.');
       stop();

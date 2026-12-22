@@ -65,10 +65,12 @@ const LIGHT_XTERM_THEME = {
   brightWhite: '#0f172a',
 };
 
+/** @param {Document | null | undefined} doc */
 function isLightMode(doc) {
   return doc?.documentElement?.dataset?.theme === 'light';
 }
 
+/** @param {Document | null | undefined} doc */
 function ensureXtermStyles(doc) {
   if (!doc?.head || doc.getElementById(XTERM_STYLE_ID)) return;
   const style = doc.createElement('style');
@@ -92,14 +94,64 @@ function ensureXtermStyles(doc) {
 
 const ANSI_STRIP_RE = /\x1b\[[0-9;?]*[A-Za-z]/gu;
 
+/** @param {string | null | undefined} text */
 function stripAnsi(text) {
   return String(text ?? '').replace(ANSI_STRIP_RE, '');
 }
 
+/** A line of the terminal's buffer. @typedef {{ translateToString(trimRight?: boolean): string }} TerminalLine */
+/**
+ * The part of the xterm terminal behind a widget that callers use. The kit bundles xterm, so its
+ * types are not named here.
+ * @typedef {object} TerminalSurface
+ * @property {number} cols
+ * @property {number} rows
+ * @property {(data: string, callback?: () => void) => void} write
+ * @property {(data: string, wasUserInput?: boolean) => void} input
+ * @property {() => void} focus
+ * @property {{ readonly active: { readonly type: 'normal' | 'alternate', readonly baseY: number, readonly viewportY: number, readonly cursorX: number, readonly cursorY: number, getLine(y: number): TerminalLine | undefined } }} buffer
+ * @property {{ readonly applicationCursorKeysMode: boolean }} modes
+ */
+/** @typedef {{ cols: number, rows: number }} TerminalSize */
+/**
+ * A mounted terminal.
+ * @typedef {object} TerminalWidget
+ * @property {HTMLDivElement} el
+ * @property {TerminalSurface} terminal
+ * @property {(block?: { command?: string | null, text?: string | null, error?: boolean, meta?: string, promptLabel?: string | null }) => void} appendBlock
+ * @property {(text: string | null | undefined, options?: { force?: boolean, historical?: boolean }) => void} setAnsiText
+ * @property {(data: string | null | undefined) => boolean} predictRawInput
+ * @property {(data: string) => void} feedbackRawInput
+ * @property {() => void} clear
+ * @property {(command: string) => Promise<void>} runCommand
+ * @property {() => void} focus
+ * @property {() => void} fit
+ * @property {() => TerminalSize} getSize
+ * @property {() => string} getPlainText
+ * @property {() => void} destroy
+ */
+
 /**
  * Mount a web-only `@xterm/xterm` terminal inside `container`.
- * @param {any} container
- * @param {{ mode?: string, rawKeys?: boolean, historyKey?: any, prompt?: (...args: any[]) => any, onSubmit?: any, onRawData?: any, onComplete?: any, onInterrupt?: any, onResize?: any, onOpenPath?: any, onDropFiles?: any, predictMinCol?: number, predictStyled?: boolean, frameLayout?: string, getSharedGrid?: any, getLineTty?: any }} [options]
+ * @param {Element} container
+ * @param {object} [options]
+ * @param {string} [options.mode] `shell` (default) edits a command line in place, else the program draws.
+ * @param {boolean} [options.rawKeys] Keys go to `onRawData` as typed.
+ * @param {string | null} [options.historyKey] Where the command history is kept (localStorage).
+ * @param {() => string | number} [options.prompt]
+ * @param {(line: string) => unknown} [options.onSubmit]
+ * @param {((data: string) => unknown) | null} [options.onRawData]
+ * @param {((prefix: string) => Promise<string[] | null | undefined>) | null} [options.onComplete]
+ * @param {(() => unknown) | null} [options.onInterrupt]
+ * @param {((size: TerminalSize) => unknown) | null} [options.onResize]
+ * @param {((path: string) => unknown) | null} [options.onOpenPath]
+ * @param {((files: File[]) => unknown) | null} [options.onDropFiles]
+ * @param {number} [options.predictMinCol]
+ * @param {boolean} [options.predictStyled]
+ * @param {string} [options.frameLayout] `grid`, `stream` or `transcript`.
+ * @param {(() => { cols?: number, rows?: number } | null | undefined) | null} [options.getSharedGrid] The program's tty size, which a viewer must not change.
+ * @param {(() => unknown) | null} [options.getLineTty] The guest's line discipline, for local echo.
+ * @returns {TerminalWidget}
  */
 export function createXtermTerminal(container, {
   mode = 'shell',
@@ -177,8 +229,9 @@ export function createXtermTerminal(container, {
   keyEl.className = 'xt-key';
   keyEl.hidden = true;
   if (getLineTty) wrap.append(keyEl);
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
   let keyTimer;
-  const feedbackRawInput = data => {
+  const feedbackRawInput = (/** @type {string} */ data) => {
     if (!getLineTty || !rawKeys) return;
     const label = data === '\x03' ? 'Ctrl+C' : data === '\x04' ? 'Ctrl+D' :
       data === '\r' || data === '\n' ? 'Enter' : '';
@@ -208,6 +261,7 @@ export function createXtermTerminal(container, {
   const syncTheme = () => {
     term.options.theme = isLightMode(doc) ? LIGHT_XTERM_THEME : DARK_XTERM_THEME;
   };
+  /** @type {MutationObserver | null} */
   let themeObserver = null;
   if (typeof MutationObserver !== 'undefined' && doc?.documentElement) {
     themeObserver = new MutationObserver(syncTheme);
@@ -251,6 +305,7 @@ export function createXtermTerminal(container, {
   };
 
   const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+  /** @type {ReturnType<typeof setInterval> | null} */
   let runningTimer = null;
   let runningVisible = false;
   let runningInterrupting = false;
@@ -278,7 +333,7 @@ export function createXtermTerminal(container, {
       : `\r\x1b[2K\x1b[2m${frame} running ${runningLabel}… (Ctrl+C to stop)\x1b[0m`);
   };
 
-  const startRunningLine = cmd => {
+  const startRunningLine = (/** @type {string} */ cmd) => {
     if (!isInlineShell) return;
     clearRunningLine();
     const prog = String(cmd ?? '').trim().split(/\s+/u)[0] || 'command';
@@ -314,7 +369,7 @@ export function createXtermTerminal(container, {
         links.push({
           text: value,
           range: { start: { x: startX, y: lineNumber }, end: { x: endX, y: lineNumber } },
-          activate(_event, linkText) {
+          activate(/** @type {MouseEvent} */ _event, /** @type {string} */ linkText) {
             if (/^https?:\/\//u.test(linkText)) {
               window.open(linkText, '_blank', 'noopener,noreferrer');
             } else if (onOpenPath) {
@@ -328,7 +383,7 @@ export function createXtermTerminal(container, {
     },
   }) : null;
 
-  const insertInlineText = text => {
+  const insertInlineText = (/** @type {string} */ text) => {
     const clean = String(text ?? '').replace(/[\r\n]+/gu, ' ');
     if (!clean) return;
     lineBuf = lineBuf.slice(0, cursor) + clean + lineBuf.slice(cursor);
@@ -353,7 +408,7 @@ export function createXtermTerminal(container, {
   });
   // Capture Ctrl+C while a shell command is running even if focus is on a child element
   // inside the terminal wrapper or before xterm translates the key to `\x03`.
-  const onKeyDown = ev => {
+  const onKeyDown = (/** @type {KeyboardEvent} */ ev) => {
     if (!busy || rawKeys || !onInterrupt) return;
     if (!ev.ctrlKey || ev.shiftKey || ev.metaKey || ev.altKey || ev.key.toLowerCase() !== 'c') return;
     if (term.hasSelection() || String(doc.defaultView?.getSelection?.() ?? '')) return;
@@ -363,7 +418,7 @@ export function createXtermTerminal(container, {
   };
   wrap.addEventListener('keydown', onKeyDown, true);
   // Any paste (keys, the context menu, a phone's Paste) arrives as one event with its text.
-  const onPaste = ev => {
+  const onPaste = (/** @type {ClipboardEvent} */ ev) => {
     const text = ev.clipboardData?.getData('text/plain') ?? '';
     ev.preventDefault();
     ev.stopImmediatePropagation();
@@ -374,13 +429,13 @@ export function createXtermTerminal(container, {
   wrap.addEventListener('paste', onPaste, true);
 
   // Drag-and-drop file upload straight into VFS
-  const onDragOver = ev => {
+  const onDragOver = (/** @type {DragEvent} */ ev) => {
     if (!onDropFiles) return;
     ev.preventDefault();
     wrap.classList.add('xt-drop-active');
   };
   const onDragLeave = () => wrap.classList.remove('xt-drop-active');
-  const onDrop = ev => {
+  const onDrop = (/** @type {DragEvent} */ ev) => {
     if (!onDropFiles) return;
     ev.preventDefault();
     wrap.classList.remove('xt-drop-active');
@@ -391,7 +446,8 @@ export function createXtermTerminal(container, {
   wrap.addEventListener('dragleave', onDragLeave);
   wrap.addEventListener('drop', onDrop);
 
-  let resizeTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let resizeTimer;
   let lastCols = 0;
   let lastRows = 0;
   const doFit = () => {
@@ -406,15 +462,18 @@ export function createXtermTerminal(container, {
       // Cursor addresses belong to the program's tty. A viewer changing
       // pane size must not reflow those bytes or resize another user's tty.
       if (getSharedGrid) {
-        const grid = getSharedGrid();
+        // Both sizes are checked to be integers before use
+        const grid = /** @type {TerminalSize} */ (getSharedGrid());
         if (!Number.isInteger(grid?.cols) || !Number.isInteger(grid.rows) ||
             grid.cols < 2 || grid.rows < 1 || grid.cols > 512 || grid.rows > 512) return;
         if (grid.cols !== prevCols || grid.rows !== prevRows) term.resize(grid.cols, grid.rows);
-        const screen = term.element.querySelector('.xterm-screen');
+        // Open on `host`, the terminal has its element and screen
+        const element = /** @type {HTMLElement} */ (term.element);
+        const screen = /** @type {HTMLElement} */ (element.querySelector('.xterm-screen'));
         const w = screen.offsetWidth, h = screen.offsetHeight;
         if (w && h && host.clientWidth && host.clientHeight) {
           const scale = Math.min(host.clientWidth / w, host.clientHeight / h);
-          Object.assign(term.element.style, {
+          Object.assign(element.style, {
             width: w + 'px', height: h + 'px', transformOrigin:'top left',
             transform:'translateX(' + ((host.clientWidth - w * scale) / 2) + 'px) scale(' + scale + ')',
           });
@@ -448,7 +507,7 @@ export function createXtermTerminal(container, {
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(doFit) : null;
   ro?.observe(host);
 
-  const setPlainFull = text => {
+  const setPlainFull = (/** @type {string} */ text) => {
     plainLog = text;
     const tail = text.length > MAX_SR_CHARS * 2 ? text.slice(-MAX_SR_CHARS * 2) : text;
     plainMirror = stripAnsi(tail);
@@ -458,16 +517,17 @@ export function createXtermTerminal(container, {
 
   // A program on the alternate screen (nano, Pi, less) redraws in place: speak what changed on
   // the rendered screen. Otherwise speak the new output lines.
-  const speakAfterWrite = delta => {
+  const speakAfterWrite = (/** @type {string} */ delta) => {
     const buffer = term.buffer?.active;
     if (buffer?.type === 'alternate') {
+      /** @type {string[]} */
       const rows = [];
       for (let i = 0; i < term.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '');
       sayScreen(rows, buffer.cursorY);
     } else if (delta) sayOutput(delta);
   };
 
-  const appendPlainDelta = (delta, { speak = true } = {}) => {
+  const appendPlainDelta = (/** @type {string} */ delta, { speak = true } = {}) => {
     if (!delta) return;
     plainLog += delta;
     plainMirror += stripAnsi(delta);
@@ -476,9 +536,7 @@ export function createXtermTerminal(container, {
     if (speak) sayOutput(delta);
   };
 
-  /**
-   * @param {{ command?: any, text?: any, error?: boolean, meta?: string, promptLabel?: any }} [options]
-   */
+  /** @type {TerminalWidget['appendBlock']} */
   const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
     clearRunningLine();
     const wasPrompt = promptActive;
@@ -509,7 +567,7 @@ export function createXtermTerminal(container, {
    * synchronously on the xterm buffer BEFORE the Worker Wasm preview resolves, then reconciles
    * atomically via DEC Mode 2026 synchronized output on the next authoritative frame.
    */
-  const predictRawInput = data => {
+  const predictRawInput = (/** @type {string | null | undefined} */ data) => {
     if (!rawKeys || !data || typeof data !== 'string') return false;
     const predicted = predictTerminalInput(predictor,term,data,{getLineTty,predictMinCol});
     if (!predicted) return false;
@@ -522,7 +580,7 @@ export function createXtermTerminal(container, {
    * CSI/SGR escape sequences, preventing wide desktop TTY frames (e.g. Pi Agent's
    * 80-col status bar) from soft-wrapping onto two lines in narrower split/mobile panes.
    */
-  const clipAnsiLine = (line, maxCols) => {
+  const clipAnsiLine = (/** @type {string} */ line, /** @type {number} */ maxCols) => {
     if (!maxCols || maxCols < 1 || !line) return line;
     const escRe = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/gu;
     let out = '';
@@ -571,17 +629,18 @@ export function createXtermTerminal(container, {
   // A transcript frame has a title, single-style message rows, status and
   // a final input line. Project the guest frame locally, including for readers
   // of historical checkpoints. Editors keep their absolute grid coordinates.
-  const fitTranscript = lines => {
+  const fitTranscript = (/** @type {string[]} */ lines) => {
     const {cols, rows} = term;
     if (lines.length < 4 || rows < 2 || cols < 2) return lines;
-    const prompt = lines.at(-1);
+    const prompt = /** @type {string} */ (lines.at(-1)); // four or more
     const cursor = /\x1b\[(\d+);(\d+)H(?=\x1b\[\?25h$)/u.exec(prompt);
     if (!cursor || Number(cursor[1]) !== lines.length) return lines;
     // Reverse video needs actual spaces (erase-to-end ignores inversion).
-    const bar = line => line.replace(/^(\x1b\[[\d;]*m)([^\x1b]*)\x1b\[0m$/u, (_,style,label) =>
+    const bar = (/** @type {string} */ line) => line.replace(/^(\x1b\[[\d;]*m)([^\x1b]*)\x1b\[0m$/u, (_,style,label) =>
       style + label.padEnd(cols) + '\x1b[0m');
     const messages = lines.slice(1,-2);
     while (messages.at(-1) === '') messages.pop();
+    /** @type {string[]} */
     const visible = [];
     for (const row of messages) {
       const match = /^(\x1b\[[\d;]*m)([^\x1b]*)\x1b\[0m$/u.exec(row);
@@ -612,11 +671,11 @@ export function createXtermTerminal(container, {
       input = input.slice(0,start) + Array.from(input.slice(start)).slice(col-cols).join('');
       col = cols;
     }
-    result.push(bar(lines.at(-2)), input + '\x1b[' + rows + ';' + col + 'H\x1b[?25h');
+    result.push(bar(/** @type {string} */ (lines.at(-2))), input + '\x1b[' + rows + ';' + col + 'H\x1b[?25h');
     return result;
   };
 
-  const setAnsiText = (text, { force = false, historical = false } = {}) => {
+  const setAnsiText = (/** @type {string | null | undefined} */ text, { force = false, historical = false } = {}) => {
     const next = String(text ?? '');
     if (next === lastTuiText && !force && !predictor.hasUnreconciledEcho) return;
     // Foreground jobs emit a VT stream. A clear followed by cursor-addressed
@@ -686,7 +745,7 @@ export function createXtermTerminal(container, {
     if (isInlineShell && !busy) redrawInlinePrompt();
   };
 
-  const submitLine = async (rawLine, { echoed = false } = {}) => {
+  const submitLine = async (/** @type {string | null | undefined} */ rawLine, { echoed = false } = {}) => {
     const line = String(rawLine ?? '');
     if (!line.trim() && mode === 'shell') {
       if (isInlineShell) {
@@ -727,7 +786,7 @@ export function createXtermTerminal(container, {
     try {
       await onSubmit?.(line);
     } catch (err) {
-      appendBlock({ command: line, text: err?.message ?? String(err), error: true, meta: 'error' });
+      appendBlock({ command: line, text: /** @type {{ message?: string } | null | undefined} */ (err)?.message ?? String(err), error: true, meta: 'error' });
     } finally {
       clearRunningLine();
       busy = false;
@@ -740,7 +799,7 @@ export function createXtermTerminal(container, {
   const handleTabComplete = async () => {
     if (!onComplete || busy) return;
     const prefix = lineBuf.slice(0, cursor);
-    const items = await onComplete(prefix).catch(() => []);
+    const items = await onComplete(prefix).catch(() => /** @type {string[]} */ ([]));
     if (!items?.length) {
       hintEl.hidden = true;
       return;
@@ -879,7 +938,7 @@ export function createXtermTerminal(container, {
     predictRawInput,
     feedbackRawInput,
     clear,
-    runCommand: cmd => submitLine(cmd, { echoed: false }),
+    runCommand: (/** @type {string} */ cmd) => submitLine(cmd, { echoed: false }),
     focus: () => term.focus(),
     fit: doFit,
     getSize: () => ({ cols: term.cols, rows: term.rows }),

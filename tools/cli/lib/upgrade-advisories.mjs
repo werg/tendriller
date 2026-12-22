@@ -18,7 +18,16 @@ import { instanceOutdated, listInstances, loadTemplate, workspaceRuntime } from 
 import { evaluateBroadcastMatch } from '@tendriller/core/broadcasts';
 import { readReleaseAdvisoryCache, refreshReleaseAdvisories, workspaceReleaseChannel } from './release-channels.mjs';
 
-async function readJsonSafe(filePath) {
+/** @typedef {import('./release-channels.mjs').AdvisoryCache} AdvisoryCache */
+/** @typedef {import('@tendriller/core/broadcasts').ClientVersions} Versions */
+/** A channel advisory's leaf, as far as it is read. `id` is checked first.
+ * @typedef {{ id: string, expiresAtMs?: number, audiences?: import('@tendriller/core/broadcasts').BroadcastAudience[], seq?: unknown, kind?: unknown, severity?: unknown, title?: unknown, summary?: unknown,
+ *   body?: unknown, docsPath?: unknown, action?: unknown, channel?: string, revoked?: unknown }} ChannelItem */
+/** How far the outer shell is behind the host, from `catchup`. @typedef {{ stale?: boolean, reasons?: string[], installedCore?: string | null, hostCore?: string | null, nextAction?: unknown }} Catchup */
+/** What is known of a page's upstream; checked field by field.
+ * @typedef {{ slug?: unknown, url?: unknown, status?: unknown, fastForwardEligible?: unknown, ahead?: unknown, behind?: unknown, nextAction?: string }} UpstreamReport */
+
+async function readJsonSafe(/** @type {string} */ filePath) {
   if (!filePath) return null;
   try {
     return JSON.parse(await readFile(filePath, 'utf8'));
@@ -27,7 +36,7 @@ async function readJsonSafe(filePath) {
   }
 }
 
-async function detectInstalledChronologVersion(workspace, versions) {
+async function detectInstalledChronologVersion(/** @type {{ root?: string } | null | undefined} */ workspace, /** @type {Versions | null | undefined} */ versions) {
   const fromVersions = versions?.chronolog ?? versions?.packages?.['@chronolog/peer-session'] ?? null;
   if (typeof fromVersions === 'string' && fromVersions) return fromVersions;
   if (!workspace?.root) return null;
@@ -37,8 +46,9 @@ async function detectInstalledChronologVersion(workspace, versions) {
 
 /**
  * Read release advisories and their cut separately from the service-signed host feed.
- * @param {any} workspace
- * @param {{ channelAdvisories?: any, refreshChannel?: boolean, versions?: any, fetcher?: any, signal?: AbortSignal, audiences?: any[], now?: any }} [options]
+ * @param {import('./release-channels.mjs').ChannelWorkspace | null | undefined} workspace
+ * @param {{ channelAdvisories?: AdvisoryCache | null, refreshChannel?: boolean, versions?: Versions, fetcher?: typeof fetch, signal?: AbortSignal,
+ *   audiences?: import('@tendriller/core/broadcasts').BroadcastAudience[], now?: number }} [options]
  */
 export async function workspaceReleaseAdvisories(workspace, {
   channelAdvisories, refreshChannel = false, versions, fetcher, signal, audiences = ['agents', 'mcp'], now = Date.now(),
@@ -56,9 +66,9 @@ export async function workspaceReleaseAdvisories(workspace, {
   const authKind = cache?.cut?.authKind;
   const provenance = authKind === 'quorum' ? 'channel-quorum' : authKind === 'observation' ? 'channel-observation' : 'release-channel';
   const all = [];
-  for (const item of Array.isArray(cache?.advisories) ? cache.advisories : []) {
-    if (typeof item?.id !== 'string' || Number.isFinite(item.expiresAtMs) && item.expiresAtMs <= now) continue;
-    const match = evaluateBroadcastMatch({ ...item, audiences: item.audiences ?? ['agents', 'mcp'] }, { audiences, versions, now });
+  for (const item of /** @type {ChannelItem[]} */ (Array.isArray(cache?.advisories) ? cache.advisories : [])) {
+    if (typeof item?.id !== 'string' || Number.isFinite(item.expiresAtMs) && /** @type {number} */ (item.expiresAtMs) <= now) continue;
+    const match = evaluateBroadcastMatch(/** @type {Parameters<typeof evaluateBroadcastMatch>[0]} the fields it matches on */ (/** @type {unknown} */ ({ ...item, audiences: item.audiences ?? ['agents', 'mcp'] })), { audiences, versions, now });
     all.push({
       id: item.id,
       provenance,
@@ -77,12 +87,13 @@ export async function workspaceReleaseAdvisories(workspace, {
       revoked: item.revoked === true,
     });
   }
+  /** @type {{ alias: string, viewName: string, ageMs: number, reason?: string, nextAction: string }[]} */
   const staleChannels = Array.isArray(cache?.staleChannels)
     ? cache.staleChannels.filter(item => typeof item?.alias === 'string').map(item => ({ ...item, nextAction: 'tendril status' }))
     : [];
   const cadence = source?.expectedCadenceMs ?? cache?.source?.expectedCadenceMs;
-  const ageMs = Number.isSafeInteger(cache?.cut?.cutTimeMs) ? Math.max(0, now - cache.cut.cutTimeMs) : 0;
-  if (Number.isFinite(cadence) && ageMs > cadence && staleChannels.length === 0) {
+  const ageMs = Number.isSafeInteger(cache?.cut?.cutTimeMs) ? Math.max(0, now - /** @type {{ cutTimeMs: number }} an integer cut time was found */ (cache?.cut).cutTimeMs) : 0;
+  if (Number.isFinite(cadence) && ageMs > /** @type {number} */ (cadence) && staleChannels.length === 0) {
     staleChannels.push({ alias: 'release', viewName: cache?.source?.viewName ?? 'channel/production', ageMs, nextAction: 'tendril status' });
   }
   return {
@@ -96,7 +107,7 @@ export async function workspaceReleaseAdvisories(workspace, {
   };
 }
 
-async function detectTemplatesBehind(workspace) {
+async function detectTemplatesBehind(/** @type {{ root?: string } | null | undefined} */ workspace) {
   if (!workspace?.root || !existsSync(join(workspace.root, 'pages'))) return [];
   let instances = [];
   try {
@@ -104,7 +115,9 @@ async function detectTemplatesBehind(workspace) {
   } catch {
     return [];
   }
-  const behind = [], runtime = await workspaceRuntime(workspace.root).catch(() => undefined);
+  /** @type {{ slug: string, template: string, from: string | null, to: string | null, nextAction: string }[]} */
+  const behind = [];
+  const runtime = await workspaceRuntime(workspace.root).catch(() => undefined);
   for (const instance of instances) {
     try {
       const template = await loadTemplate(workspace.root, instance.template, {
@@ -126,12 +139,16 @@ async function detectTemplatesBehind(workspace) {
   return behind;
 }
 
+/**
+ * @param {{ root?: string } | null | undefined} workspace
+ * @param {{ checkUpstream?: boolean, upstreamInspections?: unknown, fetcher?: typeof fetch }} [options] inspections already made: a list, or one per slug
+ */
 async function detectUpstreamPages(workspace, { checkUpstream = false, upstreamInspections = null, fetcher = globalThis.fetch } = {}) {
   if (Array.isArray(upstreamInspections)) {
-    return upstreamInspections
+    return /** @type {UpstreamReport[]} */ (upstreamInspections)
       .filter(item => item && typeof item === 'object')
       .map(formatUpstreamEntry)
-      .filter(Boolean);
+      .filter(entry => entry !== null);
   }
   if (!workspace?.root) return [];
   const pagesRoot = join(workspace.root, 'pages');
@@ -147,13 +164,15 @@ async function detectUpstreamPages(workspace, { checkUpstream = false, upstreamI
     return [];
   }
 
-  const inspectionMap = upstreamInspections instanceof Map
+  const inspectionMap = /** @type {Map<string, UpstreamReport> | null} */ (upstreamInspections instanceof Map
     ? upstreamInspections
-    : (upstreamInspections && typeof upstreamInspections === 'object' ? new Map(Object.entries(upstreamInspections)) : null);
+    : (upstreamInspections && typeof upstreamInspections === 'object' ? new Map(Object.entries(upstreamInspections)) : null));
 
   if (!checkUpstream && !inspectionMap) return [];
 
+  /** @type {typeof import('@tendriller/core/upstream').inspectUpstream | null} */
   let inspectUpstreamFn = null;
+  /** @type {typeof import('@tendriller/core/upstream').normalizeUpstreamSpec | null} */
   let normalizeUpstreamSpecFn = null;
   if (checkUpstream) {
     try {
@@ -165,6 +184,7 @@ async function detectUpstreamPages(workspace, { checkUpstream = false, upstreamI
     }
   }
 
+  /** @type {NonNullable<ReturnType<typeof formatUpstreamEntry>>[]} */
   const results = [];
   for (const slug of slugs) {
     const manifest = await readJsonSafe(join(pagesRoot, slug, 'tendril.json'));
@@ -193,7 +213,7 @@ async function detectUpstreamPages(workspace, { checkUpstream = false, upstreamI
   return results;
 }
 
-function formatUpstreamEntry(item) {
+function formatUpstreamEntry(/** @type {UpstreamReport} */ item) {
   const slug = typeof item.slug === 'string' && item.slug ? item.slug : null;
   if (!slug) return null;
   const status = typeof item.status === 'string' ? item.status : 'unknown';
@@ -220,8 +240,9 @@ function formatUpstreamEntry(item) {
 
 /**
  * Collect structured sovereign upgrade advisories for a Tendriller workspace without throwing.
- * @param {any} workspace
- * @param {{ versions?: any, catchup?: any, channelAdvisories?: any, refreshChannel?: boolean, signal?: AbortSignal, checkTemplates?: boolean, checkUpstream?: boolean, upstreamInspections?: any, fetcher?: any }} [options]
+ * @param {import('./workspace.mjs').Workspace} workspace
+ * @param {{ versions?: Versions | null, catchup?: Catchup | null, channelAdvisories?: AdvisoryCache | null, refreshChannel?: boolean, signal?: AbortSignal,
+ *   checkTemplates?: boolean, checkUpstream?: boolean, upstreamInspections?: unknown, fetcher?: typeof fetch }} [options]
  */
 export async function collectUpgradeAdvisories(workspace, {
   versions = null,
@@ -263,7 +284,7 @@ export async function collectUpgradeAdvisories(workspace, {
   );
 
   const actionSet = new Set();
-  const addAction = value => {
+  const addAction = (/** @type {unknown} */ value) => {
     if (typeof value === 'string' && value.trim()) actionSet.add(value.trim());
   };
 
@@ -328,7 +349,7 @@ export async function collectUpgradeAdvisories(workspace, {
 }
 
 /** Format a concise human/agent notice when updates are available (or null when current). */
-export function formatUpgradeAdvisoriesNotice(advisories) {
+export function formatUpgradeAdvisoriesNotice(/** @type {{ hasUpdates?: boolean, summary?: string | null, nextActions?: string[] } | null | undefined} */ advisories) {
   if (!advisories?.hasUpdates) return null;
   const lines = [`Upgrade advisories: ${advisories.summary}`];
   for (const action of advisories.nextActions ?? []) {

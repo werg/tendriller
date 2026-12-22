@@ -13,19 +13,25 @@ function withNavigator(storage, run) {
   });
 }
 
-test('asks the browser to persist storage once it is not yet persisted', () => withNavigator({
-  calls: [], async persisted() { this.calls.push('persisted'); return false; }, async persist() { this.calls.push('persist'); return true; },
-}, async () => {
-  assert.equal(await requestPersistentStorage(), true);
-  assert.deepEqual(/** @type {any} */ (navigator.storage).calls, ['persisted', 'persist']);
-}));
+test('asks the browser to persist storage once it is not yet persisted', () => {
+  const calls = /** @type {string[]} */ ([]);
+  return withNavigator({
+    async persisted() { calls.push('persisted'); return false; }, async persist() { calls.push('persist'); return true; },
+  }, async () => {
+    assert.equal(await requestPersistentStorage(), true);
+    assert.deepEqual(calls, ['persisted', 'persist']);
+  });
+});
 
-test('does not ask again when storage is already persisted', () => withNavigator({
-  calls: [], async persisted() { this.calls.push('persisted'); return true; }, async persist() { this.calls.push('persist'); return true; },
-}, async () => {
-  assert.equal(await requestPersistentStorage(), true);
-  assert.deepEqual(/** @type {any} */ (navigator.storage).calls, ['persisted']);
-}));
+test('does not ask again when storage is already persisted', () => {
+  const calls = /** @type {string[]} */ ([]);
+  return withNavigator({
+    async persisted() { calls.push('persisted'); return true; }, async persist() { calls.push('persist'); return true; },
+  }, async () => {
+    assert.equal(await requestPersistentStorage(), true);
+    assert.deepEqual(calls, ['persisted']);
+  });
+});
 
 test('reports unsupported or refused persistence without throwing', async () => {
   await withNavigator(undefined, async () => assert.equal(await requestPersistentStorage(), null));

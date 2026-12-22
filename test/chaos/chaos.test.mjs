@@ -356,7 +356,7 @@ test('bursts plan distinct tabs with consecutive notes, and shaping is cleared b
     native: burst.native ? { outcome: 'accepted', operationId: 'native' } : null });
   assert.equal(model.notes.notes.length, burst.items.length + (burst.native ? 1 : 0));
   assert.equal(model.counters.note, burst.items.length + (burst.native ? 1 : 0));
-  const shape = /** @type {any} */ (ACTIONS['net.shape']).plan(createRng(9), model);
+  const shape = ACTIONS['net.shape'].plan(createRng(9));
   for (const key of ['latencyMs', 'jitterMs', 'failRate', 'truncateRate', 'routes', 'seed']) assert.ok(key in shape, key);
   applyEntry(model, { name: 'net.shape', params: shape });
   assert.equal(model.shaping, shape.kind);

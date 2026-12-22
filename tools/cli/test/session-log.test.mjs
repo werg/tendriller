@@ -16,6 +16,8 @@ import { connectPageOwner } from '@tendriller/core/native-owner';
 import { runSessionCommand, watchSession } from '../lib/session.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
+/** A worker port, which the log owner protocol takes. @typedef {import('node:worker_threads').MessagePort & import('@chronolog/peer-session/log-service').LogOwnerPort} OwnerPort */
+
 const NOTES = `export default {
   reduce(state, tx) {
     const { command, arguments: args } = tx.payload;
@@ -34,6 +36,12 @@ const definition = defineApplication({
   commands: { add: defineCommand({ description: 'Add a note', input: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, topic: 'notes', command: 'add' }) },
 });
 
+/** What the session commands below answer, the members these tests read: each command has its own.
+ * @typedef {{ id: string, operationId: string, finalized: boolean, commands: { name?: string }[], more: boolean, next: string, complete: boolean,
+ *   identity: { publicKey: string }, outcomes: { outcome: string, reason?: string }[], states: { notes: string[] }, definition: { id: string },
+ *   topics: Record<string, { programHash: string }>, casUri: string, sealed: unknown, members: { principalHex: string, displayName?: string }[],
+ *   fragment: string, format: string, guardians: { threshold: number, contacts: { label: string }[] }, self: { matchCode: string }, requests: unknown[] }} Answer */
+
 async function page(t) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
@@ -46,7 +54,7 @@ async function page(t) {
   assert.equal((await setup.bindTopic({ domain: 'notes', topic: 'notes', module, initialState: [] })).ok, true);
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store, syncIntervalMs: 50 });
   await app.sync();
-  const { port1, port2 } = new MessageChannel();
+  const { port1, port2 } = /** @type {{ port1: OwnerPort, port2: OwnerPort }} */ (new MessageChannel());
   const stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app, { definition }) });
   let session = null;
   t.after(async () => { session?.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
@@ -56,7 +64,7 @@ async function page(t) {
 
 test('describe, commands, queries, events and topics go through the page log', async t => {
   const { owned, owner } = await page(t);
-  const run = (command, args = [], options = {}) => runSessionCommand(owned, command, args, options);
+  const run = (command, args = [], options = {}) => /** @type {Promise<Answer>} */ (runSessionCommand(owned, command, args, options));
   const described = await run('describe');
   assert.equal(described.id, 'notes');
   assert.deepEqual(described.commands.map(c => c.name), ['add']);
@@ -96,7 +104,8 @@ test('event watches follow the history from a cursor and deliver a write before 
   const { owned } = await page(t);
   await runSessionCommand(owned, 'command', ['add', '{"text":"before"}'], { operation: 'w-1', wait: 'finalized' });
   const stop = new AbortController(), seen = [];
-  const watching = watchSession(owned, async value => {
+  const watching = watchSession(owned, async delivery => {
+    const value = /** @type {{ events: { parts: { input: { arguments: { text: string } } }[] }[] }} */ (delivery);
     seen.push(...value.events.map(e => e.parts[0].input.arguments.text));
     if (seen.length === 1) await runSessionCommand(owned, 'command', ['add', '{"text":"after"}'], { operation: 'w-2' });
     if (seen.length === 2) stop.abort();
@@ -109,7 +118,7 @@ test('event watches follow the history from a cursor and deliver a write before 
 
 test('reducers inspect and publish bind topics on the log; seals and members read the authority', async t => {
   const { owned, owner } = await page(t);
-  const run = (command, args = [], options = {}) => runSessionCommand(owned, command, args, options);
+  const run = (command, args = [], options = {}) => /** @type {Promise<Answer>} */ (runSessionCommand(owned, command, args, options));
   const before = await run('reducers', ['inspect']);
   assert.deepEqual(Object.keys(before.topics), ['notes']);
   assert.match(before.topics.notes.programHash, /^[0-9a-f]{64}$/u);
@@ -143,7 +152,7 @@ test('reducers inspect and publish bind topics on the log; seals and members rea
 
 test('admission recovery-* names trusted contacts on the log, lists requests, and clears them', async t => {
   const { owned, app } = await page(t);
-  const run = (command, args = []) => runSessionCommand(owned, command, args, {});
+  const run = (command, args = []) => /** @type {Promise<Answer>} */ (runSessionCommand(owned, command, args, {}));
   const none = await run('admission', ['recovery-status']);
   assert.equal(none.guardians, null);
   assert.match(none.self.matchCode, /^\d{6}$/u);
@@ -152,7 +161,7 @@ test('admission recovery-* names trusted contacts on the log, lists requests, an
   const set = await run('admission', ['recovery-setup', setup]);
   assert.deepEqual([set.guardians.threshold, set.guardians.contacts.map(c => c.label)], [2, ['contact 0', 'contact 1']]);
   assert.equal(app.guardians.threshold, 2);
-  await assert.rejects(run('admission', ['recovery-setup', JSON.stringify({ guardians: [{ publicKey: 'ab', wrapKey: 'cd' }] })]), (/** @type {any} */ error) => error.code === 'RECOVERY_GUARDIAN_INVALID');
+  await assert.rejects(run('admission', ['recovery-setup', JSON.stringify({ guardians: [{ publicKey: 'ab', wrapKey: 'cd' }] })]), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'RECOVERY_GUARDIAN_INVALID');
   await assert.rejects(run('admission', ['recovery-approve']), /publicKey/u);
   assert.deepEqual((await run('admission', ['recovery-status'])).requests, []);
   assert.equal((await run('admission', ['recovery-clear'])).guardians, null);
@@ -161,7 +170,7 @@ test('admission recovery-* names trusted contacts on the log, lists requests, an
 test('commands the page log does not have are unknown commands', async t => {
   const { owned } = await page(t);
   for (const command of ['mount', 'builders', 'derive', 'publish', 'publication-operation', 'publication-history']) {
-    await assert.rejects(runSessionCommand(owned, command, ['x'], {}), (/** @type {any} */ error) => /^Unknown application command/u.test(error.message) && error.code === undefined, command);
+    await assert.rejects(runSessionCommand(owned, command, ['x'], {}), (/** @type {Error & { code?: string, status?: number }} */ error) => /^Unknown application command/u.test(error.message) && error.code === undefined, command);
   }
 });
 

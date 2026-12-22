@@ -9,38 +9,44 @@ import { createEgressGateway } from '@chronolog/wasm-os/http';
 
 const ORIGINS = 'chronolog.http.origins';
 
-/** Origins this browser profile allowed for this page ("Always for this origin"), revocable in Settings. */
+/** @typedef {NonNullable<Parameters<typeof createEgressGateway>[1]>} GatewayOptions */
+/** What a person is asked to release. @typedef {Parameters<NonNullable<GatewayOptions['approve']>>[0]} HttpRelease */
+
+/**
+ * Origins this browser profile allowed for this page ("Always for this origin"), revocable in Settings.
+ * @param {Pick<Storage, 'getItem' | 'setItem'> | null | undefined} storage
+ */
 export function rememberedOrigins(storage) {
-  const read = () => {
+  const read = /** @type {() => Record<string, { grantedAtMs?: number }>} */ (() => {
     try {
       const value = JSON.parse(storage?.getItem(ORIGINS) ?? '{}');
       return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
     } catch { return {}; }
-  };
-  const write = value => { try { storage?.setItem(ORIGINS, JSON.stringify(value)); } catch { /* storage unavailable: ask again */ } };
+  });
+  const write = (/** @type {Record<string, { grantedAtMs?: number }>} */ value) => { try { storage?.setItem(ORIGINS, JSON.stringify(value)); } catch { /* storage unavailable: ask again */ } };
   return Object.freeze({
-    has: origin => Object.hasOwn(read(), origin),
+    has: (/** @type {string} */ origin) => Object.hasOwn(read(), origin),
     list: () => Object.entries(read()).map(([origin, row]) => ({ origin, grantedAtMs: row?.grantedAtMs ?? 0 }))
       .sort((a, b) => a.origin.localeCompare(b.origin)),
-    allow(origin) { write({ ...read(), [origin]: { grantedAtMs: Date.now() } }); },
-    revoke(origin) { const value = read(); delete value[origin]; write(value); },
+    allow(/** @type {string} */ origin) { write({ ...read(), [origin]: { grantedAtMs: Date.now() } }); },
+    revoke(/** @type {string} */ origin) { const value = read(); delete value[origin]; write(value); },
   });
 }
 
-let opened;
+let opened = /** @type {Promise<IDBDatabase> | null | undefined} */ (undefined);
 function journalDb() {
-  opened ??= new Promise((resolve, reject) => {
+  opened ??= /** @type {Promise<IDBDatabase>} */ (new Promise((resolve, reject) => {
     const request = indexedDB.open('chronolog-desktop-http', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('requests');
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(new Error('HTTP request journal is unavailable.'));
-  }).catch(error => { opened = null; throw error; });
+  })).catch(error => { opened = null; throw error; });
   return opened;
 }
 
 /** The dispatch journal in IndexedDB: a reload never sends an interrupted write twice. */
 export const indexedDbHttpJournal = Object.freeze({
-  async get(key) {
+  async get(/** @type {string} */ key) {
     const db = await journalDb();
     return new Promise((resolve, reject) => {
       const read = db.transaction('requests', 'readonly').objectStore('requests').get(key);
@@ -48,14 +54,31 @@ export const indexedDbHttpJournal = Object.freeze({
       read.onerror = () => reject(new Error('HTTP request journal is unavailable.'));
     });
   },
-  async set(key, value) {
+  async set(/** @type {string} */ key, /** @type {unknown} */ value) {
     const db = await journalDb();
-    return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+    return /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
       const tx = db.transaction('requests', 'readwrite', { durability: 'strict' });
       tx.objectStore('requests').put(value, key);
       tx.oncomplete = () => resolve();
       tx.onabort = tx.onerror = () => reject(new Error('HTTP request journal is unavailable.'));
-    });
+    }));
+  },
+  async delete(/** @type {string} */ key) {
+    const db = await journalDb();
+    return /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
+      const tx = db.transaction('requests', 'readwrite', { durability: 'strict' });
+      tx.objectStore('requests').delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () => reject(new Error('HTTP request journal is unavailable.'));
+    }));
+  },
+  async keys() {
+    const db = await journalDb();
+    return /** @type {Promise<string[]>} */ (new Promise((resolve, reject) => {
+      const read = db.transaction('requests', 'readonly').objectStore('requests').getAllKeys();
+      read.onsuccess = () => resolve(read.result.map(String));
+      read.onerror = () => reject(new Error('HTTP request journal is unavailable.'));
+    }));
   },
 });
 
@@ -63,6 +86,20 @@ export const indexedDbHttpJournal = Object.freeze({
  * Start releasing `owner`'s requests from this tab. `prompt({ origin, program, method, url })`
  * asks the person and resolves to 'once', 'origin' or 'denied'; an origin remembered in
  * `origins` is allowed without asking.
+ *
+ * @param {object} options
+ * @param {Parameters<typeof createEgressGateway>[0]} options.session
+ * @param {string} options.owner
+ * @param {(release: HttpRelease) => string | Promise<string>} options.prompt
+ * @param {Pick<ReturnType<typeof rememberedOrigins>, 'has' | 'allow'>} options.origins
+ * @param {GatewayOptions['journal']} [options.journal]
+ * @param {string} [options.procTopic]
+ * @param {string} [options.driveTopic]
+ * @param {string} [options.domain]
+ * @param {GatewayOptions['programOf']} [options.programOf]
+ * @param {GatewayOptions['onError']} [options.onError]
+ * @param {GatewayOptions['onReceipt']} [options.onReceipt]
+ * @param {typeof fetch} [options.fetchFn]
  */
 export function startHttpEgress({
   session, owner, prompt, origins, journal = indexedDbHttpJournal,
@@ -79,7 +116,7 @@ export function startHttpEgress({
       if (origins.has(request.origin)) return 'origin';
       const answer = await prompt(request);
       if (answer === 'origin') origins.allow(request.origin);
-      return answer === 'once' || answer === 'origin' ? answer : 'denied';
+      return answer === 'once' || answer === 'origin' ? answer : /** @type {const} */ ('denied');
     },
   });
   gateway.start();
@@ -90,24 +127,27 @@ export function startHttpEgress({
  * One prompt at a time in `dialog` (a manual popover with `[data-http-program]`,
  * `[data-http-origin]` and buttons `[data-http-answer=once|origin|denied]`).
  * Requests for an origin already answered "always" while queued are not asked again.
- * @param {any} dialog
- * @param {{ origins?: any }} [options]
+ * @param {HTMLElement} dialog
+ * @param {{ origins?: Pick<ReturnType<typeof rememberedOrigins>, 'has'> | null }} [options]
  */
 export function httpPrompter(dialog, { origins } = {}) {
-  const queue = [];
-  let showing = null;
+  /** @typedef {{ request: HttpRelease, resolve: (answer: string) => void }} Asked */
+  const queue = /** @type {Asked[]} */ ([]);
+  let showing = /** @type {Asked | null} */ (null);
+  // The dialog's markup has every element named above
+  const part = (/** @type {string} */ selector) => /** @type {HTMLElement} */ (dialog.querySelector(selector));
   const next = () => {
     if (showing || !queue.length) return;
-    showing = queue.shift();
+    showing = /** @type {Asked} the queue is not empty */ (queue.shift());
     if (origins?.has(showing.request.origin)) { const done = showing; showing = null; done.resolve('origin'); next(); return; }
-    dialog.querySelector('[data-http-program]').textContent = showing.request.program || 'A program';
-    dialog.querySelector('[data-http-origin]').textContent = showing.request.origin;
-    dialog.querySelector('[data-http-method]').textContent = showing.request.method === 'GET' ? '' : ` (${showing.request.method})`;
+    part('[data-http-program]').textContent = showing.request.program || 'A program';
+    part('[data-http-origin]').textContent = showing.request.origin;
+    part('[data-http-method]').textContent = showing.request.method === 'GET' ? '' : ` (${showing.request.method})`;
     dialog.showPopover?.();
-    dialog.querySelector('[data-http-answer="once"]')?.focus();
+    /** @type {HTMLElement | null} */ (dialog.querySelector('[data-http-answer="once"]'))?.focus();
   };
   dialog.addEventListener('click', event => {
-    const answer = event.target.closest?.('[data-http-answer]')?.dataset.httpAnswer;
+    const answer = /** @type {HTMLElement} */ (event.target).closest?.('[data-http-answer]')?.dataset.httpAnswer;
     if (!answer || !showing) return;
     const done = showing;
     showing = null;
@@ -118,7 +158,7 @@ export function httpPrompter(dialog, { origins } = {}) {
   dialog.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !showing) return;
     event.preventDefault();
-    dialog.querySelector('[data-http-answer="denied"]')?.click();
+    /** @type {HTMLElement | null} */ (dialog.querySelector('[data-http-answer="denied"]'))?.click();
   });
-  return request => new Promise(resolve => { queue.push({ request, resolve }); next(); });
+  return (/** @type {HttpRelease} */ request) => /** @type {Promise<string>} */ (new Promise(resolve => { queue.push({ request, resolve }); next(); }));
 }

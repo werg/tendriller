@@ -12,18 +12,25 @@ import { adoptDesign, icon, toast } from '../ui/design.mjs';
 import { pageApiBase } from './page-api.mjs';
 import { useStyle } from '../ui/foundation.mjs';
 
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {Record<string, unknown>} [properties]
+ * @param {...(Node | string | null | undefined)} children
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 const element = (tag, properties = {}, ...children) => {
   const node = document.createElement(tag);
   Object.assign(node, properties);
   node.append(...children.filter(child => child !== null && child !== undefined));
   return node;
 };
-const short = value => `${String(value).slice(0, 12)}…${String(value).slice(-6)}`;
+const short = (/** @type {unknown} */ value) => `${String(value).slice(0, 12)}…${String(value).slice(-6)}`;
 const actionId = () => `page-branch-${crypto.randomUUID()}`;
 /**
- * @param {any} label
- * @param {any} run
- * @param {{ className?: string, iconName?: any }} [options]
+ * @param {string} label
+ * @param {() => unknown} run
+ * @param {{ className?: string, iconName?: string }} [options]
  */
 const button = (label, run, { className = 'ds-btn secondary sm', iconName } = {}) => {
   const node = element('button', { type: 'button', className }, iconName ? icon(iconName) : null, label);
@@ -54,13 +61,27 @@ const STYLE = `
 .bv .created:empty{display:none}
 .bv .bv-status{margin:0;font-size:.86rem;color:var(--ds-muted)}.bv .bv-status:empty{display:none}
 `;
+/** @typedef {import('@tendriller/core/browser-forks').BrowserForkRequest} BrowserForkRequest */
+/**
+ * `forks.describe`, as far as the panel shows it.
+ * @typedef {{ logId: string, parentLogId: string | null, canFollow?: boolean, follows?: boolean }} PageLineage
+ */
+/**
+ * @typedef {object} PageForksOptions
+ * @property {HTMLElement} root
+ * @property {Pick<import('@tendriller/core/page-session').PageSession, 'extensions'> & Partial<Pick<import('@tendriller/core/page-session').PageSession, 'status' | 'onStatus'>>} session
+ * @property {import('@tendriller/core/browser-forks').BrowserForkConfiguration & { privateLog?: boolean }} [configuration]
+ * @property {(request: BrowserForkRequest) => Promise<{ page_url: string }>} [onFork]
+ * @property {(options: { title: string, includePrivatePrograms: boolean }) => unknown} [onBlueprintExport]
+ * @property {Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>} [storage]
+ */
 /**
  * Mount a fork panel into an empty root; returns { refresh, close }.
  * `onFork({name,mode,starter,announce,keepParentWriters,requestId})` is an authenticated page allocation
  * provider. It must retain/retry the exact requestId and return {page_url,logId}.
  * Only a proven preparation rejection may set error.canStartAnotherCopy; an
  * uncertain or restored request always remains an exact retry in this panel.
- * @param {{ root?: any, session?: any, configuration?: any, onFork?: any, onBlueprintExport?: any, storage?: any }} options
+ * @param {PageForksOptions} options
  */
 export function mountPageForks({ root, session, configuration, onFork, onBlueprintExport, storage }) {
   onFork ??= configuration ? createBrowserPageForkProvider({ session, configuration }) : undefined;
@@ -71,7 +92,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const title = element('h2', { textContent: 'Forks', className: 'bv-h' });
   const lineageTitle = element('b', { textContent: 'This page' }), lineageSub = element('span', { textContent: 'Looking up where it came from…' });
   const followNow = button('Get the original’s changes', () => void run(async () => {
-    const result = await session.extensions.call('forks.followParent', [], { timeoutMs: 120_000 });
+    const result = /** @type {import('@tendriller/core/log-forks').FollowRound} */ (await session.extensions.call('forks.followParent', []));
     if (closed) return;
     if (!result.following) { status.textContent = 'This device did not make the copy, so it does not follow the original. Open the copy on the device that made it.'; return; }
     toast(result.imported ? `${result.imported} change${result.imported === 1 ? '' : 's'} taken from the original` : 'Up to date with the original');
@@ -95,6 +116,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   // Offered on a public page once its lineage says so (`forks.describe` canFollow)
   const followOption = element('option', { value: 'follow', textContent: 'Copy current data and keep following this page', hidden: true, disabled: true });
   starter.append(followOption);
+  /** @type {Record<string, string>} */
   const STARTER_HELP = {
     state: 'A copy is independent: later changes here do not reach it. It copies the data you can read.',
     clean: 'A clean copy keeps the app but starts without data, and goes on independently.',
@@ -138,7 +160,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   // Everything but the name, collapsed: its summary says what Fork will do
   const chosen = element('span', { className: 'chosen' });
   const describeChoices = () => {
-    const data = { state: 'current data', clean: 'starts clean', follow: 'follows this page' }[starter.value] ?? 'current data';
+    const data = /** @type {Record<string, string>} */ ({ state: 'current data', clean: 'starts clean', follow: 'follows this page' })[starter.value] ?? 'current data';
     chosen.textContent = `· ${data} · ${publicFork.checked ? (publicWrite.checked ? 'listed, anyone can join in' : 'listed, read-only') : 'private'}`;
   };
   const options = element('details', { className: 'options' },
@@ -172,10 +194,11 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     element('label', { htmlFor: sharePrivate.id }, sharePrivate, ' Include private source and configuration'),
     element('p', { className: 'hint', textContent: 'Including private programs intentionally shares their source and configuration, which can contain secrets. Review the file before sharing it.' }));
   const exportBlueprint = onBlueprintExport ?? (session.extensions?.call
-    ? options => session.extensions.call('page.blueprint.export', [options], { timeoutMs: 120_000 }) : null);
+    ? (/** @type {{ title: string, includePrivatePrograms: boolean }} */ options) => session.extensions.call('page.blueprint.export', [options]) : null);
   exportToggle.hidden = !exportBlueprint;
   exportToggle.setAttribute('aria-controls', blueprint.id);
   blueprint.append(button('Download blueprint', () => void run(async () => {
+    if (!exportBlueprint) return;
     const value = await exportBlueprint({ title: baseTitle, includePrivatePrograms: sharePrivate.checked });
     const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + '\n'], { type: 'application/json' }));
     const link = element('a', { href: url, download: `${baseTitle.replace(/[^A-Za-z0-9_-]+/gu, '-').slice(0, 80) || 'page'}-blueprint.json` });
@@ -186,7 +209,11 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   root.replaceChildren(title, lineage,
     element('section', {}, element('h3', {}, icon('plus'), 'Make your own copy'), forkForm, ...(!onFork ? [created, element('div', {}, exportToggle)] : [])),
     blueprint, copies, status);
-  let closed = false, busy = false, request = null, known = null, retryOnly = false, restartAllowed = false;
+  let closed = false, busy = false, retryOnly = false, restartAllowed = false;
+  /** @type {BrowserForkRequest | null} */
+  let request = null;
+  /** @type {PageLineage | null} */
+  let known = null;
   try {
     request = JSON.parse(storage?.getItem('page-fork-pending') ?? 'null');
     if (request) {
@@ -194,10 +221,10 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       created.textContent = 'A fork request is retained on this device. Retry to finish that exact page.';
     }
   } catch { status.textContent = 'This browser cannot restore its retained fork request. Check local storage before starting another fork.'; }
-  const setBusy = value => {
+  const setBusy = (/** @type {boolean} */ value) => {
     busy = value;
     if (request) {
-      name.value = request.name; description.value = request.description ?? ''; starter.value = ['clean', 'follow'].includes(request.starter) ? request.starter : 'state';
+      name.value = request.name; description.value = request.description ?? ''; starter.value = ['clean', 'follow'].includes(request.starter ?? '') ? /** @type {string} */ (request.starter) : 'state';
       publicFork.checked = request.announce === true && request.publicRead === true;
       publicWrite.checked = request.publicWrite !== false;
       publicWriteField.hidden = !publicFork.checked;
@@ -209,14 +236,14 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     create.replaceChildren(icon('branch'), request ? 'Retry this copy' : 'Fork');
     retained.hidden = !request;
     restartHelp.hidden = !request || !restartAllowed;
-    for (const control of root.querySelectorAll('button,input,select')) control.disabled = value || control.dataset.fixed === 'true';
+    for (const control of /** @type {NodeListOf<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>} */ (root.querySelectorAll('button,input,select'))) control.disabled = value || control.dataset.fixed === 'true';
   };
   setBusy(false);
-  const run = async task => {
+  const run = async (/** @type {() => unknown} */ task) => {
     if (busy || closed) return;
     setBusy(true); status.textContent = 'Working…';
     try { await task(); if (!closed) status.textContent = ''; }
-    catch (error) { if (!closed) status.textContent = error.message ?? String(error); }
+    catch (error) { if (!closed) status.textContent = /** @type {{ message?: string }} */ (error).message ?? String(error); }
     finally { if (!closed) setBusy(false); }
   };
   forkForm.addEventListener('submit', event => {
@@ -233,19 +260,20 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
         name: name.value.trim(),
         ...(desc ? { description: desc } : {}),
         mode: follows ? 'open' : 'closed',
-        starter: starter.value,
+        starter: /** @type {BrowserForkRequest['starter']} */ (starter.value),
         announce: isPublicFork,
         ...(isPublicFork ? { publicRead: true } : {}),
         ...(isPublicFork && publicWrite.checked ? { publicWrite: true } : {}),
         keepParentWriters: follows && keepWriters.checked,
       };
-      storage?.setItem('page-fork-pending', JSON.stringify(request));
+      const sent = request;
+      storage?.setItem('page-fork-pending', JSON.stringify(sent));
       const alreadyUncertain = retryOnly;
       retryOnly = true; restartAllowed = false; setBusy(true);
       let result;
-      try { result = await onFork(request); }
+      try { result = await onFork(sent); }
       catch (error) {
-        if (!alreadyUncertain && error?.canStartAnotherCopy === true) { retryOnly = false; restartAllowed = true; }
+        if (!alreadyUncertain && /** @type {{ canStartAnotherCopy?: unknown } | null | undefined} */ (error)?.canStartAnotherCopy === true) { retryOnly = false; restartAllowed = true; }
         throw error;
       }
       const url = new URL(result.page_url);
@@ -258,11 +286,14 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       await refresh();
     });
   });
-  let inFlight = null, copiesLoaded = false;
+  /** @type {Promise<void> | null} */
+  let inFlight = null;
+  let copiesLoaded = false;
+  /** @returns {Promise<void>} */
   async function refresh({ includeCopies = true } = {}) {
     if (inFlight) return inFlight;
     inFlight = (async () => {
-      const current = await session.extensions.call('forks.describe', []);
+      const current = /** @type {PageLineage} */ (await session.extensions.call('forks.describe', []));
       if (closed) return;
       known = current;
       // The text stays one line for scripts that read it ("Original page · …" / "Copy of …").
@@ -281,13 +312,14 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   async function listCopies() {
     if (!configuration?.page_url) return;
     const res = await fetch(new URL('_tendril/forks', pageApiBase(configuration)), { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
-    const listed = res?.ok ? (await res.json().catch(() => null))?.forks : null;
+    /** @typedef {{ publicRead?: unknown, origin?: unknown, name?: unknown, description?: unknown }} ListedFork */
+    const listed = res?.ok ? /** @type {{ forks?: unknown } | null} */ (await res.json().catch(() => null))?.forks : null;
     if (closed || !Array.isArray(listed)) return;
-    const publicCopies = listed.filter(fork => fork.publicRead === true);
+    const publicCopies = /** @type {ListedFork[]} */ (listed).filter(fork => fork.publicRead === true);
     copiesLoaded = true;
     copiesList.replaceChildren(...publicCopies.map(fork => {
       let href = null;
-      try { const url = new URL(fork.origin); if (url.protocol === 'https:' || url.protocol === 'http:') href = url.href; } catch {}
+      try { const url = new URL(String(fork.origin)); if (url.protocol === 'https:' || url.protocol === 'http:') href = url.href; } catch {}
       const titleEl = href ? element('a', { href, textContent: String(fork.name), rel: 'noopener', target: '_blank' }) : element('strong', { textContent: String(fork.name) });
       const tag = element('span', { className: 'ds-chip', textContent: 'public', style: 'margin-left:.4rem;font-size:.72rem' });
       const descEl = fork.description ? element('div', { className: 'hint', textContent: String(fork.description), style: 'margin-top:.15rem' }) : null;
@@ -297,12 +329,12 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   }
   const details = root.closest?.('details') ?? null;
   const visible = () => (!details || details.open) && !root.closest?.('[hidden]');
-  const triggerRefresh = (options = undefined) => { if (!busy && !closed && visible()) void refresh(options).catch(error => {
+  const triggerRefresh = (/** @type {{ includeCopies?: boolean } | undefined} */ options = undefined) => { if (!busy && !closed && visible()) void refresh(options).catch(error => {
     if (closed) return;
     lineageSub.textContent = 'Where this page came from isn’t available right now.';
-    status.textContent = `Couldn’t load this page’s lineage: ${error.message}`;
+    status.textContent = `Couldn’t load this page’s lineage: ${/** @type {Error} */ (error).message}`;
   }); };
-  const statusKeyOf = s => s ? `${s.phase ?? ''}|${Boolean(s.canAuthor)}|${Boolean(s.online)}` : '';
+  const statusKeyOf = (/** @type {Partial<import('@tendriller/core/page-session').PageSession['status']> | undefined} */ s) => s ? `${s.phase ?? ''}|${Boolean(s.canAuthor)}|${Boolean(s.online)}` : '';
   let lastStatusKey = statusKeyOf(session.status), wasOnline = Boolean(session.status?.online);
   const stop = session.onStatus?.(next => {
     const key = statusKeyOf(next), online = Boolean(next?.online);

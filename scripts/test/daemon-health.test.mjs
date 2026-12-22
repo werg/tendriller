@@ -6,6 +6,13 @@ import {
   sendAntigravityAlert,
 } from '../../docs/tutorial/shared/helpers/daemon-health.mjs';
 
+/** The fault `line` reports. @param {string} line */
+const faultOf = line => {
+  const read = parseAgentDiagnosticLine(line);
+  assert.ok(read && 'code' in read, line);
+  return read;
+};
+
 test('parseAgentDiagnosticLine classifies tendril agent run faults and healthy events accurately', () => {
   assert.deepEqual(
     parseAgentDiagnosticLine('{"page":"3riqjips7lnz","slug":"copy-editor-v2","connection":"disconnected","error":"advertise:invalid_response"}'),
@@ -17,16 +24,16 @@ test('parseAgentDiagnosticLine classifies tendril agent run faults and healthy e
       message: '{"page":"3riqjips7lnz","slug":"copy-editor-v2","connection":"disconnected","error":"advertise:invalid_response"}',
     },
   );
-  assert.equal(parseAgentDiagnosticLine('{"state":"agent_revoked","next":"reenroll"}').severity, 'critical');
-  assert.equal(parseAgentDiagnosticLine('{"state":"grants_unavailable","code":"page_unavailable","status":null}').code, 'grants:page_unavailable');
-  assert.equal(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","admission":"error","error":"terminated"}').code, 'admission:terminated');
-  assert.equal(parseAgentDiagnosticLine('StorageSchemaError: missing required tables (log_store)').code, 'StorageSchemaError');
+  assert.equal(faultOf('{"state":"agent_revoked","next":"reenroll"}').severity, 'critical');
+  assert.equal(faultOf('{"state":"grants_unavailable","code":"page_unavailable","status":null}').code, 'grants:page_unavailable');
+  assert.equal(faultOf('{"page":"3riqjips7lnz","admission":"error","error":"terminated"}').code, 'admission:terminated');
+  assert.equal(faultOf('StorageSchemaError: missing required tables (log_store)').code, 'StorageSchemaError');
   assert.deepEqual(parseAgentDiagnosticLine('{"hub":"connected"}'), { kind: 'healthy', source: 'hub', page: null });
   assert.deepEqual(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","slug":"copy-editor-v2","connection":"connected"}'), { kind: 'healthy', source: 'peer', page: 'copy-editor-v2' });
   assert.equal(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","connection":"connecting"}'), null);
   assert.equal(parseAgentDiagnosticLine('{"connection":"connected","routeNotice":{"reason":"rendezvous_closed"}}'), null);
   assert.equal(parseAgentDiagnosticLine('{"connection":"connected","transportPending":"discovery:invitation_failed"}'), null);
-  assert.equal(parseAgentDiagnosticLine('{"connection":"connecting","transportFault":{"code":"discovery:invitation_failed"}}').code, 'discovery:invitation_failed');
+  assert.equal(faultOf('{"connection":"connecting","transportFault":{"code":"discovery:invitation_failed"}}').code, 'discovery:invitation_failed');
 });
 
 test('createHealthAlertMonitor ignores transient blips, alerts on sustained faults with cooldown, and reports recovery', () => {

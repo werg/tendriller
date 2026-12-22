@@ -2,6 +2,7 @@
 // Each case traces a small fixture repository (its own root and TMPDIR) with the real tracer, then
 // checks what invalidates the stored pass and what makes a test uncacheable.
 import { test } from 'node:test';
+import { fake } from './helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -192,7 +193,7 @@ test('the runner stores only passes, reruns failures, reuses an unchanged pass a
   fx.write('lib/value.mjs', 'export const value = 2;\n');
   const third = await runOnce();
   assert.equal(third.rows['pass.test.mjs'].status, 'failed', 'the edited import invalidated the pass, and the rerun fails');
-  const decision = decide(third.context, units[2], /** @type {any} */ (SUITE));
+  const decision = decide(third.context, units[2], /** @type {typeof fake<Parameters<typeof decide>[2]>} */ (fake)(SUITE));
   assert.equal(decision.reuse, null);
   assert.match(decision.why, /file lib\/value\.mjs changed/);
 });
@@ -210,11 +211,11 @@ test('the reporter counts a crashed or empty file as no pass', () => {
 
 test('a stored pass with an unreadable date or a non-numeric maximum age is stale, not fresh', t => {
   const now = Date.parse('2026-12-20T00:00:00Z');
-  for (const [passedAt, options] of [['not a date', {}], ['2026-12-19T00:00:00Z', { maxAgeDays: Number.NaN }]]) {
+  for (const [passedAt, options] of /** @type {[string, { maxAgeDays?: number }][]} */ ([['not a date', {}], ['2026-12-19T00:00:00Z', { maxAgeDays: Number.NaN }]])) {
     const store = new ResultStore(tempDir(t, 'test-cache-age-'), { now, .../** @type {object} */ (options) });
     store.byKey = new Map([['k', [{ digest: 'd', passedAt, inputs: {}, commit: 'abcdef0123456789' }]]]);
     const found = store.lookup('k', {});
-    assert.equal(found.entry, null, /** @type {any} */ (passedAt));
+    assert.equal(found.entry, null, passedAt);
     assert.match(found.why, /older than/);
   }
   const store = new ResultStore(tempDir(t, 'test-cache-age-'), { now });

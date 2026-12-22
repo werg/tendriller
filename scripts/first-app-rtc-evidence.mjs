@@ -55,7 +55,7 @@ export async function observeRtcTraffic(read, { timeoutMs = 5000, intervalMs = 1
     return evidence;
   } catch (error) {
     evidence.diagnosticFailed = true;
-    error.rtcObservation = evidence;
+    /** @type {Error & { rtcObservation?: unknown }} */ (error).rtcObservation = evidence;
     throw error;
   } finally { evidence.elapsedMs = performance.now() - started; }
 }

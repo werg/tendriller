@@ -13,14 +13,54 @@
 
 import { buildVfsCasWriteFacts, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
 
+/** @import { SandboxSession } from './sandbox-tools-types.mjs' */
+/** @import { VfsWriteEntry } from './vfs-write-tree.mjs' */
+/**
+ * A package of the store: its identity and the CAS tree its files are linked from.
+ * @typedef {object} PkgStoreEntry
+ * @property {'chronolog-pkg-store/v1'} format
+ * @property {string} ecosystem
+ * @property {string} name
+ * @property {string} version
+ * @property {string} integrity
+ * @property {string} treeRef
+ * @property {string[]} hashes the blobs of its files
+ * @property {number} fileCount
+ * @property {number} totalBytes
+ * @property {string | null} main
+ * @property {unknown} exports the manifest's `exports`, as written
+ * @property {unknown} bin the manifest's `bin`, as written
+ * @property {string} storePath
+ * @property {number} storedAtMs
+ */
+/** @typedef {Partial<PkgStoreEntry> & Pick<PkgStoreEntry, 'name' | 'version'>} PkgStoreMeta what an installer knows of a package */
+/** @typedef {Pick<Storage, 'getItem' | 'setItem'>} PkgStoreStorage */
+/**
+ * What the store uses of an OS bridge.
+ * @typedef {object} PkgStoreOs
+ * @property {(path: string) => { readText?: () => Promise<string | null | undefined> }} [file]
+ * @property {(files: { path: string, text: string }[]) => Promise<unknown>} [writeFiles]
+ */
+/**
+ * @typedef {object} PkgStoreOptions
+ * @property {Partial<SandboxSession> | null} [session]
+ * @property {PkgStoreOs | null} [os]
+ * @property {string | null} [domain]
+ * @property {string} [vfsTopic]
+ * @property {PkgStoreStorage | null} [storage]
+ * @property {((hash: string) => boolean | Promise<boolean>) | null} [hasCasHash]
+ */
+
 export const PKG_STORE_FORMAT = 'chronolog-pkg-store/v1';
 export const PKG_STORE_INDEX_PATH = '/pkg/store/index.json';
 export const PKG_STORE_STORAGE_KEY = 'tendriller:pkg-store:v1';
 
 const CAS_REF_RE = /^cas:sha256-[0-9a-f]{64}$/u;
 
+/** @type {Map<string, PkgStoreEntry>} */
 const memoryIndex = new Map();
 
+/** @param {string} ecosystem @param {string} name @param {string} version @param {string} [integrity] */
 export function pkgStoreKey(ecosystem, name, version, integrity = '') {
   const eco = String(ecosystem || 'npm').trim().toLowerCase();
   const pkg = String(name || '').trim();
@@ -29,14 +69,17 @@ export function pkgStoreKey(ecosystem, name, version, integrity = '') {
   return sri ? `${eco}:${pkg}@${ver}#${sri}` : `${eco}:${pkg}@${ver}`;
 }
 
+/** @param {string} ecosystem @param {string} name @param {string} version @param {string} treeRef */
 export function pkgStoreDirName(ecosystem, name, version, treeRef) {
   const hash = String(treeRef || '').replace(/^cas:sha256-/u, '').slice(0, 16) || '0000000000000000';
   const safe = `${ecosystem}-${name}-${version}`.replace(/[^a-zA-Z0-9._-]+/gu, '_').slice(0, 80);
   return `/pkg/store/${hash}-${safe}`;
 }
 
-export function normalizePkgStoreEntry(raw) {
-  if (!raw || typeof raw !== 'object') return null;
+/** A stored entry, checked; null when it names no package or tree. @param {unknown} value @returns {PkgStoreEntry | null} */
+export function normalizePkgStoreEntry(value) {
+  if (!value || typeof value !== 'object') return null;
+  const raw = /** @type {{ [K in keyof PkgStoreEntry]?: unknown }} */ (value);
   const ecosystem = String(raw.ecosystem || 'npm').trim().toLowerCase();
   const name = String(raw.name || '').trim();
   const version = String(raw.version || '').trim();
@@ -53,16 +96,17 @@ export function normalizePkgStoreEntry(raw) {
     integrity: typeof raw.integrity === 'string' ? raw.integrity : '',
     treeRef,
     hashes,
-    fileCount: Number.isSafeInteger(raw.fileCount) ? raw.fileCount : 0,
-    totalBytes: Number.isSafeInteger(raw.totalBytes) ? raw.totalBytes : 0,
+    fileCount: typeof raw.fileCount === 'number' && Number.isSafeInteger(raw.fileCount) ? raw.fileCount : 0,
+    totalBytes: typeof raw.totalBytes === 'number' && Number.isSafeInteger(raw.totalBytes) ? raw.totalBytes : 0,
     main: typeof raw.main === 'string' ? raw.main : null,
     exports: raw.exports ?? null,
     bin: raw.bin ?? null,
     storePath: typeof raw.storePath === 'string' ? raw.storePath : pkgStoreDirName(ecosystem, name, version, treeRef),
-    storedAtMs: Number.isFinite(raw.storedAtMs) ? raw.storedAtMs : Date.now(),
+    storedAtMs: typeof raw.storedAtMs === 'number' && Number.isFinite(raw.storedAtMs) ? raw.storedAtMs : Date.now(),
   };
 }
 
+/** @param {PkgStoreStorage | null} storage @returns {Record<string, PkgStoreEntry>} */
 function readBrowserStorage(storage) {
   const backing = storage ?? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null);
   if (!backing || typeof backing.getItem !== 'function') return {};
@@ -76,6 +120,7 @@ function readBrowserStorage(storage) {
   }
 }
 
+/** @param {Record<string, PkgStoreEntry>} entriesObj @param {PkgStoreStorage | null} storage */
 function writeBrowserStorage(entriesObj, storage) {
   const backing = storage ?? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null);
   if (!backing || typeof backing.setItem !== 'function') return;
@@ -84,6 +129,7 @@ function writeBrowserStorage(entriesObj, storage) {
     const keys = Object.keys(entriesObj);
     if (keys.length > 256) {
       keys.sort((a, b) => (entriesObj[b]?.storedAtMs ?? 0) - (entriesObj[a]?.storedAtMs ?? 0));
+      /** @type {Record<string, PkgStoreEntry>} */
       const trimmed = {};
       for (const k of keys.slice(0, 256)) trimmed[k] = entriesObj[k];
       backing.setItem(PKG_STORE_STORAGE_KEY, JSON.stringify(trimmed));
@@ -103,6 +149,7 @@ function writeBrowserStorage(entriesObj, storage) {
  *   `/pkg/store/index.json` on the page VFS.
  * - `linkToTarget(entry, destPath)` links a cached CAS tree directly into `destPath` via a
  *   single `vfs` `writeTree` fact (0 network fetches, 0 tar extraction, 0 duplicate blobs).
+ * @param {PkgStoreOptions} [options]
  */
 export function createSharedPkgStore({
   session = null,
@@ -112,7 +159,7 @@ export function createSharedPkgStore({
   storage = null,
   hasCasHash = null,
 } = {}) {
-  const checkCasHeld = async hash => {
+  const checkCasHeld = async (/** @type {string} */ hash) => {
     const clean = String(hash || '').replace(/^cas:sha256-/u, '').toLowerCase();
     if (!/^[0-9a-f]{64}$/u.test(clean)) return false;
     if (typeof hasCasHash === 'function') {
@@ -144,6 +191,7 @@ export function createSharedPkgStore({
   };
 
   return {
+    /** @param {string} ecosystem @param {string} name @param {string} version @param {string} [integrity] @returns {Promise<PkgStoreEntry | null>} */
     async lookup(ecosystem, name, version, integrity = '') {
       const exactKey = pkgStoreKey(ecosystem, name, version, integrity);
       const looseKey = pkgStoreKey(ecosystem, name, version, '');
@@ -165,6 +213,7 @@ export function createSharedPkgStore({
       return candidate;
     },
 
+    /** @param {PkgStoreMeta} rawEntry @param {{ persistVfs?: boolean }} [options] @returns {Promise<PkgStoreEntry | null>} */
     async record(rawEntry, { persistVfs = false } = {}) {
       const entry = normalizePkgStoreEntry(rawEntry);
       if (!entry) return null;
@@ -180,6 +229,7 @@ export function createSharedPkgStore({
 
       if (persistVfs && os?.writeFiles) {
         try {
+          /** @type {Record<string, PkgStoreEntry>} */
           const all = {};
           for (const [k, v] of memoryIndex.entries()) all[k] = v;
           await os.writeFiles([{
@@ -194,6 +244,10 @@ export function createSharedPkgStore({
     /**
      * Build a canonical CAS `writeTree` root from freshly extracted package files and record it
      * into the shared package store (so subsequent installs across pages/forks link in 1 fact!).
+     * @param {PkgStoreMeta} meta
+     * @param {readonly VfsWriteEntry[]} fileEntries
+     * @param {{ persistVfs?: boolean, signal?: AbortSignal | null }} [options]
+     * @returns {Promise<PkgStoreEntry | null>}
      */
     async recordFromFiles(meta, fileEntries, { persistVfs = false, signal = null } = {}) {
       if (!session || !Array.isArray(fileEntries) || fileEntries.length === 0) return null;
@@ -225,6 +279,10 @@ export function createSharedPkgStore({
      * Link a cached CAS package tree directly into `destPath` in 1 single `vfs` `writeTree` fact.
      * Returns `{ linked: true, fileCount, treeRef }` on success or `{ linked: false }` if the
      * session does not support direct `writeTree` linking (caller falls back cleanly).
+     * @param {PkgStoreEntry} entry
+     * @param {string} destPath
+     * @param {{ signal?: AbortSignal | null }} [options]
+     * @returns {Promise<{ linked: true, fileCount: number, treeRef: string } | { linked: false, reason?: string | null }>}
      */
     async linkToTarget(entry, destPath, { signal = null } = {}) {
       const norm = normalizePkgStoreEntry(entry);
@@ -254,7 +312,7 @@ export function createSharedPkgStore({
         ...(signal ? { signal } : {}),
       });
       const mat = await op.materialized();
-      if (mat?.outcome !== 'accepted') return { linked: false, reason: mat?.rejectionCode ?? mat?.reason };
+      if (mat?.outcome !== 'accepted') return { linked: false, reason: mat?.rejectionCode };
       return { linked: true, fileCount: norm.fileCount, treeRef: norm.treeRef };
     },
 

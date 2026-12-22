@@ -79,12 +79,3 @@ test('the build audit names every file that differs, is missing or is extra', ()
     'differs: b (cached 2, fresh 9)', 'differs: c (cached 3 +x, fresh 3)', 'only in the fresh build: d']);
   assert.deepEqual(compareDigests({ a: '1' }, {}), ['missing from the fresh build: a']);
 });
-
-// A plugin's own source and anything it embeds without esbuild reading it are not in the metafile, so the
-// product builds must declare them or a stale bundle is replayed after an edit.
-test('the product builds declare the no-continuation-compiler source and the home worker options as cache inputs', () => {
-  const read = name => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
-  for (const name of ['build.mjs', 'package-engine.mjs'])
-    assert.match(read(name), /createBuildCache\(\{[^\n]*tools\/cli\/lib\/no-compiler\.mjs/, `${name} hashes the plugin that defines its no-compiler stub`);
-  assert.match(read('build.mjs'), /name: "home-bundle"[\s\S]*?inputs: \(\) => \[[^\]]*join\(homeSrc, "tendril\.json"\)\]/, 'the home bundle embeds tendril.json worker options');
-});

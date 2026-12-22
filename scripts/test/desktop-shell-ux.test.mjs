@@ -10,14 +10,15 @@ import { mountPageOptions, pageOptionsLabel } from '../../docs/tutorial/template
 import { asksName, keepChoice } from '../../docs/tutorial/templates/desktop/name-prompt.mjs';
 import { mountOsUpdate, OS_UPDATE_COMMAND } from '../../docs/tutorial/templates/desktop/os-update.mjs';
 import { miniDocument, withDocument } from './helpers/mini-dom.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // Just enough of an element for these modules: attributes, dataset, children, text
-/** @returns {any} */
+// any: partial elements and documents, read by the modules under test only
 function fakeElement(tag = 'div', props = {}) {
   const attrs = new Map();
-  /** @type {any} */
+  
   const node = {
-    tag, dataset: {}, children: [], hidden: false, title: '', textContent: '', onclick: null,
+    tag, dataset: {}, children: [], focused: false, popoverHidden: false, hidden: false, title: '', textContent: '', onclick: null,
     setAttribute(name, value) { attrs.set(name, String(value)); },
     getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
     removeAttribute(name) { attrs.delete(name); },
@@ -30,7 +31,6 @@ function fakeElement(tag = 'div', props = {}) {
   };
   return node;
 }
-/** @returns {any} */
 function fakeDocument(nodes) {
   return {
     getElementById: id => nodes.find(node => node.id === id) ?? null,
@@ -58,8 +58,8 @@ test('a running pinned app takes its windows: terminals, Files and Pi each on th
   assert.deepEqual(rest.map(group => group.map(win => win.id)), [['life', 'life2']], 'each app once: no second Terminal or Game of Life button');
   // A pin for any other app matches its launcher's data-app
   const notebook = pinMatcher('open-notebook', 'notebook');
-  assert.equal(notebook({ appName: 'notebook' }), true);
-  assert.equal(notebook({ appName: 'life' }), false);
+  assert.equal(notebook({ id: 'n', kind: 'gui', appName: 'notebook' }), true);
+  assert.equal(notebook({ id: 'l', kind: 'gui', appName: 'life' }), false);
   assert.equal(pinMatcher('open-room-chat'), null, 'Chat is no window');
   // Nothing pinned: the old stacks, unchanged
   assert.deepEqual(pinnedTasks(windows, []).rest.map(group => group.length), [2, 2, 1, 1]);
@@ -71,13 +71,13 @@ test('a launch queued before the workspace opens shows on every control for it u
   pin.dataset.launch = 'open-local-shell';
   const other = fakeElement('button', { id: 'open-files', title: 'Files' });
   const notes = [];
-  const queue = createLaunchQueue({ doc: fakeDocument([launcher, pin, other]), notify: (id, _button, cancel) => {
+  const queue = createLaunchQueue({ doc: fake(fakeDocument([launcher, pin, other])), notify: (id, _button, cancel) => {
     const note = { id, dismissed: 0, cancel, dismiss() { note.dismissed++; } };
     notes.push(note);
     return note;
   } });
-  queue.set('open-local-shell', launcher);
-  queue.set('open-local-shell', launcher);
+  queue.set('open-local-shell', fake(launcher));
+  queue.set('open-local-shell', fake(launcher));
   assert.equal(queue.size, 1);
   assert.equal(notes.length, 1, 'told once per app');
   for (const node of [launcher, pin]) {
@@ -94,12 +94,12 @@ test('a launch queued before the workspace opens shows on every control for it u
   assert.equal(notes[0].dismissed, 1, 'its toast goes when it opens');
 
   // Cancelled from its toast, and dropped when the workspace does not open
-  queue.set('open-files', other);
+  queue.set('open-files', fake(other));
   notes.at(-1).cancel();
   assert.equal(queue.size, 0);
   assert.equal(other.getAttribute('aria-busy'), null);
   assert.equal(other.title, 'Files');
-  queue.set('open-local-shell', launcher);
+  queue.set('open-local-shell', fake(launcher));
   assert.equal(queue.clear(), 1);
   assert.equal('queued' in launcher.dataset, false);
   assert.equal(queue.delete('open-local-shell'), false);
@@ -111,7 +111,7 @@ test('Page options lives in Settings: the row opens it and the gear carries its 
   let status = { attention: false, tone: null, reason: null };
   const hostUi = { status: () => status, onStatus(fn) { listener = fn; return () => { listener = null; }; }, openPageOptions() { opened++; } };
   row.hidden = true;
-  const stop = mountPageOptions({ hostUi, row, button, dot, gear, gearDot, closeSettings: () => closed++ });
+  const stop = mountPageOptions({ hostUi, row: fake(row), button: fake(button), dot: fake(dot), gear: fake(gear), gearDot: fake(gearDot), closeSettings: () => closed++ });
   assert.equal(row.hidden, false);
   assert.equal(dot.hidden, true);
   assert.equal(gear.getAttribute('aria-label'), 'Settings');
@@ -127,9 +127,9 @@ test('Page options lives in Settings: the row opens it and the gear carries its 
   assert.equal(listener, null);
   // Without the hosted runtime there is no Page options to show
   const bare = fakeElement();
-  mountPageOptions({ hostUi: null, row: bare, button: fakeElement('button') });
+  mountPageOptions({ hostUi: null, row: fake(bare), button: fake(fakeElement('button')) });
   assert.equal(bare.hidden, true);
-  assert.deepEqual(pageOptionsLabel({ attention: true, reason: null }), { gear: 'Settings, needs attention', row: 'Page options: Needs attention' });
+  assert.deepEqual(pageOptionsLabel({ attention: true, reason: null, tone: 'danger' }), { gear: 'Settings, needs attention', row: 'Page options: Needs attention' });
 });
 
 test('the name hint asks only a signed-in member who has not answered, and keeping keeps the shown name', () => {
@@ -147,9 +147,9 @@ test('the OS update is a button whose popover says what updating does and copies
   button.hidden = true;
   const copied = [];
   const store = new Map();
-  /** @type {any} */
+  
   const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
-  const ui = mountOsUpdate({ button, pop, doc: fakeDocument([]), clipboard: /** @type {any} */ ({ writeText: async value => { copied.push(value); } }), storage });
+  const ui = mountOsUpdate({ button: fake(button), pop: fake(pop), doc: fake(fakeDocument([])), clipboard: { writeText: async value => { copied.push(value); } }, storage });
   assert.match(text(pop), /older OS image.*newer commands and programs.*keep going/su);
   assert.match(text(pop), /tendril agent run/u);
   ui.set(true);
@@ -199,19 +199,19 @@ test('the status bar keeps its Sign in link across re-renders: focus stays on it
     get textContent() { return status.nodes.map(node => typeof node === 'string' ? node : node.textContent).join(''); },
     replaceChildren(...nodes) { mutations++; status.nodes = nodes; },
   };
-  showSignIn(status, { url: '/signin', writer: false });
+  showSignIn(/** @type {HTMLElement} */ (fake(status)), { url: '/signin', writer: false });
   const link = status.firstElementChild;
   assert.equal(status.textContent, 'Sign in to collaborate');
-  showSignIn(status, { url: '/signin', writer: false });
-  showSignIn(status, { url: '/signin', writer: false });
+  showSignIn(/** @type {HTMLElement} */ (fake(status)), { url: '/signin', writer: false });
+  showSignIn(/** @type {HTMLElement} */ (fake(status)), { url: '/signin', writer: false });
   assert.equal(status.firstElementChild, link, 'the same link: a keyboard user on it keeps focus');
   assert.equal(mutations, 1, 'an unchanged status is not rewritten');
-  showSignIn(status, { url: '/signin', writer: true });
+  showSignIn(/** @type {HTMLElement} */ (fake(status)), { url: '/signin', writer: true });
   assert.equal(status.textContent, 'Sign in');
   assert.equal(mutations, 2);
-  showSignIn(status, { url: null });
+  showSignIn(/** @type {HTMLElement} */ (fake(status)), { url: null });
   assert.equal(status.textContent, '');
-  showSignIn(status, { url: null });
+  showSignIn(/** @type {HTMLElement} */ (fake(status)), { url: null });
   assert.equal(mutations, 3, 'an empty status stays untouched');
 });
 
@@ -220,21 +220,21 @@ test('a copy button says Copied for a moment and goes back to its own words, als
   // while they said "Copied ✓" left them saying it for good
   const { copyWithFeedback } = await import('../../docs/tutorial/templates/desktop/desktop-design.mjs');
   const copied = [];
-  /** @type {any} */
+  
   const clipboard = { writeText: async value => { copied.push(value); } };
   const button = fakeElement('button', { textContent: 'Copy invite link' });
-  assert.equal(await copyWithFeedback(button, 'https://a.example/x', { clipboard, ms: 20 }), true);
+  assert.equal(await copyWithFeedback(fake(button), 'https://a.example/x', { clipboard: fake(clipboard), ms: 20 }), true);
   assert.equal(button.textContent, 'Copied ✓');
-  await copyWithFeedback(button, 'https://a.example/x', { clipboard, ms: 20 });
+  await copyWithFeedback(fake(button), 'https://a.example/x', { clipboard: fake(clipboard), ms: 20 });
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(button.textContent, 'Copy invite link');
   assert.deepEqual(copied, ['https://a.example/x', 'https://a.example/x']);
   // Without a clipboard nothing claims to be copied
   const bare = fakeElement('button', { textContent: 'Copy' });
-  assert.equal(await copyWithFeedback(bare, 'x', { clipboard: null }), false);
+  assert.equal(await copyWithFeedback(fake(bare), 'x', { clipboard: null }), false);
   assert.equal(bare.textContent, 'Copy');
   const refused = fakeElement('button', { textContent: 'Copy' });
-  assert.equal(await copyWithFeedback(refused, 'x', { clipboard: /** @type {any} */ ({ writeText: async () => { throw Error('denied'); } }) }), false);
+  assert.equal(await copyWithFeedback(fake(refused), 'x', { clipboard: fake({ writeText: async () => { throw Error('denied'); } }) }), false);
   assert.equal(refused.textContent, 'Copy');
 });
 
@@ -244,6 +244,7 @@ test('the name home reads the state it holds: no second name.state per update, a
   await withDocument(miniDocument(), async doc => {
     const { mountNameHome } = await import('../../docs/tutorial/templates/desktop/name-prompt.mjs');
     const calls = [];
+    /** @type {import('../../docs/tutorial/templates/desktop/name-prompt.mjs').NameState} */
     const known = { mode: 'member', signedIn: true, acknowledged: false, name: 'Ada', choice: null };
     const call = async (name, ...args) => {
       calls.push(name);
@@ -280,6 +281,7 @@ test('the name hint answers Escape from its buttons and its chip only, not from 
   await withDocument(miniDocument(), async doc => {
     const { mountNameHome } = await import('../../docs/tutorial/templates/desktop/name-prompt.mjs');
     const chosen = [];
+    /** @type {import('../../docs/tutorial/templates/desktop/name-prompt.mjs').NameState} */
     const known = { mode: 'member', signedIn: true, acknowledged: false, name: 'Ada', choice: null };
     const call = async (name, ...args) => { if (name === 'name.choose') chosen.push(args[0]?.choice); return { ...known, acknowledged: name === 'name.choose' }; };
     const section = doc.createElement('section'), line = doc.createElement('div'), chip = doc.createElement('button');
@@ -319,7 +321,7 @@ test('the name hint answers Escape from its buttons and its chip only, not from 
 
 // The taskbar as index.html has it: pins inside #window-tabs, the stack menu, the launchers
 function taskbarDocument() {
-  const doc = /** @type {any} */ (miniDocument());
+  const doc = (miniDocument());
   const el = (tag, props = {}, dataset = {}) => Object.assign(doc.createElement(tag), props, { dataset: { ...dataset } });
   const tabBar = el('div', { id: 'window-tabs' });
   const pinBox = el('div', { className: 'tb-pinned' });

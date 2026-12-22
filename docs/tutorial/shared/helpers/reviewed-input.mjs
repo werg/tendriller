@@ -1,6 +1,12 @@
 // A page-local review controller; it never submits a domain command automatically.
 // The caller's analyzer may explicitly retain/share evidence. Only the separate
 // commit callback submits the person's reviewed domain values.
+/**
+ * A frozen copy of plain JSON; refuses anything else.
+ * @param {unknown} value
+ * @param {Set<object>} [seen]
+ * @returns {unknown}
+ */
 function immutableJSON(value, seen = new Set()) {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -12,6 +18,12 @@ function immutableJSON(value, seen = new Set()) {
     : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, immutableJSON(item, seen)]));
   seen.delete(value); return Object.freeze(copy);
 }
+/**
+ * @template T
+ * @param {T | PromiseLike<T>} task
+ * @param {AbortSignal} signal
+ * @returns {Promise<T>}
+ */
 function waitOwned(task, signal) {
   const observed = Promise.resolve(task);
   if (signal.aborted) { void observed.catch(() => {}); return Promise.reject(signal.reason); }
@@ -21,19 +33,38 @@ function waitOwned(task, signal) {
     observed.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
 }
+/** @typedef {Readonly<{ id: string, blob: Blob, sha256: string, type: string, size: number, context: unknown }>} ReviewCandidate The captured evidence. */
 /**
- * @param {{ analyze?: any, commit?: any, onChange?: any, signal?: AbortSignal, maxBytes?: number }} [options]
+ * `analysis`, `reviewed` and `result` are frozen plain JSON of the caller's own shape.
+ * @typedef {Readonly<{
+ *   phase: 'idle' | 'capturing' | 'captured' | 'analyzing' | 'reviewing' | 'committing' | 'submitted' | 'uncertain' | 'error' | 'closed',
+ *   candidate: ReviewCandidate | null, analysis: unknown, reviewed: unknown, operationId: string | null, result: unknown, error: unknown,
+ * }>} ReviewSnapshot
  */
-export function createReviewedInput({ analyze, commit, onChange, signal, maxBytes = 8 * 1024 * 1024 } = {}) {
+/**
+ * @typedef {{
+ *   analyze: (input: { candidate: ReviewCandidate, signal: AbortSignal }) => unknown,
+ *   commit: (input: { candidate: ReviewCandidate, reviewed: unknown, operationId: string, signal: AbortSignal }) => unknown,
+ *   onChange?: (snapshot: ReviewSnapshot) => unknown,
+ *   signal?: AbortSignal,
+ *   maxBytes?: number,
+ * }} ReviewedInputOptions
+ */
+/**
+ * @param {ReviewedInputOptions} options
+ */
+export function createReviewedInput({ analyze, commit, onChange, signal, maxBytes = 8 * 1024 * 1024 } = /** @type {ReviewedInputOptions} */ ({})) {
   if (typeof analyze !== 'function' || typeof commit !== 'function') throw TypeError('Provide explicit analyze and commit functions.');
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw TypeError('maxBytes must be a positive safe integer.');
   const lifetime = new AbortController();
-  const owned = AbortSignal.any([lifetime.signal, ...[signal].filter(Boolean)]);
-  let closed = false, work, revision = 0, dispatched = false;
-  /** @type {Readonly<{ phase: string, candidate: any, analysis: any, reviewed: any, operationId: any, result: any, error: any }>} */
+  const owned = AbortSignal.any([lifetime.signal, ...[signal].filter(s => s !== undefined)]);
+  let closed = false, revision = 0, dispatched = false;
+  /** @type {AbortController | undefined} */
+  let work;
+  /** @type {ReviewSnapshot} */
   let snapshot = Object.freeze({ phase: 'idle', candidate: null, analysis: null,
     reviewed: null, operationId: null, result: null, error: null });
-  const update = value => {
+  const update = (/** @type {Partial<ReviewSnapshot>} */ value) => {
     if (closed) return;
     snapshot = Object.freeze({ ...snapshot, ...value });
     try { onChange?.(snapshot); } catch { /* Observation cannot change the reviewed action. */ }
@@ -42,14 +73,14 @@ export function createReviewedInput({ analyze, commit, onChange, signal, maxByte
     owned.throwIfAborted();
     if (dispatched) throw Error('A commit was dispatched. Inspect its original operation ID; this controller cannot discard, retry or reapply it.');
   };
-  function begin(external) {
+  function begin(/** @type {AbortSignal | undefined} */ external) {
     work?.abort(Error('Review work was superseded.'));
     work = new AbortController();
-    return { version: ++revision, signal: AbortSignal.any([owned, work.signal, ...[external].filter(Boolean)]) };
+    return { version: ++revision, signal: AbortSignal.any([owned, work.signal, ...[external].filter(s => s !== undefined)]) };
   }
-  const stillCurrent = job => { job.signal.throwIfAborted(); if (closed || job.version !== revision) throw Error('Review work was superseded.'); };
+  const stillCurrent = (/** @type {ReturnType<typeof begin>} */ job) => { job.signal.throwIfAborted(); if (closed || job.version !== revision) throw Error('Review work was superseded.'); };
   /**
-   * @param {{ blob?: any, context?: any, signal?: AbortSignal }} [options]
+   * @param {{ blob?: Blob, context?: unknown, signal?: AbortSignal }} [options]
    */
   async function capture({ blob, context, signal: external } = {}) {
     assertEditable();
@@ -90,7 +121,7 @@ export function createReviewedInput({ analyze, commit, onChange, signal, maxByte
       throw error;
     }
   }
-  function edit(value) {
+  function edit(/** @type {unknown} */ value) {
     assertEditable();
     if (!snapshot.candidate) throw Error('Capture evidence before reviewing it.');
     const reviewed = immutableJSON(value);
@@ -98,7 +129,7 @@ export function createReviewedInput({ analyze, commit, onChange, signal, maxByte
     update({ phase: 'reviewing', reviewed, error: null }); return reviewed;
   }
   /**
-   * @param {{ operationId?: any, signal?: AbortSignal }} [options]
+   * @param {{ operationId?: string, signal?: AbortSignal }} [options]
    */
   async function submit({ operationId, signal: external } = {}) {
     assertEditable();

@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { normalizeFeedbackReport } from '@tendriller/core/feedback';
 
+/** @param {string=} dir */
 export function feedbackStorePath(dir = process.env.TENDRILLER_FEEDBACK_DIR) {
   const base = dir && String(dir).trim()
     ? resolve(String(dir).trim())
@@ -15,6 +16,10 @@ export function feedbackStorePath(dir = process.env.TENDRILLER_FEEDBACK_DIR) {
   return join(base, 'reports.jsonl');
 }
 
+/**
+ * @param {unknown} raw
+ * @param {{ surface?: string, author?: string | null, context?: Record<string, unknown>, dir?: string, remoteUrl?: string | null, bearerToken?: string | null, fetchFn?: typeof fetch }} [options]
+ */
 export async function stashLocalFeedback(raw, {
   surface = 'cli',
   author = null,
@@ -38,6 +43,7 @@ export async function stashLocalFeedback(raw, {
   if (typeof remoteUrl === 'string' && remoteUrl.trim() && typeof fetchFn === 'function') {
     try {
       const endpoint = remoteUrl.replace(/\/+$/u, '') + '/api/feedback';
+      /** @type {Record<string, string>} */
       const headers = { 'Content-Type': 'application/json' };
       if (typeof bearerToken === 'string' && bearerToken.trim()) {
         headers.Authorization = `Bearer ${bearerToken.trim()}`;
@@ -59,6 +65,7 @@ export async function stashLocalFeedback(raw, {
   };
 }
 
+/** @param {{ dir?: string, limit?: number, kind?: string | null, severity?: string | null }} [options] */
 export function readLocalFeedback({ dir = process.env.TENDRILLER_FEEDBACK_DIR, limit = 50, kind = null, severity = null } = {}) {
   const filePath = feedbackStorePath(dir);
   if (!existsSync(filePath)) return { path: filePath, reports: [] };

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 
-export async function udpProbe(type, address, createSocket = /** @type {(type: any) => any} */ (dgram.createSocket)) {
+/** @param {import('node:dgram').SocketType} type @param {string} address */
+export async function udpProbe(type, address, createSocket = /** @type {(type: import('node:dgram').SocketType) => import('node:dgram').Socket} */ (dgram.createSocket)) {
   let server, client;
   try {
     server = createSocket(type);
@@ -67,7 +68,7 @@ function closeSockets(sockets) {
   const errors = [];
   for (const socket of sockets) {
     try { socket?.close(); }
-    catch (error) { if (error.code !== 'ERR_SOCKET_DGRAM_NOT_RUNNING') errors.push(error); }
+    catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ERR_SOCKET_DGRAM_NOT_RUNNING') errors.push(error); }
   }
   if (errors.length) throw new AggregateError(errors, 'NETWORK_LAB_UDP_CLEANUP_FAILED');
 }

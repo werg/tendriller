@@ -225,6 +225,7 @@ const tendrillerLightHighlight = HighlightStyle.define([
   { tag: t.invalid, color: '#be123c' },
 ]);
 
+/** @param {Document | null | undefined} doc */
 function themeExtensionsFor(doc) {
   const light = doc?.documentElement?.dataset?.theme === 'light';
   return light
@@ -232,6 +233,32 @@ function themeExtensionsFor(doc) {
     : [tendrillerTheme, syntaxHighlighting(tendrillerHighlight, { fallback: true })];
 }
 
+/**
+ * The CodeMirror view behind an editor, as far as callers use it. The kit bundles CodeMirror, so
+ * its types are not named here.
+ * @typedef {object} EditorSurface
+ * @property {{ readonly doc: { readonly length: number, toString(): string } }} state
+ * @property {HTMLElement} dom
+ * @property {HTMLElement} contentDOM
+ * @property {() => void} focus
+ */
+/** A CodeMirror extension, opaque to callers. @typedef {{ readonly extension?: unknown } | readonly unknown[]} EditorExtension */
+/**
+ * @typedef {object} CodeEditor
+ * @property {EditorSurface} view
+ * @property {() => string} getValue
+ * @property {(next: string | null | undefined) => void} setValue
+ * @property {(language: string | null | undefined) => void} setLanguage
+ * @property {(readOnly: unknown) => void} setReadOnly
+ * @property {() => void} focus
+ * @property {() => void} destroy
+ */
+
+/**
+ * The CodeMirror language for a file path or an extension; none for an unknown one.
+ * @param {string | null | undefined} [pathOrLang]
+ * @returns {EditorExtension}
+ */
 export function languageFromPath(pathOrLang = 'tsx') {
   const s = String(pathOrLang ?? '').toLowerCase();
   const ext = s.includes('.') ? s.slice(s.lastIndexOf('.') + 1) : s;
@@ -244,8 +271,21 @@ export function languageFromPath(pathOrLang = 'tsx') {
   return [];
 }
 
+const extensionOf = (/** @type {string | null | undefined} */ pathOrLang) =>
+  /** @type {import('@codemirror/state').Extension} */ (languageFromPath(pathOrLang));
+
 /**
  * Mount a CodeMirror 6 editor inside `container`.
+ * @param {Element} container
+ * @param {object} [options]
+ * @param {string | null} [options.value]
+ * @param {string | null} [options.language] A file path or an extension.
+ * @param {boolean} [options.readOnly]
+ * @param {((value: string) => void) | null} [options.onChange]
+ * @param {((value: string) => unknown) | null} [options.onSave] Bound to Mod-s.
+ * @param {boolean} [options.lineWrapping]
+ * @param {string} [options.label] The editor's accessible name.
+ * @returns {CodeEditor}
  */
 export function createCodeEditor(container, {
   value = '',
@@ -288,7 +328,7 @@ export function createCodeEditor(container, {
     rectangularSelection(),
     highlightActiveLine(),
     highlightSelectionMatches(),
-    langCompartment.of(languageFromPath(language)),
+    langCompartment.of(extensionOf(language)),
     readOnlyCompartment.of(EditorState.readOnly.of(Boolean(readOnly))),
     keymap.of([
       ...saveBinding,
@@ -311,6 +351,7 @@ export function createCodeEditor(container, {
     parent: container,
   });
 
+  /** @type {MutationObserver | null} */
   let themeObserver = null;
   if (typeof MutationObserver !== 'undefined' && doc?.documentElement) {
     themeObserver = new MutationObserver(() => {
@@ -322,14 +363,17 @@ export function createCodeEditor(container, {
   return {
     view,
     getValue: () => view.state.doc.toString(),
+    /** @param {string | null | undefined} next */
     setValue(next) {
       const str = String(next ?? '');
       if (str === view.state.doc.toString()) return;
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: str } });
     },
+    /** @param {string | null | undefined} nextLang */
     setLanguage(nextLang) {
-      view.dispatch({ effects: langCompartment.reconfigure(languageFromPath(nextLang)) });
+      view.dispatch({ effects: langCompartment.reconfigure(extensionOf(nextLang)) });
     },
+    /** @param {unknown} flag */
     setReadOnly(flag) {
       view.dispatch({ effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(Boolean(flag))) });
     },

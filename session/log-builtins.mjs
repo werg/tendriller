@@ -8,15 +8,38 @@
 // service's boot hint, recent use) is never shown, and neither is its failure: the next need tries
 // again.
 
-/** What the tab says while a builtin loads, in words a person reads. */
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
+/** @typedef {LogApplicationSession['builtins']} BuiltinRuntime */
+/** @typedef {ReturnType<BuiltinRuntime['state']>[number]} BuiltinLoadState One part of a builtin as Chronolog loads it: its code, or content it reads. */
+/** @typedef {BuiltinLoadState['builtin']} ProvidedBuiltin */
+/**
+ * A builtin someone waits on, as the tab shows it.
+ * @typedef {object} WaitedBuiltin
+ * @property {string} builtin
+ * @property {string} label For people: "SQL", "the Linux machine".
+ * @property {'fetching' | 'compiling' | 'failed'} phase
+ * @property {number} loadedBytes
+ * @property {number | null} totalBytes Null while any part's size is unknown.
+ * @property {string | null} error
+ */
+/** @typedef {{ readonly topic: 'builtins', readonly state: readonly WaitedBuiltin[] }} BuiltinsNotice */
+
+/**
+ * What the tab says while a builtin loads, in words a person reads.
+ * @type {Readonly<Record<string, string>>}
+ */
 const LABELS = Object.freeze({ 'chronolog:sqlite': 'SQL', 'chronolog:machine': 'the Linux machine' });
 
 /**
  * Builtins someone waits on, as the tab shows them: `{ builtin, label, phase, loadedBytes,
  * totalBytes, error }` with phase `fetching | compiling | failed`. Code and content of one builtin are
  * summed ("34 of 52 MB"); a content prefetch that was cancelled is not a failure.
+ * @param {readonly BuiltinLoadState[]} states
+ * @param {Iterable<string>} waited
  */
 export function waitedBuiltins(states, waited) {
+  /** @type {WaitedBuiltin[]} */
   const view = [];
   for (const builtin of waited) {
     const parts = states.filter(s => s.builtin === builtin && !(s.kind === 'content' && s.phase === 'failed' && s.error === 'aborted'));
@@ -24,7 +47,7 @@ export function waitedBuiltins(states, waited) {
     const phase = failed ? 'failed' : parts.some(s => s.phase === 'fetching') ? 'fetching' : parts.some(s => s.phase === 'compiling') ? 'compiling' : 'ready';
     if (phase === 'ready') continue;
     const loadedBytes = parts.reduce((n, s) => n + s.loadedBytes, 0);
-    const totalBytes = parts.some(s => s.totalBytes === null) ? null : parts.reduce((n, s) => n + s.totalBytes, 0);
+    const totalBytes = parts.reduce((/** @type {number | null} */ n, s) => (n === null || s.totalBytes === null ? null : n + s.totalBytes), 0);
     view.push(Object.freeze({ builtin, label: LABELS[builtin] ?? builtin, phase, loadedBytes, totalBytes, error: failed?.error ?? null }));
   }
   return view;
@@ -33,8 +56,11 @@ export function waitedBuiltins(states, waited) {
 /**
  * Follow `runtime` (a Chronolog `BuiltinRuntime`): which builtins someone waits on and how far each
  * has loaded. `onChange(view)` is called when that changes. Returns `{ state(), retry(builtin), close() }`.
+ * @param {BuiltinRuntime} runtime
+ * @param {{ onChange?: (view: readonly WaitedBuiltin[]) => void, sync?: () => unknown }} [options]
  */
-export function watchWaitedBuiltins(runtime, /** @type {{ onChange?: (view: any) => void, sync?: () => any }} */ { onChange = () => {}, sync = () => {} } = {}) {
+export function watchWaitedBuiltins(runtime, { onChange = () => {}, sync = () => {} } = {}) {
+  /** @type {Set<ProvidedBuiltin>} */
   const waited = new Set();
   let last = '[]';
   const update = () => {
@@ -57,8 +83,9 @@ export function watchWaitedBuiltins(runtime, /** @type {{ onChange?: (view: any)
   return {
     state: () => waitedBuiltins(runtime.state(), waited),
     /** Load a builtin that failed again, then let the page's folds try the fact they stopped at. */
-    async retry(builtin) {
-      if (!Object.hasOwn(LABELS, builtin)) throw Object.assign(Error(`Unknown builtin ${builtin}`), { code: 'BUILTIN_UNKNOWN' });
+    async retry(/** @type {string} */ name) {
+      if (!Object.hasOwn(LABELS, name)) throw Object.assign(Error(`Unknown builtin ${name}`), { code: 'BUILTIN_UNKNOWN' });
+      const builtin = /** @type {ProvidedBuiltin} */ (name);
       waited.add(builtin);
       update();
       await runtime.load(builtin);
@@ -74,10 +101,18 @@ export function watchWaitedBuiltins(runtime, /** @type {{ onChange?: (view: any)
  * `builtins.state` (what the tab shows), `builtins.retry(builtin)`, and pushes
  * `{ topic: 'builtins', state }` when that changes. `close()` stops following the runtime (a page
  * Worker's runtime outlives each session it opens).
+ * @param {LogApplicationSession} app
+ * @returns {{
+ *   readonly methods: { readonly 'builtins.state'?: () => WaitedBuiltin[], readonly 'builtins.retry'?: (builtin: string) => Promise<WaitedBuiltin[]> },
+ *   readonly access: OwnerAccess,
+ *   subscribe(emit: (message: BuiltinsNotice) => void): () => void,
+ *   close(): void,
+ * }}
  */
 export function builtinExtensions(app) {
   const runtime = app.builtins;
   if (!runtime || typeof runtime.subscribe !== 'function') return { methods: {}, access: {}, subscribe: () => () => {}, close() {} };
+  /** @type {Set<(message: BuiltinsNotice) => void>} */
   const listeners = new Set();
   const watch = watchWaitedBuiltins(runtime, {
     onChange: view => { for (const emit of listeners) emit({ topic: 'builtins', state: view }); },

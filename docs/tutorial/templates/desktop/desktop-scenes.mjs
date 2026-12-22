@@ -50,16 +50,27 @@ export const reportScriptUpdate = () => ({ topic: 'vfs', command: 'writeFile',
  * `argvOf` are the terminal's own (`terminalJobUpdates`, `foregroundArgv`), so the warm runs what
  * the click runs.
  */
+/**
+ * @param {object} start
+ * @param {string} start.pid
+ * @param {string} start.procTopic
+ * @param {string} start.osTopic
+ * @param {import('@chronolog/wasm-os/shapes').TtySize} start.tty
+ * @param {typeof import('@tendriller/kit/helpers/provisional-proc').terminalJobUpdates} start.jobUpdates
+ * @param {(command: string) => string[]} start.argvOf
+ */
 export function forkSceneUpdates({ pid, procTopic, osTopic, tty, jobUpdates, argvOf }) {
   return [reportScriptUpdate(), ...jobUpdates({ topic: osTopic, procTopic, pid, argv: argvOf(REPORT_COMMAND), cwd: REPORT_CWD, tty })];
 }
+
+/** @typedef {{ id: string, app: string, run: string }} Scene */
 
 /**
  * Scenes by id: `app` is the launcher id that must resolve for the card to show, and `run` says
  * what starting it does (`app`: open the app; `fork`: the forking scene; `rewind`: Fifteen with
  * FIFTEEN_SEED; `terminal`: a terminal in the default scope).
  */
-export const SCENES = Object.freeze(Object.fromEntries([
+export const SCENES = Object.freeze(/** @type {Record<string, Readonly<Scene>>} */ (Object.fromEntries([
   { id: 'freedoom', app: 'freedoom', run: 'app' },
   { id: 'excalidraw', app: 'excalidraw', run: 'app' },
   { id: 'notebook', app: 'notebook', run: 'app' },
@@ -68,23 +79,28 @@ export const SCENES = Object.freeze(Object.fromEntries([
   { id: 'life', app: 'life', run: 'app' },
   { id: 'terminal', app: 'terminal', run: 'terminal' },
   { id: 'rewind', app: 'fifteen', run: 'rewind' },
-].map(scene => [scene.id, Object.freeze(scene)])));
+].map(scene => [scene.id, Object.freeze(scene)]))));
+
+/** What is installed to open. @typedef {{ gui?: ReadonlySet<string>, procs?: Readonly<Record<string, unknown>> | null }} LauncherContext */
 
 /**
  * What opens launcher id `id` now: `{ type: 'builtin' | 'gui' | 'proc', id, kind? }` or null.
  * `gui` is the set of bundled GUI app ids, `procs` the machine's registered programs
  * (`snapshot.wm.apps`, each with its window `kind`).
+ * @param {unknown} id
+ * @param {LauncherContext} [context]
+ * @returns {{ type: 'builtin' | 'gui' | 'proc', id: string, kind?: string } | null}
  */
 export function resolveLauncher(id, { gui = new Set(), procs = {} } = {}) {
   if (typeof id !== 'string' || !id) return null;
   if (BUILTIN_APPS.includes(id)) return { type: 'builtin', id };
   if (gui.has(id)) return { type: 'gui', id };
-  if (procs && Object.hasOwn(procs, id) && procs[id]) return { type: 'proc', id, kind: procs[id].kind ?? 'tui' };
+  if (procs && Object.hasOwn(procs, id) && procs[id]) return { type: 'proc', id, kind: /** @type {{ kind?: string }} */ (procs[id]).kind ?? 'tui' };
   return null;
 }
 
 /** The scene `id`, if its app opens now. */
-export function availableScene(id, context) {
+export function availableScene(/** @type {string} */ id, /** @type {LauncherContext | undefined} */ context) {
   const scene = Object.hasOwn(SCENES, id) ? SCENES[id] : null;
   return scene && resolveLauncher(scene.app, context) ? scene : null;
 }

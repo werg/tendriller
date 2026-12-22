@@ -5,6 +5,37 @@ import { ensureWarmNotebookKernel } from '@chronolog/wasm-os/notebook-kernel';
 import { KERNEL_PROGRAM, kernelRequest, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
 import { EXPLORE_NOTEBOOK, EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from '../../docs/tutorial/templates/desktop/notebook-seed.mjs';
 import { fromIpynb } from '../../docs/tutorial/shared/helpers/ipynb-lens.mjs';
+import { fake } from './helpers/fake.mjs';
+
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelName & { count: number, forkedFromTemplate?: boolean }} Kernel */
+/**
+ * What a notebook is answered. Each request op fills its own fields (notebook-host.mjs
+ * `runRequest`); a test reads those of the op it sent.
+ * @typedef {object} Answer
+ * @property {string} decision
+ * @property {boolean} requeued
+ * @property {Kernel} kernel
+ * @property {import('@chronolog/wasm-os/notebook-kernel').KernelReply} reply
+ * @property {number} steps
+ * @property {{ pid: string, request: string, at: number }} run
+ * @property {{ state: string, label: string }} trust
+ * @property {{ step: number, timeMs: number }} point
+ * @property {string} skipped
+ * @property {number} ended
+ * @property {string} state
+ * @property {string} label
+ * @property {string} [signer]
+ * @property {boolean} canContinue
+ * @property {boolean} waitingForOtherOwner
+ * @property {string | null} waiting
+ * @property {{ by: string, cell: string | null, at: number, starting?: boolean, mine: boolean } | null} running
+ */
+/** @typedef {import('../../docs/tutorial/templates/desktop/notebook-host.mjs').PageSignals} PageSignals */
+/** @typedef {Error & { code: string, reason?: string }} Refusal */
+const kernels = (/** @type {Parameters<typeof notebookKernels>[0]} */ deps) =>
+  /** @type {((win: import('../../docs/tutorial/templates/desktop/desktop-store.mjs').DesktopWindow, mode?: 'shared' | 'private') =>
+    (raw: unknown, options?: { signal?: AbortSignal, progress?: import('../../docs/tutorial/templates/desktop/notebook-host.mjs').OnProgress }) => Promise<Answer>)
+    & ReturnType<typeof notebookKernels>} */ (notebookKernels(deps));
 
 // A process tree that answers each delivered request with a kernel reply frame.
 // A cell whose source is `plot` displays a 12 KB PNG.
@@ -104,13 +135,13 @@ test('kernel requests from the sandbox are checked field by field', () => {
     { op: 'execute', cell: 'c1', source: '1', intent: 'run', named: null });
   for (const bad of [null, { op: 'shell' }, { op: 'execute', cell: '../x', source: '' }, { op: 'execute', cell: 'c', source: 1 },
     { op: 'execute', cell: 'c', source: '', intent: 'always' }, { op: 'execute', cell: 'c', source: '', named: { pid: 1 } }])
-    assert.throws(() => kernelRequest(bad), (/** @type {any} */ error) => error.code?.startsWith('kernel:'));
+    assert.throws(() => kernelRequest(bad), error => /** @type {Refusal} */ (error).code?.startsWith('kernel:'));
 });
 
 test('a run previews and signs one operation with the same id and time, placed right after its kernel\'s last input', async () => {
   const desk = fakeDesktop();
-  const kernelFor = notebookKernels(desk.deps);
-  const run = kernelFor({ id: 'w1' }, 'shared');
+  const kernelFor = kernels(desk.deps);
+  const run = kernelFor({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'x = 1' }).catch(error => error);
   // spawn, then the run
   assert.equal(first.decision, 'spawn', first.message);
@@ -133,7 +164,7 @@ test('a run previews and signs one operation with the same id and time, placed r
 
 test('a run on a state another run replaced is refused; Run anyway takes the current kernel', async () => {
   const desk = fakeDesktop();
-  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'x = 1' });
   await run({ op: 'execute', cell: 'b', source: 'x = 2', named: first.kernel });
   const signed = desk.log.submitted.length;
@@ -149,7 +180,7 @@ test('a run on a state another run replaced is refused; Run anyway takes the cur
 // last input instead (Chronolog bc14fd9c, as typed input does since c06d21ca).
 test('a run lands though another process got input or the drive changed meanwhile; another run on its kernel first makes it stale', async () => {
   const desk = fakeDesktop();
-  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'x = 1' });
   desk.procs.shell = { pid: 'shell', status: 'waiting', step: 1, stdout: '' };
   // Someone types into another terminal after this tab looked, and the log orders it first
@@ -172,7 +203,7 @@ test('a run lands though another process got input or the drive changed meanwhil
 
 test('an interrupted run is not signed, and files a cell writes publish with it', async () => {
   const desk = fakeDesktop({ drive: true });
-  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'open("/mnt/shared/x", "w")' });
   assert.deepEqual(desk.log.submitted.at(-1).updates.map(update => update.command), ['deliver', 'applyFrom']);
   const stop = new AbortController();
@@ -185,7 +216,7 @@ test('an interrupted run is not signed, and files a cell writes publish with it'
 
 test('Interrupt aborts the run this device prepares: its signal reaches the preview and the write, and an aborted write is an interrupt', async () => {
   const desk = fakeDesktop();
-  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const stop = new AbortController();
   const first = await run({ op: 'execute', cell: 'a', source: 'x' }, { signal: stop.signal });
   const cellPreviews = desk.log.simulated.filter(submission => submission.updates[0].command === 'deliver');
@@ -196,7 +227,7 @@ test('Interrupt aborts the run this device prepares: its signal reaches the prev
   const signed = desk.log.submitted.length;
   const submit = desk.deps.submit;
   desk.deps.submit = async (_mode, _updates, options) => { stop.abort(); throw options.signal.reason; };
-  const interrupted = await notebookKernels(desk.deps)({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'b', source: 'y', named: first.kernel }, { signal: stop.signal })
+  const interrupted = await kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'b', source: 'y', named: first.kernel }, { signal: stop.signal })
     .then(() => null, error => error);
   assert.equal(interrupted?.code, 'kernel:interrupted', 'an aborted write is an interrupt, not a failure');
   assert.equal(desk.log.submitted.length, signed);
@@ -221,7 +252,7 @@ test('a cold kernel start shows the bytes it downloads, with no total for a pack
     }
     return simulate(mode, submission);
   };
-  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'x' }, { progress: value => reports.push(value) });
   const downloads = reports.filter(value => value.download).map(value => value.download);
   assert.deepEqual(downloads.map(d => d.received), [4_000_000, 12_000_000], 'bytes so far, as the reads report them');
@@ -244,7 +275,7 @@ test('a run names who ran it and its signed operation, and a large plot is store
   const deps = { ...desk.deps, who: () => 'Ana',
     writeFiles: async (_mode, files) => { for (const file of files) drive.set(file.path, file.bytes); },
     readFile: async (_mode, path) => drive.get(path) ?? null };
-  const run = notebookKernels(deps)({ id: 'w1' }, 'shared');
+  const run = kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'plot' });
   const signed = desk.log.submitted.at(-1).options;
   const request = JSON.parse(desk.log.submitted.at(-1).updates.at(-1).input.arguments.data).id;
@@ -262,9 +293,9 @@ test('a run names who ran it and its signed operation, and a large plot is store
   drive.delete(ref.path);
   assert.equal((await run({ op: 'output', mime: 'image/png', ...ref }).then(() => null, error => error))?.code, 'kernel:no_output');
   for (const bad of [{ ...ref, path: '/shared/../etc/passwd' }, { ...ref, path: '/mnt/x.png' }, { ...ref, mime: 'text/html' }])
-    assert.throws(() => kernelRequest({ op: 'output', mime: 'image/png', ...bad }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
+    assert.throws(() => kernelRequest({ op: 'output', mime: 'image/png', ...bad }), error => /** @type {Refusal} */ (error).code === 'kernel:invalid_request');
 
-  const local = notebookKernels(deps)({ id: 'w2', isLocal: true }, 'private');
+  const local = kernels(deps)({ id: 'w2', kind: 'notebook', isLocal: true }, 'private');
   const privateRun = await local({ op: 'execute', cell: 'a', source: 'plot' }).catch(error => error);
   assert.equal(privateRun.reply?.outputs?.[0]?.data?.['image/png'], PLOT, 'a private window keeps its plots in its notebook');
   const named = { op: 'trust', pid: first.kernel.pid, request };
@@ -274,7 +305,7 @@ test('a run names who ran it and its signed operation, and a large plot is store
 
 test('as of a time runs the cell on a fork of the kernel from then, and the present kernel stays as it is', async () => {
   const desk = fakeDesktop();
-  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   let kernel = (await run({ op: 'execute', cell: 'a', source: 'x' })).kernel;
   desk.clock.now += 60_000;
   kernel = (await run({ op: 'execute', cell: 'a', source: 'x', named: kernel })).kernel;
@@ -298,13 +329,13 @@ test('as of a time runs the cell on a fork of the kernel from then, and the pres
   assert.match(early.message, /kept no state from that long ago; its earliest kept state is from /);
   assert.equal(desk.log.submitted.length, signed, 'nothing is forked or signed');
   for (const bad of [{ minutesAgo: 0 }, { minutesAgo: 'x' }, { minutesAgo: 5, named: null }])
-    assert.throws(() => kernelRequest({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, ...bad }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
+    assert.throws(() => kernelRequest({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, ...bad }), error => /** @type {Refusal} */ (error).code === 'kernel:invalid_request');
 });
 
 test('a comparison\'s kernel fork ends when it closes, when the cell is compared again and when the window closes', async () => {
   const desk = fakeDesktop();
-  const kernelFor = notebookKernels(desk.deps);
-  const run = kernelFor({ id: 'w1' }, 'shared');
+  const kernelFor = kernels(desk.deps);
+  const run = kernelFor({ id: 'w1', kind: 'notebook' }, 'shared');
   let kernel = (await run({ op: 'execute', cell: 'a', source: 'x' })).kernel;
   desk.clock.now += 10 * 60_000;
   kernel = (await run({ op: 'execute', cell: 'b', source: 'y', named: kernel })).kernel;
@@ -333,21 +364,21 @@ test('a comparison\'s kernel fork ends when it closes, when the cell is compared
   assert.equal(refused?.code, 'kernel:refused');
   assert.equal(desk.procs[other.kernel.pid].status, 'waiting');
   desk.refuse = null;
-  assert.deepEqual(await kernelFor({ id: 'w1' }, 'shared')({ op: 'end-comparisons' }), { ended: 2 });
+  assert.deepEqual(await kernelFor({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'end-comparisons' }), { ended: 2 });
   assert.deepEqual(running(), [kernel.pid], 'closing the window ends every comparison it made');
   assert.deepEqual(await run({ op: 'end-comparisons' }), { ended: 0 });
-  assert.throws(() => kernelRequest({ op: 'end-as-of', cell: '../a' }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'end-as-of', cell: '../a' }), error => /** @type {Refusal} */ (error).code === 'kernel:invalid_request');
 });
 
 test('opening a notebook ends the comparison forks this device left running, and nothing else', async () => {
   const desk = fakeDesktop();
-  const before = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const before = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   let kernel = (await before({ op: 'execute', cell: 'a', source: 'x' })).kernel;
   desk.clock.now += 10 * 60_000;
   kernel = (await before({ op: 'execute', cell: 'b', source: 'y', named: kernel })).kernel;
   const left = await before({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
   desk.author = 'device-b';
-  const peers = await notebookKernels(desk.deps)({ id: 'w1' }, 'shared')({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
+  const peers = await kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
   desk.author = 'device-a';
   // A process in the namespace that is no fork, and the window's own kernel restored by a fork.
   desk.procs['nb-asof-w1-spawned'] = { pid: 'nb-asof-w1-spawned', status: 'waiting', ownerKey: 'device-a', stepHistory: [] };
@@ -357,7 +388,7 @@ test('opening a notebook ends the comparison forks this device left running, and
   assert.ok(desk.procs[restored.pid].parentPid, 'the restored kernel is a fork by this device too');
 
   // The tab reloads: a new host, with one comparison opened before the sweep reaches it.
-  const after = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const after = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const open = await after({ op: 'execute-as-of', cell: 'b', source: 'y', named: kernel, minutesAgo: 5 });
   const signed = desk.log.submitted.length;
   assert.deepEqual(await after({ op: 'sweep-comparisons' }), { ended: 1 });
@@ -373,7 +404,7 @@ test('opening a notebook ends the comparison forks this device left running, and
 
 test('a Desktop without the kernel program says so', async () => {
   const desk = fakeDesktop();
-  const run = notebookKernels({ ...desk.deps, programs: () => ({}) })({ id: 'w1' }, 'shared');
+  const run = kernels({ ...desk.deps, programs: () => ({}) })({ id: 'w1', kind: 'notebook' }, 'shared');
   const error = await run({ op: 'execute', cell: 'a', source: '1' }).then(() => null, error => error);
   assert.equal(error?.code, 'kernel:no_program');
   assert.equal(desk.log.simulated.length, 0);
@@ -393,9 +424,9 @@ test('the seeded notebook is a valid nbformat 4.5 file whose cells keep their id
 test('status and continue support peer inspection of yielded kernels and cross-owner HTTP waits', async () => {
   assert.deepEqual(kernelRequest({ op: 'status', pid: 'nb-w1-1' }), { op: 'status', pid: 'nb-w1-1' });
   assert.deepEqual(kernelRequest({ op: 'continue', pid: 'nb-w1-1', maxQuanta: 4 }), { op: 'continue', pid: 'nb-w1-1', maxQuanta: 4 });
-  assert.throws(() => kernelRequest({ op: 'status', pid: '../bad' }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
-  assert.throws(() => kernelRequest({ op: 'continue', pid: 'nb-w1-1', maxQuanta: 99 }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
-  assert.throws(() => kernelRequest({ op: 'execute', cell: 'c1', source: '1', maxQuanta: 0 }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'status', pid: '../bad' }), error => /** @type {Refusal} */ (error).code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'continue', pid: 'nb-w1-1', maxQuanta: 99 }), error => /** @type {Refusal} */ (error).code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'execute', cell: 'c1', source: '1', maxQuanta: 0 }), error => /** @type {Refusal} */ (error).code === 'kernel:invalid_request');
 
   const desk = fakeDesktop();
   // Support `step` in the fake process tree for cooperative continuation
@@ -414,7 +445,8 @@ test('status and continue support peer inspection of yielded kernels and cross-o
       }
     }
   };
-  /** @type {any} */ (desk.deps.simulate) = async (mode, sub) => {
+  // A partial fake: a preview of these writes answers fewer fields than `fakeDesktop`'s own
+  desk.deps.simulate = fake(async (mode, sub) => {
     if (sub.updates.some(u => u.command === 'step')) {
       const copy = structuredClone(desk.procs);
       for (const u of sub.updates) {
@@ -428,7 +460,7 @@ test('status and continue support peer inspection of yielded kernels and cross-o
       return { outcomes: sub.updates.map(() => ({ outcome: 'accepted' })), states: { procs: { procs: copy } } };
     }
     return origSim(mode, sub);
-  };
+  });
   desk.deps.submit = async (mode, updates, options) => {
     if (updates.some(u => u.command === 'step')) {
       stepApply(updates);
@@ -438,8 +470,8 @@ test('status and continue support peer inspection of yielded kernels and cross-o
     return origSub(mode, updates, options);
   };
 
-  const host = notebookKernels(desk.deps);
-  const peerA = host({ id: 'w1' }, 'shared');
+  const host = kernels(desk.deps);
+  const peerA = host({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await peerA({ op: 'execute', cell: 'c1', source: 'x = 1' });
   const pid = first.kernel.pid;
   desk.procs[pid].ownerKey = 'device-a';
@@ -449,7 +481,7 @@ test('status and continue support peer inspection of yielded kernels and cross-o
   desk.procs[pid].waitReason = 'http:r1';
   desk.procs[pid].stdout += '\x1echronolog-kernel/1 ' + JSON.stringify({ type: 'progress', id: 'r1', event: 'fetch', url: 'https://pypi.org/simple/numpy-2.0.whl' }) + '\n';
   desk.author = 'device-b';
-  const peerB = host({ id: 'w1' }, 'shared');
+  const peerB = host({ id: 'w1', kind: 'notebook' }, 'shared');
   const httpStatus = await peerB({ op: 'status', pid });
   assert.equal(httpStatus.state, 'waiting_http');
   assert.equal(httpStatus.waitingForOtherOwner, true);
@@ -473,10 +505,12 @@ test('status and continue support peer inspection of yielded kernels and cross-o
 test('provisional signals broadcast in-flight cell execution across peers immediately', async () => {
   const desk = fakeDesktop();
   const listeners = new Map();
-  const makeSignals = () => ({
+  // Partial fakes: the three members the host uses, with no delivery receipts
+  const makeSignals = () => /** @type {typeof fake<PageSignals>} */ (fake)({
     available: true,
     async send(topic, payload) {
       for (const fn of listeners.get(topic) ?? []) fn({ payload });
+      return {};
     },
     subscribe({ topics, signal }) {
       const queue = [];
@@ -503,9 +537,9 @@ test('provisional signals broadcast in-flight cell execution across peers immedi
   const signals = makeSignals();
   let root = 'kernel-root';
   const rootPidFor = () => root;
-  const peerA = notebookKernels({ ...desk.deps, who: () => 'Ada', rootPidFor, signals })({ id: 'w1' }, 'shared');
-  const hostB = notebookKernels({ ...desk.deps, who: () => 'Bo', rootPidFor, signals });
-  const peerB = hostB({ id: 'w1' }, 'shared');
+  const peerA = kernels({ ...desk.deps, who: () => 'Ada', rootPidFor, signals })({ id: 'w1', kind: 'notebook' }, 'shared');
+  const hostB = kernels({ ...desk.deps, who: () => 'Bo', rootPidFor, signals });
+  const peerB = hostB({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await peerA({ op: 'execute', cell: 'c1', source: 'x = 1' });
   const pid = first.kernel.pid;
   const leave = hostB.subscribeStatus('shared', pid, () => {});
@@ -519,7 +553,7 @@ test('provisional signals broadcast in-flight cell execution across peers immedi
   await new Promise(r => setTimeout(r, 20));
   const midStatus = await peerB({ op: 'status', pid });
   assert.deepEqual({ by: midStatus.running?.by, cell: midStatus.running?.cell }, { by: 'Ada', cell: 'c2' });
-  const privateView = hostB({ id: 'private' }, 'private');
+  const privateView = hostB({ id: 'private', kind: 'notebook' }, 'private');
   assert.equal((await privateView({ op: 'status', pid })).running, null);
   release();
   await runningPromise;
@@ -543,11 +577,11 @@ test('provisional signals broadcast in-flight cell execution across peers immedi
 
 test('notebookKernels pushes live kernel-status with streams and auto-coprocesses yielded shared kernels', async () => {
   const desk = fakeDesktop();
-  const host = notebookKernels({ ...desk.deps, who: () => 'Ada', autoCoprocess: true });
-  const winRun = host({ id: 'w1' }, 'shared');
+  const host = kernels({ ...desk.deps, who: () => 'Ada', autoCoprocess: true });
+  const winRun = host({ id: 'w1', kind: 'notebook' }, 'shared');
 
   // kernelRequest accepts stream: true on execute requests
-  const /** @type {any} */ parsed = kernelRequest({ op: 'execute', cell: 'c1', source: 'print(1)', stream: true });
+  const parsed = /** @type {{ stream?: boolean }} */ (kernelRequest({ op: 'execute', cell: 'c1', source: 'print(1)', stream: true }));
   assert.equal(parsed.stream, true);
 
   // Spawn a kernel, then put it into yielded state with incremental stream progress frames
@@ -573,7 +607,7 @@ test('notebookKernels pushes live kernel-status with streams and auto-coprocesse
 
 test('notebookKernels warmTemplate boots once with write-protected permissions and O(1) forks for subsequent notebooks', async () => {
   const desk = fakeDesktop();
-  const host = notebookKernels({ ...desk.deps, who: () => 'Ada' });
+  const host = kernels({ ...desk.deps, who: () => 'Ada' });
 
   // Pre-warm the shared python-kernel template once
   const warmed = await host.warmTemplate('shared');
@@ -587,8 +621,8 @@ test('notebookKernels warmTemplate boots once with write-protected permissions a
   assert.equal(warmed2.pid, warmed.pid);
 
   // Launching two different notebook windows automatically O(1) forks from the template with ZERO extra spawns
-  const win1 = host({ id: 'nb-a' }, 'shared');
-  const win2 = host({ id: 'nb-b' }, 'shared');
+  const win1 = host({ id: 'nb-a', kind: 'notebook' }, 'shared');
+  const win2 = host({ id: 'nb-b', kind: 'notebook' }, 'shared');
   const r1 = await win1({ op: 'execute', cell: 'c1', source: '1+1' });
   const r2 = await win2({ op: 'execute', cell: 'c1', source: '2+2' });
   assert.equal(r1.decision, 'fork', 'first notebook O(1) forks the pre-warmed template');
@@ -608,12 +642,12 @@ test('notebookKernels warmTemplate boots once with write-protected permissions a
 test('concurrent notebook opens share a single warm-up and only the fork receives interactive permissions', async () => {
   const desk = fakeDesktop();
   const permissions = { compute: 'writers', deliver: 'anyone', signal: 'owner', fork: 'anyone' };
-  const host = notebookKernels({ ...desk.deps, permissions: async () => permissions });
+  const host = kernels({ ...desk.deps, permissions: async () => permissions });
   const [a,b] = await Promise.all([host.warmTemplate(),host.warmTemplate()]);
   assert.equal(a.pid,b.pid);
   assert.equal(desk.log.submitted.length,1);
   assert.equal(desk.log.submitted[0].updates[0].input.arguments.permissions.deliver,'admins');
-  const result = await host({id:'nb-launch'},'shared')({op:'execute',cell:'c1',source:'1+1'});
+  const result = await host({id:'nb-launch',kind:'notebook'},'shared')({op:'execute',cell:'c1',source:'1+1'});
   const fork = desk.log.submitted.find(s => s.updates[0].command==='fork');
   assert.deepEqual(fork.updates.map(u=>u.command),['fork','setPermissions','deliver']);
   assert.deepEqual(fork.updates[1].input.arguments,{pid:result.kernel.pid,permissions});
@@ -631,14 +665,14 @@ test('a member the process tree refuses a template seed to warms nothing and run
     }
     return simulate(mode, submission);
   })(desk.deps.simulate);
-  const host = notebookKernels({ ...desk.deps });
+  const host = kernels({ ...desk.deps });
   const warmed = await host.warmTemplate('private');
   assert.equal(warmed.skipped, 'admin_required', 'a refused seed is a skipped warm-up, not an error');
   assert.equal(warmed.reused, false);
   assert.equal(desk.log.submitted.length, 0, 'a refused seed commits nothing');
-  const viaRequest = await host({ id: 'nb-member' }, 'private')({ op: 'warm-template' });
+  const viaRequest = await host({ id: 'nb-member', kind: 'notebook' }, 'private')({ op: 'warm-template' });
   assert.equal(viaRequest.skipped, 'admin_required', 'the notebook\'s own warm-up request does not throw either');
-  const result = await host({ id: 'nb-member' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' });
+  const result = await host({ id: 'nb-member', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' });
   assert.equal(result.decision, 'spawn', 'the run launches its kernel cold');
   assert.equal(result.reply.status, 'ok');
   assert.equal(desk.log.submitted[0].updates[0].command, 'spawn');
@@ -658,12 +692,12 @@ test('clicking Run while warmTemplate is still booting awaits the warm-up instea
     }
     return origSimulate(mode, req);
   };
-  const host = notebookKernels({ ...desk.deps });
+  const host = kernels({ ...desk.deps });
   const warmPromise = host.warmTemplate('shared');
   // Wait a microtask so warmTemplate enters simulate(spawn)
   await new Promise(r => setTimeout(r, 10));
   const seenProgress = [];
-  const runPromise = host({ id: 'nb-race' }, 'shared')(
+  const runPromise = host({ id: 'nb-race', kind: 'notebook' }, 'shared')(
     { op: 'execute', cell: 'c1', source: '6*7' },
     { progress: p => seenProgress.push(p) },
   );
@@ -680,11 +714,14 @@ test('clicking Run while warmTemplate is still booting awaits the warm-up instea
 test('a proc:wasi:run_failed refusal surfaces plain words while preserving the original code', async () => {
   const desk = fakeDesktop();
   desk.deps.simulate = async () => ({ outcomes: [{ outcome: 'rejected', reason: 'proc:wasi:run_failed' }] });
-  const host = notebookKernels({ ...desk.deps });
+  const host = kernels({ ...desk.deps });
   await assert.rejects(
-    host({ id: 'nb-fail' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' }),
-    (/** @type {any} */ err) => err?.code === 'kernel:refused' && err?.reason === 'proc:wasi:run_failed' &&
-      /program stopped/u.test(err.message) && err.message.includes('proc:wasi:run_failed'),
+    host({ id: 'nb-fail', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' }),
+    error => {
+      const err = /** @type {Refusal} */ (error);
+      return err.code === 'kernel:refused' && err.reason === 'proc:wasi:run_failed' &&
+        /program stopped/u.test(err.message) && err.message.includes('proc:wasi:run_failed');
+    },
   );
 });
 
@@ -727,7 +764,7 @@ test('ensureWarmNotebookKernel pre-boots tpl-python-kernel once and reuses it on
 test('a refused delivery inside an atomic template fork commits nothing and never retries cold spawn', async () => {
   const desk = fakeDesktop();
   const simulate = desk.deps.simulate;
-  const host = notebookKernels({ ...desk.deps, simulate: async (mode, submission) => {
+  const host = kernels({ ...desk.deps, simulate: async (mode, submission) => {
     if (submission.updates.some(u => u.command === 'deliver')) {
       return {
         outcomes: submission.updates.map(u => u.command === 'deliver'
@@ -738,23 +775,23 @@ test('a refused delivery inside an atomic template fork commits nothing and neve
     return simulate(mode, submission);
   } });
   await host.warmTemplate('shared');
-  const win = host({ id: 'nb-retry' }, 'shared');
+  const win = host({ id: 'nb-retry', kind: 'notebook' }, 'shared');
   await assert.rejects(win({ op: 'execute', cell: 'c1', source: '1' }), { code: 'kernel:refused' });
   assert.deepEqual(desk.log.submitted.map(s => s.updates[0].command), ['spawn']);
 });
 
 test('private mode O(1) forks an inherited warm template atomically in one commit without redundant readback', async () => {
   const desk = fakeDesktop();
-  const host = notebookKernels(desk.deps);
+  const host = kernels(desk.deps);
   // Seed a clean warm template (as inherited read-only from the shared domain in a private branch).
   await host.warmTemplate('shared');
   const readsBefore = [];
   const origRead = desk.deps.read;
-  const privateHost = notebookKernels({
+  const privateHost = kernels({
     ...desk.deps,
     read: async (mode, pid) => { readsBefore.push({ mode, pid }); return origRead(mode, pid); },
   });
-  const win = privateHost({ id: 'nb-priv', isLocal: true }, 'private');
+  const win = privateHost({ id: 'nb-priv', kind: 'notebook', isLocal: true }, 'private');
   const first = await win({ op: 'execute', cell: 'c1', source: '40+2' });
   assert.equal(first.decision, 'fork');
   assert.equal(first.reply.outputs[0].text, '40+2 #1\n');
@@ -772,13 +809,13 @@ test('notebook startup reports a failed warm read and clears the outstanding war
   let rejectRead;
   const blocked = new Promise((_, reject) => { rejectRead = reject; });
   let first = true;
-  const host = notebookKernels({ ...desk.deps, read: (...args) => {
+  const host = kernels({ ...desk.deps, read: (...args) => {
     if (!first) return read(...args);
     first = false;
     return blocked;
   } });
   const warm = host.warmTemplate('shared');
-  const win = host({ id: 'nb-failed' }, 'shared');
+  const win = host({ id: 'nb-failed', kind: 'notebook' }, 'shared');
   const pending = win({ op: 'execute', cell: 'c1', source: '1' });
   await Promise.resolve();
   rejectRead(failure);
@@ -790,40 +827,40 @@ test('notebook startup reports a failed warm read and clears the outstanding war
 test('warm-up surfaces a failed boot and never presents it as a ready checkpoint', async () => {
   const desk = fakeDesktop();
   const simulate = desk.deps.simulate;
-  const host = notebookKernels({ ...desk.deps, async simulate(mode, request) {
+  const host = kernels({ ...desk.deps, async simulate(mode, request) {
     const preview = await simulate(mode, request);
     const pid = request.updates[0].input.arguments.pid;
     Object.assign(preview.states.procs.procs[pid], { status: 'exited', stdout: '', stderr: 'boot failed' });
     return preview;
   } });
-  await assert.rejects(host.warmTemplate(), (/** @type {any} */ error) => error.code === 'kernel:start' && error.message.includes('boot failed'));
+  await assert.rejects(host.warmTemplate(), error => /** @type {Refusal} */ (error).code === 'kernel:start' && /** @type {Refusal} */ (error).message.includes('boot failed'));
   assert.equal(desk.log.submitted.length, 0);
 });
 
 test('a lost submission response retains its original error when the kernel advanced', async () => {
   const desk = fakeDesktop();
-  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: '1' });
   const failure = Error('lost acknowledgement');
   const submit = desk.deps.submit;
-  const host = notebookKernels({ ...desk.deps, async submit(...args) {
+  const host = kernels({ ...desk.deps, async submit(...args) {
     await submit(...args);
     throw failure;
   } });
-  await assert.rejects(host({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'b', source: '2', named: first.kernel }),
+  await assert.rejects(host({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'b', source: '2', named: first.kernel }),
     error => error === failure);
 });
 
 test('execute returns inline trust badge directly in the reply without requiring a follow-up trust RPC', async () => {
   const desk = fakeDesktop();
   const asked = [];
-  const run = notebookKernels({
+  const run = kernels({
     ...desk.deps,
     trust: async (_mode, info) => {
       asked.push(info);
       return { state: 'ran-here', label: 'Ran in your browser', tone: 'ok', detail: 'You made this.' };
     },
-  })({ id: 'w1' }, 'shared');
+  })({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: '1+1' });
   assert.deepEqual(asked, [{ signerKey: null, factId: null, mine: true, output: 'matches' }],
     'this tab signed the run, and the cell shows its reply as stored here');
@@ -836,10 +873,10 @@ test("a cell's badge reads its run's record: the signer and fact come from the p
   const deps = { ...desk.deps, trust: async (_mode, info) => { asked.push(info); return { state: 'signed', label: 'Signed', signer: 'Ada', extra: 1 }; } };
   // Ada's device runs a cell; Bo's Desktop opens the notebook
   desk.author = 'ada-key';
-  const ada = await notebookKernels(deps)({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'a', source: 'hello' });
+  const ada = await kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'a', source: 'hello' });
   const record = desk.procs[ada.kernel.pid].kernelRuns.at(-1);
   desk.author = 'bo-key';
-  const bo = notebookKernels(deps)({ id: 'w1' }, 'shared');
+  const bo = kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const outputs = digest(JSON.stringify([{ output_type: 'stream', name: 'stdout', text: 'hello #1\n' }]));
   const check = async (cell, label) => {
     asked.length = 0;
@@ -866,13 +903,13 @@ test("a cell's badge reads its run's record: the signer and fact come from the p
   assert.equal(claimed.signer, 'Ada');
   const missing = await bo({ op: 'trust', pid: ada.run.pid, request: 'made-up', outputs, source: digest('hello') });
   assert.deepEqual([missing.state, missing.label], ['unknown', 'No signed run found'], 'a run the kernel does not record is no run');
-  assert.throws(() => kernelRequest({ op: 'trust', operationId: 'op-1', by: 'Ada' }), (/** @type {any} */ error) => error.code === 'kernel:invalid_request',
+  assert.throws(() => kernelRequest({ op: 'trust', operationId: 'op-1', by: 'Ada' }), error => /** @type {Refusal} */ (error).code === 'kernel:invalid_request',
     'a run is named by its kernel and request');
 
   // Ada's own Desktop knows the run as its own
   desk.author = 'ada-key';
   asked.length = 0;
-  await notebookKernels(deps)({ id: 'w1' }, 'shared')({ op: 'trust', pid: ada.run.pid, request: ada.run.request, outputs, source: digest('hello') });
+  await kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'trust', pid: ada.run.pid, request: ada.run.request, outputs, source: digest('hello') });
   assert.equal(asked[0].mine, true, "the run's signer is this device");
 });
 
@@ -880,15 +917,15 @@ test('a run whose record arrives after the notebook that names it: the badge is 
   const digest = text => createHash('sha256').update(text).digest('hex');
   const desk = fakeDesktop();
   desk.author = 'ada-key';
-  const ada = await notebookKernels(desk.deps)({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'a', source: 'hello' });
+  const ada = await kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'a', source: 'hello' });
   // Bo's tab has the notebook, and the kernel as it was before the run
   let arrived = false;
-  const host = notebookKernels({ ...desk.deps, trust: async () => ({ state: 'signed', label: 'Signed' }), read: async (mode, pid) => {
+  const host = kernels({ ...desk.deps, trust: async () => ({ state: 'signed', label: 'Signed' }), read: async (mode, pid) => {
     const { proc } = await desk.deps.read(mode, pid);
     return { proc: arrived || !proc ? proc : { ...proc, kernelRuns: [] } };
   } });
   desk.author = 'bo-key';
-  const bo = host({ id: 'w1' }, 'shared');
+  const bo = host({ id: 'w1', kind: 'notebook' }, 'shared');
   const epochs = [];
   const stop = host.subscribeStatus('shared', ada.run.pid, status => epochs.push(status.trustEpoch ?? 0));
   const settled = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -911,10 +948,12 @@ test('a run whose record arrives after the notebook that names it: the badge is 
 test('window-level subscription pushes live running status even on the very first run before any kernel pid exists', async () => {
   const desk = fakeDesktop();
   const listeners = new Map();
-  const signals = {
+  // A partial fake: the three members the host uses, with no delivery receipts
+  const signals = /** @type {typeof fake<PageSignals>} */ (fake)({
     available: true,
     async send(topic, payload) {
       for (const fn of listeners.get(topic) ?? []) fn({ payload });
+      return {};
     },
     subscribe({ topics, signal }) {
       const queue = [];
@@ -937,9 +976,9 @@ test('window-level subscription pushes live running status even on the very firs
         },
       };
     },
-  };
-  const hostA = notebookKernels({ ...desk.deps, who: () => 'Ada', signals });
-  const hostB = notebookKernels({ ...desk.deps, who: () => 'Bo', signals });
+  });
+  const hostA = kernels({ ...desk.deps, who: () => 'Ada', signals });
+  const hostB = kernels({ ...desk.deps, who: () => 'Bo', signals });
   const pushed = [];
   const unsub = hostB.subscribeStatus('shared', { winId: 'nb-fresh', pid: null }, st => pushed.push(st));
   await new Promise(r => setTimeout(r, 15));
@@ -947,7 +986,7 @@ test('window-level subscription pushes live running status even on the very firs
   let release;
   const paused = new Promise(r => { release = r; });
   desk.before = async () => { await paused; };
-  const firstRun = hostA({ id: 'nb-fresh' }, 'shared')({ op: 'execute', cell: 'cell-1', source: '1 + 1' });
+  const firstRun = hostA({ id: 'nb-fresh', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'cell-1', source: '1 + 1' });
   await new Promise(r => setTimeout(r, 25));
 
   const active = pushed.findLast(st => st.running);

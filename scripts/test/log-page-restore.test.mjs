@@ -37,7 +37,7 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 function pageHost({ owner = 'acct:owner', pageOwner = null } = {}) {
   const identity = createLogIdentity();
   let service = new LogService({ identity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler(/** @type {any} */ ({ call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler(({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }), { prefix: '/_tendril/log' });
   let logId = null, restoreLogId = null, deletedLogId = null;
   const calls = [];
   const fetchAs = account => async (input, init = {}) => {
@@ -106,9 +106,9 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   // The host copy is deleted: the page record names the lost log, the service holds nothing
   host.loseLog({ forget: true });
   // A new device holds nothing of the log: it waits for one that does, and opens no new log
-  await assert.rejects(open('acct:owner', new MemoryBytesStore()), (/** @type {any} */ error) => error.code === 'PAGE_LOG_AWAITING_RESTORE');
+  await assert.rejects(open('acct:owner', new MemoryBytesStore()), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.code === 'PAGE_LOG_AWAITING_RESTORE');
   // The writer kept the log but is no administrator: it opens from its store and waits
-  const /** @type {any} */ waiting = await open('acct:guest', guestStore);
+  const waiting = await open('acct:guest', guestStore);
   assert.equal(waiting.awaitingRestore, true);
   assert.equal(waiting.offline, true);
   assert.deepEqual(notesOf(waiting.app), ['kept', 'by guest']);
@@ -118,7 +118,7 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   assert.equal(host.logId, null);
 
   // The owner's device that kept the whole history gives the host the log back as it opens
-  const /** @type {any} */ restored = await open('acct:owner', ownerStore);
+  const restored = await open('acct:owner', ownerStore);
   assert.equal(restored.created, false);
   assert.ok(restored.restored?.restored, 'the host got the log back');
   assert.equal(restored.page.logId, logId);
@@ -127,7 +127,7 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   assert.deepEqual(notesOf(restored.app), ['kept', 'by guest']);
   // It goes on from the restored log, and the writer syncs on from where it was
   await (await restored.app.write('notes', 'add', { command: 'add', arguments: { text: 'after restore' } })).materialized();
-  const /** @type {any} */ back = await open('acct:guest', guestStore);
+  const back = await open('acct:guest', guestStore);
   assert.equal(back.awaitingRestore, undefined);
   await handKeys(restored);
   await back.app.sync();
@@ -159,8 +159,8 @@ test('a host whose store lost the page log while its record kept the log id is r
   const logId = host.logId;
 
   host.loseLog();
-  await assert.rejects(open('acct:owner', new MemoryBytesStore()), (/** @type {any} */ error) => error.code === 'PAGE_LOG_AWAITING_RESTORE');
-  const /** @type {any} */ again = await open('acct:owner', ownerStore);
+  await assert.rejects(open('acct:owner', new MemoryBytesStore()), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.code === 'PAGE_LOG_AWAITING_RESTORE');
+  const again = await open('acct:owner', ownerStore);
   assert.ok(again.restored?.restored);
   assert.equal(host.logId, logId);
   assert.equal((await host.service.genesisOf(logId)).logId, logId);
@@ -183,10 +183,10 @@ test('with no device holding the lost log, the owner starts the page over: a new
   for (const s of [first, guest]) await s.app.close();
   host.loseLog({ forget: true });
   // Only the writer kept it, and it cannot restore it: the page waits
-  const /** @type {any} */ waiting = await open('acct:guest', guestStore);
+  const waiting = await open('acct:guest', guestStore);
   assert.equal(waiting.awaitingRestore, true);
   await waiting.app.close();
-  await assert.rejects(open('acct:owner', new MemoryBytesStore()), (/** @type {any} */ error) => error.code === 'PAGE_LOG_AWAITING_RESTORE');
+  await assert.rejects(open('acct:owner', new MemoryBytesStore()), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.code === 'PAGE_LOG_AWAITING_RESTORE');
 
   // The owner gives up on it (Home's "Start over with a new log", tendril page restore --start-over)
   host.startOver();
@@ -195,7 +195,7 @@ test('with no device holding the lost log, the owner starts the page over: a new
   assert.notEqual(host.logId, lost);
   assert.deepEqual(notesOf(fresh.app), []);
   // The device that kept the old log joins the new one; it does not bring the old one back
-  const /** @type {any} */ back = await open('acct:guest', guestStore);
+  const back = await open('acct:guest', guestStore);
   assert.equal(back.page.logId, host.logId);
   assert.equal(back.awaitingRestore, undefined);
   await handKeys(fresh);
@@ -219,7 +219,7 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
   const { app } = await openLogPage({ ...opts, privateLog: false, builders, compute: 'audit' });
   try {
     assert.equal(app.jetDiagnostics().auditMode, true);
-    const /** @type {any} */ policy = await app.query('$builders', {});
+    const policy = /** @type {{ builders: string[], threshold: number }} */ (await app.query('$builders', {}));
     assert.deepEqual(policy.builders, keys.slice().sort());
     assert.equal(policy.threshold, 2);
     assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), []);
@@ -245,10 +245,10 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
     const change = await app.submit({ updates: [{ topic: '$builders', input: { action: 'configure', quorum: 3 } }] });
     assert.equal((await change.finalized()).outcome, 'accepted');
   } finally { await app.close(); }
-  const /** @type {any} */ worker = await openLogPage({ ...opts, compute: 'worker' });
+  const worker = await openLogPage({ ...opts, compute: 'worker' });
   try {
     assert.equal(worker.app.jetDiagnostics().auditMode, false);
-    assert.equal((await worker.app.query('$builders', {})).quorum, 3);
+    assert.equal(/** @type {{ quorum: number }} */ (await worker.app.query('$builders', {})).quorum, 3);
   } finally { await worker.app.close(); }
 });
 
@@ -349,7 +349,7 @@ test('the creating agent restores its retained log after handing ownership to a 
   const id = host.logId;
   await first.app.close();
   host.loseLog({ forget: true });
-  const /** @type {any} */ back = await openLogPage(options);
+  const back = await openLogPage(options);
   t.after(() => back.app.close());
   assert.equal(back.restored?.restored, true, 'the original creator restored the whole log');
   assert.equal(host.logId, id);
@@ -360,7 +360,7 @@ test('the creating agent restores its retained log after handing ownership to a 
 test('deferHandover keeps creator governance across background housekeeping until finishHandover runs', async t => {
   const agent = 'agent:maker';
   const host = pageHost({ owner: agent, pageOwner: 'acct:owner' });
-  const /** @type {any} */ opened = await openLogPage({
+  const opened = await openLogPage({
     base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(agent),
     settlement: { slackMs: 3_000, intervalMs: 20 }, builtins: createBuiltinRuntime(), syncIntervalMs: 0,
     deferHandover: true,

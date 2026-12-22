@@ -148,7 +148,7 @@ function verifySeaAsset(dist, item, platform) {
   // macOS runs no binary whose signature does not cover its pages: a darwin executable must carry a valid ad-hoc signature.
   if (platform.startsWith('darwin-')) {
     try { verifyAdhocMachoSignature(binary, { cpu: macCpu(platform.slice('darwin-'.length)) }); }
-    catch (error) { fail(`${spec.executable} has no valid ad-hoc code signature: ${error.message}`); }
+    catch (error) { fail(`${spec.executable} has no valid ad-hoc code signature: ${/** @type {Error} */ (error).message}`); }
   }
 }
 

@@ -119,7 +119,7 @@ if (file && !globalThis[KEY]) {
       if (record === null) return original.call(this, input, init);
       let response;
       try { response = await original.call(this, input, init); }
-      catch (error) { write({ ...record, end: now(), error: String(error?.name ?? error).slice(0, 80) }); throw error; }
+      catch (error) { write({ ...record, end: now(), error: String(/** @type {Error} */ (error)?.name ?? error).slice(0, 80) }); throw error; }
       try {
         const length = response.headers.get('content-length');
         Object.assign(record, { headersAt: now(), status: response.status, received: length === null ? null : Number(length) });

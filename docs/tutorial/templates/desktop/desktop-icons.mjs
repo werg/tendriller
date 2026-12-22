@@ -31,40 +31,45 @@ const ICONS = {
   app: ['', '#7f9a8c', '#3d5a4c'],
 };
 
+/** @type {Record<string, string>} */
 const NAMES = { pi: 'Pi Agent' };
 
+/** @type {Record<string, string>} */
 const BY_APP = {
   pi: 'pi', fifteen: 'fifteen', nethack: 'dungeon', freedoom: 'target', life: 'life',
   excalidraw: 'whiteboard', notebook: 'chart', chess: 'chess', puzzles: 'puzzle',
 };
+/** @type {Record<string, string>} */
 const BY_KIND = {
   terminal: 'terminal', 'file-explorer': 'folder', 'live-preview': 'globe', 'shared-browser': 'browser', 'connect-agent': 'link', 'forks-gallery': 'remix',
   procs: 'activity', puzzles: 'puzzle', view: 'chart', canvas: 'paint', tui: 'repl',
 };
 
-export function iconKey(win = {}) {
+/** What a window's icon and title are read from. @typedef {{ kind?: string, title?: string, appName?: string | null, app?: { id?: string }, isLocal?: boolean }} IconSubject */
+
+export function iconKey(/** @type {IconSubject} */ win = {}) {
   const app = win.appName || win.app?.id;
   if (app && BY_APP[app]) return BY_APP[app];
   if (app?.startsWith?.('puzzle-')) return 'puzzle';
   if (win.kind === 'terminal' && !win.isLocal) return 'shared';
-  return BY_KIND[win.kind] || (win.kind === 'gui' || win.kind === 'local-app' ? 'gamepad' : 'app');
+  return BY_KIND[win.kind ?? ''] || (win.kind === 'gui' || win.kind === 'local-app' ? 'gamepad' : 'app');
 }
 
 // Window titles of process apps default to the program name.
-export function displayTitle(win = {}) {
+export function displayTitle(/** @type {IconSubject} */ win = {}) {
   const title = win.title ?? '';
   return NAMES[title] ?? title.replace(/^([a-z0-9-]+)(?= · )/u, name => NAMES[name] ?? name);
 }
 
-function hue(text) {
+function hue(/** @type {string} */ text) {
   let h = 0;
-  for (const ch of text) h = (h * 31 + ch.codePointAt(0)) % 360;
+  for (const ch of text) h = (h * 31 + /** @type {number} */ (ch.codePointAt(0))) % 360;
   return h;
 }
 
 // Fill an element with the glyph for `key` (or a monogram of `label`).
-export function paintIcon(el, key, label = '') {
-  const spec = ICONS[key] ?? ICONS.app;
+export function paintIcon(/** @type {HTMLElement} */ el, /** @type {string} */ key, label = '') {
+  const spec = /** @type {Record<string, string[]>} */ (ICONS)[key] ?? ICONS.app;
   el.classList.add('app-icon');
   el.setAttribute('aria-hidden', 'true');
   el.dataset.icon = key in ICONS ? key : 'app';
@@ -84,11 +89,11 @@ export function paintIcon(el, key, label = '') {
   return el;
 }
 
-export function createIcon(key, label) {
+export function createIcon(/** @type {string} */ key, /** @type {string} */ label = '') {
   return paintIcon(document.createElement('span'), key, label);
 }
 
 // Static markup names its glyph with data-icon; generated launchers get one from their id.
-export function hydrateIcons(root = document) {
-  for (const el of root.querySelectorAll('.app-icon[data-icon]:empty:not([data-mono])')) paintIcon(el, el.dataset.icon, el.dataset.label);
+export function hydrateIcons(/** @type {ParentNode} */ root = document) {
+  for (const el of root.querySelectorAll('.app-icon[data-icon]:empty:not([data-mono])')) paintIcon(el, /** @type {string} the selector requires it */ (el.dataset.icon), el.dataset.label);
 }

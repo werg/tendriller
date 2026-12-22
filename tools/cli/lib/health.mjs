@@ -21,21 +21,32 @@ import { dirname } from 'node:path';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 
+/** What `runAgent` reports; only these fields are read.
+ * @typedef {{ slug?: unknown, page?: unknown, state?: unknown, next?: unknown, code?: unknown, message?: unknown, broadcast_rejected?: unknown,
+ *   admission?: unknown, error?: unknown, materializationError?: unknown, database?: unknown, peerLinks?: unknown, retryInMs?: unknown,
+ *   hub?: unknown, setup?: unknown, change?: unknown }} AgentReport */
+/** @typedef {{ kind: 'fault', severity: 'critical' | 'error' | 'warn', code: string, page: string | null, message: unknown }} Fault */
+/** @typedef {{ kind: 'healthy', source: string, page: string | null }} Healthy */
+/** @typedef {{ label: string, severity: 'critical' | 'warn', signature: string, counts: Record<string, number>, totalFaults: number,
+ *   pages: string[], summary: string, recentSamples: unknown[], at: number }} HealthAlert */
+/** @typedef {{ label: string, source: string, page: string | null, durationMs: number, summary: string, at: number }} Recovery */
+/** `execFile`, or what stands in for it. @typedef {(file: string, args: string[], options: import('node:child_process').ExecFileOptions, done: () => void) => unknown} Execute */
+
 /**
  * Report a page's direct links (the mesh's `app.peers.list()` of `openNativePage`) when their
  * counts change: `{ peerLinks: { direct, neighbours, groups, requested } }` (a link counts once
  * in `direct` and under each reason it is held for). A member without a link is not a fault (the
  * page's log service notarizes and relays for it), so these reports are neutral.
  */
-export function peerLinkReporter(report) {
+export function peerLinkReporter(/** @type {(value: { peerLinks: { direct: number, neighbours: number, groups: number, requested: number } }) => unknown} */ report) {
   let last = '';
-  return peers => {
+  return (/** @type {Iterable<{ reasons?: unknown } | null> | null | undefined} */ peers) => {
     const counts = { direct: 0, neighbours: 0, groups: 0, requested: 0 };
     for (const info of peers ?? []) {
       counts.direct++;
       const reasons = Array.isArray(info?.reasons) ? info.reasons : [];
       if (reasons.includes('neighbour')) counts.neighbours++;
-      if (reasons.some(reason => typeof reason === 'string' && reason.startsWith('group:'))) counts.groups++;
+      if (reasons.some((/** @type {unknown} */ reason) => typeof reason === 'string' && reason.startsWith('group:'))) counts.groups++;
       if (reasons.includes('requested')) counts.requested++;
     }
     const key = JSON.stringify(counts);
@@ -46,8 +57,10 @@ export function peerLinkReporter(report) {
 }
 
 /** Classify a structured `runAgent` report object into a fault, recovery, or neutral event. */
-export function classifyAgentReport(obj) {
-  if (!obj || typeof obj !== 'object') return null;
+/** @param {unknown} value @returns {Fault | Healthy | null} */
+export function classifyAgentReport(value) {
+  if (!value || typeof value !== 'object') return null;
+  const obj = /** @type {AgentReport} */ (value);
   const page = typeof obj.slug === 'string'
     ? obj.slug
     : (typeof obj.page === 'string' ? obj.page : null);
@@ -67,7 +80,7 @@ export function classifyAgentReport(obj) {
     return { kind: 'fault', severity: 'critical', code, page, message: code };
   }
   if (obj.broadcast_rejected && typeof obj.broadcast_rejected === 'object') {
-    return { kind: 'fault', severity: 'critical', code: `broadcast_rejected:${obj.broadcast_rejected.reason || 'invalid'}`, page: null, message: JSON.stringify(obj.broadcast_rejected) };
+    return { kind: 'fault', severity: 'critical', code: `broadcast_rejected:${/** @type {{ reason?: unknown }} */ (obj.broadcast_rejected).reason || 'invalid'}`, page: null, message: JSON.stringify(obj.broadcast_rejected) };
   }
   if (obj.state === 'rescan_failed') {
     return { kind: 'fault', severity: 'warn', code: `rescan_failed:${obj.code || 'unknown'}`, page, message: JSON.stringify(obj) };
@@ -94,16 +107,18 @@ export function classifyAgentReport(obj) {
   if (typeof obj.error === 'string' && obj.error) {
     return { kind: 'fault', severity: 'warn', code: obj.error, page, message: JSON.stringify(obj) };
   }
-  if (obj.error && typeof obj.error === 'object' && typeof obj.error.code === 'string') {
-    return { kind: 'fault', severity: 'warn', code: obj.error.code, page, message: obj.error.message || JSON.stringify(obj) };
+  const nested = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (obj.error);
+  if (nested && typeof nested === 'object' && typeof nested.code === 'string') {
+    return { kind: 'fault', severity: 'warn', code: nested.code, page, message: nested.message || JSON.stringify(obj) };
   }
   if (obj.hub === 'reconnecting' && Number(obj.retryInMs) >= 8000) {
     return { kind: 'fault', severity: 'warn', code: `hub:reconnecting_${obj.retryInMs}ms`, page: null, message: JSON.stringify(obj) };
   }
-  if (obj.setup && typeof obj.setup === 'object') {
-    if (obj.setup.state === 'connected') return { kind: 'healthy', source: 'setup', page };
-    if (obj.setup.state === 'reconnecting' && Number(obj.setup.retryInMs) >= 8000) {
-      return { kind: 'fault', severity: 'warn', code: `setup:reconnecting_${obj.setup.retryInMs}ms`, page, message: JSON.stringify(obj) };
+  const setup = /** @type {{ state?: unknown, retryInMs?: unknown } | null | undefined} */ (obj.setup);
+  if (setup && typeof setup === 'object') {
+    if (setup.state === 'connected') return { kind: 'healthy', source: 'setup', page };
+    if (setup.state === 'reconnecting' && Number(setup.retryInMs) >= 8000) {
+      return { kind: 'fault', severity: 'warn', code: `setup:reconnecting_${setup.retryInMs}ms`, page, message: JSON.stringify(obj) };
     }
   }
   if (obj.state === 'running') return { kind: 'healthy', source: 'page', page };
@@ -112,7 +127,7 @@ export function classifyAgentReport(obj) {
   return null;
 }
 
-function writeHealthFile(filePath, snapshot) {
+function writeHealthFile(/** @type {string} */ filePath, /** @type {object} */ snapshot) {
   if (!filePath) return;
   try {
     mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
@@ -123,7 +138,7 @@ function writeHealthFile(filePath, snapshot) {
 }
 
 /**
- * @param {{ title?: any, body?: any, env?: any, execute?: any }} [options]
+ * @param {{ title?: string, body?: string, env?: NodeJS.ProcessEnv, execute?: Execute }} [options]
  */
 export function notifyAntigravityHealth({ title, body, env = process.env, execute = execFile } = {}) {
   if (env?.TENDRILLER_NO_HEALTH_ALERTS === '1') return false;
@@ -132,7 +147,7 @@ export function notifyAntigravityHealth({ title, body, env = process.env, execut
   if (!UUID.test(conversationId)) return false;
   const fromEnv = String(env?.ANTIGRAVITY_AGENTAPI_EXE ?? '').trim();
   const bin = fromEnv && /(?:^|[/\\])agentapi(?:\.exe)?$/iu.test(fromEnv) ? fromEnv : 'agentapi';
-  execute(bin, ['send-message', `--title=${title || 'Tendriller Agent Health Alert'}`, conversationId, body], {
+  execute(bin, ['send-message', `--title=${title || 'Tendriller Agent Health Alert'}`, conversationId, /** @type {string} */ (body)], {
     shell: false,
     timeout: 15_000,
     maxBuffer: 64 * 1024,
@@ -141,7 +156,7 @@ export function notifyAntigravityHealth({ title, body, env = process.env, execut
 }
 
 /**
- * @param {{ label?: string, workspaceRoot?: string, healthFilePath?: string, threshold?: number, windowMs?: number, cooldownMs?: number, minAlertIntervalMs?: number, healthyToRecover?: number, now?: (...args: any[]) => any, env?: any, execute?: any, onAlert?: any, onRecovered?: any }} [options]
+ * @param {{ label?: string, workspaceRoot?: string, healthFilePath?: string, threshold?: number, windowMs?: number, cooldownMs?: number, minAlertIntervalMs?: number, healthyToRecover?: number, now?: () => number, env?: NodeJS.ProcessEnv, execute?: Execute, onAlert?: (report: HealthAlert) => unknown, onRecovered?: (notice: Recovery) => unknown }} [options]
  */
 export function createAgentHealthTracker({
   label = 'tendril agent run',
@@ -158,11 +173,13 @@ export function createAgentHealthTracker({
   onAlert,
   onRecovered,
 } = {}) {
+  /** @type {(Fault & { at: number })[]} */
   const events = [];
   const lastAlertBySignature = new Map();
   let lastAnyAlertAt = -Infinity;
   let alerting = false;
   let alertStartedAt = 0;
+  /** @type {{ summary: string, signature: string, severity: string, at: string } | null} */
   let activeAlert = null;
   // Recovery is scoped to the page that faulted. A workspace/hub observation
   // is a separate scope (null), never evidence for a specific page.
@@ -189,17 +206,17 @@ export function createAgentHealthTracker({
     });
   };
 
-  const defaultAlert = (report) => {
+  const defaultAlert = (/** @type {HealthAlert} */ report) => {
     const body = [
       `⚠️ ${report.summary}`,
       workspaceRoot ? `Workspace: ${workspaceRoot}` : null,
       report.pages.length ? `Affected page(s): ${report.pages.join(', ')}` : null,
-      report.recentSamples.length ? `Recent errors:\n${report.recentSamples.map(s => `  - ${String(s).slice(0, 220)}`).join('\n')}` : null,
+      report.recentSamples.length ? `Recent errors:\n${report.recentSamples.map((/** @type {unknown} */ s) => `  - ${String(s).slice(0, 220)}`).join('\n')}` : null,
       'Run `tendril status` and inspect the agent/host logs; local browser edits remain safe until sync recovers.',
     ].filter(Boolean).join('\n');
     notifyAntigravityHealth({ title: `Tendriller Alert: ${label}`, body, env, execute });
   };
-  const defaultRecovered = (notice) => {
+  const defaultRecovered = (/** @type {Recovery} */ notice) => {
     notifyAntigravityHealth({
       title: `Tendriller Recovered: ${label}`,
       body: `✅ ${notice.summary}`,
@@ -211,12 +228,13 @@ export function createAgentHealthTracker({
   const emitAlert = onAlert ?? defaultAlert;
   const emitRecovered = onRecovered ?? defaultRecovered;
 
-  const prune = (t) => {
+  const prune = (/** @type {number} */ t) => {
     const cutoff = t - windowMs;
     while (events.length && events[0].at < cutoff) events.shift();
   };
 
-  const buildReport = (t, severity) => {
+  const buildReport = (/** @type {number} */ t, /** @type {'critical' | 'warn'} */ severity) => {
+    /** @type {Record<string, number>} */
     const counts = {};
     const pages = new Set();
     for (const ev of events) {
@@ -244,7 +262,7 @@ export function createAgentHealthTracker({
     };
   };
 
-  function observe(value) {
+  function observe(/** @type {unknown} */ value) {
     if (stopped) return null;
     const parsed = classifyAgentReport(value);
     if (!parsed) return null;

@@ -152,13 +152,13 @@ test('a new device opens the page with the account passkey while no member is on
   await phone.context.exposeBinding('__passkeyRelay', async (_source, options) => ownerTab.evaluate(async ({ rpId, salt }) => {
     const credential = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId,
       userVerification: 'required', extensions: { prf: { eval: { first: new Uint8Array(salt) } } } } });
-    return Array.from(new Uint8Array(/** @type {any} */ (credential).getClientExtensionResults().prf.results.first));
+    return Array.from(new Uint8Array(/** @type {ArrayBuffer} */ (/** @type {PublicKeyCredential} */ (credential).getClientExtensionResults().prf?.results?.first)));
   }, options));
   await phone.context.addInitScript(service => {
     if (location.origin !== service || window === top) return;
-    navigator.credentials.get = /** @type {any} */ (async ({ publicKey }) => {
-      const first = await window.__passkeyRelay({ rpId: publicKey.rpId, salt: Array.from(new Uint8Array(/** @type {any} */ (publicKey.extensions.prf.eval.first))) });
-      return { getClientExtensionResults: () => ({ prf: { results: { first: new Uint8Array(first).buffer } } }) };
+    navigator.credentials.get = /** @type {typeof navigator.credentials.get} */ (async ({ publicKey }) => {
+      const first = await window.__passkeyRelay({ rpId: publicKey.rpId, salt: Array.from(new Uint8Array(/** @type {ArrayBuffer} */ (publicKey.extensions.prf.eval.first))) });
+      return /** @type {PublicKeyCredential} the only member the page reads */ ({ getClientExtensionResults: () => ({ prf: { results: { first: new Uint8Array(first).buffer } } }) });
     });
   }, w.host.service);
   const phoneTab = await phone.context.newPage();
@@ -168,8 +168,8 @@ test('a new device opens the page with the account passkey while no member is on
   await unlock.waitFor({ timeout: 90_000 }).catch(async error => {
     await phoneTab.screenshot({ path: join(shots, 'phone-unlock-failure.png'), fullPage: true }).catch(() => {});
     const seen = await phoneTab.evaluate(async () => {
-      const s = /** @type {any} */ (window.tendril?.application?.backend);
-      const a = await s?.extensions?.call('admission.state', []).catch(e => String(e));
+      const s = /** @type {import('../../../session/browser.mjs').BrowserPageSession | undefined} */ (window.tendril?.application?.backend);
+      const a = /** @type {Partial<import('../../../session/log-admission.mjs').AdmissionState> | undefined} */ (await s?.extensions?.call('admission.state', []).catch(e => String(e)));
       return { status: s?.status, phase: a?.phase, member: a?.members?.some(m => m.self), waiting: a?.waitingForKeys, awaiting: a?.awaitingKeys,
         epochs: a?.keyEpochs, keyrings: a?.keyrings, passkeyUnlock: a?.passkeyUnlock, keyringUnlock: a?.keyringUnlock,
         card: document.querySelector('.passkey-unlock')?.dataset.passkey };
@@ -190,14 +190,14 @@ test('a new device opens the page with the account passkey while no member is on
   await canAuthor(phoneTab);
   const admittedMs = Date.now() - started;
   // Close the Devices sheet: focus back on the page first (the passkey frame would keep Escape)
-  await phoneTab.evaluate(() => { (/** @type {any} */ (document.activeElement))?.blur(); window.focus(); });
+  await phoneTab.evaluate(() => { (/** @type {HTMLElement} */ (document.activeElement))?.blur(); window.focus(); });
   await phoneTab.keyboard.press('Escape');
   await devices(phoneTab).waitFor({ state: 'hidden', timeout: 10_000 });
   await notes(phoneTab).filter({ hasText: 'Written on the laptop' }).waitFor({ timeout: 60_000 }).catch(async error => {
     await phoneTab.screenshot({ path: join(shots, 'phone-notes-failure.png'), fullPage: true });
     const seen = await phoneTab.evaluate(async () => {
-      const s = /** @type {any} */ (window.tendril?.application?.backend);
-      const a = await s?.extensions?.call('admission.state', []).catch(e => String(e));
+      const s = /** @type {import('../../../session/browser.mjs').BrowserPageSession | undefined} */ (window.tendril?.application?.backend);
+      const a = /** @type {Partial<import('../../../session/log-admission.mjs').AdmissionState> | undefined} */ (await s?.extensions?.call('admission.state', []).catch(e => String(e)));
       return { status: s?.status, notes: document.querySelector('#notes')?.innerText, waiting: a?.waitingForKeys, awaiting: a?.awaitingKeys, epochs: a?.keyEpochs, keyrings: a?.keyrings, passkeyNote: document.querySelector('.passkey-status')?.textContent };
     }).catch(e => String(e));
     throw Object.assign(error, { message: `${error.message}\n${JSON.stringify(seen)}` });

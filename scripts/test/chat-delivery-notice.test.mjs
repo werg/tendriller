@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { unconfirmedChatDelivery as unconfirmedChatDeliveryImpl } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { unconfirmedChatDelivery } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { fake } from './helpers/fake.mjs';
 // Each case gives only what it exercises.
-const unconfirmedChatDelivery = /** @type {(...args: any[]) => ReturnType<typeof unconfirmedChatDeliveryImpl>} */ (unconfirmedChatDeliveryImpl);
 
 const [owner, listener, other] = ['a', 'b', 'c'].map(s => s.repeat(3904));
 const roster = { primary_agent_id: 'listener', agents: [
   { id: 'listener', handle: 'primary', public_key: listener },
   { id: 'other', handle: 'other', public_key: other },
 ] };
+/** @type {NonNullable<Parameters<typeof unconfirmedChatDelivery>[0]>} */
 const message = { author: owner, operationId: 'message', atMs: 1_000, channel: 'chat', expectReply: true };
 const active = { enrolled: true, chatReceiverActive: true };
-const check = (input = message, options = {}) => unconfirmedChatDelivery(input, {
+const check = (input = message, options = {}) => unconfirmedChatDelivery(fake(input), {
   roster, liveMap: {}, feed: {}, now: 15_000, ...options,
 });
 

@@ -19,6 +19,7 @@ import { createSourceRepo } from '../../contract/source.mjs';
 import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
 import { pageLogDomains } from '../../session/log-page.mjs';
 import { resolveDesktopDomain, topics as desktopTopics, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
@@ -34,7 +35,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
       topics: ['vfs', 'os/desktop', 'db', 'source', 'wm'],
     }],
   });
-  const /** @type {any} */ app = await LogApplicationSession.open({
+  const app = await LogApplicationSession.open({
     genesis,
     identity,
     host,
@@ -69,7 +70,6 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   });
   assert.ok(sqlitePkg.manifest?.tool?.builds && Object.keys(sqlitePkg.manifest.tool.builds).length >= 1, 'pre-instrumented tool.builds pinned on sqlite3 package');
   const inst = await app.submit({
-    domain: 'os',
     operationId: 'install.sqlite3',
     updates: [{ topic: 'os/desktop', command: 'installPackage', input: { name: 'sqlite3', ref: sqlitePkg.ref } }],
   });
@@ -86,7 +86,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.equal(dbWrite.ok, true);
 
   // Query live `/db/main.sqlite` directly using REAL `sqlite3.wasm` over zero-copy MerklePageFile!
-  const /** @type {any} */ sqlQuery = await invokeLogTool(app, {
+  const sqlQuery = await invokeLogTool(app, {
     topic: 'os/desktop',
     domain: 'os',
     preview: false,
@@ -98,7 +98,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.equal(sqlQuery.result?.stdout?.trim(), '1|Unified FS\n2|Plan 9 DB');
 
   // Direct writable `sqlite3 /db/main.sqlite "INSERT ..."` (auto-forwards mutations to `/db/exec` + auto-infers `db` write topic!)
-  const /** @type {any} */ directWrite = await invokeLogTool(app, {
+  const directWrite = await invokeLogTool(app, {
     topic: 'os/desktop',
     domain: 'os',
     preview: false,
@@ -107,13 +107,13 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.equal(directWrite.accepted, true, JSON.stringify(directWrite));
   assert.equal(directWrite.result?.exitCode, 0, directWrite.result?.stderr);
   assert.equal(directWrite.result?.stdout?.trim(), '3');
-  const /** @type {any} */ verifyDirect = await app.query('db', { query: 'sql', arguments: { sql: 'SELECT title FROM tasks WHERE id = 3', params: [] } });
+  const verifyDirect = /** @type {{ rows: unknown[][] }} a SQL answer */ (await app.query('db', { query: 'sql', arguments: { sql: 'SELECT title FROM tasks WHERE id = 3', params: [] } }));
   assert.deepEqual(verifyDirect.rows, [['Direct SQLite Write']], 'direct sqlite3 /db/main.sqlite INSERT persisted to db topic');
 
   // Read live table views & DDL via `page_fs`
   const jsonl = await pageFsOp(app, { op: 'read', path: '/db/db/tables/tasks.jsonl', topic: 'os/desktop', domain: 'os' });
   assert.equal(jsonl.content, '{"id":1,"title":"Unified FS"}\n{"id":2,"title":"Plan 9 DB"}\n{"id":3,"title":"Direct SQLite Write"}\n');
-  const /** @type {any} */ ddl = await pageFsOp(app, { op: 'read', path: '/db/db/schema.sql', topic: 'os/desktop', domain: 'os' });
+  const ddl = await pageFsOp(app, { op: 'read', path: '/db/db/schema.sql', topic: 'os/desktop', domain: 'os' });
   assert.match(ddl.content, /CREATE TABLE tasks/u);
 
   // 2. /src: Write page source directly to `/src` -> auto-commits deterministic Git commits to `chronolog/source`!
@@ -139,7 +139,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     domain: 'os',
   });
 
-  const /** @type {any} */ srcSummary = await app.query('source', { kind: 'summary' });
+  const srcSummary = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['summary']} */ (await app.query('source', { kind: 'summary' }));
   assert.equal(srcSummary.commitCount, 3, '3 /src writes produced 3 chained Git commits on chronolog/source');
   assert.match(srcSummary.head, /^[0-9a-f]{40}$/u);
 
@@ -152,12 +152,12 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     topic: 'os/desktop',
     domain: 'os',
   });
-  const /** @type {any} */ readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/desktop', domain: 'os' });
+  const readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/desktop', domain: 'os' });
   assert.match(readBack.content, /unified \/src v2/u);
-  assert.equal((await app.query('source', { kind: 'summary' })).commitCount, 4);
+  assert.equal((/** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['summary']} */ (await app.query('source', { kind: 'summary' }))).commitCount, 4);
 
   // Build directly from `/src` via `page_build` (`pageDir: 'auto'`) with zero copying into `/mnt`!
-  const /** @type {any} */ built = await buildPageOnSandbox(app, {
+  const built = await buildPageOnSandbox(app, {
     topic: 'os/desktop',
     domain: 'os',
     pageDir: 'auto',
@@ -180,11 +180,11 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     topic: 'os/desktop',
     domain: 'os',
   });
-  const /** @type {any} */ wmJson = await pageFsOp(app, { op: 'read', path: '/sys/topics/wm.json', topic: 'os/desktop', domain: 'os' });
+  const wmJson = await pageFsOp(app, { op: 'read', path: '/sys/topics/wm.json', topic: 'os/desktop', domain: 'os' });
   const parsedWm = JSON.parse(wmJson.content);
   assert.equal(parsedWm.desktopMeta?.name, 'Plan 9 Unified VM');
 
-  const /** @type {any} */ procInfo = await pageFsOp(app, { op: 'read', path: '/proc/self/info.json', topic: 'os/desktop', domain: 'os' });
+  const procInfo = await pageFsOp(app, { op: 'read', path: '/proc/self/info.json', topic: 'os/desktop', domain: 'os' });
   const parsedProc = JSON.parse(procInfo.content);
   assert.equal(parsedProc.sourceTopic, 'source');
   assert.deepEqual(parsedProc.dbTopics, ['db']);
@@ -192,7 +192,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
 
 test('Desktop collapses into one unified app domain and parallel writeGitTree uploads 48 files concurrently', async () => {
   // 1. Desktop unified single-domain check
-  const /** @type {any} */ domains = pageLogDomains(/** @type {any} */ ({ topics: desktopTopics, privateLog: false }));
+  const domains = pageLogDomains(fake({ topics: desktopTopics, privateLog: false }));
   assert.equal(domains.length, 1, 'Desktop should declare a single unified public domain');
   assert.equal(domains[0].domain, 'app');
   for (const t of ['wm', 'vfs', 'db', 'source', 'runs', 'mail', 'sudo', 'os/journals']) {
@@ -315,7 +315,7 @@ test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDo
       if (q?.query === 'result') return { operationId: q.operationId, result: { exitCode: 0, stdout: '', stderr: '' } };
       return { format: 'chronolog-tool/v1' };
     },
-    submit: async ({ domain, operationId, updates }) => {
+    submit: async (/** @type {{ domain?: string, operationId?: string, updates: readonly any[] }} `any`: the drive's command */ { domain, operationId, updates }) => {
       calls.push({ domain, operationId, updates });
       return {
         materialized: async () => ({ outcome: 'accepted' }),
@@ -324,16 +324,17 @@ test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDo
     simulate: async ({ updates }) => {
       simCalls.push(updates);
       return {
-        outcomes: [{ outcome: 'accepted' }],
+        outcomes: [{ outcome: /** @type {const} */ ('accepted') }],
         states: { 'os/desktop': { results: [{ result: { exitCode: 0, stdout: 'const x = PRICE;\n', stderr: '' } }] } },
       };
     },
   };
+  const session = /** @type {typeof fake<Parameters<typeof pageFsOp>[0]>} */ (fake)(fakeSession);
   await assert.rejects(
-    pageFsOp(fakeSession, { op: 'edit', path: '/src/a.mjs', oldText: '', newText: 'x', topic: 'os/desktop' }),
+    pageFsOp(session, { op: 'edit', path: '/src/a.mjs', oldText: '', newText: 'x', topic: 'os/desktop' }),
     { code: 'invalid_edit' },
   );
-  const edited = await pageFsOp(fakeSession, {
+  const edited = await pageFsOp(session, {
     op: 'edit', path: '/src/a.mjs', oldText: 'PRICE', newText: "'$&'", topic: 'os/desktop', operationId: 'stable-edit-1',
   });
   assert.equal(edited.operationId, 'stable-edit-1');
@@ -341,7 +342,7 @@ test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDo
   assert.equal(calls.at(-1).operationId, 'stable-edit-1');
   assert.equal(calls.at(-1).updates[0].input.command.stdin, "const x = '$&';\n");
 
-  await pageFsOp(fakeSession, { op: 'search', path: '/src', pattern: '-flag', topic: 'os/desktop' });
+  await pageFsOp(session, { op: 'search', path: '/src', pattern: '-flag', topic: 'os/desktop' });
   const rgArgv = simCalls.at(-1)[0].input.command.argv;
   assert.equal(rgArgv.indexOf('--') + 1, rgArgv.indexOf('-flag'), 'rg must separate flags from pattern with --');
   // buildPreviewDocument supports href before rel on stylesheet <link>
@@ -366,7 +367,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
     }],
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
-  const /** @type {any} */ app = await LogApplicationSession.open({
+  const app = await LogApplicationSession.open({
     genesis,
     identity: owner,
     host,
@@ -413,9 +414,9 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   });
 
   // Verify the commit in `source` stores sealed `authored-content-v1` ContentReferences (NEVER plaintext public refs!)
-  const /** @type {any} */ summary = await app.query('source', { kind: 'summary' });
+  const summary = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['summary']} */ (await app.query('source', { kind: 'summary' }));
   assert.equal(summary.commitCount, 3);
-  const { commits } = await app.query('source', { kind: 'commits', shas: [summary.head] });
+  const { commits } = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['commits']} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
   assert.equal(commits[0].treeRef?.profile, 'authored-content-v1', 'private /src treeRef must be sealed authored-content-v1');
   assert.match(commits[0].treeRef?.id ?? '', /^[0-9a-f]{64}$/u);
 
@@ -428,11 +429,11 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
     topic: 'os/dev',
     domain: 'app',
   });
-  const /** @type {any} */ readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/dev', domain: 'app' });
+  const readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/dev', domain: 'app' });
   assert.match(readBack.content, /encrypted-src-v2/u);
 
   // Verify `createSourceRepo` can ALSO read the exact same private commits written from `/src`!
-  const repo = createSourceRepo(/** @type {any} */ ({
+  const repo = createSourceRepo(fake({
     content: app.content,
     query: (topic, input) => app.query(topic, input),
     extensions: { call: async name => (name === 'source.meta' ? { bound: true, privateLog: true } : null) },
@@ -441,7 +442,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   assert.match(new TextDecoder().decode(repoRead.files.get('page.mjs').bytes), /encrypted-src-v2/u);
 
   // 3. Build directly from encrypted `/src` (`pageDir: 'auto'`, ephemeral `preview: true`) & publish sealed encrypted release!
-  const historyBefore = (await app.history('app')).length;
+  const { next: beforeBuild } = app.history({ tail: true, limit: 1 });
   const built = await buildPageOnSandbox(app, {
     topic: 'os/dev',
     domain: 'app',
@@ -451,7 +452,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   });
   assert.equal(built.ok, true, JSON.stringify(built));
   assert.equal(built.pageDir, '/src');
-  assert.equal((await app.history('app')).length, historyBefore, 'ephemeral preview build from encrypted /src commits zero facts');
+  assert.deepEqual(app.history({ cursor: beforeBuild }).commands, [], 'ephemeral preview build from encrypted /src commits zero facts');
 
   const pub = await publishSandboxBuild({
     request: async () => ({ ok: true }),

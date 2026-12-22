@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { chromium } from '@playwright/test';
-import { Owner, ownerUrl, mcpBridge as mcpBridgeImpl } from '../agent-acceptance/owner.mjs';
+import { Owner, ownerUrl, mcpBridge } from '../agent-acceptance/owner.mjs';
 import { browserMeasurement } from '../agent-acceptance/observer.mjs';
+import { fake } from './helpers/fake.mjs';
 // `freshToken` may be left out.
-const mcpBridge = /** @type {(...args: any[]) => ReturnType<typeof mcpBridgeImpl>} */ (mcpBridgeImpl);
 
 test('owner rejects credential-bearing and cross-origin navigation', () => {
   const origin = 'https://selected.example';
@@ -30,11 +30,11 @@ test('bounded local Chromium owner: login, exact review, checklist interaction, 
   t.after(() => browser.close());
   const context = await browser.newContext(); context.setDefaultTimeout(1000);
   const origin = `http://127.0.0.1:${server.address().port}`, records = [];
-  const owner = new Owner({ context, access: { origin, loginUrl: origin + '/auth/test', code: 'local-fixture-only' }, record: /** @type {any} */ (value => { records.push(value); }) });
+  const owner = new Owner({ context, access: { origin, loginUrl: origin + '/auth/test', code: 'local-fixture-only' }, record: (value => { records.push(value); }) });
   await owner.login();
   await owner.act({ action: 'open-details', name: 'Owned recovery' });
   await owner.act({ action: 'open-details', name: 'Owned recovery' });
-  assert.equal(await owner.page.locator('details').evaluate(node => node.open), true);
+  assert.equal(await owner.page.locator('details').evaluate(node => /** @type {HTMLDetailsElement} */ (node).open), true);
   await assert.rejects(owner.act({ action: 'open-details', name: 'Wrong recovery' }), /exact visible/);
   await assert.rejects(owner.act({ action: 'review', expected: ['a', 'b', 'c'], permissions: ['Allow checklist'], button: 'Approve' }), /exact visible/);
   await assert.rejects(owner.act({ action: 'review', expected: { fingerprint: 'Wrong', rights: 'Rights: checklist write', retainedPrefix: 'Retained prefix: 12' }, permissions: ['Allow checklist'], button: 'Approve' }));
@@ -64,10 +64,10 @@ test('owner review does not approve until every exact visible field has matched'
   const actions = [];
   const page = {
     getByText: (text, options) => ({ waitFor: async () => { assert(options.exact); actions.push(text); if (text === 'wrong prefix') throw Error('Visible prefix mismatch'); } }),
-    getByRole: (role, options) => ({ check: async () => { actions.push(role + ':' + options.name); }, click: async () => actions.push('approve') }),
+    getByRole: (role, options) => ({ check: async () => { actions.push(role + ':' + options.name); }, click: async () => { actions.push('approve'); } }),
     url: () => 'https://selected.example/review', locator: () => ({ innerText: async () => 'Visible review' }),
   };
-  const owner = new Owner({ context: {}, access: { origin: 'https://selected.example' } }); owner.page = page;
+  const owner = new Owner({ context: fake({}), access: { origin: 'https://selected.example' } }); owner.page = fake(page);
   const input = { action: 'review', expected: { fingerprint: 'fingerprint', rights: 'rights', retainedPrefix: 'wrong prefix' }, permissions: ['Selected permission'], button: 'Approve' };
   await assert.rejects(owner.act(input), /prefix mismatch/);
   assert.deepEqual(actions, ['fingerprint', 'rights', 'wrong prefix']);
@@ -80,9 +80,9 @@ test('owner review does not approve until every exact visible field has matched'
 
 test('MCP bridge preserves selected-origin tools and uses refreshed account bearer on each request', async t => {
   const calls = [], payload = JSON.stringify({ result: { tools: [{ name: 'source_tool', inputSchema: { type: 'object' } }] } });
-  const bridge = await mcpBridge({ origin: 'https://selected.example', token: 'FIRST_PRIVATE_TOKEN', fetch: async (url, options) => {
+  const bridge = await mcpBridge(fake({ origin: 'https://selected.example', token: 'FIRST_PRIVATE_TOKEN', fetch: async (url, options) => {
     calls.push({ url, ...options }); return new Response(payload, { headers: { 'content-type': 'application/json' } });
-  } });
+  } }));
   t.after(() => bridge.close());
   for (const token of ['FIRST_PRIVATE_TOKEN', 'REFRESHED_PRIVATE_TOKEN']) {
     bridge.refresh(token);
@@ -224,12 +224,12 @@ test('Owner renewal closes only its OAuth page on cancellation or authorization 
   for (const failure of [false, true]) {
     let oauthCloses = 0;
     const entered = Promise.withResolvers(), oauthPage = { close: async () => { oauthCloses++; } };
-    const owner = new Owner({ context: { newPage: async () => oauthPage, request: {} }, access: {}, authorize: async context => {
+    const owner = new Owner({ context: fake({ newPage: async () => oauthPage, request: {} }), access: {}, authorize: async context => {
       await context.newPage(); entered.resolve();
       if (failure) throw Error('Synthetic authorization failure');
       return new Promise(() => {});
     } });
-    owner.page = { close: () => { throw Error('Must not close the owner app page'); } };
+    owner.page = fake({ close: () => { throw Error('Must not close the owner app page'); } });
     const abort = new AbortController();
     const result = assert.rejects(owner.freshToken({ signal: abort.signal }));
     await entered.promise; if (!failure) abort.abort(); await result;

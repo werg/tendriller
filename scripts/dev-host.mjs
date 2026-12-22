@@ -78,7 +78,7 @@ setGlobalDispatcher(new LocalAgent({ connect: {
 `;
 }
 
-export async function startDevHost(/** @type {{ release?: any, state?: any, port?: number, artifacts?: any, signal?: AbortSignal, fetcher?: typeof fetch, openBrowser?: boolean, headless?: boolean, fillImages?: boolean }} */ { release, state, port = 8790, artifacts, signal, fetcher, openBrowser = false, headless = false, fillImages = true }) {
+export async function startDevHost(/** @type {{ release?: string, state?: string, port?: number, artifacts?: string, signal?: AbortSignal, fetcher?: typeof fetch, openBrowser?: boolean, headless?: boolean, fillImages?: boolean }} */ { release, state, port = 8790, artifacts, signal, fetcher, openBrowser = false, headless = false, fillImages = true }) {
   let filler = null;
   if (!/^[a-f0-9]{40}$/.test(release ?? '')) throw Error('--release requires a full 40-character source commit SHA.');
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('--port must be an integer between 1024 and 65535.');
@@ -89,7 +89,7 @@ export async function startDevHost(/** @type {{ release?: any, state?: any, port
   let lock;
   try { lock = await open(lockPath, 'wx', 0o600); await lock.writeFile(String(process.pid)); }
   catch (error) {
-    if (error.code === 'EEXIST') throw Error('This state directory is locked. Stop its host first; after a crash, remove host.lock only after checking its recorded PID.');
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === 'EEXIST') throw Error('This state directory is locked. Stop its host first; after a crash, remove host.lock only after checking its recorded PID.');
     throw error;
   }
   let host, browser, closing, stage = 'release verification';
@@ -101,7 +101,7 @@ export async function startDevHost(/** @type {{ release?: any, state?: any, port
   try {
     let previous;
     try { previous = await json(join(directory, 'host.json')); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error; }
     if (previous && (previous.source !== release || previous.serviceOrigin !== serviceOrigin))
       throw Error('This state directory belongs to another release or origin. Resume it with the original options, or choose a new --state directory.');
     await availablePort(port);
@@ -128,7 +128,7 @@ export async function startDevHost(/** @type {{ release?: any, state?: any, port
     let attestationKey;
     try { attestationKey = await readFile(attestationPath, 'utf8'); }
     catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error;
       attestationKey = JSON.stringify(createAttestationKey());
       await writeFile(attestationPath, attestationKey, { mode: 0o600, flag: 'wx' });
     }
@@ -136,7 +136,7 @@ export async function startDevHost(/** @type {{ release?: any, state?: any, port
     const compatibilityDate = '2026-11-01';
     stage = 'runtime startup';
     const engineModules = await packedEngineModules(engine);
-    host = new Miniflare({ ...convertV4MiniflareOptions(/** @type {any} */ ({
+    host = new Miniflare({ ...convertV4MiniflareOptions(/** @type {any} Miniflare's v4 options, which the converter takes and checks */ ({
       host: '127.0.0.1', port, https: true, cf: false,
       workers: [
         { name: 'dev-host-network', modules: true, script: FIRST_APP_WEBSOCKET_PROXY_WORKER,
@@ -217,7 +217,7 @@ export async function startDevHost(/** @type {{ release?: any, state?: any, port
       await page.goto(loginUrl);
     }
     return { ...info, loginUrl, host, browser, close };
-  } catch (error) { await close(); error.message = `Local host ${stage} failed: ${error.message}`; throw error; }
+  } catch (error) { await close(); /** @type {Error} */ (error).message = `Local host ${stage} failed: ${/** @type {Error} */ (error).message}`; throw error; }
 }
 
 async function main() {

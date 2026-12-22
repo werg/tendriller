@@ -2,14 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.mjs';
+
+/** The handlers the code under test sets on these fakes. @typedef {{ onstart?: () => void, onend?: () => void }} Handlers */
 const built = await build({ entryPoints: [new URL('../src/voice/index.ts', import.meta.url).pathname], bundle: true, format: 'iife', globalName: 'Voice', platform: 'browser', write: false });
 const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
-function environment(consent = () => true) {
+function environment(consent = /** @type {() => boolean | Promise<boolean>} */ (() => true)) {
   const spoken = [], handlers = new Map(), settings = new Map(); let reads = 0, starts = 0, aborted = 0, installs = 0;
-  const window = /** @type {any} */ (Object.assign(new EventTarget(), { setTimeout, clearTimeout, speechSynthesis: { speaking: false, speak(utterance) { spoken.push(utterance.text); }, cancel() {} } }));
+  const window = (Object.assign(new EventTarget(), { setTimeout, clearTimeout, speechSynthesis: { speaking: false, speak(utterance) { spoken.push(utterance.text); }, cancel() {} } }));
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
-  class Recognition extends EventTarget { processLocally = false; start() { starts++; /** @type {any} */ (this).onstart?.(); } abort() { aborted++; /** @type {any} */ (this).onend?.(); } static async available() { return 'available'; } static async install() { installs++; return true; } }
-  window.SpeechRecognition = Recognition;
+  class Recognition extends EventTarget { processLocally = false; start() { starts++; /** @type {Handlers} */ (this).onstart?.(); } abort() { aborted++; /** @type {Handlers} */ (this).onend?.(); } static async available() { return 'available'; } static async install() { installs++; return true; } }
+  Object.assign(window, { SpeechRecognition: Recognition });
   const runtime = { identity: { page: 'page', base: 'https://test.example/page/' }, device: { id: 'device', name: 'Device' },
     assetUrl: path => new URL(path, 'https://test.example/runtime/').href,
     on(type, listener) { if (!handlers.has(type)) handlers.set(type, new Set()); handlers.get(type).add(listener); return () => handlers.get(type).delete(listener); } };
@@ -54,7 +56,7 @@ test('output and wake remain explicit, muted/hidden/stopped states do not auto-r
   env.voice.dispose(); assert.equal([...env.handlers.values()].reduce((total, listeners) => total + listeners.size, 0), 0);
 });
 test('stopping during consent invalidates the pending start and language install requires consent', async () => {
-  let resolve; const env = environment(() => /** @type {any} */ (new Promise(done => { resolve = done; })));
+  let resolve; const env = environment(() => (new Promise(done => { resolve = done; })));
   const starting = env.voice.startWake({ phrase: 'Hey test', mode: 'local' }); await tick();
   env.voice.stop(); resolve(true); assert.equal(await starting, false); assert.equal(env.starts, 0);
   const install = env.voice.installLocalLanguage(); await tick(); resolve(false); assert.equal(await install, false); assert.equal(env.installs, 0);

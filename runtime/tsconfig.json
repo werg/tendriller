@@ -5,6 +5,7 @@
     "moduleResolution": "bundler",
     "lib": ["es2023", "dom", "dom.iterable", "webworker"],
     "strict": true,
+    "allowJs": true,
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,

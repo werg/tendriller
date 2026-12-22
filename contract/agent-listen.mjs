@@ -9,6 +9,24 @@
  * Portable across Cloudflare Workers and Node 24+ (zero `node:*` imports).
  */
 
+/**
+ * @typedef {{
+ *   readonly key: string,
+ *   readonly author: string,
+ *   readonly authorLabel: string,
+ *   readonly fromHandle?: string,
+ *   readonly operationId: string,
+ *   readonly channel: 'chat' | 'agents',
+ *   readonly room: string,
+ *   readonly atMs: number,
+ *   readonly text: string,
+ *   readonly toHandles?: readonly string[],
+ *   readonly inReplyTo?: { readonly author: string, readonly operationId: string },
+ * }} IncomingFeedMessage
+ */
+/** An entry of a page's `agentFeed`, before its fields are checked. @typedef {{ readonly [K in keyof IncomingFeedMessage | 'eventId']?: unknown } | null | undefined} FeedEntry */
+/** @typedef {'messages' | 'activity' | 'timeout'} ListenStatus */
+
 export const WAIT_MESSAGES_TOOL = 'wait_for_messages';
 
 export const HOSTED_LISTEN_DEFAULT_SECONDS = 25;
@@ -20,6 +38,7 @@ export const ROOM_LISTEN_MAX_SECONDS = 55;
 
 /**
  * Clamp a caller-supplied timeoutSeconds value (allowing `0` for an instant check).
+ * @param {unknown} value @param {number} defaultSeconds @param {number} maxSeconds
  */
 export function clampListenSeconds(value, defaultSeconds, maxSeconds) {
   if (value === undefined || value === null) return defaultSeconds;
@@ -33,8 +52,9 @@ export function clampListenSeconds(value, defaultSeconds, maxSeconds) {
  * Defaults to `true` on user-visible `chat` turns where a reply is expected,
  * matching the proven reply-then-listen loop so agents never silently drop out
  * after saying hello or answering once.
+ * @param {{ readonly listenAfter?: unknown, readonly channel?: string, readonly expectReply?: unknown }} [options]
  */
-export function shouldListenAfter(/** @type {{ listenAfter?: any, channel?: string, expectReply?: boolean }} */ { listenAfter, channel = 'chat', expectReply = true } = {}) {
+export function shouldListenAfter({ listenAfter, channel = 'chat', expectReply = true } = {}) {
   if (listenAfter === false) return false;
   if (listenAfter === true) return true;
   return channel !== 'agents' && expectReply !== false;
@@ -43,6 +63,7 @@ export function shouldListenAfter(/** @type {{ listenAfter?: any, channel?: stri
 /**
  * Canonical MCP server `initialize.instructions` describing the ONE live
  * conversation loop for the given surface (`'hosted'` or `'stdio'`).
+ * @param {'hosted' | 'stdio'} [surface]
  */
 export function listenLoopInstructions(surface = 'hosted') {
   const waitTool = WAIT_MESSAGES_TOOL;
@@ -59,8 +80,9 @@ export function listenLoopInstructions(surface = 'hosted') {
   ].join(' ');
 }
 
-/** Stable identifier for a chat message entry in `agentFeed`. */
-export function feedMessageKey(entry) {
+/** Stable identifier for a chat message entry in `agentFeed`. @param {unknown} item */
+export function feedMessageKey(item) {
+  const entry = /** @type {FeedEntry} */ (item);
   if (!entry || typeof entry !== 'object') return '';
   if (typeof entry.author === 'string' && typeof entry.operationId === 'string' && entry.author && entry.operationId) {
     return `${entry.author}:${entry.operationId}`;
@@ -69,8 +91,9 @@ export function feedMessageKey(entry) {
   return `${String(entry.atMs ?? 0)}:${String(entry.text ?? '').slice(0, 64)}`;
 }
 
-/** Human-readable author label for a feed message entry. */
-export function feedMessageAuthorLabel(entry) {
+/** Human-readable author label for a feed message entry. @param {unknown} item */
+export function feedMessageAuthorLabel(item) {
+  const entry = /** @type {FeedEntry} */ (item);
   if (typeof entry?.fromHandle === 'string' && entry.fromHandle.trim()) {
     const h = entry.fromHandle.trim().replace(/^@+/u, '');
     return `@${h}`;
@@ -83,15 +106,26 @@ export function feedMessageAuthorLabel(entry) {
 /**
  * Normalize `agentFeed` entries into concise message records and filter out
  * self-authored messages and already-seen entries.
+ * @param {unknown} agentFeed
+ * @param {{
+ *   readonly selfKeys?: string | readonly string[],
+ *   readonly afterKey?: string | null,
+ *   readonly afterAtMs?: number | null,
+ *   readonly seenKeys?: ReadonlySet<string> | null,
+ *   readonly includeAgentsChannel?: boolean,
+ * }} [options]
  */
-export function extractNewFeedMessages(feed, {
+export function extractNewFeedMessages(agentFeed, {
   selfKeys = [],
   afterKey = null,
   afterAtMs = null,
   seenKeys = null,
   includeAgentsChannel = false,
 } = {}) {
+  const feed = /** @type {{ readonly messages?: unknown, readonly activity?: unknown } | null | undefined} */ (agentFeed);
+  /** @type {readonly FeedEntry[]} */
   const rawChat = Array.isArray(feed?.messages) ? feed.messages : [];
+  /** @type {readonly FeedEntry[]} */
   const rawActivity = includeAgentsChannel && Array.isArray(feed?.activity) ? feed.activity : [];
   const all = includeAgentsChannel ? [...rawChat, ...rawActivity] : rawChat;
   const selfSet = new Set(
@@ -106,6 +140,7 @@ export function extractNewFeedMessages(feed, {
     if (idx >= 0) startIndex = idx + 1;
   }
 
+  /** @type {IncomingFeedMessage[]} */
   const fresh = [];
   let latestKey = afterKey || null;
   let latestAtMs = typeof afterAtMs === 'number' && Number.isFinite(afterAtMs) ? afterAtMs : 0;
@@ -135,7 +170,7 @@ export function extractNewFeedMessages(feed, {
       atMs,
       text: String(item.text ?? ''),
       ...(Array.isArray(item.toHandles) && item.toHandles.length ? { toHandles: item.toHandles } : {}),
-      ...(item.inReplyTo ? { inReplyTo: item.inReplyTo } : {}),
+      ...(item.inReplyTo ? { inReplyTo: /** @type {IncomingFeedMessage['inReplyTo']} */ (item.inReplyTo) } : {}),
     });
   }
 
@@ -147,7 +182,7 @@ export function extractNewFeedMessages(feed, {
   };
 }
 
-/** Format incoming chat messages into clean transcript lines. */
+/** Format incoming chat messages into clean transcript lines. @param {readonly IncomingFeedMessage[] | null | undefined} messages */
 export function formatIncomingMessages(messages) {
   return (messages ?? []).map(msg => {
     const label = msg.authorLabel || feedMessageAuthorLabel(msg);
@@ -161,8 +196,18 @@ export function formatIncomingMessages(messages) {
  * Format the human/agent-readable text for a listen result (`messages`,
  * `activity`, or `timeout`), always giving an unmistakable next instruction
  * so the agent stays in the conversation loop.
+ * @param {{
+ *   readonly status?: ListenStatus,
+ *   readonly pageLabel?: string,
+ *   readonly targetArg?: string,
+ *   readonly messages?: readonly IncomingFeedMessage[],
+ *   readonly after?: string | null,
+ *   readonly elapsedSeconds?: number,
+ *   readonly waitTool?: string,
+ *   readonly replyTool?: string,
+ * }} [options]
  */
-export function formatListenText(/** @type {{ status?: any, pageLabel?: string, targetArg?: string, messages?: any, after?: any, elapsedSeconds?: number, waitTool?: any, replyTool?: string }} */ {
+export function formatListenText({
   status,
   pageLabel = 'this page',
   targetArg = '',

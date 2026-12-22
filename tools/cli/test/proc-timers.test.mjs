@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createProcessTimers } from '../lib/proc-timers.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
-function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'accepted', readable = true } = {}) {
+function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = /** @type {'accepted' | 'rejected'} */ ('accepted'), readable = true } = {}) {
   const calls = [], writes = [], reports = [];
   const row = { pid: 'bot', status: 'waiting', lifecycle: 'resident', waitReason: 'input', nextDeadlineMs: due,
     pendingContinuation: { incarnation: 1, checkpointRoot: 'root', stepId: 'step-1', reason: 'input', wakeAtMs: due } };
@@ -11,7 +12,7 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'acce
   const state = { procs: { bot: { ownerKey: 'local' } }, drive: 'vfs' };
   const app = {
     publicKeyHex: 'local',
-    async simulate() { return { states: { procs: state }, outcomes: [{ outcome: 'accepted' }] }; },
+    async simulate() { return { states: { procs: state }, outcomes: [{ outcome: /** @type {const} */ ('accepted') }] }; },
     onChange(fn) { listener = fn; return () => { listener = undefined; }; },
     async sync() { syncs++; },
     session: {
@@ -33,7 +34,7 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'acce
       return { materialized: async () => ({ outcome }) };
     },
   };
-  const watcher = createProcessTimers(/** @type {any} */ ({ pageId: 'page', config, app, report: r => reports.push(r),
+  const watcher = createProcessTimers(fake({ pageId: 'page', config, app, report: r => reports.push(r),
     request: async (path, { method, body }) => calls.push([path, method, body]) }));
   return { watcher, writes, calls, rows, reports, row, state, advance: at => { now = at; }, syncs: () => syncs, listener: () => listener };
 }
@@ -162,16 +163,17 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   const started = await app.submit({ updates: [{ topic, input: { command: 'spawn', arguments: { pid: 'bot' } } }] });
   await app.sync();
   assert.equal((await started.materialized()).outcome, 'accepted');
-  const get = () => app.query(topic, { query: 'get', arguments: { pid: 'bot' } });
-  assert.equal(/** @type {any} */ ((await get())).status, 'waiting');
+  // the proc-tree's `get` answer; query results are untyped
+  const get = async () => /** @type {{ status: string }} */ (await app.query(topic, { query: 'get', arguments: { pid: 'bot' } }));
+  assert.equal((await get()).status, 'waiting');
   const reports = [], alarms = [];
-  const timers = createProcessTimers(/** @type {any} */ ({ app, config: 'page:procs:bot', pageId: 'page',
-    report: r => reports.push(r), request: async (_path, { body }) => alarms.push(body.nextDeadlineMs) }));
+  const timers = createProcessTimers(fake({ app, config: 'page:procs:bot', pageId: 'page',
+    report: r => reports.push(r), request: async (_path, { body }) => alarms.push(/** @type {{ nextDeadlineMs: number }} */ (body).nextDeadlineMs) }));
   try {
     await timers.ready;
     await timers.wake();
     assert.deepEqual(reports, []);
-    assert.equal(/** @type {any} */ ((await get())).status, 'exited');
+    assert.equal((await get()).status, 'exited');
     assert.equal(alarms.at(-1), null);
   } finally { timers.close(); }
 });

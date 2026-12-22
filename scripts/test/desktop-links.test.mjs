@@ -9,7 +9,7 @@ import {
 } from '../../docs/tutorial/templates/desktop/desktop-scenes.mjs';
 
 // What page.mjs and desktop-shell.mjs read: the hash through the kit router, rooted at '/'
-/** @type {(href: string) => any} */
+/** @param {string} href */
 const linkOf = href => {
   const url = new URL(href, 'https://desk.example/');
   return desktopLink({ route: parseRouteHash(url.hash, { defaultPath: '/' }), search: url.search });
@@ -21,9 +21,10 @@ test('the advertised Fifteen replay links replay their moves on arrival, before 
     assert.deepEqual(linkOf(href), { kind: 'replay', app: 'fifteen', moves: [9, 13, 11] }, href);
     assert.deepEqual(arrivalPlan(linkOf(href), { seen: false }), { welcome: null, when: 'now' }, href);
   }
+  const movesOf = (/** @type {string} */ href) => { const link = linkOf(href); assert.ok(link && 'moves' in link); return link.moves; };
   // No moves, or moves that are not tiles: ?demo=replay plays the default path; without it, nothing
-  assert.deepEqual(linkOf('/?demo=replay').moves, [...FIFTEEN_REPLAY]);
-  assert.deepEqual(linkOf('/?demo=replay#fifteen=16.1').moves, [...FIFTEEN_REPLAY]);
+  assert.deepEqual(movesOf('/?demo=replay'), [...FIFTEEN_REPLAY]);
+  assert.deepEqual(movesOf('/?demo=replay#fifteen=16.1'), [...FIFTEEN_REPLAY]);
   assert.equal(linkOf('/#fifteen=16.1'), null);
   assert.equal(linkOf('/#fifteen='), null);
   assert.deepEqual(fifteenMoves('fifteen=' + Array(47).fill(5).join('.')), Array(47).fill(5));

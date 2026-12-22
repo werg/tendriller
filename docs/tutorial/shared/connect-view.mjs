@@ -13,6 +13,10 @@ const STYLE = `.tc-card{--_tc-bg:#fff;--_tc-fg:#111a16;--_tc-muted:#53665d;--_tc
 .tc-card[hidden]{display:none}@keyframes tc-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.tc-spinner{animation:none}}
 @media(prefers-color-scheme:dark){.tc-card{--_tc-bg:#141b18;--_tc-fg:#eef3f0;--_tc-muted:#91a49a;--_tc-border:#26332d;--_tc-accent:#1f9d68;--_tc-accent-fg:#05140d;--_tc-accent-hover:#26b377;box-shadow:none}.tc-code{background:rgba(255,255,255,.1)}}`;
 
+/**
+ * @param {Element} container
+ * @param {{ hideWhenConnected?: boolean }} [options]
+ */
 export function mountConnectionView(container, { hideWhenConnected = true } = {}) {
   if (!document.getElementById('tc-style')) document.head.append(Object.assign(document.createElement('style'), { id: 'tc-style', textContent: STYLE }));
   const card = document.createElement('section'), spinner = document.createElement('div'), body = document.createElement('div');
@@ -26,11 +30,11 @@ export function mountConnectionView(container, { hideWhenConnected = true } = {}
   detail.className = 'tc-detail'; detail.id = 'connection-detail';
   action.className = 'tc-action'; action.id = 'connection-action'; action.type = 'button'; action.hidden = true;
   body.append(title, detail, action); card.append(spinner, body); container.append(card);
-  let current;
+  /** @type {import('./connection.mjs').ConnectionState | undefined} */ let current;
   action.addEventListener('click', () => { action.disabled = true; void Promise.resolve(current?.action?.run()).finally(() => { action.disabled = false; }); });
   return Object.freeze({
     element: card,
-    render(state) {
+    render(/** @type {import('./connection.mjs').ConnectionState} */ state) {
       current = state;
       // A connected device that is still catching up on existing records (`syncing`) or waiting for
       // an older key another member shares (`waitingForOlderKey`) stays visible.

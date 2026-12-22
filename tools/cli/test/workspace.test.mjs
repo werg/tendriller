@@ -143,7 +143,7 @@ export async function openPage(context) {
 test('workspace init registers one agent key; page new creates a granted page and its folder', async t => {
   const fake = await host(t), directory = await workspaceDir(t);
   await assert.rejects(tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test']),
-    (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'invalid_agent_handle');
+    (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'invalid_agent_handle');
   const created = JSON.parse((await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop', '--bio', 'Dev agent'])).stdout);
   assert.equal(created.agent.id, AGENT);
   assert.equal(created.agent.handle, 'laptop');
@@ -159,7 +159,7 @@ test('workspace init registers one agent key; page new creates a granted page an
   assert.equal(JSON.parse(await readFile(credential, 'utf8')).token, TOKEN);
   assert.match(await readFile(join(directory, '.gitignore'), 'utf8'), /^\.tendriller\/$/m);
   await assert.rejects(tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']),
-    (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'workspace_exists');
+    (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'workspace_exists');
   assert.equal(fake.registered.length, 1, 'a second init never registers another agent');
   const updated = JSON.parse((await tendril(directory, ['agent', 'profile', '--handle', 'atlas', '--bio', 'Primary builder'])).stdout);
   assert.deepEqual(updated, { id: AGENT, handle: 'atlas', bio: 'Primary builder' });
@@ -179,14 +179,14 @@ test('workspace init registers one agent key; page new creates a granted page an
     assert.ok(!error.message.split(/[|;\s]/).includes(action), `${action} is not offered`);
   }
   // Generic handles are refused on workspace init and page handle assignment.
-  await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'personal-agent']), (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'invalid_agent_handle');
+  await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'personal-agent']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'invalid_agent_handle');
   // A second page in the same workspace MUST choose a distinct handle (cannot silently reuse @atlas).
-  await assert.rejects(tendril(directory, ['page', 'new', 'second']), (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'agent_handle_required');
-  await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'atlas']), (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'agent_handle_in_use');
+  await assert.rejects(tendril(directory, ['page', 'new', 'second']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'agent_handle_required');
+  await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'atlas']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'agent_handle_in_use');
   // The retained creation intent binds name and application identity: repeating it resumes the same page; changing it is refused.
   assert.equal(JSON.parse((await tendril(directory, ['page', 'new', 'notes', '--name', 'Shared notes'])).stdout).id, PAGE);
   assert.equal(fake.pages.length, 1, 'repeating the exact request never creates a second page');
-  await assert.rejects(tendril(directory, ['page', 'new', 'notes', '--name', 'Another name']), (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'page_creation_intent_mismatch');
+  await assert.rejects(tendril(directory, ['page', 'new', 'notes', '--name', 'Another name']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'page_creation_intent_mismatch');
   assert.equal(fake.pages.length, 1);
   const status = JSON.parse((await tendril(directory, ['status'])).stdout);
   assert.equal(status.agent.remote.grants, 1);
@@ -209,10 +209,10 @@ test('workspace init registers one agent key; page new creates a granted page an
 test('workspace init stops at paused readiness before creating a signer or registering', async t => {
   const fake = await host(t, { mode: 'creation_paused' }), directory = await workspaceDir(t);
   await assert.rejects(tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']),
-    (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'creation_paused');
+    (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'creation_paused');
   await assert.rejects(access(join(directory, '.tendriller')), { code: 'ENOENT' });
   await assert.rejects(tendril(directory, ['workspace', 'init', '--owner', 'owner@example.test', '--handle', 'laptop']),
-    (/** @type {any} */ error) => error.code === 64 && /never defaults to production/.test(error.stderr));
+    (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && /never defaults to production/.test(error.stderr));
   assert.deepEqual(fake.registered, []);
 });
 
@@ -222,7 +222,7 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   await tendril(directory, ['page', 'new', 'notes']);
   await writeFile(join(directory, 'pages/notes/agent.mjs'), PAGE_MODULE);
   await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
-  await assert.rejects(tendril(directory, ['--page', 'notes', 'self']), (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'OWNER_UNREACHABLE');
+  await assert.rejects(tendril(directory, ['--page', 'notes', 'self']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'OWNER_UNREACHABLE');
   const agent = spawn(process.execPath, [cli, 'agent', 'run'], { cwd: directory, env: env(directory), stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = once(agent, 'exit');
   t.after(async () => { if (agent.exitCode === null && agent.signalCode === null) { agent.kill('SIGKILL'); await exited; } });
@@ -252,7 +252,7 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert.equal(batch.page, PAGE);
   assert.deepEqual(batch.events.map(command => command.parts[0].input.arguments), ['from the terminal'], 'the watch reads the settled command');
   assert.equal(JSON.parse(watched.stderr).watch.cursors[PAGE], batch.cursor);
-  await assert.rejects(tendril(directory, ['--page', 'other', 'self']), (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'page_unknown');
+  await assert.rejects(tendril(directory, ['--page', 'other', 'self']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'page_unknown');
   agent.kill('SIGTERM');
   const [code] = await exited;
   assert.equal(code, 0, stderr);
@@ -332,7 +332,7 @@ test('agent run waits for explicit initialization and never opens a page device 
   const waiting = await run.waitFor(value => value.state === 'awaiting_initialization' && value.page === PAGE);
   assert.equal(waiting.slug, 'notes');
   await assert.rejects(access(join(directory, `.tendriller/pages/${PAGE}/log.sqlite`)), { code: 'ENOENT' }, 'no page log store exists before the page is initialized');
-  await assert.rejects(tendril(directory, ['--page', 'notes', 'self']), (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'OWNER_UNREACHABLE');
+  await assert.rejects(tendril(directory, ['--page', 'notes', 'self']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'OWNER_UNREACHABLE');
   assert.equal(await run.stop(), 0, run.stderr());
   assert.equal(run.reports.some(value => value.state === 'running'), false);
 });
@@ -349,13 +349,13 @@ test('a page whose owner fails to open is reported and retried while the agent p
   const retry = await run.waitFor(value => value.state === 'page_retry' && value.page === PAGE);
   assert(retry.retryInMs > 0, 'a failed page retries with backoff instead of stopping the agent');
   assert.equal(run.agent.exitCode, null);
-  await assert.rejects(tendril(directory, ['--page', 'notes', 'self']), (/** @type {any} */ error) => JSON.parse(error.stderr).error.code === 'OWNER_UNREACHABLE', 'no second signer is opened as a fallback');
+  await assert.rejects(tendril(directory, ['--page', 'notes', 'self']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'OWNER_UNREACHABLE', 'no second signer is opened as a fallback');
   assert.equal(await run.stop(), 0, run.stderr());
 });
 
 test('agent run outside an initialized workspace fails closed with a structured error, a nonzero exit and no output on stdout', async t => {
   const directory = await workspaceDir(t);
-  await assert.rejects(tendril(directory, ['agent', 'run']), (/** @type {any} */ error) => error.code !== 0 && error.stdout === '' && typeof JSON.parse(error.stderr).error.code === 'string');
+  await assert.rejects(tendril(directory, ['agent', 'run']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code !== 0 && error.stdout === '' && typeof JSON.parse(error.stderr).error.code === 'string');
 });
 
 test('SIGTERM during a slow page open aborts that open, closes nothing it never opened and still exits 0', { timeout: 60_000 }, async t => {
@@ -459,7 +459,7 @@ test('workspace init refuses an existing pages/ directory without --force, and p
 
   await assert.rejects(
     tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']),
-    (/** @type {any} */ err) => /workspace_not_empty|--force/.test(`${err.stdout ?? ''}\n${err.stderr ?? ''}`),
+    (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ err) => /workspace_not_empty|--force/.test(`${err.stdout ?? ''}\n${err.stderr ?? ''}`),
   );
 
   const init = JSON.parse((await tendril(directory, [
@@ -555,10 +555,17 @@ test('workspace join with a page-scoped code auto-registers and initializes the 
   const again = JSON.parse((await tendril(directory, ['join', PAGE, '--workspace', directory])).stdout);
   assert.deepEqual([again.mode, again.id, again.slug, again.context], ['enrolled', PAGE, 'shared-sprint-board', 'shared-sprint-board']);
   await assert.rejects(tendril(directory, ['join', PAGE, '--code', 'tj_' + 'b'.repeat(26), '--workspace', directory]),
-    (/** @type {any} */ error) => /page_mismatch/.test(error.stderr), 'a code for another page is refused');
+    (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => /page_mismatch/.test(error.stderr), 'a code for another page is refused');
 
   const granted = JSON.parse((await tendril(directory, ['page', 'grant', 'design-review', '--publish-only'])).stdout);
   assert.deepEqual(granted, { slug: 'design-review', id: joinedPageId, role: 'operator', scopes: ['host:read'], agents: [] });
+
+  // The workspace named by --workspace is the one the page is attached to, wherever the command runs.
+  const target = await workspaceDir(t);
+  const elsewhere = JSON.parse((await tendril(tempDir(t, 'tendril-elsewhere-'), [
+    'workspace', 'join', '--service', origin, '--code', 'tj_' + 'a'.repeat(26), '--handle', 'sprint-bot', '--workspace', target,
+  ])).stdout);
+  assert.deepEqual([elsewhere.page.slug, elsewhere.page.initialized], ['shared-sprint-board', true]);
 });
 
 

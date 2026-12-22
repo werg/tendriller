@@ -21,7 +21,7 @@ test('Home recovery makes account storage explicit and keeps a saved code usable
     try {
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       await page.evaluate(async () => {
-        const {openHomeRecoveryDialog} = await import(/** @type {any} */ ('/recovery.mjs'));
+        const {openHomeRecoveryDialog} = await import(('/recovery.mjs'));
         window.actions = [];
         let saved,hosted = false;
         window.openRecovery = (mode,enabled) => {
@@ -72,7 +72,7 @@ test('Home recovery makes account storage explicit and keeps a saved code usable
 
       // Inline first-run mode renders inside one card (zero modal dialog overlay) and auto-completes hosted setup in 1 click.
       const inlineAuto = await page.evaluate(async () => {
-        const {openHomeRecoveryDialog} = await import(/** @type {any} */ ('/recovery.mjs'));
+        const {openHomeRecoveryDialog} = await import(('/recovery.mjs'));
         const container = document.createElement('main');
         document.body.append(container);
         const calls = [];
@@ -97,7 +97,7 @@ test('Home recovery makes account storage explicit and keeps a saved code usable
         const container = document.createElement('main');
         container.id = 'inline-private';
         document.body.append(container);
-        void import(/** @type {any} */ ('/recovery.mjs')).then(({openHomeRecoveryDialog}) => openHomeRecoveryDialog({
+        void import(('/recovery.mjs')).then(({openHomeRecoveryDialog}) => openHomeRecoveryDialog({
           mode:'setup', container, initialMethod:'private', destination:'Daily Anchor',
           enabled:false, configuration:{passkey:'off'},
           methods:{accountStorage:true, passkeyStorage:false, hosted:false, passkey:false, enrollment:null},

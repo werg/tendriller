@@ -2,20 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {connectOrStartNativeSession} from '../../session/native.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 test('bounded detach and close share one owned cleanup',async t=>{
   const directory = tempDir(t, 'native-bounded-');
   let closes=0;
-  const owned=await connectOrStartNativeSession(/** @type {any} */ ({directory,bounded:true,openOwner:async()=>/** @type {any} */ (({session:{},close:async()=>{closes++;}}))}));
+  const owned=await connectOrStartNativeSession(/** @type {typeof fake<Parameters<typeof connectOrStartNativeSession>[0]>} partial: what bounded opening reads */ (fake)({directory,bounded:true,openOwner:async()=>({session:fake({}),attach:()=>{throw Error('unused');},close:async()=>{closes++;}})}));
   await Promise.all([owned.detach(),owned.close(),owned.close()]);assert.equal(closes,1);
 });
 
 test('cancelled bounded opening disposes a late owner and does not return it',async t=>{
   const directory = tempDir(t, 'native-cancel-');
   const signal=new AbortController();let closes=0;
-  await assert.rejects(connectOrStartNativeSession(/** @type {any} */ ({directory,bounded:true,signal:signal.signal,openOwner:/** @type {any} */ (async()=>{
-    signal.abort();return{session:{},close:async()=>{closes++;}};
-  })})),{name:'AbortError'});
+  await assert.rejects(connectOrStartNativeSession(/** @type {typeof fake<Parameters<typeof connectOrStartNativeSession>[0]>} */ (fake)({directory,bounded:true,signal:signal.signal,openOwner:async()=>{
+    signal.abort();return {session:fake({}),attach:()=>{throw Error('unused');},close:async()=>{closes++;}};
+  }})),{name:'AbortError'});
   assert.equal(closes,1);
 });
 
@@ -28,15 +29,16 @@ test('the supervisor scopes operation IDs only for log owner methods that author
   const session = new Proxy({}, { get: (_, key) => key === 'operations' ? { get: async () => null, retry: async () => null }
     : key === 'presence' || key === 'peers' ? live : key === 'then' ? undefined : () => null });
   const replies = new Map();
-  const port = { postMessage: m => { if (m?.id) replies.set(m.id, m); }, addEventListener() {}, removeEventListener() {}, start() {} };
+  const port = { postMessage: m => { if (m?.id) replies.set(m.id, m); }, addEventListener(/** @type {string | undefined} */ _type = undefined, /** @type {((event: MessageEvent) => unknown) | undefined} */ _fn = undefined) {}, removeEventListener() {}, start() {} };
+  /** @type {(event: MessageEvent) => unknown} */
   let onMessage;
-  port.addEventListener = /** @type {any} */ ((_type, fn) => { onMessage = fn; });
-  serveLogApplication(/** @type {any} */ (session), port, { access: 'admin' });
+  port.addEventListener = (_type, fn) => { onMessage = fn; };
+  serveLogApplication(fake(session), port, { access: 'admin' });
   let id = 0;
   for (const [method, index] of Object.entries(OWNER_OPERATION_OPTIONS)) {
     const args = []; args[index] = { operationId: 'x' };
     const sent = ++id;
-    onMessage({ data: { protocol: 'chronolog/log-owner/v1', id: sent, method, args } });
+    onMessage(fake({ data: { protocol: 'chronolog/log-owner/v1', id: sent, method, args } }));
     await new Promise(resolve => setTimeout(resolve, 10));
     assert.notEqual(replies.get(sent)?.code, 'LOG_OWNER_METHOD_REFUSED', `${method} is served by the log owner protocol`);
   }

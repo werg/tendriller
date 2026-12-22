@@ -11,20 +11,25 @@
 const MB = 1_000_000;
 
 /** Bytes in words: "820 KB", "6.1 MB". */
-export function formatSize(bytes) {
+export function formatSize(/** @type {number} */ bytes) {
   if (bytes < MB) return `${Math.max(1, Math.round(bytes / 1000)).toLocaleString('en')} KB`;
   return `${(bytes / MB).toFixed(bytes < 10 * MB ? 1 : 0)} MB`;
 }
 
-/** A tally of `files` downloads (null: not known yet). */
+/**
+ * A tally of `files` downloads (null: not known yet).
+ * @param {{ files?: number | null }} [options]
+ */
 export function downloadProgress({ files = null } = {}) {
+  /** @type {Map<string, { received: number, total: number | null }>} */
   const seen = new Map();
   return {
-    update(name, received, total) {
+    update(/** @type {string} */ name, /** @type {number} */ received, /** @type {number} */ total) {
       const t = Number.isSafeInteger(total) && total > 0 ? total : null;
       seen.set(String(name), { received: Math.max(0, Number(received) || 0), total: t });
       return this.read();
     },
+    /** @returns {Readonly<{ received: number, total: number | null, fraction: number | null, text: string }>} */
     read() {
       let received = 0, total = 0, known = files === null || seen.size >= files;
       for (const entry of seen.values()) {

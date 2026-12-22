@@ -6,7 +6,7 @@ export const MINIMUM_NODE_MAJOR = 24;
 export const BINARY_INSTALL_GUIDE = 'https://tendriller.dev/docs/tools/CLI.md#install';
 
 /** The refusal for this Node version, or null when it is supported (Bun and Deno report their own compatibility version). */
-export function nodeVersionProblem(version = process.versions.node, command = 'tendril', { otherRuntime = Boolean(process.versions.bun || globalThis.Deno) } = {}) {
+export function nodeVersionProblem(version = process.versions.node, command = 'tendril', { otherRuntime = Boolean(process.versions.bun || /** @type {{ Deno?: unknown }} */ (globalThis).Deno) } = {}) {
   if (otherRuntime) return null;
   const major = Number.parseInt(String(version).replace(/^v/u, '').split('.')[0], 10);
   if (Number.isInteger(major) && major >= MINIMUM_NODE_MAJOR) return null;

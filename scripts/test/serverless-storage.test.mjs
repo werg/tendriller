@@ -6,6 +6,7 @@ import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import { createServerlessHostAdapter, createTransactionalBytesStore } from '../../contract/serverless.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // Private fields make a lost backend receiver fail instead of silently using
 // another store. All compare-and-mutate work is done by the public SQLite store.
@@ -28,8 +29,9 @@ async function fixture(t, options) {
   const open = async () => { const native = await NativeBytesStore.open(path, options); stores.push(native); return {native, backend:new Backend(native)}; };
   return {...await open(), open};
 }
+/** @returns {import('../../contract/serverless.mjs').ServerlessOwnerLock} */
 function mutex() {
-  let tail = Promise.resolve();
+  let tail = /** @type {Promise<unknown>} */ (Promise.resolve());
   return (_id, work) => { const next = tail.then(work, work); tail = next.catch(() => {}); return next; };
 }
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
@@ -78,13 +80,13 @@ test('public serverless storage captures byte predicates, mutations and durabili
   await f.backend.put('scope/revision', Uint8Array.of(4));
   const lockEntered = deferred(), release = deferred();
   const adapter = createServerlessHostAdapter({applicationId:'ab'.repeat(32), storage:f.backend,
-    withLock:/** @type {any} */ (mutex()), retainTask:() => {}, authorize:() => true, openSession:async () => /** @type {any} */ (({session:{}}))});
+    withLock:mutex(), retainTask:() => {}, authorize:() => true, openSession:async () => fake(({session:{}}))});
   const holder = adapter.withActiveSession(undefined, async () => { lockEntered.resolve(); await release.promise; });
   await lockEntered.promise;
   const condition = {key:'scope/revision', expected:Uint8Array.of(4)};
   const changes = [{key:'scope/revision', value:Uint8Array.of(5)}, {key:'scope/data', value:Uint8Array.of(6)}];
-  const options = {durability:'strict'};
-  const writing = adapter.store.conditionalBatch(condition, changes, /** @type {any} */ (options));
+  const options = {durability:/** @type {'strict' | 'relaxed'} */ ('strict')};
+  const writing = adapter.store.conditionalBatch(condition, changes, options);
   condition.expected[0] = 90; condition.key = 'other/revision';
   changes[0].value[0] = 91; changes[1].key = 'other/data'; changes.push({key:'injected', value:Uint8Array.of(92)});
   options.durability = 'relaxed';

@@ -238,7 +238,7 @@ async function checkReadiness() {
     res = await fetch(`${serviceOrigin}/api/readiness`, { redirect: "error" });
   } catch (err) {
     throw new Error(
-      `Cannot reach Tendriller service at ${serviceOrigin}/api/readiness (${err.message}).\n` +
+      `Cannot reach Tendriller service at ${serviceOrigin}/api/readiness (${/** @type {Error} */ (err).message}).\n` +
       `Start the local host first with: npm run dev`
     );
   }
@@ -320,7 +320,7 @@ async function ensureProvisionedPage({ republish = false, refreshSkeleton = true
       });
       break;
     } catch (err) {
-      if (attempt < 4 && /non-JSON response|fetch failed|503|ECONNRESET|peer_publication_rejected/i.test(err.message)) {
+      if (attempt < 4 && /non-JSON response|fetch failed|503|ECONNRESET|peer_publication_rejected/i.test(/** @type {Error} */ (err).message)) {
         await new Promise((r) => setTimeout(r, 1500));
         continue;
       }

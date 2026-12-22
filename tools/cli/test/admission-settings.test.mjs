@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setAdmissionSetting } from '../lib/admission-settings.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 // A fake page owner: `admission.*` extensions over a mutable setting that can ignore or reject a change.
 const owner = ({ initial, mode }) => {
@@ -24,15 +25,15 @@ const owner = ({ initial, mode }) => {
 const common = { slug: 'notes' };
 
 test('removed snapshot trust cannot be configured or invoke an owner extension', async () => {
-  const { call, calls } = owner(/** @type {any} */ ({ initial: {} }));
-  await assert.rejects(setAdmissionSetting({ ...common, setting: 'snapshot-trust', value: 'administrators', call }), /Unknown admission setting/);
+  const { call, calls } = owner(fake({ initial: {} }));
+  await assert.rejects(setAdmissionSetting({ ...common, setting: /** @type {any} a deliberately unknown setting */ ('snapshot-trust'), value: 'administrators', call }), /Unknown admission setting/);
   assert.deepEqual(calls, []);
 });
 
 test('a setting the page ignores is reported, and one it takes is confirmed', async () => {
   const paranoid = owner({ initial: { paranoid: false }, mode: 'ignores' });
   await assert.rejects(setAdmissionSetting({ ...common, setting: 'paranoid', value: 'on', call: paranoid.call }), { code: 'paranoid_unsupported' });
-  const ok = owner(/** @type {any} */ ({ initial: { paranoid: false } }));
+  const ok = owner(fake({ initial: { paranoid: false } }));
   assert.deepEqual(await setAdmissionSetting({ ...common, setting: 'paranoid', value: 'on', call: ok.call }), { page: 'notes', paranoid: true, confirmed: true });
   assert.equal(ok.state.paranoid, true);
 });

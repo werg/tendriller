@@ -8,7 +8,6 @@ import { enableHostedMcp } from '@tendriller/kit/helpers/hosted-mcp';
 import { deriveKnowledge, knowledgeCommandName } from './domain.mjs';
 import { currentSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
-import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows, PRIVATE_GROUPS_TOPIC } from '@tendriller/kit/helpers/private-rows';
 import { visibilityLabel } from '@tendriller/kit/helpers/visibility';
 import {
   adoptDesign, mountAppShell, mountSheet, mountCollection, mountFieldEditor, createAgentSuggestions, localSuggestions,
@@ -36,10 +35,6 @@ const writeDraft = (k, v) => { try { local.writeDraft(v, k); } catch { /* storag
 
 let session, attachment, live, reads, devices, pageForks, govBanner, hostedMcp, offChange, agent = null, me = null;
 let canWrite = false, canReadPersonal = false, syncStatus = null, lastSnapshot = null, members = [], openError = null, retryNotice = '';
-// Plaintext of sealed bodies this device opened (null: not in that private circle).
-const opened = new Map();
-// Private circles this device holds, with the people in each (for names like "You, Maya and Theo").
-let circles = [];
 const params = { topic: 'memory', query: '', mode: 'hybrid', tag: '' };
 let data = { initialized: false, items: [], tags: [], total: 0 };
 let viewReady = false, scopeRevision = 0, searchRevision = 0, accessRevision = 0;
@@ -59,19 +54,13 @@ const STARTERS = [
 /** @type {[RegExp, string][]} */
 const KIND_ICONS = [[/decision|decided/i, '🧭'], [/how|guide|steps|setup/i, '🛠'], [/people|person|contact/i, '👤'], [/link|https?:/i, '🔗'],
   [/idea|maybe/i, '💡'], [/meeting|call/i, '📅'], [/bug|issue|incident/i, '🐞'], [/recipe|cook/i, '🍳'], [/travel|trip/i, '🧳'], [/password|wifi|key/i, '🔑']];
+/** @typedef {{ id: string, title: string, body: string, tags: string[], author: string, createdAt?: string, updatedAt?: string }} Memory */
 const memoryIcon = item => {
-  if (isSealedCell(item.body) && typeof opened.get(item.body) !== 'string') return '🔒';
   const hay = `${item.tags.join(' ')} ${item.title}`;
   return KIND_ICONS.find(([re]) => re.test(hay))?.[1] ?? '🧠';
 };
-const plainBody = item => (isSealedCell(item.body) ? opened.get(item.body) : item.body);
-const preview = item => {
-  const text = plainBody(item);
-  if (text === undefined) return 'Private · opening…';
-  if (text === null) return 'Private · shared with a circle you’re not in';
-  return text.replace(/\s+/g, ' ').trim().slice(0, 160);
-};
-/** @type {(item: any) => any} */
+const preview = item => item.body.replace(/\s+/g, ' ').trim().slice(0, 160);
+/** @type {(item: Memory) => Date | null} */
 const when = item => { const t = Date.parse(`${(item.updatedAt || item.createdAt || '').replace(' ', 'T')}Z`); return Number.isNaN(t) ? null : new Date(t); };
 const matchWhy = item => {
   if (!params.query || item.score == null) return null;
@@ -81,13 +70,11 @@ const matchWhy = item => {
 // sqlite-vec cosine-style distance on normalized vectors: smaller is closer.
 const closeness = d => (d < 0.6 ? 'Very close in meaning' : d < 0.95 ? 'Close in meaning' : 'Loosely related');
 const slug = text => text.toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/[\s_]+/g, '-').slice(0, 40).replace(/-+$/, '') || 'memory';
-const listOf = names => (names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 const nameOf = key => {
   if (key === me) return 'You';
   const m = members.find(x => x.publicKey?.toLowerCase() === key);
   return m?.label && !/^(?:browser device|page creator)$/i.test(m.label) ? m.label : m?.subject === 'agent' ? 'An agent' : 'Someone';
 };
-const circleName = circle => (circle.members.length ? `${listOf(['You', ...circle.members.filter(k => k !== me).map(nameOf).filter((v, i, a) => a.indexOf(v) === i)])}` : 'A private circle');
 
 // ───────────────────────────────────────── shell
 $('#boot')?.remove();
@@ -127,14 +114,14 @@ const tagRow = el('div.kn-tags.ds-chips', { role: 'toolbar', 'aria-label': 'Filt
 main.append(governance, connectionBanner, viewError, scopeRow);
 
 const collection = mountCollection(main, {
-  items: null, label: 'Memories', noun: ['memory', 'memories'],
+  items: /** @type {Memory[] | null} */ (null), label: 'Memories', noun: ['memory', 'memories'],
   search: { placeholder: 'Search by words or meaning', label: 'Search memories', remote: query => { params.query = query; void refreshSearch(); },
     emptyHint: 'Try other words, or switch to “Similar meaning”.' },
   href: item => detail.href(item.id),
   toCard: item => ({ icon: memoryIcon(item), title: item.title, subtitle: preview(item), tags: item.tags.map(t => `#${t}`), at: when(item),
-    meta: identityChip(item.author), badge: matchWhy(item) ? { text: matchWhy(item), tone: 'info' } : isSealedCell(item.body) ? { text: 'Private circle', tone: 'accent' } : null }),
+    meta: identityChip(item.author), badge: matchWhy(item) ? { text: matchWhy(item), tone: 'info' } : null }),
   sorts: [
-    { id: 'recent', label: 'Recently updated', compare: (a, b) => (when(b) ?? 0) - (when(a) ?? 0) || a.id.localeCompare(b.id) },
+    { id: 'recent', label: 'Recently updated', compare: (a, b) => Number(when(b) ?? 0) - Number(when(a) ?? 0) || a.id.localeCompare(b.id) },
     { id: 'az', label: 'A–Z', compare: (a, b) => a.title.localeCompare(b.title) },
   ],
   empty: {
@@ -170,31 +157,16 @@ const detail = mountSheet({
         return;
       }
       sheet.setTitle(item.title);
-      const sealed = isSealedCell(item.body), text = plainBody(item);
-      const circle = sealed ? circles.find(c => c.id === sealedGroupOf(item.body)) : null;
       body.append(el('div.mem-meta', identityChip(item.author), when(item) ? timeAgo(when(item)) : null,
-        sealed ? badge(circle ? circleName(circle) : 'Private circle', 'accent') : params.topic === 'personal' ? badge('Just you', 'accent') : null));
-      if (text === null) {
-        body.append(el('div.sheet-section', el('div.locked', el('strong', '🔒 Shared with a private circle'),
-          el('span', 'Only the people in that circle can read this. Ask one of them to add you.'))));
-      } else {
-        body.append(el('div.sheet-section', el('p.mem-body', { id: 'detail-text' }, text ?? 'Opening…')));
-      }
+        params.topic === 'personal' ? badge('Just you', 'accent') : null));
+      body.append(el('div.sheet-section', el('p.mem-body', { id: 'detail-text' }, item.body)));
       if (item.tags.length) {
         body.append(el('div.sheet-section', el('h3', 'Tags'), el('div.ds-chips', item.tags.map(t => chip(`#${t}`, { onClick: () => { detail.close(); setTag(t); } })))));
       }
       const why = matchWhy(item);
       if (why) body.append(el('div.sheet-section', el('h3', 'Why it showed up'), el('p', { style: 'margin:0' }, `${why} for “${params.query}”.`)));
-      // Who can read: the page, the owner only, or a private circle you can add people to.
-      const who = el('div.sheet-section', el('h3', 'Who can read it ', whatsThis('Titles and tags are visible to everyone on the page. The text of a private-circle memory is sealed so only the circle’s people can open it, even on shared devices.', { title: 'Privacy' })));
-      if (circle) {
-        who.append(el('ul.people', circle.members.map(key => el('li', identityChip(key)))));
-        const outsiders = members.filter(m => m.publicKey && !circle.members.includes(m.publicKey.toLowerCase()) && m.subject !== 'agent');
-        if (outsiders.length && canWrite) who.append(addToCircle(circle, outsiders));
-      } else {
-        who.append(el('p', { style: 'margin:0' }, sealed ? 'A private circle this device isn’t in.' : params.topic === 'personal' ? 'Only you, on your own devices. Agents can’t read it.' : 'Everyone on this page.'));
-      }
-      body.append(who);
+      body.append(el('div.sheet-section', el('h3', 'Who can read it'),
+        el('p', { style: 'margin:0' }, params.topic === 'personal' ? 'Only you, on your own devices. Agents can’t read it.' : 'Everyone on this page.')));
       // Related memories: click-through to what's near in meaning.
       const relatedBox = el('ul.related', { 'aria-label': 'Related memories' });
       const relatedSection = el('div.sheet-section', { hidden: true }, el('h3', 'Related'), relatedBox);
@@ -207,7 +179,7 @@ const detail = mountSheet({
       const dev = el('details.ds-dev', el('summary', icon('code'), 'Developer details'));
       dev.addEventListener('toggle', () => { if (dev.open && dev.childElementCount === 1) dev.append(renderValue({ id: item.id, author: item.author, created: item.createdAt, updated: item.updatedAt, embeddings: item.embedModel || 'local (on this device)', score: item.score, vectorDistance: item.vectorDistance })); });
       body.append(dev);
-      const edit = el('button.ds-btn', { type: 'button', id: 'edit', disabled: !canWrite || text === null || text === undefined, onclick: () => editor.open(item.id) }, icon('edit'), 'Edit');
+      const edit = el('button.ds-btn', { type: 'button', id: 'edit', disabled: !canWrite, onclick: () => editor.open(item.id) }, icon('edit'), 'Edit');
       const remove = el('button.ds-btn.ghost', { type: 'button', id: 'delete', disabled: !canWrite }, icon('trash'), 'Delete');
       remove.addEventListener('click', async () => {
         if (!(await confirmInPlace(remove, { message: `Delete “${item.title.slice(0, 40)}”?`, confirmLabel: 'Delete' }))) return;
@@ -223,25 +195,10 @@ const detail = mountSheet({
     return { update: paint, destroy() { related++; } };
   },
 });
-function addToCircle(circle, outsiders) {
-  const box = el('div.circle-box', el('p', 'Add someone from this page to the circle. They’ll be able to read every memory shared with it.'));
-  const list = el('ul.people', outsiders.map(m => {
-    const add = el('button.ds-btn.secondary.sm', { type: 'button' }, icon('plus'), 'Add');
-    add.addEventListener('click', async () => {
-      add.disabled = true;
-      try { await addPrivateGroupMember(session, circle.id, m.publicKey.toLowerCase()); toast(`${nameOf(m.publicKey.toLowerCase())} can read this circle now`); await refreshCircles(); detail.refresh?.(); }
-      catch (error) { add.disabled = false; toast(`Couldn’t add them: ${error.message ?? error}`, { tone: 'danger' }); }
-    });
-    return el('li', identityChip(m.publicKey.toLowerCase()), add);
-  }));
-  box.append(list);
-  return el('details', el('summary', { style: 'cursor:pointer;font-weight:600' }, 'Add someone'), box);
-}
 async function findRelated(item) {
   if (!session || !viewReady) return [];
   const topic = params.topic, scopeAtRead = scopeRevision;
-  const text = plainBody(item);
-  const query = `${item.title} ${typeof text === 'string' ? text.slice(0, 400) : ''} ${item.tags.join(' ')}`.trim();
+  const query = `${item.title} ${item.body.slice(0, 400)} ${item.tags.join(' ')}`.trim();
   const view = await session.readView().catch(() => null);
   if (!view) return [];
   try {
@@ -268,11 +225,10 @@ const editor = mountSheet({
     const existing = id === 'new' ? null : byId(id);
     if (id !== 'new' && !existing) { body.append(emptyState({ icon: 'search', title: 'This memory isn’t here right now', body: 'It may have been deleted on another device.' })); return; }
     if (!canWrite) body.append(el('div.banner', { dataset: { tone: 'warn' } }, icon('alert'), el('p', 'This browser can read this memory but can’t add to it yet. Ask the owner for access under Devices & access.')));
-    sheet.setSubtitle(params.topic === 'personal' ? 'Just for you: encrypted to your own devices.' : 'Everyone on this page can find it, unless you choose a private circle.');
+    sheet.setSubtitle(params.topic === 'personal' ? 'Just for you: encrypted to your own devices.' : 'Everyone on this page can find it.');
     const draftKey = `edit:${params.topic}:${id}`;
-    const startValue = pendingStarter ?? (existing ? { title: existing.title, body: plainBody(existing) ?? '', tags: existing.tags, who: sealedGroupOf(existing.body) ?? '' } : {});
+    const startValue = pendingStarter ?? (existing ? { title: existing.title, body: existing.body, tags: existing.tags } : {});
     pendingStarter = null;
-    const whoOptions = () => [{ value: '', label: params.topic === 'personal' ? 'Just me' : 'Everyone on this page' }, ...circles.map(c => ({ value: c.id, label: `🔒 ${circleName(c)}` }))];
     const form = mountFieldEditor(body, {
       agent, submitLabel: existing ? 'Save changes' : 'Remember it',
       context: values => ({ app: 'knowledge memory', existingTags: data.tags.map(t => t.name).slice(0, 30), draft: values }),
@@ -284,9 +240,9 @@ const editor = mountSheet({
           suggest: [localSuggestions(() => [...allItems.values()], { pick: m => m.title })] },
         { name: 'body', label: 'Details', type: 'multiline', required: true, maxlength: 16384, placeholder: 'The facts, the decision, the steps, the link…', requiredMessage: 'Add a few words. Search finds memories by what they say.' },
         { name: 'tags', label: 'Tags', type: 'tags', options: data.tags.map(t => t.name), help: 'Tags group related memories. Tap one on any memory to see the rest.' },
-        ...(params.topic === 'memory' ? [{ name: 'who', label: 'Who can read the details', type: 'choice', options: whoOptions(), agent: false, help: 'Titles and tags are visible to everyone on the page. Details shared with a private circle are sealed so only its people can open them.' }] : []),
       ],
-      async onSubmit(values) {
+      async onSubmit(entered) {
+        const values = /** @type {{ title: string, body: string, tags?: unknown[] }} */ (entered);
         const requireCurrentScope = () => {
           if (!viewReady || scopeAtOpen !== scopeRevision || topic !== params.topic || (topic === 'personal' && !canReadPersonal)) {
             throw Object.assign(Error('scope unavailable'), { userMessage: 'This scope changed or is no longer available. Your draft is still saved here.' });
@@ -296,17 +252,10 @@ const editor = mountSheet({
         if (!canWrite) throw Object.assign(Error('read-only'), { userMessage: 'This browser can’t add memories yet. Ask the owner for access.' });
         const title = values.title.trim(), text = values.body.trim(), tags = (values.tags ?? []).map(t => String(t).trim().toLowerCase().replace(/^#/, '')).filter(Boolean);
         const memoryId = existing?.id ?? `${slug(title)}-${crypto.randomUUID().slice(0, 6)}`;
-        let stored = text;
-        if (values.who) {
-          try { stored = await sealForGroup(session, values.who, text); }
-          catch (error) { throw Object.assign(error, { userMessage: 'Couldn’t seal it to that circle. Your text is still here.' }); }
-        }
-        requireCurrentScope();
-        if (values.who) opened.set(stored, text);
         // The first memory sets up the search index (full-text and vector tables) in the same breath.
         if (!data.initialized) await run('initialize', topic === 'personal' ? { topic } : null, { quiet: true });
         requireCurrentScope();
-        const ok = await run('upsertMemory', { topic, id: memoryId, title, body: stored, tags });
+        const ok = await run('upsertMemory', { topic, id: memoryId, title, body: text, tags });
         if (!ok) throw Object.assign(Error('not saved'), { userMessage: 'Couldn’t save that. Your text is still here; try again.' });
         writeDraft(draftKey, null);
         const previous = existing ? { title: existing.title, body: existing.body, tags: existing.tags } : null;
@@ -316,38 +265,11 @@ const editor = mountSheet({
       },
     });
     form.element?.setAttribute?.('id', 'mem-form');
-    // A new private circle, picked from the people on this page: nobody types a key.
-    if (params.topic === 'memory' && canWrite) (form.element.querySelector('.ds-form-actions') ?? form.element).before(newCircle(form));
     return () => form.destroy?.();
   },
 });
 let pendingStarter = null;
 function startFrom(starter) { writeDraft(`edit:${params.topic}:new`, null); pendingStarter = { title: starter.title, body: starter.body, tags: starter.tags }; editor.open('new'); }
-function newCircle(form) {
-  const people = members.filter(m => m.publicKey && m.publicKey.toLowerCase() !== me && m.subject !== 'agent');
-  const picks = new Set();
-  const create = el('button.ds-btn.sm', { type: 'button', disabled: true }, icon('shield'), 'Create circle');
-  const box = el('div.circle-box', el('p', people.length ? 'Pick who else can read memories you share with this circle. You can add people later.' : 'Only you are on this page so far. Invite people under Devices & access, then make a circle with them.'));
-  if (people.length) {
-    box.append(el('ul.people', people.map(m => {
-      const key = m.publicKey.toLowerCase();
-      return el('li', el('label', el('input.ds-check', { type: 'checkbox', onchange: e => { e.target.checked ? picks.add(key) : picks.delete(key); create.disabled = !picks.size; } }), identityChip(key)));
-    })), el('div', create));
-  }
-  create.addEventListener('click', async () => {
-    create.disabled = true; create.lastChild.textContent = 'Creating…';
-    try {
-      const id = await createPrivateGroup(session, { members: [...picks] });
-      await refreshCircles();
-      // Re-open the form with the new circle chosen, keeping everything typed so far.
-      pendingStarter = { ...form.values, who: id };
-      editor.refresh();
-      toast('Circle created. Memories you share with it stay sealed to its people.');
-    } catch (error) { create.disabled = false; create.lastChild.textContent = 'Create circle'; toast(`Couldn’t create the circle: ${error.message ?? error}`, { tone: 'danger' }); }
-  });
-  return el('details', { id: 'new-circle' }, el('summary', '🔒 Make a private circle'), box);
-}
-
 // ───────────────────────────────────────── system sheets
 const SYSTEM = {
   devices: ['Devices & access', 'Who can open this memory, and on which devices.'],
@@ -376,12 +298,12 @@ const system = mountSheet({
 
 // ───────────────────────────────────────── rendering
 function clearView({ denied = false } = {}) {
-  // Invalidates delayed queries/unsealing and removes prior-scope plaintext from
+  // Invalidates delayed queries and removes prior-scope plaintext from
   // lists, deep-link caches and open sheets. Saved drafts remain scope-specific.
   scopeRevision++; searchRevision++;
   viewReady = false; lastSnapshot = null; pendingStarter = null;
   data = { initialized: false, items: [], tags: [], total: 0 };
-  allItems.clear(); opened.clear(); renderTags();
+  allItems.clear(); renderTags();
   shell.setSubtitle(denied ? 'Not shared with this device' : 'Opening memories…');
   collection.setItems([]);
   if (denied) {
@@ -400,7 +322,6 @@ function render(snapshot) {
   lastSnapshot = snapshot;
   data = snapshot.value;
   for (const item of data.items) allItems.set(item.id, item);
-  void openSealed(data.items.map(item => item.body)).then(changed => { if (changed && lastSnapshot === snapshot) render(snapshot); });
   if (!snapshot.stale) viewError.hidden = true;
   const sync = syncState(syncStatus, { stale: snapshot.stale === true });
   const zero = zeroRecordState(reads?.historyFor(snapshot) ?? null, { empty: 'Nothing remembered yet' });
@@ -447,23 +368,6 @@ function renderConnection() {
 }
 
 // ───────────────────────────────────────── data
-async function openSealed(bodies) {
-  const scopeAtRead = scopeRevision;
-  const pending = [...new Set(bodies)].filter(body => isSealedCell(body) && !opened.has(body));
-  if (!pending.length || !session) return false;
-  const rows = await unsealRows(session, pending.map(body => ({ body }))).catch(() => pending.map(() => ({ body: null })));
-  if (scopeAtRead !== scopeRevision || !viewReady) return false;
-  pending.forEach((body, i) => opened.set(body, typeof rows[i]?.body === 'string' ? rows[i].body : null));
-  return true;
-}
-async function refreshCircles() {
-  if (!session) return;
-  const ids = await listPrivateGroups(session).catch(() => []);
-  circles = await Promise.all(ids.map(async id => {
-    const state = await Promise.resolve(session.groups?.get?.(id, { registry: PRIVATE_GROUPS_TOPIC })).catch(() => null);
-    return { id, members: [...new Set((state?.members ?? []).map(k => String(k).toLowerCase()))] };
-  }));
-}
 async function refreshAccess() {
   if (!session) return;
   const ticket = ++accessRevision;
@@ -513,7 +417,7 @@ async function run(name, input, { quiet = false } = {}) {
     await refreshSearch();
     return true;
   } catch (error) {
-    if (!quiet) toast(`Couldn’t save: ${error.message ?? error}`, { tone: 'danger' });
+    if (!quiet) toast(`Couldn’t save: ${/** @type {Error} */ (error).message ?? error}`, { tone: 'danger' });
     return false;
   }
 }
@@ -542,10 +446,10 @@ try {
   shell.bindSession(session, { stale: () => lastSnapshot?.stale === true });
   agent = createAgentSuggestions(session);
   govBanner = mountGovernanceBanner({ root: governance, session });
-  hostedMcp = enableHostedMcp(/** @type {any} */ ({ session, label: 'Knowledge & AI memory' }));
+  hostedMcp = enableHostedMcp({ session, label: 'Knowledge & AI memory' });
   devices = mountDevices({ root: $('#devices'), session, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
     onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
-  pageForks = mountPageForks({ root: $('#forks'), session, configuration });
+  pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
   session.onStatus?.(status => {
     const changed = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
     syncStatus = status;
@@ -560,12 +464,10 @@ try {
   });
   live.subscribe(snapshot => { if (params.topic === 'memory' && !params.query && !params.tag && params.mode === 'hybrid') render(snapshot); else void refreshSearch(); });
   await refreshAccess();
-  await refreshCircles();
   renderConnection();
-  // Keys for circles this device was added to arrive with replication.
-  offChange = session.onChange?.(() => { opened.forEach((value, key) => { if (value === null) opened.delete(key); }); void refreshAccess(); void refreshCircles(); });
+  offChange = session.onChange?.(() => { void refreshAccess(); });
 } catch (error) {
-  openError = error.message ?? String(error); renderConnection();
+  openError = /** @type {Error} */ (error).message ?? String(error); renderConnection();
   collection.setError({ title: 'Couldn’t open your memory', detail: 'Nothing is lost. This is usually a hiccup; try again.', retry: () => location.reload() });
 }
 let shutDown = false;

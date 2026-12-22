@@ -60,7 +60,7 @@ async function cached(entry, cache, fetchImpl) {
   try {
     response = await fetchImpl(entry.url, { redirect: 'follow' });
   } catch (error) {
-    fail(`${entry.name}: cannot download ${entry.url} (${error?.cause?.code ?? error?.message ?? error}). Connect to the network, or put the file at ${path}.`);
+    fail(`${entry.name}: cannot download ${entry.url} (${/** @type {NodeJS.ErrnoException | undefined} */ (/** @type {Error} */ (error)?.cause)?.code ?? /** @type {Error} */ (error)?.message ?? error}). Connect to the network, or put the file at ${path}.`);
   }
   if (!response.ok) fail(`${entry.name}: ${entry.url} answered ${response.status}`);
   const partial = `${path}.${process.pid}.partial`;

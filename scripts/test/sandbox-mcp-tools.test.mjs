@@ -17,6 +17,11 @@ import {
 } from '../../contract/sandbox-tools.mjs';
 import { readLocalFeedback, stashLocalFeedback } from '../../tools/cli/lib/feedback.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
+
+/** @typedef {import('../../contract/sandbox-tools-types.mjs').SandboxSession} SandboxSession */
+/** A deliberately partial fake: only what the tool under test calls. @returns {SandboxSession} */
+const partialSession = (/** @type {object} */ fake) => /** @type {SandboxSession} */ (fake);
 
 function makeMockSession() {
   const files = new Map([
@@ -53,13 +58,13 @@ function makeMockSession() {
         }
         if (q.query === 'readdir') {
           const dir = q.arguments.path === '/' ? '' : q.arguments.path;
-          const seen = new Set();
+          const seen = new Map();
           for (const k of map.keys()) {
             if (!k.startsWith(dir + '/')) continue;
-            const seg = k.slice(dir.length + 1).split('/')[0];
-            if (seg) seen.add(seg);
+            const [seg, ...below] = k.slice(dir.length + 1).split('/');
+            if (seg) seen.set(seg, { name: seg, path: dir + '/' + seg, kind: below.length ? 'dir' : 'file' });
           }
-          return { entries: [...seen].sort() };
+          return { entries: [...seen.keys()].sort().map(name => seen.get(name)) };
         }
       }
       return null;
@@ -108,12 +113,12 @@ function makeMockSession() {
       return { materialized: async () => ({ outcome: 'accepted' }) };
     },
     async sync() {},
-    async branch() {
+    async branch(_options) {
       const clone = new Map([...map].map(([k, v]) => [k, { ...v }]));
       return { ...makeTarget(clone, true), async close() {} };
     },
   });
-  return { session: makeTarget(files, false), files, procs };
+  return { session: partialSession(makeTarget(files, false)), files, procs };
 }
 
 test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and notebookSandboxOp work cleanly', async () => {
@@ -130,21 +135,21 @@ test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and not
   assert.equal(edited.ok, true);
   assert.equal(edited.replacements, 1);
   assert.match(files.get('/work/app.js').text, /add\(41, 1\)/);
-  await assert.rejects(editVfsFile(session, { path: '/work/app.js', oldText: 'add', newText: 'sum' }), (/** @type {any} */ err) => err.code === 'edit_ambiguous');
+  await assert.rejects(editVfsFile(session, { path: '/work/app.js', oldText: 'add', newText: 'sum' }), (/** @type {Error & { code?: string }} */ err) => err.code === 'edit_ambiguous');
 
   // 3. Code search (rg) and direct symbol outline
-  const /** @type {any} */ syms = await searchSandboxCode(session, { symbolsPath: '/mnt/work/app.js' });
+  const syms = await searchSandboxCode(session, { symbolsPath: '/mnt/work/app.js' });
   assert.equal(syms.mode, 'symbols');
   assert.deepEqual(syms.symbols.map(s => [s.kind, s.name, s.line]), [['function', 'add', 1]]);
   assert.equal(extractCodeSymbols('def foo(x):\n  pass\n', 'x.py')[0].name, 'foo');
   const found = await searchSandboxCode(session, { pattern: 'add' });
   assert.equal(found.mode, 'search');
   assert.equal(found.matches[0].line, 1);
-  await assert.rejects(searchSandboxCode(session, { pattern: 'add', path: '/mnt/../etc' }), (/** @type {any} */ err) => err.code === 'invalid_path');
+  await assert.rejects(searchSandboxCode(session, { pattern: 'add', path: '/mnt/../etc' }), (/** @type {Error & { code?: string }} */ err) => err.code === 'invalid_path');
   assert.equal((await searchSandboxCode(session, { pattern: 'add', path: '/mnt/work' })).path, '/mnt/work');
 
   // 4. O(1) fork_and_test with proposal save (does not mutate live file)
-  const /** @type {any} */ proposed = await forkAndTestSandbox(session, {
+  const proposed = await forkAndTestSandbox(session, {
     edits: [{ path: '/work/app.js', oldText: 'add(41, 1)', newText: 'add(99, 1)' }],
     cmd: 'echo test-pass',
     proposeTitle: 'Try 100',
@@ -155,9 +160,9 @@ test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and not
   assert.match(files.get('/work/app.js').text, /add\(41, 1\)/, 'live file untouched when proposing');
 
   // 5. Collaborative notebook ops: status, run, continue yielded, fork, outputs
-  const /** @type {any} */ listed = await notebookSandboxOp(session, { op: 'status' });
+  const listed = await notebookSandboxOp(session, { op: 'status' });
   assert.equal(listed.kernels.length, 1);
-  const /** @type {any} */ ran = await notebookSandboxOp(session, { op: 'run', pid: 'nb-w1-1', cell: 'c1', source: 'print(42)' });
+  const ran = await notebookSandboxOp(session, { op: 'run', pid: 'nb-w1-1', cell: 'c1', source: 'print(42)' });
   assert.equal(ran.reply.outputs[0].text, '42\n');
   procs['nb-w1-1'].status = 'yielded';
   const yStatus = await notebookSandboxOp(session, { op: 'status', pid: 'nb-w1-1' });
@@ -165,9 +170,9 @@ test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and not
   const cont = await notebookSandboxOp(session, { op: 'continue', pid: 'nb-w1-1' });
   assert.equal(cont.steps, 1);
   assert.equal(procs['nb-w1-1'].status, 'waiting');
-  const /** @type {any} */ forked = await notebookSandboxOp(session, { op: 'fork', pid: 'nb-w1-1', childPid: 'nb-w1-fork' });
+  const forked = await notebookSandboxOp(session, { op: 'fork', pid: 'nb-w1-1', childPid: 'nb-w1-fork' });
   assert.equal(forked.kernel.pid, 'nb-w1-fork');
-  const /** @type {any} */ outs = await notebookSandboxOp(session, { op: 'outputs', pid: 'nb-w1-1' });
+  const outs = await notebookSandboxOp(session, { op: 'outputs', pid: 'nb-w1-1' });
   assert.equal(outs.runs.length, 1);
 
   // 6. Unified page_fs covers read/write/edit/list/symbols/search/rm
@@ -175,7 +180,7 @@ test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and not
   assert.equal((await pageFsOp(session, { op: 'read', path: '/work/new.js' })).content, 'export const v = 1\n');
   await pageFsOp(session, { op: 'edit', path: '/work/new.js', oldText: '= 1', newText: '= 2' });
   assert.equal((await pageFsOp(session, { op: 'read', path: '/work/new.js' })).content, 'export const v = 2\n');
-  assert.ok((await pageFsOp(session, { op: 'list', path: '/work' })).entries.includes('new.js'));
+  assert.ok((await pageFsOp(session, { op: 'list', path: '/work' })).entries.some(entry => entry.path === '/work/new.js'));
   assert.equal((await pageFsOp(session, { op: 'symbols', path: '/work/app.js' })).symbols[0].name, 'add');
   assert.equal((await pageFsOp(session, { op: 'search', pattern: 'add' })).matches[0].line, 1);
 });
@@ -216,7 +221,7 @@ test('agent and CLI feedback stashes locally as NDJSON and supports optional rem
 
     await assert.rejects(
       stashLocalFeedback({ title: 'x', description: 'too short' }, { dir }),
-      (/** @type {any} */ err) => err.code === 'invalid_feedback',
+      (/** @type {Error & { code?: string }} */ err) => err.code === 'invalid_feedback',
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -236,8 +241,8 @@ test('a page build stops when its source files are refused on the drive', async 
   };
   const session = { genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev'] }] }, async branch() { return branch; } };
   await assert.rejects(
-    runSandboxPageBuild(session, { topic: 'os/dev', pageDir: '/mnt/src', sourceFiles: { 'index.html': '<p>new</p>' } }, { prepareEntries: async () => /** @type {any} */ (({})) }),
-    (/** @type {any} */ err) => err.code === 'sandbox_stage_refused' && err.reason === 'WRITE_DENIED',
+    runSandboxPageBuild(partialSession(session), { topic: 'os/dev', pageDir: '/mnt/src', sourceFiles: { 'index.html': '<p>new</p>' } }, { prepareEntries: async () => fake(({})) }),
+    (/** @type {Error & { code?: string, reason?: string }} */ err) => err.code === 'sandbox_stage_refused' && err.reason === 'WRITE_DENIED',
   );
   assert.deepEqual(ran, ['mkdir'], 'nothing ran after the refused staging');
 });
@@ -265,7 +270,7 @@ test('an agent drawing adds to a gzipped desktop Excalidraw scene instead of rep
   // A scene it cannot read is refused rather than replaced
   stored.set('prev', new Uint8Array([1, 2, 3]));
   saved = null;
-  await assert.rejects(desktopDrawExcalidraw(session, { shapes: [{ type: 'ellipse' }] }), (/** @type {any} */ err) => err.code === 'excalidraw_scene_unreadable');
+  await assert.rejects(desktopDrawExcalidraw(session, { shapes: [{ type: 'ellipse' }] }), (/** @type {Error & { code?: string }} */ err) => err.code === 'excalidraw_scene_unreadable');
   assert.equal(saved, null);
 });
 
@@ -273,7 +278,7 @@ test('notebook status survives a malformed fetch URL, and env apply writes to th
   const proc = { pid: 'nb-1', status: 'waiting', waitReason: 'http:r1',
     stdout: '\x1echronolog-kernel/1 ' + JSON.stringify({ type: 'progress', event: 'fetch', url: 'https://x.test/a%E0%A4%A.whl' }) + '\n' };
   const nb = { query: async () => proc };
-  const status = await notebookSandboxOp(nb, { op: 'status', pid: 'nb-1' });
+  const status = await notebookSandboxOp(partialSession(nb), { op: 'status', pid: 'nb-1' });
   assert.equal(status.state, 'waiting_http');
   assert.equal(status.waiting, 'a%E0%A4%A.whl');
 
@@ -285,7 +290,7 @@ test('notebook status survives a malformed fetch URL, and env apply writes to th
   };
   await pageEnvApply(session, { lock: { packages: { jq: 'cas:sha256-' + '1'.repeat(64) } }, topic: 'os/desktop', preview: false });
   assert.equal(submitted.domain, 'os');
-  await assert.rejects(pageEnvApply(session, { lock: { seeds: { '/mnt/../etc/x': 'y' } }, topic: 'os/desktop', preview: false }), (/** @type {any} */ err) => err.code === 'invalid_path');
+  await assert.rejects(pageEnvApply(session, { lock: { seeds: { '/mnt/../etc/x': 'y' } }, topic: 'os/desktop', preview: false }), (/** @type {Error & { code?: string }} */ err) => err.code === 'invalid_path');
 });
 
 test('a source check runs its tests on the checked commit, and refuses a commit it cannot read', async () => {
@@ -318,14 +323,14 @@ test('a source check runs its tests on the checked commit, and refuses a commit 
     async branch() { return branch; },
     async submit() { liveRuns += 1; return { materialized: async () => ({ outcome: 'accepted' }) }; },
   };
-  const checked = await runSourceCheck(session, { ref: 'feature', topic: 'os/dev', cmd: 'sh /mnt/src/test.sh', build: false, lint: false });
+  const checked = await runSourceCheck(partialSession(session), { ref: 'feature', topic: 'os/dev', cmd: 'sh /mnt/src/test.sh', build: false, lint: false });
   assert.equal(checked.ok, true);
   assert.equal(checked.commitSha, 'b'.repeat(40));
   assert.deepEqual(branchCalls, ['vfs:mkdir,vfs:writeFile', 'os/dev:run'], 'the tests ran on the branch that holds the staged commit');
   assert.equal(liveRuns, 0);
   // A file of the commit that cannot be read refuses the check instead of checking the drive
   blobs.delete('blob-test');
-  await assert.rejects(runSourceCheck(session, { ref: 'feature', topic: 'os/dev', cmd: 'true', build: false, lint: false }), (/** @type {any} */ err) => err.code === 'source_ref_unreadable');
+  await assert.rejects(runSourceCheck(partialSession(session), { ref: 'feature', topic: 'os/dev', cmd: 'true', build: false, lint: false }), (/** @type {Error & { code?: string }} */ err) => err.code === 'source_ref_unreadable');
 });
 
 test('fork-and-test publishes the agent change, merges a concurrent text edit, and refuses an overlapping one', async () => {
@@ -335,7 +340,7 @@ test('fork-and-test publishes the agent change, merges a concurrent text edit, a
     const branch = session.branch.bind(session);
     let forks = 0;
     // The page changes after the fork's base and working branches are taken
-    session.branch = /** @type {any} */ (async options => { const b = await branch(options); if (++forks === 2 && liveChange) liveChange(files); return b; });
+    session.branch = (async options => { const b = await branch(options); if (++forks === 2 && liveChange) liveChange(files); return b; });
     const out = await forkAndTestSandbox(session, { edits: [{ path: '/work/m.txt', oldText: 'line1\n', newText }], publishOnPass: true });
     return { out, files };
   };
@@ -353,7 +358,7 @@ test('fork-and-test publishes the agent change, merges a concurrent text edit, a
   assert.equal(mergedRun.files.get('/work/m.txt').text, 'LINE1\nline2\nline3\nline4\nLINE5\n');
 
   // Someone changed the same line: nothing is written and the agent is told which file to rebase
-  const /** @type {any} */ conflicted = await forkWith(files => files.set('/work/m.txt', { text: 'other1\nline2\nline3\nline4\nline5\n', version: 2 }), 'LINE1\n');
+  const conflicted = await forkWith(files => files.set('/work/m.txt', { text: 'other1\nline2\nline3\nline4\nline5\n', version: 2 }), 'LINE1\n');
   assert.equal(conflicted.out.published, false);
   assert.deepEqual(conflicted.out.conflicts.map(c => c.path), ['/work/m.txt']);
   assert.match(conflicted.out.conflictMessage, /\/work\/m\.txt/);
@@ -391,15 +396,15 @@ test('page_fs writes to /src compare and swap on the hash the read returned', as
       return { materialized: async () => ({ outcome: 'accepted' }) };
     },
   };
-  const read = await pageFsOp(session, { op: 'read', path: '/src/app.js' });
+  const read = await pageFsOp(partialSession(session), { op: 'read', path: '/src/app.js' });
   assert.equal(read.content, 'let a = 1\n');
   assert.equal(read.version, hex('let a = 1\n'));
   // Someone else writes the file between this read and the write: the write is refused
   fsFiles.set('/src/app.js', 'let a = 2\n');
-  await assert.rejects(pageFsOp(session, { op: 'write', path: '/src/app.js', content: 'let a = 3\n', expectedVersion: read.version }), (/** @type {any} */ err) => err.code === 'write_conflict');
+  await assert.rejects(pageFsOp(partialSession(session), { op: 'write', path: '/src/app.js', content: 'let a = 3\n', expectedVersion: read.version }), (/** @type {Error & { code?: string }} */ err) => err.code === 'write_conflict');
   assert.equal(fsFiles.get('/src/app.js'), 'let a = 2\n');
   // edit reads and passes the version itself
-  const edited = await pageFsOp(session, { op: 'edit', path: '/src/app.js', oldText: '2', newText: '4' });
+  const edited = await pageFsOp(partialSession(session), { op: 'edit', path: '/src/app.js', oldText: '2', newText: '4' });
   assert.equal(edited.op, 'edit');
   assert.equal(fsFiles.get('/src/app.js'), 'let a = 4\n');
 });

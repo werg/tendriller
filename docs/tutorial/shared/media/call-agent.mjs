@@ -19,9 +19,35 @@ const MEMBERS_REFRESH_EVERY_MS = 5_000;
 // tried again after this long, as the call room does.
 const DIRECT_RETRY_MS = 15_000;
 
+/** @typedef {import('./call-room.mjs').CallUtterance} CallUtterance */
+/** @typedef {import('../helpers/presence.mjs').CallParticipant} CallParticipant */
+/** @typedef {import('@chronolog/peer-session/webrtc').PeerDataStream} PeerDataStream */
+/** @typedef {import('@tendriller/core/log-peers').NativeLogPeerHandle} NativeLogPeerHandle */
 /**
- * @param {any} session
- * @param {{ callId?: string, handle?: string, mode?: string, roster?: any, rtc?: any, decodeOpus?: any, defaultSampleRate?: number, onUtterance?: any, onAudioTrack?: any, onRosterChange?: any, onDataStream?: any, signal?: AbortSignal }} [options]
+ * The page session an agent follows a call on; `command` is what `postNote` and `reply` write with.
+ * @typedef {import('./call-room.mjs').RoomSession & {
+ *   command(name: string, input: unknown, options: { operationId: string }): Promise<unknown>,
+ *   query?(name: string, input: unknown): unknown,
+ * }} FollowSession
+ */
+/** @typedef {Readonly<CallUtterance & { isFinal: boolean, persisted: boolean, speakerId: string, displayName: string, addressedTo: string[], shouldRespond: boolean }>} HeardUtterance */
+
+/**
+ * @param {FollowSession} session
+ * @param {{
+ *   callId?: string,
+ *   handle?: string,
+ *   mode?: 'transcript' | 'audio',
+ *   roster?: import('../helpers/agent-requests.mjs').AgentRoster | readonly import('../helpers/agent-requests.mjs').RosterAgent[] | null,
+ *   rtc?: import('@tendriller/core/log-peers').NativePeerHandles | null,
+ *   decodeOpus?: import('./native-audio.mjs').DecodeOpus,
+ *   defaultSampleRate?: number,
+ *   onUtterance?: (utterance: HeardUtterance) => unknown,
+ *   onAudioTrack?: (speaker: Readonly<{ speakerId: string, displayName: string, peerId: string }>, receiver: ReturnType<typeof createRtpAudioReceiver>) => unknown,
+ *   onRosterChange?: (participants: Readonly<CallParticipant>[]) => unknown,
+ *   onDataStream?: (event: { peerId: string, displayName: string, stream: PeerDataStream }) => unknown,
+ *   signal?: AbortSignal,
+ * }} [options]
  */
 export function followCall(session, {
   callId = 'main',
@@ -44,30 +70,36 @@ export function followCall(session, {
   if (!presence) throw Error('followCall needs a page session with presence');
 
   const stop = new AbortController();
-  const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
+  const lifetime = AbortSignal.any(/** @type {AbortSignal[]} */ ([stop.signal, signal, session.signal].filter(Boolean)));
   const myKey = session.identity?.publicKey ?? '';
 
-  let participants = new Map(); // peerId -> callParticipants entry
-  const seenUtterances = new Set();
-  const liveUtterances = [];
-  const audioReceivers = new Map(); // peerId -> receiver
-  const directLinks = new Map();    // peerId -> direct peer handle (`rtc.peers()`)
-  const held = new Map();           // peerId -> { pending, failedAt, session }
-  const publishedTracks = [];       // tracks from publishAudio(), sent on every link
-  let durableUtterances = [];
-  let offPeers = null;
+  /** @type {Map<string, Readonly<CallParticipant>>} */
+  let participants = new Map(); // by peer id
+  /** @type {Set<string>} */ const seenUtterances = new Set();
+  /** @type {HeardUtterance[]} */ const liveUtterances = [];
+  /** @type {Map<string, ReturnType<typeof createRtpAudioReceiver>>} by peer id */
+  const audioReceivers = new Map();
+  /** @type {Map<string, NativeLogPeerHandle>} by peer id (`rtc.peers()`) */
+  const directLinks = new Map();
+  /** @typedef {{ pending: boolean, failedAt: number | null, session: string }} Hold */
+  /** @type {Map<string, Hold>} by peer id */
+  const held = new Map();
+  /** @type {unknown[]} */ const publishedTracks = []; // tracks from publishAudio(), sent on every link
+  /** @type {CallUtterance[]} */ let durableUtterances = [];
+  /** @type {(() => void) | null} */ let offPeers = null;
 
   // Speakers are named by the page's members (`session.members()[].displayName`, the name each
   // person chose): an agent without one by its `@handle`, anyone else as "Anonymous · <alias>".
-  let membersByKey = new Map(); // lowercase key -> member
+  /** @type {Map<string, import('./call-room.mjs').RoomMember>} by lowercase key */
+  let membersByKey = new Map();
   let membersReadAt = 0;
-  let membersReading = null;
+  /** @type {Promise<void> | null} */ let membersReading = null;
   const refreshMembers = () => {
     if (lifetime.aborted || typeof session.members !== 'function') return Promise.resolve();
     membersReadAt = Date.now();
     return membersReading ??= (async () => {
       try {
-        const members = await session.members();
+        const members = await session.members?.();
         if (!Array.isArray(members)) return;
         const next = new Map();
         for (const member of members) {
@@ -78,20 +110,20 @@ export function followCall(session, {
       } catch { /* Labels fall back to handles and anonymous aliases. */ } finally { membersReading = null; }
     })();
   };
-  const speakerName = authorId => {
+  const speakerName = (/** @type {string} */ authorId) => {
     const handle = participants.get(authorId)?.handle;
     const at = handle ? `@${handle}` : null;
     const member = membersByKey.get(String(authorId ?? '').toLowerCase());
     return member ? memberLabel(member, { handle: at }) : at ?? anonymousLabel(authorId);
   };
 
-  const deliverUtterance = (utterance) => {
+  const deliverUtterance = (/** @type {CallUtterance & { isFinal: boolean, persisted: boolean }} */ utterance) => {
     if (seenUtterances.has(utterance.utteranceId)) return;
     seenUtterances.add(utterance.utteranceId);
     const addressing = parseAddressing(utterance.text, roster);
     const syntheticMessage = {
       author: utterance.author,
-      channel: 'chat',
+      channel: /** @type {const} */ ('chat'),
       to: addressing.to,
       text: utterance.text,
       expectReply: true,
@@ -99,7 +131,7 @@ export function followCall(session, {
     };
     const shouldRespond = roster
       ? shouldAgentRespond(syntheticMessage, { selfPublicKey: myKey, selfHandle: handle, roster })
-      : addressing.explicit && addressing.handles.some(h => h === '*' || h.toLowerCase() === handle.toLowerCase());
+      : addressing.explicit && addressing.handles.some((/** @type {string} */ h) => h === '*' || h.toLowerCase() === handle.toLowerCase());
     const enriched = Object.freeze({
       ...utterance,
       speakerId: utterance.author,
@@ -139,8 +171,10 @@ export function followCall(session, {
         mode: 'all',
         signal: lifetime,
       })) {
-        const payload = frame.payload;
-        if (!payload || typeof payload !== 'object' || payload.callId !== callId) continue;
+        if (!frame.payload || typeof frame.payload !== 'object') continue;
+        // Another participant's signal: each field is checked or coerced where it is used.
+        const payload = /** @type {{ callId?: unknown, utteranceId?: unknown, seq?: unknown, text?: unknown, startedAtMs?: unknown, endedAtMs?: unknown, language?: unknown }} */ (frame.payload);
+        if (payload.callId !== callId) continue;
         if (frame.topic === callSignalTopics.final && payload.text) {
           deliverUtterance({
             utteranceId: String(payload.utteranceId ?? crypto.randomUUID()),
@@ -150,7 +184,7 @@ export function followCall(session, {
             text: String(payload.text),
             startedAtMs: Number(payload.startedAtMs) || Date.now(),
             endedAtMs: Number(payload.endedAtMs) || Date.now(),
-            language: payload.language,
+            language: typeof payload.language === 'string' ? payload.language : undefined,
             isFinal: true,
             persisted: false,
           });
@@ -165,7 +199,10 @@ export function followCall(session, {
     const reading = refreshMembers();
     if (lifetime.aborted || typeof session.query !== 'function') return;
     try {
-      const state = await session.query('callState', { callId });
+      // The application's `callState` query, when it defines one.
+      const reply = /** @type {{ value?: { utterances?: CallUtterance[] } | null } | null | undefined} */ (await session.query('callState', { callId }));
+      // A defined query answers `{ revision, value }`.
+      const state = reply?.value;
       await reading;
       if (!state) return;
       durableUtterances = state.utterances ?? [];
@@ -181,16 +218,17 @@ export function followCall(session, {
 
   // Direct links (mode 'audio'): Werift RTP audio tracks of each person who approved this agent,
   // custom data streams, and the tracks of publishAudio().
-  const attachLink = peer => {
+  const attachLink = (/** @type {NativeLogPeerHandle} */ peer) => {
     directLinks.set(peer.peerId, peer);
     if (peer.streams?.available && onDataStream) {
-      peer.streams.onStream(stream => {
+      peer.streams.onStream((/** @type {PeerDataStream} */ stream) => {
         try { onDataStream({ peerId: peer.peerId, displayName: speakerName(peer.peerId), stream }); } catch {}
       });
     }
     if (peer.media?.available) {
       for (const track of publishedTracks) { try { peer.media.addTrack(track); } catch {} }
-      peer.media.onTrack(({ track }) => {
+      peer.media.onTrack(({ track: received }) => {
+        const track = /** @type {(import('./native-audio.mjs').RtpAudioTrack & { kind?: string }) | undefined} */ (received);
         if (track?.kind !== 'audio') return;
         audioReceivers.get(peer.peerId)?.close();
         const receiver = createRtpAudioReceiver(track, { signal: peer.signal, decodeOpus, defaultSampleRate });
@@ -207,10 +245,10 @@ export function followCall(session, {
   // Hold a link to each person in the call (they send audio once they approve this agent's), and
   // let it go when they leave.
   function connectDirect() {
-    if (mode !== 'audio' || lifetime.aborted) return;
+    if (mode !== 'audio' || lifetime.aborted || !rtc) return; // audio mode was opened with `rtc`
     const now = Date.now();
     // A participant's session in the call: a device's other tabs hold links of their own
-    const sessionOf = peerId => participants.get(peerId)?.session ?? null;
+    const sessionOf = (/** @type {string} */ peerId) => participants.get(peerId)?.session ?? null;
     for (const [peerId, hold] of held) {
       if ((participants.has(peerId) && sessionOf(peerId) === hold.session) || hold.pending) continue;
       held.delete(peerId);
@@ -222,13 +260,13 @@ export function followCall(session, {
       const hold = held.get(peerId);
       if (hold && (hold.pending || hold.failedAt === null || now - hold.failedAt < DIRECT_RETRY_MS)) continue;
       // A participant is dialed at its session in the call
-      const next = { pending: true, failedAt: null, session: info.session };
+      const next = /** @type {Hold} */ ({ pending: true, failedAt: null, session: info.session });
       held.set(peerId, next);
       void Promise.resolve().then(() => rtc.connect(peerId, next.session)).then(() => { next.pending = false; }, () => { next.pending = false; next.failedAt = Date.now(); });
     }
   }
-  let directTimer = null;
-  if (mode === 'audio') {
+  /** @type {ReturnType<typeof setInterval> | null} */ let directTimer = null;
+  if (mode === 'audio' && rtc) {
     offPeers = rtc.onPeer(({ type, peer }) => {
       if (type === 'connected') {
         // Only the link to the participant's session in the call (not another tab of its device)
@@ -251,14 +289,14 @@ export function followCall(session, {
     transcript: () => mergeUtterances(durableUtterances, liveUtterances).map(u => ({ ...u, displayName: speakerName(u.author) })),
     /** The label for a key: its page member name, an agent's `@handle`, else "Anonymous · <alias>". */
     labelFor: speakerName,
-    async postNote({ kind = 'note', text, refUtteranceId }) {
+    async postNote(/** @type {{ kind?: string, text: string, refUtteranceId?: string }} */ { kind = 'note', text, refUtteranceId }) {
       return session.command('callNoteAdd', {
         callId, kind, text, ...(refUtteranceId ? { refUtteranceId } : {}),
       }, { operationId: crypto.randomUUID() });
     },
     /**
-     * @param {any} text
-     * @param {{ to?: any[], inReplyTo?: any }} [options]
+     * @param {string} text
+     * @param {{ to?: string[], inReplyTo?: string }} [options]
      */
     async reply(text, { to = [], inReplyTo } = {}) {
       return session.command('agentMessage', {
@@ -268,14 +306,14 @@ export function followCall(session, {
     },
     /** The people this agent has a direct link to (mode 'audio'). */
     directPeers: () => [...directLinks.keys()],
-    openDataStream(peerId, label, options) {
+    openDataStream(/** @type {string} */ peerId, /** @type {string} */ label, /** @type {import('@chronolog/peer-session/webrtc').PeerDataStreamOptions | undefined} */ options = undefined) {
       const link = directLinks.get(peerId);
       if (!link?.streams?.available) throw Error('PEER_DIRECT_STREAM_UNAVAILABLE');
       return link.streams.open(label, options);
     },
     /**
      * Send audio to everyone this agent has (or later gets) a direct link to.
-     * @param {{ sampleRate?: number, encodeOpus?: any }} [options]
+     * @param {{ sampleRate?: number, encodeOpus?: (frame: Int16Array) => Uint8Array | null | undefined }} [options]
      */
     async publishAudio({ sampleRate = 24_000, encodeOpus } = {}) {
       const { createNativeAudioTrack } = await import('@chronolog/peer-session/webrtc-native');

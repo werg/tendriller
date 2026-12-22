@@ -7,19 +7,29 @@
  * - `page_presence_announce`: what the agent is doing, in its device's presence (`session.presence`)
  */
 
+/** @typedef {{ type: string, pattern?: string, maxLength?: number, minimum?: number, maximum?: number, enum?: string[] }} Schema */
+/** A tool call's arguments once `validate` has held them to the tool's schema (which fields a tool has depends on its name).
+ * @typedef {{ path: string, text: string, mediaType?: string, vfsTopic?: string, preview?: boolean, operationId?: string, maxEntries?: number,
+ *   phase: string, label?: string, summary?: string, targetPath?: string, [key: string]: unknown }} ToolArgs */
+/** The attached page session, as far as these tools use it.
+ * @typedef {import('@tendriller/core/presence').PresenceSession & {
+ *   query(topic: string, input: object): Promise<unknown>,
+ *   simulate(request: { updates: Parameters<import('@chronolog/peer-session').LogApplicationSession['simulate']>[0]['updates'] }): Promise<{ outcomes: readonly { outcome: string }[] }>,
+ *   submit?: Parameters<typeof import('@tendriller/core/os-bridge').createOsBridge>[0]['submit'] }} StudioSession A query answers in the shape of its question */
+
 const loadOsBridge = () => import('@tendriller/core/os-bridge').then(m => m.createOsBridge);
 import { pagePresence } from '@tendriller/core/presence';
 
-const invalid = message => Object.assign(Error(message), { code: 'invalid_arguments' });
-const fail = (code, message) => Object.assign(Error(message), { code });
-const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const str = maxLength => ({ type: 'string', maxLength });
+const invalid = (/** @type {string} */ message) => Object.assign(Error(message), { code: 'invalid_arguments' });
+const fail = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
+const plain = (/** @type {unknown} */ value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const str = (/** @type {number} */ maxLength) => ({ type: 'string', maxLength });
 const name = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$' };
 const vfsPath = { type: 'string', pattern: '^/[^\\u0000]{0,1023}$' };
 const opId = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,95}$' };
-const oneOf = (...values) => ({ type: 'string', enum: values });
+const oneOf = (/** @type {string[]} */ ...values) => ({ type: 'string', enum: values });
 const flag = { type: 'boolean' };
-const tool = (toolName, description, properties, required = []) => ({
+const tool = (/** @type {string} */ toolName, /** @type {string} */ description, /** @type {Record<string, Schema>} */ properties, /** @type {string[]} */ required = []) => ({
   name: toolName,
   description,
   inputSchema: { type: 'object', properties, required, additionalProperties: false },
@@ -57,10 +67,10 @@ export const studioTools = [
 ];
 
 const schemas = new Map(studioTools.map(t => [t.name, t.inputSchema]));
-export const isStudioTool = key => schemas.has(key);
+export const isStudioTool = (/** @type {string} */ key) => schemas.has(key);
 
-function matches(value, schema) {
-  if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= schema.minimum && value <= schema.maximum;
+function matches(/** @type {unknown} */ value, /** @type {Schema} */ schema) {
+  if (schema.type === 'integer') return Number.isSafeInteger(value) && /** @type {number} */ (value) >= /** @type {number} */ (schema.minimum) && /** @type {number} */ (value) <= /** @type {number} */ (schema.maximum);
   if (schema.type === 'boolean') return typeof value === 'boolean';
   return typeof value === 'string' &&
     (!schema.pattern || new RegExp(schema.pattern, 'u').test(value)) &&
@@ -68,10 +78,15 @@ function matches(value, schema) {
     (!schema.enum || schema.enum.includes(value));
 }
 
-function validate(key, args) {
+/**
+ * @param {string} key @param {unknown} given
+ * @returns {asserts given is ToolArgs}
+ */
+function validate(key, given) {
   const schema = schemas.get(key);
-  if (!schema || !plain(args) || schema.required.some(f => !Object.hasOwn(args, f)) ||
-      Object.entries(args).some(([f, v]) => !Object.hasOwn(schema.properties, f) || !matches(v, schema.properties[f]))) {
+  const args = /** @type {Record<string, unknown>} */ (given);
+  if (!schema || !plain(given) || schema.required.some(f => !Object.hasOwn(args, f)) ||
+      Object.entries(args).some(([f, v]) => !Object.hasOwn(schema.properties, f) || !matches(v, /** @type {Record<string, Schema>} */ (schema.properties)[f]))) {
     throw invalid('Invalid ' + key + ' arguments.');
   }
   if (key === 'page_vfs_write' && args.preview === false && !args.operationId) {
@@ -79,21 +94,21 @@ function validate(key, args) {
   }
 }
 
-function normalizeVfsPath(raw) {
+function normalizeVfsPath(/** @type {string | undefined} */ raw) {
   const clean = String(raw || '/').replace(/\/+/gu, '/').replace(/\/$/u, '') || '/';
   return clean.startsWith('/mnt/') ? clean.slice(4) : (clean === '/mnt' ? '/' : clean);
 }
 
-async function readVfsText(session, path, vfsTopic = 'vfs') {
+async function readVfsText(/** @type {StudioSession} */ session, /** @type {string} */ path, vfsTopic = 'vfs') {
   const norm = normalizeVfsPath(path);
   const chunks = [];
   let offset = 0;
   const pageSize = 65_536;
   while (true) {
-    const res = await session.query(vfsTopic, {
+    const res = /** @type {Partial<Record<'base64' | 'totalSize' | 'text' | 'content', unknown>> | null} */ (await session.query(vfsTopic, {
       query: 'readRange',
       arguments: { path: norm, offset, length: pageSize, encoding: 'base64' },
-    }).catch(() => null);
+    }).catch(() => null));
     if (!res || typeof res !== 'object') return offset === 0 ? null : Buffer.concat(chunks).toString('utf8');
     if (typeof res.base64 === 'string') {
       const buf = Buffer.from(res.base64, 'base64');
@@ -111,12 +126,15 @@ async function readVfsText(session, path, vfsTopic = 'vfs') {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function listVfsTree(session, rootPath = '/shared', { vfsTopic = 'vfs', maxEntries = 200 } = {}) {
+/** @typedef {string | { path?: string, name?: string, kind?: string, type?: string, size?: number, isDirectory?: boolean }} VfsEntry */
+async function listVfsTree(/** @type {StudioSession} */ session, rootPath = '/shared', { vfsTopic = 'vfs', maxEntries = 200 } = {}) {
   const start = normalizeVfsPath(rootPath);
+  /** @type {{ path: string, name: string, kind: 'dir' | 'file', type: 'dir' | 'file', size: number | null }[]} */
   const entries = [];
-  const walk = async dir => {
+  const walk = async (/** @type {string} */ dir) => {
     if (entries.length >= maxEntries) return;
-    const listed = await session.query(vfsTopic, { query: 'readdir', arguments: { path: dir } }).catch(() => null);
+    // Entries are names or records, in a list or under `entries`
+    const listed = /** @type {VfsEntry[] & { entries?: VfsEntry[] } | null} */ (await session.query(vfsTopic, { query: 'readdir', arguments: { path: dir } }).catch(() => null));
     const items = Array.isArray(listed?.entries) ? listed.entries : (Array.isArray(listed) ? listed : []);
     for (const item of items) {
       if (entries.length >= maxEntries) break;
@@ -125,8 +143,9 @@ async function listVfsTree(session, rootPath = '/shared', { vfsTopic = 'vfs', ma
       const itemName = rawPath.includes('/') ? rawPath.slice(rawPath.lastIndexOf('/') + 1) : rawPath;
       if (!itemName || itemName === '.' || itemName === '..') continue;
       const childPath = rawPath.startsWith('/') ? rawPath : (dir === '/' ? `/${itemName}` : `${dir}/${itemName}`);
-      const isDir = item?.type === 'dir' || item?.kind === 'dir' || item?.kind === 'directory' || item?.isDirectory === true;
-      entries.push({ path: childPath, name: itemName, kind: isDir ? 'dir' : 'file', type: isDir ? 'dir' : 'file', size: item?.size ?? null });
+      const entry = typeof item === 'string' ? undefined : item;
+      const isDir = entry?.type === 'dir' || entry?.kind === 'dir' || entry?.kind === 'directory' || entry?.isDirectory === true;
+      entries.push({ path: childPath, name: itemName, kind: isDir ? 'dir' : 'file', type: isDir ? 'dir' : 'file', size: entry?.size ?? null });
       if (isDir) await walk(childPath);
     }
   };
@@ -135,12 +154,14 @@ async function listVfsTree(session, rootPath = '/shared', { vfsTopic = 'vfs', ma
 }
 
 /** Set this agent device's `who` and `activity` presence sections (the page session's one presence). */
-async function sendPresence(session, { phase, label = 'MCP Agent', summary = '', targetPath = null }) {
-  if (!session.presence || session.presence.available === false || typeof session.presence.set !== 'function') return false;
-  if (typeof session.presence.start === 'function') {
-    await Promise.resolve(session.presence.start()).catch(() => {});
+/** @param {StudioSession} session @param {ToolArgs} args */
+async function sendPresence(session, { phase, label = 'MCP Agent', summary = '', targetPath = undefined }) {
+  const own = /** @type {Partial<import('@tendriller/core/presence').PagePresence> & { start?: () => unknown } | null | undefined} */ (session.presence);
+  if (!own || own.available === false || typeof own.set !== 'function') return false;
+  if (typeof own.start === 'function') {
+    await Promise.resolve(own.start()).catch(() => {});
   }
-  const presence = typeof session.presence.section === 'function' ? session.presence : pagePresence(session);
+  const presence = typeof own.section === 'function' ? /** @type {import('@tendriller/core/presence').PagePresence} */ (own) : pagePresence(session);
   if (!presence.available) return false;
   const cleanLabel = String(label).slice(0, 64);
   const slugHandle = cleanLabel.trim().toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32);
@@ -161,6 +182,7 @@ async function sendPresence(session, { phase, label = 'MCP Agent', summary = '',
   return true;
 }
 
+/** @param {StudioSession} session @param {string} key @param {unknown} args */
 export async function runStudioTool(session, key, args, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   validate(key, args);
   signal?.throwIfAborted();
@@ -190,7 +212,7 @@ export async function runStudioTool(session, key, args, /** @type {{ signal?: Ab
     const updates = [{ topic: vfsTopic, command: 'writeFile', input: { command: 'writeFile', arguments: { path, text: args.text, mediaType } } }];
     if (args.preview !== false) {
       const sim = await session.simulate({ updates });
-      const accepted = sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
+      const accepted = sim.outcomes.length > 0 && sim.outcomes.every((/** @type {{ outcome: string }} */ o) => o.outcome === 'accepted');
       return { vfsTopic, path, preview: true, accepted, outcomes: sim.outcomes };
     }
     // The OS bridge's write is the Desktop's own: guarded by the file's revision (a concurrent edit is refused, not

@@ -14,8 +14,8 @@ if (!remoteUrl) {
   process.exit(2);
 }
 
-const clean = url => String(url ?? '').replace(/[?#].*$/su, '').replace(/\/+$/u, '');
-const pageIdFromUrl = url => {
+const clean = (/** @type {string | null | undefined} */ url) => String(url ?? '').replace(/[?#].*$/su, '').replace(/\/+$/u, '');
+const pageIdFromUrl = (/** @type {string} */ url) => {
   const m = /\/t\/([a-z2-7]{12})(?:\/|$)/u.exec(clean(url));
   return m ? m[1] : null;
 };
@@ -35,7 +35,7 @@ function discoverWorkspaceRoot() {
 }
 
 /** Find a local workspace page matching `target` (slug, id, page_url, bare_url, open_url, or /t/<id>). */
-async function matchWorkspacePage(workspace, target) {
+async function matchWorkspacePage(/** @type {import('./workspace.mjs').Workspace} */ workspace, /** @type {Exclude<RemoteTarget, { kind: 'chronolog' }>} */ target) {
   if (target.kind === 'workspace-page') {
     const page = await workspace.page(target.slug);
     return page.slug;
@@ -57,22 +57,28 @@ async function matchWorkspacePage(workspace, target) {
  * verifies what it is served and starts from the page's newest checkpoint). Fetch and clone only;
  * pushing needs a page of the workspace.
  */
+/** @typedef {import('./source-git.mjs').RemoteTarget} RemoteTarget */
+/** @typedef {Parameters<Parameters<typeof runGitRemoteHelper>[0]['withTargetSession']>[1]} RunOnSession */
+
+/** @param {string} rawUrl @param {RunOnSession} fn @param {string} [logId] */
 async function withPublicPage(rawUrl, fn, logId) {
   const { openPublicSource } = await import('@tendriller/core/log-public-source');
   let opened;
   try {
     opened = await openPublicSource(rawUrl, logId ? { logId } : {});
   } catch (error) {
-    if (error?.code === 'PUBLIC_LOG_PRIVATE') {
+    if (/** @type {{ code?: string }} */ (error)?.code === 'PUBLIC_LOG_PRIVATE') {
       throw Object.assign(new Error(`${clean(rawUrl)} is a private page and not one of this workspace's: ask its owner to grant this agent, then clone from the workspace.`), { code: 'page_private' });
     }
     throw error;
   }
-  try { return await fn(opened.session, { slug: null, workspaceRoot: null, readOnly: true }); } finally { await opened.close(); }
+  try { return await fn(/** @type {Parameters<RunOnSession>[0]} read only */ (/** @type {unknown} */ (opened.session)), { slug: null, workspaceRoot: null, readOnly: true }); } finally { await opened.close(); }
 }
 
 try {
+  /** @type {string | null} */
   let activeWorkspaceRoot = null;
+  /** @type {string | null} */
   let activeSlug = null;
   await runGitRemoteHelper({
     remoteUrl,
@@ -102,7 +108,7 @@ try {
       const root = discoverWorkspaceRoot();
       if (root) {
         const workspace = await openWorkspace({ root });
-        const run = (slug, session) => {
+        const run = (/** @type {string} */ slug, /** @type {Parameters<RunOnSession>[0]} */ session) => {
           activeWorkspaceRoot = workspace.root;
           activeSlug = slug;
           return fn(session, { slug, workspaceRoot: workspace.root });
@@ -117,7 +123,7 @@ try {
             });
             if (!attached) continue;
             const found = await withSession(async () => attached, async ({ session }) => {
-              const details = await session.extensions.call('source.meta');
+              const details = /** @type {{ logId?: string } | null} */ (await session.extensions.call('source.meta'));
               if (details?.logId !== target.logId) return false;
               await run(slug, session);
               return true;

@@ -1,3 +1,4 @@
+/// <reference path="./web-apis.d.ts" />
 // Tracks live sensor use by page code so independent utilities can show indicators and offer
 // one stop switch. Wrappers are installed during runtime bootstrap, synchronously
 // from tendril.js before any page script runs.
@@ -31,7 +32,7 @@ export function mediaRequestSettled(request: Promise<MediaStream>): Promise<void
 
 export function installSensorWrappers(): SensorTracker {
   if (singleton) return singleton;
-  const w = window as any;
+  const w: Window = window;
   const tracks = new Map<MediaStreamTrack, SensorKind>();
   // Keep provenance weakly after live resources are cleared. A late stream event
   // or a clone of an old stream must not revive a cancelled acquisition.
@@ -41,8 +42,9 @@ export function installSensorWrappers(): SensorTracker {
   type LocationRequest = { epoch: number; active: boolean };
   const watches = new Map<number, LocationRequest>();
   const pendingLocations = new Set<LocationRequest>();
-  const motion: { type: string; listener: any; options: any; wrapped: any; cleanup(): void }[] = [];
-  const recognizers = new Set<any>();
+  type ListenerOptions = boolean | AddEventListenerOptions | undefined;
+  const motion: { type: string; listener: EventListenerOrEventListenerObject; options: ListenerOptions; wrapped: EventListener; cleanup(): void }[] = [];
+  const recognizers = new Set<PageSpeechRecognition>();
   const subs = new Set<() => void>();
   type Resource = { id: string; kind: string; label?: string; state: ResourcePhase;
     controller: AbortController; stop: () => void | Promise<void>; stopRequested: boolean };
@@ -186,7 +188,7 @@ export function installSensorWrappers(): SensorTracker {
     streamSources.set(s, { screen, epoch: acquisitionEpoch });
     try {
       if (trackExisting) for (const t of s.getTracks()) addTrack(t, screen, acquisitionEpoch);
-      s.addEventListener?.("addtrack", (e: any) => {
+      s.addEventListener?.("addtrack", (e) => {
         if (e.track) { addTrack(e.track, screen, acquisitionEpoch); notify(); }
       });
     } catch { /* ignore */ }
@@ -238,7 +240,7 @@ export function installSensorWrappers(): SensorTracker {
     Object.defineProperty(acquisition, MEDIA_SETTLED, { value: nativeSettled });
     return acquisition;
   };
-  const md: any = navigator.mediaDevices;
+  const md: MediaDevices | undefined = navigator.mediaDevices;
   let origGUM: ((c: MediaStreamConstraints) => Promise<MediaStream>) | null = null;
   if (md && typeof md.getUserMedia === "function") {
     origGUM = md.getUserMedia.bind(md);
@@ -254,12 +256,12 @@ export function installSensorWrappers(): SensorTracker {
   if (md && typeof md.getDisplayMedia === "function") {
     const orig = md.getDisplayMedia.bind(md);
     try {
-      md.getDisplayMedia = function getDisplayMedia(c?: any) {
+      md.getDisplayMedia = function getDisplayMedia(c?: DisplayMediaStreamOptions) {
         return acquireMedia(() => orig(c), true, ["screen"]);
       };
     } catch { /* ignore */ }
   }
-  const MST: any = w.MediaStreamTrack;
+  const MST: typeof MediaStreamTrack | undefined = window.MediaStreamTrack;
   const nativeCloneTrack = MST?.prototype?.clone;
   if (MST?.prototype) {
     const origStop = MST.prototype.stop;
@@ -273,7 +275,7 @@ export function installSensorWrappers(): SensorTracker {
       };
     } catch { /* ignore */ }
   }
-  const MS: any = w.MediaStream;
+  const MS: typeof MediaStream | undefined = window.MediaStream;
   if (MS?.prototype?.clone && MS.prototype.getTracks && nativeCloneTrack) {
     const origClone = MS.prototype.clone;
     const getTracks = MS.prototype.getTracks;
@@ -310,16 +312,17 @@ export function installSensorWrappers(): SensorTracker {
   }
 
   // --- Geolocation ---
-  const geo: any = navigator.geolocation;
+  const geo: Geolocation | undefined = navigator.geolocation;
   let origClear: ((id: number) => void) | null = null;
   if (geo) {
     const origWatch = geo.watchPosition?.bind(geo);
     const origGet = geo.getCurrentPosition?.bind(geo);
     origClear = geo.clearWatch?.bind(geo) ?? null;
     try {
-      const wrapCallback = (fn: any, request: LocationRequest, once: boolean, optional = false) => {
-        if (typeof fn !== "function" && !(optional && fn == null)) return fn;
-        return function (this: any, ...args: any[]) {
+      // Anything but a function is passed on as it is, for the native method to refuse.
+      const wrapCallback = <A extends unknown[]>(fn: ((...args: A) => void) | null | undefined, request: LocationRequest, once: boolean, optional = false): (...args: A) => void => {
+        if (typeof fn !== "function" && !(optional && fn == null)) return fn!; // possibly null still, as the caller gave it
+        return function (this: unknown, ...args: A) {
           if (!request.active || request.epoch !== epoch) return;
           if (once) {
             request.active = false; pendingLocations.delete(request);
@@ -332,7 +335,7 @@ export function installSensorWrappers(): SensorTracker {
           return fn?.apply(this, args);
         };
       };
-      if (origWatch) geo.watchPosition = function watchPosition(success: any, error?: any, options?: any) {
+      if (origWatch) geo.watchPosition = function watchPosition(success: PositionCallback, error?: PositionErrorCallback | null, options?: PositionOptions) {
         const request = { epoch, active: true };
         const id = origWatch(wrapCallback(success, request, false), wrapCallback(error, request, false, true), options);
         if (request.epoch !== epoch) { request.active = false; origClear?.(id); }
@@ -340,7 +343,7 @@ export function installSensorWrappers(): SensorTracker {
         notify();
         return id;
       };
-      if (origGet) geo.getCurrentPosition = function getCurrentPosition(success: any, error?: any, options?: any) {
+      if (origGet) geo.getCurrentPosition = function getCurrentPosition(success: PositionCallback, error?: PositionErrorCallback | null, options?: PositionOptions) {
         const request = { epoch, active: true };
         pendingLocations.add(request);
         notify();
@@ -364,31 +367,32 @@ export function installSensorWrappers(): SensorTracker {
   // --- Motion and orientation listeners on window ---
   const origAdd = w.addEventListener;
   const origRemove = w.removeEventListener;
-  const capture = (o: any) => !!(typeof o === "boolean" ? o : o?.capture);
+  const capture = (o: ListenerOptions) => !!(typeof o === "boolean" ? o : o?.capture);
   try {
-    w.addEventListener = function addEventListener(this: any, type: string, listener: any, options?: any) {
+    w.addEventListener = function addEventListener(this: Window | void, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
       const target = this ?? window;
       if (target !== window || !listener || !MOTION_TYPES.has(type)) return origAdd.call(target, type, listener, options);
-      if (options?.signal?.aborted) return;
+      const settings = typeof options === "object" ? options : undefined;
+      if (settings?.signal?.aborted) return;
       const existing = motion.find(m => m.type === type && m.listener === listener && capture(m.options) === capture(options));
       if (existing) return origAdd.call(target, type, existing.wrapped, options);
-      const record = { type, listener, options, wrapped: null as any, cleanup: () => {} };
-      const remove = () => {
-        const index = motion.indexOf(record);
-        if (index >= 0) motion.splice(index, 1);
-        options?.signal?.removeEventListener("abort", remove);
-        notify();
-      };
-      record.cleanup = remove;
-      record.wrapped = function(this: any, event: Event) {
-        if (options?.once) remove();
+      const wrapped = function(this: EventTarget, event: Event) {
+        if (settings?.once) remove();
         if (typeof listener === "function") return listener.call(this, event);
         return listener.handleEvent(event);
       };
+      const record = { type, listener, options, wrapped, cleanup: () => {} };
+      const remove = () => {
+        const index = motion.indexOf(record);
+        if (index >= 0) motion.splice(index, 1);
+        settings?.signal?.removeEventListener("abort", remove);
+        notify();
+      };
+      record.cleanup = remove;
       origAdd.call(target, type, record.wrapped, options);
-      motion.push(record); options?.signal?.addEventListener("abort", remove, { once: true }); notify();
+      motion.push(record); settings?.signal?.addEventListener("abort", remove, { once: true }); notify();
     };
-    w.removeEventListener = function removeEventListener(this: any, type: string, listener: any, options?: any) {
+    w.removeEventListener = function removeEventListener(this: Window | void, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) {
       const target = this ?? window;
       if (target === window && MOTION_TYPES.has(type)) {
         const record = motion.find(m => m.type === type && m.listener === listener && capture(m.options) === capture(options));
@@ -399,11 +403,11 @@ export function installSensorWrappers(): SensorTracker {
   } catch { /* observation is best-effort; browser controls remain authoritative */ }
 
   // --- Page-owned speech recognition (microphone) ---
-  const SR: any = w.SpeechRecognition || w.webkitSpeechRecognition;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (SR?.prototype?.start) {
     const origStart = SR.prototype.start;
     try {
-      SR.prototype.start = function (this: any, ...a: any[]) {
+      SR.prototype.start = function (this: PageSpeechRecognition, ...a: unknown[]) {
         const r = origStart.apply(this, a);
         if (!recognizers.has(this)) {
           recognizers.add(this);
@@ -441,7 +445,7 @@ export function installSensorWrappers(): SensorTracker {
       watches.clear();
       for (const [, request] of stoppedWatches) request.active = false;
       const stoppedMotion = motion.splice(0);
-      const stoppedHandlers = ["ondevicemotion", "ondeviceorientation", "ondeviceorientationabsolute"]
+      const stoppedHandlers = (["ondevicemotion", "ondeviceorientation", "ondeviceorientationabsolute"] as const)
         .map(key => [key, w[key]] as const);
       const stoppedRecognizers = [...recognizers];
       recognizers.clear();

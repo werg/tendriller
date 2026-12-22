@@ -1,9 +1,19 @@
-const parseMeta = rows => Object.fromEntries(rows.map(([key, value, author, ts]) => {
+/** @typedef {import('../session-companion.mjs').SessionView} SessionView */
+/** A materialized SQLite row. @typedef {unknown[]} Row */
+/** The rows the reducer's query answers, by name. @typedef {Partial<Record<'todos' | 'points' | 'events' | 'charts' | 'series' | 'artifacts' | 'data' | 'itemMeta', Row[]> & { meta: [string, ...unknown[]][] }>} SessionRows */
+/** @typedef {import('../session-companion.mjs').SessionItemMeta} SessionItemMeta */
+
+const parseMeta = (/** @type {[string, ...unknown[]][]} */ rows) => Object.fromEntries(rows.map(([key, value, author, ts]) => {
   try { return [key, { ...JSON.parse(String(value)), author: String(author), at: Number(ts) }]; } catch { return [key, null]; }
 }));
 
-/** Remaining and total planned work over time, from the task rows (estimates default to 1). */
+/**
+ * Remaining and total planned work over time, from the task rows (estimates default to 1).
+ * @param {readonly { createdAt: number, estimate: number, doneAt: number | null, removedAt?: number | null }[]} todos
+ * @returns {SessionView['burndown']}
+ */
 export function burndown(todos) {
+  /** @type {[number, number, number][]} */
   const changes = [];
   for (const todo of todos) {
     changes.push([todo.createdAt, todo.estimate, 0]);
@@ -12,6 +22,7 @@ export function burndown(todos) {
     else if (end !== null) changes.push([end, -todo.estimate, -todo.estimate]);
   }
   changes.sort((a, b) => a[0] - b[0]);
+  /** @type {any[]} `any`: a cast at the `at(-1)` read would be compiled into the pinned program. */
   const points = [];
   let remaining = 0, scope = 0;
   for (const [at, delta, scopeDelta] of changes) {
@@ -23,16 +34,23 @@ export function burndown(todos) {
   }
   return points;
 }
-const round = value => Math.round(value * 1000) / 1000;
+const round = (/** @type {number} */ value) => Math.round(value * 1000) / 1000;
 
-/** Shape the reducer's rows into the companion page model. Pure; usable in tests and on the agent side. */
+/**
+ * Shape the reducer's rows into the companion page model. Pure; usable in tests and on the agent side.
+ * @param {SessionRows} raw
+ * @returns {Omit<SessionView, 'decisions'>}
+ */
 export function shapeSessionView(raw) {
   const meta = parseMeta(raw.meta ?? []);
+  /** @type {Map<string, SessionItemMeta>} */
   const itemMeta = new Map();
   for (const [kind, itemId, encoded] of raw.itemMeta ?? []) {
     try { itemMeta.set(`${kind}:${itemId}`, JSON.parse(String(encoded))); } catch { /* ignore */ }
   }
+  /** @type {SessionView['data']} */
   const data = {};
+  /** @type {SessionView['dataMeta']} */
   const dataMeta = {};
   for (const [key, encoded, author, ts] of raw.data ?? []) {
     try {
@@ -45,6 +63,7 @@ export function shapeSessionView(raw) {
     createdAt: Number(created), doneAt: done === null ? null : Number(done), removedAt: removed === null ? null : Number(removed), updatedAt: Number(updated),
     ...(itemMeta.has(`todo:${id}`) ? { meta: itemMeta.get(`todo:${id}`) } : {}),
   }));
+  /** @type {SessionView['charts']} */
   const charts = (raw.charts ?? []).map(([id, title, kind, unit, ts]) => ({ id: String(id), title: String(title), kind: String(kind), unit: String(unit), updatedAt: Number(ts), series: {} }));
   const byChart = new Map(charts.map(chart => [chart.id, chart]));
   for (const [chart, name, x, y] of raw.series ?? []) {

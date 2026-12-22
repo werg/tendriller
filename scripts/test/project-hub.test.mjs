@@ -6,6 +6,9 @@ import { createHash } from 'node:crypto';
 import { defineApplication } from '@chronolog/peer-session';
 import { askItems, parseAddressing, shouldAgentRespond, verifiedAgentHandle } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { createProjectHub, hubAgentAliases, projectHubCommands, projectHubImports, projectHubQueries, projectHubTopics, resolveHubIdentity, shapeHubView } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
+import { conversationTopic, readFeedEvents } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
+import { sessionCommands, sessionImports, sessionQueries, sessionTopics } from '../../docs/tutorial/shared/helpers/session-companion.mjs';
+import { bindLogTopics, logBindings } from '../../session/log-bindings.mjs';
 import { branchRouteUrl, formatRouteHash, parseRouteHash } from '../../docs/tutorial/shared/helpers/router.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
@@ -20,7 +23,7 @@ const definition = defineApplication({
 async function fixture(t, { agentMember = false } = {}) {
   const host = pageLogHost();
   t.after(() => host.close());
-  const page = await host.open(/** @type {any} */ ({ account: agentMember ? 'agent:hub' : undefined, imports: projectHubImports, topics: projectHubTopics, definition, sql: true }));
+  const page = await host.open(({ account: agentMember ? 'agent:hub' : undefined, imports: projectHubImports, topics: projectHubTopics, definition }));
   const session = pageClient(page, definition);
   const settle = async operation => operation.materialized({ signal: AbortSignal.timeout(10_000) });
   return { session, settle };
@@ -33,7 +36,7 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   await settle(await hub.project({ name: 'Tendriller Stack', description: 'Multi-repo coding command center', primaryRepo: 'tendriller', defaultHarness: 'codex' }));
   await settle(await hub.repos.upsert('tendriller', { name: 'tendriller', path: '/home/werg/tendriller', role: 'primary', defaultBranch: 'main' }));
   await settle(await hub.repos.upsert('chronolog', { name: 'chronolog', path: '/home/werg/chronolog', role: 'linked', defaultBranch: 'main' }));
-  await settle(await hub.machines.report('devbox-1', /** @type {any} */ ({
+  await settle(await hub.machines.report('devbox-1', ({
     hostname: 'devbox-1', os: 'linux', arch: 'x64', cpuPct: 31.4, memUsedMb: 12400, memTotalMb: 32768, diskPct: 48,
     loadAvg: '1.42 1.18 0.95', harnesses: ['claude-code', 'codex', 'antigravity'],
     processes: [{ pid: 4120, name: 'vitest', cpu: 22.1, memMb: 640 }], runnerOnline: true,
@@ -92,11 +95,11 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   const action = await hub.actions.request('start_review', payload, { targetMachine });
   assert.equal((await settle(action.op)).outcome, 'accepted');
   assert.equal((await settle(await hub.actions.claim(action.id, targetMachine, 'claim-1'))).rejectionCode, 'action_runner_required');
-  await settle(await /** @type {any} */ (hub.actions).update(action.id, 'cancelled'));
+  await settle(await (hub.actions).update(action.id, 'cancelled'));
   assert.equal((await hub.view()).hostActions.find(item => item.id === action.id).status, 'cancelled');
 
   for (const [decision, status] of [['approve', 'queued'], ['deny', 'cancelled']]) {
-    const proposed = await hub.actions.proposeReview('Review auth?', payload, /** @type {any} */ ({ targetMachine }));
+    const proposed = await hub.actions.proposeReview('Review auth?', payload, ({ targetMachine }));
     assert.equal((await settle(proposed.op)).outcome, 'accepted');
     assert.equal((await hub.view()).hostActions.find(item => item.id === proposed.id).status, 'awaiting_approval');
     // The approval is an ask in the conversation: a person's answer queues or cancels the review
@@ -115,7 +118,7 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   // Non-destructive scan_worktrees IS allowed from an agent.
   const allowedScan = await agentHub.actions.request('scan_worktrees', { repoId: 'tendriller' });
   assert.equal((await agentFx.settle(allowedScan.op)).outcome, 'accepted');
-  const agentReview = await agentHub.actions.proposeReview('Review auth?', payload, /** @type {any} */ ({ targetMachine }));
+  const agentReview = await agentHub.actions.proposeReview('Review auth?', payload, ({ targetMachine }));
   assert.equal((await agentFx.settle(agentReview.op)).outcome, 'accepted');
   const agentAsk = askItems((await agentFx.session.query('agentFeed', null)).value).find(item => item.id === agentReview.id);
   const attemptedApproval = await agentFx.session.command('agentDecide', { ...agentAsk.ref, decision: 'approve' });
@@ -135,6 +138,7 @@ test('signed hub snapshots intern complete identities and preserve paginated age
   await settle((await hub.decisions.approval('Review complete?')).op);
   await settle((await hub.actions.request('scan_worktrees')).op);
 
+  /** @type {ReturnType<typeof shapeHubView>} the view as it crosses the serialized boundary */
   const snapshot = JSON.parse(JSON.stringify(await hub.view()));
   assert.deepEqual(snapshot.identities, [publicKey]);
   assert.equal(JSON.stringify(snapshot).split(publicKey).length - 1, 1, 'full key occurs once on the serialized boundary');
@@ -164,6 +168,30 @@ test('signed hub snapshots intern complete identities and preserve paginated age
   } finally { read.release(); }
 });
 
+// A listener (`antigravity-bridge`, `request-worker`, …) finds the conversation's topic from the
+// log's bindings and reads its retained feed. A hub and a session page keep it in their own topic.
+for (const [name, app] of Object.entries({
+  hub: { imports: projectHubImports, topics: projectHubTopics, commands: projectHubCommands, queries: projectHubQueries },
+  session: { imports: sessionImports, topics: sessionTopics, commands: sessionCommands, queries: sessionQueries },
+})) test(`a listener reads the messages of a ${name} page, and the owner can bind its program again`, { timeout: 60_000 }, async t => {
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const definition = defineApplication({ id: `listen-${name}`, version: '1', commands: app.commands, queries: app.queries });
+  const page = await host.open({ imports: app.imports, topics: app.topics, definition });
+  const session = pageClient(page, definition);
+  await (await session.command('agentMessage', { channel: 'chat', to: [], text: 'Is anyone there?' })).materialized({ signal: AbortSignal.timeout(10_000) });
+
+  // As `tendril page sync-template` does through the running agent
+  await bindLogTopics(page.app, { sources: app.imports, topics: app.topics });
+  const topic = await conversationTopic({ extensions: { call: async () => logBindings(page.app) } });
+  assert.equal(topic, Object.keys(app.topics)[0]);
+  const view = await session.readView();
+  try {
+    const { events } = await readFeedEvents(view, topic);
+    assert.deepEqual(events.filter(e => e.topic === 'agent/message').map(e => /** @type {{ text?: unknown }} */ (e.payload).text), ['Is anyone there?']);
+  } finally { await view.release(); }
+});
+
 test('snapshot references distinguish full-key tails and reject missing or malformed identity references', () => {
   const first = 'a'.repeat(3904), second = `${'a'.repeat(3902)}bb`;
   const row = (id, authorRef) => [id, 1, 'info', id, null, null, null, null, null, authorRef,
@@ -175,7 +203,7 @@ test('snapshot references distinguish full-key tails and reject missing or malfo
   assert.notEqual(view.events[0].authorFingerprint, view.events[1].authorFingerprint);
   assert.equal(resolveHubIdentity(view, null), null);
   assert.equal(resolveHubIdentity(view, undefined), null);
-  for (const ref of [-1, 2, 0.5, '0', first]) assert.throws(() => resolveHubIdentity(view, ref), /hub_identity_reference_invalid/);
+  for (const ref of [-1, 2, 0.5, '0', first]) assert.throws(() => resolveHubIdentity(view, /** @type {number} deliberately invalid refs */ (ref)), /hub_identity_reference_invalid/);
   assert.throws(() => shapeHubView({ identities: [first], events: [row('unbound', 1)] }), /hub_identity_reference_invalid/);
   assert.throws(() => shapeHubView({ identities: [first.slice(0, 64)], events: [row('truncated', 0)] }), /hub_identity_invalid/);
   assert.throws(() => shapeHubView({ identities: [first, first] }), /hub_identity_invalid/);
@@ -205,12 +233,15 @@ test('multi-agent chat routes @handle selectively without waking siblings sharin
   // Human addresses @codex-review specifically: ONLY @codex-review wakes (NOT @claude-auth sharing the same key, NOT @gpu-trainer).
   const parsed = parseAddressing('@codex-review please audit [RFC](#/plans/auth-rfc)', roster);
   assert.deepEqual(parsed.toHandles, ['codex-review']);
+  /** @typedef {import('../../docs/tutorial/shared/helpers/agent-requests.mjs').AgentMessage} AgentMessage */
+  /** @type {Partial<AgentMessage>} */
   const msg = { author: humanKey, channel: 'chat', room: 'main', to: parsed.to, toHandles: parsed.toHandles, text: '@codex-review audit', hopCount: 0, expectReply: true };
   assert.equal(shouldAgentRespond(msg, { selfPublicKey: sharedKey, selfHandle: 'codex-review', roster }), true);
   assert.equal(shouldAgentRespond(msg, { selfPublicKey: sharedKey, selfHandle: 'claude-auth', roster }), false);
   assert.equal(shouldAgentRespond(msg, { selfPublicKey: remoteKey, selfHandle: 'gpu-trainer', roster }), false);
 
   // Agent-to-agent direct message on #agents between two sessions sharing the SAME machine key!
+  /** @type {Partial<AgentMessage>} */
   const a2a = {
     author: sharedKey, fromHandle: 'claude-auth', channel: 'agents', room: 'agents',
     to: [sharedKey], toHandles: ['codex-review'], text: '@codex-review diff ready at sha abc1234',
@@ -221,6 +252,7 @@ test('multi-agent chat routes @handle selectively without waking siblings sharin
   assert.equal(shouldAgentRespond(a2a, { selfPublicKey: remoteKey, selfHandle: 'gpu-trainer', roster }), false);
 
   // Unaddressed message on #agents wakes nobody.
+  /** @type {Partial<AgentMessage>} */
   const chatter = { author: sharedKey, fromHandle: 'claude-auth', channel: 'agents', room: 'agents', to: [], toHandles: [], text: 'fyi finished lint', hopCount: 0, expectReply: true };
   assert.equal(shouldAgentRespond(chatter, { selfPublicKey: sharedKey, selfHandle: 'codex-review', roster }), false);
   assert.equal(shouldAgentRespond(chatter, { selfPublicKey: sharedKey, selfHandle: 'claude-auth', roster }), false);
@@ -236,6 +268,6 @@ test('branch-safe SPA router preserves confidential #~<branch>/... prefixes and 
   assert.equal(parseRouteHash('#invite=deadbeef').reserved, 'invite');
   assert.equal(formatRouteHash('/widgets/soak', { branch: 'review-42', query: { window: '1h' } }), '#~review-42/widgets/soak?window=1h');
   assert.equal(formatRouteHash('/worktrees'), '#/worktrees');
-  assert.equal(branchRouteUrl('conv-auth', '/overview', { runtime: /** @type {any} */ ({ identity: /** @type {any} */ ({ base: 'https://tendriller.dev/t/abc/' }) }) }), 'https://tendriller.dev/t/abc/~conv-auth/#/overview');
-  assert.equal(branchRouteUrl('secret-rev', '/plans/rfc', { runtime: /** @type {any} */ ({ privateApp: /** @type {any} */ ({ available: [{ branch: 'secret-rev' }] }) }) }), '#~secret-rev/plans/rfc');
+  assert.equal(branchRouteUrl('conv-auth', '/overview', { runtime: ({ identity: ({ base: 'https://tendriller.dev/t/abc/' }) }) }), 'https://tendriller.dev/t/abc/~conv-auth/#/overview');
+  assert.equal(branchRouteUrl('secret-rev', '/plans/rfc', { runtime: ({ privateApp: ({ available: [{ branch: 'secret-rev' }] }) }) }), '#~secret-rev/plans/rfc');
 });

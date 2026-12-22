@@ -5,13 +5,19 @@
  * no name shows its handle when the caller knows it.
  */
 
-/** A stable short alias for a key: its first four hex digits (never the account). */
+/**
+ * A stable short alias for a key: its first four hex digits (never the account).
+ * @param {string | null | undefined} publicKeyHex
+ */
 export function keyAlias(publicKeyHex) {
   const hex = String(publicKeyHex ?? '').toLowerCase().replace(/[^0-9a-f]/g, '');
   return hex.length >= 4 ? hex.slice(0, 4) : null;
 }
 
-/** "Anonymous · 3f2a" (or "Anonymous" with no key). */
+/**
+ * "Anonymous · 3f2a" (or "Anonymous" with no key).
+ * @param {string | null | undefined} publicKeyHex
+ */
 export function anonymousLabel(publicKeyHex) {
   const alias = keyAlias(publicKeyHex);
   return alias ? `Anonymous · ${alias}` : 'Anonymous';
@@ -21,8 +27,17 @@ export function anonymousLabel(publicKeyHex) {
  * The label for a member of `members()` (`{ principalHex, displayName?, accountId? }`) or a
  * guest's write (`{ author, guest: { displayName? } }`): its chosen name, else `handle` (an agent's,
  * when known), else its anonymous alias.
- * @param {any} member
- * @param {{ handle?: any }} [options]
+ *
+ * @typedef {object} NamedMember A member of `members()`, or a guest's write.
+ * @property {string | null} [displayName]
+ * @property {{ readonly displayName?: string | null } | null} [guest]
+ * @property {string} [principalHex]
+ * @property {string} [publicKey]
+ * @property {string} [author]
+ *
+ * @param {NamedMember | null | undefined} member
+ * @param {{ handle?: string | null }} [options]
+ * @returns {string}
  */
 export function memberLabel(member, { handle } = {}) {
   const name = typeof member?.displayName === 'string' && member.displayName.trim()
@@ -35,10 +50,12 @@ export function memberLabel(member, { handle } = {}) {
 
 /**
  * Labels by lowercase key for a `members()` list: `Map<keyHex, label>`.
- * @param {any} members
- * @param {{ handleOf?: any }} [options]
+ * @template {NamedMember} M
+ * @param {Iterable<M> | null | undefined} members
+ * @param {{ handleOf?: (member: M) => string | null | undefined }} [options]
  */
 export function memberLabels(members, { handleOf } = {}) {
+  /** @type {Map<string, string>} */
   const out = new Map();
   for (const m of members ?? []) {
     const key = String(m?.principalHex ?? m?.publicKey ?? '').toLowerCase();
@@ -51,7 +68,11 @@ export function memberLabels(members, { handleOf } = {}) {
 /** The longest name, in UTF-16 code units (Chronolog's `MAX_DISPLAY_NAME`). */
 export const MAX_NAME = 64;
 
-/** A name a person may use: 1 to 64 characters, not only spaces, no control characters (Chronolog's `validDisplayName`). */
+/**
+ * A name a person may use: 1 to 64 characters, not only spaces, no control characters (Chronolog's `validDisplayName`).
+ * @param {unknown} name
+ * @returns {name is string}
+ */
 export function validName(name) {
   // eslint-disable-next-line no-control-regex
   return typeof name === 'string' && name.length > 0 && name.length <= MAX_NAME && name.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(name);

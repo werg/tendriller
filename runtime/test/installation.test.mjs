@@ -18,10 +18,10 @@ function environment(options = {}) {
     removeEventListener(type, listener) { super.removeEventListener(type, listener); listeners.get(type)?.delete(listener); }
   }
   const display = Object.assign(new EventTarget(), { matches: options.standalone ?? false });
-  const window = /** @type {any} */ (Object.assign(new Browser(), { isSecureContext: options.secure ?? true,
+  const window = (Object.assign(new Browser(), { isSecureContext: options.secure ?? true,
     matchMedia: options.noMatchMedia ? undefined : query => options.fullscreenOnly
       ? Object.assign(new EventTarget(), { matches: query.includes('(display-mode: fullscreen)') }) : display }));
-  window.self = window; window.top = options.framed ? {} : window;
+  Object.assign(window, { self: window, top: options.framed ? {} : window });
   const navigator = { userAgent: options.userAgent ?? 'Mozilla/5.0 (Linux; Android 15)',
     platform: options.platform ?? '', maxTouchPoints: options.maxTouchPoints ?? 0,
     standalone: options.appleStandalone ?? false,
@@ -32,7 +32,7 @@ function environment(options = {}) {
   runInNewContext(compiled.outputFiles[0].text, context);
   const controller = context.Installation.createInstallation(), reports = [];
   controller.api.on(value => reports.push(plain(value)));
-  function offer(/** @type {any} */ { outcome = 'accepted', choice, prompt } = {}) {
+  function offer(/** @type {{ outcome?: string, choice?: Promise<{ outcome: string }>, prompt?: () => Promise<unknown> }} */ { outcome = 'accepted', choice, prompt } = {}) {
     const event = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
       userChoice: choice ?? Promise.resolve({ outcome }),
       prompt() { calls.prompts++; return prompt ? prompt() : Promise.resolve(); },

@@ -3,6 +3,10 @@
 import { puzzleGames } from './gui-catalog.mjs';
 
 /** The games whose name or description contains every word of `query`. */
+/**
+ * @param {unknown} query
+ * @param {readonly { id: string, title: string, description?: string }[]} [games]
+ */
 export function matchPuzzles(query, games = puzzleGames) {
   const words = String(query).toLowerCase().split(/\s+/u).filter(Boolean);
   return games.filter(game => {
@@ -12,8 +16,8 @@ export function matchPuzzles(query, games = puzzleGames) {
 }
 
 /**
- * @param {any} body
- * @param {{ choose?: any, warm?: (...args: any[]) => any }} options
+ * @param {HTMLElement} body
+ * @param {{ choose: (id: string) => unknown, warm?: (id: string) => unknown }} options
  */
 export function mountPuzzlePicker(body, { choose, warm = () => {} }) {
   const root = document.createElement('div');
@@ -39,6 +43,7 @@ export function mountPuzzlePicker(body, { choose, warm = () => {} }) {
     const about = document.createElement('small');
     about.textContent = game.description;
     card.append(name, about);
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
     let hover;
     card.onpointerenter = () => { hover = setTimeout(() => warm(game.id), 180); };
     card.onpointerleave = () => clearTimeout(hover);
@@ -52,10 +57,10 @@ export function mountPuzzlePicker(body, { choose, warm = () => {} }) {
 
   function filter() {
     const shown = new Set(matchPuzzles(search.value).map(game => game.id));
-    for (const card of cards) card.hidden = !shown.has(card.dataset.puzzle);
+    for (const card of cards) card.hidden = !shown.has(card.dataset.puzzle ?? '');
     note.textContent = shown.size ? '' : 'No puzzle matches your search.';
   }
-  async function pick(game) {
+  async function pick(/** @type {(typeof puzzleGames)[number]} */ game) {
     if (busy) return;
     busy = true;
     root.setAttribute('aria-busy', 'true');
@@ -64,7 +69,7 @@ export function mountPuzzlePicker(body, { choose, warm = () => {} }) {
       await choose(game.id);
       note.textContent = '';
     } catch (error) {
-      note.textContent = error?.message ?? String(error);
+      note.textContent = /** @type {Error | undefined} */ (error)?.message ?? String(error);
     } finally {
       busy = false;
       root.removeAttribute('aria-busy');

@@ -5,6 +5,30 @@ import { mkdirSync, openSync, closeSync, writeFileSync, fsyncSync, renameSync, u
 import { dirname, join, resolve, parse, basename } from 'node:path';
 import { unpackTarGz } from './archive.mjs';
 
+/**
+ * `executableBytes` and `executablesTotalBytes` bound the single-file executable assets only
+ * (tendriller-sea-<platform>-<version>.tgz): per file, and in aggregate (kept out of `totalBytes`).
+ * @typedef {{
+ *   readonly metadataBytes: number,
+ *   readonly artifactBytes: number,
+ *   readonly totalBytes: number,
+ *   readonly executableBytes?: number,
+ *   readonly executablesTotalBytes?: number,
+ *   readonly artifacts: number,
+ *   readonly redirects: number,
+ *   readonly timeoutMs: number,
+ * }} ReleaseDownloadLimits
+ */
+/**
+ * @typedef {{
+ *   readonly fetcher?: typeof globalThis.fetch,
+ *   readonly limits?: ReleaseDownloadLimits,
+ *   readonly allowedHosts?: ReadonlySet<string>,
+ *   readonly signal?: AbortSignal,
+ *   readonly onVerified?: (file: string, content: Uint8Array) => void | Promise<void>,
+ * }} ReleaseDownloaderOptions
+ */
+
 export const RELEASE_DOWNLOAD_LIMITS = Object.freeze({
   metadataBytes: 1024 * 1024,
   artifactBytes: 64 * 1024 * 1024,
@@ -22,14 +46,18 @@ export const RELEASE_DOWNLOAD_LIMITS = Object.freeze({
 
 const SHA256_RE = /^[a-f0-9]{64}$/u;
 const COMMIT_RE = /^[a-f0-9]{40}$/u;
+/** @type {ReadonlySet<string>} */
 const ALLOWED_REDIRECT_HOSTS = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 
-/** The single-file executable assets: tendriller-sea-<platform>-<version>.tgz. */
+/** The single-file executable assets: tendriller-sea-<platform>-<version>.tgz. @param {string} file */
 export const isExecutableAsset = file => /^tendriller-sea-[a-z0-9]+-[a-z0-9]+-\d[0-9A-Za-z.-]*\.tgz$/u.test(file);
 
+/** @param {string} code @param {string} message */
 const fail = (code, message) => Object.assign(new Error(message), { code });
+/** @param {Uint8Array} bytes */
 const sha256Hex = bytes => createHash('sha256').update(bytes).digest('hex');
 
+/** @param {string} location @param {URL} previous @param {URL} initial @param {ReadonlySet<string>} [allowedHosts] */
 export function validateRedirectTarget(location, previous, initial, allowedHosts = ALLOWED_REDIRECT_HOSTS) {
   let target;
   try { target = new URL(location, previous); }
@@ -44,8 +72,9 @@ export function validateRedirectTarget(location, previous, initial, allowedHosts
 
 /**
  * Create a bounded, redirect-validated, SHA-256-verifying downloader for a pinned release base URL.
+ * @param {string} baseUrl @param {ReleaseDownloaderOptions} [options]
  */
-export function createReleaseDownloader(baseUrl, /** @type {{ fetcher?: typeof fetch, limits?: any, allowedHosts?: any, signal?: AbortSignal, onVerified?: any }} */ {
+export function createReleaseDownloader(baseUrl, {
   fetcher = globalThis.fetch,
   limits = RELEASE_DOWNLOAD_LIMITS,
   allowedHosts = ALLOWED_REDIRECT_HOSTS,
@@ -59,6 +88,11 @@ export function createReleaseDownloader(baseUrl, /** @type {{ fetcher?: typeof f
   const lifetime = signal ? AbortSignal.any([signal, AbortSignal.timeout(limits.timeoutMs)]) : AbortSignal.timeout(limits.timeoutMs);
   let totalBytes = 0, executableTotal = 0, artifacts = 0;
 
+  /**
+   * Read one asset and check it; resolves with its bytes only when `retain` is set.
+   * @param {string} file @param {string} [expectedHash] @param {number} [expectedSize] @param {boolean} [retain]
+   * @returns {Promise<Uint8Array | undefined>}
+   */
   async function download(file, expectedHash, expectedSize, retain = false) {
     if (typeof file !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(file) ||
         expectedHash !== undefined && !SHA256_RE.test(expectedHash) ||
@@ -69,6 +103,7 @@ export function createReleaseDownloader(baseUrl, /** @type {{ fetcher?: typeof f
     const executable = isExecutableAsset(file);
     const maximum = file.endsWith('.json') ? limits.metadataBytes : executable ? limits.executableBytes ?? limits.artifactBytes : limits.artifactBytes;
     let url = initial;
+    /** @type {Response} */
     let response;
     for (let redirect = 0; ; redirect++) {
       try {
@@ -98,6 +133,7 @@ export function createReleaseDownloader(baseUrl, /** @type {{ fetcher?: typeof f
       throw fail('release_size_limit', `Public release asset ${file} exceeds its download bound.`);
     }
     const digest = createHash('sha256');
+    /** @type {Uint8Array[]} */
     const chunks = [];
     let bytes = 0;
     try {
@@ -115,7 +151,8 @@ export function createReleaseDownloader(baseUrl, /** @type {{ fetcher?: typeof f
         }
       }
     } catch (error) {
-      if (typeof error?.code === 'string' && error.code.startsWith('release_')) throw error;
+      const code = /** @type {{ readonly code?: unknown } | null | undefined} */ (error)?.code;
+      if (typeof code === 'string' && code.startsWith('release_')) throw error;
       throw fail('release_download_failed', `Public release asset ${file} could not be read completely.`);
     }
     const actualHash = digest.digest('hex');
@@ -123,7 +160,7 @@ export function createReleaseDownloader(baseUrl, /** @type {{ fetcher?: typeof f
       throw fail('release_bytes_mismatch', `Public release asset ${file} failed SHA-256 or byte-length verification.`);
     }
     const content = retain || onVerified ? Buffer.concat(chunks) : undefined;
-    if (onVerified) await onVerified(file, content);
+    if (onVerified && content) await onVerified(file, content);
     return retain ? content : undefined;
   }
 
@@ -133,35 +170,38 @@ export function createReleaseDownloader(baseUrl, /** @type {{ fetcher?: typeof f
   });
 }
 
+/** @param {string} sourceCommit @param {ReleaseDownloaderOptions & { readonly repository?: string }} [options] */
 export async function readPublishedManifest(sourceCommit, options = {}) {
   if (!COMMIT_RE.test(sourceCommit)) {
     throw fail('release_expectation_invalid', 'Require an exact 40-character source commit SHA before acquiring a release manifest.');
   }
   const repository = options.repository ?? 'werg/tendriller';
   const downloader = createReleaseDownloader(`https://github.com/${repository}/releases/download/source-${sourceCommit}`, options);
-  return downloader.download('manifest.json', undefined, undefined, true);
+  return /** @type {Promise<Uint8Array>} */ (downloader.download('manifest.json', undefined, undefined, true)); // retained
 }
 
-/**
- * Atomically write verified bytes to a target file with fsync + rename (no partial files on crash).
- */
+/** Make `path` and its parents, refusing a symbolic link anywhere on the way. @param {string} path */
 function ensureSafeDirectory(path) {
   const full = resolve(path), root = parse(full).root;
   let current = root;
   for (const segment of full.slice(root.length).split(/[\\/]/u).filter(Boolean)) {
     current = join(current, segment);
-    try { mkdirSync(current); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    try { mkdirSync(current); } catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST') throw error; }
     const stat = lstatSync(current);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw fail('ARCHIVE_PATH_UNSAFE', 'Extraction requires real directories, without symbolic links.');
   }
 }
 
+/**
+ * Atomically write verified bytes to a target file with fsync + rename (no partial files on crash).
+ * @param {string} targetPath @param {Uint8Array} bytes
+ */
 export function writeVerifiedFileAtomic(targetPath, bytes) {
   const full = resolve(targetPath);
   ensureSafeDirectory(dirname(full));
   try {
     if (lstatSync(full).isSymbolicLink()) throw fail('ARCHIVE_PATH_UNSAFE', 'Refusing a symbolic link destination.');
-  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  } catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error; }
   const temp = `${full}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const fd = openSync(temp, 'wx', 0o644);
   try {
@@ -181,8 +221,16 @@ export function writeVerifiedFileAtomic(targetPath, bytes) {
 /**
  * Verify a tar.gz buffer's SHA-256 hash and extract it cleanly using pure Node (no GNU tar binary).
  * Preserves existing files when `preserveExisting` matches a path (nondestructive restart).
+ * @param {Uint8Array | ArrayBuffer} archiveBytes
+ * @param {string} targetDirectory
+ * @param {{
+ *   readonly expectedSha256?: string,
+ *   readonly stripPrefix?: string,
+ *   readonly preserveExisting?: (relativePath: string, absolutePath: string) => boolean,
+ *   readonly maxTotalBytes?: number,
+ * }} [options]
  */
-export function extractVerifiedTarGz(archiveBytes, targetDirectory, /** @type {{ expectedSha256?: any, stripPrefix?: string, preserveExisting?: any, maxTotalBytes?: any }} */ {
+export function extractVerifiedTarGz(archiveBytes, targetDirectory, {
   expectedSha256,
   stripPrefix = '',
   preserveExisting = () => false,
@@ -200,7 +248,9 @@ export function extractVerifiedTarGz(archiveBytes, targetDirectory, /** @type {{
   mkdirSync(dirname(requestedRoot), {recursive:true});
   const destinationRoot = join(realpathSync(dirname(requestedRoot)), basename(requestedRoot));
   ensureSafeDirectory(destinationRoot);
+  /** @type {string[]} */
   const written = [];
+  /** @type {string[]} */
   const preserved = [];
   for (const [entryPath, content] of files) {
     const relativePath = stripPrefix && entryPath.startsWith(stripPrefix) ? entryPath.slice(stripPrefix.length) : entryPath;

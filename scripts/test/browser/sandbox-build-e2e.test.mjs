@@ -187,6 +187,7 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
     const published = await publishSandboxBuild({ request: hostRequest, session: null, built, branch: 'main' });
     assert.equal(published.buildAttestation?.treeRoot?.replace(/^build:/u, 'cas:'), built.treeRoot);
     assert.match(published.treeRoot, /^cas:sha256-[0-9a-f]{64}$/u);
+    assert.ok('uploaded' in published);
     assert.ok(published.uploaded >= 5);
 
     // 4. Open the published page in REAL Chromium (claiming as FIXTURE_OWNER) and verify BOTH main-thread ESM + Dedicated Worker execute against `/_tendril/sdk/*`!
@@ -209,7 +210,7 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
       await tab.waitForFunction(() => document.getElementById('worker-out')?.textContent === 'WORKER_OK:true', null, { timeout: 15_000 });
     } catch (err) {
       const diag = { url: tab.url(), title: await tab.title().catch(() => ''), body: (await tab.textContent('body').catch(() => ''))?.slice(0, 400), pageErrors, sdkHits };
-      throw new Error(`${err.message}\nDIAG: ${JSON.stringify(diag)}`);
+      throw new Error(`${/** @type {Error} */ (err).message}\nDIAG: ${JSON.stringify(diag)}`);
     }
 
     const outText = await tab.textContent('#out');

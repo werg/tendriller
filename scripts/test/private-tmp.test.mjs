@@ -16,7 +16,7 @@ const ownedModule = new URL('../lib/owned-temp-dir.mjs', import.meta.url).href;
 const helperModule = new URL('./helpers/temp-dir.mjs', import.meta.url).href;
 
 /** Runs `node <args>` with TMPDIR set to `tmp` (and no run around it); resolves its exit code, signal and output. */
-function run(tmp, args, /** @type {any} */ { onOutput } = {}) {
+function run(tmp, args, /** @type {{ onOutput?: (child: import('node:child_process').ChildProcess, stdout: string) => unknown }} */ { onOutput } = {}) {
   return new Promise((resolve, reject) => {
     const { PLAYWRIGHT_TRANSFORM_CACHE_DIR: _cache, NODE_COMPILE_CACHE: _compile, OUTER_TMPDIR: _outer, NODE_TEST_CONTEXT: _context, ...env } = process.env;
     const child = spawn(process.execPath, args, { env: { ...env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'] });

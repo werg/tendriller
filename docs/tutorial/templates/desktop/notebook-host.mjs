@@ -11,6 +11,40 @@ import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-out
 import { downloadProgress } from './download-progress.mjs';
 import { friendlyError } from './friendly-failures.mjs';
 
+/** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelProc} KernelProc */
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelProcs} KernelProcs */
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelName} KernelName */
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelUpdate} KernelUpdate */
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelTransport} KernelTransport */
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelReply} KernelReply */
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelStream} KernelStream */
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelError} KernelError */
+/** @typedef {import('@chronolog/wasm-os/notebook-kernel').OnKernelProgress} OnKernelProgress */
+/** How a run's progress reaches the cell: what the kernel reports, or what this host does first. @typedef {(progress: Parameters<OnKernelProgress>[0] | { stage: string, message: string }) => void} OnProgress */
+/** @typedef {'shared' | 'private'} Mode where a window's kernel lives */
+/**
+ * The app's request, its fields checked (`kernelRequest`).
+ * @typedef {{ op: 'output', mime: string, ref: { path: string, sha256: string, bytes: number } } |
+ *   { op: 'trust', pid: string, request: string, outputs: string | null, source: string | null } |
+ *   { op: 'end-comparisons' | 'sweep-comparisons' | 'warm-template' } |
+ *   { op: 'end-as-of', cell: string } |
+ *   { op: 'status', pid: string } |
+ *   { op: 'continue', pid: string, maxQuanta: number, requestId?: string, cell?: string } |
+ *   { op: 'execute-as-of', cell: string, source: string, named: KernelName, minutesAgo: number } |
+ *   { op: 'execute', cell: string, source: string, intent: string, named: KernelName | null, maxQuanta?: number, stream?: boolean }} KernelRequest
+ */
+/** @typedef {{ outcome?: string, reason?: string, rejectionCode?: string }} Outcome one update of a preview */
+/** What the sandbox preview of an operation answers. @typedef {{ outcomes?: Outcome[], states?: Record<string, { procs?: KernelProcs, driveOutput?: { commands?: unknown[] } } | undefined> } | null | undefined} Preview */
+/** @typedef {{ operationId: string, authorTimeMs: number, signal?: AbortSignal }} SubmitOptions */
+/** @typedef {{ operationId: string, at: number }} SignedRun */
+/** What the desktop's trust badge of a run is read from. @typedef {{ signerKey: string | null, factId: string | null, mine: boolean, output: string }} RunEvidence */
+/** @typedef {{ pid: string, permissions: object }} Template */
+/** @typedef {{ by: string, cell: string | null, at: number, starting: boolean }} LocalRun */
+/** A run another device reports over signals. @typedef {LocalRun & { peerId: string, seenAt: number }} RemoteRun */
+/** @typedef {import('@tendriller/core/browser-owner').BrowserPageSession['signals']} PageSignals */
+/** Hears a kernel's status (`liveStatus`). @typedef {(status: Record<string, unknown>) => unknown} StatusListener */
+
 export const NOTEBOOK_APP = 'notebook';
 export const NOTEBOOK_SIGNAL_FORMAT = 'chronolog-notebook-activity/v1';
 // The activity of one kernel is disposable. Only the durable reducer can
@@ -18,31 +52,33 @@ export const NOTEBOOK_SIGNAL_FORMAT = 'chronolog-notebook-activity/v1';
 // The machine registers the CPython kernel program under this name (wm.apps).
 export const KERNEL_PROGRAM = 'python-kernel';
 const intents = new Set(['run', 'run-anyway', 'restore']);
-const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const refusal = (code, message, extra = {}) => Object.assign(Error(message), { code, ...extra });
+/** @returns {value is Record<string, unknown>} */
+function record(/** @type {unknown} */ value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+const refusal = (/** @type {string} */ code, /** @type {string} */ message, /** @type {Partial<KernelError> & { head?: unknown }} */ extra = {}) => Object.assign(Error(message), { code, ...extra });
 const OUTPUT_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/svg+xml']);
 const PID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$/u;
 // How far back "as of" may reach: the kernel keeps a bounded history of its states anyway.
 const AS_OF_MAX_MINUTES = 24 * 60;
 const MAX_COOP_QUANTA = 16;
 
-// The app's request crosses an opaque sandbox: accept only its plain fields.
-export function kernelRequest(request) {
+/** The app's request crosses an opaque sandbox: accept only its plain fields. @returns {KernelRequest} */
+export function kernelRequest(/** @type {unknown} */ request) {
   if (!record(request)) throw refusal('kernel:invalid_request', 'Unknown kernel request.');
   if (request.op === 'output') {
     const { mime, path, sha256, bytes } = request;
-    if (!OUTPUT_MIMES.has(mime) || typeof path !== 'string' || !/^\/shared\/\.notebook-outputs\/[a-f0-9]{64}\.[a-z]{3}$/u.test(path) ||
-        !/^[a-f0-9]{64}$/u.test(sha256 ?? '') || !Number.isSafeInteger(bytes) || bytes < 0)
+    if (!OUTPUT_MIMES.has(/** @type {string} */ (mime)) || typeof path !== 'string' || !/^\/shared\/\.notebook-outputs\/[a-f0-9]{64}\.[a-z]{3}$/u.test(path) ||
+        !/^[a-f0-9]{64}$/u.test(/** @type {string} */ (sha256 ?? '')) || !Number.isSafeInteger(bytes) || /** @type {number} */ (bytes) < 0)
       throw refusal('kernel:invalid_request', 'The notebook names an invalid stored output.');
-    return { op: 'output', mime, ref: { path, sha256, bytes } };
+    // Checked above: `has` and `test` answer true only for the right types
+    return { op: 'output', mime: /** @type {string} */ (mime), ref: { path, sha256: /** @type {string} */ (sha256), bytes: /** @type {number} */ (bytes) } };
   }
   if (request.op === 'trust') {
     // A cell's run: the kernel and request it names, and digests of what the cell shows now
-    const name = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
-    const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value) ? value : null;
+    const name = (/** @type {unknown} */ value) => typeof value === 'string' && value.length > 0 && value.length <= 128;
+    const digest = (/** @type {unknown} */ value) => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value) ? value : null;
     if (!name(request.pid) || !name(request.request))
       throw refusal('kernel:invalid_request', 'The notebook names no run.');
-    return { op: 'trust', pid: request.pid, request: request.request, outputs: digest(request.outputs), source: digest(request.source) };
+    return { op: 'trust', pid: /** @type {string} */ (request.pid), request: /** @type {string} */ (request.request), outputs: digest(request.outputs), source: digest(request.source) };
   }
   if (request.op === 'end-comparisons' || request.op === 'sweep-comparisons' || request.op === 'warm-template') return { op: request.op };
   if (request.op === 'end-as-of') {
@@ -51,16 +87,16 @@ export function kernelRequest(request) {
     return { op: 'end-as-of', cell: request.cell };
   }
   if (request.op === 'status') {
-    if (!PID.test(request.pid ?? '')) throw refusal('kernel:invalid_request', 'The notebook names an invalid kernel.');
-    return { op: 'status', pid: request.pid };
+    if (!PID.test(/** @type {string} coerced by `test` */ (request.pid ?? ''))) throw refusal('kernel:invalid_request', 'The notebook names an invalid kernel.');
+    return { op: 'status', pid: /** @type {string} */ (request.pid) };
   }
   if (request.op === 'continue') {
-    if (!PID.test(request.pid ?? '')) throw refusal('kernel:invalid_request', 'The notebook names an invalid kernel.');
-    const maxQuanta = request.maxQuanta === undefined ? 8 : request.maxQuanta;
+    if (!PID.test(/** @type {string} coerced by `test` */ (request.pid ?? ''))) throw refusal('kernel:invalid_request', 'The notebook names an invalid kernel.');
+    const maxQuanta = /** @type {number} checked below */ (request.maxQuanta === undefined ? 8 : request.maxQuanta);
     if (!Number.isSafeInteger(maxQuanta) || maxQuanta < 1 || maxQuanta > MAX_COOP_QUANTA)
       throw refusal('kernel:invalid_request', 'Invalid cooperative step limit.');
     return {
-      op: 'continue', pid: request.pid, maxQuanta,
+      op: 'continue', pid: /** @type {string} */ (request.pid), maxQuanta,
       ...(typeof request.requestId === 'string' && request.requestId.length <= 128 && { requestId: request.requestId }),
       ...(typeof request.cell === 'string' && /^[a-zA-Z0-9-_]{1,64}$/u.test(request.cell) && { cell: request.cell }),
     };
@@ -69,21 +105,24 @@ export function kernelRequest(request) {
   const { cell, source, named = null, intent = 'run', maxQuanta, stream } = request;
   if (typeof cell !== 'string' || !/^[a-zA-Z0-9-_]{1,64}$/u.test(cell)) throw refusal('kernel:invalid_request', 'The request names no cell.');
   if (typeof source !== 'string' || source.length > KERNEL_LIMITS.source) throw refusal('kernel:source_limit', 'The cell is too long to run.');
-  if (!intents.has(intent)) throw refusal('kernel:invalid_request', 'Unknown run intent.');
+  if (!intents.has(/** @type {string} */ (intent))) throw refusal('kernel:invalid_request', 'Unknown run intent.');
   if (named !== null && (!record(named) || typeof named.pid !== 'string' || typeof named.window !== 'string'))
     throw refusal('kernel:invalid_request', 'The notebook names an invalid kernel.');
-  if (maxQuanta !== undefined && (!Number.isSafeInteger(maxQuanta) || maxQuanta < 1 || maxQuanta > MAX_COOP_QUANTA))
+  const quanta = /** @type {number | undefined} checked here */ (maxQuanta);
+  if (quanta !== undefined && (!Number.isSafeInteger(quanta) || quanta < 1 || quanta > MAX_COOP_QUANTA))
     throw refusal('kernel:invalid_request', 'Invalid cooperative step limit.');
   if (request.op === 'execute-as-of') {
     const { minutesAgo } = request;
     if (named === null) throw refusal('kernel:invalid_request', 'Run a cell first: there is no kernel to go back in.');
-    if (!Number.isFinite(minutesAgo) || minutesAgo <= 0 || minutesAgo > AS_OF_MAX_MINUTES)
+    const minutes = /** @type {number} checked here */ (minutesAgo);
+    if (!Number.isFinite(minutes) || minutes <= 0 || minutes > AS_OF_MAX_MINUTES)
       throw refusal('kernel:invalid_request', 'Choose a time within the last day.');
-    return { op: 'execute-as-of', cell, source, named, minutesAgo };
+    // `pid` and `window` were checked above; the kernel session checks the state it names
+    return { op: 'execute-as-of', cell, source, named: /** @type {KernelName} */ (named), minutesAgo: minutes };
   }
   return {
-    op: 'execute', cell, source, intent, named,
-    ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),
+    op: 'execute', cell, source, intent: /** @type {string} */ (intent), named: /** @type {KernelName | null} */ (named),
+    ...(quanta !== undefined && quanta > 1 && { maxQuanta: quanta }),
     ...(stream === true && { stream: true }),
   };
 }
@@ -98,14 +137,14 @@ const CHECK_COUNTERS = ['executedSteps', 'verifiedSteps', 'provenSteps', 'overtu
  * counters (`costs()`: `session.costs()`) are read once it has been quiet for `delayMs`, and a change in
  * any of `CHECK_COUNTERS` calls `onChange`. `checked()` says a Verify or proof check ended, which calls
  * `onChange` whatever it found. The first reading only sets what later ones are compared with.
- * @param {{ costs: () => any, onChange: () => void, delayMs?: number, setTimer?: (fn: () => void, ms: number) => any, clearTimer?: (timer: any) => void }} options
+ * @param {{ costs: () => unknown, onChange: () => void, delayMs?: number, setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>, clearTimer?: (timer: ReturnType<typeof setTimeout>) => void }} options
  * @returns {{ poke(): void, checked(): void, stop(): void }}
  */
 export function createTrustWatch({ costs, onChange, delayMs = 1500, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let mark = null, timer = null, stopped = false;
+  let mark = /** @type {string | null} */ (null), timer = /** @type {ReturnType<typeof setTimeout> | null} */ (null), stopped = false;
   const read = async () => {
-    const now = await costs();
-    return CHECK_COUNTERS.map(name => (Number.isFinite(now?.[name]) ? now[name] : '-')).join('|');
+    const now = /** @type {Record<string, unknown> | null | undefined} */ (await costs());
+    return CHECK_COUNTERS.map(name => (Number.isFinite(now?.[name]) ? /** @type {Record<string, unknown>} finite, so there */ (now)[name] : '-')).join('|');
   };
   const look = async () => {
     timer = null;
@@ -157,43 +196,75 @@ export function createTrustWatch({ costs, onChange, delayMs = 1500, setTimer = s
  */
 const NO_FETCHES = Object.freeze({ requests: 0, wheels: [], bytes: 0, waiting: null, failed: [] });
 /**
- * @param {{ programs?: any, read?: any, simulate?: any, submit?: any, permissions?: (...args: any[]) => any, topic?: string, topicFor?: (...args: any[]) => any, onTree?: (...args: any[]) => any, writeFiles?: any, readFile?: any, who?: (...args: any[]) => any, trust?: any, checks?: any, now?: (...args: any[]) => any, list?: any, deviceKey?: any, onError?: (...args: any[]) => any, onContentProgress?: any, signals?: any, rootPidFor?: (...args: any[]) => any, autoCoprocess?: boolean | (() => boolean), leaseMs?: number }} options
+ * @param {object} options
+ * @param {() => Record<string, unknown> | null | undefined} options.programs
+ * @param {(mode: Mode, pid: string) => Promise<{ proc?: KernelProc | null }>} options.read
+ * @param {(mode: Mode, submission: { updates: KernelUpdate[], selectProcess: { topic: string, pid: unknown } } & SubmitOptions) => Promise<Preview>} options.simulate
+ * @param {(mode: Mode, updates: KernelUpdate[], options: SubmitOptions & { attest: true }) => unknown} options.submit
+ * @param {() => Promise<{ compute?: unknown, fork?: unknown } | null | undefined>} [options.permissions]
+ * @param {string} [options.topic]
+ * @param {(mode: Mode, pid: unknown) => string} [options.topicFor]
+ * @param {(mode: Mode, pid: unknown, topic: string) => unknown} [options.onTree]
+ * @param {((mode: Mode, files: { path: string, bytes: Uint8Array, mediaType: string }[]) => unknown) | null} [options.writeFiles]
+ * @param {((mode: Mode, path: string) => Promise<unknown>) | null} [options.readFile]
+ * @param {(mode: Mode) => string | null | undefined | Promise<string | null | undefined>} [options.who]
+ * @param {((mode: Mode, run: RunEvidence) => Promise<{ state: unknown, label: unknown, tone?: unknown, detail?: unknown, signer?: unknown } | null | undefined>) | null} [options.trust]
+ * @param {{ costs: () => unknown, onChecked?: (fn: () => void) => unknown, delayMs?: number } | null} [options.checks]
+ * @param {() => number} [options.now]
+ * @param {((mode: Mode) => Promise<Record<string, Partial<KernelProc>> | null | undefined>) | null} [options.list]
+ * @param {((mode: Mode) => unknown) | null} [options.deviceKey]
+ * @param {(error: unknown, operation: string) => unknown} [options.onError]
+ * @param {((mode: Mode, listener: (read: { ref: string, received: number, total?: number | null, done?: boolean }) => void) => (() => void) | null | undefined) | null} [options.onContentProgress]
+ * @param {PageSignals | null} [options.signals]
+ * @param {(pid: string) => string} [options.rootPidFor]
+ * @param {boolean | (() => boolean)} [options.autoCoprocess]
+ * @param {number} [options.leaseMs]
  */
 export function notebookKernels({ programs, read, simulate, submit, permissions = async () => undefined, topic = 'procs', topicFor = () => topic, onTree = () => {},
   writeFiles = null, readFile = null, who = () => null, trust = null, checks = null, now = () => Date.now(), list = null, deviceKey = null,
   onError = (error, operation) => console.warn(operation, error),
   onContentProgress = null, signals = null, rootPidFor = pid => pid, autoCoprocess = false, leaseMs = 2500 }) {
   // The operations this tab signed: its device ran them.
+  /** @type {Set<unknown>} */
   const signedHere = new Set();
   // Counts the changes of what this browser checked (`kernelFor.trustChanged`): the status it pushes carries
   // it, and a notebook that sees it move asks for the trust badges it holds again
   let trustEpoch = 0;
   // Runs a notebook named whose record had not reached this tab: a notebook's text and its kernel's
   // record come in separate facts, in either order. The badge is asked for again when one arrives.
-  const awaitedRuns = new Map(); // `${mode}:${pid}:${request}` -> { mode, pid, request }
+  /** @type {Map<string, { mode: Mode, pid: string, request: string }>} by `${mode}:${pid}:${request}` */
+  const awaitedRuns = new Map();
   const AWAITED_RUNS_KEPT = 256;
-  const runOf = async (mode, pid, request) => {
-    const runs = (await read(mode, pid))?.proc?.kernelRuns;
+  const runOf = async (/** @type {Mode} */ mode, /** @type {string} */ pid, /** @type {string} */ request) => {
+    const runs = /** @type {{ kernelRuns?: import('@chronolog/wasm-os/kernel-runs').KernelRun[] } | null | undefined} */ ((await read(mode, pid))?.proc)?.kernelRuns;
     return (Array.isArray(runs) ? runs : []).find(item => item?.id === request) ?? null;
   };
   // Active local runs and ephemeral peer runs received over session.signals (Freedoom-style presence).
-  const activeRuns = new Map(); // `${mode}:${pid}` or `${mode}:win:${winId}` -> { by, cell, at, starting }
-  const remoteRuns = new Map(); // pid or `win:${winId}` -> { peerId, by, cell, at, starting }
-  const remoteLeases = new Map(); // pid -> { peerId, by, step, leaseUntil }
-  const watchedSignals = new Map(); // pid -> { address, controller }
-  const watchedWinSignals = new Map(); // winId -> { address, controller }
-  const statusListeners = new Map(); // `${mode}:${pid}` -> Set<fn>
-  const winStatusListeners = new Map(); // `${mode}:${winId}` -> Set<{ fn, pid }>
-  const coprocessors = new Map(); // pid -> { stop, tick, active }
+  /** @type {Map<string, LocalRun>} by `${mode}:${pid}` or `${mode}:win:${winId}` */
+  const activeRuns = new Map();
+  /** @type {Map<string, RemoteRun>} by pid or `win:${winId}` */
+  const remoteRuns = new Map();
+  /** @type {Map<string, { peerId: string, by: string, step: unknown, leaseUntil: number }>} by pid */
+  const remoteLeases = new Map();
+  /** @type {Map<string, { address: string, controller: AbortController }>} by pid */
+  const watchedSignals = new Map();
+  /** @type {Map<string, { address: string, controller: AbortController }>} by window id */
+  const watchedWinSignals = new Map();
+  /** @type {Map<string, Set<StatusListener>>} by `${mode}:${pid}` */
+  const statusListeners = new Map();
+  /** @type {Map<string, Set<{ fn: StatusListener, pid: string | null }>>} by `${mode}:${winId}` */
+  const winStatusListeners = new Map();
+  /** @type {Map<string, { readonly active: boolean, tick: () => unknown, stop: () => void }>} by pid */
+  const coprocessors = new Map();
   const localPeerId = 'peer-' + (globalThis.crypto?.randomUUID?.() ?? String(Math.random())).slice(0, 8);
   const REMOTE_TTL_MS = 30_000;
   const RUN_HEARTBEAT_MS = 8_000;
-  const notebookWindowTopic = winId => {
+  const notebookWindowTopic = (/** @type {unknown} */ winId) => {
     const clean = String(winId ?? '').replace(/[^A-Za-z0-9_.:-]/gu, '_').slice(0, 120);
     return clean ? `notebook/${clean}` : null;
   };
 
-  function backupDelayMs(step) {
+  function backupDelayMs(/** @type {unknown} */ step) {
     let h = 2166136261 >>> 0;
     const s = `${localPeerId}:${step ?? 0}`;
     for (let i = 0; i < s.length; i++) {
@@ -203,8 +274,11 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return 40 + (h % 161);
   }
 
-  function extractLiveStreams(proc) {
-    if (!record(proc)) return { streams: [], activeCell: null };
+  function extractLiveStreams(/** @type {KernelProc | null} */ proc) {
+    /** @type {KernelStream[]} */
+    const streams = [];
+    let activeCell = /** @type {string | null} */ (null);
+    if (!record(proc)) return { streams, activeCell };
     const frames = parseKernelFrames(proc.stdout ?? proc.stdoutDelta);
     let lastTerminal = -1;
     for (let i = frames.length - 1; i >= 0; i--) {
@@ -213,8 +287,6 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         break;
       }
     }
-    const streams = [];
-    let activeCell = null;
     for (const frame of frames.slice(lastTerminal + 1)) {
       if (frame.type !== 'progress' || frame.event !== 'stream') continue;
       if ((frame.name !== 'stdout' && frame.name !== 'stderr') || typeof frame.text !== 'string' || !frame.text) continue;
@@ -226,8 +298,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return { streams, activeCell };
   }
 
-  async function pushStatus(mode, pid) {
+  async function pushStatus(/** @type {Mode} */ mode, /** @type {string} */ pid) {
     const listeners = statusListeners.get(`${mode}:${pid}`);
+    /** @type {{ winId: string, entry: { fn: StatusListener, pid: string | null } }[]} */
     const winEntries = [];
     for (const [key, set] of winStatusListeners) {
       if (!key.startsWith(`${mode}:`)) continue;
@@ -253,7 +326,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     }
   }
 
-  async function pushWindowStatus(mode, winId) {
+  async function pushWindowStatus(/** @type {Mode} */ mode, /** @type {string} */ winId) {
     const set = winStatusListeners.get(`${mode}:${winId}`);
     if (!set || set.size === 0) return;
     for (const entry of [...set]) {
@@ -272,7 +345,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return typeof autoCoprocess === 'function' ? Boolean(autoCoprocess()) : Boolean(autoCoprocess);
   }
 
-  function ensureAutoCoprocessor(pid) {
+  function ensureAutoCoprocessor(/** @type {string} */ pid) {
     if (!mayAutoCoprocess() || !PID.test(pid ?? '') || coprocessors.has(pid)) return;
     let stopped = false;
     let stepping = false;
@@ -280,9 +353,10 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     let pending = false;
     const controller = new AbortController();
     let stepsTaken = 0;
+    /** @type {ReturnType<typeof setTimeout> | null} */
     let timer = null;
     const clear = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
-    const schedule = ms => {
+    const schedule = (/** @type {number} */ ms) => {
       if (stopped) return;
       clear();
       timer = setTimeout(() => { timer = null; void tick(); }, Math.max(0, ms));
@@ -330,7 +404,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         if (next?.status === 'yielded' && !stopped) schedule(0);
         else sendSignal(pid, { status: 'idle', step: next?.step ?? claimedStep, by });
       } catch (error) {
-        if (error?.code === 'kernel:stale' && !stopped) schedule(0);
+        if (/** @type {KernelError | null | undefined} */ (error)?.code === 'kernel:stale' && !stopped) schedule(0);
         else if (!stopped) onError(error, 'Stepping shared kernel');
       } finally {
         stepping = false;
@@ -351,7 +425,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     void tick();
   }
 
-  function watchSignal(pid) {
+  function watchSignal(/** @type {string} */ pid) {
     if (!signals?.available || typeof signals.subscribe !== 'function' || !pid) return;
     const previous = watchedSignals.get(pid);
     let address;
@@ -379,7 +453,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
               by: p.by.slice(0, 64),
               cell: typeof p.cell === 'string' ? p.cell : null,
               starting: p.starting === true,
-              at: Number.isSafeInteger(p.startedAt) ? p.startedAt : now(),
+              at: Number.isSafeInteger(p.startedAt) ? /** @type {number} */ (p.startedAt) : now(),
               seenAt: now(),
             });
           } else if (p.status === 'stepping' && Number.isSafeInteger(p.step)) {
@@ -405,7 +479,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     })();
   }
 
-  function watchWindowSignal(winId) {
+  function watchWindowSignal(/** @type {string} */ winId) {
     if (!signals?.available || typeof signals.subscribe !== 'function' || !winId) return;
     const address = notebookWindowTopic(winId);
     if (!address || watchedWinSignals.get(winId)?.address === address) return;
@@ -425,7 +499,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
               by: p.by.slice(0, 64),
               cell: typeof p.cell === 'string' ? p.cell : null,
               starting: p.starting === true,
-              at: Number.isSafeInteger(p.startedAt) ? p.startedAt : now(),
+              at: Number.isSafeInteger(p.startedAt) ? /** @type {number} */ (p.startedAt) : now(),
               seenAt: now(),
             };
             remoteRuns.set(winKey, info);
@@ -445,8 +519,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     })();
   }
 
-  function sendSignal(pid, payload, { winId = null } = {}) {
+  function sendSignal(/** @type {string | null} */ pid, /** @type {Record<string, unknown>} */ payload, /** @type {{ winId?: string | null }} */ { winId = null } = {}) {
     if (!signals?.available || typeof signals.send !== 'function') return;
+    /** @type {Set<string>} */
     const topics = new Set();
     if (pid) {
       try { topics.add(processTreeTopic(rootPidFor(pid))); } catch (error) { onError(error, 'Sending notebook activity'); }
@@ -463,12 +538,12 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     }
   }
 
-  function currentRunner(mode, pid, winId = null) {
+  function currentRunner(/** @type {Mode} */ mode, /** @type {string | null} */ pid, /** @type {string | null} */ winId = null) {
     const local = (pid ? activeRuns.get(`${mode}:${pid}`) : null) ?? (winId ? activeRuns.get(`${mode}:win:${winId}`) : null);
     if (local) return { by: local.by, cell: local.cell, at: local.at, ...(local.starting ? { starting: true } : {}), mine: true };
     if (mode !== 'shared') return null;
     const keys = [pid, winId ? `win:${winId}` : null].filter(Boolean);
-    for (const key of keys) {
+    for (const key of /** @type {string[]} */ (keys)) {
       const remote = remoteRuns.get(key);
       if (!remote) continue;
       if (now() - (remote.seenAt ?? remote.at) <= REMOTE_TTL_MS) {
@@ -479,11 +554,11 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return null;
   }
 
-  async function liveStatus(mode, pid, winId = null) {
+  async function liveStatus(/** @type {Mode} */ mode, /** @type {string | null} */ pid, /** @type {string | null} */ winId = null) {
     return { ...(await kernelStatus(mode, pid, winId)), trustEpoch };
   }
 
-  async function kernelStatus(mode, pid, winId = null) {
+  async function kernelStatus(/** @type {Mode} */ mode, /** @type {string | null} */ pid, /** @type {string | null} */ winId = null) {
     const proc = pid ? ((await read(mode, pid)).proc ?? null) : null;
     if (mode === 'shared' && pid && (statusListeners.has(`shared:${pid}`) || [...winStatusListeners.values()].some(set => [...set].some(e => e.pid === pid)))) {
       // `read()` may have discovered the warm template's `proc-tree/tpl-*` topic for a forked kernel.
@@ -493,7 +568,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       return { state: 'missing', pid: pid ?? null, step: null, checkpointRoot: null, incarnation: null, ownerKey: null,
         canContinue: false, waitingForOtherOwner: false, waiting: null, running: currentRunner(mode, pid, winId) };
     }
-    const basis = kernelBasis(proc, pid);
+    // A process was read, so it has a pid
+    const found = /** @type {string} */ (pid);
+    const basis = kernelBasis(proc, found);
     const ownerKey = typeof proc.ownerKey === 'string' && proc.ownerKey ? proc.ownerKey : null;
     const myKey = typeof deviceKey === 'function' ? await deviceKey(mode) : null;
     const isEnded = proc.status === 'exited' || proc.status === 'killed';
@@ -507,15 +584,15 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       const lastFetch = parseKernelFrames(proc.stdout ?? proc.stdoutDelta)
         .findLast(frame => frame.type === 'progress' && frame.event === 'fetch' && typeof frame.url === 'string');
       if (lastFetch) {
-        waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? lastFetch.url);
+        waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? /** @type {string} */ (lastFetch.url));
       }
     }
     const { streams, activeCell } = (isYielded || isHttp || isPipe) ? extractLiveStreams(proc) : { streams: [], activeCell: null };
-    const localCoop = mode === 'shared' && coprocessors.get(pid)?.active ? { by: 'this device' } : null;
-    const remoteLease = mode === 'shared' && remoteLeases.get(pid);
+    const localCoop = mode === 'shared' && coprocessors.get(found)?.active ? { by: 'this device' } : null;
+    const remoteLease = mode === 'shared' && remoteLeases.get(found);
     const activeRemoteCoop = remoteLease && remoteLease.step === basis?.step && now() < remoteLease.leaseUntil
       ? { by: remoteLease.by } : null;
-    if (mode === 'shared' && isYielded && statusListeners.has('shared:' + pid)) ensureAutoCoprocessor(pid);
+    if (mode === 'shared' && isYielded && statusListeners.has('shared:' + pid)) ensureAutoCoprocessor(found);
     return {
       state, pid: basis?.pid ?? pid, step: basis?.step ?? null, checkpointRoot: basis?.checkpointRoot ?? null,
       incarnation: basis?.incarnation ?? null, ownerKey, canContinue: isYielded && !kernelPending(proc), waitingForOtherOwner, waiting,
@@ -525,7 +602,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     };
   }
 
-  const waitForProcessCatchup = async (mode, expected, signal) => {
+  const waitForProcessCatchup = async (/** @type {Mode} */ mode, /** @type {{ pid: string, step?: number | null, incarnation?: number | null, checkpointRoot?: string | null }} */ expected, /** @type {AbortSignal | null} */ signal) => {
     if (mode !== 'shared' || !expected?.pid) return null;
     let proc = (await read(mode, expected.pid)).proc ?? null;
     if (sameKernelState(kernelBasis(proc, expected.pid), expected)) return proc;
@@ -535,7 +612,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     const wantStep = Number(expected.step ?? 0);
     const deadline = now() + 5000;
     while (!signal?.aborted && (!proc || (proc.step ?? 0) < wantStep) && now() < deadline) {
-      await new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
+      await new Promise(/** @param {(value?: undefined) => void} resolve */ resolve => {
         const timer = setTimeout(resolve, 150);
         signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
       });
@@ -546,7 +623,8 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return proc;
   };
 
-  function transport(mode, runs = null, onProgress = null, template = null) {
+  /** @returns {Required<KernelTransport>} */
+  function transport(/** @type {Mode} */ mode, /** @type {SignedRun[] | null} */ runs = null, /** @type {OnKernelProgress | null} */ onProgress = null, /** @type {Template | null} */ template = null) {
     return {
       async get(pid) { return (await read(mode, pid)).proc ?? null; },
       async apply(updates, { check, expected = null, signal = null }) {
@@ -584,10 +662,10 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         // and an aborted preview or write leaves nothing behind.
         const abortable = signal ? { signal } : {};
         let preview = await simulate(mode, { updates: all, selectProcess, ...options, ...abortable });
-        const refused = result => result?.outcomes?.length !== all.length || result.outcomes.find(item => item?.outcome !== 'accepted');
-        const throwRefused = result => {
+        const refused = (/** @type {Preview} */ result) => result?.outcomes?.length !== all.length || result.outcomes.find(item => item?.outcome !== 'accepted');
+        const throwRefused = (/** @type {Preview} */ result) => {
           const rejected = result?.outcomes?.find(item => item?.outcome !== 'accepted' &&
-            !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes(item?.reason ?? item?.rejectionCode))
+            !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes(/** @type {string} */ (item?.reason ?? item?.rejectionCode)))
             ?? result?.outcomes?.find(item => item?.outcome !== 'accepted');
           const rawReason = String(rejected?.reason ?? rejected?.rejectionCode ?? 'The kernel operation was refused.');
           const friendly = friendlyError(rawReason);
@@ -596,7 +674,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           const forkItselfRefused = Boolean(
             template && args.pid === template.pid && updates[0].command === 'fork' &&
             forkOutcome?.outcome !== 'accepted' &&
-            !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes(forkOutcome?.reason ?? forkOutcome?.rejectionCode)
+            !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes(/** @type {string} */ (forkOutcome?.reason ?? forkOutcome?.rejectionCode))
           );
           throw refusal('kernel:refused', message, {
             reason: rawReason,
@@ -605,32 +683,34 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         };
         if (refused(preview)) throwRefused(preview);
         // A cell that wrote files under /mnt publishes them in the same operation.
-        if (preview.states?.[topic]?.driveOutput?.commands?.length) {
+        // `refused` passed the preview, so there is one
+        if (/** @type {NonNullable<Preview>} */ (preview).states?.[topic]?.driveOutput?.commands?.length) {
           all = [...positioned, { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }];
           preview = await simulate(mode, { updates: all, selectProcess, ...options, ...abortable });
           if (refused(preview)) throwRefused(preview);
         }
-        const procs = preview.states?.[topic]?.procs ?? {};
+        const procs = preview?.states?.[topic]?.procs ?? {};
         check(procs);
         // Interrupt: nothing was signed, so the kernel keeps its last checkpoint.
         if (signal?.aborted) throw interrupted();
         try {
           await submit(mode, all, { ...options, attest: true, ...abortable });
-        } catch (error) {
-          if (signal?.aborted && (error === signal.reason || error?.name === 'AbortError')) throw interrupted();
-          if (error instanceof Error && Object.isExtensible(error)) {
-            const tagged = /** @type {Error & { operationId?: any, phase?: string }} */ (error);
+        } catch (cause) {
+          const error = /** @type {Partial<KernelError> | null | undefined} */ (cause);
+          if (signal?.aborted && (cause === signal.reason || error?.name === 'AbortError')) throw interrupted();
+          if (cause instanceof Error && Object.isExtensible(cause)) {
+            const tagged = /** @type {Error & { operationId?: unknown, phase?: string }} */ (cause);
             tagged.operationId ??= options.operationId;
             tagged.phase ??= 'submit';
           }
           // A lost acknowledgement can also leave a newer head. Only a
           // definitive ordering refusal establishes that this input lost.
-          if (!['proc:input_moved', 'ASSUMPTION_FAILED'].includes(error?.code) &&
-              !['proc:input_moved', 'ASSUMPTION_FAILED'].includes(error?.reason)) throw error;
+          if (!['proc:input_moved', 'ASSUMPTION_FAILED'].includes(/** @type {string} */ (error?.code)) &&
+              !['proc:input_moved', 'ASSUMPTION_FAILED'].includes(/** @type {string} */ (error?.reason))) throw cause;
           // The log refused the run's position: another run was accepted in between.
           const now = expected ? kernelBasis((await read(mode, expected.pid)).proc, expected.pid) : null;
           if (expected && !sameKernelState(now, expected)) throw refusal('kernel:stale', 'Another run was accepted first.', { head: now });
-          throw error;
+          throw cause;
         }
         runs?.push({ operationId: options.operationId, at: options.authorTimeMs });
         signedHere.add(options.operationId);
@@ -644,21 +724,22 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       // device delivers it, and that step finishes the cell. If another peer owns the kernel,
       // notify the UI immediately so the user can fork onto their own kernel if the owner is offline.
       async settled(pid, { signal = null, onStep = null, fromStep = null } = {}) {
-        let seen = fromStep;
+        let seen = /** @type {number | null | undefined} */ (fromStep);
         let warnedOtherOwner = false;
         const myKey = typeof deviceKey === 'function' ? await deviceKey(mode) : null;
         for (;;) {
           const proc = (await read(mode, pid)).proc ?? null;
-          if (proc?.step !== seen) { seen = proc?.step; onStep?.(proc); }
+          if (proc?.step !== seen) { seen = proc?.step; onStep?.(/** @type {KernelProc} the session reads a gone process as no progress */ (proc)); }
           if (!warnedOtherOwner && waitingForHttp(proc) && typeof myKey === 'string' && myKey &&
               typeof proc?.ownerKey === 'string' && proc.ownerKey && proc.ownerKey !== myKey) {
             warnedOtherOwner = true;
             const lastFetch = parseKernelFrames(proc.stdout ?? proc.stdoutDelta)
               .findLast(frame => frame.type === 'progress' && frame.event === 'fetch' && typeof frame.url === 'string');
             const waiting = lastFetch
-              ? decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? lastFetch.url)
+              ? decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? /** @type {string} */ (lastFetch.url))
               : null;
-            onProgress?.({ requests: waiting ? 1 : 0, wheels: [], bytes: 0, waiting, failed: [], waitingForOtherOwner: true });
+            const stuck = { requests: waiting ? 1 : 0, wheels: [], bytes: 0, waiting, failed: [], waitingForOtherOwner: true };
+            onProgress?.(stuck);
           }
           // Waiting for the owner's HTTP receipt or for its processes, which this device's scheduler steps.
           if (!kernelPending(proc)) return proc;
@@ -670,7 +751,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   }
 
   // Plots go to the shared drive as files named by their sha256; the notebook keeps a reference.
-  async function stored(mode, reply) {
+  async function stored(/** @type {Mode} */ mode, /** @type {KernelReply} */ reply) {
     // A private window has no shared drive to put them on: its outputs stay in its notebook.
     if (mode !== 'shared' || typeof writeFiles !== 'function') return reply;
     const { outputs, files } = await externalizeOutputs(reply.outputs);
@@ -682,22 +763,23 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   // The kernel forks this tab made to compare a cell "as of" an earlier time, by window and cell.
   // Each is ended (SIGKILL) when its comparison closes, when the cell is compared again, and when
   // the window closes, so none runs on unseen.
+  /** @type {Map<string, Map<string, string>>} by `${mode}:${window}`: each compared cell's fork */
   const comparisons = new Map();
-  const comparisonsOf = (mode, win) => {
+  const comparisonsOf = (/** @type {Mode} */ mode, /** @type {DesktopWindow} */ win) => {
     const key = mode + ':' + win.id;
     if (!comparisons.has(key)) comparisons.set(key, new Map());
-    return comparisons.get(key);
+    return /** @type {Map<string, string>} set above */ (comparisons.get(key));
   };
   // A comparison's fork runs in a window of its own; the prefix keeps its pids apart from the
   // window's kernels however long the window id is.
-  const asOfWindow = win => `asof-${win.id}`;
+  const asOfWindow = (/** @type {DesktopWindow} */ win) => `asof-${win.id}`;
 
   /**
    * The comparison forks a closed tab or a crash left running: processes this device forked
    * (`parentPid` and `ownerKey`, as the process tree recorded the fork) whose pid is in this
    * window's comparison namespace and that no comparison open in this tab owns.
    */
-  async function leftComparisons(mode, win) {
+  async function leftComparisons(/** @type {Mode} */ mode, /** @type {DesktopWindow} */ win) {
     if (typeof list !== 'function' || typeof deviceKey !== 'function') return [];
     const key = await deviceKey(mode);
     if (typeof key !== 'string' || !key) return [];
@@ -705,16 +787,17 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     const open = new Set(comparisonsOf(mode, win).values());
     return Object.values((await list(mode)) ?? {}).filter(proc => record(proc) && typeof proc.pid === 'string' &&
       typeof proc.parentPid === 'string' && proc.ownerKey === key && proc.pid.startsWith(prefix) &&
-      !['exited', 'killed'].includes(proc.status) && !open.has(proc.pid)).map(proc => proc.pid);
+      !['exited', 'killed'].includes(/** @type {string} */ (proc.status)) && !open.has(proc.pid)).map(proc => /** @type {string} filtered on it */ (proc.pid));
   }
 
-  async function endComparison(mode, win, cell) {
+  /** The descriptor of the machine's kernel program, when it has one. */
+  const kernelDescriptor = () => /** @type {{ descriptorRef?: string } | null | undefined} */ (programs()?.[KERNEL_PROGRAM])?.descriptorRef;
+  async function endComparison(/** @type {Mode} */ mode, /** @type {DesktopWindow} */ win, /** @type {string} */ cell) {
     const open = comparisonsOf(mode, win);
     const pid = open.get(cell);
     if (!pid) return false;
-    const program = programs()?.[KERNEL_PROGRAM];
     const ended = await createKernelSession({ transport: transport(mode), window: asOfWindow(win),
-      descriptorRef: program?.descriptorRef ?? null, topic }).end(pid);
+      descriptorRef: kernelDescriptor() ?? null, topic }).end(pid);
     open.delete(cell);
     return ended;
   }
@@ -722,34 +805,37 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   // While a cell runs, what this device downloads for it (the Python image and packages a cold
   // kernel start reads) shows as bytes so far, out of a total only when every read declared one.
   // It stops listening once those reads are done, or when the cell ends.
-  function watchDownloads(mode, report) {
+  function watchDownloads(/** @type {Mode} */ mode, /** @type {OnProgress | null} */ report) {
     if (typeof onContentProgress !== 'function' || typeof report !== 'function') return { report, stop() {} };
     const tally = downloadProgress();
+    /** @type {Set<string>} */
     const reading = new Set();
-    let fetches = NO_FETCHES, download = null, off = null, stopped = false;
+    let fetches = /** @type {Parameters<OnProgress>[0]} */ (NO_FETCHES), stopped = false;
+    let download = /** @type {{ received: number, total: number | null, fraction: number | null, text: string } | null} */ (null);
+    let off = /** @type {(() => void) | null | undefined} */ (null);
     const emit = () => report({ ...fetches, ...(download && { download }) });
     const stop = () => { if (!stopped) { stopped = true; off?.(); } };
     off = onContentProgress(mode, ({ ref, received, total, done }) => {
       if (stopped) return;
-      const now = tally.update(ref, received, total);
+      const now = tally.update(ref, received, /** @type {number} an unknown total is told apart inside */ (total));
       if (done) reading.delete(ref); else reading.add(ref);
       download = reading.size ? { received: now.received, total: now.total, fraction: now.fraction, text: now.text } : null;
       emit();
       if (!reading.size) stop();
     });
     if (stopped) off?.();
-    return { report: value => { fetches = value; emit(); }, stop };
+    return { report: (/** @type {Parameters<OnProgress>[0]} */ value) => { fetches = value; emit(); }, stop };
   }
 
-  function templatePidForKernel(descriptorRef) {
+  function templatePidForKernel(/** @type {unknown} */ descriptorRef) {
     if (typeof descriptorRef !== 'string' || !descriptorRef.startsWith('cas:sha256-')) return null;
     return `tpl-python-kernel-${descriptorRef.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
   }
 
   // A shared kernel template is forked only when an administrator booted it as a template with the
   // kernel's own argv, env and cwd (the process tree marks it `sharedTemplate`).
-  const kernelBoot = kernelUpdates.spawn({ pid: 'tpl-python-kernel', descriptorRef: 'cas:sha256-' })[0].input.arguments;
-  function isCleanTemplateProc(proc, descriptorRef) {
+  const kernelBoot = /** @type {{ argv: string[], env: Record<string, string>, cwd: string }} a spawn names all three */ (/** @type {unknown} */ (kernelUpdates.spawn({ pid: 'tpl-python-kernel', descriptorRef: 'cas:sha256-' })[0].input.arguments));
+  function isCleanTemplateProc(/** @type {KernelProc | null | undefined} */ proc, /** @type {string} */ descriptorRef) {
     return isCleanTemplateProcess(proc, {
       descriptorRef,
       readyCheck: p => isCleanKernelTemplate(p, descriptorRef),
@@ -757,12 +843,15 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     });
   }
 
-  async function warmSharedTemplate(mode) {
-    const program = programs()?.[KERNEL_PROGRAM];
-    if (typeof program?.descriptorRef !== 'string') {
+  /** @returns {Promise<{ pid: string, step: number | null, checkpointRoot: string | null, reused: boolean, skipped?: string }>} */
+  async function warmSharedTemplate(/** @type {Mode} */ mode) {
+    const descriptorRef = kernelDescriptor();
+    if (typeof descriptorRef !== 'string') {
       throw refusal('kernel:no_program', 'This Desktop has no CPython kernel program yet.');
     }
-    const tplPid = templatePidForKernel(program.descriptorRef);
+    const program = { descriptorRef };
+    // A `cas:sha256-` reference names a template pid; anything else is no kernel program
+    const tplPid = /** @type {string} */ (templatePidForKernel(program.descriptorRef));
     const existing = (await read(mode, tplPid)).proc ?? null;
     if (isCleanTemplateProc(existing, program.descriptorRef)) {
       return { pid: tplPid, step: existing.step ?? null, checkpointRoot: existing.checkpointRoot ?? null, reused: true };
@@ -775,7 +864,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       ? { ...granted, deliver: 'admins', signal: 'admins' }
       : { compute: 'writers', deliver: 'admins', signal: 'admins', fork: 'writers' };
     const tx = transport(mode);
-    const check = procs => {
+    const check = (/** @type {KernelProcs} */ procs) => {
       const proc = procs[tplPid];
       if (isCleanTemplateProc(proc, program.descriptorRef) || proc?.status === 'yielded') return;
       const detail = String(proc?.stderr ?? '').trim().split('\n').at(-1);
@@ -786,7 +875,8 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       spawned = await tx.apply(kernelUpdates.spawn({
         topic, pid: tplPid, descriptorRef: program.descriptorRef, permissions: tplPerms,
       }), { check });
-    } catch (error) {
+    } catch (cause) {
+      const error = /** @type {Partial<KernelError> | null | undefined} */ (cause);
       // Only an administrator boots a shared template: for anyone else there is none to warm, and
       // their notebooks start the kernel cold, as the SDK's pool and kernel session do.
       if (error?.reason === 'proc:template_admin_required') {
@@ -800,7 +890,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         }
         return { pid: tplPid, step: raced?.step ?? null, checkpointRoot: raced?.checkpointRoot ?? null, reused: false, skipped: 'raced' };
       }
-      throw error;
+      throw cause;
     }
     let proc = spawned?.[tplPid] ?? (await tx.get(tplPid));
     for (let q = 1; !isCleanTemplateProc(proc, program.descriptorRef) && q < KERNEL_LIMITS.startQuanta; q++) {
@@ -814,23 +904,25 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return { pid: tplPid, step: proc?.step ?? null, checkpointRoot: proc?.checkpointRoot ?? null, reused: false };
   }
 
-  function kernelFor(win, mode = win.isLocal ? 'private' : 'shared') {
+  function kernelFor(/** @type {DesktopWindow} */ win, /** @type {Mode} */ mode = win.isLocal ? 'private' : 'shared') {
     const handle = runRequest(win, mode);
-    return async (raw, { signal = null, progress = null } = {}) => {
+    return async (/** @type {unknown} */ raw, /** @type {{ signal?: AbortSignal | null, progress?: OnProgress | null }} */ { signal = null, progress = null } = {}) => {
       const request = kernelRequest(raw);
       if (request.op !== 'execute' && request.op !== 'execute-as-of') return handle(request, { signal, progress });
       const loading = watchDownloads(mode, progress);
       try { return await handle(request, { signal, progress: loading.report }); } finally { loading.stop(); }
     };
   }
-  kernelFor.subscribeStatus = (mode, target, listener) => {
+  kernelFor.subscribeStatus = (/** @type {Mode} */ mode, /** @type {string | { pid?: unknown, winId?: unknown } | null | undefined} */ target, /** @type {StatusListener} */ listener) => {
     if (typeof listener !== 'function') return () => {};
     const pid = typeof target === 'string' ? target : (typeof target?.pid === 'string' ? target.pid : null);
     const winId = typeof target === 'object' && target && typeof target.winId === 'string' && target.winId ? target.winId : null;
-    const hasPid = Boolean(pid && PID.test(pid));
+    const validPid = pid && PID.test(pid) ? pid : null, hasPid = validPid !== null;
     if (!hasPid && !winId) return () => {};
+    /** @type {(() => void)[]} */
     const cleanups = [];
-    if (hasPid) {
+    if (validPid !== null) {
+      const pid = validPid;
       const key = `${mode}:${pid}`;
       let set = statusListeners.get(key);
       if (!set) statusListeners.set(key, set = new Set());
@@ -858,7 +950,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       const wKey = `${mode}:${winId}`;
       let wSet = winStatusListeners.get(wKey);
       if (!wSet) winStatusListeners.set(wKey, wSet = new Set());
-      const entry = { fn: listener, pid: hasPid ? pid : null };
+      const entry = { fn: listener, pid: validPid };
       wSet.add(entry);
       if (mode === 'shared') watchWindowSignal(winId);
       cleanups.push(() => {
@@ -874,17 +966,17 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       });
     }
     if (winId) void pushWindowStatus(mode, winId);
-    else if (hasPid) void pushStatus(mode, pid);
+    else if (validPid !== null) void pushStatus(mode, validPid);
     return () => { for (const fn of cleanups) fn(); };
   };
-  kernelFor.notifyProcessChange = (pid = null) => {
+  kernelFor.notifyProcessChange = (/** @type {string | null} */ pid = null) => {
     // The log changed: what this browser checked may have too (looked at once it is quiet)
     trustWatch?.poke();
     if (awaitedRuns.size > 0) void lookForAwaitedRuns(pid).catch(error => onError(error, 'Reading a cell run'));
     const pushedPids = new Set();
     for (const key of statusListeners.keys()) {
       const idx = key.indexOf(':');
-      const mode = key.slice(0, idx);
+      const mode = /** @type {Mode} */ (key.slice(0, idx));
       const targetPid = key.slice(idx + 1);
       if (pid && targetPid !== pid) continue;
       if (mode === 'shared') {
@@ -896,7 +988,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     }
     for (const [wKey, set] of winStatusListeners) {
       const idx = wKey.indexOf(':');
-      const mode = wKey.slice(0, idx);
+      const mode = /** @type {Mode} */ (wKey.slice(0, idx));
       const winId = wKey.slice(idx + 1);
       if (pid && ![...set].some(e => e.pid === pid)) continue;
       if ([...set].some(e => e.pid && pushedPids.has(`${mode}:${e.pid}`))) continue;
@@ -911,16 +1003,17 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     trustEpoch++;
     kernelFor.notifyProcessChange();
   };
-  async function lookForAwaitedRuns(pid) {
+  async function lookForAwaitedRuns(/** @type {string | null} */ pid) {
     const found = await Promise.all([...awaitedRuns].filter(([, wait]) => !pid || wait.pid === pid).map(async ([key, wait]) =>
       (await runOf(wait.mode, wait.pid, wait.request)) !== null && awaitedRuns.delete(key)));
     if (found.includes(true)) kernelFor.trustChanged();
   }
   const trustWatch = checks ? createTrustWatch({ costs: checks.costs, onChange: () => kernelFor.trustChanged(), delayMs: checks.delayMs }) : null;
   checks?.onChecked?.(() => trustWatch?.checked());
+  /** @type {Map<string, ReturnType<typeof warmSharedTemplate>>} */
   const warming = new Map();
-  kernelFor.warmTemplate = (mode = 'shared') => {
-    const key = mode + ':' + programs()?.[KERNEL_PROGRAM]?.descriptorRef;
+  kernelFor.warmTemplate = (/** @type {Mode} */ mode = 'shared') => {
+    const key = mode + ':' + kernelDescriptor();
     if (!warming.has(key)) {
       warming.set(key, warmSharedTemplate(mode).finally(() => warming.delete(key)));
     }
@@ -929,8 +1022,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   kernelFor.templatePidFor = templatePidForKernel;
   return kernelFor;
 
-  function runRequest(win, mode) {
-    return async (request, { signal = null, progress = null } = {}) => {
+  function runRequest(/** @type {DesktopWindow} */ win, /** @type {Mode} */ mode) {
+    /** @returns {Promise<unknown>} what the notebook is answered, by the request's op */
+    return async (/** @type {KernelRequest} */ request, /** @type {{ signal?: AbortSignal | null, progress?: OnProgress | null }} */ { signal = null, progress = null } = {}) => {
       if (request.op === 'warm-template') {
         return kernelFor.warmTemplate(mode);
       }
@@ -938,7 +1032,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       if (request.op === 'sweep-comparisons') {
         const pids = await leftComparisons(mode, win);
         const session = createKernelSession({ transport: transport(mode), window: asOfWindow(win),
-          descriptorRef: programs()?.[KERNEL_PROGRAM]?.descriptorRef ?? null, topic });
+          descriptorRef: kernelDescriptor() ?? null, topic });
         let ended = 0;
         for (const pid of pids) if (await session.end(pid)) ended++;
         return { ended };
@@ -956,7 +1050,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         if (!bytes) throw refusal('kernel:no_output', 'The plot is not on the shared drive (it may have been deleted).');
         return { value: await outputValue(request.mime, request.ref, bytes) };
       }
-      const badge = async run => {
+      const badge = async (/** @type {RunEvidence} */ run) => {
         const answer = typeof trust === 'function' ? await trust(mode, run) : null;
         if (!answer) return run.mine ? { state: 'ran-here', label: 'Ran here' } : { state: 'unknown', label: 'Not checked here' };
         return { state: String(answer.state), label: String(answer.label),
@@ -971,7 +1065,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           const key = `${mode}:${request.pid}:${request.request}`;
           awaitedRuns.delete(key);
           awaitedRuns.set(key, { mode, pid: request.pid, request: request.request });
-          if (awaitedRuns.size > AWAITED_RUNS_KEPT) awaitedRuns.delete(awaitedRuns.keys().next().value);
+          if (awaitedRuns.size > AWAITED_RUNS_KEPT) awaitedRuns.delete(/** @type {string} not empty */ (awaitedRuns.keys().next().value));
           // It may have arrived between the read and the wait for it
           run = await runOf(mode, request.pid, request.request);
           if (run) awaitedRuns.delete(key);
@@ -988,13 +1082,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         return liveStatus(mode, request.pid, win?.id ?? null);
       }
       if (request.op === 'continue') {
+        /** @type {SignedRun[]} */
         const runs = [];
         const tx = transport(mode, runs, progress);
         const session = createKernelSession({
-          transport: tx, window: win.id, descriptorRef: programs()?.[KERNEL_PROGRAM]?.descriptorRef ?? null, topic,
+          transport: tx, window: win.id, descriptorRef: kernelDescriptor() ?? null, topic,
         });
         const result = await session.continueRun({
-          pid: request.pid, requestId: request.requestId ?? null, cell: request.cell ?? '',
+          pid: request.pid, requestId: request.requestId, cell: request.cell ?? '',
           maxQuanta: request.maxQuanta, signal, onProgress: progress,
         });
         const ran = runs.at(-1);
@@ -1013,10 +1108,13 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           ...(trustOut && { trust: trustOut }),
         };
       }
-      const { cell, source, intent, named, maxQuanta, stream } = request;
-      const program = programs()?.[KERNEL_PROGRAM];
-      if (typeof program?.descriptorRef !== 'string')
+      // Only the two execute ops are left; `execute-as-of` has no intent, budget or stream
+      const { cell, source, intent, named, maxQuanta, stream } = /** @type {Partial<Extract<KernelRequest, { op: 'execute' }>> & { cell: string, source: string, named: KernelName | null }} */ (request);
+      const descriptorRef = kernelDescriptor();
+      if (typeof descriptorRef !== 'string')
         throw refusal('kernel:no_program', 'This Desktop has no CPython kernel program yet.');
+      const program = { descriptorRef };
+      /** @type {SignedRun[]} */
       const runs = [];
       const granted = mode === 'shared' ? await permissions() : undefined;
       const effectivePermissions = mode === 'private'
@@ -1035,10 +1133,10 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       const warmKey = mode + ':' + program.descriptorRef;
       if (template && warming.has(warmKey)) {
         progress?.({ stage: 'warming', message: 'Starting shared Python kernel…' });
-        const pendingWarm = warming.get(warmKey);
+        const pendingWarm = /** @type {NonNullable<ReturnType<typeof warming.get>>} `has` answered above */ (warming.get(warmKey));
         if (signal) {
           if (signal.aborted) throw interrupted();
-          await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+          await new Promise(/** @param {(value?: undefined) => void} resolve */ (resolve, reject) => {
             const onAbort = () => reject(interrupted());
             signal.addEventListener('abort', onAbort, { once: true });
             pendingWarm.then(
@@ -1052,7 +1150,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       } else if (request.op === 'execute') {
         progress?.({ stage: named ? 'running' : 'starting', message: named ? 'Running cell…' : 'Starting Python kernel…' });
       }
-      const session = (window, newId) => createKernelSession({
+      const session = (/** @type {string} */ window, /** @type {(() => string) | undefined} */ newId = undefined) => createKernelSession({
         transport: transport(mode, runs, progress, template), window, descriptorRef: program.descriptorRef, topic,
         permissions: effectivePermissions,
         ...(template && { templatePid: template.pid }),
@@ -1062,12 +1160,13 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       if (request.op === 'execute-as-of') {
         // A fork of the kernel as it was then, in a window of its own: the present kernel and
         // the notebook's record stay as they are.
-        const head = (await read(mode, named.pid)).proc ?? null;
-        const point = kernelPointAt(head, now() - request.minutesAgo * 60_000, named.pid);
+        const then = /** @type {KernelName} this op names one */ (named);
+        const head = (await read(mode, then.pid)).proc ?? null;
+        const point = kernelPointAt(head, now() - request.minutesAgo * 60_000, then.pid);
         if (!point) {
           const first = head?.stepHistory?.[0]?.timeMs;
           throw refusal('kernel:no_point', 'The kernel kept no state from that long ago' +
-            (Number.isFinite(first) ? `; its earliest kept state is from ${new Date(first).toLocaleTimeString()}.` : '.'));
+            (Number.isFinite(first) ? `; its earliest kept state is from ${new Date(/** @type {number} */ (first)).toLocaleTimeString()}.` : '.'));
         }
         // Comparing the cell again replaces its comparison: the earlier fork ends first.
         await endComparison(mode, win, cell);
@@ -1075,12 +1174,13 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         const id = globalThis.crypto.randomUUID();
         comparisonsOf(mode, win).set(cell, kernelPid(asOfWindow(win), id));
         const result = await session(asOfWindow(win), () => id).execute({
-          named: { ...named, ...point }, cell, source, intent: 'restore', signal, onProgress: progress,
+          named: { ...then, ...point }, cell, source, intent: 'restore', signal, onProgress: progress,
         }).catch(async error => {
           await endComparison(mode, win, cell).catch(cleanup => onError(cleanup, 'Closing comparison kernel'));
           throw error;
         });
-        return { reply: await stored(mode, result.reply), kernel: result.kernel, point: { step: point.step, timeMs: point.timeMs } };
+        // Only a run that yields after its first quantum answers without a reply, and none asks to here
+        return { reply: await stored(mode, /** @type {KernelReply} */ (result.reply)), kernel: result.kernel, point: { step: point.step, timeMs: point.timeMs } };
       }
       const pidKey = named?.pid ?? null;
       const winId = typeof win?.id === 'string' && win.id ? win.id : null;
@@ -1123,7 +1223,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       // This tab signed the run and the cell shows its reply as stored here: it ran here and matches.
       // Others read the run's record (the trust request).
       const [replyOut, trustOut] = await Promise.all([
-        stored(mode, result.reply),
+        stored(mode, /** @type {KernelReply} no run here yields after its first quantum */ (result.reply)),
         run ? badge({ signerKey: null, factId: null, mine: true, output: 'matches' }).catch(() => null) : Promise.resolve(null),
       ]);
       return {

@@ -7,6 +7,7 @@ import { StarterObserver, verifyBrowserPublication, verifyPublicationLineage, br
 import { loadObserverConfig, publicationAddress } from '../agent-acceptance/observer-data.mjs';
 import { Evidence } from '../agent-acceptance/evidence.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // The observer's native proof verifies a page log's exported history (`exportHistory`, `verifyLogHistory`):
 // the agent's signed write and the sequencer's statement that settled it, against the pinned genesis.
@@ -43,7 +44,7 @@ async function fixture(t, { native = true, settle = true } = {}) {
   const applicationId = log.genesis.logId, opId = written.factId;
   const state = {
     applicationId, opId, operationId, author: root.publicKey, authorTimestampMs: String(written.fact.authorTime), stored: true, pending: null,
-    materialized: { opId, revision, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }, retained: [], finalized: false, excluded: false,
+    materialized: { opId, revision, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }, finalized: false, excluded: false,
   };
   const rows = [{ operationId, author: root.publicKey, text: 'Observer marker' }];
   const event = { id: opId + ':0', opId, operationId, author: root.publicKey, authorTimestampMs: '123', topic: 'note', payload: { text: 'Observer marker' } };
@@ -120,7 +121,7 @@ async function fixture(t, { native = true, settle = true } = {}) {
     },
   });
   const owner = { page, actions: [] };
-  const observer = new StarterObserver({ ...request, runDirectory, configPath, owner, native: async (_config, options) => sessionMeasurement(session, loaded, p, options), packages });
+  const observer = new StarterObserver({ ...request, runDirectory, configPath, owner: fake(owner), native: async (_config, options) => sessionMeasurement(session, loaded, p, options), packages });
   const browserState = clone(state); browserState.author = browserSigner.publicKey;
   browserLocal = {
     applicationId, deviceId: browserSigner.publicKey, revision,
@@ -164,7 +165,7 @@ test('measurement uses get/inspect, coherent top-level applicationId and indepen
   assert.equal(p.computeFactId(p.decodeSignedFact(Buffer.from(measured.operation.fact.record, 'hex'))), f.state.opId);
   assert.equal(measured.operation.state.stored, true);
   assert.equal(measured.operation.state.finalized, false);
-  assert.deepEqual(measured.operation.state.retained, []);
+ 
   assert.equal(JSON.stringify(measured).includes('privateKey'), false);
   assert.equal(JSON.stringify(measured).includes('signingSeed'), false);
   f.session.query = async () => ({ applicationId: '00'.repeat(32), revision, value: [] });
@@ -182,7 +183,7 @@ test('coherent event evidence binds stable proposal, author and operation, relea
   const f = await fixture(t); f.loaded.query.operationId = null;
   const measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.opId, author: f.root.publicKey });
   assert.equal(measured.events[0].opId, f.state.opId); assert.equal(f.stats.releases, 1);
-  f.session.readView = /** @type {any} */ (async () => ({ applicationId: f.state.applicationId, revision: { ...revision, digest: 'changed' }, release: () => { f.stats.releases++; } }));
+  f.session.readView = fake(async () => ({ applicationId: f.state.applicationId, revision: { ...revision, digest: 'changed' }, release: () => { f.stats.releases++; } }));
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey }), /coherent-query-event-view/);
   assert.equal(f.stats.releases, 2);
 });
@@ -200,7 +201,7 @@ test('round trip requires a verified signed operation fact and coherent domain r
 test('lost response checkpoint preserves proposal, timestamp and exact signed-fact witness on retry', async t => {
   const f = await fixture(t), measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   const actions = [];
-  /** @type {any} */ (f.observer).native = async (_config, options) => { actions.push(options); return { ...clone(measured), waiterInterrupted: options.action === 'submit-lost' }; };
+  (f.observer).native = async (_config, options) => { actions.push(options); return { ...clone(measured), waiterInterrupted: options.action === 'submit-lost' }; };
   assert.equal((await f.observer.observe({ check: 'lost-command-response', options: { action: 'retry' } })).status, 'blocked');
   assert.equal((await f.observer.observe({ check: 'lost-command-response', options: { action: 'submit-lost' } })).status, 'blocked');
   const passed = await f.observer.observe({ check: 'lost-command-response', options: { action: 'retry' } });
@@ -208,7 +209,7 @@ test('lost response checkpoint preserves proposal, timestamp and exact signed-fa
   assert.equal(passed.evidence.opId, passed.evidence.retryOpId); assert.equal(passed.evidence.proofHash, passed.evidence.retryProofHash);
   assert.equal(actions.at(-1).expectedOpId, f.state.opId);
   new Evidence(f.directory, {}).observation(passed, 'unit-observer');
-  /** @type {any} */ (f.observer).native = async () => ({ ...clone(measured), operation: { ...clone(measured.operation), proofHash: '00'.repeat(32) } });
+  (f.observer).native = async () => ({ ...clone(measured), operation: { ...clone(measured.operation), proofHash: '00'.repeat(32) } });
   assert.equal((await f.observer.observe({ check: 'lost-command-response', options: { action: 'retry' } })).status, 'failed');
 });
 
@@ -348,10 +349,10 @@ test('the proof hash is the signed fact: unchanged once the service settles the 
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /signed-operation-fact/);
 });
 
-test('the log\'s signed entry, not a peer retention record, makes the write durable, independently of finality', async t => {
+test('the log\'s signed entry makes the write durable, independently of finality', async t => {
   const f = await fixture(t), options = { operationId: f.state.operationId, author: f.root.publicKey };
   const measured = await sessionMeasurement(f.session, f.loaded, p, options);
-  assert.equal(measured.operation.state.finalized, false); assert.deepEqual(measured.operation.state.retained, []);
+  assert.equal(measured.operation.state.finalized, false);
   assert.equal(measured.operation.settlement.domain, 'notes'); assert.match(measured.operation.settlement.entryId, /^[0-9a-f]{64}$/u);
   const forge = change => { f.session.exportHistory = async request => { const history = await f.log.session.exportHistory(request); change(history); return history; }; };
   // The entry the log holds is signed by its author: a changed signature is no entry of this log
@@ -380,7 +381,7 @@ test('browser callback actually consumes the installed backend and releases one 
   f.page.evaluate = async (fn, args) => {
     if (!args?.applicationId) return evaluate(fn, args);
     const previous = globalThis.window;
-    globalThis.window = /** @type {any} */ ({ tendril: { application: { available: true, backend } } });
+    globalThis.window = fake({ tendril: { application: { available: true, backend } } });
     try { return await fn(args); } finally { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; }
   };
   const measured = await browserLocalMeasurement(f.owner, f.loaded, options);

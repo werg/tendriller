@@ -51,7 +51,7 @@ export function fileDigest(ctx, path) {
     }
     digest = sha256(bytes);
   } catch (error) {
-    digest = error.code === 'EISDIR' ? 'dir' : MISSING;
+    digest = /** @type {NodeJS.ErrnoException} */ (error).code === 'EISDIR' ? 'dir' : MISSING;
   }
   ctx.files.set(path, digest);
   return digest;

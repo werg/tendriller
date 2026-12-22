@@ -255,7 +255,7 @@ test('429 do_daily_quota_exceeded is non-transient on boot and translates into p
   assert.match(friendlyError(quotaErr).title, /Daily page service quota reached/u);
   const res429 = new Response(JSON.stringify({ error: { code: 'do_daily_quota_exceeded', message: 'Daily page service quota reached.' } }), { status: 429, headers: { 'Content-Type': 'application/json' } });
   await assert.rejects(fetchBootResponse('https://example.test/config', {}, { fetch: async () => res429 }),
-    (/** @type {any} */ err) => err.code === 'do_daily_quota_exceeded' && err.transient === false && err.status === 429);
+    (/** @type {import('./helpers/present.mjs').Thrown} */ err) => err.code === 'do_daily_quota_exceeded' && err.transient === false && err.status === 429);
 });
 
 test('shared @tendriller/core/limits classifies hard quotas vs burst limits and parses 80%/95% warning headers', async () => {

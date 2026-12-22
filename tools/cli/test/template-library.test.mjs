@@ -22,6 +22,7 @@ import {
 } from '../lib/template-library.mjs';
 import { loadTemplate } from '../lib/page-publish.mjs';
 import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -41,10 +42,11 @@ function sampleTemplateFiles(name = 'decision-log', version = '1.0.0', extraText
   };
 }
 
+/** @returns {import('@tendriller/core/source').SourceRepo} a partial fake: an in-memory tree and its commits */
 function makeFakeSourceRepo() {
   const store = new Map();
   let rev = 0;
-  return {
+  return fake({
     async tree() {
       const files = [...store.entries()]
         .sort((a, b) => a[0].localeCompare(b[0]))
@@ -64,7 +66,7 @@ function makeFakeSourceRepo() {
       }
       return { commitSha: `${String(rev).padStart(40, 'a')}`, outcome: 'committed' };
     },
-  };
+  });
 }
 
 test('HTTP template catalog downloads, verifies SHA-256, installs with lockfile, and protects local edits', async t => {
@@ -178,13 +180,14 @@ test('Tendril source library publishes, lists, searches, and installs E2EE templ
   const listed = await listSourceLibraryTemplates(repo);
   assert.deepEqual(listed.templates.map(item => [item.name, item.version]), [['team-ops', '2.0.0']]);
 
-  const homeInfo = { account: { id: 'home00000001', slug: 'my-home', url: 'https://my-home.tendriller.site/' }, orgs: [] };
+  /** @type {import('../lib/home.mjs').WorkspaceHomes} */
+  const homeInfo = fake({ account: { id: 'home00000001', slug: 'my-home', url: 'https://my-home.tendriller.site/' }, orgs: [] });
   const searched = await searchTemplates({
     workspaceRoot: wsB,
     from: 'account',
     query: 'adr',
     homeInfo,
-    openSourceLibrary: (_target, fn) => fn(repo),
+    openSourceLibrary: (_target, fn) => fn(repo, { id: 'home00000001' }),
   });
   assert.equal(searched.templates.length, 1);
   assert.equal(searched.templates[0].source, 'account');
@@ -220,7 +223,8 @@ test('an interrupted replacement leaves the previous template discoverable and u
 test('source library follows cursors and reads each file at the listed commit', async () => {
   const contents = sampleTemplateFiles('decision-log', '1.0.0', 'v1');
   const files = Object.keys(contents).map(path => ({ path: 'templates/decision-log/' + path }));
-  const repo = {
+  /** @type {import('@tendriller/core/source').SourceRepo} */
+  const repo = fake({
     async tree(ref, { cursor }) {
       assert.equal(ref, cursor ? 'snapshot' : 'main');
       return { commitSha: 'snapshot', files: cursor ? files.slice(1) : files.slice(0, 1), cursor: cursor ? null : files[0].path };
@@ -229,7 +233,7 @@ test('source library follows cursors and reads each file at the listed commit', 
       assert.equal(ref, 'snapshot');
       return { bytes: Buffer.from(contents[path.slice('templates/decision-log/'.length)]) };
     },
-  };
+  });
   const result = await readSourceLibraryTemplate(repo, 'decision-log', { ref: 'main' });
   assert.equal(result.files.size, files.length);
 });
@@ -242,7 +246,8 @@ test('template update stays on its enrolled source page when the account Home ch
   const patch = Object.fromEntries(Object.entries(files).map(([path, value]) => ['templates/decision-log/' + path, value]));
   await repo.commit({ patch });
   let home = 'first-page';
-  const workspace = { root, config: {}, client: async () => ({ home: { get: async () => ({ home: { account: { id: home } } }) } }) };
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const workspace = fake({ root, config: {}, client: async () => ({ home: { get: async () => ({ home: { account: { id: home } } }) } }) });
   const attached = [];
   const openSourceLibrary = async (target, fn) => { attached.push(target.id); return fn(repo, { id: target.id }); };
   const run = action => templateLibraryCommand(workspace, action, [action, 'decision-log'], { from: 'account' }, { openSourceLibrary });
@@ -255,12 +260,13 @@ test('template update stays on its enrolled source page when the account Home ch
 test('Home setup sends the owner to the service without publishing a template or setting a pointer', async () => {
   const { homeCommand } = await import('../lib/home.mjs');
   const { createPageFromTemplate } = await import('../lib/page-publish.mjs');
-  const workspace = { config: { service: 'https://service.example/' }, client: () => assert.fail('unexpected agent request') };
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const workspace = fake({ config: { service: 'https://service.example/' }, client: () => assert.fail('unexpected agent request') });
   for (const flags of [{handle:'home-keeper'}, {org:'studio'}]) {
     const result = await homeCommand(workspace, ['init'], flags);
-    assert.equal(result.setupUrl, 'https://service.example/home');
-    assert.equal(result.scope, flags.org ? 'org:studio' : 'account');
-    assert.equal(result.id, undefined);
+    assert.equal(/** @type {{ setupUrl?: string, scope?: string, id?: string }} */ (result).setupUrl, 'https://service.example/home');
+    assert.equal(/** @type {{ setupUrl?: string, scope?: string, id?: string }} */ (result).scope, flags.org ? 'org:studio' : 'account');
+    assert.equal(/** @type {{ setupUrl?: string, scope?: string, id?: string }} */ (result).id, undefined);
   }
   await assert.rejects(createPageFromTemplate(workspace, {template:'home', slug:'home'}), {code:'home_setup_required'});
 });

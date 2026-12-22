@@ -31,7 +31,7 @@ test('benchmark observes note titles separately from card metadata and bounds mi
   assert.equal(typeof await page.evaluate(() => window.__bench.waitForText('Unique note', 1000)), 'number');
   const result = await page.evaluate(async () => {
     try { await window.__bench.waitForText('Never arrived', 20); return null; }
-    catch (error) { return { error: error.message, remaining: window.__bench.waiters.length }; }
+    catch (error) { return { error: /** @type {Error} */ (error).message, remaining: window.__bench.waiters.length }; }
   });
   assert.match(result.error, /Note title did not render within 20 ms/);
   assert.equal(result.remaining, 0);

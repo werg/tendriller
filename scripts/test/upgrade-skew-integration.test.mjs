@@ -159,15 +159,16 @@ test('workspace upgrade preserves user modules, respects local kit edits, and re
 
   // 3. Upgrade stops safely when local-edit.mjs differs from kit-files.json
   await assert.rejects(
-    upgradeWorkspace(work, /** @type {any} */ ({ kit: newKit, skipInstall: true })),
-    (/** @type {any} */ err) => /kit-owned file\(s\) differ.*local-edit\.mjs/u.test(String(err?.message)),
+    upgradeWorkspace(work, { kit: newKit, noInstall: true }),
+    (/** @type {Error & { code?: string }} */ err) => /kit-owned file\(s\) differ.*local-edit\.mjs/u.test(String(err?.message)),
     'upgrade must refuse to silently overwrite locally modified kit files',
   );
   // Nothing mutated yet
   assert.equal(await readFile(join(work, 'shared/helpers/kit-auto.mjs'), 'utf8'), v1Files['shared/helpers/kit-auto.mjs']);
 
   // 4. Upgrade with keepLocal: true updates unmodified kit files, preserves user files & local edits
-  const /** @type {any} */ upgraded = await upgradeWorkspace(work, /** @type {any} */ ({ kit: newKit, keepLocal: true, skipInstall: true }));
+  const upgraded = await upgradeWorkspace(work, { kit: newKit, keepLocal: true, noInstall: true });
+  assert.ok('upgraded' in upgraded);
   assert.equal(upgraded.upgraded, true);
   assert.equal(await readFile(join(work, 'shared/helpers/kit-auto.mjs'), 'utf8'), v2Files['shared/helpers/kit-auto.mjs'], 'unmodified kit file updated to v2');
   assert.equal(await readFile(join(work, 'shared/helpers/local-edit.mjs'), 'utf8'), 'export const custom = "user-hand-tuned";\n', 'locally modified kit file preserved');

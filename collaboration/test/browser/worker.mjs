@@ -7,6 +7,7 @@ import { serveBrowserOwner } from '../../../session/worker.mjs';
 import { deviceLogIdentity, openLogPage } from '../../../session/log-page.mjs';
 import { pageOwnerExtensions } from '../../../session/log-admission.mjs';
 import { RETAINED_FEED_IMPORTS } from '../../../docs/tutorial/shared/helpers/retained-feed.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 function wasmLoader(url) {
   let compiled;
@@ -17,7 +18,7 @@ function wasmLoader(url) {
 }
 const loadQuickJsWasm = wasmLoader(quickjsWasmUrl);
 // SQLite-CAS loads when a program first needs it, as a page Worker loads it
-const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ load: context => fetchWasmModule(new URL(/** @type {any} */ (sqliteWasmUrl), import.meta.url), context) }), machineProvider()] });
+const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ load: context => fetchWasmModule(new URL(fake(sqliteWasmUrl), import.meta.url), context) }), machineProvider()] });
 
 const profileId = new URL(import.meta.url).searchParams.get('profile') || 'browser-owner-test';
 const MSG_REDUCER = `

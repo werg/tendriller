@@ -1,7 +1,9 @@
 import test from 'node:test';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { qualifyFirstAppNetwork } from './first-app.mjs';
 
+/** @typedef {Awaited<ReturnType<typeof import('./scenarios.mjs').runNetworkScenario>>} NetworkReport */
 test('an initial sync failure keeps the original error, an unsuccessful report and cleans up once, reaching nothing else', async () => {
   const failure = Error('LOG_SYNC_TIMEOUT');
   const frame = {};
@@ -15,14 +17,14 @@ test('an initial sync failure keeps the original error, an unsuccessful report a
     context: () => ({ setOffline: async () => {}, newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }),
   };
   const started = Date.now();
-  await assert.rejects(qualifyFirstAppNetwork(/** @type {any} */ ({
-    page, profile: 'offline', faults: /** @type {any} */ ({ close: async () => { faultCleanup++; } }),
+  await assert.rejects(qualifyFirstAppNetwork(fake({
+    page, profile: 'offline', faults: ({ close: async () => { faultCleanup++; } }),
     // Any call beyond the initial sync wait would require the real app/UI.
     expect: () => assert.fail('must not reach scenario or application checks'),
     peer: { request: async action => { actions.push(action); if (action === 'sync-wait') throw failure; assert.fail(`unexpected ${action}`); } },
     transportCounters: async () => assert.fail('the initial wait reads no host counters'),
-  })), (/** @type {any} */ error) => {
-    assert.equal(error, /** @type {any} */ (failure));
+  })), (/** @type {Error & { networkReport: NetworkReport }} */ error) => {
+    assert.equal(/** @type {unknown} */ (error), failure);
     const report = error.networkReport;
     assert.equal(report.success, false);
     assert.equal(report.syncWaits.length, 1);

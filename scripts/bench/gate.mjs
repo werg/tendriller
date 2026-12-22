@@ -45,6 +45,8 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkFinality } from './finality-guard.mjs';
 
+/** One line of the gate's report. @typedef {{ scenario: string, kind: string, metric: string, value: unknown, budget: unknown, ok: boolean, enforced: boolean, reported?: boolean, pinned?: boolean }} Row */
+
 // cold-agent: a fresh device whose only online member is the agent program (no owner browser as a
 // peer). A staging regression once left such devices waiting ~16 s for admission and without data
 // while every scenario with a browser peer online stayed fast.
@@ -137,7 +139,7 @@ export function budgetsFrom(result, /** @type {{ scenarios?: string[] }} */ { sc
 export function check(result, budgets, { enforceTimes = false } = {}) {
   const failures = new Set([...(result.failures ?? []), ...Object.entries(result.scenarios ?? {})
     .filter(([, scenario]) => scenario.error || scenario.runs?.some(run => run.timedOut)).map(([name]) => name)]);
-  const rows = /** @type {any[]} */ ([...failures].map(name => ({ scenario: name, kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true })));
+  const rows = /** @type {Row[]} */ ([...failures].map(name => ({ scenario: name, kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true })));
   for (const [name, budget] of Object.entries(budgets.scenarios)) {
     const scenario = result.scenarios?.[name];
     // A budgeted scenario that did not run gives no evidence: it fails (`optional` only marks the

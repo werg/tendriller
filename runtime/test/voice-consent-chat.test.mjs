@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.mjs';
 
+/** The handlers the code under test sets on these fakes. @typedef {{ onstart?: () => void, onend?: () => void }} Handlers */
+
 const built = await build({
   entryPoints: [new URL('../src/voice/index.ts', import.meta.url).pathname],
   bundle: true,
@@ -16,7 +18,7 @@ const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve();
 function setup(options = {}) {
   const spoken = [], handlers = new Map(), settings = new Map();
   let starts = 0;
-  const window = /** @type {any} */ (Object.assign(new EventTarget(), {
+  const window = (Object.assign(new EventTarget(), {
     setTimeout, clearTimeout,
     speechSynthesis: {
       speaking: false,
@@ -33,12 +35,12 @@ function setup(options = {}) {
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   class Recognition extends EventTarget {
     processLocally = false;
-    start() { starts++; /** @type {any} */ (this).onstart?.(); }
-    abort() { /** @type {any} */ (this).onend?.(); }
+    start() { starts++; /** @type {Handlers} */ (this).onstart?.(); }
+    abort() { /** @type {Handlers} */ (this).onend?.(); }
     static async available() { return 'available'; }
     static async install() { return true; }
   }
-  window.SpeechRecognition = Recognition;
+  Object.assign(window, { SpeechRecognition: Recognition });
   const runtime = {
     identity: { page: 'chat-page', base: 'https://test.example/page/' },
     assetUrl: path => new URL(path, 'https://test.example/runtime/').href,

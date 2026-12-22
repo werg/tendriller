@@ -4,7 +4,9 @@
 // Image format: https://developers.openai.com/api/docs/guides/images-vision
 import { Buffer } from 'node:buffer';
 
-async function boundedJson(response) {
+/** @typedef {{ status?: string, output?: { type: string, content?: { type: string, text: string }[] }[] }} OpenAiResponse */
+
+async function boundedJson(/** @type {Response} */ response) {
   const reader = response.body?.getReader();
   if (!reader) throw Error('The inference provider returned no response body.');
   const chunks = []; let bytes = 0;
@@ -21,14 +23,14 @@ async function boundedJson(response) {
 
 /**
  * A provider call returns editable text only. It has no application tools.
- * @param {{ model?: any, apiKey?: any, maxOutputTokens?: number, fetch?: any }} [options]
+ * @param {{ model?: string, apiKey?: string, maxOutputTokens?: number, fetch?: typeof fetch }} [options]
  */
 export function createInferenceProvider({ model, apiKey = process.env.OPENAI_API_KEY,
   maxOutputTokens = 600, fetch: fetcher = globalThis.fetch } = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) throw Error('Set OPENAI_API_KEY in the native process environment. Never put it in page files.');
   if (typeof model !== 'string' || !model.trim() || model.length > 200) throw Error('Supply --model with an explicitly selected image-capable OpenAI model.');
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 2000) throw Error('Choose an output token limit from 1 to 2000.');
-  return async ({ bytes, mediaType, prompt, signal }) => {
+  return async (/** @type {Pick<import('./inference-service.mjs').InferenceInput, 'bytes' | 'mediaType' | 'prompt' | 'signal'>} */ { bytes, mediaType, prompt, signal }) => {
     signal.throwIfAborted();
     if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > 8 * 1024 * 1024
       || !['image/png', 'image/jpeg', 'image/webp'].includes(mediaType) || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) throw Error('Unsupported provider input.');
@@ -42,7 +44,7 @@ export function createInferenceProvider({ model, apiKey = process.env.OPENAI_API
       }),
     });
     if (!response.ok) { await response.body?.cancel(); throw Error(`OpenAI inference returned HTTP ${response.status}; inspect the selected model, account and limits privately.`); }
-    const result = await boundedJson(response); signal.throwIfAborted();
+    const result = /** @type {OpenAiResponse} */ (await boundedJson(response)); signal.throwIfAborted();
     if (result.status !== 'completed') throw Error('OpenAI inference did not complete within the selected response limits.');
     const text = (result.output ?? []).filter(item => item.type === 'message').flatMap(item => item.content ?? [])
       .filter(item => item.type === 'output_text').map(item => item.text).join('\n').trim();

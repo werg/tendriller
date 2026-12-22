@@ -35,20 +35,33 @@
  *                  data is encrypted for members, null when unknown (then nothing is claimed)
  * Returns `{ state, label, detail, direct, relayed, pending }`; `state` is one of 'offline',
  * 'paused', 'host-off', 'alone', 'direct', 'mixed', 'relay'.
- * @param {{ people?: any[], links?: any[], meshEnabled?: boolean, network?: any, hostOnline?: boolean, signalStream?: any, browserOnline?: boolean, pending?: number, hostCanRead?: any }} [options]
+ * @param {{
+ *   people?: readonly ({ readonly device?: unknown } | null | undefined)[],
+ *   links?: readonly ({ readonly peer?: unknown } | null | undefined)[],
+ *   meshEnabled?: boolean,
+ *   network?: string,
+ *   hostOnline?: boolean,
+ *   signalStream?: boolean,
+ *   browserOnline?: boolean,
+ *   pending?: number,
+ *   hostCanRead?: boolean | null,
+ * }} [options]
+ * @returns {Readonly<{ state: 'offline' | 'paused' | 'host-off' | 'alone' | 'direct' | 'mixed' | 'relay', label: string, detail: string, direct: number, relayed: number, pending: number }>}
  */
 export function networkSummary({ people = [], links = [], meshEnabled = false, network, hostOnline = true, signalStream, browserOnline = true, pending = 0, hostCanRead = null } = {}) {
   const net = network === 'online' || network === 'offline' || network === 'paused' ? network : (hostOnline ? 'online' : 'offline');
-  const online = people.filter(person => typeof person?.device === 'string');
+  const online = /** @type {{ device: string }[]} */ (people.filter(person => typeof person?.device === 'string'));
   const linked = new Set(links.map(link => link?.peer).filter(peer => typeof peer === 'string'));
   const direct = online.filter(person => linked.has(person.device)).length;
   const relayed = online.length - direct;
   const waiting = Number.isSafeInteger(pending) && pending > 0 ? pending : 0;
-  const changes = n => `${n} change${n === 1 ? '' : 's'}`;
+  const changes = (/** @type {number} */ n) => `${n} change${n === 1 ? '' : 's'}`;
   const trust = 'Your changes are signed on this device, and everyone checks the signatures, so neither the host nor anyone else can change or forge them.';
   const reading = hostCanRead === true ? ' This page is public: the host stores a copy, and anyone with the link can read it.'
     : hostCanRead === false ? ' The page\'s data is encrypted for its members: the host stores a copy it cannot read.' : '';
-  let state, label, detail;
+  /** @type {ReturnType<typeof networkSummary>['state']} */
+  let state;
+  let label, detail;
   if (!browserOnline) {
     state = 'offline';
     label = waiting ? `Offline · ${changes(waiting)} waiting` : 'Offline';
@@ -95,8 +108,8 @@ export function networkSummary({ people = [], links = [], meshEnabled = false, n
 export function createSyncTally() {
   let offline = false, peak = 0, armed = false;
   return Object.freeze({
-    update({ online, pending }) {
-      const waiting = Number.isSafeInteger(pending) && pending > 0 ? pending : 0;
+    update(/** @type {{ online: boolean, pending?: number }} */ { online, pending }) {
+      const waiting = typeof pending === 'number' && Number.isSafeInteger(pending) && pending > 0 ? pending : 0;
       if (!online) {
         offline = true;
         peak = Math.max(peak, waiting);
@@ -115,14 +128,22 @@ export function createSyncTally() {
   });
 }
 
-/** Whether `session` can take itself off the network (`session.network.pause()`). */
+/** A session that may take itself off the network. @typedef {{ readonly network?: { pause?: () => unknown, resume?: () => unknown } | null }} PausableSession */
+
+/**
+ * Whether `session` can take itself off the network (`session.network.pause()`).
+ * @param {PausableSession | null | undefined} session
+ */
 export const canPauseNetwork = session => typeof session?.network?.pause === 'function' && typeof session.network.resume === 'function';
 
 /**
  * Take the page off the network (true) or back on (`session.network.pause()` / `resume()`): no
  * stand-in, a session without them refuses with NETWORK_PAUSE_UNAVAILABLE.
+ * @param {PausableSession | null | undefined} session
+ * @param {boolean} paused
  */
 export async function pauseNetwork(session, paused) {
   if (!canPauseNetwork(session)) throw Object.assign(Error('This page cannot take itself off the network'), { code: 'NETWORK_PAUSE_UNAVAILABLE' });
-  await (paused ? session.network.pause() : session.network.resume());
+  const network = /** @type {{ pause(): unknown, resume(): unknown }} */ (session?.network); // checked above
+  await (paused ? network.pause() : network.resume());
 }

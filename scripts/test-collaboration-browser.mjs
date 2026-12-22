@@ -281,7 +281,7 @@ try {
   evidence.status = 'passed';
   console.log(JSON.stringify(evidence, null, 2));
 } catch (error) {
-  evidence.failure ??= error.stack ?? String(error);
+  evidence.failure ??= /** @type {Error} */ (error).stack ?? String(error);
   console.error(JSON.stringify(evidence, null, 2));
   throw error;
 } finally {

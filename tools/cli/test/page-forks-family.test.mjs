@@ -1,24 +1,26 @@
 // `tendril page follow` and `tendril page merge` over real page logs: a copy follows its parent with
 // the authors' signed commands and merges back, each page deciding by its own rules
 // (session/log-forks.mjs `forks.familyFacts` / `forks.importFamily`).
+import { carrying } from '../../../scripts/test/helpers/present.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, familyRootOf, notaryPolicy } from '@chronolog/peer-session/log-service';
 import { forkExtensions } from '@tendriller/core/log-forks';
 import { followWorkspacePage, mergeWorkspacePages } from '../lib/page-forks.mjs';
 import { parseArgs } from '../lib/args.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const BOARD = `export default {
   reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), String(tx.payload.text)] }; },
   query(state) { return Array.isArray(state) ? state : []; },
 };`;
-const DOMAINS = [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['board'] }];
+const DOMAINS = [{ domain: 'app', privacy: { content: /** @type {const} */ ('public') }, isDefaultDomain: true, topics: ['board'] }];
 
 async function page(host, owner, origin) {
   // Following carries the final history (`familyFacts`): the host anchors these logs, as a page's host
   // does, with windows short enough for a test (a log naming no finality takes Chronolog's ten minutes)
   const finality = notaryPolicy(host.identity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 });
-  const genesis = await createLog(host, { creator: owner, domains: /** @type {any} */ (DOMAINS), finality, ...(origin ? { origin } : {}) });
+  const genesis = await createLog(host, { creator: owner, domains: DOMAINS, finality, ...(origin ? { origin } : {}) });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, writeTarget: 'family' });
   await app.sync();
   const module = `cas:sha256-${await app.cas.put(new TextEncoder().encode(BOARD), [], 'public')}`;
@@ -28,26 +30,30 @@ async function page(host, owner, origin) {
 }
 
 /** A workspace of two pages whose participants are these sessions (as `tendril agent run` serves them). */
+/** @typedef {import('../lib/page-forks.mjs').Attach} Attach */
+
+/** @returns {import('../lib/workspace.mjs').Workspace & { attach: Attach }} a partial fake: pages and their private files */
 function workspace(apps, privateFiles) {
-  const attach = async (slug, _options = undefined) => {
+  /** @type {Attach} */
+  const attach = fake(async (slug, _options = undefined) => {
     const extensions = forkExtensions(apps[slug]);
-    return { session: { extensions: { call: (method, args) => extensions.methods[method](...args) } }, detach() {} };
-  };
-  return {
+    return { session: { extensions: { call: (method, args) => extensions.methods[method](...args) } }, async detach() {} };
+  });
+  return fake({
     attach,
     page: async slug => { if (!apps[slug]) throw Object.assign(Error('unknown'), { code: 'page_unknown' }); return { slug, id: slug }; },
     pageContext: async slug => ({
       readPrivate: async name => privateFiles.get(`${slug}/${name}`) ?? null,
       savePrivate: async (name, value) => { privateFiles.set(`${slug}/${name}`, structuredClone(value)); },
     }),
-  };
+  });
 }
 
 test('page follow and page merge carry signed commands between a copy and its parent', { timeout: 120_000 }, async () => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   // The agent's one signing key writes on both pages, so its commands pass on either
   const agent = createLogIdentity();
-  const notes = /** @type {any} */ (await page(host, agent));
+  const notes = await page(host, agent);
   await (await notes.write('board', 'post', { text: 'before' })).finalized();
   const copy = await page(host, agent, { parentLogId: notes.logId, parentHeight: 0, bootstrapDerivationHash: '00'.repeat(32), forkMode: 'clean-fork' });
   assert.equal(familyRootOf(copy.genesis), notes.logId);
@@ -84,15 +90,15 @@ test('page follow and page merge carry signed commands between a copy and its pa
   await (await copy.write('board', 'post', { text: 'copy B' })).finalized();
   const offered = await mergeWorkspacePages(ws, 'copy', 'notes', { attach, dryRun: true });
   assert.equal(offered.operations.length, 3, 'the followed post and both of the copy\'s');
-  const chosen = copy.familyFacts().facts.find((/** @type {any} */ f) => f.fact.parts[0].input.text === 'copy B').factId;
+  const chosen = copy.familyFacts().facts.find(f => /** @type {{ text: string }} */ (carrying(f.fact.parts[0], 'input').input).text === 'copy B').factId;
   const one = await mergeWorkspacePages(ws, 'copy', 'notes', { attach, operations: chosen });
   assert.deepEqual([one.imported, one.operations], [1, [chosen]]);
   await notes.sync();
-  assert.deepEqual(notes.topic('board').filter(t => t.startsWith('copy')), ['copy B']);
+  assert.deepEqual(/** @type {string[]} */ (notes.topic('board')).filter(t => t.startsWith('copy')), ['copy B']);
   const all = await mergeWorkspacePages(ws, 'copy', 'notes', { attach });
   assert.deepEqual([all.imported, all.known, all.refused], [1, 2, 0]);
   await notes.sync();
-  assert.deepEqual(notes.topic('board').filter(t => t.startsWith('copy')).sort(), ['copy A', 'copy B']);
+  assert.deepEqual(/** @type {string[]} */ (notes.topic('board')).filter(t => t.startsWith('copy')).sort(), ['copy A', 'copy B']);
   await assert.rejects(mergeWorkspacePages(ws, 'copy', 'notes', { attach, operations: 'nope' }), { code: 'invalid_merge' });
   for (const app of [strangerApp, copy, notes]) await app.close();
 });
@@ -100,6 +106,6 @@ test('page follow and page merge carry signed commands between a copy and its pa
 test('fork flags parse booleans and --description; merging needs the page participants', async () => {
   const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--follow-parent', '--keep-parent-writers', '--announce', '--description', 'Live fractal sandbox']);
   assert.deepEqual(parsed.flags, { 'follow-parent': true, 'keep-parent-writers': true, announce: true, description: 'Live fractal sandbox' });
-  await assert.rejects(mergeWorkspacePages({}, 'a', 'b'), { code: 'fork_participant_required' });
-  await assert.rejects(followWorkspacePage({}, 'a'), { code: 'fork_participant_required' });
+  await assert.rejects(mergeWorkspacePages(fake({}), 'a', 'b'), { code: 'fork_participant_required' });
+  await assert.rejects(followWorkspacePage(fake({}), 'a'), { code: 'fork_participant_required' });
 });

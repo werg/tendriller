@@ -10,7 +10,17 @@ import { loadPageBuilder, putOutputTree, runRuntimePageBuild, RUNTIME_PAGE_PROTO
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
-const fail = (code, message) => Object.assign(Error(message), { code });
+/** @typedef {import('./wasm-page-build.mjs').SdkRuntime} SdkRuntime */
+/** A compiler whoever opened it closes. @typedef {Pick<ReturnType<typeof import('./wasm-page-build.mjs').createWasmPageExecutor>, 'compiler' | 'build'>} WasmPageExecutor */
+/** @typedef {import('@chronolog/peer-session/log-service').ContentAddressedStore} Cas */
+/**
+ * @typedef {{ protocol: string, root: string, entry: string, workerEntry?: string | null, modules?: [],
+ *   configuration: object, copy?: string[], html?: { path?: string, pageName?: string, params?: object } }} RuntimePageParams
+ */
+/** A recipe's public inputs; the wasm protocol records only `protocol` and `configuration`.
+ * @typedef {{ files: Map<string, Uint8Array>, runtime: SdkRuntime, params: { protocol: string, configuration?: unknown }, wasm?: WasmPageExecutor }} RecordInputs */
+
+const fail = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 export { RUNTIME_PAGE_PROTOCOL };
 const MAP = 'importmap.json';
 const SDK = /^@(?:tendriller\/(?:core|kit)|chronolog\/(?:peer-session|wasm-os))(?:\/[A-Za-z0-9_.-]+)*$/u;
@@ -39,7 +49,7 @@ const defaultModules = [
 ];
 
 // Export the public tree for air-gapped builders. Refuse to overwrite any existing directory.
-export async function exportRuntimeBundle(directory, runtime) {
+export async function exportRuntimeBundle(/** @type {string} */ directory, /** @type {SdkRuntime} */ runtime) {
   describeRuntime(runtime.files);
   await mkdir(directory);
   await mkdir(join(directory, 'runtime'));
@@ -48,8 +58,8 @@ export async function exportRuntimeBundle(directory, runtime) {
 }
 
 /** An SDK mirror alone is insufficient. Check its complete public CAS tree against a trusted pin. */
-export async function loadRuntimeDirectory(directory, treeRoot) {
-  if (!/^cas:sha256-[a-f0-9]{64}$/u.test(treeRoot)) throw fail('runtime_pin_required', 'Set TENDRIL_SDK_TREE to the approved SDK treeRoot.');
+export async function loadRuntimeDirectory(/** @type {string} */ directory, /** @type {string | undefined} */ treeRoot) {
+  if (!treeRoot || !/^cas:sha256-[a-f0-9]{64}$/u.test(treeRoot)) throw fail('runtime_pin_required', 'Set TENDRIL_SDK_TREE to the approved SDK treeRoot.');
   const { preparePublication } = await import('@tendriller/core/publication');
   const entries = await readdir(join(directory, 'runtime'), { withFileTypes: true });
   const paths = [MAP];
@@ -80,6 +90,7 @@ export async function servedRuntime() {
   return { imports, files: new Map([[MAP, bytes]]), treeRoot, served: true };
 }
 
+/** @param {Map<string, Uint8Array>} files @returns {{ imports: Record<string, string>, files: Map<string, Uint8Array> }} */
 function describeRuntime(files) {
   const { imports } = JSON.parse(decoder.decode(files.get(MAP)));
   if (!imports || typeof imports !== 'object' || Array.isArray(imports) || !Object.keys(imports).length) {
@@ -101,7 +112,7 @@ function describeRuntime(files) {
  * Only a trusted SDK builder calls this. `modules` is the explicit set of allowed bare imports.
  * @param {{ cas: import('@chronolog/peer-session/log-service').ContentAddressedStore,
  *   workspaceRoot: string, modules?: readonly string[], sharedDir?: string,
- *   esbuild?: Pick<typeof import('esbuild'), 'build'> }} options
+ *   esbuild?: Pick<typeof import('esbuild-wasm'), 'build'> }} options
  */
 export async function buildRuntimeBundle({ cas, workspaceRoot, modules = defaultModules, esbuild, sharedDir }) {
   const root = resolve(workspaceRoot);
@@ -110,7 +121,10 @@ export async function buildRuntimeBundle({ cas, workspaceRoot, modules = default
     throw fail('invalid_runtime_module', 'Supply explicit SDK module names.');
   }
   const outdir = resolve(root, 'runtime');
-  const entries = {}, imports = {};
+  /** @type {Record<string, string>} */
+  const entries = {};
+  /** @type {Record<string, string>} */
+  const imports = {};
   for (const [index, spec] of specs.entries()) {
     const name = 'sdk-' + index;
     entries[name] = spec;
@@ -125,10 +139,10 @@ export async function buildRuntimeBundle({ cas, workspaceRoot, modules = default
     outExtension: { '.js': '.mjs' }, loader: { '.wasm': 'file' },
     // Flatten so browser and Worker entries share the same relative chunks and asset URLs.
     chunkNames: 'chunk-[hash]', assetNames: '[name]-[hash]',
-    plugins: [{ name: 'tendriller-runtime', setup(build) {
-      build.onResolve({ filter: /^node:/ }, args => args.kind === 'dynamic-import'
+    plugins: [{ name: 'tendriller-runtime', setup(/** @type {import('esbuild-wasm').PluginBuild} */ build) {
+      build.onResolve({ filter: /^node:/ }, (/** @type {import('esbuild-wasm').OnResolveArgs} */ args) => args.kind === 'dynamic-import'
         ? { path: args.path, external: true } : undefined);
-      if (kit) build.onResolve({ filter: /^@tendriller\/kit(?:\/|$)/ }, args => {
+      if (kit) build.onResolve({ filter: /^@tendriller\/kit(?:\/|$)/ }, (/** @type {import('esbuild-wasm').OnResolveArgs} */ args) => {
         const sub = args.path === '@tendriller/kit' ? 'index' : args.path.slice('@tendriller/kit/'.length);
         const candidates = [sub + '.mjs', sub + '/index.mjs', ...(sub === 'starter-bar' ? ['ui/public-starter-bar.mjs'] : [])];
         const path = candidates.map(p => resolve(kit, p)).find(existsSync);
@@ -136,14 +150,14 @@ export async function buildRuntimeBundle({ cas, workspaceRoot, modules = default
       });
     } }, noContinuationCompiler],
   });
-  const files = new Map(result.outputFiles.map(({ path, contents }) => [relative(root, path).split(sep).join('/'), contents]));
+  const files = new Map(result.outputFiles.map((/** @type {import('esbuild-wasm').OutputFile} */ { path, contents }) => [relative(root, path).split(sep).join('/'), contents]));
   files.set(MAP, encoder.encode(JSON.stringify({ imports }) + '\n'));
   const runtime = describeRuntime(files);
   return { ...runtime, treeRoot: await putOutputTree(cas, files) };
 }
 
 /** Reopen a pinned public SDK tree once per executor. Never fall back to its private CAS. */
-export async function readRuntimeBundle(cas, treeRoot) {
+export async function readRuntimeBundle(/** @type {Cas} */ cas, /** @type {string} */ treeRoot) {
   const files = await publicTree(cas, treeRoot, path => path === MAP || RUNTIME_FILE.test(path));
   if (files.size === 1) {
     const served = await servedRuntime();
@@ -153,6 +167,7 @@ export async function readRuntimeBundle(cas, treeRoot) {
   return { ...describeRuntime(files), treeRoot };
 }
 
+/** @param {Cas} cas @param {string} treeRoot @param {(path: string) => boolean} validPath @returns {Promise<Map<string, Uint8Array>>} */
 async function publicTree(cas, treeRoot, validPath) {
   const { computeCasHash, computeBlobDagHash, decodeTreeNode, parseCasRef, readBlobDag } = await import('@chronolog/peer-session/kernel');
   const hash = parseCasRef(treeRoot);
@@ -174,9 +189,9 @@ async function publicTree(cas, treeRoot, validPath) {
 }
 
 /** A closed, in-memory loader for the page graph. No filesystem fallback, even on a miss. */
-export function pageRuntimePlugin(files, imports) {
-  return { name: 'tendriller-runtime-page', setup(build) {
-    build.onResolve({ filter: /.*/ }, args => {
+export function pageRuntimePlugin(/** @type {Map<string, Uint8Array>} */ files, /** @type {Record<string, string>} */ imports) {
+  return { name: 'tendriller-runtime-page', setup(/** @type {import('esbuild-wasm').PluginBuild} */ build) {
+    build.onResolve({ filter: /.*/ }, (/** @type {import('esbuild-wasm').OnResolveArgs} */ args) => {
       if (args.kind === 'entry-point') return { namespace: 'page', path: args.path };
       if (Object.hasOwn(imports, args.path)) return { path: imports[args.path], external: true };
       if (/^\.{1,2}\//u.test(args.path)) {
@@ -185,23 +200,22 @@ export function pageRuntimePlugin(files, imports) {
       }
       return { errors: [{ text: 'Missing page or pinned SDK module: ' + args.path }] };
     });
-    build.onLoad({ filter: /.*/, namespace: 'page' }, args => {
+    build.onLoad({ filter: /.*/, namespace: 'page' }, (/** @type {import('esbuild-wasm').OnLoadArgs} */ args) => {
       const contents = files.get(args.path);
       const ext = posix.extname(args.path);
       const loader = loaders.get(ext);
       if (!contents || !loader) return { errors: [{ text: 'Unsupported page input: ' + args.path }] };
-      return { contents, loader };
+      return { contents, loader: /** @type {import('esbuild-wasm').Loader} */ (loader) };
     });
   } };
 }
 
 /**
  * Compile only the page graph. Injected SDK files stay byte-identical across page edits.
- * @param {{ runtime: { files: Map<string, Uint8Array>, treeRoot?: string, imports?: Record<string, string> },
+ * @param {{ runtime: Pick<SdkRuntime, 'files'>,
  *   files: Map<string, Uint8Array>,
- *   params: { protocol: string, root: string, entry: string, workerEntry?: string | null, modules?: [],
- *     configuration: object, copy?: string[], html?: { path?: string, pageName?: string, params?: object } },
- *   esbuild?: Pick<typeof import('esbuild'), 'build'> }} options
+ *   params: RuntimePageParams,
+ *   esbuild?: Pick<typeof import('esbuild-wasm'), 'build'> }} options
  */
 export async function buildRuntimePage({ runtime, files, params, esbuild }) {
   if ((params.modules ?? []).length || params.root !== 'page') {
@@ -209,7 +223,7 @@ export async function buildRuntimePage({ runtime, files, params, esbuild }) {
   }
   const { imports } = describeRuntime(runtime.files);
   const built = await runRuntimePageBuild({ files, params, imports,
-    plugin: vfs => pageRuntimePlugin(vfs, imports), esbuild: esbuild ?? (await loadPageBuilder()).esbuild });
+    plugin: (/** @type {Map<string, Uint8Array>} */ vfs) => pageRuntimePlugin(vfs, imports), esbuild: esbuild ?? (await loadPageBuilder()).esbuild });
   for (const [path, bytes] of runtime.files) {
     if (built.has(path)) throw fail('runtime_collision', path);
     built.set(path, bytes);
@@ -219,6 +233,7 @@ export async function buildRuntimePage({ runtime, files, params, esbuild }) {
 
 // Bind each v3 protocol to its actual compiler. The local executor is chosen by the
 // verifier and must match the descriptor, even when the caller uses a wildcard runner.
+/** @param {string} protocol @param {WasmPageExecutor} [wasm] @param {Cas} [cas] records the builder there too */
 async function builderPin(protocol, wasm, cas) {
   const { parseCasRef, computeCasHash, putBlobDag } = await import('@chronolog/peer-session/kernel');
   let compiler;
@@ -236,9 +251,10 @@ async function builderPin(protocol, wasm, cas) {
   return 'cas:sha256-' + (cas ? await cas.put(descriptor, links, 'public') : computeCasHash(descriptor, links));
 }
 
-const pagePath = path => path.startsWith('page/') && path.split('/').every(part => part && part !== '.' && part !== '..');
+const pagePath = (/** @type {string} */ path) => path.startsWith('page/') && path.split('/').every((/** @type {string} */ part) => part && part !== '.' && part !== '..');
 
 /** Record only public inputs. Never import the page owner's log, credentials or signing authority. */
+/** @param {Cas} cas @param {RecordInputs} inputs */
 export async function recordRuntimeBuild(cas, { files, runtime, params, wasm }) {
   if (![...files.keys()].every(pagePath)) throw fail('runtime_page_layout', 'Expected a public page/ source mount.');
   const { derivationInputs, putDerivationNode, putTreeDag } = await import('@chronolog/peer-session/kernel');
@@ -257,10 +273,10 @@ export async function recordRuntimeBuild(cas, { files, runtime, params, wasm }) 
 
 /**
  * Register under `runners: { 'wasi-cas-v1': { [builderRef]: runner } }`. Loads the entire source and SDK from public CAS.
- * @param {{ wasm?: any }} [options]
+ * @param {{ wasm?: WasmPageExecutor }} [options]
  */
 export function createRuntimePageRunner({ wasm } = {}) {
-  return async (drv, inputs, cas, partition) => {
+  return async (/** @type {{ fn: string, params: RuntimePageParams }} */ drv, /** @type {{ source: string, sdk: string }} */ inputs, /** @type {Cas} */ cas, /** @type {string} */ partition) => {
     const { params } = drv;
     if (partition !== 'public' || drv.fn !== await builderPin(params.protocol, wasm)) {
       throw fail('compiler_pin_mismatch', 'Unapproved public builder or partition.');
@@ -269,7 +285,7 @@ export function createRuntimePageRunner({ wasm } = {}) {
       publicTree(cas, inputs.source, pagePath), readRuntimeBundle(cas, inputs.sdk),
     ]);
     const built = params.protocol === WASM_PAGE_PROTOCOL
-      ? (await wasm.build({ files, runtime, configuration: params.configuration })).built
+      ? (await /** @type {WasmPageExecutor} its builder pin was checked above */ (wasm).build({ files, runtime, configuration: params.configuration })).built
       : await buildRuntimePage({ files, params, runtime });
     return putOutputTree(cas, built, 'public');
   };
@@ -279,6 +295,12 @@ export function createRuntimePageRunner({ wasm } = {}) {
  * An explicit public build pool. The owner supplies readPolicy and the mirror.
  * A publisher signs only the output it just compiled locally. A consumer needs
  * a previously reviewed treeRoot as well as the live, unsanctioned quorum.
+ *
+ * @typedef {{ trustedSigners: string[], threshold: number, requireAudit?: boolean, disputedDerivations?: string[] }} BuilderPolicy
+ * @typedef {ReturnType<typeof import('@chronolog/peer-session/mirror').createPureBuildCache>} PureBuildCache
+ * @param {{ files: Map<string, Uint8Array>, runtime: SdkRuntime, configuration?: unknown, wasm: WasmPageExecutor, signal?: AbortSignal }} job
+ * @param {{ mirror: Parameters<typeof import('@chronolog/peer-session/mirror').createPureBuildCache>[0]['mirror'], readPolicy: () => Promise<BuilderPolicy>,
+ *   signer?: { publicKey: string, privateKey: Parameters<PureBuildCache['publish']>[3] }, expectedTreeRoot?: string }} pool
  */
 export async function buildPureRuntimePage({ files, runtime, configuration, wasm, signal },
   { mirror, readPolicy, signer, expectedTreeRoot }) {
@@ -288,19 +310,19 @@ export async function buildPureRuntimePage({ files, runtime, configuration, wasm
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const params = { protocol: WASM_PAGE_PROTOCOL, configuration };
   const { drvRef } = await recordRuntimeBuild(cas, { files, runtime, params, wasm });
-  /** @param {string} outputRef @returns {{ pure: true, drvRef: string, outputRef: string, runtime: string }} */
-  const pin = outputRef => ({ pure: true, drvRef, outputRef, runtime: WASM_PAGE_PROTOCOL });
+  /** @returns {{ pure: true, drvRef: string, outputRef: string, runtime: string }} */
+  const pin = (/** @type {string} */ outputRef) => ({ pure: true, drvRef, outputRef, runtime: WASM_PAGE_PROTOCOL });
   const policy = await readPolicy();
   const cache = createPureBuildCache({ mirror, trustedSigners: new Set(policy.trustedSigners), threshold: policy.threshold });
   signal?.throwIfAborted();
   // The mirror API returns only a hit flag. Without the exact voter set,
   // conservatively rebuild any recipe with an open or refuted claim.
-  const reusable = policy => !policy.requireAudit && !new Set(policy.disputedDerivations).has(drvRef);
+  const reusable = (/** @type {BuilderPolicy} */ policy) => !policy.requireAudit && !new Set(policy.disputedDerivations).has(drvRef);
   if (!signer && expectedTreeRoot && reusable(policy) && await cache.restore(cas, pin(expectedTreeRoot))) {
     const current = await readPolicy(), active = new Set(current.trustedSigners);
     if (reusable(current) && current.threshold <= policy.threshold && [...policy.trustedSigners].every(key => active.has(key))) {
       const built = await publicTree(cas, expectedTreeRoot, path => !/^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path)
-        && path.split('/').every(part => part && part !== '.' && part !== '..'));
+        && path.split('/').every((/** @type {string} */ part) => part && part !== '.' && part !== '..'));
       const compiler = await wasm.compiler();
       signal?.throwIfAborted();
       return { built, protocol: WASM_PAGE_PROTOCOL, compilerRef: compiler.ref, runtimeRoot: runtime.treeRoot,

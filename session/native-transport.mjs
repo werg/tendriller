@@ -5,23 +5,30 @@ const MAX_FRAME = 1_100_000, MAX_QUEUE = 4_400_000;
 // plain length) written under flow control, so a legitimate large result (a multi-megabyte topic) is never a reason to close the
 // connection. Only the reassembled message is bounded, and a reader that stops draining is closed after a stall.
 const MORE = 0x80000000, MAX_MESSAGE = 128 * 1024 * 1024, STALL_MS = 120_000;
-const failure = code => Object.assign(new Error(code), { code });
+/** @param {string} code */
+const failure = (/** @type {string} */ code) => Object.assign(new Error(code), { code });
 
-/** Internal Unix frame codec. A terminal rejection gets one bounded flush. */
+/**
+ * Internal Unix frame codec. A terminal rejection gets one bounded flush.
+ * @param {import('node:net').Socket} socket
+ * @param {(message: unknown) => void} onMessage
+ * @param {(cause: unknown) => unknown} onFailure Cleans up; the message it returns is the last one sent (`undefined`: none).
+ * @param {{ maxFrame?: number, maxQueue?: number, maxMessage?: number, stallMs?: number }} [options]
+ */
 export function createNativeFrames(socket, onMessage, onFailure, { maxFrame = MAX_FRAME, maxQueue = MAX_QUEUE, maxMessage = MAX_MESSAGE, stallMs = STALL_MS } = {}) {
-  let buffer = Buffer.alloc(0), closed = false, scheduled = false, fragments = [], fragmentBytes = 0;
-  const frameOf = (payload, more = false) => {
+  let /** @type {Buffer} */ buffer = Buffer.alloc(0), closed = false, scheduled = false, /** @type {Buffer[]} */ fragments = [], fragmentBytes = 0;
+  const frameOf = (/** @type {Buffer} */ payload, more = false) => {
     const header = Buffer.allocUnsafe(4); header.writeUInt32BE((payload.length | (more ? MORE : 0)) >>> 0);
     return Buffer.concat([header, payload]);
   };
-  const encoded = value => {
+  const encoded = (/** @type {unknown} */ value) => {
     const payload = serialize(value);
     if (payload.length > maxFrame || socket.writableLength + payload.length + 4 > maxQueue)
       throw failure('SUPERVISOR_BACKPRESSURE');
     return frameOf(payload);
   };
   // Outgoing messages in order: whole frames, or payloads written fragment by fragment as the socket drains.
-  const outgoing = []; let outgoingBytes = 0, pumping = false, stall;
+  const /** @type {{ payload: Buffer, offset: number }[]} */ outgoing = []; let outgoingBytes = 0, pumping = false, /** @type {NodeJS.Timeout | undefined} */ stall;
   const pump = () => {
     if (pumping) return;
     pumping = true;
@@ -38,7 +45,7 @@ export function createNativeFrames(socket, onMessage, onFailure, { maxFrame = MA
     }
     clearTimeout(stall); pumping = false;
   };
-  const fail = cause => {
+  const fail = (/** @type {unknown} */ cause) => {
     if (closed) return;
     closed = true; buffer = Buffer.alloc(0); socket.pause();
     let terminal;
@@ -78,7 +85,7 @@ export function createNativeFrames(socket, onMessage, onFailure, { maxFrame = MA
       }
     } catch (error) { fail(error); }
   }
-  socket.on('data', chunk => {
+  socket.on('data', (/** @type {Buffer} */ chunk) => {
     if (closed) return;
     if (buffer.length + chunk.length > maxQueue) { fail(failure('SUPERVISOR_BACKPRESSURE')); return; }
     buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
@@ -87,6 +94,7 @@ export function createNativeFrames(socket, onMessage, onFailure, { maxFrame = MA
   socket.on('error', fail);
   socket.on('close', () => { closed = true; buffer = Buffer.alloc(0); fragments = []; outgoing.length = 0; clearTimeout(stall); });
   return {
+    /** @param {unknown} value */
     send(value) {
       if (closed || socket.destroyed) throw failure('OWNER_UNREACHABLE');
       const payload = serialize(value);

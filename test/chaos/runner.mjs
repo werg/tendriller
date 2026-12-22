@@ -22,13 +22,17 @@ import './unified.mjs';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const clip = (value, limit = 4_000) => { const text = JSON.stringify(value); return text && text.length > limit ? `${text.slice(0, limit)}…` : value; };
 
+/** @typedef {{ name: string, params?: object }} Entry One step of the log. */
+/** @typedef {{ browsers: number, pages?: number, healEvery?: number, steps?: number, durationMs?: number, healDeadlineMs: number, network?: boolean, hostRestart?: boolean,
+ *   accounts?: unknown, shaping?: unknown, skew?: unknown, failFast?: boolean, heapSnapshots?: boolean,
+ *   allowlist?: Parameters<typeof import('./invariants.mjs').classifyMessages>[1] }} Config */
 /**
  * @param {object} options
- * @param {any} options.world opened environment
- * @param {any} options.config { browsers, pages, healEvery, steps, durationMs, healDeadlineMs, network, hostRestart, failFast }
- * @param {any} [options.planner] seed planner (generated mode)
- * @param {any[]} [options.replay] entries to replay exactly
- * @param {any} [options.injectFault] test-only fault over the entry log
+ * @param {Awaited<ReturnType<typeof import('./environment.mjs').openWorld>>} options.world opened environment
+ * @param {Config} options.config
+ * @param {ReturnType<typeof import('./planner.mjs').createPlanner>} [options.planner] seed planner (generated mode)
+ * @param {Entry[]} [options.replay] entries to replay exactly
+ * @param {keyof typeof INJECTED_FAULTS} [options.injectFault] test-only fault over the entry log
  * @param {(line: string) => void} [options.log]
  */
 export async function runChaos({ world, config, planner, replay, injectFault, log = console.log }) {
@@ -196,7 +200,8 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     ACTIONS.heal.effect(model, entry.params);
     result.reopenedTabs = [];
     for (const item of entry.params.reopen) {
-      const opened = await openTabOn(world, runtime, item.profile, item.tab, item.slug).catch(error => ({ error: error.message }));
+      const opened = await openTabOn(world, runtime, item.profile, item.tab, item.slug)
+          .catch(/** @returns {Awaited<ReturnType<typeof openTabOn>>} */ error => ({ error: error.message }));
       result.reopenedTabs.push({ ...item, ...(opened.error ? { error: opened.error.slice(0, 300) } : {}) });
       if (opened.violation) fail([opened.violation], entry);
     }
@@ -270,17 +275,18 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         // The stuck tab's boot timeline (page + Worker) before the reload: which phase never finished,
         // plus its direct links' phase and last read error (`window.tendril.transport`).
         stuckTimeline[id] = await page.evaluate(async () => {
-          const perf = /** @type {any} */ (window.tendril?.perf?.());
+          const perf = /** @type {import('../../contract/index.mjs').RuntimePerf | undefined} */ (window.tendril?.perf?.());
           let transport = null;
           try {
             const api = window.tendril?.transport;
             const report = api ? await Promise.race([Promise.resolve(api.refresh?.() ?? api.status?.()), new Promise(done => setTimeout(() => done(api.status?.() ?? null), 5_000))]) : null;
             transport = report ? { state: report.state ?? null, phase: report.phase ?? null, error: report.error ?? null,
               authenticatedPeers: report.authenticatedPeers ?? null, connections: (report.connections ?? []).map(link => ({ kind: link.kind ?? null, reason: link.reason ?? null, role: link.peer?.role ?? null })) } : { available: false };
-          } catch (error) { transport = { error: String(error?.message ?? error).slice(0, 200) }; }
-          const lastError = perf?.entries?.slice().reverse().find(e => e.detail?.error)?.detail?.error ?? null;
+          } catch (error) { transport = { error: String(/** @type {Error} */ (error)?.message ?? error).slice(0, 200) }; }
+          const lastFailed = perf?.entries?.slice().reverse().find(e => /** @type {{ error?: unknown } | undefined} */ (e.detail)?.error);
+          const lastError = /** @type {{ error?: unknown } | undefined} */ (lastFailed?.detail)?.error ?? null;
           if (!perf) return { perf: null, loaded: Boolean(window.tendril), url: location.href, transport };
-          return { transport, lastError, entries: perf.entries.slice(-60).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) };
+          return { transport, lastError, entries: perf.entries.slice(-60).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(/** @type {{ error?: unknown, scopes?: unknown } | undefined} */ (e.detail)?.error ? { error: /** @type {{ error?: unknown }} */ (e.detail).error } : {}) })) };
         }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
         await page.reload({ timeout: 60_000 }).catch(() => {});
         // The heal expects every tab to link to a peer: a reloaded tab that is ready but links to
@@ -537,7 +543,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         await sweep(entry);
       }
     } catch (error) {
-      entry.status = 'error'; entry.error = String(error?.message ?? error).slice(0, 1_500);
+      entry.status = 'error'; entry.error = String(/** @type {Error} */ (error)?.message ?? error).slice(0, 1_500);
       // The world changed (or partly changed) anyway: keep the model's structure in step with the plan.
       if (entry.name !== 'heal') applyEntry(model, entry, null);
       log(`chaos action error #${entry.index} ${entry.name}: ${entry.error.split('\n')[0]}`);

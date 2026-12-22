@@ -955,9 +955,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           prepareEntries,
           persistCas: !preview && !isPrivate
             ? async (pub) => {
-                const p = pub as { blobs: Uint8Array[]; tree: { bytes: Uint8Array; links: string[] } };
-                for (const blob of p.blobs) await putBlobDag(app.cas, blob, 'public');
-                await app.cas.put(p.tree.bytes, p.tree.links, 'public');
+                for (const blob of pub.blobs) await putBlobDag(app.cas, blob, 'public');
+                await app.cas.put(pub.tree.bytes, pub.tree.links, 'public');
               }
             : null,
         });

@@ -7,6 +7,7 @@ import { shouldAgentRespond, normalizePublicKeyHex } from '../../docs/tutorial/s
 import { consumeNativeEvents, openConsumerCheckpoint, conversationTopic } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 import { postSignedWebhook, runSignedWebhook, webhookDestination } from '../../docs/tutorial/consumers/signed-webhook.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const url = 'https://receiver.example/hook', secret = 'fixture-secret-for-local-test-only-00000';
 const agent = 'a'.repeat(3904), human = 'b'.repeat(3904), stranger = 'c'.repeat(3904);
@@ -21,7 +22,8 @@ const event = (operationId, author = human, payload = {}) => ({ topic: 'agent/me
 test('webhook signs the encoded body exactly and never follows a redirect', async () => {
   for (const bad of ['http://example.test/x', 'https://person@example.test', 'https://example.test/#oops'])
     assert.throws(() => webhookDestination(bad), { code: 'WEBHOOK_HTTPS_REQUIRED' });
-  await postSignedWebhook(url, secret, { deliveryId: 'b'.repeat(64), text: 'héllo' }, {
+  // Only the delivery ID and the body's text matter to the signature
+  await postSignedWebhook(url, secret, /** @type {typeof fake<Parameters<typeof postSignedWebhook>[2]>} */ (fake)({ deliveryId: 'b'.repeat(64), text: 'héllo' }), {
     now: () => 1_000_000, fetch: async (target, call) => {
       assert.equal(target, url); assert.equal(call.redirect, 'error');
       assert.equal(call.headers['X-Tendriller-Timestamp'], '1000');
@@ -39,13 +41,13 @@ function retainedSession(initial) {
   const events = [...initial], listeners = new Set(), receipts = new Map(), reads = [];
   let revision = 0, openedViews = 0, releasedViews = 0, failReceipt = false;
   const changed = () => { revision++; for (const listener of listeners) listener(); };
-  return {
+  const device = {
     applicationId: 'application', identity: { publicKey: agent }, signal: new AbortController().signal,
     receipts, reads, get openedViews() { return openedViews; }, get releasedViews() { return releasedViews; },
     add(...rows) { events.push(...rows); changed(); },
     interruptNextReceipt() { failReceipt = true; },
-    async members() { return members; },
-    async *changes({ signal }) {
+    members() { return members; },
+    async *changes({ signal = new AbortController().signal } = {}) {
       while (!signal.aborted) {
         const wake = Promise.withResolvers();
         listeners.add(wake.resolve);
@@ -61,7 +63,8 @@ function retainedSession(initial) {
       openedViews++;
       return {
         async release() { releasedViews++; },
-        query(topic, { query, arguments: { cursor, limit } }) {
+        query(/** @type {string} */ topic, /** @type {{ query: string, arguments?: unknown }} */ { query, arguments: args }) {
+          const { cursor, limit } = /** @type {{ cursor: string, limit: number }} */ (args);
           assert.equal(topic, 'agent/message');
           assert.equal(query, 'feed');
           const offset = Number(cursor);
@@ -72,9 +75,9 @@ function retainedSession(initial) {
         },
       };
     },
-    async command(name, value, { operationId }) {
+    async command(/** @type {string} */ name, /** @type {unknown} */ value, /** @type {{ operationId: string }} */ { operationId }) {
       assert.equal(name, 'agentReceipt');
-      assert.equal(value.state, 'seen');
+      assert.equal(/** @type {{ state: string }} */ (value).state, 'seen');
       if (failReceipt) { failReceipt = false; throw Error('Fixture stopped after POST before receipt'); }
       const previous = receipts.get(operationId);
       if (previous) assert.deepEqual(previous, value);
@@ -82,6 +85,8 @@ function retainedSession(initial) {
       return { async materialized() { return { outcome: 'accepted' }; } };
     },
   };
+  const checked = /** @type {typeof fake<Parameters<typeof runSignedWebhook>[0]>} */ (fake)(device);
+  return /** @type {typeof device & typeof checked} */ (checked);
 }
 
 async function until(predicate) {
@@ -98,9 +103,9 @@ test('real cursor loop resumes after acceptance and restart without reposting hi
   const session = retainedSession(Array.from({ length: 68 }, (_, i) => event('private-history-' + i)));
   let handle = 'bot';
   const hooks = { shouldAgentRespond, normalizePublicKeyHex, openConsumerCheckpoint, consumeNativeEvents, conversationTopic,
-    announceAgentPresence(_session, { role, topics, route }) {
+    announceAgentPresence(/** @type {unknown} */ _session, /** @type {{ role?: string, topics?: readonly string[], route?: string }} */ { role, topics, route } = {}) {
       assert.deepEqual([role, topics, route], ['conversation', ['chat'], 'signed-webhook']);
-      return { setState() {}, async close() {} };
+      return { setState() {}, updateCard() {}, done: Promise.resolve(), async close() {} };
     },
   };
   let failSecond = true;

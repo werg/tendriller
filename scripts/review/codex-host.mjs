@@ -1,8 +1,16 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
-/** Exercise the real Codex MCP host without starting a model turn or changing user configuration. */
-export async function nativeHost({ origin, token, cwd, spawnHost = spawn, deadlineMs = 45000 }) {
+/**
+ * How the client starts the host: the one shape of `spawn` it uses.
+ * @typedef {(command: string, args: string[], options: import('node:child_process').SpawnOptions) => import('node:child_process').ChildProcessWithoutNullStreams} SpawnHost
+ */
+
+/**
+ * Exercise the real Codex MCP host without starting a model turn or changing user configuration.
+ * @param {{ origin: string, token: string, cwd: string, spawnHost?: SpawnHost, deadlineMs?: number }} options
+ */
+export async function nativeHost({ origin, token, cwd, spawnHost = /** @type {SpawnHost} */ (spawn), deadlineMs = 45000 }) {
   const child = spawnHost('codex', [
     '-c', 'mcp_servers={tendriller_review={url=' + JSON.stringify(origin + '/mcp')
       + ',bearer_token_env_var="TENDRILLER_REVIEW_TOKEN",startup_timeout_sec=30}}',

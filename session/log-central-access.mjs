@@ -10,13 +10,25 @@
 
 import { confirmMemberKeys, settingUpKeyring } from './log-member-keys.mjs';
 
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {{ readonly keyring?: string, readonly wrapKey?: string }} CentralAccessOffer The public keys of the keyring the host keeps for the page. */
+/**
+ * What the host's central access route answers.
+ * @typedef {object} CentralAccessStatus
+ * @property {CentralAccessOffer | null} [offer]
+ */
+/** @typedef {(method?: 'GET' | 'PUT' | 'DELETE') => Promise<CentralAccessStatus>} CentralAccessRoute */
+
 /** The scope the central access keyring is admitted under (`keyring:central` names it). */
 export const CENTRAL_KEYRING_SCOPE = 'central';
 export const CENTRAL_KEYRING_ROLE = 'courier';
 const KEY = /^[0-9a-f]{3904}$/u;
 const WRAP_KEY = /^[0-9a-f]{2368}$/u;
 
-/** The central-access keyrings on the log (one at most, unless the host replaced it). */
+/**
+ * The central-access keyrings on the log (one at most, unless the host replaced it).
+ * @param {LogApplicationSession} app
+ */
 export const centralKeyrings = app => app.keyrings({ scope: CENTRAL_KEYRING_SCOPE });
 
 /**
@@ -25,31 +37,40 @@ export const centralKeyrings = app => app.keyrings({ scope: CENTRAL_KEYRING_SCOP
  * keyring (and retires any other), `null` (turned off, paranoid, public) removes every central
  * keyring, `undefined` (the host said nothing) changes nothing. Each removal rotates the page keys.
  * Returns `{ admitted, removed }`, or null when this device cannot act.
+ * @param {LogApplicationSession} app
+ * @param {CentralAccessOffer | null | undefined} offer
+ * @returns {Promise<{ admitted: boolean, removed: string[] } | null>}
  */
 export async function syncCentralAccess(app, offer) {
   if (offer === undefined || !app.isMember() || !app.can('admit')) return null;
   const groups = app.session.authority?.latest().registers.groups;
   if (!groups?.size) return null;
   const current = centralKeyrings(app);
-  const valid = offer && KEY.test(offer.keyring ?? '') && WRAP_KEY.test(offer.wrapKey ?? '') && app.admissionMode !== 'approval';
+  const { keyring = '', wrapKey = '' } = offer ?? {};
+  const valid = KEY.test(keyring) && WRAP_KEY.test(wrapKey) && app.admissionMode !== 'approval';
   let admitted = false;
-  if (valid && !current.some(m => m.principalHex === offer.keyring)) {
-    await app.admitMember({ principalHex: offer.keyring, role: CENTRAL_KEYRING_ROLE, keyringScope: CENTRAL_KEYRING_SCOPE, wrapKeyHex: offer.wrapKey });
+  if (valid && !current.some(m => m.principalHex === keyring)) {
+    await app.admitMember({ principalHex: keyring, role: CENTRAL_KEYRING_ROLE, keyringScope: CENTRAL_KEYRING_SCOPE, wrapKeyHex: wrapKey });
     // Seal it the keys now, as admitted: the host holds this keyring's secret and keys new devices
     // with it, so it must hold the page keys before any other device of the page is online
-    await confirmMemberKeys(app, offer.keyring).catch(() => {});
+    await confirmMemberKeys(app, keyring).catch(() => {});
     admitted = true;
   }
   const removed = [];
   for (const m of current) {
-    if (valid && m.principalHex === offer.keyring) continue;
+    if (valid && m.principalHex === keyring) continue;
     await app.removeMember(m.principalHex);
     removed.push(m.principalHex);
   }
   return { admitted, removed };
 }
 
-/** The host's central access route for a page (`GET|PUT|DELETE …/log/central-access`). */
+/**
+ * The host's central access route for a page (`GET|PUT|DELETE …/log/central-access`).
+ * @param {string | URL} url
+ * @param {typeof globalThis.fetch} [fetcher]
+ * @returns {CentralAccessRoute}
+ */
 export function centralAccessRoute(url, fetcher = globalThis.fetch) {
   return async method => {
     const response = await fetcher(url, {
@@ -66,12 +87,15 @@ export function centralAccessRoute(url, fetcher = globalThis.fetch) {
  * Turn central access on or off for a page, as a device (or Home's keyring) that administers its
  * log: on asks the host for a keyring and admits it; off has the host forget its secret first,
  * then removes the keyring from the log (rotating the page keys). Returns the host's status.
+ * @param {LogApplicationSession} app
+ * @param {CentralAccessRoute} route
+ * @param {boolean} on
  */
 export async function setCentralAccess(app, route, on) {
   if (on) {
     const { offer } = await route('PUT');
-    const keyring = offer?.keyring;
-    if (KEY.test(keyring ?? '') && app.can('admit') && app.admissionMode !== 'approval') {
+    const keyring = offer?.keyring ?? '';
+    if (KEY.test(keyring) && app.can('admit') && app.admissionMode !== 'approval') {
       // On only once the host holds the keyring's keys: admitted (or already on the log from an
       // earlier attempt that stopped part way), its lockboxes delivered and checked
       await settingUpKeyring(app, keyring, async () => {

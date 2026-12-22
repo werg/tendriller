@@ -4,7 +4,10 @@
 // names the root; a device without the image package names the host's copy.
 import { encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
 
-const toBase64 = bytes => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+const toBase64 = (/** @type {Uint8Array} */ bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+
+/** @typedef {import('@chronolog/peer-session/kernel').ContentAddressedStore} Cas */
+/** The page host's route, as a setup context gives it (`context.host`). @typedef {{ request: (path: string, init?: { method?: string, body?: unknown }) => Promise<unknown> }} SharedImageHost */
 
 /**
  * Send the host the nodes of image `root` it lacks (`put_shared_content`), once for every page of
@@ -18,8 +21,14 @@ export const UPLOAD_PLAIN_BYTES = 32 * 1024 * 1024;
 /** Nodes per setup upload call: the host takes at most 1024 (server/src/shared-content.ts SHARED_BATCH_NODES). */
 export const UPLOAD_NODES = 1024;
 
+/**
+ * @param {Cas} cas
+ * @param {SharedImageHost} host
+ * @param {string} root
+ */
 export async function uploadSharedImage(cas, host, root) {
-  const send = nodes => host.request(`/shared-images/${root}`, { method: 'POST', body: { nodes } });
+  const send = async (/** @type {{ hash: string, bytes: string }[]} */ nodes) =>
+    /** @type {{ state: string, missing: string[] }} */ (await host.request(`/shared-images/${root}`, { method: 'POST', body: { nodes } }));
   let answer = await send([]);
   for (let rounds = 0; answer.state !== 'complete'; rounds++) {
     if (rounds > 100_000) throw new Error(`SHARED_IMAGE_STALLED:${root}`);
@@ -54,14 +63,14 @@ export const SHARED_IMAGE_WAIT_MS = 5 * 60_000;
  * receiving its images is waited for, with a progress line, at most `waitMs`. Null when the OS
  * should pin its image in the page as before: no host, an older wasm-os or host, or an image the
  * host's release does not admit.
- * @param {any} app
- * @param {any} os
- * @param {any} host
- * @param {{ exceptions?: any, preferHost?: any, upload?: boolean, waitMs?: any, pollMs?: number, log?: (...args: any[]) => any }} [options]
+ * @param {import('@chronolog/peer-session').LogApplicationSession} app
+ * @param {Partial<Pick<typeof import('@chronolog/wasm-os'), 'osImageRoot' | 'readOsImageRoot'>>} os
+ * @param {SharedImageHost | null} host
+ * @param {{ exceptions?: string, preferHost?: boolean, upload?: boolean, waitMs?: number, pollMs?: number, log?: (message: string) => unknown }} [options]
  */
 export async function sharedOsImage(app, os, host, { exceptions, preferHost = globalThis.process?.env?.TENDRIL_DESKTOP_HOST_IMAGE === '1', upload = true, waitMs = SHARED_IMAGE_WAIT_MS, pollMs = 5_000, log = message => console.error(message) } = {}) {
   if (host === null || typeof os.osImageRoot !== 'function') return null;
-  const list = async () => (await host.request('/shared-images')).images;
+  const list = async () => /** @type {{ images?: { root: string, state: string }[] }} */ (await host.request('/shared-images')).images;
   let images;
   try { images = await list(); } catch { return null; }
   if (!Array.isArray(images)) return null;
@@ -70,7 +79,7 @@ export async function sharedOsImage(app, os, host, { exceptions, preferHost = gl
   // node_modules must not cause another image to be installed in the page.
   if (!preferHost) {
     try { local = await os.osImageRoot(app.cas, { exceptions }); }
-    catch (error) { if (!String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error; }
+    catch (error) { if (!String(/** @type {Error} */ (error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error; }
   }
   if (local !== null) {
     const entry = images.find(image => `cas:sha256-${image.root}` === local.ref);
@@ -83,11 +92,11 @@ export async function sharedOsImage(app, os, host, { exceptions, preferHost = gl
   }
   // No image here: the host's root of this profile. A root says its own profile; it is read alone
   const profile = exceptions ?? null;
-  const fetchNode = hash => app.session.fetchContent([hash], undefined, { links: false });
+  const fetchNode = (/** @type {string} */ hash) => app.session.fetchContent([hash], undefined, { links: false });
   const profiles = new Map();
-  const profileOf = async root => {
+  const profileOf = async (/** @type {string} */ root) => {
     if (!profiles.has(root)) {
-      try { profiles.set(root, (await os.readOsImageRoot(app.cas, `cas:sha256-${root}`, { fetchNode })).exceptions ?? null); }
+      try { profiles.set(root, (await /** @type {typeof import('@chronolog/wasm-os')} */ (os).readOsImageRoot(app.cas, `cas:sha256-${root}`, { fetchNode })).exceptions ?? null); }
       catch { return undefined; }
     }
     return profiles.get(root);
@@ -114,6 +123,6 @@ export async function sharedOsImage(app, os, host, { exceptions, preferHost = gl
       shown = Date.now();
     }
     await new Promise(resolve => setTimeout(resolve, pollMs));
-    images = await list();
+    images = /** @type {NonNullable<typeof images>} */ (await list());
   }
 }

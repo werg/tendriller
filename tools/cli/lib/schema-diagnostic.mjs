@@ -3,27 +3,40 @@ import { isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'acorn';
 
+/** @typedef {import('acorn').AnyNode} AnyNode */
+/** @typedef {{ path: string, rule: string, example: string }} Hint */
+/** @typedef {{ file: string, line: number, column: number, member?: string, kind?: string, path?: string, rule?: string, example?: string }} SchemaDetails */
+
 const SCHEMA_CODES = new Set(['APPLICATION_SCHEMA_INVALID', 'APPLICATION_SCHEMA_UNSUPPORTED']);
 const MAX_SOURCE_BYTES = 256 * 1024;
-const pointer = (base, segment) => `${base}/${String(segment).replaceAll('~', '~0').replaceAll('/', '~1')}`;
-const keyOf = property => property?.type === 'Property' && !property.computed
-  ? property.key.type === 'Identifier' ? property.key.name : typeof property.key.value === 'string' ? property.key.value : null
+const pointer = (/** @type {string} */ base, /** @type {string | number} */ segment) => `${base}/${String(segment).replaceAll('~', '~0').replaceAll('/', '~1')}`;
+const keyOf = (/** @type {AnyNode | null | undefined} */ property) => property?.type === 'Property' && !property.computed
+  ? property.key.type === 'Identifier' ? property.key.name : typeof (/** @type {import('acorn').Literal} */ (property.key)).value === 'string' ? /** @type {string} */ (/** @type {import('acorn').Literal} */ (property.key).value) : null
   : null;
-const nameOf = call => call?.type === 'CallExpression' ? call.callee.name ?? (!call.callee.computed ? call.callee.property?.name : undefined) : undefined;
-const fieldsOf = node => {
+const nameOf = (/** @type {AnyNode | undefined} */ call) => {
+  if (call?.type !== 'CallExpression') return undefined;
+  const callee = /** @type {{ name?: string, computed?: boolean, property?: { name?: string } }} */ (call.callee);
+  return callee.name ?? (!callee.computed ? callee.property?.name : undefined);
+};
+const fieldsOf = (/** @type {AnyNode | null | undefined} */ node) => {
   if (node?.type !== 'ObjectExpression') return null;
   const keys = node.properties.map(keyOf);
   // A spread, computed key, or duplicate can change the value at runtime.
-  if (keys.some(key => key === null) || new Set(keys).size !== keys.length) return null;
-  return new Map(node.properties.map((p, index) => [keys[index], p.value]));
+  if (keys.some((/** @type {string | null} */ key) => key === null) || new Set(keys).size !== keys.length) return null;
+  return new Map(node.properties.map((p, index) => [/** @type {string} none is null */ (keys[index]), /** @type {import('acorn').Property} a spread has no key */ (p).value]));
 };
 
+/**
+ * The first schema keyword under `node` the validator would refuse, if the source shows it.
+ * @param {AnyNode | null | undefined} node @param {string} path @param {{ count: number }} budget nodes read so far
+ * @returns {Hint | undefined}
+ */
 function hintForSchema(node, path, budget, depth = 0) {
   if (++budget.count > 256 || depth > 16) return { path, rule: 'The input schema is too deeply nested or has too many schema nodes.', example: 'Split large inputs into smaller command or query schemas.' };
   const fields = fieldsOf(node);
   if (!fields) return undefined;
-  const bad = (key, rule, example) => ({ path: pointer(path, key), rule, example });
-  const descend = (key, value) => hintForSchema(value, pointer(path, key), budget, depth + 1);
+  const bad = (/** @type {string} */ key, /** @type {string} */ rule, /** @type {string} */ example) => ({ path: pointer(path, key), rule, example });
+  const descend = (/** @type {string} */ key, /** @type {AnyNode | undefined} */ value) => hintForSchema(value, pointer(path, key), budget, depth + 1);
   const description = fields.get('description');
   if (description?.type === 'Literal' && typeof description.value !== 'string')
     return bad('description', 'A schema description must be a string.', '{"description":"An optional label"}');
@@ -44,7 +57,8 @@ function hintForSchema(node, path, budget, depth = 0) {
 
   const typeNode = fields.get('type');
   if (typeNode && typeNode.type !== 'Literal' && typeNode.type !== 'ArrayExpression') return undefined;
-  const type = typeNode?.value;
+  const type = /** @type {string} checked against the table below */ (/** @type {{ value?: unknown } | undefined} */ (typeNode)?.value);
+  /** @type {Record<string, string[]>} */
   const allowed = {
     string: ['minLength', 'maxLength', 'enum'],
     integer: ['minimum', 'maximum'], number: ['minimum', 'maximum'],
@@ -83,6 +97,7 @@ function hintForSchema(node, path, budget, depth = 0) {
   return undefined;
 }
 
+/** The nodes around `offset`, outermost first. @param {AnyNode} node @param {number} offset @param {AnyNode[]} [chain] @returns {AnyNode[]} */
 function containingNodes(node, offset, chain = []) {
   if (!node?.type || offset < node.start || offset >= node.end) return chain;
   const next = [...chain, node];
@@ -94,15 +109,16 @@ function containingNodes(node, offset, chain = []) {
   return next;
 }
 
-async function sourceDetails(error, directory) {
+/** @returns {Promise<SchemaDetails | undefined>} */
+async function sourceDetails(/** @type {{ stack?: string }} */ error, /** @type {string} */ directory) {
   const root = await realpath(directory);
-  for (const match of String(error.stack ?? '').split('\n').slice(1, 21).map(line => /(?:\(|\s)(file:\/\/[^\s)]+):(\d+):(\d+)\)?$/u.exec(line)).filter(Boolean)) {
+  for (const match of /** @type {RegExpExecArray[]} */ (String(error.stack ?? '').split('\n').slice(1, 21).map(line => /(?:\(|\s)(file:\/\/[^\s)]+):(\d+):(\d+)\)?$/u.exec(line)).filter(Boolean))) {
     const file = await realpath(fileURLToPath(match[1])).catch(() => null);
     const sourcePath = file && relative(root, file);
     if (!sourcePath || isAbsolute(sourcePath) || sourcePath === '..' || sourcePath.startsWith(`..${sep}`) ||
       !/\.[cm]?js$/u.test(sourcePath) || sourcePath.split(sep).includes('node_modules')) continue;
     const location = { file: sourcePath.split(sep).join('/'), line: Number(match[2]), column: Number(match[3]) };
-    const handle = await open(file, 'r');
+    const handle = await open(/** @type {string} it has a path inside the page */ (file), 'r');
     try {
       const stats = await handle.stat();
       if (!stats.isFile() || stats.size > MAX_SOURCE_BYTES) return location;
@@ -114,15 +130,15 @@ async function sourceDetails(error, directory) {
       const offset = rows.slice(0, location.line - 1).reduce((sum, row) => sum + row.length, 0) + location.column - 1;
       const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
       const chain = containingNodes(tree, offset);
-      const index = chain.findLastIndex(node => ['defineCommand', 'defineQuery', 'defineApplication'].includes(nameOf(node)));
+      const index = chain.findLastIndex(node => ['defineCommand', 'defineQuery', 'defineApplication'].includes(/** @type {string} */ (nameOf(node))));
       if (index < 0) return location;
-      const call = chain[index], fields = fieldsOf(call.arguments[0]), callName = nameOf(call);
+      const call = /** @type {import('acorn').CallExpression} */ (chain[index]), fields = fieldsOf(call.arguments[0]), callName = nameOf(call);
       if (callName === 'defineApplication') {
         for (const section of ['commands', 'queries']) {
           for (const [name, definition] of fieldsOf(fields?.get(section)) ?? []) {
             const input = fieldsOf(definition)?.get('input');
             if (!input) continue;
-            const found = hintForSchema(input, pointer(pointer(pointer('', section), name), 'input'), { count: 0 });
+            const found = hintForSchema(input, pointer(pointer(pointer('', section), /** @type {string} a field's name */ (name)), 'input'), { count: 0 });
             if (found) return { ...location, member: name, kind: section === 'commands' ? 'command' : 'query', ...found };
           }
         }
@@ -130,8 +146,8 @@ async function sourceDetails(error, directory) {
       }
       const kind = callName === 'defineCommand' ? 'command' : 'query';
       const parent = chain[index - 1];
-      const member = (parent?.value === call ? keyOf(parent) : null) ??
-        (parent?.type === 'VariableDeclarator' && parent.init === call ? parent.id.name : undefined);
+      const member = (/** @type {{ value?: unknown } | undefined} */ (parent)?.value === call ? keyOf(parent) : null) ??
+        (parent?.type === 'VariableDeclarator' && parent.init === call ? /** @type {Partial<import('acorn').Identifier>} */ (parent.id).name : undefined);
       const base = member ? pointer(pointer(pointer('', kind === 'command' ? 'commands' : 'queries'), member), 'input') : '/input';
       const found = hintForSchema(fields?.get('input'), base, { count: 0 });
       return { ...location, kind, ...(member ? { member } : {}), ...(found ?? { path: base }) };
@@ -142,10 +158,12 @@ async function sourceDetails(error, directory) {
 }
 
 /** Add local source hints only after the actual Chronolog validator refused the schema. */
+/** @param {unknown} error what initializing the page threw @param {{ directory: string, slug: string, resume?: boolean }} page */
 export async function pageSchemaError(error, { directory, slug, resume }) {
-  const code = error?.code ?? error?.message;
+  const thrown = /** @type {{ code?: string, message?: string, stack?: string } | null | undefined} */ (error);
+  const code = /** @type {string} */ (thrown?.code ?? thrown?.message);
   if (!SCHEMA_CODES.has(code)) return error;
-  const details = await sourceDetails(error, directory).catch(() => undefined);
+  const details = await sourceDetails(/** @type {{ stack?: string }} */ (thrown), directory).catch(() => undefined);
   const where = details ? ` (${details.file}:${details.line}:${details.column}${details.path ? `, ${details.path}` : ''})` : '';
   const message = `The template's application schema was rejected${where}. ${details?.rule ?? 'Check its command and query input schemas against the supported schema subset.'}`;
   return Object.assign(Error(message, { cause: error }), { code, ...(details ? { details } : {}),

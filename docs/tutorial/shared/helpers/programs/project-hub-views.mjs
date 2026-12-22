@@ -1,10 +1,25 @@
-const normalizePublicKeyHex = value => typeof value === "string" && /^[a-f0-9]{3904}$/.test(value) ? value : null;
-const parseJsonSafe = (raw, fallback) => {
+const normalizePublicKeyHex = (/** @type {unknown} */ value) => typeof value === "string" && /^[a-f0-9]{3904}$/.test(value) ? value : null;
+const parseJsonSafe = (/** @type {unknown} */ raw, /** @type {unknown} */ fallback) => {
   if (typeof raw !== 'string') return fallback;
   try { return JSON.parse(raw); } catch { return fallback; }
 };
 
-/** Resolve a reference only against the dictionary from the same hub snapshot. */
+/** A materialized SQLite row. @typedef {unknown[]} Row */
+/**
+ * The rows the reducer's `hubView` query answers, by name.
+ * @typedef {Partial<Record<'meta' | 'milestones' | 'goals' | 'sessions' | 'activeSessions' | 'archivedSessions' | 'worktrees' | 'repos' | 'machines' | 'plans' | 'channels' | 'widgets' | 'tools' | 'hostActions' | 'events', Row[]>>
+ *   & { identities?: readonly unknown[], counts?: { archivedSessions?: unknown, events?: unknown } }} HubRows
+ */
+/** A snapshot's dictionary of full signing keys. @typedef {{ identities?: readonly unknown[] }} IdentityDictionary */
+/** What the project says of itself (`setProject`). @typedef {{ name?: string, description?: string, primaryRepo?: string, defaultHarness?: string, authorRef: number | null, at: number }} HubProject */
+/** @typedef {{ id: string, goalId: string, title: string, done: boolean, ownerHandle: string | null, sessionId: string | null, position: number, updatedAt: number }} HubMilestone */
+
+/**
+ * Resolve a reference only against the dictionary from the same hub snapshot.
+ * @param {IdentityDictionary | null | undefined} snapshot
+ * @param {number | null | undefined} ref
+ * @returns {string | null}
+ */
 export function resolveHubIdentity(snapshot, ref) {
   if (ref === null || ref === undefined) return null;
   if (!Number.isSafeInteger(ref) || ref < 0 || !Array.isArray(snapshot?.identities) || ref >= snapshot.identities.length) throw Error('hub_identity_reference_invalid');
@@ -13,18 +28,24 @@ export function resolveHubIdentity(snapshot, ref) {
   return key;
 }
 
+/** @param {IdentityDictionary | null | undefined} raw @returns {string[]} */
 export function identityTable(raw) {
   const identities = raw?.identities ?? [];
   if (!Array.isArray(identities) || new Set(identities).size !== identities.length || identities.some(key => typeof key !== 'string' || normalizePublicKeyHex(key) !== key)) throw Error('hub_identity_invalid');
   return [...identities];
 }
 
-export const checkedIdentityRef = identities => ref => {
+export const checkedIdentityRef = (/** @type {readonly unknown[]} */ identities) => (/** @type {any} `any`: an unchecked column, which `resolveHubIdentity` checks */ ref) => {
   resolveHubIdentity({ identities }, ref);
   return ref ?? null;
 };
 
-/** Full authenticated keys for local message routing; do not persist a ref alone. */
+/**
+ * Full authenticated keys for local message routing; do not persist a ref alone.
+ * @template {{ publicKeyRef?: number | null }} S
+ * @param {(IdentityDictionary & { activeSessions?: readonly S[], archivedSessions?: readonly S[] }) | null | undefined} snapshot
+ * @returns {(S & { publicKey: string })[]}
+ */
 export function hubAgentAliases(snapshot) {
   return [...(snapshot?.activeSessions ?? []), ...(snapshot?.archivedSessions ?? [])].flatMap(item => {
     const publicKey = resolveHubIdentity(snapshot, item.publicKeyRef);
@@ -32,7 +53,8 @@ export function hubAgentAliases(snapshot) {
   });
 }
 
-export const mapSessionRow = ([id, h, harness, machineId, repoId, worktreePath, gitBranch, uiBranch, channel, title, goal, phase, statusText, detail, progress, state, startedTs, endedTs, updatedTs, summary, authorRef], identityRef) => ({
+/** Takes the row's columns in `hubView`'s order, and the reference check of its snapshot. */
+export const mapSessionRow = (/** @type {Row} */ [id, h, harness, machineId, repoId, worktreePath, gitBranch, uiBranch, channel, title, goal, phase, statusText, detail, progress, state, startedTs, endedTs, updatedTs, summary, authorRef], /** @type {(ref: unknown) => number | null} */ identityRef) => ({
   id: String(id), handle: String(h), harness: String(harness),
   ...(authorRef === null || authorRef === undefined ? {} : { publicKeyRef: identityRef(authorRef) }),
   machineId: machineId ? String(machineId) : null, repoId: repoId ? String(repoId) : null,
@@ -45,7 +67,7 @@ export const mapSessionRow = ([id, h, harness, machineId, repoId, worktreePath, 
   updatedAt: Number(updatedTs), summary: summary ? String(summary) : null,
 });
 
-export const mapPlanFullRow = row => {
+export const mapPlanFullRow = (/** @type {Row | null | undefined} */ row) => {
   if (!row) return null;
   const [id, slug, title, repoId, filePath, contentMd, status, authorHandle, sessionId, updatedTs] = row;
   return {
@@ -57,10 +79,13 @@ export const mapPlanFullRow = row => {
   };
 };
 
+/** Shape the reducer's rows into the hub model. @param {HubRows} raw */
 export function shapeHubView(raw = {}) {
   const identities = identityTable(raw), identityRef = checkedIdentityRef(identities);
+  /** @type {Record<string, HubProject>} */
   const meta = {};
   for (const [k, v, authorRef, ts] of raw.meta ?? []) meta[String(k)] = { ...parseJsonSafe(String(v), {}), authorRef: identityRef(authorRef), at: Number(ts) };
+  /** @type {Map<string, any>} `any`: a cast at the read below would be compiled into the pinned program. */
   const milestonesByGoal = new Map();
   for (const [id, goalId, title, done, ownerHandle, sessionId, position, updatedTs] of raw.milestones ?? []) {
     const g = String(goalId);
@@ -72,8 +97,9 @@ export function shapeHubView(raw = {}) {
     });
   }
   const goals = (raw.goals ?? []).map(([id, title, description, status, targetDate, position, updatedTs]) => {
+    /** @type {HubMilestone[]} */
     const items = milestonesByGoal.get(String(id)) ?? [];
-    const doneCount = items.filter(m => m.done).length;
+    const doneCount = items.filter((/** @type {HubMilestone} */ m) => m.done).length;
     return {
       id: String(id), title: String(title), description: description ? String(description) : null,
       status: String(status), targetDate: targetDate ? String(targetDate) : null,

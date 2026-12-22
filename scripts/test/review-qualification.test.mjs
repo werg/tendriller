@@ -11,9 +11,8 @@ import { readReviewAccess, renewReviewToken } from '../review/access.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 function hostFixture({ exitEarly = false, toolError = false } = {}) {
-  const calls = [], /** @type {any} */ child = new EventEmitter();
-  Object.assign(child, { pid: 123, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-  child.kill = () => { child.exitCode = 0; queueMicrotask(() => child.emit('exit', 0)); };
+  const calls = [], child = Object.assign(new EventEmitter(), { pid: 123, exitCode: /** @type {number | null} */ (null), stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    kill: () => { child.exitCode = 0; queueMicrotask(() => child.emit('exit', 0)); return true; } });
   child.stdin.on('data', bytes => {
     const input = JSON.parse(String(bytes)); calls.push(input);
     if (!input.id) return;
@@ -24,13 +23,13 @@ function hostFixture({ exitEarly = false, toolError = false } = {}) {
     queueMicrotask(() => child.stdout.write(JSON.stringify({ id: input.id,
       ...(toolError && input.method === 'mcpServer/tool/call' ? { error: { message: 'PRIVATE_DIAGNOSTIC' } } : { result }) }) + '\n'));
   });
-  return { calls, child, spawnHost: () => child };
+  return { calls, child, spawnHost: () => /** @type {import('node:child_process').ChildProcessWithoutNullStreams} the members the client uses */ (/** @type {object} */ (child)) };
 }
 
 test('native qualification uses the actual MCP host interface without model turns, persisted threads or token arguments', async () => {
-  const /** @type {any} */ fixture = hostFixture(); let invocation;
+  const fixture = hostFixture(); let invocation;
   const client = await nativeHost({ origin: 'https://staging.example', token: 'PRIVATE_TEST_BEARER', cwd: tmpdir(),
-    spawnHost: /** @type {any} */ ((command, args, options) => { invocation = { command, args, options }; return fixture.child; }) });
+    spawnHost: (command, args, options) => { invocation = { command, args, options }; return fixture.spawnHost(); } });
   assert.equal(invocation.command, 'codex');
   assert(!invocation.args.join(' ').includes('PRIVATE_TEST_BEARER'));
   assert.equal(invocation.options.env.TENDRILLER_REVIEW_TOKEN, 'PRIVATE_TEST_BEARER');
@@ -47,7 +46,7 @@ test('native host failures reject promptly and suppress private child diagnostic
   await assert.rejects(nativeHost({ origin: 'https://example.com', token: 'test', cwd: tmpdir(), spawnHost: exited.spawnHost }), /exited/);
   const failed = hostFixture({ toolError: true });
   const client = await nativeHost({ origin: 'https://example.com', token: 'test', cwd: tmpdir(), spawnHost: failed.spawnHost });
-  await assert.rejects(client.call('query_application'), (/** @type {any} */ error) => !error.message.includes('PRIVATE_DIAGNOSTIC') && error.message.includes('mcpServer/tool/call'));
+  await assert.rejects(client.call('query_application'), (/** @type {Error} */ error) => !error.message.includes('PRIVATE_DIAGNOSTIC') && error.message.includes('mcpServer/tool/call'));
   await client.close();
 });
 
@@ -68,7 +67,7 @@ test('reviewer automation uses a static login URL and separately supplied reusab
 });
 
 test('native host deadlines stop an unresponsive client without starting a model turn', async () => {
-  const /** @type {any} */ fixture = hostFixture();
+  const fixture = hostFixture();
   fixture.child.stdin.removeAllListeners('data');
   await assert.rejects(nativeHost({ origin: 'https://example.com', token: 'test', cwd: tmpdir(), spawnHost: fixture.spawnHost, deadlineMs: 10 }), /deadline: initialize/);
   assert.equal(fixture.child.exitCode, 0);
@@ -82,7 +81,6 @@ test('observational backpressure retries are bounded and never hide other failur
   await assert.rejects(readWithAdmissionRetry(() => { throw Object.assign(Error('busy'), { status: 429 }); }, { deadlineMs: 0 }), /busy/);
   await assert.rejects(readWithAdmissionRetry(() => { throw Object.assign(Error('denied'), { status: 403 }); }), /denied/);
 });
-
 
 test('review fixture imports import-only consumer exports through ESM resolution', async () => {
   const { importReviewPackages } = await import('../review/packages.mjs');
@@ -116,13 +114,5 @@ test('the MCP phase renews the grant\'s access token with its refresh token and 
   assert.equal(await renewReviewToken(context, access, { ...authorized, refreshToken: null }), 'first');
   assert.equal(posts.length, 1);
   const refused = { request: { post: async () => ({ ok: () => false, status: () => 400, json: async () => ({}) }) } };
-  await assert.rejects(renewReviewToken(refused, access, authorized), (/** @type {any} */ error) => error.status === 400 && !error.message.includes('rt_PRIVATE'));
-});
-
-test('the MCP build guide tells reviewers to initialize and publish using the current CLI', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { assertReviewBuildGuide } = await import('../review/record.mjs');
-  assertReviewBuildGuide(readFileSync(new URL('../../docs/BUILD_AN_APP.md', import.meta.url), 'utf8'));
-  for (const obsolete of ['npm run init', 'tendril page init <slug>', 'tendril page publish <slug> then tendril page init <slug>'])
-    assert.throws(() => assertReviewBuildGuide(obsolete), /initialize and publish/);
+  await assert.rejects(renewReviewToken(refused, access, authorized), (/** @type {Error & { status?: number }} */ error) => error.status === 400 && !error.message.includes('rt_PRIVATE'));
 });

@@ -12,6 +12,34 @@
 // (zero `node:*`).
 import { computeBlobDagHash, encodeGitCommitPayload, parseCasRef, readBlobDag, sha1Bytes } from '@chronolog/peer-session/kernel';
 
+/** @typedef {import('./source-types.mjs').SourceSession} SourceSession */
+/** @typedef {import('./source-types.mjs').PageManifest} PageManifest */
+/** @typedef {import('./source-types.mjs').GitObjectType} GitObjectType */
+/** @typedef {import('./source-types.mjs').GitTreeEntry} GitTreeEntry */
+/** @typedef {import('./source-types.mjs').ParsedGitCommit} ParsedGitCommit */
+/** @typedef {import('./source-types.mjs').SourceContentRef} SourceContentRef */
+/** @typedef {import('./source-types.mjs').SourceCommit} SourceCommit */
+/** @typedef {import('./source-types.mjs').SourcePushResult} SourcePushResult */
+/** @typedef {import('./source-types.mjs').MergeReview} MergeReview */
+/** @typedef {import('./source-types.mjs').SourceRepo} SourceRepo */
+/** @typedef {import('./source-types.mjs').SourcePublished} SourcePublished */
+/** @typedef {import('./source-types.mjs').SourcePublication} SourcePublication */
+/** @typedef {import('./source-types.mjs').SourceState} SourceState */
+/** @typedef {import('./source-types.mjs').MainApproval} MainApproval */
+/** @typedef {import('./source-types.mjs').SourceRecoveryReview} SourceRecoveryReview */
+/** @typedef {import('./source-types.mjs').SourceRefs} SourceRefs */
+/** @import { GitIdentity } from '@chronolog/peer-session' */
+/** @import { ContentAddressedStore } from '@chronolog/peer-session/kernel' */
+/** @import { PrivateReleasesState } from './private-publication.mjs' */
+/** @import { PreparedCommit, SourceOwnerAnswers, SourceQueryAnswers, SourceCommitRow, SourceTreeEntry, SourceTreeNode, StoredTree } from './source-types.mjs' */
+/** @typedef {PrivateReleasesState['branches'][string]} PrivateReleaseEntry */
+/** A file to commit: new bytes, or a blob the base commit holds. @typedef {{ readonly mode?: string, readonly bytes: Uint8Array, readonly sha?: undefined } | { readonly mode?: string, readonly sha: string, readonly bytes?: undefined }} SourceFile */
+/** @typedef {{ readonly dir: string } | { readonly mode: string, readonly sha: string }} DirectoryEntry */
+/**
+ * What a caught value may carry (`catch` gives `unknown`).
+ * @typedef {{ readonly code?: string, readonly message?: string, readonly paths?: readonly string[] } | null | undefined} Caught
+ */
+
 export const SOURCE_TOPIC = 'source';
 export const SOURCE_FORMAT = 'chronolog-source/v2';
 export const SOURCE_TREE_FORMAT = 'chronolog-source-tree/v1';
@@ -34,23 +62,35 @@ const TREE_MODE = '40000';
 const GITLINK_MODE = '160000';
 const HEX = '0123456789abcdef';
 
+/**
+ * A coded error; `extra` adds what the caller needs to act on it.
+ * @param {string} code @param {string} [message] @param {Record<string, unknown>} [extra]
+ */
 const failure = (code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+/** The loader of an import that brought none. @param {string} type @returns {(sha: string) => Promise<never>} */
+const notGiven = type => async sha => { throw failure('source_object_unavailable', `The import has no ${type} ${sha} and no way to load it`); };
+/** @param {Uint8Array} bytes */
 const toHex = bytes => { let out = ''; for (const b of bytes) out += HEX[b >>> 4] + HEX[b & 15]; return out; };
+/** @param {string} hex */
 const hexToBytes = hex => { const out = new Uint8Array(hex.length / 2); for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16); return out; };
+/** @param {readonly Uint8Array[]} parts */
 const concat = parts => {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
   let off = 0;
   for (const p of parts) { out.set(p, off); off += p.byteLength; }
   return out;
 };
+/** @param {string | Uint8Array | ArrayBuffer} value */
 const asBytes = value => typeof value === 'string' ? encoder.encode(value) : value instanceof Uint8Array ? value : new Uint8Array(value);
 
+/** @param {Uint8Array} bytes */
 export function bytesToBase64(bytes) {
   if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
 }
+/** @param {string} text @returns {Uint8Array} */
 export function base64ToBytes(text) {
   if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(text, 'base64'));
   const bin = atob(text);
@@ -81,20 +121,28 @@ export const sourcePathPolicy = Object.freeze({
   maxPathBytes: 4096,
   maxSegmentBytes: 255,
   maxDepth: 64,
-  /** Whether one tree-entry name is allowed. */
+  /**
+   * Whether one tree-entry name is allowed.
+   * @param {string} name
+   */
   validSegment(name) {
     if (typeof name !== 'string' || name.length === 0 || encoder.encode(name).byteLength > 255) return false;
     if (name === '.' || name === '..' || name === '__proto__' || /^\.git[. ]*$/iu.test(name) || /^git~\d+$/iu.test(name)) return false;
     return !/[\u0000-\u001f\u007f/\\]/u.test(name);
   },
+  /** @param {string} path @returns {boolean} */
   isSecret(path) { return SECRET_FILE_PATTERNS.some(re => re.test(path)); },
+  /** @param {string} path @returns {boolean} */
   isIgnored(path) {
     const segments = path.split('/');
     return segments.some(seg => DEFAULT_SOURCE_IGNORE.includes(seg) || seg.startsWith('.env')) || this.isSecret(path);
   },
 });
 
-/** Canonical relative path (leading slashes dropped) or a `source_path_invalid` error. */
+/**
+ * Canonical relative path (leading slashes dropped) or a `source_path_invalid` error.
+ * @param {string} raw
+ */
 export function normalizeSourcePath(raw) {
   const path = String(raw ?? '').replace(/^\/+/u, '');
   const segments = path.split('/');
@@ -105,11 +153,15 @@ export function normalizeSourcePath(raw) {
   return path;
 }
 
+/** @param {string} rawPath */
 export function isIgnoredSourcePath(rawPath) {
   return sourcePathPolicy.isIgnored(String(rawPath ?? '').replace(/^\/+/u, ''));
 }
 
-/** Fail closed if secret-like paths appear in a public source tree unless explicitly bypassed. */
+/**
+ * Fail closed if secret-like paths appear in a public source tree unless explicitly bypassed.
+ * @param {Iterable<string>} paths @param {{ readonly allowUnignored?: boolean }} [options]
+ */
 export function assertPublicSourceSafe(paths, { allowUnignored = false } = {}) {
   if (allowUnignored) return;
   const blocked = [...paths].filter(path => sourcePathPolicy.isSecret(path));
@@ -118,9 +170,14 @@ export function assertPublicSourceSafe(paths, { allowUnignored = false } = {}) {
   }
 }
 
-/** Validate declarative `tendril.json` (`format: "tendriller-page/v1"`). */
-export function validatePageManifest(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('tendril.json must be a JSON object.');
+/**
+ * Validate declarative `tendril.json` (`format: "tendriller-page/v1"`).
+ * @param {unknown} manifest
+ * @returns {PageManifest}
+ */
+export function validatePageManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('tendril.json must be a JSON object.');
+  const value = /** @type {Record<string, unknown>} */ (manifest);
   if (value.format !== PAGE_MANIFEST_FORMAT) throw new Error(`tendril.json requires "format": "${PAGE_MANIFEST_FORMAT}".`);
   if (typeof value.name !== 'string' || !NAME_RE.test(value.name)) throw new Error('tendril.json "name" must be lowercase letters, digits and dashes (1-48 chars).');
   const entry = value.entry ?? 'page.mjs';
@@ -158,8 +215,8 @@ export function validatePageManifest(value) {
     description: typeof value.description === 'string' ? value.description.trim() : '',
     entry: normalizeSourcePath(entry),
     html: normalizeSourcePath(html),
-    worker: workerIsConfig ? Object.freeze({ ...worker }) : worker ? normalizeSourcePath(worker) : null,
-    reducers: Object.freeze({ ...reducers }),
+    worker: workerIsConfig ? Object.freeze({ .../** @type {Record<string, unknown>} */ (worker) }) : worker ? normalizeSourcePath(/** @type {string} */ (worker)) : null,
+    reducers: Object.freeze({ .../** @type {Record<string, unknown>} */ (reducers) }),
     ...(modules.length ? { modules: Object.freeze(modules.map(m => normalizeSourcePath(m))) } : {}),
     ...(copy.length ? { copy: Object.freeze(copy.map(c => normalizeSourcePath(c))) } : {}),
     ...(value.publication !== undefined ? { publication: value.publication } : {}),
@@ -173,11 +230,14 @@ export function validatePageManifest(value) {
     ...(value.kit ? { kit: String(value.kit) } : {}),
     ...(value.starter && typeof value.starter === 'object' ? { starter: value.starter } : {}),
     ...(value.upstreamUrl ? { upstreamUrl: String(value.upstreamUrl) } : {}),
-    ...(value.upstream && typeof value.upstream === 'object' && !Array.isArray(value.upstream) ? { upstream: Object.freeze({ ...value.upstream }) } : {}),
+    ...(value.upstream && typeof value.upstream === 'object' && !Array.isArray(value.upstream) ? { upstream: Object.freeze(/** @type {NonNullable<PageManifest['upstream']>} */ ({ ...value.upstream })) } : {}),
   });
 }
 
-/** A Git remote URL without credentials, query or fragment (safe to keep on the log or print). */
+/**
+ * A Git remote URL without credentials, query or fragment (safe to keep on the log or print).
+ * @param {string} raw
+ */
 export function redactGitRemoteUrl(raw) {
   const text = String(raw ?? '').trim();
   const match = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)/iu.exec(text);
@@ -187,30 +247,44 @@ export function redactGitRemoteUrl(raw) {
 
 // ---- Git objects -------------------------------------------------------------------------------
 
+/** @param {Partial<GitIdentity>} [options] @returns {GitIdentity} */
 export function defaultGitIdentity({ name = 'Tendriller Agent', email = 'agent@tendriller.local', timestampSec = Math.floor(Date.now() / 1000), tzOffset = '+0000' } = {}) {
   return { name, email, timestampSec, tzOffset };
 }
 
-/** Git object id (SHA-1 hex) of a raw object body. */
+/**
+ * Git object id (SHA-1 hex) of a raw object body.
+ * @param {GitObjectType} type @param {Uint8Array} body
+ */
 export function gitObjectSha(type, body) {
   return toHex(sha1Bytes(concat([encoder.encode(`${type} ${body.byteLength}\0`), body])));
 }
 
+/** @param {{ readonly mode: string, readonly name: string }} entry */
 const treeSortKey = entry => entry.mode === TREE_MODE ? `${entry.name}/` : entry.name;
+/** @param {string} a @param {string} b */
 const compareBytes = (a, b) => {
   const x = encoder.encode(a), y = encoder.encode(b);
   for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
   return x.length - y.length;
 };
 
-/** Raw Git tree object body for `[{ name, mode, sha }]` in Git's canonical entry order. */
+/**
+ * Raw Git tree object body for `[{ name, mode, sha }]` in Git's canonical entry order.
+ * @param {readonly GitTreeEntry[]} entries
+ */
 export function encodeGitTree(entries) {
   const sorted = [...entries].sort((a, b) => compareBytes(treeSortKey(a), treeSortKey(b)));
   return concat(sorted.flatMap(e => [encoder.encode(`${e.mode} ${e.name}\0`), hexToBytes(e.sha)]));
 }
 
-/** Entries of a raw Git tree object body. Names must be UTF-8 and satisfy the path policy. */
+/**
+ * Entries of a raw Git tree object body. Names must be UTF-8 and satisfy the path policy.
+ * @param {Uint8Array} body
+ * @returns {GitTreeEntry[]}
+ */
 export function decodeGitTree(body) {
+  /** @type {GitTreeEntry[]} */
   const entries = [];
   for (let i = 0; i < body.length;) {
     const space = body.indexOf(0x20, i), nul = body.indexOf(0, space);
@@ -225,24 +299,33 @@ export function decodeGitTree(body) {
   return entries;
 }
 
+/** @param {string} text @returns {GitIdentity | null} */
 function parseIdentity(text) {
   const m = /^(.*) <([^<>]*)> (\d+) ([+-]\d{4})$/u.exec(text);
   return m ? { name: m[1], email: m[2], timestampSec: Number(m[3]), tzOffset: m[4] } : null;
 }
 
-/** Decode a raw Git commit body into its fields; `headers` keeps every header line verbatim. */
+/**
+ * Decode a raw Git commit body into its fields; `headers` keeps every header line verbatim.
+ * @param {Uint8Array} raw
+ * @returns {ParsedGitCommit}
+ */
 export function parseGitCommit(raw) {
   const split = raw.findIndex((b, i) => b === 10 && raw[i + 1] === 10);
   if (split < 0) throw failure('source_commit_invalid', 'Malformed Git commit object');
   const headerText = decoder.decode(raw.subarray(0, split));
+  /** @type {[string, string][]} */
   const headers = [];
   for (const line of headerText.split('\n')) {
     if (line.startsWith(' ') && headers.length) headers[headers.length - 1][1] += `\n${line.slice(1)}`;
     else { const at = line.indexOf(' '); headers.push([line.slice(0, at), line.slice(at + 1)]); }
   }
+  /** @param {string} key */
   const field = key => headers.find(([k]) => k === key)?.[1];
+  const treeSha = field('tree');
+  if (!treeSha) throw failure('source_commit_invalid', 'Malformed Git commit object');
   return {
-    treeSha: field('tree'),
+    treeSha,
     parents: headers.filter(([k]) => k === 'parent').map(([, v]) => v),
     author: parseIdentity(field('author') ?? ''),
     committer: parseIdentity(field('committer') ?? ''),
@@ -255,44 +338,49 @@ export function parseGitCommit(raw) {
 
 // ---- repository --------------------------------------------------------------------------------
 
+/** @param {string | undefined} mode */
 function cleanFileMode(mode) {
   const value = mode ?? '100644';
   if (value !== '100644' && value !== '100755' && value !== '120000') throw failure('source_mode_invalid', `Unsupported file mode ${value}`);
   return value;
 }
 
-/** A bounded map (oldest entries evicted first). */
+/**
+ * A bounded map from Git SHAs (oldest entries evicted first).
+ * @template V
+ * @param {number} limit
+ */
 function boundedMap(limit) {
+  /** @type {Map<string, V>} */
   const map = new Map();
   return {
+    /** @param {string} key */
     get: key => map.get(key),
+    /** @param {string} key */
     has: key => map.has(key),
-    set(key, value) { map.delete(key); map.set(key, value); if (map.size > limit) map.delete(map.keys().next().value); },
+    /** @param {string} key @param {V} value */
+    set(key, value) { map.delete(key); map.set(key, value); if (map.size > limit) map.delete(/** @type {string} */ (map.keys().next().value)); },
   };
 }
 
-/**
- * The page's Git repository. Every listing is paginated; tree and file reads verify bytes against
- * the Git SHAs of the commit, so a peer or mirror serving content cannot alter it.
- */
-/**
- * Every regular file of a public source tree (`treeHash`, `cas:sha256-…`) read from CAS alone, each
- * directory and blob verified against its Git SHA: `Map<path, { mode, bytes }>`. A verifier needs
- * no session for this (symlinks and submodules are skipped: a page build reads neither).
- */
 const SOURCE_CAS_CONCURRENCY = 16;
 /** Most objects, and bytes, one `source.put` call carries (the owner puts each call on the host together). */
 const PUT_BATCH_OBJECTS = 1024;
 const PUT_BATCH_BYTES = 4 * 1024 * 1024;
 
+/**
+ * Runs at most `limit` jobs at a time, in order.
+ * @param {number} [limit]
+ * @returns {<T>(fn: () => Promise<T>) => Promise<T>}
+ */
 function createLimiter(limit = SOURCE_CAS_CONCURRENCY) {
   let active = 0;
+  /** @type {(() => void)[]} */
   const queue = [];
   const next = () => {
     while (active < limit && queue.length > 0) {
       active += 1;
-      const job = queue.shift();
-      job();
+      queue.shift()?.();
     }
   };
   return fn => new Promise((resolve, reject) => {
@@ -306,14 +394,25 @@ function createLimiter(limit = SOURCE_CAS_CONCURRENCY) {
   });
 }
 
+/**
+ * Every regular file of a public source tree (`treeHash`, `cas:sha256-…`) read from CAS alone, each
+ * directory and blob verified against its Git SHA: `Map<path, { mode, bytes }>`. A verifier needs
+ * no session for this (symlinks and submodules are skipped: a page build reads neither).
+ * @param {ContentAddressedStore} cas
+ * @param {string} treeHash
+ * @returns {Promise<Map<string, { readonly mode: string, readonly bytes: Uint8Array }>>}
+ */
 export async function readPublicSourceTree(cas, treeHash) {
+  /** @type {Map<string, { readonly mode: string, readonly bytes: Uint8Array }>} */
   const files = new Map();
   const runLimited = createLimiter(SOURCE_CAS_CONCURRENCY);
+  /** @param {string} hash @param {string} what */
   const get = (hash, what) => runLimited(async () => {
     const bytes = await readBlobDag(cas, hash, 'public');
     if (!bytes) throw failure('source_object_unavailable', `${what} ${hash} is not in public CAS.`, { hash });
     return bytes;
   });
+  /** @param {Uint8Array} bytes @param {string} prefix @returns {Promise<void>} */
   const visit = async (bytes, prefix) => {
     let parsed;
     try { parsed = JSON.parse(decoder.decode(bytes)); } catch { throw failure('source_tree_invalid', 'Not a source tree'); }
@@ -327,7 +426,7 @@ export async function readPublicSourceTree(cas, treeHash) {
     }
     const fetched = await Promise.all(tasks.map(async item => {
       const body = await get(item.ref.hash, item.mode === TREE_MODE ? 'tree' : 'blob');
-      if (gitObjectSha(item.mode === TREE_MODE ? 'tree' : 'blob', item.mode === TREE_MODE ? encodeGitTree(JSON.parse(decoder.decode(body)).entries.map(([n, m, h]) => ({ name: n, mode: m, sha: h }))) : body) !== item.sha) {
+      if (gitObjectSha(item.mode === TREE_MODE ? 'tree' : 'blob', item.mode === TREE_MODE ? encodeGitTree(/** @type {{ entries: [string, string, string][] }} */ (JSON.parse(decoder.decode(body))).entries.map(([n, m, h]) => ({ name: n, mode: m, sha: h }))) : body) !== item.sha) {
         throw failure('source_hash_mismatch', `${prefix}${item.name} does not match its Git SHA`);
       }
       return { ...item, body };
@@ -341,18 +440,41 @@ export async function readPublicSourceTree(cas, treeHash) {
   return new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
+/**
+ * The page's Git repository. Every listing is paginated; tree and file reads verify bytes against
+ * the Git SHAs of the commit, so a peer or mirror serving content cannot alter it.
+ * @param {SourceSession} session
+ * @param {{ readonly topic?: string }} [options]
+ * @returns {SourceRepo}
+ */
 export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
+  /** This device's key as the log records an author, in hex. A page read without signing in has none. */
+  const self = () => {
+    const key = session.publicKeyHex ?? session.identity?.publicKey;
+    if (!key) throw failure('source_identity_required', 'This session reads the page without a device key.');
+    return typeof key === 'string' ? key : toHex(key);
+  };
   if (!session?.content || typeof session.query !== 'function' || typeof session.extensions?.call !== 'function') {
     throw failure('source_session_invalid', 'createSourceRepo needs a page log session with content and its owner (source.meta).');
   }
-  const trees = boundedMap(4096); // tree sha -> { entries: [{ name, mode, sha, ref }], files, bytes }
-  const objects = boundedMap(262_144); // git sha -> content reference (blobs and trees)
+  /** By tree SHA. @type {ReturnType<typeof boundedMap<SourceTreeNode>>} */
+  const trees = boundedMap(4096);
+  /** Blobs and trees, by Git SHA. @type {ReturnType<typeof boundedMap<SourceContentRef>>} */
+  const objects = boundedMap(262_144);
 
   // The page's owner answers for the repository's binding (`source.meta|init`,
   // session/log-source.mjs) and its published branches (`branches.*`, the log's releases, routes
   // and read policies); releases on the log name no derivation.
-  const ownerCall = (name, args = []) => session.extensions.call(name, args);
-  let metaRead = null, meta = null;
+  /**
+   * @template {keyof SourceOwnerAnswers} K
+   * @param {K} name @param {readonly unknown[]} [args]
+   * @returns {Promise<SourceOwnerAnswers[K]>}
+   */
+  const ownerCall = (name, args = []) => /** @type {Promise<SourceOwnerAnswers[K]>} */ (session.extensions.call(name, args));
+  /** @type {Promise<SourceState> | null} */
+  let metaRead = null;
+  /** @type {SourceState | null} */
+  let meta = null;
   const sourceMeta = async () => {
     metaRead ??= ownerCall('source.meta', [topic]).then(value => {
       if (value?.log !== true || typeof value.privateLog !== 'boolean') throw failure('source_session_invalid', 'This session\'s owner does not serve a page log\'s source (source.meta).');
@@ -363,20 +485,29 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   // Unknown is never public: a failed read must not turn private source into public content.
   const isPrivateLog = async () => {
     try { return (await sourceMeta()).privateLog; }
-    catch (error) { throw failure('source_visibility_unknown', `Cannot tell whether this page's source is private (${error?.message ?? error}); refusing to store it.`); }
+    catch (error) { throw failure('source_visibility_unknown', `Cannot tell whether this page's source is private (${/** @type {Caught} */ (error)?.message ?? error}); refusing to store it.`); }
   };
   let bound = false;
   const isBound = async () => {
     if (!bound) bound = (await ownerCall('source.meta', [topic]))?.bound === true;
     return bound;
   };
+  /** What an unbound page answers. @type {Partial<SourceQueryAnswers>} */
   const EMPTY = { summary: { format: SOURCE_FORMAT, defaultBranch: 'main', head: null, refCount: 0, commitCount: 0, mirror: null },
     refs: { defaultBranch: 'main', refs: [], cursor: null }, log: { head: null, commits: [], cursor: null }, commits: { commits: [] }, tags: { tags: [] }, has: { present: [] } };
+  /**
+   * @template {keyof SourceQueryAnswers} K
+   * @param {{ readonly kind: K, readonly [field: string]: unknown }} input
+   * @returns {Promise<SourceQueryAnswers[K]>}
+   */
   const query = async input => {
-    if (!(await isBound())) return EMPTY[input.kind] ?? null;
-    return (await session.query(topic, input)) ?? null;
+    const answer = (await isBound()) ? await session.query(topic, input) : EMPTY[input.kind];
+    return /** @type {SourceQueryAnswers[K]} */ (answer ?? null);
   };
-  /** Bind the `source` topic (the page owner's `source.init`; a device that may `bind`). */
+  /**
+   * Bind the `source` topic (the page owner's `source.init`; a device that may `bind`).
+   * @returns {ReturnType<SourceRepo['init']>}
+   */
   async function init() {
     if (await isBound()) return { topic, bound: true, created: false };
     const done = await ownerCall('source.init', [topic]);
@@ -387,8 +518,10 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    * Store trees and files (`[{ bytes, mediaType }]`) as the page's content, in order: the page's
    * owner stores each batch and puts it on the host together (`source.put`,
    * session/log-source.mjs), so a commit costs a few content requests, not one per object.
+   * @param {readonly { readonly bytes: Uint8Array, readonly mediaType: string }[]} items
    */
   async function putObjects(items) {
+    /** @type {SourceContentRef[]} */
     const refs = [];
     for (let at = 0; at < items.length;) {
       let size = 0, end = at;
@@ -401,6 +534,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return refs;
   }
 
+  /** @param {SourceContentRef | null | undefined} ref @param {GitObjectType} type @param {string} sha */
   async function fetchVerified(ref, type, sha) {
     if (!ref) throw failure('source_object_unavailable', `No content reference for ${type} ${sha}`);
     const bytes = await session.content.get(ref);
@@ -408,7 +542,11 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return bytes;
   }
 
-  /** A directory of the tree, verified against its Git tree SHA. */
+  /**
+   * A directory of the tree, verified against its Git tree SHA.
+   * @param {string} sha @param {SourceContentRef | null | undefined} ref
+   * @returns {Promise<SourceTreeNode>}
+   */
   async function readTree(sha, ref) {
     const cached = trees.get(sha);
     if (cached) return cached;
@@ -416,7 +554,8 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     let parsed;
     try { parsed = JSON.parse(decoder.decode(bytes)); } catch { throw failure('source_tree_invalid', `Tree ${sha} is not a source tree`); }
     if (parsed?.format !== SOURCE_TREE_FORMAT || !Array.isArray(parsed.entries)) throw failure('source_tree_invalid', `Tree ${sha} is not a source tree`);
-    const entries = parsed.entries.map(item => {
+    /** @type {SourceTreeEntry[]} */
+    const entries = parsed.entries.map((/** @type {unknown} */ item) => {
       const [name, mode, entrySha, entryRef] = Array.isArray(item) ? item : [];
       if (!sourcePathPolicy.validSegment(name) || !MODE_RE.test(mode ?? '') || !SHA1_RE.test(entrySha ?? '') ||
           (mode === GITLINK_MODE ? entryRef !== null : !entryRef || typeof entryRef !== 'object')) {
@@ -427,11 +566,12 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     if (gitObjectSha('tree', encodeGitTree(entries)) !== sha) throw failure('source_tree_hash_mismatch', `Tree ${sha} does not match its Git SHA`);
     const node = { entries, files: Number(parsed.files) || 0, bytes: Number(parsed.bytes) || 0 };
     trees.set(sha, node);
-    objects.set(sha, ref);
+    if (ref) objects.set(sha, ref);
     for (const entry of entries) if (entry.ref) objects.set(entry.sha, entry.ref);
     return node;
   }
 
+  /** @param {string} sha @param {SourceContentRef | null | undefined} ref */
   async function readBlob(sha, ref) {
     const bytes = await fetchVerified(ref, 'blob', sha);
     if (gitObjectSha('blob', bytes) !== sha) throw failure('source_blob_hash_mismatch', `Blob ${sha} does not match its Git SHA`);
@@ -444,12 +584,17 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    * anything is stored; then the blobs go out in batches, and the trees level by level from the
    * leaves up, each level once the refs it names are known (`putObjects`). Tree bodies are encoded
    * sorted, bit for bit deterministic.
+   * @param {string} rootSha
+   * @param {{ loadTree(sha: string): Promise<readonly GitTreeEntry[]>, loadBlob(sha: string): Promise<Uint8Array>, publicCheck?: boolean }} source
+   * @returns {Promise<StoredTree>}
    */
   async function writeGitTree(rootSha, { loadTree, loadBlob, publicCheck }) {
     const checkPublic = publicCheck ?? !(await isPrivateLog());
     // What this write knows by Git SHA: a tree `{ ref, files, bytes }`, a blob `{ ref }`. Held here,
     // not in the bounded caches, which a large import could evict mid-write
+    /** @type {Map<string, { readonly ref: SourceContentRef, readonly files?: number, readonly bytes?: number }>} */
     const known = new Map();
+    /** @param {string} sha */
     const knownTree = sha => {
       if (known.has(sha)) return true;
       const tree = trees.get(sha), ref = objects.get(sha);
@@ -457,8 +602,11 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       known.set(sha, { ref, files: tree.files, bytes: tree.bytes });
       return true;
     };
-    const pending = new Map(); // tree sha -> { entries }
-    const blobs = new Map(); // blob sha -> path
+    /** By tree SHA. @type {Map<string, { readonly entries: readonly GitTreeEntry[] }>} */
+    const pending = new Map();
+    /** Blob SHA to path. @type {Map<string, string>} */
+    const blobs = new Map();
+    /** @param {string} sha @param {string} prefix @returns {Promise<void>} */
     const visit = async (sha, prefix) => {
       if (knownTree(sha) || pending.has(sha)) return;
       const entries = await loadTree(sha);
@@ -488,6 +636,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     const blobRefs = await putObjects(blobItems);
     blobItems.forEach((item, i) => { known.set(item.sha, { ref: blobRefs[i] }); objects.set(item.sha, blobRefs[i]); });
 
+    /** @type {Uint8Array | null} */
     let body = null;
     while (pending.size > 0) {
       const ready = [...pending].filter(([, { entries }]) => entries.every(e => e.mode !== TREE_MODE || known.has(e.sha)));
@@ -496,7 +645,9 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         let files = 0, bytes = 0;
         const resolved = entries.map(entry => {
           if (entry.mode === GITLINK_MODE) return { ...entry, ref: null };
-          const { ref, files: subFiles = 1, bytes: subBytes = ref.bytes } = known.get(entry.sha);
+          // Every blob was stored above, and `ready` waits for the subtrees
+          const held = /** @type {{ readonly ref: SourceContentRef, readonly files?: number, readonly bytes?: number }} */ (known.get(entry.sha));
+          const { ref, files: subFiles = 1, bytes: subBytes = ref.bytes } = held;
           files += subFiles; bytes += subBytes;
           return { ...entry, ref };
         });
@@ -513,14 +664,21 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         if (item.sha === rootSha) body = item.encoded;
       });
     }
-    const root = known.get(rootSha);
+    const root = /** @type {{ readonly ref: SourceContentRef, readonly files: number, readonly bytes: number }} */ (known.get(rootSha));
     return { sha: rootSha, ref: root.ref, files: root.files, bytes: root.bytes, ...(body ? { body } : {}) };
   }
 
-  /** Store a flat `{ path: { bytes, mode } | { sha, mode } }` map as a Git tree. */
+  /**
+   * Store a flat `{ path: { bytes, mode } | { sha, mode } }` map as a Git tree.
+   * @param {ReadonlyMap<string, SourceFile>} fileMap @param {{ allowUnignored?: boolean }} [options]
+   */
   async function writeFileTree(fileMap, { allowUnignored = false } = {}) {
     const isPriv = await isPrivateLog();
+    /** @type {Map<string, Map<string, DirectoryEntry>>} */
     const dirs = new Map([['', new Map()]]);
+    /** Every directory is made before what it holds. @param {string} dir */
+    const entriesOf = dir => /** @type {Map<string, DirectoryEntry>} */ (dirs.get(dir));
+    /** @type {Map<string, Uint8Array>} */
     const blobs = new Map();
     for (const [path, file] of fileMap) {
       if (!isPriv) assertPublicSourceSafe([path], { allowUnignored });
@@ -529,35 +687,40 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         const dir = parts.slice(0, i).join('/');
         if (!dirs.has(dir)) {
           dirs.set(dir, new Map());
-          const parent = dirs.get(parts.slice(0, i - 1).join('/'));
+          const parent = entriesOf(parts.slice(0, i - 1).join('/'));
           if (parent.has(parts[i - 1])) throw failure('source_path_conflict', `${dir} is both a file and a directory`);
           parent.set(parts[i - 1], { dir });
         }
       }
-      const parent = dirs.get(parts.slice(0, -1).join('/'));
-      const name = parts.at(-1);
+      const parent = entriesOf(parts.slice(0, -1).join('/'));
+      const name = parts[parts.length - 1];
       if (parent.has(name)) throw failure('source_path_conflict', `${path} is both a file and a directory`);
-      const sha = file.sha ?? gitObjectSha('blob', file.bytes);
+      const sha = file.sha === undefined ? gitObjectSha('blob', file.bytes) : file.sha;
       if (file.bytes) blobs.set(sha, file.bytes);
       parent.set(name, { mode: cleanFileMode(file.mode), sha });
     }
+    /** @type {Map<string, { readonly sha: string, readonly entries: readonly GitTreeEntry[] }>} */
     const shaOf = new Map();
+    /** @param {string} dir @returns {{ readonly sha: string, readonly entries: readonly GitTreeEntry[] }} */
     const treeSha = dir => {
-      if (shaOf.has(dir)) return shaOf.get(dir);
-      const entries = [...dirs.get(dir)].map(([name, e]) => e.dir !== undefined ? { name, mode: TREE_MODE, sha: treeSha(e.dir).sha } : { name, ...e });
+      const held = shaOf.get(dir);
+      if (held) return held;
+      /** @type {GitTreeEntry[]} */
+      const entries = [...entriesOf(dir)].map(([name, e]) => 'dir' in e ? { name, mode: TREE_MODE, sha: treeSha(e.dir).sha } : { name, ...e });
       const sha = gitObjectSha('tree', encodeGitTree(entries));
-      shaOf.set(dir, { sha, entries });
-      return shaOf.get(dir);
+      const tree = { sha, entries };
+      shaOf.set(dir, tree);
+      return tree;
     };
     const bySha = new Map([...dirs.keys()].map(dir => [treeSha(dir).sha, treeSha(dir).entries]));
     return writeGitTree(treeSha('').sha, {
-      loadTree: async sha => bySha.get(sha),
+      loadTree: async sha => /** @type {readonly GitTreeEntry[]} */ (bySha.get(sha)),
       loadBlob: async sha => { const b = blobs.get(sha); if (!b) throw failure('source_object_unavailable', `Blob ${sha} is not available`); return b; },
       publicCheck: false,
     });
   }
 
-  /** Commit rows of the reducer, decoded. */
+  /** Commit rows of the reducer, decoded. @param {SourceCommitRow} row @returns {SourceCommit} */
   const decodeCommit = row => {
     const raw = base64ToBytes(row.raw);
     const fields = parseGitCommit(raw);
@@ -568,6 +731,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     };
   };
 
+  /** @param {string | null} [refOrSha] */
   async function commitOf(refOrSha) {
     const sha = SHA1_RE.test(refOrSha ?? '') ? refOrSha : (await query({ kind: 'resolve', ref: refOrSha ?? null, peel: true }))?.sha;
     if (!sha) return null;
@@ -575,6 +739,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return row ? decodeCommit(row) : null;
   }
 
+  /** @param {string | null | undefined} sha */
   async function tagOf(sha) {
     if (!SHA1_RE.test(sha ?? '')) return null;
     const [row] = (await query({ kind: 'tags', shas: [sha] }))?.tags ?? [];
@@ -582,13 +747,18 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return { sha: row.sha, raw: base64ToBytes(row.raw), targetSha: row.targetSha, targetType: row.targetType };
   }
 
+  /** @param {string | null} [refOrSha] */
   async function requireCommit(refOrSha) {
     const commit = await commitOf(refOrSha);
     if (!commit) throw failure('source_ref_not_found', `No source commit at ${refOrSha ?? 'HEAD'}`);
     return commit;
   }
 
-  /** Depth-first walk of a tree in path order; skips subtrees `skip(path, sha)` returns true for. */
+  /**
+   * Depth-first walk of a tree in path order.
+   * @param {string} sha @param {SourceContentRef | null} ref @param {string} [prefix]
+   * @returns {AsyncGenerator<{ readonly path: string, readonly mode: string, readonly sha: string, readonly ref: SourceContentRef | null, readonly bytes: number }, void, void>}
+   */
   async function* walk(sha, ref, prefix = '') {
     const node = await readTree(sha, ref);
     for (const entry of [...node.entries].sort((a, b) => compareBytes(treeSortKey(a), treeSortKey(b)))) {
@@ -598,6 +768,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     }
   }
 
+  /** @param {SourceCommit} commit @param {string} path */
   async function lookup(commit, path) {
     let node = await readTree(commit.treeSha, commit.treeRef);
     const parts = path.split('/');
@@ -611,23 +782,30 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return null;
   }
 
+  /** @param {SourceCommit | null} commit */
   async function flatFiles(commit) {
+    /** @type {Map<string, SourceFile>} */
     const files = new Map();
     if (commit) for await (const f of walk(commit.treeSha, commit.treeRef)) files.set(f.path, { mode: f.mode, sha: f.sha });
     return files;
   }
 
-  /** The recorded outcome of an earlier request by this author (null when there is none). */
+  /**
+   * The recorded outcome of an earlier request by this author (null when there is none).
+   * @param {string} operationId
+   * @returns {Promise<SourcePushResult | null>}
+   */
   async function request(operationId) {
     const existing = await session.operations?.get?.(operationId);
     if (existing) {
       const settled = await existing.materialized();
       if (settled?.outcome === 'rejected') return { operationId, outcome: 'rejected', rejectionCode: settled.rejectionCode };
     }
-    const record = await query({ kind: 'request', author: session.identity.publicKey, operationId });
+    const record = await query({ kind: 'request', author: self(), operationId });
     return record ? { operationId, ...record } : null;
   }
 
+  /** @param {string | undefined} operationId @param {Readonly<Record<string, unknown>>} input */
   async function submit(operationId, input) {
     await init();
     const op = await session.submit({ ...(operationId ? { operationId } : {}), updates: [{ topic, input }] });
@@ -641,6 +819,8 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   /**
    * Store `commits` (topologically ordered `{ raw, treeRef, treeHash, files, bytes }`) and `tags`
    * (`{ raw }`) and move `ref` to `newSha`. Chunks of 256 store first; the last chunk moves the ref.
+   * @param {Parameters<SourceRepo['push']>[0]} options
+   * @returns {Promise<SourcePushResult>}
    */
   async function push({ ref, newSha, commits = [], tags = [], expectedOldSha = null, force = false, cas = false, operationId = `source-push-${crypto.randomUUID()}` }) {
     if (ref !== undefined && !SHA1_RE.test(newSha ?? '')) throw failure('source_sha_invalid', `Invalid target SHA: ${newSha}`);
@@ -651,20 +831,25 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     const recorded = await request(operationId);
     if (recorded && recorded.outcome !== 'rejected') return { ...recorded, replayed: true };
     // Only send commits and tags the repository does not hold yet.
+    /** @type {PreparedCommit[]} */
     const missing = [];
     for (let i = 0; i < commits.length; i += 1024) {
       const shas = commits.slice(i, i + 1024).map(c => c.sha);
       const present = new Set((await query({ kind: 'has', shas }))?.present ?? []);
       missing.push(...commits.slice(i, i + 1024).filter(c => !present.has(c.sha)));
     }
+    /** @type {{ readonly sha: string, readonly raw: Uint8Array }[]} */
     const missingTags = [];
     for (let i = 0; i < tags.length; i += 1024) {
       const shas = tags.slice(i, i + 1024).map(t => t.sha);
       const present = new Set((await query({ kind: 'has', shas }))?.present ?? []);
       missingTags.push(...tags.slice(i, i + 1024).filter(t => !present.has(t.sha)));
     }
+    /** @param {PreparedCommit} c */
     const wire = c => ({ sha: c.sha, raw: bytesToBase64(c.raw), treeRef: c.treeRef, treeHash: c.treeHash.replace(/^cas:sha256-/u, ''), files: c.files, bytes: c.bytes });
+    /** @param {{ readonly sha: string, readonly raw: Uint8Array }} t */
     const wireTag = t => ({ sha: t.sha, raw: bytesToBase64(t.raw) });
+    /** @type {PreparedCommit[][]} */
     const chunks = [];
     for (let i = 0; i < missing.length; i += MAX_COMMITS_PER_PUSH) chunks.push(missing.slice(i, i + MAX_COMMITS_PER_PUSH));
     if (!chunks.length) chunks.push([]);
@@ -673,18 +858,23 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     const tagChunks = [];
     for (let i = 0; i < missingTags.length; i += MAX_COMMITS_PER_PUSH) tagChunks.push(missingTags.slice(i, i + MAX_COMMITS_PER_PUSH));
     for (const chunk of tagChunks.slice(0, -1)) await submit(`${effectiveOpId.slice(0, 480)}#t-${chunk[0].sha.slice(0, 16)}`, { action: 'push', tags: chunk.map(wireTag) });
-    const lastTags = tagChunks.length ? tagChunks.at(-1).map(wireTag) : undefined;
+    const lastTags = tagChunks.at(-1)?.map(wireTag);
     const last = await submit(effectiveOpId, {
       action: 'push',
-      commits: chunks.at(-1).map(wire),
+      commits: chunks[chunks.length - 1].map(wire),
       ...(lastTags?.length ? { tags: lastTags } : {}),
       ...(ref !== undefined ? { ref, newSha, expectedOldSha, ...(force ? { force: true } : {}), ...(cas ? { cas: true } : {}) } : {}),
     });
-    const record = await query({ kind: 'request', author: session.identity.publicKey, operationId: last.operationId ?? effectiveOpId });
+    const record = await query({ kind: 'request', author: self(), operationId: last.operationId ?? effectiveOpId });
     return { operationId: last.operationId ?? effectiveOpId, opId: last.id, ...(record ?? {}), stored: missing.length + missingTags.length };
   }
 
-  /** Build a commit object over a stored tree. */
+  /**
+   * Build a commit object over a stored tree.
+   * @param {StoredTree} tree
+   * @param {{ readonly parents: readonly string[], readonly message: string, readonly author: GitIdentity, readonly committer?: GitIdentity }} commit
+   * @returns {Promise<PreparedCommit>}
+   */
   async function prepareCommit(tree, { parents, message, author, committer = author }) {
     const raw = encodeGitCommitPayload({ treeSha: tree.sha, parents, author, committer, message: message.endsWith('\n') ? message : `${message}\n` });
     return { sha: gitObjectSha('commit', raw), raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes, treeHash: await treeHashOf(tree) };
@@ -693,6 +883,8 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   /**
    * The commit a publication of `ref` would build: a release on the page log names no derivation,
    * so `derivation` is null and the build is not re-derivable (`verifiable: false`).
+   * @param {{ readonly ref?: string }} [options]
+   * @returns {ReturnType<SourceRepo['derivation']>}
    */
   async function derivation(options = {}) {
     const commit = await commitOf(options.ref ?? null);
@@ -703,8 +895,11 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   /** The page log's published branches, with each branch's private release (on a private page) beside its public one. */
   async function logBranches() {
     const listed = await ownerCall('branches.list');
+    /** @type {Map<string, { readonly group: string, readonly entry: PrivateReleaseEntry }>} */
     const privateReleases = new Map();
+    /** @type {Record<string, string>} */
     const privateRoutes = {};
+    /** @type {string | null} */
     let privateDefaultBranch = null;
     if (await isPrivateLog()) {
       const byGroup = (await ownerCall('privatePub.list').catch(() => null))?.publicationsByGroup ?? {};
@@ -723,6 +918,11 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     }
     return { listed, privateReleases, privateRoutes, privateDefaultBranch };
   }
+  /**
+   * @param {string} name @param {{ readonly treeRoot?: string } | undefined} release
+   * @param {{ readonly group: string, readonly entry: PrivateReleaseEntry } | undefined} privateRelease
+   * @returns {SourcePublished | null}
+   */
   const logPublished = (name, release, privateRelease) => privateRelease
     ? { branch: name, revision: privateRelease.entry.revision ?? 0, treeRoot: privateRelease.entry.current.treeRoot ?? null, derivation: null, visibility: 'private', group: privateRelease.group }
     : release?.treeRoot ? { branch: name, treeRoot: release.treeRoot, derivation: null, visibility: 'public' } : null;
@@ -730,8 +930,10 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    * The published release of `branch` (default: the page's default branch) beside `ref`'s head:
    * a public release, or the branch's private release on a private page. Releases on the page log
    * name no derivation, so `source` and `drift` are null (`reason: 'no_derivation'`).
+   * @param {{ readonly ref?: string, readonly branch?: string }} [options]
+   * @returns {Promise<SourcePublication>}
    */
-  async function publication(/** @type {{ ref?: any, branch?: string }} */ { ref, branch } = {}) {
+  async function publication({ ref, branch } = {}) {
     const { listed, privateReleases } = await logBranches();
     const resolvedBranch = branch ?? listed.defaultBranch ?? 'main';
     const commit = await commitOf(ref ?? (branch ? `refs/heads/${branch}` : null));
@@ -741,12 +943,13 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'no_derivation' };
   }
 
+  /** @param {StoredTree} tree */
   async function treeHashOf(tree) {
     if (tree.body) return `cas:sha256-${computeBlobDagHash(tree.body)}`;
     return `cas:sha256-${computeBlobDagHash(await fetchVerified(tree.ref, 'tree', tree.sha))}`;
   }
 
-  return Object.freeze({
+  return Object.freeze(/** @satisfies {SourceRepo} */ ({
     get privateLog() { return meta?.privateLog === true; },
     isPrivateLog,
     /** The CAS a build is recorded in: none, a release on the page log names no derivation. */
@@ -761,7 +964,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       return submit(undefined, { action: 'protectMain', mode, server, recovery });
     },
     async recoveryReview({ server, recovery }) {
-      const review = await query({ kind: 'recoveryReview', topic, owner: session.identity.publicKey, server, recovery });
+      const review = await query({ kind: 'recoveryReview', topic, owner: self(), server, recovery });
       if (!review) throw failure('source_recovery_invalid', 'Check the server and fresh recovery public keys.');
       return review;
     },
@@ -770,7 +973,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     },
     async mergeReview(branch) {
       const from = branch.startsWith('refs/heads/') ? branch : 'refs/heads/' + branch;
-      const review = await query({ kind: 'mergeReview', from, topic, author: session.identity.publicKey });
+      const review = await query({ kind: 'mergeReview', from, topic, author: self() });
       if (!review) throw failure('source_review_unavailable', 'Check the enrolled device, proposal branch and fast-forward history.');
       return review;
     },
@@ -781,7 +984,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     summary: async () => ({ ...await query({ kind: 'summary' }), initialized: await isBound() }),
 
     /** `{ defaultBranch, refs: [{ name, sha, opId? }], cursor }`, 256 per page. */
-    refs: (/** @type {{ prefix?: any, cursor?: any, limit?: any }} */ { prefix, cursor, limit } = {}) => query({ kind: 'refs', ...(prefix ? { prefix } : {}), ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) }),
+    refs: ({ prefix, cursor, limit } = {}) => query({ kind: 'refs', ...(prefix ? { prefix } : {}), ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) }),
     resolve: async (ref, { peel = false } = {}) => (await query({ kind: 'resolve', ref: ref ?? null, ...(peel ? { peel: true } : {}) }))?.sha ?? null,
     getCommit: commitOf,
     getTag: tagOf,
@@ -790,7 +993,9 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     /** Published branches and their policies (the log's releases, routes and read rules) beside the source branch heads. */
     async branches() {
       const { listed, privateReleases, privateRoutes, privateDefaultBranch } = await logBranches();
+      /** @type {Map<string, string>} */
       const heads = new Map();
+      /** @type {string | null | undefined} */
       let next;
       do {
         const page = await query({ kind: 'refs', prefix: 'refs/heads/', ...(next ? { cursor: next } : {}) });
@@ -813,6 +1018,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     /** All verified regular files of `ref` (skipping symlinks & submodules): `Map<path, { mode, bytes }>`. */
     async readAllFiles(ref) {
       const commit = await requireCommit(ref);
+      /** @type {Map<string, { readonly mode: string, readonly bytes: Uint8Array }>} */
       const out = new Map();
       for await (const f of walk(commit.treeSha, commit.treeRef)) {
         if (f.mode === '120000' || f.mode === GITLINK_MODE) continue;
@@ -823,20 +1029,21 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     has: async shas => (await query({ kind: 'has', shas }))?.present ?? [],
 
     /** `{ head, commits, cursor }` newest first; at most 256 per page. */
-    async log(/** @type {{ ref?: any, limit?: number, cursor?: any }} */ { ref, limit = 32, cursor } = {}) {
+    async log({ ref, limit = 32, cursor } = {}) {
       const page = await query({ kind: 'log', ...(ref ? { ref } : {}), limit: Math.min(limit, MAX_SOURCE_PAGE), ...(cursor ? { cursor } : {}) });
       return { head: page?.head ?? null, commits: (page?.commits ?? []).map(decodeCommit), cursor: page?.cursor ?? null };
     },
 
     /** Files of `ref` in path order: `{ commitSha, treeSha, treeHash, files: [{ path, mode, sha, bytes }], cursor }`. */
-    async tree(ref, /** @type {{ cursor?: any, limit?: number }} */ { cursor, limit = 1000 } = {}) {
+    async tree(ref, { cursor, limit = 1000 } = {}) {
       const commit = await commitOf(ref);
       if (!commit) return { commitSha: null, treeSha: null, treeHash: null, files: [], cursor: null };
+      /** @type {{ readonly path: string, readonly mode: string, readonly sha: string, readonly bytes: number }[]} */
       const files = [];
       let next = null;
       for await (const file of walk(commit.treeSha, commit.treeRef)) {
         if (cursor && compareBytes(file.path, cursor) <= 0) continue;
-        if (files.length === Math.min(limit, 10_000)) { next = files.at(-1).path; break; }
+        if (files.length === Math.min(limit, 10_000)) { next = files[files.length - 1].path; break; }
         files.push({ path: file.path, mode: file.mode, sha: file.sha, bytes: file.bytes });
       }
       return { commitSha: commit.sha, treeSha: commit.treeSha, treeHash: commit.treeHash, files, cursor: next };
@@ -852,21 +1059,29 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     },
 
     /** Changed paths between two commits (`base` defaults to `head`'s first parent), paginated by path. */
-    async diff(base, head, /** @type {{ cursor?: any, limit?: number }} */ { cursor, limit = 1000 } = {}) {
+    async diff(base, head, { cursor, limit = 1000 } = {}) {
       const headCommit = await requireCommit(head);
       const baseCommit = base ? await requireCommit(base) : headCommit.parents[0] ? await requireCommit(headCommit.parents[0]) : null;
+      /** @typedef {Awaited<ReturnType<SourceRepo['diff']>>['changes'][number]} Change */
+      /** @type {Change[]} */
       const changes = [];
+      /** @type {string | null} */
       let next = null;
+      /** @param {Change} change */
       const emit = change => {
         if (next || (cursor && compareBytes(change.path, cursor) <= 0)) return;
-        if (changes.length === Math.min(limit, 10_000)) { next = changes.at(-1).path; return; }
+        if (changes.length === Math.min(limit, 10_000)) { next = changes[changes.length - 1].path; return; }
         changes.push(change);
       };
+      /** @typedef {{ readonly sha: string, readonly ref: SourceContentRef | null } | null | undefined} Side */
+      /** @param {string | undefined} sha @param {SourceContentRef | null | undefined} ref @returns {Promise<Map<string, SourceTreeEntry>>} */
       const entriesOf = async (sha, ref) => sha ? new Map((await readTree(sha, ref)).entries.map(e => [e.name, e])) : new Map();
+      /** @param {Side} a @param {Side} b @param {string} prefix @returns {Promise<void>} */
       const compare = async (a, b, prefix) => {
         if (next || (a?.sha && a.sha === b?.sha)) return;
         const left = await entriesOf(a?.sha, a?.ref), right = await entriesOf(b?.sha, b?.ref);
-        const key = name => treeSortKey(left.get(name) ?? right.get(name));
+        /** @param {string} name one of either side */
+        const key = name => treeSortKey(/** @type {SourceTreeEntry} */ (left.get(name) ?? right.get(name)));
         for (const name of [...new Set([...left.keys(), ...right.keys()])].sort((a, b) => compareBytes(key(a), key(b)))) {
           const x = left.get(name), y = right.get(name), path = prefix + name;
           const xDir = x?.mode === TREE_MODE, yDir = y?.mode === TREE_MODE;
@@ -885,7 +1100,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
      * Commit a patch (`{ path: string | bytes | null }`, null deletes) or a full `files` map on top
      * of `ref`. A retry with the same `operationId` returns the first outcome without rebuilding.
      */
-    async commit(/** @type {{ patch?: any, files?: any, fileModes?: any, ref?: any, message?: string, author?: any, committer?: any, expectedOldSha?: any, force?: boolean, allowUnignored?: boolean, skipIfUnchanged?: boolean, onProgress?: any, operationId?: string }} */ { patch, files, fileModes = {}, ref, message = 'Update source', author = defaultGitIdentity(), committer = author,
+    async commit({ patch, files, fileModes = {}, ref, message = 'Update source', author = defaultGitIdentity(), committer = author,
       expectedOldSha, force = false, allowUnignored = false, skipIfUnchanged = false, onProgress = null, operationId = `source-commit-${crypto.randomUUID()}` } = {}) {
       const recorded = await request(operationId);
       if (recorded && recorded.outcome !== 'rejected') return { ...recorded, replayed: true };
@@ -896,6 +1111,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       // Seed `trees` & `objects` from `baseCommit` for both `patch` AND full `files` commits
       // so unchanged blobs and subtrees skip re-uploading completely (O(changed) uploads).
       const preloadLimit = createLimiter(SOURCE_CAS_CONCURRENCY);
+      /** @param {string} sha @param {SourceContentRef | null} treeRef @returns {Promise<void>} */
       const preloadBase = async (sha, treeRef) => {
         const node = await preloadLimit(() => readTree(sha, treeRef));
         await Promise.all(node.entries.filter(e => e.mode === TREE_MODE && e.ref).map(e => preloadBase(e.sha, e.ref)));
@@ -905,14 +1121,15 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         onProgress?.({ step: 'source:preload' });
         await preloadBase(baseCommit.treeSha, baseCommit.treeRef).catch(() => {});
       }
-      for (const [rawPath, content] of Object.entries(patch ?? files ?? {})) {
+      for (const [rawPath, content] of Object.entries(/** @type {NonNullable<typeof patch>} */ (patch ?? files ?? {}))) {
         const path = normalizeSourcePath(rawPath);
         if (content === null || content === undefined) { next.delete(path); continue; }
         next.set(path, { bytes: asBytes(content), mode: fileModes[path] ?? next.get(path)?.mode });
       }
       for (const [rawPath, mode] of Object.entries(fileModes)) {
         const path = normalizeSourcePath(rawPath);
-        if (next.has(path)) next.set(path, { ...next.get(path), mode });
+        const file = next.get(path);
+        if (file) next.set(path, { ...file, mode });
       }
       onProgress?.({ step: 'source:upload', files: next.size });
       const tree = await writeFileTree(next, { allowUnignored });
@@ -929,12 +1146,13 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
      * Import Git commits (topological order, `{ raw }` bodies whose trees `loadTree` / `loadBlob`
      * read from a local object database) and optional annotated `tags` and move `ref`. Hashes are
      * verified on the way in; parent commits already in the repository seed known objects so new
-     * branches upload only changed files.
+     * branches upload only changed files. A ref move to a stored commit needs neither commits nor loaders.
      */
-    async importGit({ ref, newSha, commits = [], tags = [], expectedOldSha = null, force = false, cas = false, allowUnignored = false, operationId, loadTree, loadBlob }) {
+    async importGit({ ref, newSha, commits = [], tags = [], expectedOldSha = null, force = false, cas = false, allowUnignored = false, operationId, loadTree = notGiven('tree'), loadBlob = notGiven('blob') }) {
       const present = new Set(await (async () => {
+        /** @type {string[]} */
         const out = [];
-        for (let i = 0; i < commits.length; i += 1024) out.push(...await this.has(commits.slice(i, i + 1024).map(c => c.sha)));
+        for (let i = 0; i < commits.length; i += 1024) out.push(...await this.has(commits.slice(i, i + 1024).flatMap(c => c.sha ? [c.sha] : [])));
         return out;
       })());
       // Seed known trees/blobs from expectedOldSha and any already-remote parent commits of the pushed range.
@@ -952,6 +1170,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         if (c) await flatFiles(c).catch(() => null);
       }
       const isPriv = await isPrivateLog();
+      /** @type {PreparedCommit[]} */
       const prepared = [];
       for (const commit of commits) {
         const sha = gitObjectSha('commit', commit.raw);
@@ -961,11 +1180,12 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         let tree;
         try {
           tree = await writeGitTree(fields.treeSha, { loadTree, loadBlob, publicCheck: !isPriv && !allowUnignored });
-        } catch (error) {
+        } catch (cause) {
+          const error = /** @type {Caught} */ (cause);
           if (error?.code === 'source_secret_blocked') {
             throw failure(error.code, `Commit ${sha.slice(0, 10)}: ${error.message}`, { commitSha: sha, paths: error.paths });
           }
-          throw error;
+          throw cause;
         }
         prepared.push({ sha, raw: commit.raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes, treeHash: await treeHashOf(tree) });
       }
@@ -983,21 +1203,28 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
      * `write(type, sha, body)`, verifying every object. `skip(sha)` / `has(shas)` skip objects the
      * target already holds (commits, trees, blobs and annotated tags).
      */
-    async exportGit(/** @type {{ tips?: any, exclude?: any[], write?: (type: string, sha: string, body: Uint8Array) => any, skip?: (sha: string) => boolean, has?: (shas: string[]) => any }} */ { tips, exclude = [], write, skip = () => false, has }) {
+    async exportGit({ tips, exclude = [], write, skip = () => false, has }) {
+      /** @param {readonly string[]} shas @returns {Promise<ReadonlySet<string>>} */
       const checkHas = async shas => {
         const uniq = [...new Set(shas)].filter(s => !skip(s));
         if (!uniq.length || typeof has !== 'function') return new Set();
         const found = await has(uniq);
         return found instanceof Set ? found : new Set(found);
       };
+      /** @type {Set<string>} */
       const excluded = new Set();
+      /** @type {Set<string>} */
       const seen = new Set();
+      /** @type {string[]} */
       const order = [];
+      /** @type {{ readonly sha: string, readonly raw: Uint8Array }[]} */
       const tagObjects = [];
+      /** @param {string} sha */
       const visitCommit = async sha => {
+        /** @type {[sha: string, expanded: boolean][]} */
         const stack = [[sha, false]];
         while (stack.length) {
-          const [cur, expanded] = stack.pop();
+          const [cur, expanded] = /** @type {[string, boolean]} */ (stack.pop());
           if (expanded) { order.push(cur); continue; }
           if (seen.has(cur) || excluded.has(cur) || skip(cur)) continue;
           if ((await checkHas([cur])).has(cur)) { excluded.add(cur); continue; }
@@ -1009,6 +1236,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       };
       for (const sha of exclude) if (await commitOf(sha)) excluded.add(sha);
       for (const tip of tips) {
+        /** @type {string | null} */
         let cur = tip;
         for (let depth = 0; depth < 8 && cur; depth++) {
           const tag = await tagOf(cur);
@@ -1018,7 +1246,9 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         }
         if (cur) await visitCommit(cur);
       }
+      /** @type {Set<string>} */
       const written = new Set();
+      /** @param {string} sha @param {SourceContentRef | null} ref @returns {Promise<void>} */
       const writeTree = async (sha, ref) => {
         if (written.has(sha) || skip(sha)) return;
         if ((await checkHas([sha])).has(sha)) { written.add(sha); return; }
@@ -1054,7 +1284,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       await submit(operationId, { action: 'deleteRef', ref, ...(expectedOldSha ? { expectedOldSha } : {}) });
       return { ref, deleted: true };
     },
-    async setDefaultBranch(branch, /** @type {{ operationId?: string }} */ { operationId } = {}) { await submit(operationId, { action: 'setDefaultBranch', branch }); },
+    async setDefaultBranch(branch, { operationId } = {}) { await submit(operationId, { action: 'setDefaultBranch', branch }); },
     /**
      * Set a published branch's read policy (who the host serves it to, e.g.
      * `{ read: { mode: 'restricted', groups: ['github-team:acme/eng'] } }`; an administrator).
@@ -1074,13 +1304,14 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       return { ...(await ownerCall('branches.route', [target, branch])), accepted: true };
     },
     /** Record the mirror remote (credentials, query and fragment are stripped first). */
-    async setMirror(/** @type {{ url?: any, lastSha?: any, operationId?: string }} */ { url, lastSha, operationId } = {}) {
+    async setMirror({ url, lastSha, operationId } = /** @type {{ url: string | null }} */ ({})) {
       await submit(operationId, { action: 'setMirror', url: url === null ? null : redactGitRemoteUrl(url), ...(lastSha ? { lastSha } : {}) });
     },
     /** Read upstream template/remote metadata from `tendril.json` and `refs/remotes/upstream/<branch>`. */
-    async upstream(/** @type {{ ref?: any }} */ { ref } = {}) {
+    async upstream({ ref } = {}) {
       if (!(await isBound())) return null;
       const head = await commitOf(ref ?? null);
+      /** @type {{ readonly upstream?: Record<string, unknown> | null, readonly upstreamUrl?: string } | null} */
       let manifest = null;
       if (head) {
         try {
@@ -1091,7 +1322,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         } catch { /* optional manifest */ }
       }
       const raw = manifest?.upstream && typeof manifest.upstream === 'object' ? manifest.upstream : null;
-      const url = raw?.url || manifest?.upstreamUrl || null;
+      const url = /** @type {string | undefined} */ (raw?.url) || manifest?.upstreamUrl || null;
       if (!url) return null;
       const branch = typeof raw?.branch === 'string' && raw.branch.trim() ? raw.branch.trim() : 'main';
       const trackedRefSha = (await query({ kind: 'resolve', ref: `refs/remotes/upstream/${branch}` }))?.sha ?? null;
@@ -1102,13 +1333,13 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         ...(raw?.kind === 'home-bundle' ? { kind: 'home-bundle' } : {}),
         ...(typeof raw?.releaseKey === 'string' ? { releaseKey: raw.releaseKey } : {}),
         ...(raw?.releaseChannel && typeof raw.releaseChannel === 'object' && !Array.isArray(raw.releaseChannel)
-          ? { releaseChannel: raw.releaseChannel } : {}),
+          ? { releaseChannel: /** @type {Record<string, unknown>} */ (raw.releaseChannel) } : {}),
         ...(typeof raw?.manifestHash === 'string' && /^[0-9a-f]{64}$/u.test(raw.manifestHash) ? { manifestHash: raw.manifestHash } : {}),
         branch,
         baseCommitSha: trackedRefSha || (typeof raw?.baseCommitSha === 'string' && /^[0-9a-f]{40}$/u.test(raw.baseCommitSha) ? raw.baseCommitSha : null),
-        baseReleaseRev: Number.isInteger(raw?.baseReleaseRev) ? raw.baseReleaseRev : null,
+        baseReleaseRev: typeof raw?.baseReleaseRev === 'number' && Number.isInteger(raw.baseReleaseRev) ? raw.baseReleaseRev : null,
         baseTreeRoot: typeof raw?.baseTreeRoot === 'string' ? raw.baseTreeRoot : null,
-        policy: ['auto', 'auto-ff', 'manual'].includes(raw?.policy) ? raw.policy : 'prompt',
+        policy: raw?.policy === 'auto' || raw?.policy === 'auto-ff' || raw?.policy === 'manual' ? raw.policy : 'prompt',
         ...(Array.isArray(raw?.trustedSigners) ? { trustedSigners: raw.trustedSigners.filter(s => typeof s === 'string') } : {}),
       };
     },
@@ -1120,7 +1351,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       const queue = [descendantSha];
       let steps = 0;
       while (queue.length && steps < maxDepth) {
-        const cur = queue.shift();
+        const cur = /** @type {string} */ (queue.shift());
         steps++;
         const commit = await commitOf(cur);
         if (!commit) continue;
@@ -1150,7 +1381,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       const visited = new Set([localSha]);
       const queue = [localSha];
       while (queue.length && visited.size <= maxDepth) {
-        const cur = queue.shift();
+        const cur = /** @type {string} */ (queue.shift());
         if (cur === effectiveBase) { reachesBase = true; continue; }
         ahead++;
         const commit = await commitOf(cur);
@@ -1166,5 +1397,5 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       }
       return { status: 'up-to-date', localSha, baseSha: effectiveBase, ahead, behind: 0 };
     },
-  });
+  }));
 }

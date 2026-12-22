@@ -15,6 +15,7 @@ import {
 } from '../../docs/tutorial/shared/helpers/customize-panel.mjs';
 import { resolveEncryptedBranch } from '../../contract/private-publication.mjs';
 import { dispatchSandboxMcpTool, isSandboxMcpTool, sandboxMcpToolAccess } from '../../contract/sandbox-mcp.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const encoder = new TextEncoder();
@@ -69,13 +70,13 @@ test('unit helpers: diffSqlSchemas, personalBranchName, proposalBranchId, and sh
       },
     },
   };
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs) }).branch, 'custom-def');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfLinkId: 'lnk_1' }).branch, 'byLink');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfLinkId: 'lnk_1', selfInviteId: 'b'.repeat(64) }).branch, 'byInvite');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfInviteIds: ['c'.repeat(64), 'b'.repeat(64)] }).branch, 'byInvite');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfInviteId: 'b'.repeat(64), selfPublicKey: 'a'.repeat(64) }).branch, 'byPk');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfPublicKey: 'a'.repeat(64), selfAccountId: 'acc_1' }).branch, 'byAccount');
-  assert.equal(resolveEncryptedBranch({ publicationsByGroup: /** @type {any} */ (pubs), selfAccountId: 'acc_1', fragmentBranch: 'main' }).branch, 'main');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: fake(pubs) }).branch, 'custom-def');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: fake(pubs), selfLinkId: 'lnk_1' }).branch, 'byLink');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: fake(pubs), selfLinkId: 'lnk_1', selfInviteId: 'b'.repeat(64) }).branch, 'byInvite');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: fake(pubs), selfInviteIds: ['c'.repeat(64), 'b'.repeat(64)] }).branch, 'byInvite');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: fake(pubs), selfInviteId: 'b'.repeat(64), selfPublicKey: 'a'.repeat(64) }).branch, 'byPk');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: fake(pubs), selfPublicKey: 'a'.repeat(64), selfAccountId: 'acc_1' }).branch, 'byAccount');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: fake(pubs), selfAccountId: 'acc_1', fragmentBranch: 'main' }).branch, 'main');
 });
 
 test('wasm-page-build byte-budget + CAS-ref staging compiles >160 KiB files with zero ATOMIC_FACT_ROLLED_BACK', { timeout: 60_000 }, async () => {
@@ -100,13 +101,14 @@ test('wasm-page-build byte-budget + CAS-ref staging compiles >160 KiB files with
   const appId = 'a'.repeat(64);
   const built = await buildPortablePage({
     workspaceRoot: ROOT,
-    plan: {
+    // A plan and a context with what the bundler reads
+    plan: /** @type {typeof fake<Parameters<typeof buildPortablePage>[0]['plan']>} */ (fake)({
       mode: 'bundle',
       pageDir: ROOT,
       source: { kind: 'declarative', directory: ROOT, manifest, output: join(ROOT, '.tmp-unused') },
       params: { configuration: { applicationId: appId, page_url: 'https://large.example/' }, html: { params: { title: 'Large' }, pageName: 'Large' } },
-    },
-    context: { page: { id: 'p1', name: 'Large', applicationId: appId, pageUrl: 'https://large.example/' }, signer: { publicKey: 'b'.repeat(3904) }, service: 'https://s.example' },
+    }),
+    context: /** @type {typeof fake<Parameters<typeof buildPortablePage>[0]['context']>} */ (fake)({ page: { id: 'p1', name: 'Large', applicationId: appId, pageUrl: 'https://large.example/' }, signer: { publicKey: 'b'.repeat(3904) }, service: 'https://s.example' }),
     commitFiles,
     writeOutput: false,
   });
@@ -150,7 +152,10 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     }],
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
-  const /** @type {any} */ app = await LogApplicationSession.open({
+  /** @type {Record<string, Function>} the private release extensions, once installed */
+    let releases = {};
+    const routes = new Map();
+    const app = Object.assign(await LogApplicationSession.open({
     genesis,
     identity: owner,
     host,
@@ -158,7 +163,15 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: false },
     jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
-  });
+  }), { extensions: {
+      async call(/** @type {string} */ name, /** @type {readonly unknown[]} */ args = []) {
+        if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
+        if (name === 'source.put') return putSourceObjects(app, .../** @type {[Parameters<typeof putSourceObjects>[1], Parameters<typeof putSourceObjects>[2]]} */ (args));
+        if (name === 'branches.route') { routes.set(args[0], args[1]); return { ok: true }; }
+        if (Object.hasOwn(releases, name)) return /** @type {(...args: unknown[]) => unknown} */ (releases[name])(...args);
+        throw new Error(`Unexpected extension call: ${name}`);
+      },
+    } });
 
   try {
     app.session.setGroupKey(groupId, 1, epochKey);
@@ -170,19 +183,11 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
     await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
 
-    const routes = new Map();
-    const privExt = privateReleaseExtensions(app);
-    app.extensions = {
-      async call(name, args = []) {
-        if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
-        if (name === 'source.put') return putSourceObjects(app, .../** @type {[any, any]} */ (args));
-        if (name === 'branches.route') { routes.set(args[0], args[1]); return { ok: true }; }
-        if (Object.hasOwn(privExt.methods, name)) return privExt.methods[name](...(args ?? []));
-        throw new Error(`Unexpected extension call: ${name}`);
-      },
-    };
+    releases = privateReleaseExtensions(app).methods;
+    /** @type {any} deliberately the raw session, whose key is bytes where the source helpers type hex */
+    const source = app;
 
-    const repo = createSourceRepo(app);
+    const repo = createSourceRepo(source);
     const seedCommit = await repo.commit({
       ref: 'refs/heads/main',
       message: 'Seed v1',
@@ -198,7 +203,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     // 1. Verifiable in-log build + encrypted release with buildAttestation
     const built = await buildPageOnSandbox(app, { topic: 'os/dev', domain: 'app', pageDir: '/src', outDir: '/mnt/dist', preview: true, minify: true, lint: true });
     assert.equal(built.ok, true);
-    const /** @type {any} */ pub = await publishSandboxBuild({
+    const pub = await publishSandboxBuild({
       request: async () => ({ ok: true }),
       session: app,
       built,
@@ -212,27 +217,28 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     const verified = await verifyReleaseBuild(app, { branch: 'main' });
     assert.equal(verified.ok, true, JSON.stringify(verified));
     assert.equal(verified.verified, true);
+    assert.ok('filesChecked' in verified);
     assert.ok(verified.filesChecked >= 2);
     assert.deepEqual(verified.mismatches, []);
 
     // 2. In-log CI / pre-merge gate (`source_check` via shared contract/sandbox-mcp.mjs)
-    const countBeforeCheck = (await app.history('app')).length;
-    const /** @type {any} */ checkOk = await dispatchSandboxMcpTool(app, 'source_check', {
+    const { next: beforeCheck } = app.history({ tail: true, limit: 1 });
+    const checkOk = /** @type {Awaited<ReturnType<typeof import('../../contract/sandbox-tools.mjs').runSourceCheck>>} */ (await dispatchSandboxMcpTool(app, 'source_check', {
       ref: 'refs/heads/main',
       cmd: 'echo check-passed',
-    });
+    }));
     assert.equal(checkOk.format, 'tendriller-source-check/v1');
     assert.equal(checkOk.ok, true, JSON.stringify(checkOk));
     assert.equal(checkOk.commitSha, seedCommit.commitSha);
     assert.equal(checkOk.tests?.stdout?.trim(), 'check-passed');
-    assert.equal((await app.history('app')).length, countBeforeCheck, 'source_check must commit zero facts');
+    assert.deepEqual(app.history({ cursor: beforeCheck }).commands, [], 'source_check must commit zero facts');
 
-    const /** @type {any} */ checkFail = await dispatchSandboxMcpTool(app, 'source_check', {
+    const checkFail = /** @type {Awaited<ReturnType<typeof import('../../contract/sandbox-tools.mjs').runSourceCheck>>} */ (await dispatchSandboxMcpTool(app, 'source_check', {
       ref: 'refs/heads/main',
       cmd: 'exit 7',
       build: false,
       lint: false,
-    });
+    }));
     assert.equal(checkFail.ok, false);
     assert.equal(checkFail.tests?.exitCode, 7);
 
@@ -246,6 +252,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
       pageUrl: 'https://stretch.example/',
     });
     assert.equal(proposed.ok, true, JSON.stringify(proposed));
+    assert.ok('encrypted' in proposed && 'previewUrl' in proposed && 'buildAttestation' in proposed);
     assert.equal(proposed.encrypted, true);
     assert.equal(proposed.previewUrl, 'https://stretch.example/#~proposal-kanban');
     assert.equal(proposed.buildAttestation?.format, 'tendriller-build-attestation/v1');
@@ -255,7 +262,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.equal(proposals[0].branch, 'proposal-kanban');
 
     // 4. Branch diffing across `/src` (`main` vs `proposal-kanban`)
-    const diff = await diffPageBranches(app, { base: 'main', head: 'proposal-kanban', createSourceRepo });
+    const diff = await diffPageBranches(source, { base: 'main', head: 'proposal-kanban', createSourceRepo });
     assert.equal(diff.source.available, true);
     assert.ok(diff.source.changes.some(c => c.path === 'page.tsx' && c.status === 'modified'));
 
@@ -278,6 +285,8 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.equal((await listProposalBranches({ session: app })).length, 0);
 
     // 5. Personal per-user UI branch (`ensurePersonalBranch`) + idempotency (encrypted route, zero public leak)
+    // Without an account the branch is named after the session's own key, in hex
+    assert.match((await ensurePersonalBranch(app, { baseBranch: 'main' })).branch, /^u-[0-9a-f]{10}$/u);
     const personal1 = await ensurePersonalBranch(app, { accountId: 'acc_alice', baseBranch: 'main' });
     assert.equal(personal1.branch, 'u-alice');
     assert.equal(personal1.created, true);

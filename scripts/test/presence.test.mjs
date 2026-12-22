@@ -1,12 +1,15 @@
 // The page's one presence (core session/presence.mjs) and the kit's adapters over it
 // (helpers/presence.mjs): each "who is here" view reads its section of the devices' states.
 import test from 'node:test';
+import { fake } from './helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { MAX_PRESENCE_STATE_BYTES, pagePresence } from '../../session/presence.mjs';
 import { agentCardOf, callParticipants, presenceAgents, presenceOf, presencePeople, presenceViewers } from '../../docs/tutorial/shared/helpers/presence.mjs';
 import { presenceNetwork } from './presence-fixture.mjs';
 
-const entry = (device, state, extra = {}) => ({ device, online: true, state, topics: [], links: [], issuedAtMs: 1, expiresAtMs: 2, ...extra });
+// A deliberately partial member: a device entry (no `session`) is no participant
+const entry = (device, state, extra = {}) => /** @type {typeof fake<import('@tendriller/core/presence').LogPresenceMember>} */ (fake)(
+  { device, online: true, state, topics: [], links: [], issuedAtMs: 1, expiresAtMs: 2, ...extra });
 
 test('pagePresence merges sections into one coalesced state, refuses unknown sections and states past 1 KiB', async () => {
   const net = presenceNetwork();
@@ -25,7 +28,7 @@ test('pagePresence merges sections into one coalesced state, refuses unknown sec
   await presence.set('who', null);
   assert.equal(raw.sets.at(-1), null, 'no sections publish an empty state');
 
-  await assert.rejects(presence.set(/** @type {any} */ ('mood'), 'happy'), { code: 'PRESENCE_SECTION_UNKNOWN' });
+  await assert.rejects(presence.set(('mood'), 'happy'), { code: 'PRESENCE_SECTION_UNKNOWN' });
   const big = { label: 'x'.repeat(MAX_PRESENCE_STATE_BYTES) };
   assert.equal(presence.fits('who', big), false);
   assert.equal(presence.fits('who', { label: 'ok' }), true);

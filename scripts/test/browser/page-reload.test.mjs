@@ -69,7 +69,7 @@ async function world(directory) {
 // page last rendered into its diagnostics, as of now.
 const tabState = page => page.evaluate(() => {
   const entries = performance.getEntries().filter(entry => entry.name.startsWith('tendril:'))
-    .map((/** @type {any} */ entry) => ({ name: entry.name.slice('tendril:'.length), at: Math.round(entry.startTime), ms: Math.round(entry.duration), error: entry.detail?.error ?? null }));
+    .map(found => /** @type {PerformanceMark} */ (found)).map(entry => ({ name: entry.name.slice('tendril:'.length), at: Math.round(entry.startTime), ms: Math.round(entry.duration), error: entry.detail?.error ?? null }));
   const statusEl = document.getElementById('connection-status');
   const status = statusEl?.textContent ?? '';
   const countEl = document.getElementById('count');

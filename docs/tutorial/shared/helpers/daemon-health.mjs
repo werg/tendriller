@@ -14,16 +14,58 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 const RAW_FAULT_RE = /\b(StorageSchemaError|SQLITE_ERROR|ECONNREFUSED|500 Internal Server Error|no such table:)/i;
 
 /**
+ * @typedef {{ kind: 'fault', severity: 'critical' | 'warn', code: string, page: string | null, message: string }
+ *   | { kind: 'healthy', source: string, page: string | null }} DiagnosticLine
+ */
+/**
+ * A JSON line of `tendril agent run`, each field as read (outside input).
+ * @typedef {object} DaemonLine
+ * @property {unknown} [slug]
+ * @property {unknown} [page]
+ * @property {unknown} [state]
+ * @property {string} [next]
+ * @property {unknown} [code]
+ * @property {string} [message]
+ * @property {{ reason?: string } | null} [broadcast_rejected]
+ * @property {unknown} [admission]
+ * @property {string | number | boolean | { code?: unknown, message?: string } | null} [error]
+ * @property {unknown} [routeNotice]
+ * @property {unknown} [transportPending]
+ * @property {{ code?: unknown } | null} [transportFault]
+ * @property {unknown} [connection]
+ * @property {unknown} [materializationError]
+ * @property {unknown} [hub]
+ * @property {unknown} [retryInMs]
+ * @property {{ state?: unknown, retryInMs?: unknown } | null} [setup]
+ * @property {unknown} [change]
+ */
+/**
+ * @typedef {object} AlertReport
+ * @property {string} label
+ * @property {string} signature The fault codes, or `exit:<code>`.
+ * @property {Record<string, number>} counts
+ * @property {number} totalFaults
+ * @property {string[]} pages
+ * @property {string} summary
+ * @property {string[]} recentSamples
+ * @property {number} at
+ */
+/** @typedef {{ label: string, source: string, page: string | null, durationMs: number, summary: string, at: number }} RecoveryNotice */
+
+/**
  * Classifies one stdout/stderr line emitted by `tendril agent run` into:
  * - `{ kind: 'fault', code, page, message }`
  * - `{ kind: 'healthy', source, page }`
  * - `null` (neutral informational line)
+ * @param {unknown} rawLine
+ * @returns {DiagnosticLine | null}
  */
 export function parseAgentDiagnosticLine(rawLine) {
   const line = String(rawLine ?? '').trim();
   if (!line) return null;
 
   if (line.startsWith('{') && line.endsWith('}')) {
+    /** @type {DaemonLine | null} */
     let obj;
     try { obj = JSON.parse(line); } catch { obj = null; }
     if (obj && typeof obj === 'object') {
@@ -100,7 +142,7 @@ export function parseAgentDiagnosticLine(rawLine) {
  * Tracks rolling daemon faults and fires `onAlert` once sustained degradation crosses
  * `threshold` within `windowMs` (or immediately on unexpected process exit), with
  * per-signature cooldown suppression and a single `onRecovered` notification when healthy.
- * @param {{ label?: string, threshold?: number, windowMs?: number, cooldownMs?: number, minAlertIntervalMs?: number, healthyToRecover?: number, now?: (...args: any[]) => any, onAlert?: (...args: any[]) => any, onRecovered?: (...args: any[]) => any }} [options]
+ * @param {{ label?: string, threshold?: number, windowMs?: number, cooldownMs?: number, minAlertIntervalMs?: number, healthyToRecover?: number, now?: () => number, onAlert?: (report: AlertReport) => unknown, onRecovered?: (notice: RecoveryNotice) => unknown }} [options]
  */
 export function createHealthAlertMonitor({
   label = 'Tendriller daemon',
@@ -113,22 +155,27 @@ export function createHealthAlertMonitor({
   onAlert = () => {},
   onRecovered = () => {},
 } = {}) {
+  /** @type {{ at: number, severity: string, code: string, page: string | null, message: string }[]} */
   const events = [];
+  /** @type {Map<string, number>} */
   const lastAlertBySignature = new Map();
   let lastAnyAlertAt = -Infinity;
   let alerting = false;
   let alertStartedAt = 0;
   // A page alert must not recover on a different page or the workspace hub.
+  /** @type {Map<string | null, number>} */
   const recoveryByPage = new Map();
   let stopped = false;
 
-  const prune = (t) => {
+  const prune = (/** @type {number} */ t) => {
     const cutoff = t - windowMs;
     while (events.length && events[0].at < cutoff) events.shift();
   };
 
-  const buildReport = (t) => {
+  const buildReport = (/** @type {number} */ t) => {
+    /** @type {Record<string, number>} */
     const counts = {};
+    /** @type {Set<string>} */
     const pages = new Set();
     for (const ev of events) {
       counts[ev.code] = (counts[ev.code] ?? 0) + 1;
@@ -152,6 +199,7 @@ export function createHealthAlertMonitor({
     };
   };
 
+  /** @param {{ severity?: string, code?: string, page?: string | null, message?: string }} [fault] */
   function recordFault({ severity = 'warn', code = 'unknown_fault', page = null, message = code } = {}) {
     if (stopped) return null;
     const t = now();
@@ -176,6 +224,7 @@ export function createHealthAlertMonitor({
     return report;
   }
 
+  /** @param {{ source?: string, page?: string | null }} [healthy] */
   function recordHealthy({ source = 'daemon', page = null } = {}) {
     if (stopped) return null;
     if (!alerting) return null;
@@ -206,6 +255,7 @@ export function createHealthAlertMonitor({
     return notice;
   }
 
+  /** @param {unknown} line */
   function recordLine(line) {
     const parsed = parseAgentDiagnosticLine(line);
     if (!parsed) return null;
@@ -214,6 +264,7 @@ export function createHealthAlertMonitor({
     return null;
   }
 
+  /** @param {number | null} code @param {string | null} [signal] */
   function reportExit(code, signal = null) {
     if (stopped) return null;
     if (code === 0 && !signal) return null;
@@ -248,7 +299,12 @@ export function createHealthAlertMonitor({
 /**
  * Best-effort wake alert pushed to the active Google Antigravity conversation via
  * the documented `agentapi send-message` CLI. No-ops cleanly outside Antigravity.
- * @param {{ title?: any, body?: any, env?: any, execute?: any }} [options]
+ * @param {object} [options]
+ * @param {string} [options.title]
+ * @param {string} [options.body]
+ * @param {Record<string, string | undefined>} [options.env]
+ * @param {(file: string, args: string[], options: { shell: false, timeout: number, maxBuffer: number }, done: () => void) => unknown} [options.execute]
+ * @returns {boolean} Whether it was sent.
  */
 export function sendAntigravityAlert({
   title,
@@ -262,7 +318,8 @@ export function sendAntigravityAlert({
   if (!UUID.test(conversationId)) return false;
   const fromEnv = String(env?.ANTIGRAVITY_AGENTAPI_EXE ?? '').trim();
   const bin = fromEnv && /(?:^|[/\\])agentapi(?:\.exe)?$/iu.test(fromEnv) ? fromEnv : 'agentapi';
-  execute(bin, ['send-message', `--title=${title || 'Tendriller Health Alert'}`, conversationId, body], {
+  // `execFile` rejects a missing body itself
+  execute(bin, ['send-message', `--title=${title || 'Tendriller Health Alert'}`, conversationId, /** @type {string} */ (body)], {
     shell: false,
     timeout: 15_000,
     maxBuffer: 64 * 1024,
@@ -273,8 +330,8 @@ export function sendAntigravityAlert({
 /**
  * Tees a spawned `tendril agent run` child process's stdout/stderr to the parent
  * stdio while scanning every line for sustained faults and unexpected exits.
- * @param {any} child
- * @param {{ label?: string, threshold?: number, windowMs?: number, cooldownMs?: number, onAlert?: any, onRecovered?: any, env?: any }} [options]
+ * @param {{ stdout?: NodeJS.ReadableStream | null, stderr?: NodeJS.ReadableStream | null, on: (event: 'exit', listener: (code: number | null, signal: string | null) => void) => unknown }} child
+ * @param {{ label?: string, threshold?: number, windowMs?: number, cooldownMs?: number, onAlert?: (report: AlertReport) => unknown, onRecovered?: (notice: RecoveryNotice) => unknown, env?: Record<string, string | undefined> }} [options]
  */
 export function monitorAgentProcess(child, {
   label = 'tendril agent run',
@@ -285,7 +342,7 @@ export function monitorAgentProcess(child, {
   onRecovered,
   env = process.env,
 } = {}) {
-  const defaultAlert = (report) => {
+  const defaultAlert = (/** @type {AlertReport} */ report) => {
     const body = [
       `⚠️ ${report.summary}`,
       report.pages.length ? `Affected page(s): ${report.pages.join(', ')}` : null,
@@ -294,7 +351,7 @@ export function monitorAgentProcess(child, {
     ].filter(Boolean).join('\n');
     sendAntigravityAlert({ title: `Health Alert: ${label}`, body, env });
   };
-  const defaultRecovered = (notice) => {
+  const defaultRecovered = (/** @type {RecoveryNotice} */ notice) => {
     sendAntigravityAlert({
       title: `Recovered: ${label}`,
       body: `✅ ${notice.summary}`,
@@ -311,7 +368,7 @@ export function monitorAgentProcess(child, {
     onRecovered: onRecovered ?? defaultRecovered,
   });
 
-  const wireStream = (stream, dest) => {
+  const wireStream = (/** @type {NodeJS.ReadableStream | null | undefined} */ stream, /** @type {NodeJS.WritableStream} */ dest) => {
     if (!stream) return;
     stream.on('data', (chunk) => { dest.write(chunk); });
     const rl = createInterface({ input: stream, crlfDelay: Infinity });

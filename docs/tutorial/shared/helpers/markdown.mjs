@@ -4,6 +4,21 @@
 // Tendriller deep links (`#/plans/…`, `#/widgets/…`, `#~branch/…`, `~branch/…`).
 
 import { useStyle } from '../ui/foundation.mjs';
+/** A link a page resolved: `spa` routes within the page, `external` opens a new tab. @typedef {{ kind: string, href: string }} MarkdownLink */
+/**
+ * @template {MarkdownLink} [Link=MarkdownLink]
+ * @typedef {object} MarkdownOptions
+ * @property {(raw: string) => Link | null | undefined} [resolveLink] the page's own reading of a link, tried first
+ * @property {(handle: string) => unknown} [onMentionClick]
+ * @property {(resolved: Link) => unknown} [onNavigate] follows a `spa` link instead of the browser
+ * @property {boolean} [compact] headings two levels smaller
+ */
+
+/**
+ * @param {unknown} raw
+ * @param {((raw: string) => MarkdownLink | null | undefined) | undefined} resolveLink
+ * @returns {MarkdownLink | null}
+ */
 const safeUrl = (raw, resolveLink) => {
   const value = String(raw ?? '').trim();
   if (!value) return null;
@@ -26,8 +41,10 @@ const safeUrl = (raw, resolveLink) => {
 
 /**
  * Render inline markdown tokens (code, bold, italic, strike, links, @mentions) into a DocumentFragment.
- * @param {any} text
- * @param {{ resolveLink?: any, onMentionClick?: any, onNavigate?: any }} [options]
+ * @template {MarkdownLink} [Link=MarkdownLink]
+ * @param {unknown} text
+ * @param {MarkdownOptions<Link>} [options]
+ * @returns {DocumentFragment}
  */
 export function renderInlineMarkdown(text, { resolveLink, onMentionClick, onNavigate } = {}) {
   const frag = document.createDocumentFragment();
@@ -57,7 +74,7 @@ export function renderInlineMarkdown(text, { resolveLink, onMentionClick, onNavi
           a.addEventListener('click', ev => {
             if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
             ev.preventDefault();
-            onNavigate(resolved);
+            onNavigate(/** @type {Link} a `spa` link of the page's router, or of its form */ (resolved));
           });
         }
         frag.append(a);
@@ -108,6 +125,11 @@ export function renderInlineMarkdown(text, { resolveLink, onMentionClick, onNavi
 /**
  * Render block Markdown (headings, paragraphs, fenced code, lists, task checklists,
  * blockquotes, horizontal rules, pipe tables) into a DocumentFragment.
+ *
+ * @template {MarkdownLink} [Link=MarkdownLink]
+ * @param {unknown} source
+ * @param {MarkdownOptions<Link>} [options]
+ * @returns {DocumentFragment}
  */
 export function renderMarkdown(source, options = {}) {
   useStyle('md-style', MARKDOWN_STYLE);
@@ -182,7 +204,7 @@ export function renderMarkdown(source, options = {}) {
 
     // Pipe table
     if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-      const splitRow = row => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+      const splitRow = (/** @type {string} */ row) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
       const headers = splitRow(line);
       i += 2;
       const bodyRows = [];

@@ -62,7 +62,7 @@ async function fillSharedImagesWhenReady(extra) {
   }
   if (stopping) return;
   try { await run(["scripts/fill-shared-images.mjs", origin, "--best-effort"], { stdio: ["ignore", "inherit", "inherit"], env }); }
-  catch (error) { console.warn(`Warning: could not fill the local host's OS images (${error.message}); run node scripts/fill-shared-images.mjs ${origin} before creating a Desktop.`); }
+  catch (error) { console.warn(`Warning: could not fill the local host's OS images (${/** @type {Error} */ (error).message}); run node scripts/fill-shared-images.mjs ${origin} before creating a Desktop.`); }
 }
 function defaultLocalVars(extra) {
   let protocol = "http", port = "8787";
@@ -97,7 +97,7 @@ try {
       console.log(`Installed ${desktopSeeded.installed} local desktop asset(s) into local R2.`);
     }
   } catch (error) {
-    console.warn(`Warning: could not seed local speech/runtime resources (${error.message}). Voice recognition will stay unavailable until installed via scripts/install-runtime-resources.mjs.`);
+    console.warn(`Warning: could not seed local speech/runtime resources (${/** @type {Error} */ (error).message}). Voice recognition will stay unavailable until installed via scripts/install-runtime-resources.mjs.`);
   }
   await run(["node_modules/wrangler/bin/wrangler.js", "d1", "migrations", "apply", "ACCOUNTS", "--local", "--config", "server/wrangler.jsonc"], nonInteractive);
   await run(["node_modules/wrangler/bin/wrangler.js", "d1", "execute", "ACCOUNTS", "--local", "--config", "server/wrangler.jsonc", "--command", "UPDATE service_state SET mode='open', account_page_cap=NULL, account_resident_cap=NULL, account_storage_cap=NULL WHERE id=1"], nonInteractive);
@@ -111,4 +111,4 @@ try {
     }
     void fillSharedImagesWhenReady(extra);
   }
-} catch (error) { console.error(error.message); stop(1); }
+} catch (error) { console.error(/** @type {Error} */ (error).message); stop(1); }

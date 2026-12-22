@@ -4,10 +4,13 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { desktopHome } from './desktop-project.mjs';
 
-const hash = text => createHash('sha256').update(text).digest('hex');
+const hash = (/** @type {string} */ text) => createHash('sha256').update(text).digest('hex');
 
+/** @typedef {{ operationId?: string }} Submission */
+/** @typedef {{ applicationId: string, operationId: string, scopedId: string, pid: number | string, id: number | string, order?: number, submission: Submission }} PendingRecord */
 // The owner may still be receiving the operation when the shell reopens.
 // Preserve exactly what was sent. Never submit the file on recovery.
+/** @param {string} dir @param {string} file @param {PendingRecord} record */
 function save(dir, file, record) {
   mkdirSync(dir,{recursive:true,mode:0o700});
   const tmp=join(dir,randomUUID()+'.tmp');
@@ -21,6 +24,7 @@ function save(dir, file, record) {
   } finally { rmSync(tmp,{force:true}); }
 }
 
+/** @param {{ applicationId?: string, scopeOperationId?: (id: string) => string }} session */
 export function recoveryStore(session) {
   const {applicationId}=session;
   const scope = session.scopeOperationId?.bind(session);
@@ -29,19 +33,19 @@ export function recoveryStore(session) {
   return {
     async list() {
       const records=[];
-      const names=await readdir(dir).catch(error=>{ if(error.code==='ENOENT') return []; throw error; });
+      const names=await readdir(dir).catch(error=>{ if(error.code==='ENOENT') return /** @type {string[]} */ ([]); throw error; });
       for (const name of names) {
         if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
         const file=join(dir,name);
         let entry;
         try { entry=JSON.parse(await readFile(file,'utf8')); }
-        catch (error) { if (error.code==='ENOENT') continue; throw error; }
+        catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code==='ENOENT') continue; throw error; }
         if (entry.applicationId===applicationId && entry.scopedId===scope(entry.operationId))
           records.push({operationId:entry.operationId,id:entry.id,file});
       }
       return records;
     },
-    record({operationId,pid,win,submission}) {
+    record(/** @type {{ operationId?: string, pid?: number | string, win?: { id?: number | string, order?: number }, submission?: Submission }} */ {operationId,pid,win,submission}) {
       if (!pid || !win?.id || !operationId || submission?.operationId!==operationId)
         throw Error('Missing foreground operation identity.');
       const scopedId=scope(operationId);

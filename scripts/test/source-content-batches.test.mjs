@@ -33,8 +33,10 @@ async function publicPage(t) {
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
-  const stop = serveLogApplication(app, port1, { access: 'admin', extensions: sourceExtensions(app) });
-  const session = await connectPageOwner(port2, { applicationId: 'source-batches' });
+  // Chronolog's port type and the DOM's differ only in the listener's event type
+  const asPort = (/** @type {object} */ port) => /** @type {import('@chronolog/peer-session/log-service').LogOwnerPort} */ (port);
+  const stop = serveLogApplication(app, asPort(port1), { access: 'admin', extensions: sourceExtensions(app) });
+  const session = await connectPageOwner(asPort(port2), { applicationId: 'source-batches' });
   t.after(async () => { session.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
   return { app, session, service, genesis, owner, counts, state };
 }
@@ -77,4 +79,18 @@ test('a commit made while the host takes no content is kept on the device and se
   state.offline = false;
   await app.sync();
   assert.equal(app.content.unpublished, 0, 'and goes out with the next sync');
+});
+
+test('a raw log session finds its earlier source request, whose author is its key in hex', { timeout: 120_000 }, async t => {
+  const { app, session } = await publicPage(t);
+  await createSourceRepo(session).init();
+  const committed = await createSourceRepo(session).commit({ files: { 'a.txt': 'a\n' }, message: 'first', operationId: 'raw-request-1' });
+  assert.equal(committed.outcome, 'updated', JSON.stringify(committed));
+  assert.equal(typeof app.identity.publicKey, 'object', 'the raw session keeps its key as bytes');
+  const { methods } = sourceExtensions(app);
+  /** @param {string} name @param {readonly unknown[]} [args] @returns {Promise<unknown>} */
+  const call = async (name, args = []) => Reflect.apply(Reflect.get(methods, name), methods, args);
+  const raw = createSourceRepo(Object.assign(app, { extensions: { call } }));
+  const found = await raw.request('raw-request-1');
+  assert.equal(found?.outcome, 'updated', JSON.stringify(found));
 });

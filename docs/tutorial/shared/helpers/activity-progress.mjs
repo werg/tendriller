@@ -14,7 +14,7 @@
 const KB = 1_000;
 const MB = 1_000_000;
 
-/** Format byte counts cleanly for progress readouts ("48 KB", "6.4 MB", "14 MB"). */
+/** Format byte counts cleanly for progress readouts ("48 KB", "6.4 MB", "14 MB"). @param {unknown} bytes @returns {string} */
 export function formatActivityBytes(bytes) {
   const n = Number(bytes);
   if (!Number.isFinite(n) || n <= 0) return '';
@@ -22,7 +22,16 @@ export function formatActivityBytes(bytes) {
   return `${(n / MB).toFixed(n < 10 * MB ? 1 : 0)} MB`;
 }
 
+/**
+ * A change to a task's progress. A `total` or `fraction` of null clears it.
+ * @typedef {{ title?: string, detail?: string, received?: number, total?: number | null, fraction?: number | null }} ProgressPatch
+ */
+/**
+ * @param {string | ProgressPatch | null | undefined} detailOrOpts A string is the detail.
+ * @param {Pick<ProgressPatch, 'received' | 'total' | 'fraction'> | null} [progressOpts]
+ */
 function normalizeProgress(detailOrOpts, progressOpts) {
+  /** @type {ProgressPatch} */
   const patch = {};
   if (typeof detailOrOpts === 'string') {
     patch.detail = detailOrOpts;
@@ -41,12 +50,15 @@ function normalizeProgress(detailOrOpts, progressOpts) {
   return patch;
 }
 
+/** @param {unknown} value */
 function clampFraction(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return null;
   return Math.max(0, Math.min(1, n));
 }
 
+/** @typedef {{ received: number, total: number | null, fraction: number | null }} Transfer */
+/** @param {Transfer} transfer */
 function formatTransferText({ received, total, fraction }) {
   if (fraction !== null && total !== null && total > 0) {
     const pct = Math.floor(fraction * 100);
@@ -58,6 +70,22 @@ function formatTransferText({ received, total, fraction }) {
 }
 
 /**
+ * One task as a snapshot shows it. `implicit` is a cold read nobody is tracking.
+ * @typedef {Readonly<Transfer & { id: string, title: string, detail: string, implicit: boolean, elapsedMs: number, elapsedSec: number, transferText: string, indeterminate: boolean }>} ActivityRow
+ */
+/** @typedef {Readonly<{ visible: readonly ActivityRow[], activeCount: number, primary: ActivityRow | null, extraCount: number }>} ActivitySnapshot */
+/**
+ * A started task: report its progress, then end it.
+ * @typedef {object} ActivityHandle
+ * @property {string} id
+ * @property {boolean} active
+ * @property {(detailOrOpts?: string | ProgressPatch | null, progressOpts?: Pick<ProgressPatch, 'received' | 'total' | 'fraction'> | null) => void} update
+ * @property {() => void} done
+ * @property {(error?: unknown) => void} fail
+ */
+/** @typedef {{ delayMs?: number, detail?: string, implicit?: boolean, received?: number, total?: number | null, fraction?: number | null }} ActivityOptions */
+/** What Chronolog's `onContentProgress` reports of one content read. @typedef {{ ref?: unknown, done?: boolean, received?: number, total?: number | null }} ContentProgressEvent */
+/**
  * Create a delayed-reveal activity tracker.
  *
  * @param {{
@@ -65,11 +93,11 @@ function formatTransferText({ received, total, fraction }) {
  *   tickMs?: number,
  *   throttleMs?: number,
  *   now?: () => number,
- *   setTimeoutFn?: (handler: () => void, ms?: number) => any,
- *   clearTimeoutFn?: (id: any) => void,
- *   setIntervalFn?: (handler: () => void, ms?: number) => any,
- *   clearIntervalFn?: (id: any) => void,
- *   onChange?: (snapshot: ReturnType<ReturnType<typeof createActivityTracker>['snapshot']>) => void,
+ *   setTimeoutFn?: (handler: () => void, ms?: number) => unknown,
+ *   clearTimeoutFn?: (id: unknown) => void,
+ *   setIntervalFn?: (handler: () => void, ms?: number) => unknown,
+ *   clearIntervalFn?: (id: unknown) => void,
+ *   onChange?: ((snapshot: ActivitySnapshot) => void) | null,
  * }} [options]
  */
 export function createActivityTracker({
@@ -78,22 +106,29 @@ export function createActivityTracker({
   throttleMs = 80,
   now = () => Date.now(),
   setTimeoutFn = (handler, ms) => globalThis.setTimeout(handler, ms),
-  clearTimeoutFn = id => globalThis.clearTimeout(id),
+  clearTimeoutFn = id => globalThis.clearTimeout(/** @type {ReturnType<typeof setTimeout>} */ (id)),
   setIntervalFn = (handler, ms) => globalThis.setInterval(handler, ms),
-  clearIntervalFn = id => globalThis.clearInterval(id),
+  clearIntervalFn = id => globalThis.clearInterval(/** @type {ReturnType<typeof setInterval>} */ (id)),
   onChange = null,
 } = {}) {
   let seq = 0;
   let destroyed = false;
+  /** @type {unknown} */
   let tickTimer = null;
   let lastTransferNotifyAt = 0;
+  /** @typedef {{ id: string, title: string, detail: string, startedAt: number, delayMs: number, implicit: boolean, received: number, total: number | null, fraction: number | null, revealed: boolean, revealTimer: unknown }} Task */
+  /** @type {Map<string, Task>} */
   const tasks = new Map();
+  /** @type {Set<(snapshot: ActivitySnapshot) => void>} */
   const listeners = new Set();
   if (typeof onChange === 'function') listeners.add(onChange);
 
   // Aggregate live cold-read transfer state from Chronolog `onContentProgress`.
+  /** @type {Map<object, { received: number, total: number | null }>} */
   const transfers = new Map();
+  /** @type {Set<() => void>} */
   const subscriptions = new Set();
+  /** @type {ActivityHandle | null} */
   let implicitTransferHandle = null;
 
   function hasRevealedTask() {
@@ -138,11 +173,14 @@ export function createActivityTracker({
     return { received, total: allTotalsKnown && total > 0 ? total : null, fraction };
   }
 
+  /** @returns {ActivitySnapshot} */
   function snapshot() {
     const t = now();
     // Aggregate once per rendered snapshot, not once per incoming chunk.
     const transferState = computeTransferState();
+    /** @type {ActivityRow[]} */
     const visible = [];
+    /** @type {ActivityRow | null} */
     let download = null;
     for (const task of tasks.values()) {
       const elapsedMs = Math.max(0, t - task.startedAt);
@@ -192,6 +230,7 @@ export function createActivityTracker({
     }
   }
 
+  /** @param {string} id */
   function finishTask(id) {
     const task = tasks.get(id);
     if (!task) return;
@@ -208,14 +247,20 @@ export function createActivityTracker({
     if (wasRevealed) emit();
   }
 
+  /**
+   * @param {unknown} title
+   * @param {ActivityOptions} [options]
+   * @returns {ActivityHandle}
+   */
   function start(title, options = {}) {
     const label = String(title ?? '').trim() || 'Working';
     if (destroyed) {
       return { id: 'noop', get active() { return false; }, update() {}, done() {}, fail(_error) {} };
     }
     const id = `act-${++seq}`;
-    const taskDelay = Number.isFinite(options.delayMs) ? Math.max(0, options.delayMs) : defaultDelayMs;
+    const taskDelay = typeof options.delayMs === 'number' && Number.isFinite(options.delayMs) ? Math.max(0, options.delayMs) : defaultDelayMs;
     const implicit = Boolean(options.implicit);
+    /** @type {Task} */
     const task = {
       id,
       title: label,
@@ -267,9 +312,17 @@ export function createActivityTracker({
     };
   }
 
+  /**
+   * Run `taskFn` as a tracked task, ended when it settles.
+   * @template T
+   * @param {unknown} title
+   * @param {(report: ActivityHandle['update'], handle: ActivityHandle) => T | Promise<T>} taskFn
+   * @param {ActivityOptions} [options]
+   * @returns {Promise<T>}
+   */
   async function track(title, taskFn, options = {}) {
     const handle = start(title, options);
-    const report = (detailOrOpts, progressOpts) => handle.update(detailOrOpts, progressOpts);
+    const report = /** @type {ActivityHandle['update']} */ ((detailOrOpts, progressOpts) => handle.update(detailOrOpts, progressOpts));
     try {
       const result = await taskFn(report, handle);
       handle.done();
@@ -280,21 +333,27 @@ export function createActivityTracker({
     }
   }
 
+  /**
+   * @param {((listener: (event: ContentProgressEvent | null | undefined) => void) => (() => void) | void) | null | undefined} subscribeFn `session.onContentProgress`, bound.
+   * @param {{ label?: string, delayMs?: number }} [options]
+   * @returns {() => void} Detaches.
+   */
   function attachContentProgress(subscribeFn, { label = 'Loading workspace data', delayMs = defaultDelayMs } = {}) {
     if (destroyed || typeof subscribeFn !== 'function') return () => {};
+    /** @type {Map<string, object>} */
     const refs = new Map();
     let detached = false;
     const off = subscribeFn(event => {
       if (destroyed || detached || !event || typeof event !== 'object') return;
       const ref = String(event.ref ?? 'cas');
       if (event.done) {
-        transfers.delete(refs.get(ref));
+        transfers.delete(/** @type {object} */ (refs.get(ref)));
         refs.delete(ref);
       } else {
         const received = Math.max(0, Number(event.received) || 0);
         const total = Number.isFinite(event.total) && Number(event.total) > 0 ? Number(event.total) : null;
         if (!refs.has(ref)) refs.set(ref, {});
-        transfers.set(refs.get(ref), { received, total });
+        transfers.set(/** @type {object} */ (refs.get(ref)), { received, total });
       }
       if (transfers.size === 0) {
         if (implicitTransferHandle) implicitTransferHandle.done();
@@ -326,6 +385,7 @@ export function createActivityTracker({
     return detach;
   }
 
+  /** @param {(snapshot: ActivitySnapshot) => void} listener @returns {() => void} */
   function subscribe(listener) {
     if (typeof listener !== 'function') return () => {};
     listeners.add(listener);
@@ -354,8 +414,8 @@ export function createActivityTracker({
  * Uses vanilla DOM (`textContent` only), stays hidden whenever no task has
  * crossed the reveal threshold, moves cleanly into fullscreen elements, and
  * uses `pointer-events: none` so it never intercepts clicks or typing.
- * @param {any} tracker
- * @param {{ getRoot?: (...args: any[]) => any, className?: string }} [options]
+ * @param {Pick<ReturnType<typeof createActivityTracker>, 'subscribe' | 'snapshot'>} tracker
+ * @param {{ getRoot?: () => Node & ParentNode | null | undefined, className?: string }} [options]
  */
 export function mountActivityHud(tracker, {
   getRoot = () => document.fullscreenElement ?? document.body,
@@ -417,6 +477,7 @@ export function mountActivityHud(tracker, {
     if (hud.parentNode !== root) root.append(hud);
   }
 
+  /** @param {ActivitySnapshot | null | undefined} snap */
   function render(snap) {
     const primary = snap?.primary ?? null;
     if (!primary) {
@@ -430,7 +491,7 @@ export function mountActivityHud(tracker, {
     titleEl.textContent = primary.title;
     detailEl.textContent = primary.detail || '';
     detailEl.hidden = !primary.detail;
-    if (snap.extraCount > 0) {
+    if (snap && snap.extraCount > 0) {
       moreEl.hidden = false;
       moreEl.textContent = `+${snap.extraCount} more`;
     } else {

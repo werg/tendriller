@@ -119,7 +119,7 @@ export async function browserLocalMeasurement(owner, config, options = {}) {
     const backend = application.backend;
     if (backend.applicationId !== applicationId) return { mismatch: 'browser-backend-application' };
     if (!sql) return { missing: 'browser-domain-read-sql' };
-    const view = /** @type {any} */ (await backend.readView());
+    const view = (await backend.readView());
     try {
       const result = await view.query(sql, parameters);
       const value = result.rows.map(row => Object.fromEntries(result.columns.map((column, index) => [column.name, row[index]])));
@@ -164,7 +164,7 @@ export async function browserLocalMeasurement(owner, config, options = {}) {
 
 /** Maintained evaluator; configuration describes existing app outputs, never new app code. */
 export class StarterObserver {
-  constructor(/** @type {{ configPath: string, runDirectory: string, project: string, origin: string, owner?: any, native?: any, packages?: any }} */ { configPath, runDirectory, project, origin, owner, native = nativeMeasurement, packages = importReviewPackages }) {
+  constructor(/** @type {{ configPath: string, runDirectory: string, project: string, origin: string, owner?: import('./owner.mjs').Owner, native?: typeof nativeMeasurement, packages?: typeof importReviewPackages }} */ { configPath, runDirectory, project, origin, owner, native = nativeMeasurement, packages = importReviewPackages }) {
     this.configPath = configPath; this.runDirectory = runDirectory; this.project = project; this.origin = origin;
     this.owner = owner; this.native = native; this.packages = packages;
     this.directory = join(runDirectory, 'observer'); mkdirSync(this.directory, { recursive: true, mode: 0o700 });
@@ -271,7 +271,7 @@ export class StarterObserver {
     const browserToken = config.query.operationId === null ? String(at(materialized[0], config.query.rowId)) : header.operationId;
     same(browserRows(browser, marker, browserToken).length, 1, 'browser-operation-row');
     if (check === 'browser-to-agent') same(header.author, browser.deviceId, 'browser-command-signer');
-    const evidence = { operationId: header.operationId, clientOperationId: opId, opId: headerOpId, facts: { stored: header.stored, materialized: header.materialized, retained: header.retained, finalized: header.finalized, excluded: header.excluded }, query: { applicationId: native.applicationId, name: config.query.name, revision: native.revision, value: materialized },
+    const evidence = { operationId: header.operationId, clientOperationId: opId, opId: headerOpId, facts: { stored: header.stored, materialized: header.materialized, finalized: header.finalized, excluded: header.excluded }, query: { applicationId: native.applicationId, name: config.query.name, revision: native.revision, value: materialized },
       marker, nativeObserved: true, browserObserved: true, native, browser };
     if (check === 'lost-command-response') {
       need(saved, 'lost-wait-checkpoint');
@@ -490,9 +490,9 @@ export class StarterObserver {
       const config = this.config();
       result.evidence = await this.measure(config, check, options); result.status = 'passed';
     } catch (error) {
-      const invalidProof = /^(?:AUTHORITY|OPERATION|PUBLICATION)_.*(?:INVALID|MISMATCH|FORBIDDEN)$/u.test(error.code ?? '');
+      const invalidProof = /^(?:AUTHORITY|OPERATION|PUBLICATION)_.*(?:INVALID|MISMATCH|FORBIDDEN)$/u.test(/** @type {NodeJS.ErrnoException} */ (error).code ?? '');
       result.status = error instanceof MeasurementError ? error.status : invalidProof ? 'failed' : 'blocked';
-      result.evidence = { [result.status === 'blocked' ? 'missing' : 'mismatches']: [error instanceof MeasurementError ? error.metric : invalidProof ? error.code : 'observer-source-unavailable'] };
+      result.evidence = { [result.status === 'blocked' ? 'missing' : 'mismatches']: [error instanceof MeasurementError ? error.metric : invalidProof ? /** @type {NodeJS.ErrnoException} */ (error).code : 'observer-source-unavailable'] };
     } finally { this.busy = false; }
     result.observedAt = now(); return result;
   }

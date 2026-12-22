@@ -13,8 +13,47 @@
  *   without touching the main log.
  */
 
+import { refusalReason } from './sandbox-tools.mjs';
+
+/** @import { DriveCommand, SandboxSession, SandboxUpdate } from './sandbox-tools-types.mjs' */
+/**
+ * A process record as a `procs` topic answers it, at one step.
+ * @typedef {object} ProcSnapshot
+ * @property {number} [step]
+ * @property {string | null} [factId]
+ * @property {string | null} [pid]
+ * @property {unknown[]} [argv]
+ * @property {string} [status]
+ * @property {number | null} [exitCode]
+ * @property {string | null} [waitReason]
+ * @property {string | number} [fuelUsed]
+ * @property {string | null} [checkpointRoot]
+ * @property {{ checkpointRoot?: string | null } | null} [pendingContinuation]
+ * @property {string | null} [ramRoot]
+ * @property {{ id?: string, method?: string, url?: string } | null} [httpRequest]
+ * @property {string} [stdout]
+ * @property {string} [stderr]
+ * @property {{ commands?: DriveCommand[] } | null} [driveOutput]
+ */
+/** @typedef {ReturnType<typeof buildProcExecutionTimeline>} ProcTimeline */
+/** @typedef {ProcTimeline['frames'][number]} ProcFrame */
+/** @typedef {{ path: string, text?: string }} ProcPatchFile */
+/** @typedef {{ pid?: string | null, fromFrame: ProcFrame, patchFiles: readonly ProcPatchFile[], stdin: string | null, maxSteps: number }} ProcReplayRequest */
+/**
+ * Where the debugger stands in its timeline.
+ * @typedef {object} ProcDebuggerState
+ * @property {string | null} pid
+ * @property {number} cursor
+ * @property {number} totalSteps
+ * @property {ProcFrame | null} frame
+ * @property {boolean} canStepBack
+ * @property {boolean} canStepForward
+ * @property {ProcFrame[]} frames
+ */
+
 export const PROC_TIMELINE_FORMAT = 'chronolog-proc-timeline/v1';
 
+/** @param {string} prev @param {string} next */
 function suffixDelta(prev, next) {
   const a = String(prev ?? '');
   const b = String(next ?? '');
@@ -25,12 +64,14 @@ function suffixDelta(prev, next) {
 /**
  * Normalize raw process snapshots (ordered by `step` ascending) into a deterministic
  * step-by-step debugger timeline with per-step stdout/stderr/VFS/HTTP deltas.
+ * @param {readonly ProcSnapshot[]} [rawSnapshots]
  */
 export function buildProcExecutionTimeline(rawSnapshots = []) {
   const sorted = [...rawSnapshots]
     .filter(s => s && typeof s === 'object')
     .sort((a, b) => Number(a.step ?? 0) - Number(b.step ?? 0));
 
+  /** @type {ProcSnapshot[]} */
   const deduped = [];
   for (const snap of sorted) {
     const step = Number(snap.step ?? 0);
@@ -90,8 +131,10 @@ export function buildProcExecutionTimeline(rawSnapshots = []) {
 /**
  * Interactive time-travel process debugger controller.
  * Drives both Desktop's execution scrubber UI and MCP `page_proc_debug` tool calls.
+ * @template [R=unknown]
+ * @param {{ pid?: string | null, snapshots?: readonly ProcSnapshot[], onChange?: (state: ProcDebuggerState) => void, forkAndReplay?: ((request: ProcReplayRequest) => R | Promise<R>) | null }} [options]
  */
-export function createProcDebugger(/** @type {{ pid?: any, snapshots?: any, onChange?: any, forkAndReplay?: any }} */ {
+export function createProcDebugger({
   pid,
   snapshots = [],
   onChange = () => {},
@@ -104,6 +147,7 @@ export function createProcDebugger(/** @type {{ pid?: any, snapshots?: any, onCh
     try { onChange(state()); } catch {}
   };
 
+  /** @returns {ProcDebuggerState} */
   const state = () => ({
     pid: pid ?? timeline.pid,
     cursor,
@@ -117,6 +161,7 @@ export function createProcDebugger(/** @type {{ pid?: any, snapshots?: any, onCh
   return {
     state,
 
+    /** @param {readonly ProcSnapshot[]} nextSnapshots */
     update(nextSnapshots) {
       const wasAtEnd = cursor >= Math.max(0, timeline.frames.length - 1);
       timeline = buildProcExecutionTimeline(nextSnapshots);
@@ -127,6 +172,7 @@ export function createProcDebugger(/** @type {{ pid?: any, snapshots?: any, onCh
       return state();
     },
 
+    /** @param {number} indexOrStep @param {{ byStep?: boolean }} [options] */
     seek(indexOrStep, { byStep = false } = {}) {
       if (timeline.frames.length === 0) return state();
       let idx = Number(indexOrStep);
@@ -157,6 +203,7 @@ export function createProcDebugger(/** @type {{ pid?: any, snapshots?: any, onCh
     /**
      * Rewind to the selected step `k`, CoW-fork the process + VFS on an isolated branch,
      * apply optional `patchFiles` / `stdin`, and replay forward without mutating the main log.
+     * @param {{ index?: number, patchFiles?: readonly ProcPatchFile[], stdin?: string | null, maxSteps?: number }} [options]
      */
     async patchAndReplay({ index = cursor, patchFiles = [], stdin = null, maxSteps = 16 } = {}) {
       const frame = timeline.frames[Math.max(0, Math.min(timeline.frames.length - 1, index))] ?? null;
@@ -178,9 +225,12 @@ export function createProcDebugger(/** @type {{ pid?: any, snapshots?: any, onCh
 /**
  * Execute a deterministic branch replay from a historical process checkpoint frame:
  * opens an O(1) `session.branch()`, applies any VFS `patchFiles`, forks the process PID
- * into a replay PID, optionally delivers `stdin`, and steps up to `maxSteps` quanta.
+ * into a replay PID, optionally delivers `stdin`, and steps up to `maxSteps` quanta. A refused fork
+ * or input answers `{ ok: false, reason }`.
+ * @param {SandboxSession} session
+ * @param {{ domain?: string | null, procsTopic?: string, vfsTopic?: string, pid?: string | null, fromFrame?: Pick<ProcSnapshot, 'step' | 'checkpointRoot'> | null, patchFiles?: readonly ProcPatchFile[], stdin?: string | null, maxSteps?: number }} [options]
  */
-export async function replayProcFromFrame(session, /** @type {{ domain?: any, procsTopic?: string, vfsTopic?: string, pid?: any, fromFrame?: any, patchFiles?: any, stdin?: any, maxSteps?: number }} */ {
+export async function replayProcFromFrame(session, {
   domain = null,
   procsTopic = 'procs',
   vfsTopic = 'vfs',
@@ -199,6 +249,7 @@ export async function replayProcFromFrame(session, /** @type {{ domain?: any, pr
   const started = Date.now();
   const branch = await session.branch({ domain: targetDomain });
   try {
+    /** @type {SandboxUpdate[]} */
     const updates = [];
     for (const file of patchFiles) {
       if (!file?.path) continue;
@@ -215,19 +266,20 @@ export async function replayProcFromFrame(session, /** @type {{ domain?: any, pr
       input: {
         command: 'fork',
         arguments: {
-          sourcePid: pid,
-          pid: replayPid,
-          ...(fromFrame?.checkpointRoot ? { checkpointRoot: fromFrame.checkpointRoot } : {}),
+          pid,
+          childPid: replayPid,
+          ...(Number.isSafeInteger(fromFrame?.step) ? { fromStep: fromFrame?.step } : {}),
+          ...(fromFrame?.checkpointRoot ? { fromCheckpointRoot: fromFrame.checkpointRoot } : {}),
         },
       },
     });
     const prep = await branch.submit({ operationId: `dbg.fork.${globalThis.crypto.randomUUID()}`, updates });
     if (!prep?.accepted) {
-      return { ok: false, replayPid, reason: prep?.rejectionCode ?? 'fork_refused', elapsedMs: Date.now() - started };
+      return { ok: false, replayPid, reason: refusalReason(prep?.outcomes) ?? 'fork_refused', elapsedMs: Date.now() - started };
     }
 
     if (typeof stdin === 'string' && stdin.length > 0) {
-      await branch.submit({
+      const delivered = await branch.submit({
         operationId: `dbg.stdin.${globalThis.crypto.randomUUID()}`,
         updates: [{
           topic: procsTopic,
@@ -235,10 +287,15 @@ export async function replayProcFromFrame(session, /** @type {{ domain?: any, pr
           input: { command: 'deliver', arguments: { pid: replayPid, kind: 'stdin', data: stdin, step: true } },
         }],
       });
+      if (!delivered?.accepted) {
+        return { ok: false, replayPid, reason: refusalReason(delivered?.outcomes) ?? 'stdin_refused', elapsedMs: Date.now() - started };
+      }
     }
 
+    /** @type {ProcSnapshot[]} */
     const replayFrames = [];
-    let proc = await branch.query(procsTopic, { query: 'get', arguments: { pid: replayPid } });
+    const readProc = async () => /** @type {ProcSnapshot | null} */ (await branch.query(procsTopic, { query: 'get', arguments: { pid: replayPid } }));
+    let proc = await readProc();
     if (proc) replayFrames.push(proc);
     for (let i = 0; i < maxSteps && proc && proc.status === 'yielded'; i++) {
       const stepped = await branch.submit({
@@ -246,7 +303,7 @@ export async function replayProcFromFrame(session, /** @type {{ domain?: any, pr
         updates: [{ topic: procsTopic, command: 'step', input: { command: 'step', arguments: { pid: replayPid } } }],
       });
       if (!stepped?.accepted) break;
-      proc = await branch.query(procsTopic, { query: 'get', arguments: { pid: replayPid } });
+      proc = await readProc();
       if (proc) replayFrames.push(proc);
     }
 

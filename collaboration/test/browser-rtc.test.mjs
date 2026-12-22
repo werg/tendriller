@@ -5,6 +5,16 @@ import {
   BROWSER_RTC_PROTOCOL, checkRtcMessage, createTabRtcEndpoint,
   createWorkerRtcEndpoint, MAX_RTC_MESSAGE_BYTES, startTabRtcHost,
 } from '../../session/browser-rtc.mjs';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
+
+/** @typedef {import('@chronolog/peer-session/webrtc').ApplicationWorkerEndpoint & EventTarget} Port */
+/** Two ends of a message channel. */
+/** @returns {[Port, Port]} */
+function portPair() {
+  const left = new EventTarget(), right = new EventTarget();
+  const to = (/** @type {EventTarget} */ target) => ({ postMessage: (/** @type {unknown} */ data) => { queueMicrotask(() => target.dispatchEvent(new MessageEvent('message', { data }))); } });
+  return [/** @type {Port} */ (fake(Object.assign(left, to(right)))), /** @type {Port} */ (fake(Object.assign(right, to(left))))];
+}
 
 test('opaque binary RTC messages enforce finite bounds and reject cycles/non-plain prototypes', () => {
   checkRtcMessage({ ok: true, bytes: new Uint8Array(1024), list: [1, 'two', null] });
@@ -15,16 +25,14 @@ test('opaque binary RTC messages enforce finite bounds and reject cycles/non-pla
 });
 
 test('1:1 tab RTC host and worker RTC endpoint demultiplex isolated RTC messages and forward network changes', async () => {
-  const left = /** @type {any} */ (new EventTarget()), right = /** @type {any} */ (new EventTarget());
-  left.postMessage = data => queueMicrotask(() => right.dispatchEvent(new MessageEvent('message', { data })));
-  right.postMessage = data => queueMicrotask(() => left.dispatchEvent(new MessageEvent('message', { data })));
+  const [left, right] = portPair();
 
   const stop = new AbortController();
   const leftEp = createTabRtcEndpoint(left, { signal: stop.signal });
   const rightEp = createTabRtcEndpoint(right, { signal: stop.signal });
 
   const received = [];
-  rightEp.addEventListener('message', (/** @type {any} */ { data }) => received.push(data));
+  rightEp.addEventListener('message', ({ data }) => received.push(data));
   leftEp.postMessage({ hello: 'rtc' });
   left.postMessage({ protocol: 'other-protocol', type: 'rtc', payload: { ignored: true } });
   await new Promise(r => setTimeout(r, 15));
@@ -45,9 +53,7 @@ test('1:1 tab RTC host and worker RTC endpoint demultiplex isolated RTC messages
 });
 
 test('startTabRtcHost.closeNow synchronously closes tracked RTCPeerConnections on page unload', async () => {
-  const left = /** @type {any} */ (new EventTarget()), right = /** @type {any} */ (new EventTarget());
-  left.postMessage = data => queueMicrotask(() => right.dispatchEvent(new MessageEvent('message', { data })));
-  right.postMessage = data => queueMicrotask(() => left.dispatchEvent(new MessageEvent('message', { data })));
+  const [left, right] = portPair();
 
   const created = [];
   const fakePeerConnection = () => {
@@ -85,12 +91,12 @@ test('startTabRtcHost.closeNow synchronously closes tracked RTCPeerConnections o
   };
 
   const stop = new AbortController();
-  const host = startTabRtcHost(left, { signal: stop.signal, createPeerConnection: fakePeerConnection });
+  const host = startTabRtcHost(left, { signal: stop.signal, createPeerConnection: fake(fakePeerConnection) });
   // The Worker side of a connection, as connectWorkerLogPeer opens it over the tab's endpoint
   const endpoint = createTabRtcEndpoint(right, { signal: stop.signal });
   const openPromise = openWorkerWebRtcConnection(endpoint, {
     role: 'offerer',
-    signaling: /** @type {any} */ ({ ready: Promise.resolve({ role: 'offerer' }), messages: { async *[Symbol.asyncIterator]() { await new Promise(() => {}); } }, send: async () => {}, close() {} }),
+    signaling: fake({ messages: { async *[Symbol.asyncIterator]() { await new Promise(() => {}); } }, send: async () => {}, close() {} }),
     signal: stop.signal,
     timeoutMs: 5000,
   }).catch(() => {});

@@ -5,20 +5,25 @@ import {
 } from '../../docs/tutorial/shared/helpers/gui-runtime.mjs';
 import { planAction, reconstruct } from '../../docs/tutorial/templates/desktop/app-actions.mjs';
 import { encode, decodePoint } from '../../docs/tutorial/templates/desktop/app-saves.mjs';
+import { fake } from './helpers/fake.mjs';
+import { present } from './helpers/present.mjs';
 
 const bytes = value => new TextEncoder().encode(JSON.stringify(value));
 const observation = 'a'.repeat(64);
-const predecessor = { id: 'initial', path: '/' };
+const predecessor = { id: 'initial', path: '/', length: 0 };
 const successor = action => ({ id: 'changed', parent: predecessor.id, path: '/', action });
 
-for (const [app, title, command] of [
+// For plans that read no ancestor: only JSON projects load one.
+const noAncestor = async () => assert.fail('no ancestor to load');
+
+for (const [app, title, command] of /** @type {[string, string, (string | number)[]][]} */ ([
   ['fifteen', 'Fifteen', ['slide', 12]],
   ['nethack', 'NetHack', ['turns', '.']],
-]) {
+])) {
   test(`${title} actions plan and replay against the same observed checkpoint`, async () => {
     const action = await planAction({ id: app, title }, {
       executable: true, command, observed: observation, summary: 'Make a change',
-    }, title, bytes({}), predecessor);
+    }, title, bytes({}), predecessor, noAncestor);
     assert.equal(action.kind, 'input');
     assert.equal(action.summary, 'Make a change');
     assert.equal(action.verdict, 'pending');
@@ -49,7 +54,7 @@ test('an unsafe or incomplete command cannot advance the replica', async () => {
     successor({ ...action, command: ['slide', '🟪'.repeat(600)] }),
   ]) assert.equal(guiReplayPlan(predecessor, candidate), null);
   assert.equal(guiCommand(['slide', , 12]), null);
-  const result = await planAction({ id: 'fifteen' }, { ...action, executable: false }, 'Checkpoint', bytes(1), predecessor);
+  const result = await planAction({ id: 'fifteen', title: 'Fifteen' }, { ...action, executable: false }, 'Checkpoint', bytes(1), predecessor, noAncestor);
   assert.equal(result.kind, 'snapshot');
   assert.equal(result.command, null);
 });
@@ -169,7 +174,7 @@ test('unfamiliar checkpoints merge their stored structure, plain text, or standa
   const text = value => new TextEncoder().encode(value);
   const raw = await reconcileGuiCheckpoint(text('quiet sky above'),text('bright sky above'),text('quiet sky below'));
   assert.equal(new TextDecoder().decode(raw.bytes),'bright sky below');
-  const images = [[...clear,...clear],[...red,...clear],[...clear,...blue]].map(value => packedPixels(value));
+  const images = /** @type {[Uint8Array, Uint8Array, Uint8Array]} */ (fake([[...clear,...clear],[...red,...clear],[...clear,...blue]].map(value => packedPixels(value))));
   assert.equal(guiCheckpointFormat(images[0]),'png');
   const raster = await reconcileGuiCheckpoint(...images,{pixels:fakePng});
   assert.deepEqual([...raster.bytes.subarray(24)],[...red,...blue]);
@@ -224,7 +229,7 @@ test('verification detects a divergent successor and a refusal that changes stat
 test('a shared save holds on the session\'s fold and never waits for settlement; a later refusal reaches its device copy', async () => {
   const writes = [], puts = [];
   let final;
-  /** @type {any} */
+  /** @type {any} any: deliberately partial fakes */
   const options = {
     os: {},
     session: {
@@ -257,7 +262,7 @@ test('a shared save holds on the session\'s fold and never waits for settlement;
   const settled = [];
   await writePoint({ ...options, id: 'edit-456', onSettled: outcome => settled.push(outcome) });
   assert.deepEqual(settled, []);
-  final({ outcome: 'rejected', rejectionCode: 'wm:gui_stale' });
+  present(final)({ outcome: 'rejected', rejectionCode: 'wm:gui_stale' });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(settled, [{ outcome: 'rejected', rejectionCode: 'wm:gui_stale' }]);
   // Refused by the session's own fold: an ordinary rejection at once
@@ -265,7 +270,7 @@ test('a shared save holds on the session\'s fold and never waits for settlement;
     materialized: async () => ({ outcome: 'rejected', rejectionCode: 'wm:gui_stale' }),
     finalized: () => assert.fail('a refused fold has nothing to settle for'),
   });
-  await assert.rejects(writePoint({ ...options, id: 'edit-789' }), (/** @type {any} */ error) => error.rejected === true && error.code === 'wm:gui_stale');
+  await assert.rejects(writePoint({ ...options, id: 'edit-789' }), (/** @type {Error & { rejected?: boolean, code?: string }} */ error) => error.rejected === true && error.code === 'wm:gui_stale');
   // A large checkpoint stores in CAS with background publish without waiting for settlement either
   options.session.submit = async update => { writes.push(update); return { materialized: async () => ({ outcome: 'accepted' }) }; };
   const big = new Uint8Array(196_608);
@@ -303,12 +308,12 @@ test('all bundled puzzle interpreters offer reversible probes',async()=>{
   assert.equal(puzzles.length,40);
   for(const app of puzzles){
     assert.ok(probesAvailable(app));
-    if(app.id!=='fifteen')assert.deepEqual(successorSteps(app).map(s=>s.command),[['menu','undo'],['menu','redo']]);
+    if(app.id!=='fifteen')assert.deepEqual(successorSteps(app, {id:'none', entries:[]}, /** @type {import('../../docs/tutorial/templates/desktop/app-saves.mjs').SaveEntry} */ ({})).map(s=>s.command),[['menu','undo'],['menu','redo']]);
   }
 });
 
 test('high trust follows private and demo defaults with a per-device override',async()=>{
-  const {highTrust,intervening,rebasePreference}=/** @type {any} */ (await import('../../docs/tutorial/templates/desktop/rebase.mjs'));
+  const {highTrust,intervening,rebasePreference}=await import('../../docs/tutorial/templates/desktop/rebase.mjs');
   const personal={access:'private'},shared={access:'write-anonymous'};
   assert.equal(highTrust({admission:personal}),true);
   assert.equal(highTrust({admission:shared}),false);
@@ -317,11 +322,14 @@ test('high trust follows private and demo defaults with a per-device override',a
   assert.equal(highTrust({preference:'strict',demo:true}),false);
   assert.equal(highTrust({preference:'unknown',demo:true}),false);
   const items=new Map(),storage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v)};
-  const select={value:'auto'};
-  rebasePreference(select,{},storage,'first',true);
-  select.value='strict';select.onchange();
-  assert.equal(rebasePreference({value:'auto'},{},storage,'first',true).enabled(),false);
-  assert.equal(rebasePreference({value:'auto'},{},storage,'other',true).enabled(),true);
+  // A partial select: the preference reads and writes its value
+  const asSelect=value=>/** @type {HTMLSelectElement} */ (fake(value));
+  const select=asSelect({value:'auto'});
+  const box=/** @type {HTMLElement} */ ({}); /* never touched */
+  rebasePreference(select,box,storage,'first',true);
+  select.value='strict';select.onchange(new Event('change'));
+  assert.equal(rebasePreference(asSelect({value:'auto'}),box,storage,'first',true).enabled(),false);
+  assert.equal(rebasePreference(asSelect({value:'auto'}),box,storage,'other',true).enabled(),true);
   assert.equal(intervening([{id:'a'},{id:'b',parent:'other'}],'a'),null);
   assert.equal(intervening([{id:'b',parent:'a'}],'a'),null);
 });
@@ -340,7 +348,7 @@ test('high trust keeps remote changes outside a later edit and refuses ambiguous
 });
 
 test('desktop startup caches a bounded display index only and ignores corrupt storage', async () => {
-  const { desktopIndex, canWarm } = /** @type {any} */ (await import('../../docs/tutorial/templates/desktop/startup.mjs'));
+  const { desktopIndex, canWarm } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
   const storage=new Map();
   const index=desktopIndex({getItem:key=>storage.get(key),setItem:(key,v)=>storage.set(key,v)});
   index.record([{id:'first',title:'private project',kind:'terminal',secret:'data'},
@@ -418,7 +426,8 @@ test('shared checkpoint reads verify CAS content presence and exact length', asy
   const { readChunks } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
   const payload = new Uint8Array(256).map((_, i) => i & 0xff);
   const cas = new Map([['h1', payload], ['bad', payload.slice(0, 10)]]);
-  const session = { content: { get: async ref => cas.get(ref.hash) ?? null } };
+  // Partial: reading chunks only gets content
+  const session = /** @type {import('../../docs/tutorial/templates/desktop/shared-points.mjs').PointSession} */ (fake({ content: { get: async ref => cas.get(/** @type {{ hash: string }} */ (ref).hash) ?? null } }));
   const data = new Uint8Array(await (await readChunks({ file: 'test', size: 256, content: { hash: 'h1' } }, session)).arrayBuffer());
   assert.deepEqual(data, payload);
   await assert.rejects(readChunks({ file: 'test', size: 256, content: { hash: 'bad' } }, session), /incomplete/);
@@ -465,6 +474,7 @@ test('desktop startup reuses the initial snapshot and syncs once if room binding
     const live = {
       async ready() { calls.push('ready'); if (reason) throw Error(reason); return 'current'; },
       async refresh() { calls.push('refresh'); return 'synchronized'; },
+      subscribe: () => assert.fail('the retry needs no subscription'),
     };
     const session = { async sync() { calls.push('sync'); } };
     const opened = initialDesktopSnapshot(live, session);
@@ -496,7 +506,7 @@ test('a cold visitor whose replica lacks the window manager after one sync waits
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(settled, false, 'the boot waits instead of failing');
   assert.deepEqual(calls, ['ready', 'sync', 'refresh', 'subscribe']);
-  listener({ value: { wm: {} } });
+  present(listener)({ value: { wm: {} } });
   assert.deepEqual(await opened, { value: { wm: {} } });
   assert.deepEqual(calls.at(-1), 'unsubscribe');
   // Another error still fails the boot at once

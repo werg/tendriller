@@ -50,13 +50,13 @@ export const simulations = [
       buttons: [['turn', 1, '◀', 'Turn left'], ['turn', -1, '▶', 'Turn right'], ['use', 1, 'Use', 'Use (open doors)'],
         ['fire', 1, 'Fire', 'Fire']],
     },
-    fields: [
+    fields: /** @type {import('./sim-lobby.mjs').InputFields} */ ([
       ['forward', -25, 25],
       ['side', -24, 24],
       ['turn', -820, 820],
       ['use', 0, 1, 'boolean'],
       ['fire', 0, 1, 'boolean'],
-    ],
+    ]),
     keys: [
       ['forward', 25, ['KeyS'], ['KeyW'], 'Move back', 'Move forward'],
       ['side', 24, ['KeyA'], ['KeyD'], 'Strafe left', 'Strafe right'],
@@ -91,12 +91,12 @@ export const simulations = [
     ],
     help: 'Drag to draw · right-drag to erase · pick a stamp, then click to place it (R turns it)',
     // op: 0 none, 1 draw, 2 erase, 3 glider, 4 pulsar, 5 pause, 6 resume, 7 step, 8 clear, 9 soup, 10 speed, 11 gun
-    fields: [
+    fields: /** @type {import('./sim-lobby.mjs').InputFields} */ ([
       ['op', 0, 11],
       ['x', 0, 95],
       ['y', 0, 63],
       ['a', 0, 95],
       ['b', 0, 63],
-    ],
+    ]),
   },
 ];

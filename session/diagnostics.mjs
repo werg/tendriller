@@ -1,8 +1,67 @@
 import { transportCauseSummary } from './transport-causes.mjs';
 import { OUTCOME_CODE, specificNextAction } from './diagnostic-actions.mjs';
 export { transportCauseSummary } from './transport-causes.mjs';
+/** @typedef {import('./transport-causes.mjs').TransportCauseSummary} TransportCauseSummary */
+/** @typedef {'info' | 'warning' | 'error'} DiagnosticSeverity */
+/** @typedef {Readonly<Record<string, string | number | boolean>>} DiagnosticState */
+/**
+ * `missingCapabilities`: what the attachment lacks for the denied action, when the caller knew its
+ * grant (`error.missingCapabilities`).
+ * @typedef {{
+ *   readonly code: string,
+ *   readonly severity: DiagnosticSeverity,
+ *   readonly scope: Readonly<Record<string, string>>,
+ *   readonly state: DiagnosticState,
+ *   readonly retrySafe: boolean,
+ *   readonly nextAction: string,
+ *   readonly transportCauses?: TransportCauseSummary,
+ *   readonly missingCapabilities?: readonly string[],
+ * }} DiagnosticFinding
+ */
+/**
+ * @typedef {{
+ *   readonly ownerInstanceId?: string,
+ *   readonly endpointId?: string,
+ *   readonly endpointIncarnation?: string,
+ *   readonly state?: string,
+ *   readonly evidence?: string,
+ *   readonly contextEvidence?: string,
+ *   readonly identity: Readonly<Record<string, string>>,
+ *   readonly context: Readonly<Record<string, string>>,
+ *   readonly capabilities: readonly string[] | null,
+ * }} DiagnosticEndpoint
+ */
+/** @typedef {{ readonly id?: string, readonly version?: string, readonly commands: readonly string[], readonly queries: readonly string[] }} DiagnosticDefinition */
+/**
+ * @typedef {{
+ *   readonly protocol: typeof DIAGNOSTIC_PROTOCOL,
+ *   readonly assessment: 'ready' | 'attention-required' | 'unavailable',
+ *   readonly identity: { readonly mode: string, readonly applicationId: string | null, readonly publicKey: string | null, readonly endpoint: DiagnosticEndpoint | null },
+ *   readonly scope: Readonly<Record<string, string>>,
+ *   readonly status: DiagnosticState,
+ *   readonly definition: DiagnosticDefinition | null,
+ *   readonly capabilities: readonly string[] | null,
+ *   readonly endpoints?: readonly (DiagnosticEndpoint | null)[],
+ *   readonly findings: readonly DiagnosticFinding[],
+ * }} DiagnosticReport
+ */
+/**
+ * What the report reads of a session: a page session, an attached owner's client (which has an
+ * `endpoint` and `endpoints`), or the bare log session (which describes no definition).
+ * @typedef {{
+ *   readonly applicationId?: string,
+ *   readonly identity?: { readonly publicKey?: string },
+ *   readonly status: object,
+ *   describe?(): unknown,
+ *   readonly endpoint?: object | null,
+ *   endpoints?(): Promise<readonly (object | null)[]> | readonly (object | null)[],
+ * }} DiagnosableSession
+ */
+/** The fields of a value to be read one by one, each checked where it is used. @typedef {Readonly<Record<string, unknown>> | null | undefined} Fields */
+
 /** Inert, redacted observations. Diagnostics never submit work or activate data. */
 export const DIAGNOSTIC_PROTOCOL = 'tendriller.diagnostics.v1';
+/** @type {Readonly<Record<string, string>>} */
 const actions = {
   owner_review_unavailable: 'Check the deployed service version and run tendril team actions after the owner review installation finishes.',
   permission_changed: 'Run the same team command with --check to see whether the owner needs to approve it again.',
@@ -19,7 +78,8 @@ const actions = {
   APPLICATION_WORKER_METADATA_INVALID: 'Check for a mixed package/owner composition. Preserve the existing device identity, storage and original signed operation references. Close old app tabs, update native participants and the signed UI to the same qualified public package composition, then reopen the retained profile. Do not reset or clear app data.',
   KEYS_UNAVAILABLE: 'This device stopped reading at a write it holds no key for yet. Open the page on a device that holds the keys (or unlock a passkey) so it seals them to this device; do not generate replacement data keys.',
   DATA_UNAVAILABLE: 'Inspect the original storage failure and retained profile; do not clear or replace its data automatically.',
-  LOG_DIVERGED: 'The page log host signed or settled history this device’s verified replay refuses, so the affected data stopped advancing here. Keep this device’s store as evidence, do not clear it or resubmit work, and report the page to whoever runs its host.',
+  READING_WAITS_FOR_CONTENT: 'This page stopped before a change whose content no source could send yet, and shows what came before it. Every sync tries again: reconnect to the host or to a device that holds the content. Do not clear this device’s store or resubmit work.',
+  READING_FAILED: 'This device failed while reading a change, so the page shows what came before it. Every sync and every open tries again: reload the page, and if it fails again inspect status.interruptedFolds for the cause. Do not clear this device’s store or resubmit work.',
   HOST_LOG_MISSING: 'The host no longer holds this page’s log. Keep this device’s store: an administrator device holding the whole verified history gives the host its log back when it next opens the page.',
   SYNC_FAILED: 'This device could not sync with the page log host; local writes stay saved and are sent when it reconnects. Inspect status.syncError if it persists.',
   RECIPIENT_UNAVAILABLE: 'Inspect authorized membership and the selected recipient’s current route before retaining or redirecting the request.',
@@ -37,6 +97,7 @@ const actions = {
   HISTORY_UNKNOWN: 'The page log host is not reachable, so this device cannot tell whether it holds the page history. Local saving continues; reconnect to catch up.',
   DIAGNOSTIC_UNAVAILABLE: 'Inspect the original error locally and reconnect the retained owner; no retry safety has been established.',
 };
+/** @type {Readonly<Record<string, string>>} */
 const aliases = {
   SESSION_CLOSED: 'OWNER_UNREACHABLE', ENDPOINT_CLOSED: 'OWNER_UNREACHABLE',
   ENDPOINT_CAPABILITY_FORBIDDEN: 'CAPABILITY_UNAVAILABLE', ENDPOINT_COMMAND_FORBIDDEN: 'CAPABILITY_UNAVAILABLE',
@@ -46,29 +107,42 @@ const aliases = {
 const scopeKeys = ['applicationId','publicKey','ownerInstanceId','endpointId','endpointIncarnation',
   'principalId','agentBindingId','deviceProfileId','viewId','runId','publicationId','projectionRevision',
   'interactionId','taskId','slotId','operationId','opId','author','consumerId','effectId','filterVersion','transportAttemptId'];
-const text = value => typeof value === 'string' && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value) ? value : undefined;
-const pick = (value, keys) => Object.fromEntries(keys.flatMap(key => text(value?.[key]) === undefined ? [] : [[key,value[key]]]));
+const text = (/** @type {unknown} */ value) => typeof value === 'string' && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value) ? value : undefined;
+/** The named fields of `value` that are short plain text. @param {unknown} value @param {readonly string[]} keys @returns {Record<string, string>} */
+const pick = (value, keys) => Object.fromEntries(keys.flatMap(key => { const found = text(/** @type {Fields} */ (value)?.[key]); return found === undefined ? [] : [[key,found]]; }));
+/** @param {unknown} value @returns {string[] | null} */
 const capabilitiesOf = value => Array.isArray(value) ? [...new Set(value.filter(item => typeof item === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(item)))].slice(0,32) : null;
 // A page session's status (`LogApplicationStatus` as `pageStatus` presents it); `syncError` is the
 // host's message, so only its presence is reported
-const flags = ['online','canAuthor','awaitingKeys','diverged','hostMissing','canRestoreHost'];
+const flags = ['online','canAuthor','awaitingKeys','hostMissing','canRestoreHost'];
+/** Why the page stopped reading (`status.interruptedFolds`), the fault before the wait. A missing key shows as `awaitingKeys`, and a pending derivation is normal. @param {unknown} folds */
+const readingStopped = folds => ['host-fault','missing-content'].find(reason => Array.isArray(folds) && folds.some(fold => fold?.reason === reason));
+/** @param {Fields} value @returns {DiagnosticState} */
 const stateOf = value => ({ ...pick(value,['phase','database']), ...pick(value?.extensions,['history']),
-  ...Object.fromEntries(flags.flatMap(key => typeof value?.[key] === 'boolean' ? [[key,value[key]]] : [])),
-  ...(Number.isSafeInteger(value?.pendingOperations) && value.pendingOperations >= 0 ? {pendingOperations:value.pendingOperations} : {}),
+  ...Object.fromEntries(flags.flatMap(key => { const flag = value?.[key]; return typeof flag === 'boolean' ? [[key,flag]] : []; })),
+  ...(typeof value?.pendingOperations === 'number' && Number.isSafeInteger(value.pendingOperations) && value.pendingOperations >= 0 ? {pendingOperations:value.pendingOperations} : {}),
   // A write waiting for new access keys is pending (`keysUpdating`), not a failed sync
   ...(typeof value?.syncError === 'string' && value.syncError ? (/^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u.test(value.syncError) ? {keysUpdating:true} : {syncFailed:true}) : {}),
+  ...(readingStopped(value?.interruptedFolds) ? {readingStopped:/** @type {string} */ (readingStopped(value?.interruptedFolds))} : {}),
   // Chronolog's `authorityCheckpointWarnings` hold its reasons; only their presence is reported
   ...(Array.isArray(value?.authorityCheckpointWarnings) && value.authorityCheckpointWarnings.length > 0 ? {checkpointReplaced:true} : {}) });
+/** @param {Fields} value @returns {DiagnosticEndpoint | null} */
 const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpointId','endpointIncarnation','state','evidence','contextEvidence']),
   identity:pick(value.identity,['principalId','agentBindingId','deviceProfileId']),
   context:pick(value.context,['viewId','runId','publicationId']), capabilities:capabilitiesOf(value.capabilities) } : null;
 
-/** Preserve the exact underlying code while mapping it to a concrete safe action. */
-export function diagnosticFinding(error, { scope = {}, state = {}, severity = 'error' } = {}) {
-  const known = value => Object.hasOwn(actions, value) || Object.hasOwn(aliases, value) || specificNextAction(value) !== null;
+/**
+ * Preserve the exact underlying code while mapping it to a concrete safe action.
+ * @param {unknown} failure
+ * @param {{ scope?: Fields, state?: Fields, severity?: DiagnosticSeverity }} [options]
+ * @returns {DiagnosticFinding}
+ */
+export function diagnosticFinding(failure, { scope = {}, state = {}, severity = 'error' } = {}) {
+  const error = /** @type {{ readonly code?: unknown, readonly message?: unknown, readonly missingCapabilities?: unknown } | null | undefined} */ (failure);
+  const known = (/** @type {string} */ value) => Object.hasOwn(actions, value) || Object.hasOwn(aliases, value) || specificNextAction(value) !== null;
   // Chronolog often raises `Error('CODE')` or `Error('CODE: detail')` (`CODE:detail`) with no `code`
   const leading = typeof error?.message === 'string' ? /^([A-Z][A-Z0-9_]{3,95}):/u.exec(error.message)?.[1] : undefined;
-  const candidate = typeof error === 'string' ? error : error?.code ??
+  const candidate = typeof failure === 'string' ? failure : error?.code ??
     (typeof error?.message === 'string' && known(error.message) ? error.message : leading !== undefined && known(leading) ? leading : undefined);
   const code = typeof candidate === 'string' && (/^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(candidate) || OUTCOME_CODE.test(candidate)) ? candidate : 'DIAGNOSTIC_UNAVAILABLE';
   const mapped = aliases[code] ?? code;
@@ -83,7 +157,7 @@ export function diagnosticFinding(error, { scope = {}, state = {}, severity = 'e
     nextAction:missing?.length ? missingCapabilityAction(missing) : actions[mapped] ?? specificNextAction(mapped) ?? actions.DIAGNOSTIC_UNAVAILABLE };
 }
 /** The action for an attachment missing named capabilities; attachments are never elevated silently. */
-const missingCapabilityAction = names => {
+const missingCapabilityAction = (/** @type {readonly string[]} */ names) => {
   const list = names.map(name => `"${name}"`).join(', ');
   return `This attachment was not granted ${names.length > 1 ? 'one of the capabilities' : 'the capability'} ${list} that this action needs. Ask whoever runs the owner for a binding whose policy lists it (supervisor.createBinding({ id, policy: { capabilities: [..., ${list}] } })) and attach with that binding; a retained binding is never elevated in place.`;
 };
@@ -92,27 +166,33 @@ const missingCapabilityAction = names => {
  * A page session's status, explained: one finding with a next action per condition. Reads the
  * session's status, its description and (on an attached owner) its endpoints; makes no host call
  * and activates nothing.
+ * @param {DiagnosableSession} session
+ * @param {{ mode?: 'attach' | 'own' | 'independent', signal?: AbortSignal }} [options]
+ * @returns {Promise<DiagnosticReport>}
  */
-export async function diagnosePageSession(session, /** @type {{ mode?: string, signal?: AbortSignal }} */ { mode = 'own', signal } = {}) {
+export async function diagnosePageSession(session, { mode = 'own', signal } = {}) {
   signal?.throwIfAborted();
-  const endpoint=endpointOf(session.endpoint),scope=pick({applicationId:session.applicationId,publicKey:session.identity?.publicKey,...endpoint,...endpoint?.identity,...endpoint?.context},scopeKeys);
-  const findings=[];let status={},definition=null,endpoints;
-  const add=(code,severity='error')=>findings.push(diagnosticFinding(code,{scope:{...scope,...status},state:status,severity}));
-  try{status=stateOf(session.status);}catch(error){add(error);}
-  try{const value=await session.describe();const names=entries=>Array.isArray(entries)?entries.map(entry=>text(entry?.name)).filter(Boolean).slice(0,256):[];
-    definition={...pick(value,['id','version']),commands:names(value.commands),queries:names(value.queries)};
+  const endpoint=endpointOf(/** @type {Fields} */ (session.endpoint)),scope=pick({applicationId:session.applicationId,publicKey:session.identity?.publicKey,...endpoint,...endpoint?.identity,...endpoint?.context},scopeKeys);
+  const findings=/** @type {DiagnosticFinding[]} */ ([]);
+  let /** @type {DiagnosticState} */ status={},/** @type {DiagnosticDefinition | null} */ definition=null,/** @type {(DiagnosticEndpoint | null)[] | undefined} */ endpoints;
+  const add=(/** @type {unknown} */ code,/** @type {DiagnosticSeverity} */ severity='error')=>findings.push(diagnosticFinding(code,{scope:{...scope,...status},state:status,severity}));
+  try{status=stateOf(/** @type {Fields} */ (session.status));}catch(error){add(error);}
+  if(typeof session.describe==='function')try{
+    const value=/** @type {Fields} */ (await session.describe());
+    const names=(/** @type {unknown} */ entries)=>Array.isArray(entries)?entries.map(entry=>text(entry?.name)??'').filter(Boolean).slice(0,256):[];
+    definition={...pick(value,['id','version']),commands:names(value?.commands),queries:names(value?.queries)};
   }catch(error){add(error);}
   if(status.phase==='closed')add('OWNER_UNREACHABLE');
   else{
     if(status.awaitingKeys)add('KEYS_UNAVAILABLE');
-    if(status.diverged)add('LOG_DIVERGED');
+    if(status.readingStopped)add(status.readingStopped==='host-fault'?'READING_FAILED':'READING_WAITS_FOR_CONTENT');
     if(status.hostMissing)add('HOST_LOG_MISSING');
     else if(status.syncFailed)add('SYNC_FAILED','warning');
     if(status.history==='unknown')add('HISTORY_UNKNOWN','info');
     if(status.checkpointReplaced)add('AUTHORITY_CHECKPOINT_REPLACED','warning');
   }
   if(typeof session.endpoints==='function'&&status.phase!=='closed'){
-    try{const listed=await session.endpoints();signal?.throwIfAborted();endpoints=listed.slice(0,32).map(endpointOf);}
+    try{const listed=await session.endpoints();signal?.throwIfAborted();endpoints=listed.slice(0,32).map(item=>endpointOf(/** @type {Fields} */ (item)));}
     catch(error){signal?.throwIfAborted();add(error,'warning');}
   }
   signal?.throwIfAborted();

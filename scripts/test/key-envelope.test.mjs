@@ -30,7 +30,7 @@ test('ML-KEM-768 handoffs authenticate the recipient, purpose, full context and 
       { ...sealed, ct: 'AA' },
       { ...sealed, v: 2 },
       { ...sealed, iv: 'extra' },
-    ]) await assert.rejects(open(/** @type {any} */ (invalid)));
+    ]) await assert.rejects(open(/** @type {any} any: each envelope here is deliberately invalid */ (invalid)));
   } finally { recipient.privateKey.fill(0); other.privateKey.fill(0); }
 });
 
@@ -45,7 +45,7 @@ test('ML-KEM-768 handoff sealing requires the complete wrapping key and a purpos
     for (const [domain, context] of [
       [undefined, 'context'], [1, 'context'], ['a'.repeat(257), 'context'], ['漢'.repeat(86), 'context'],
       ['purpose', undefined], ['purpose', 1], ['purpose', 'a'.repeat(16385)], ['purpose', '漢'.repeat(5462)],
-    ]) await assert.rejects(sealKeyEnvelope(recipient.publicKey, {}, /** @type {any} */ (domain), /** @type {any} */ (context)));
+    ]) await assert.rejects(sealKeyEnvelope(recipient.publicKey, {}, /** @type {any} any: deliberately invalid, a domain or context of the wrong type */ (domain), /** @type {any} any: deliberately invalid, likewise */ (context)));
   } finally { recipient.privateKey.fill(0); }
 });
 

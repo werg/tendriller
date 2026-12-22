@@ -59,7 +59,7 @@ async function connect() {
     });
     const session = attachment.session;
     shell.bindSession?.(session);
-    pageForks = mountPageForks({ root: document.querySelector('#forks'), session, configuration });
+    pageForks = mountPageForks({ root: document.querySelector('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
     window.tendril.application.install(createApplicationBackend(session));
     window.tendril.signals.install(session.signals);
     window.tendril.transport.install(session);
@@ -81,7 +81,7 @@ async function connect() {
     window.tendril.ready();
   } catch (error) {
     root.replaceChildren(el('div.banner', { role: 'alert' }, icon('alert'),
-      el('p', `Couldn’t open the call: ${error.message}. Nothing is lost; this is usually a hiccup.`),
+      el('p', `Couldn’t open the call: ${/** @type {Error} */ (error).message}. Nothing is lost; this is usually a hiccup.`),
       el('button.ds-btn.sm', { type: 'button', onclick: () => location.reload() }, icon('refresh'), 'Try again')));
   }
 }

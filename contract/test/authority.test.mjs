@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { authorityRecord, authorityRecordBytes } from '../authority.mjs';
 import { createApplicationBinding } from '../application.mjs';
@@ -10,10 +11,11 @@ test('control record hex round trips without JSON number narrowing', () => {
     assert.throws(() => authorityRecordBytes(value, 2));
   }
 });
+/** A member the test installs but never calls. @returns {never} */
+const unused = () => { throw Error('unused'); };
 test('runtime accepts the owned operation-set facade without ordering or recovery capabilities', async () => {
-  /** @type {any} */
-  const session = { applicationId, status: { phase: 'ready', database: 'ready', connectedPeers: 0 },
-    onStatus() {}, submit() {}, readView() {}, changes() {}, operations: { get() {}, retry() {}, subscribe() {} } };
+  const session = /** @type {import('../application.mjs').ApplicationBackend} */ (fake({ applicationId, status: { phase: 'ready', database: 'ready', connectedPeers: 0 },
+    onStatus: unused, submit: unused, readView: unused, changes: unused, operations: { get: unused, retry: unused, subscribe: unused } }));
   const binding = createApplicationBinding({ id: applicationId });
   binding.install(session);
   assert.equal(await binding.ready(), session);

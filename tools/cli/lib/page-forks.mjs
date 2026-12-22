@@ -8,22 +8,31 @@ import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.m
 import { savePrivateJson } from './workspace.mjs';
 import { withSession } from './session.mjs';
 
-const fail = (code, message) => Object.assign(Error(message), { code });
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** @typedef {import('./page-publish.mjs').Attach} Attach */
+/** @typedef {import('@tendriller/core/log-forks').FamilyPlace} FamilyPlace */
+/** @typedef {{ factId: string, fact: string }} FamilyFact a signed command, hex encoded */
+/** `fork-follow.json`. @typedef {{ parent: string, after: FamilyPlace, admitAuthors?: boolean }} FollowState */
+/** `fork-seed.json`: the source's sealed copy, kept until the fork is published. @typedef {{ format: string, context: string, skipped?: unknown, sealed: { ct: string, [key: string]: unknown } }} ForkSeed */
+/** @typedef {{ imported: number, known: number, refused: number, codes: Record<string, number> }} Tally */
+/** @typedef {{ factId: string, ok: boolean, known?: boolean, code?: string }} ImportResult */
+
+const fail = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
-const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const optionalJson = path => readFile(path, 'utf8').then(JSON.parse).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+const digest = (/** @type {Uint8Array} */ bytes) => createHash('sha256').update(bytes).digest('hex');
+const optionalJson = (/** @type {string} */ path) => readFile(path, 'utf8').then(JSON.parse).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
 
 /** Copy authored source, never runtime stores, credentials, build output or symlinks. */
-export async function copyForkSource(workspace, sourceSlug, targetSlug, provenance) {
+export async function copyForkSource(/** @type {Workspace} */ workspace, /** @type {string} */ sourceSlug, /** @type {string} */ targetSlug, /** @type {Record<string, unknown>} */ provenance) {
   if (!SLUG.test(sourceSlug ?? '') || !SLUG.test(targetSlug ?? '') || sourceSlug === targetSlug) throw fail('invalid_fork_source', 'Choose different source and target page slugs.');
   const source = await pageSource(workspace.root, sourceSlug);
   const destination = join(workspace.root, 'pages', targetSlug);
   await mkdir(destination, { recursive: true });
-  const writeOnce = async (path, bytes) => {
+  const writeOnce = async (/** @type {string} */ path, /** @type {Uint8Array} */ bytes) => {
     await mkdir(join(path, '..'), { recursive: true });
     try { await writeFile(path, bytes, { flag: 'wx' }); }
     catch (error) {
-      if (error.code !== 'EEXIST') throw error;
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST') throw error;
       const existing = await readFile(path);
       if (digest(existing) !== digest(bytes)) throw fail('fork_source_changed', `A fork retry would replace ${relative(workspace.root, path)}. Keep the existing copy and complete publication explicitly.`);
     }
@@ -31,12 +40,12 @@ export async function copyForkSource(workspace, sourceSlug, targetSlug, provenan
   if (source.kind === 'instance') {
     // A fork follows the same app template, but never takes over the source's
     // agent-session id (which would make session start reuse the wrong page).
-    const { session: _session, syncedAt: _syncedAt, createdAt: _createdAt, ...instance } = source.instance;
+    const { session: _session, syncedAt: _syncedAt, createdAt: _createdAt, ...instance } = /** @type {NonNullable<typeof source.instance>} an instance source has one */ (source.instance);
     await writeOnce(join(destination, 'instance.json'), Buffer.from(JSON.stringify(instance, null, 2) + '\n'));
   } else {
     const skip = new Set(['dist', 'node_modules', 'configuration.json', 'fork.json']);
     let bytes = 0;
-    const copy = async (directory, prefix = '') => {
+    const copy = async (/** @type {string} */ directory, prefix = '') => {
       for (const entry of await readdir(directory, { withFileTypes: true })) {
         if (entry.name.startsWith('.') || skip.has(entry.name)) continue;
         const from = join(directory, entry.name), path = join(prefix, entry.name);
@@ -60,7 +69,7 @@ export async function copyForkSource(workspace, sourceSlug, targetSlug, provenan
  * can read to this agent, the copy keeps it in its private directory, and the agent seeds the
  * copy's new log from it when it first opens the page. Build and publish the copy.
  */
-export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @type {{ name?: string, description?: string, mode?: string, starter?: string, announce?: boolean, keepParentWriters?: boolean, publish?: boolean, signal?: AbortSignal, attach?: any, agentHandle?: string, genesis?: any }} */ {
+export async function forkWorkspacePage(/** @type {Workspace} */ workspace, /** @type {string} */ sourceRef, /** @type {string} */ targetSlug, /** @type {{ name?: string, description?: string, mode?: string, starter?: string, announce?: boolean, keepParentWriters?: boolean, publish?: boolean, signal?: AbortSignal, attach?: Attach, agentHandle?: string, genesis?: import('./page-publish.mjs').GenesisOptions }} */ {
   name, description, mode = 'closed', starter = 'state', announce = false, keepParentWriters = false, publish = true, signal,
   attach, agentHandle, genesis = {},
 } = {}) {
@@ -78,22 +87,22 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @t
   if (retained && JSON.stringify(retained) !== JSON.stringify(request)) throw fail('fork_intent_mismatch', 'This target already has a different fork intent. Retry its original source, name and starting data.');
   if (!retained) {
     let occupied = null;
-    try { occupied = await workspace.page(targetSlug); } catch (error) { if (error.code !== 'page_unknown') throw error; }
+    try { occupied = await workspace.page(targetSlug); } catch (error) { if (/** @type {import('./workspace.mjs').CodedError} */ (error).code !== 'page_unknown') throw error; }
     if (occupied) throw fail('fork_target_exists', 'The target slug already names a page. Choose a new slug.');
     await savePrivateJson(intentPath, request);
   }
   if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the active source page participant to capture its current state.');
   const page = await workspace.createPage(targetSlug, { name: request.name, ...(agentHandle !== undefined ? { agent_handle: agentHandle } : {}) }, { signal });
   const context = await workspace.pageContext(targetSlug, { signal });
-  let kept = await context.readPrivate('fork-seed.json', true);
+  let kept = /** @type {ForkSeed | null} */ (await context.readPrivate('fork-seed.json', true));
   if (!kept) {
     const { agentLogIdentity } = await importSharedKitModule(workspace.root, 'native-page.mjs');
     const identity = await agentLogIdentity(context);
     const requestId = `cli-fork-${digest(Buffer.from(`${sourcePage.id}:${page.id}`)).slice(0, 48)}`;
     const { sealed, skipped, familyPlace } = await withSession(options => attach(sourcePage.slug, options), ({ session: source }) => {
       if (typeof source.extensions?.call !== 'function') throw fail('OWNER_UNREACHABLE', 'This needs the source page owner (tendril agent run).');
-      return source.extensions.call('page.branch.prepare', [{ requestId, publicKey: identity.publicKeyHex,
-        wrapKey: Buffer.from(identity.wrapPublicKey).toString('hex'), starter, mode }]);
+      return /** @type {Promise<{ sealed: { ct: Uint8Array, [member: string]: unknown }, skipped: unknown, familyPlace: unknown }>} */ (source.extensions.call('page.branch.prepare', [{ requestId, publicKey: identity.publicKeyHex,
+        wrapKey: Buffer.from(identity.wrapPublicKey).toString('hex'), starter, mode }]));
     }, { signal });
     kept = { format: 'tendriller-page-fork-seed/v1', context: `${requestId}/${identity.publicKeyHex}`, skipped,
       sealed: { ...sealed, ct: Buffer.from(sealed.ct).toString('hex') } };
@@ -137,9 +146,9 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @t
 }
 
 /** Announce a copy on its parent page (the agent's `forks/announce` route on that page). */
-async function announceOnParent(workspace, parentId, fork, signal) {
+async function announceOnParent(/** @type {Workspace} */ workspace, /** @type {string} */ parentId, /** @type {{ id: string, name: string, description?: string }} */ fork, /** @type {AbortSignal | undefined} */ signal) {
   const token = (await workspace.credential()).token;
-  const service = String(workspace.config?.service || workspace.service || '').replace(/\/+$/u, '');
+  const service = String(workspace.config?.service || '').replace(/\/+$/u, '');
   if (!token || !service) throw fail('agent_credential_required', 'Announcing a copy needs the workspace agent credential and service URL.');
   const res = await fetch(`${service}/api/agent/pages/${encodeURIComponent(parentId)}/forks/announce`, {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -155,13 +164,14 @@ const MERGE_FILE = 'fork-merge.json';
 const FAMILY_PAGES = 4096;
 
 /** Read one page's family commands after `after`, page by page (`forks.familyFacts`). */
-async function* familyPages(attach, slug, after, signal) {
+async function* familyPages(/** @type {Attach} */ attach, /** @type {string} */ slug, /** @type {FamilyPlace | undefined} */ after, /** @type {AbortSignal | undefined} */ signal) {
   let place = after ?? {};
   for (let i = 0; i < FAMILY_PAGES; i++) {
     signal?.throwIfAborted();
+    /** @type {{ facts: FamilyFact[], next: FamilyPlace }} */
     const page = await withSession(options => attach(slug, options), ({ session }) => {
       if (typeof session.extensions?.call !== 'function') throw fail('OWNER_UNREACHABLE', `This needs ${slug}'s page owner (tendril agent run).`);
-      return session.extensions.call('forks.familyFacts', [{ after: place }]);
+      return /** @type {Promise<typeof page>} */ (session.extensions.call('forks.familyFacts', [{ after: place }]));
     }, { signal });
     if (!page.facts.length) return;
     yield { facts: page.facts, next: page.next };
@@ -170,18 +180,19 @@ async function* familyPages(attach, slug, after, signal) {
 }
 
 /** Import encoded family commands into a page (`forks.importFamily`). */
-function importInto(attach, slug, facts, admitAuthors, signal) {
+/** @returns {Promise<{ results: ImportResult[] }>} */
+function importInto(/** @type {Attach} */ attach, /** @type {string} */ slug, /** @type {string[]} */ facts, /** @type {boolean} */ admitAuthors, /** @type {AbortSignal | undefined} */ signal) {
   return withSession(options => attach(slug, options), ({ session }) => {
     if (typeof session.extensions?.call !== 'function') throw fail('OWNER_UNREACHABLE', `This needs ${slug}'s page owner (tendril agent run).`);
-    return session.extensions.call('forks.importFamily', [{ facts, admitAuthors }], { timeoutMs: 120_000 });
+    return /** @type {Promise<{ results: ImportResult[] }>} */ (session.extensions.call('forks.importFamily', [{ facts, admitAuthors }]));
   }, { signal });
 }
 
-const tally = (summary, results) => {
+const tally = (/** @type {Tally} */ summary, /** @type {ImportResult[]} */ results) => {
   for (const r of results) {
     if (r.ok && r.known) summary.known++;
     else if (r.ok) summary.imported++;
-    else { summary.refused++; summary.codes[r.code] = (summary.codes[r.code] ?? 0) + 1; }
+    else { summary.refused++; const code = /** @type {string} a refusal names why */ (r.code); summary.codes[code] = (summary.codes[code] ?? 0) + 1; }
   }
 };
 
@@ -189,13 +200,13 @@ const tally = (summary, results) => {
  * Take the parent's later public commands into a copy made with --follow-parent: each with its
  * author's signature, under the copy's rules (the parent's writers too, with --keep-parent-writers).
  */
-export async function followWorkspacePage(workspace, copyRef, /** @type {{ attach?: any, dryRun?: boolean, signal?: AbortSignal }} */ { attach, dryRun = false, signal } = {}) {
+export async function followWorkspacePage(/** @type {Workspace} */ workspace, /** @type {string} */ copyRef, /** @type {{ attach?: Attach, dryRun?: boolean, signal?: AbortSignal }} */ { attach, dryRun = false, signal } = {}) {
   if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the page participants to follow a parent.');
   const copy = await workspace.page(copyRef);
   const context = await workspace.pageContext(copy.slug, { signal });
-  const follow = await context.readPrivate(FOLLOW_FILE, true);
+  const follow = /** @type {FollowState | null} */ (await context.readPrivate(FOLLOW_FILE, true));
   if (!follow) throw fail('fork_not_following', `${copy.slug} was not copied with --follow-parent.`);
-  const summary = { slug: copy.slug, parent: follow.parent, imported: 0, known: 0, refused: 0, codes: {}, pending: 0 };
+  const summary = { slug: copy.slug, parent: follow.parent, imported: 0, known: 0, refused: 0, codes: /** @type {Tally['codes']} */ ({}), pending: 0 };
   for await (const page of familyPages(attach, follow.parent, follow.after, signal)) {
     if (dryRun) { summary.pending += page.facts.length; continue; }
     const { results } = await importInto(attach, copy.slug, page.facts.map(f => f.fact), follow.admitAuthors === true, signal);
@@ -212,14 +223,15 @@ export async function followWorkspacePage(workspace, copyRef, /** @type {{ attac
  * write is refused. `operations` (fact ids) merges only those; otherwise everything new since the
  * last merge, which moves the merge place on.
  */
-export async function mergeWorkspacePages(workspace, copyRef, targetRef, /** @type {{ operations?: string, dryRun?: boolean, attach?: any, signal?: AbortSignal }} */ { operations, dryRun = false, attach, signal } = {}) {
+export async function mergeWorkspacePages(/** @type {Workspace} */ workspace, /** @type {string} */ copyRef, /** @type {string} */ targetRef, /** @type {{ operations?: string, dryRun?: boolean, attach?: Attach, signal?: AbortSignal }} */ { operations, dryRun = false, attach, signal } = {}) {
   if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the page participants to merge.');
   const copy = await workspace.page(copyRef), target = await workspace.page(targetRef);
   if (copy.slug === target.slug) throw fail('invalid_merge', 'Merge a copy into another page of its family.');
   const wanted = operations === undefined ? null : new Set(String(operations).split(',').map(id => id.trim()).filter(Boolean));
   if (wanted && ![...wanted].every(id => /^[0-9a-f]{64}$/u.test(id))) throw fail('invalid_merge', '--operations takes fact ids (64 hex digits), separated by commas.');
   const context = await workspace.pageContext(copy.slug, { signal });
-  const places = (await context.readPrivate(MERGE_FILE, true)) ?? {};
+  const places = /** @type {Record<string, FamilyPlace>} */ ((await context.readPrivate(MERGE_FILE, true)) ?? {});
+  /** @type {Tally & { from: string, into: string, operations: string[], missing?: string[] }} */
   const summary = { from: copy.slug, into: target.slug, imported: 0, known: 0, refused: 0, codes: {}, operations: [] };
   for await (const page of familyPages(attach, copy.slug, wanted ? {} : places[target.slug], signal)) {
     const facts = wanted ? page.facts.filter(f => wanted.has(f.factId)) : page.facts;

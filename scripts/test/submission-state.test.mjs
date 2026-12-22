@@ -43,14 +43,16 @@ test('uncertain submissions preserve draft advice and retry uses only the select
   assert.equal(ui.snapshot.canInspect, true);
   assert.equal(ui.snapshot.canSubmit, true);
 });
-test('submission state distinguishes waiting-keys, waiting-approval, removed and read-only access', () => {
+test('submission state distinguishes waiting for keys, waiting-approval, removed and read-only access', () => {
   const ui = createSubmissionState();
   ui.update({ attached: true });
   ui.application({ phase: 'ready', canAuthor: false });
   assert.match(ui.snapshot.message, /waiting to be admitted/);
 
-  ui.admission({ phase: 'waiting-keys', members: [{ self: true, writer: true }] });
+  ui.application({ phase: 'ready', canAuthor: true, awaitingKeys: true });
+  ui.admission({ phase: 'admitted', members: [{ self: true, writer: true }] });
   assert.match(ui.snapshot.message, /waiting for the latest page key/);
+  assert.equal(ui.snapshot.canSubmit, true, 'a save waits on this device for the key');
 
   ui.admission({ phase: 'waiting-approval', members: [] });
   assert.match(ui.snapshot.message, /waiting for an administrator to approve/);

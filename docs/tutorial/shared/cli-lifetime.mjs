@@ -1,17 +1,22 @@
 // Standalone CLI bookkeeping only. Importing this module does not acquire a
 // process lifetime, and this helper never exits a process. The guarded entry
 // point chooses disposal after finish() verifies cleanup and flushes output.
+/**
+ * @param {{ runtime?: { once(event: 'SIGINT' | 'SIGTERM', listener: () => void): unknown, removeListener(event: 'SIGINT' | 'SIGTERM', listener: () => void): unknown,
+ *   exitCode?: number | string | null, stdout: import('node:stream').Writable, stderr: import('node:stream').Writable }, flushTimeoutMs?: number }} [options]
+ */
 export function createCliLifetime({ runtime = process, flushTimeoutMs = 1000 } = {}) {
   const stopped = new AbortController(), stop = () => stopped.abort();
-  let opened = false, closed = false, failed = false, pipeFailed = false, failure;
-  const outputError = cause => {
+  let opened = false, closed = false, failed = false, pipeFailed = false;
+  /** @type {unknown} */ let failure;
+  const outputError = (/** @type {Error} */ cause) => {
     failed = true; pipeFailed = true; failure = cause; stopped.abort(cause);
   };
   runtime.stdout.on('error', outputError); runtime.stderr.on('error', outputError);
   runtime.once('SIGINT', stop); runtime.once('SIGTERM', stop);
-  const flush = stream => new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+  const flush = (/** @type {import('node:stream').Writable} */ stream) => new Promise(/** @param {(value?: void) => void} resolve */ (resolve, reject) => {
     let settled = false;
-    const finish = cause => {
+    const finish = (/** @type {Error | null | undefined} */ cause = undefined) => {
       if (settled) return;
       settled = true; clearTimeout(timer); stream.removeListener('error', finish);
       cause ? reject(cause) : resolve();
@@ -24,13 +29,13 @@ export function createCliLifetime({ runtime = process, flushTimeoutMs = 1000 } =
         // error on the next-tick queue. Keep the listener through that emission.
         if (cause) queueMicrotask(() => finish(cause)); else finish();
       });
-    } catch (cause) { finish(cause); }
+    } catch (cause) { finish(/** @type {Error} */ (cause)); }
   });
   return {
     signal: stopped.signal,
     opened() { opened = true; },
     closed() { closed = true; },
-    fail(error) { failed = true; failure = error; },
+    fail(/** @type {unknown} */ error) { failed = true; failure = error; },
     async finish() {
       runtime.removeListener('SIGINT', stop); runtime.removeListener('SIGTERM', stop);
       const interrupted = opened && closed && !pipeFailed && failed && stopped.signal.aborted && failure === stopped.signal.reason;
@@ -38,7 +43,8 @@ export function createCliLifetime({ runtime = process, flushTimeoutMs = 1000 } =
       if (failed && !interrupted || opened && !closed) code ||= 1;
       try {
         if (failed && (!interrupted || opened && !closed)) {
-          try { runtime.stderr.write(`${failure?.code ?? failure?.name ?? 'Error'}: ${failure?.message ?? String(failure)}\n`); }
+          const thrown = /** @type {{ code?: unknown, name?: unknown, message?: unknown } | null | undefined} */ (failure);
+          try { runtime.stderr.write(`${thrown?.code ?? thrown?.name ?? 'Error'}: ${thrown?.message ?? String(failure)}\n`); }
           catch { code ||= 1; }
         }
         if (opened && !closed) {

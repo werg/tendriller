@@ -11,6 +11,7 @@ import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { guestDisplayName, joinDisplayName, nameExtensions, pageNameTarget } from '../../session/log-names.mjs';
 import { FAST_SETTLEMENT } from './page-log-fixture.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const BASE = 'https://page.test/';
 
@@ -30,7 +31,7 @@ const topics = { book: { module: 'app/book', initialState: [] } };
 function namesHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null;
   const accounts = new Map();
   const choices = new Map();
@@ -80,6 +81,9 @@ function namesHost({ owner = 'acct:owner' } = {}) {
 
 const nameOf = async (app, key) => (await app.members()).find(m => m.principalHex === key)?.displayName;
 
+/** The entries of the `book` topic. @param {{ query(topic: string, query: null): Promise<unknown> }} app */
+const bookEntries = async app => /** @type {{ by: string, text: string }[]} */ (await app.query('book', null));
+
 test('the name a page shows: a confirmed or suggested name, a page-only name, or none', () => {
   assert.deepEqual(pageNameTarget(null), { name: null, chosen: false });
   assert.deepEqual(pageNameTarget({ confirmed: null, suggested: 'Ada', choice: null }), { name: 'Ada', chosen: false });
@@ -108,7 +112,7 @@ test('a join carries the name its person confirmed; a changed name reaches the l
   await owner.app.sync();
   assert.equal(await nameOf(owner.app, ada.app.publicKeyHex), 'Ada Lovelace');
   // A member device answers the line: the first-connect notice shows until then, never after
-  const /** @type {any} */ adaNames = nameExtensions(ada.names).methods;
+  const adaNames = nameExtensions(ada.names).methods;
   assert.deepEqual(await adaNames['name.state']().then(s => [s.mode, s.name, s.acknowledged]), ['member', 'Ada Lovelace', false]);
   await ada.app.close();
 
@@ -122,7 +126,7 @@ test('a join carries the name its person confirmed; a changed name reaches the l
   const third = await host.open('acct:ada', { store: adaStore });
   assert.equal(await nameOf(third.app, third.app.publicKeyHex), 'Countess');
   // Editing in place, this page only: the account's name elsewhere stays
-  const /** @type {any} */ state = await nameExtensions(third.names).methods['name.choose']({ choice: 'page', name: 'Lady Ada' });
+  const state = await nameExtensions(third.names).methods['name.choose']({ choice: 'page', name: 'Lady Ada' });
   assert.deepEqual([state.name, state.choice, state.acknowledged], ['Lady Ada', 'page', true]);
   assert.equal(await nameOf(third.app, third.app.publicKeyHex), 'Lady Ada');
   assert.equal(host.accounts.get('acct:ada').confirmed, 'Ada King');
@@ -139,12 +143,12 @@ test('a signed-in person joins anonymously in one choice, and can take a name la
   const ada = await host.open('acct:ada');
   assert.equal(ada.joined, true);
   assert.equal(await nameOf(ada.app, ada.app.publicKeyHex), undefined);
-  const /** @type {any} */ names = nameExtensions(ada.names).methods;
+  const names = nameExtensions(ada.names).methods;
   assert.deepEqual(await names['name.state']().then(s => [s.mode, s.name, s.choice, s.acknowledged, s.alias]),
     ['member', null, 'anonymous', true, ada.app.publicKeyHex.slice(0, 4)]);
   // The members list names nobody it was not told: the account never becomes the label
   await owner.app.sync();
-  const listed = (await /** @type {any} */ (admissionExtensions(owner.app).methods)['admission.state']()).members.find(m => m.publicKey === ada.app.publicKeyHex);
+  const listed = (await (admissionExtensions(owner.app).methods)['admission.state']()).members.find(m => m.publicKey === ada.app.publicKeyHex);
   assert.equal(listed.displayName ?? null, null);
   assert.equal(listed.label, `Anonymous · ${ada.app.publicKeyHex.slice(0, 4)}`);
   assert.doesNotMatch(listed.label, /acct:ada/u);
@@ -155,7 +159,7 @@ test('a signed-in person joins anonymously in one choice, and can take a name la
   // And anonymous again: the name leaves the log
   await names['name.choose']({ choice: 'anonymous' });
   assert.equal(await nameOf(ada.app, ada.app.publicKeyHex), undefined);
-  await assert.rejects(names['name.choose']({ choice: 'everyone' }), { code: 'PAGE_NAME_CHOICE' });
+  await assert.rejects(names['name.choose']({ choice: /** @type {any} any: a deliberately unknown choice */ ('everyone') }), { code: 'PAGE_NAME_CHOICE' });
   await assert.rejects(names['name.choose']({ choice: 'page', name: ' ' }), { code: 'PAGE_NAME_INVALID' });
   await Promise.all([ada.app.close(), owner.app.close()]);
 });
@@ -167,7 +171,7 @@ test('a signed-in guest posts anonymously unless it keeps its name', { timeout: 
   host.accounts.set('acct:guest', { suggested: 'Grace Hopper' });
   const guest = await host.open('acct:guest');
   assert.equal(guest.app.isMember(), false);
-  const /** @type {any} */ names = nameExtensions(guest.names).methods;
+  const names = nameExtensions(guest.names).methods;
   assert.deepEqual(await names['name.state']().then(s => [s.mode, s.account, s.name, s.acknowledged, s.guestWrites]), ['guest', 'acct:guest', 'Grace Hopper', false, true]);
   // The line shows her name, but until she keeps it her notes carry none
   await (await guest.app.write('book', 'sign', { text: 'first' })).finalized();
@@ -188,7 +192,7 @@ test('a signed-in guest posts anonymously unless it keeps its name', { timeout: 
 
 test('a guest whose account an administrator makes a writer joins while the page is open', { timeout: 120_000 }, async () => {
   const host = namesHost();
-  const /** @type {any} */ owner = await host.open('acct:owner');
+  const owner = await host.open('acct:owner');
   await admissionExtensions(owner.app).methods['admission.access']('write');
   const guest = await host.open('acct:guest');
   assert.equal(guest.app.isMember(), false);
@@ -204,39 +208,39 @@ test('a guest whose account an administrator makes a writer joins while the page
   assert.ok(guest.app.isWriter());
   await (await guest.app.write('book', 'sign', { text: 'as a member' })).finalized();
   await owner.app.sync();
-  assert.deepEqual((await owner.app.query('book', null)).map(e => e.by), ['acct:guest', 'member']);
+  assert.deepEqual((await bookEntries(owner.app)).map(e => e.by), ['acct:guest', 'member']);
   await Promise.all([guest.app.close(), owner.app.close()]);
 });
 
 test('a visitor without an account reads a read page and writes on a write-anonymous page: never blocked, no name published', { timeout: 120_000 }, async () => {
   const host = namesHost();
   host.accounts.set('acct:owner', { confirmed: 'Olive Owner' });
-  const /** @type {any} */ owner = await host.open('acct:owner');
+  const owner = await host.open('acct:owner');
   const access = admissionExtensions(owner.app).methods['admission.access'];
   await access('read');
   await (await owner.app.write('book', 'sign', { text: 'welcome' })).finalized();
 
-  const /** @type {any} */ reader = await host.open(null);
+  const reader = await host.open(null);
   await reader.app.sync();
-  assert.deepEqual((await reader.app.query('book', null)).map(e => e.text), ['welcome']);
+  assert.deepEqual((await bookEntries(reader.app)).map(e => e.text), ['welcome']);
   const readerNames = nameExtensions(reader.names).methods;
-  const /** @type {any} */ seen = await readerNames['name.state']();
+  const seen = await readerNames['name.state']();
   assert.deepEqual([seen.mode, seen.signedIn, seen.name, seen.guestWrites], ['visitor', false, null, false]);
   await reader.app.close();
 
   await access('write-anonymous');
   const visitor = await host.open(null);
-  const /** @type {any} */ state = await nameExtensions(visitor.names).methods['name.state']();
+  const state = await nameExtensions(visitor.names).methods['name.state']();
   assert.deepEqual([state.mode, state.name, state.guestWrites], ['visitor', null, true]);
   await (await visitor.app.write('book', 'sign', { text: 'hi from nobody' })).finalized();
   await owner.app.sync();
-  assert.deepEqual((await owner.app.query('book', null)).at(-1), { text: 'hi from nobody', by: 'anyone' });
+  assert.deepEqual((await bookEntries(owner.app)).at(-1), { text: 'hi from nobody', by: 'anyone' });
   assert.equal((await owner.app.members()).some(m => m.principalHex === visitor.app.publicKeyHex), false);
   await Promise.all([visitor.app.close(), owner.app.close()]);
 });
 
 test('the page owner extensions answer the name line for every device, read access only', () => {
-  const ext = nameExtensions(/** @type {any} */ ({ state: async () => /** @type {any} */ (({})), choose: async () => /** @type {any} */ (({})), refresh: async () => /** @type {any} */ (({})) }));
+  const ext = nameExtensions(fake({ state: async () => (({})), choose: async () => (({})), refresh: async () => (({})) }));
   assert.deepEqual(Object.keys(ext.methods).sort(), ['name.choose', 'name.refresh', 'name.state']);
   assert.ok(Object.values(ext.access).every(level => level === 'read'));
   assert.equal(typeof pageOwnerExtensions, 'function');

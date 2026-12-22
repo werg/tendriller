@@ -11,21 +11,23 @@ import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.mjs';
 import { vfsGuardedApp } from './vfs-guarded-app.mjs';
 export { definition, imports, topics };
 
-function reportFailure(context, code, error) {
+/** @typedef {import('@tendriller/kit/local').PageContext} PageContext */
+
+function reportFailure(/** @type {PageContext} */ context, /** @type {string} */ code, /** @type {unknown} */ error) {
   if (!context.report) { console.error(code, error); return; }
-  context.report({ error: { code, message: String(error?.message ?? error).slice(0, 300) } });
+  context.report({ error: { code, message: String(/** @type {Error | undefined} */ (error)?.message ?? error).slice(0, 300) } });
 }
 
 // The owner's device also brings the Desktop's OS to the image this release ships (the host's
 // shared root, or this checkout's image), so a page made with an older image gets new commands and
 // jobs; running processes keep their programs. It starts after the page is open and never delays
 // it: when the OS is current it costs one digest of the image's indexes and binds nothing.
-export const openPage = async context => {
+export const openPage = async (/** @type {PageContext} */ context) => {
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement });
   setTimeout(() => {
     upgradeWasmOsTopic(owner.app, DESKTOP_SANDBOX, { host: context.host ?? null }).then(
       result => {
-        if (result.upgraded) context.report?.({ state: 'os_upgraded', image: result.image });
+        if (result.upgraded) context.report?.({ state: 'os_upgraded' });
         else if (result.skipped) context.report?.({ state: 'os_upgrade_skipped', message: `The Desktop's OS keeps its image: ${result.skipped}` });
       },
       error => context.report?.({ error: { code: 'os_upgrade_failed',
@@ -41,17 +43,17 @@ export const openPage = async context => {
         // Keep `wm`'s `python-kernel` registration aligned with `os/desktop`'s current `python3`
         // job descriptor so Notebook always O(1)-forks the warmed kernel after an OS image upgrade.
         try {
-          const pyJob = owner.app.session.authority?.latest().registers.bindings?.get('os/desktop')?.config?.jobs?.python3;
+          const pyJob = /** @type {{ jobs?: { python3?: string | { descriptor?: string } } } | undefined} */ (owner.app.session.authority?.latest().registers.bindings?.get('os/desktop')?.config)?.jobs?.python3;
           const pyDesc = typeof pyJob === 'string' ? pyJob : pyJob?.descriptor;
           if (typeof pyDesc === 'string' && pyDesc.startsWith('cas:sha256-')) {
-            const wm = await owner.app.query('wm', { query: 'wm', arguments: {} }).catch(() => null);
+            const wm = await owner.app.query(/** @type {string} */ ('wm'), { query: 'wm', arguments: {} }).then(state => /** @type {{ apps?: Record<string, { descriptorRef?: string }> }} */ (state)).catch(() => null);
             if (wm?.apps?.['python-kernel']?.descriptorRef !== pyDesc) {
-              const op = await owner.app.submit({
+              const op = await owner.app.submit(/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ ({
                 domain: resolveDesktopDomain(owner.app.session),
                 operationId: `agent.register.python-kernel.${pyDesc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`,
                 content: [pyDesc.slice('cas:sha256-'.length)],
                 updates: [{ topic: 'wm', command: 'registerApp', input: { command: 'registerApp', arguments: { name: 'python-kernel', kind: 'kernel', descriptorRef: pyDesc } } }],
-              });
+              }));
               await op.materialized();
               await owner.app.sync?.();
             }
@@ -77,8 +79,8 @@ export const openPage = async context => {
           warmed = await ensureWarmProgramTemplates(guardedApp, {
             jobs: ['python3'],
             permissions: tplPerms,
-            onError: (name, error) => {
-              if (String(error?.message ?? error).includes('ASSUMPTION_FAILED') && attempt === 0) {
+            onError: (/** @type {string} */ name, /** @type {unknown} */ error) => {
+              if (String(/** @type {Error | undefined} */ (error)?.message ?? error).includes('ASSUMPTION_FAILED') && attempt === 0) {
                 assumptionFailed = true;
                 return;
               }

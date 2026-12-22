@@ -25,7 +25,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
       topics: ['vfs', 'procs', 'os/commons', 'source/commons'],
     }],
   });
-  const /** @type {any} */ app = await LogApplicationSession.open({
+  const app = await LogApplicationSession.open({
     genesis,
     identity: alice,
     host,
@@ -71,7 +71,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     assert.equal(procTool.specFormat, 'chronolog-proc-spec/v1');
 
     // 2. Invoke os/commons with default preview: true (runs on isolated app.branch()!)
-    const /** @type {any} */ prev = await invokeLogTool(app, {
+    const prev = await invokeLogTool(app, {
       topic: 'os/commons',
       cmd: 'echo preview-only > /mnt/preview.txt && cat /mnt/preview.txt',
     });
@@ -84,7 +84,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     assert.equal(previewStat, null, 'preview-by-default must not mutate the shared log');
 
     // 3. Explicit preview: false commits modifying commands with attestation and atomically updates vfs!
-    const /** @type {any} */ committed = await invokeLogTool(app, {
+    const committed = await invokeLogTool(app, {
       topic: 'os/commons',
       cmd: 'echo committed-ok > /mnt/committed.txt && cat /mnt/committed.txt',
       preview: false,
@@ -95,12 +95,12 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     assert.equal(committed.accepted, true);
     assert.equal(committed.result?.exitCode, 0);
     assert.equal(committed.result?.stdout?.trim(), 'committed-ok');
-    const /** @type {any} */ committedFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/committed.txt', encoding: 'utf8' } });
+    const committedFile = /** @type {import('../../session/os-bridge-types.mjs').VfsContent | null} */ (await app.query('vfs', { query: 'readRange', arguments: { path: '/committed.txt', encoding: 'utf8' } }));
     assert.equal(committedFile?.text?.trim(), 'committed-ok');
 
     // 3b. Execution-proven auto-ephemeral read even with preview: false (0 log facts written!)
-    const cmdsBeforeRead = (await app.query('os/commons', null)).commands;
-    const /** @type {any} */ readOnly = await invokeLogTool(app, {
+    const cmdsBeforeRead = (/** @type {{ commands: unknown }} the OS topic's state */ (await app.query('os/commons', null))).commands;
+    const readOnly = await invokeLogTool(app, {
       topic: 'os/commons',
       cmd: 'cat /mnt/committed.txt | wc -c',
       preview: false,
@@ -109,10 +109,10 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     assert.equal(readOnly.modified, false);
     assert.equal(readOnly.accepted, true);
     assert.equal(readOnly.result?.exitCode, 0);
-    assert.equal((await app.query('os/commons', null)).commands, cmdsBeforeRead);
+    assert.equal((/** @type {{ commands: unknown }} the OS topic's state */ (await app.query('os/commons', null))).commands, cmdsBeforeRead);
 
     // 3c. Shared-machine fast path (`attest: 'deferred'`) commits & settles cleanly
-    const /** @type {any} */ deferred = await invokeLogTool(app, {
+    const deferred = await invokeLogTool(app, {
       topic: 'os/commons',
       cmd: 'printf "deferred-ok" > /mnt/deferred.txt && cat /mnt/deferred.txt',
       preview: false,
@@ -121,12 +121,12 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     assert.equal(deferred.accepted, true);
     assert.equal(deferred.ephemeral, false);
     assert.equal(deferred.result?.stdout?.trim(), 'deferred-ok');
-    const /** @type {any} */ deferredFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/deferred.txt', encoding: 'utf8' } });
+    const deferredFile = /** @type {import('../../session/os-bridge-types.mjs').VfsContent | null} */ (await app.query('vfs', { query: 'readRange', arguments: { path: '/deferred.txt', encoding: 'utf8' } }));
     assert.equal(deferredFile?.text?.trim(), 'deferred-ok');
 
     // 3d. Unlock 3 (Self-Hosting Pages) & structured cwd: git commit + push from inside os/commons
     //     atomically updates `source/commons` AND emits structured `result.cwd` with zero WRAP hack!
-    const /** @type {any} */ selfHost = await invokeLogTool(app, {
+    const selfHost = await invokeLogTool(app, {
       topic: 'os/commons',
       cmd: [
         'set -e',
@@ -148,7 +148,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     assert.equal(selfHost.result?.cwd, '/mnt/selfhost', 'chronolog-shell emits structured cwd directly (no WRAP hack)');
     const pushedSha = selfHost.result.stdout.trim();
     assert.match(pushedSha, /^[0-9a-f]{40}$/u);
-    const /** @type {any} */ resolved = await app.query('source/commons', { kind: 'resolve', ref: 'ada' });
+    const resolved = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['resolve'] | null} */ (await app.query('source/commons', { kind: 'resolve', ref: 'ada' }));
     assert.equal(resolved?.sha, pushedSha, 'source/commons must hold the pushed self-hosting commit atomically');
 
     // 4. Jet diagnostics API & host ABI detection are exposed directly on @chronolog/peer-session

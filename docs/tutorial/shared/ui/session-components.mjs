@@ -6,21 +6,38 @@
 import { formatValue, renderBurndown, renderChart, renderSparkline } from './charts.mjs';
 import { useStyle } from './foundation.mjs';
 
+/** @typedef {import('../helpers/session-companion.mjs').SessionView} SessionView */
+/** @typedef {import('../helpers/session-companion.mjs').SessionTodo} SessionTodo */
+/** @typedef {import('../helpers/session-companion.mjs').SessionDecision} SessionDecision */
+/** @typedef {{ onDecide: (input: { ref: SessionDecision['ref'], decision: string, note?: string }) => unknown, hideWhenEmpty?: boolean }} DecisionOptions */
+/** What every `mount*` returns. @typedef {{ update(view: SessionView): unknown }} SessionComponent */
+
 export const COMPONENTS = Object.freeze(['now', 'data', 'controls', 'decisions', 'todos', 'burndown', 'points', 'timeline', 'metrics', 'charts', 'artifacts', 'chat']);
 
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string | number | null} [text]
+ * @param {string} [className]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 const el = (tag, text, className) => {
   const node = document.createElement(tag);
-  if (text !== undefined && text !== null) node.textContent = text;
+  if (text !== undefined && text !== null) node.textContent = String(text);
   if (className) node.className = className;
   return node;
 };
 // A component's zero-record line. It keeps its own text (`data-empty`) for `markZeroRecords`.
-const emptyNote = text => { const node = el('p', text, 'sc-empty'); node.dataset.empty = text; return node; };
-const button = (text, onClick, className = 'sc-button') => {
+const emptyNote = (/** @type {string} */ text) => { const node = el('p', text, 'sc-empty'); node.dataset.empty = text; return node; };
+const button = (/** @type {string} */ text, /** @type {(event: MouseEvent) => unknown} */ onClick, className = 'sc-button') => {
   const node = el('button', text, className); node.type = 'button';
   node.addEventListener('click', onClick); return node;
 };
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+/**
+ * @param {number} at
+ * @param {number} [now]
+ */
 export function ago(at, now = Date.now()) {
   if (!Number.isFinite(at)) return '';
   const seconds = Math.round((at - now) / 1000);
@@ -30,13 +47,17 @@ export function ago(at, now = Date.now()) {
   if (abs < 86400) return relative.format(Math.round(seconds / 3600), 'hour');
   return relative.format(Math.round(seconds / 86400), 'day');
 }
-const timeEl = at => { const node = el('time', ago(at)); node.dateTime = new Date(at).toISOString(); node.title = new Date(at).toLocaleString(); node.dataset.at = String(at); return node; };
+const timeEl = (/** @type {number} */ at) => { const node = el('time', ago(at)); node.dateTime = new Date(at).toISOString(); node.title = new Date(at).toLocaleString(); node.dataset.at = String(at); return node; };
 /** Only http(s) and in-page links become anchors; anything else renders as text. */
-const safeHref = value => { try { const url = new URL(value, location.href); return ['http:', 'https:'].includes(url.protocol) ? url.href : null; } catch { return null; } };
+const safeHref = (/** @type {unknown} */ value) => { try { const url = new URL(/** @type {string} */ (value), location.href); return ['http:', 'https:'].includes(url.protocol) ? url.href : null; } catch { return null; } };
 
-const humanizeKey = key => { const t = String(key).replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
-const humanizeOption = value => { const t = String(value).replace(/[-_]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
+const humanizeKey = (/** @type {unknown} */ key) => { const t = String(key).replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
+const humanizeOption = (/** @type {unknown} */ value) => { const t = String(value).replace(/[-_]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
 /** A readable rendering of any JSON value: never raw JSON in front of a person. */
+/**
+ * @param {unknown} value
+ * @returns {HTMLElement}
+ */
 function friendly(value, depth = 0) {
   if (value === null || value === undefined || value === '') return el('span', '—', 'sc-muted');
   if (typeof value === 'boolean') return el('span', value ? 'Yes' : 'No');
@@ -54,6 +75,7 @@ function friendly(value, depth = 0) {
   return dl;
 }
 
+/** @param {unknown} raw */
 function severityTone(raw) {
   const s = String(raw ?? '').trim().toLowerCase();
   if (/^(p0|blocker|critical|fail|failed|error)$/.test(s)) return 'crit';
@@ -62,6 +84,10 @@ function severityTone(raw) {
   return 'neutral';
 }
 
+/**
+ * @param {Element} container
+ * @param {import('../helpers/session-companion.mjs').SessionItemMeta} meta
+ */
 function appendMetaChips(container, meta) {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return;
   const chips = [];
@@ -86,8 +112,8 @@ function appendMetaChips(container, meta) {
 }
 
 /**
- * @param {any} container
- * @param {{ id?: any, title?: any, hint?: any }} options
+ * @param {Element} container
+ * @param {{ id: string, title: string, hint?: string }} options
  */
 function section(container, { id, title, hint }) {
   const node = el('section', undefined, `sc-card sc-card-${id}`);
@@ -99,12 +125,16 @@ function section(container, { id, title, hint }) {
   const body = el('div', undefined, 'sc-card-body');
   node.append(head, body);
   container.append(node);
-  return { node, body, meta, setHidden: hidden => { node.hidden = hidden; } };
+  return { node, body, meta, setHidden: (/** @type {boolean} */ hidden) => { node.hidden = hidden; } };
 }
-/** Re-render `render` only when `key(view)` changes; keep the focused control's id focused. */
+/**
+ * Re-render `render` only when `key(view)` changes; keep the focused control's id focused.
+ * @template {unknown[]} A
+ * @param {(...args: A) => void} render
+ */
 function keyed(render) {
-  let last;
-  return (signature, ...args) => {
+  /** @type {string | undefined} */ let last;
+  return (/** @type {string} */ signature, /** @type {A} */ ...args) => {
     if (signature === last) return false;
     last = signature;
     const focused = document.activeElement?.id;
@@ -114,8 +144,13 @@ function keyed(render) {
   };
 }
 
+/** @type {Record<string, string>} */
 const PHASE_LABELS = { starting: 'Starting', working: 'Working', waiting: 'Waiting for you', blocked: 'Blocked', paused: 'Paused', done: 'Done', ended: 'Session ended' };
-/** What is happening now: status text, phase, progress and freshness. */
+/**
+ * What is happening now: status text, phase, progress and freshness.
+ * @param {Element} container
+ * @returns {SessionComponent}
+ */
 export function mountNow(container) {
   ensureStyle();
   const card = section(container, { id: 'now', title: 'Now' });
@@ -126,7 +161,7 @@ export function mountNow(container) {
   const progressText = el('p', '', 'sc-progress-text');
   card.body.append(phase, text, detail, bar, progressText);
   card.body.setAttribute('aria-live', 'polite');
-  const render = keyed(view => {
+  const render = keyed((/** @type {SessionView} */ view) => {
     const status = view.status;
     const ended = view.session?.state === 'ended';
     const key = ended ? 'ended' : status?.phase ?? 'starting';
@@ -143,13 +178,19 @@ export function mountNow(container) {
   return { update: view => render(JSON.stringify([view.status, view.session?.state, view.progress]), view) };
 }
 
-/** Structured domain JSON written via `tendril session data set <key> <json>`. Hidden when empty. */
+/**
+ * Structured domain JSON written via `tendril session data set <key> <json>`. Hidden when empty.
+ * @param {Element} container
+ * @param {{ title?: string }} [options]
+ * @returns {SessionComponent}
+ */
 export function mountData(container, { title = 'Summary & checks' } = {}) {
   ensureStyle();
   const card = section(container, { id: 'data', title });
   const grid = el('div', undefined, 'sc-data-stack');
   card.body.append(grid);
-  const renderCheckItem = item => {
+  const renderCheckItem = (/** @type {unknown} */ input) => {
+    const item = /** @type {{ status?: unknown, pass?: unknown, name?: unknown, label?: unknown, detail?: unknown, duration?: unknown } | null | undefined} */ (input);
     const row = el('div', undefined, 'sc-check-pill');
     const raw = item?.status ?? (item?.pass === true ? 'pass' : item?.pass === false ? 'fail' : 'info');
     const norm = String(raw).toLowerCase();
@@ -162,14 +203,14 @@ export function mountData(container, { title = 'Summary & checks' } = {}) {
     if (item?.detail || item?.duration) row.append(el('span', String(item.detail ?? item.duration), 'sc-check-detail'));
     return row;
   };
-  const render = keyed(view => {
+  const render = keyed((/** @type {SessionView} */ view) => {
     const data = view.data ?? {};
     const keys = Object.keys(data);
     card.setHidden(keys.length === 0);
     if (!keys.length) return;
-    const nodes = [];
+    /** @type {HTMLElement[]} */ const nodes = [];
     if (data.verdict && typeof data.verdict === 'object') {
-      const v = data.verdict;
+      const v = /** @type {Record<string, unknown>} */ (data.verdict);
       const statusText = String(v.label ?? v.status ?? 'Status').replace(/_/g, ' ');
       const tone = severityTone(v.tone ?? v.status);
       const box = el('div', undefined, 'sc-verdict');
@@ -215,17 +256,18 @@ export function mountData(container, { title = 'Summary & checks' } = {}) {
 
 /**
  * Remote-control quick actions. `onControl(action)` signs a `sessionControl` message.
- * @param {any} container
- * @param {{ onControl?: any, onConfirm?: any }} options
+ * @param {Element} container
+ * @param {{ onControl: (action: string) => unknown, onConfirm?: (message: string) => unknown }} options
+ * @returns {SessionComponent}
  */
 export function mountControls(container, { onControl, onConfirm }) {
   ensureStyle();
   const card = section(container, { id: 'controls', title: 'Steer the agent', hint: 'Reaches the agent at its next step.' });
   const row = el('div', undefined, 'sc-actions');
   const status = el('p', '', 'sc-action-status'); status.setAttribute('role', 'status');
-  const send = async (action, label) => {
+  const send = async (/** @type {string} */ action, /** @type {string} */ label) => {
     try { status.textContent = `Sending “${label}”…`; await onControl(action); status.textContent = `Sent “${label}”. It reaches the agent at its next step.`; }
-    catch (error) { status.textContent = `Not sent: ${error.message}`; }
+    catch (error) { status.textContent = `Not sent: ${/** @type {Error} */ (error).message}`; }
   };
   const ask = button('What are you doing?', () => void send('status', 'What are you doing?'));
   const pause = button('Pause', () => void send(paused ? 'resume' : 'pause', paused ? 'Resume' : 'Pause'));
@@ -242,7 +284,7 @@ export function mountControls(container, { onControl, onConfirm }) {
   row.append(ask, pause, stop, confirmRow);
   card.body.append(row, status);
   let paused = false;
-  return { update(view) {
+  return { update(/** @type {SessionView} */ view) {
     paused = view.status?.phase === 'paused' || view.session?.state === 'paused';
     pause.textContent = paused ? 'Resume' : 'Pause';
     const ended = view.session?.state === 'ended';
@@ -253,22 +295,24 @@ export function mountControls(container, { onControl, onConfirm }) {
 /**
  * Approvals and questions asked in the conversation (`askItems(feed)` as `view.decisions`). People
  * decide with `agentDecide` (`onDecide({ ref, decision, note })`); agents cannot (the reducer refuses).
- * @param {any} container
- * @param {{ onDecide?: any, hideWhenEmpty?: boolean }} [options]
+ * @param {Element} container
+ * @param {DecisionOptions} options
+ * @returns {SessionComponent}
  */
-export function mountDecisions(container, { onDecide, hideWhenEmpty = true } = {}) {
+export function mountDecisions(container, { onDecide, hideWhenEmpty = true } = /** @type {DecisionOptions} */ ({})) {
   ensureStyle();
   const card = section(container, { id: 'decisions', title: 'Needs you' });
-  const drafts = new Map(), sending = new Set();
+  /** @type {Map<string, string>} */ const drafts = new Map();
+  /** @type {Set<string>} */ const sending = new Set();
   const list = el('ul', undefined, 'sc-decisions'); card.body.append(list);
   const empty = emptyNote('Nothing is waiting for you.'); card.body.append(empty);
-  const decide = async (item, decision, note, status) => {
+  const decide = async (/** @type {SessionDecision} */ item, /** @type {string} */ decision, /** @type {string} */ note, /** @type {Element} */ status) => {
     sending.add(item.id); status.textContent = 'Sending…';
     try { await onDecide({ ref: item.ref, decision, ...(note ? { note } : {}) }); drafts.delete(item.id); status.textContent = 'Sent. The answer reaches the agent as a reply to its ask.'; }
-    catch (error) { status.textContent = `Not sent: ${error.message}`; }
+    catch (error) { status.textContent = `Not sent: ${/** @type {Error} */ (error).message}`; }
     finally { sending.delete(item.id); }
   };
-  const render = keyed(view => {
+  const render = keyed((/** @type {SessionView} */ view) => {
     const open = view.decisions.filter(item => item.decision === null);
     const decided = view.decisions.filter(item => item.decision !== null).slice(-3).reverse();
     card.setHidden(hideWhenEmpty && open.length === 0 && decided.length === 0);
@@ -319,14 +363,20 @@ export function mountDecisions(container, { onDecide, hideWhenEmpty = true } = {
   return { update: view => { render(JSON.stringify(view.decisions), view); } };
 }
 
+/** @type {Record<string, string>} */
 const TODO_LABELS = { pending: 'To do', active: 'In progress', done: 'Done', blocked: 'Blocked', skipped: 'Skipped' };
-/** The task list; people may tick a task done (or undo) from the page. */
+/**
+ * The task list; people may tick a task done (or undo) from the page.
+ * @param {Element} container
+ * @param {{ onToggle: (todo: SessionTodo, done: boolean) => Promise<unknown> }} options
+ * @returns {SessionComponent}
+ */
 export function mountTodos(container, { onToggle }) {
   ensureStyle();
   const card = section(container, { id: 'todos', title: 'Tasks' });
   const list = el('ol', undefined, 'sc-todos'); card.body.append(list);
   const empty = emptyNote('No tasks yet.'); card.body.append(empty);
-  const render = keyed(view => {
+  const render = keyed((/** @type {SessionView} */ view) => {
     card.meta.textContent = view.progress.total ? `${view.progress.done} of ${view.progress.total} done` : '';
     empty.hidden = view.todos.length > 0;
     list.replaceChildren(...view.todos.map(todo => {
@@ -346,23 +396,33 @@ export function mountTodos(container, { onToggle }) {
   return { update: view => render(JSON.stringify([view.todos, view.progress]), view) };
 }
 
+/**
+ * @param {Element} container
+ * @returns {SessionComponent}
+ */
 export function mountBurndown(container) {
   ensureStyle();
   const card = section(container, { id: 'burndown', title: 'Burn-down' });
   let width = 0;
-  const render = keyed(view => { card.body.replaceChildren(renderBurndown(view.burndown, { width: card.body.clientWidth || 600 })); });
-  let lastView;
+  const render = keyed((/** @type {SessionView | { burndown: SessionView['burndown'] }} */ view) => { card.body.replaceChildren(renderBurndown(view.burndown, { width: card.body.clientWidth || 600 })); });
+  /** @type {SessionView | undefined} */ let lastView;
   new ResizeObserver(() => { if (lastView && Math.abs(card.body.clientWidth - width) > 24) { width = card.body.clientWidth; render(JSON.stringify([lastView.burndown, width]), lastView); } }).observe(card.body);
   return { update: view => { lastView = view; card.setHidden(view.burndown.length < 1); width = card.body.clientWidth; render(JSON.stringify([view.burndown, width]), view); } };
 }
 
+/** @type {Record<string, string>} */
 const POINT_LABELS = { decision: 'Decision', finding: 'Finding', risk: 'Risk', question: 'Open question', note: 'Note' };
+/**
+ * @param {Element} container
+ * @param {{ hideWhenEmpty?: boolean }} [options]
+ * @returns {SessionComponent}
+ */
 export function mountPoints(container, { hideWhenEmpty = true } = {}) {
   ensureStyle();
   const card = section(container, { id: 'points', title: 'Key points' });
   const list = el('ul', undefined, 'sc-points'); card.body.append(list);
   const empty = emptyNote('No key points yet.'); card.body.append(empty);
-  const render = keyed(view => {
+  const render = keyed((/** @type {SessionView} */ view) => {
     card.setHidden(hideWhenEmpty && view.points.length === 0);
     card.meta.textContent = view.points.length ? `${view.points.length}` : '';
     empty.hidden = view.points.length > 0;
@@ -387,16 +447,24 @@ export function mountPoints(container, { hideWhenEmpty = true } = {}) {
   return { update: view => render(JSON.stringify(view.points), view) };
 }
 
+/** @type {Record<string, string>} */
 const EVENT_LABELS = { info: 'Update', milestone: 'Milestone', tool: 'Tool', test: 'Tests', commit: 'Commit', warning: 'Warning', error: 'Error', user: 'You' };
+/**
+ * @param {Element} container
+ * @param {{ limit?: number }} [options]
+ * @returns {SessionComponent}
+ */
 export function mountTimeline(container, { limit = 60 } = {}) {
   ensureStyle();
   const card = section(container, { id: 'timeline', title: 'Timeline' });
   const list = el('ol', undefined, 'sc-timeline'); card.body.append(list);
   const empty = emptyNote('No activity yet.'); card.body.append(empty);
-  const more = button('Show older', () => { shown += limit; render(JSON.stringify([lastView.events, shown]), lastView); });
+  // The button appears only once a view with more events has rendered.
+  const more = button('Show older', () => { shown += limit; const view = /** @type {SessionView} */ (lastView); render(JSON.stringify([view.events, shown]), view); });
   card.body.append(more);
-  let shown = limit, lastView;
-  const render = keyed(view => {
+  let shown = limit;
+  /** @type {SessionView | undefined} */ let lastView;
+  const render = keyed((/** @type {SessionView} */ view) => {
     card.meta.textContent = view.events.length ? `${view.events.length} events` : '';
     empty.hidden = view.events.length > 0;
     more.hidden = view.events.length <= shown;
@@ -415,12 +483,17 @@ export function mountTimeline(container, { limit = 60 } = {}) {
   return { update: view => { lastView = view; render(JSON.stringify([view.events, shown]), view); } };
 }
 
-/** Machine monitoring: every `machine.<metric>` chart as a tile with its value, unit and trend. */
+/**
+ * Machine monitoring: every `machine.<metric>` chart as a tile with its value, unit and trend.
+ * @param {Element} container
+ * @param {{ prefix?: string }} [options]
+ * @returns {SessionComponent}
+ */
 export function mountMetrics(container, { prefix = 'machine.' } = {}) {
   ensureStyle();
   const card = section(container, { id: 'metrics', title: 'Machine' });
   const grid = el('div', undefined, 'sc-metrics'); card.body.append(grid);
-  const render = keyed(view => {
+  const render = keyed((/** @type {SessionView} */ view) => {
     const metrics = view.charts.filter(item => item.id.startsWith(prefix));
     card.setHidden(!metrics.length);
     if (!metrics.length) return;
@@ -439,12 +512,18 @@ export function mountMetrics(container, { prefix = 'machine.' } = {}) {
   return { update: view => render(JSON.stringify(view.charts.filter(item => item.id.startsWith(prefix))), view) };
 }
 
-/** Every chart except the machine one, each with legend, readout and data table. */
+/**
+ * Every chart except the machine one, each with legend, readout and data table.
+ * @param {Element} container
+ * @param {{ excludePrefix?: string }} [options]
+ * @returns {SessionComponent}
+ */
 export function mountCharts(container, { excludePrefix = 'machine.' } = {}) {
   ensureStyle();
   const card = section(container, { id: 'charts', title: 'Charts' });
-  let lastView, width = 0;
-  const render = keyed(view => {
+  /** @type {SessionView | undefined} */ let lastView;
+  let width = 0;
+  const render = keyed((/** @type {SessionView} */ view) => {
     const charts = view.charts.filter(chart => !chart.id.startsWith(excludePrefix));
     card.setHidden(charts.length === 0);
     card.body.replaceChildren(...charts.map(chart => {
@@ -459,13 +538,19 @@ export function mountCharts(container, { excludePrefix = 'machine.' } = {}) {
   return { update: view => { lastView = view; width = card.body.clientWidth; render(JSON.stringify([view.charts, width]), view); } };
 }
 
+/** @type {Record<string, string>} */
 const ARTIFACT_LABELS = { link: 'Link', pr: 'Pull request', commit: 'Commit', file: 'File', doc: 'Document', preview: 'Preview', screenshot: 'Screenshot', build: 'Build' };
+/**
+ * @param {Element} container
+ * @param {{ hideWhenEmpty?: boolean }} [options]
+ * @returns {SessionComponent}
+ */
 export function mountArtifacts(container, { hideWhenEmpty = true } = {}) {
   ensureStyle();
   const card = section(container, { id: 'artifacts', title: 'Artifacts' });
   const list = el('ul', undefined, 'sc-artifacts'); card.body.append(list);
   const empty = emptyNote('No artifacts yet.'); card.body.append(empty);
-  const render = keyed(view => {
+  const render = keyed((/** @type {SessionView} */ view) => {
     card.setHidden(hideWhenEmpty && view.artifacts.length === 0);
     card.meta.textContent = view.artifacts.length ? `${view.artifacts.length}` : '';
     empty.hidden = view.artifacts.length > 0;
@@ -489,18 +574,23 @@ export function mountArtifacts(container, { hideWhenEmpty = true } = {}) {
  * (shared/helpers/persisted-view.mjs): its own text ("No tasks yet.") only when the state is
  * `empty` (this device is current), otherwise the joining, syncing or offline text, so a first
  * visit never claims a session is empty while its history is still arriving.
+ * @param {ParentNode} root
+ * @param {{ kind: string, text: string } | null | undefined} zero
  */
 export function markZeroRecords(root, zero) {
-  for (const node of root.querySelectorAll('.sc-empty[data-empty]')) {
+  for (const node of /** @type {NodeListOf<HTMLElement>} */ (root.querySelectorAll('.sc-empty[data-empty]'))) {
     const text = !zero || zero.kind === 'empty' ? node.dataset.empty : zero.text;
-    if (node.textContent !== text) node.textContent = text;
+    if (node.textContent !== text) node.textContent = text ?? null;
     node.dataset.state = zero?.kind ?? 'empty';
   }
 }
 
-/** Refresh relative times (“2 minutes ago”) without re-rendering. */
+/**
+ * Refresh relative times (“2 minutes ago”) without re-rendering.
+ * @param {ParentNode} [root]
+ */
 export function tickRelativeTimes(root = document) {
-  const timer = setInterval(() => { for (const node of root.querySelectorAll('time[data-at]')) node.textContent = ago(Number(node.dataset.at)); }, 30_000);
+  const timer = setInterval(() => { for (const node of /** @type {NodeListOf<HTMLElement>} */ (root.querySelectorAll('time[data-at]'))) node.textContent = ago(Number(node.dataset.at)); }, 30_000);
   return () => clearInterval(timer);
 }
 

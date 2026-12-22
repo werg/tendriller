@@ -37,3 +37,6 @@ export async function loadSpeechResources(runtime: RuntimeApi, signal?: AbortSig
     signal?.removeEventListener("abort", cancel);
   }
 }
+
+/** What the speech worker answers a request with: the members its action fills. */
+export interface SpeechReply { text?: string; matched?: boolean; command?: string; confirmed?: string; pending?: string; streaming?: boolean; native?: boolean }

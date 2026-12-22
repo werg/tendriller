@@ -1,6 +1,6 @@
 // In-page stand-in for the desktop's page session (desktop-http-egress.test.mjs): a process
 // table, content store and submit surface (a write is done when it folds here). The gateway and helper are the real ones.
-const { startHttpEgress, httpPrompter, rememberedOrigins } = await import(/** @type {any} */ ('/http-egress.mjs'));
+const { startHttpEgress, httpPrompter, rememberedOrigins } = await import(('/http-egress.mjs'));
 
 const procs = {};
 const listeners = new Set();

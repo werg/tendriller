@@ -61,6 +61,12 @@ const STYLE = String.raw`
 
 const ensureStyles = () => useStyle('tendril-dashboard-style', STYLE);
 
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string} [className]
+ * @param {string} [text]
+ */
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -68,7 +74,7 @@ function el(tag, className, text) {
   return node;
 }
 
-function formatAge(fetchedAtMs) {
+function formatAge(/** @type {number | null | undefined} */ fetchedAtMs) {
   if (!fetchedAtMs) return 'Waiting for data…';
   const sec = Math.max(0, Math.round((Date.now() - fetchedAtMs) / 1000));
   if (sec < 5) return 'Updated just now';
@@ -78,7 +84,7 @@ function formatAge(fetchedAtMs) {
   return `Updated ${Math.round(min / 60)}h ago`;
 }
 
-function renderSparklineSvg(values) {
+function renderSparklineSvg(/** @type {readonly number[]} */ values) {
   const svgNS = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(svgNS, 'svg');
   svg.setAttribute('class', 'td-spark');
@@ -108,9 +114,24 @@ function renderSparklineSvg(values) {
   return svg;
 }
 
+/** @typedef {import('@tendriller/core/application').ApplicationStatus} ApplicationStatus */
+/** @typedef {'ok' | 'warn' | 'alert' | (string & {})} Tone */
+/** @typedef {{ phase?: string, error?: unknown }} ParticipationStatus */
+/** `true` for the built-in "Ask" button, `false` for none, or your own handler. @typedef {boolean | ((context: import('./ask.mjs').AskContext) => unknown)} AskOption */
+
 /**
  * Responsive dashboard shell with connection/agent status pills, refresh trigger,
  * and a multi-column card grid.
+ * @param {Element} container
+ * @param {{
+ *   title?: string,
+ *   subtitle?: string,
+ *   session?: { readonly status?: ApplicationStatus | null, onStatus?(listener: (status: ApplicationStatus) => void): () => void } | null,
+ *   participation?: { readonly status?: ParticipationStatus | null, onStatus?(listener: (status: ParticipationStatus) => void): () => void } | null,
+ *   runtime?: Partial<Pick<Window['tendril'], 'sensors' | 'on'>> | null,
+ *   keepAwakeToggle?: boolean,
+ *   onRefresh?: (() => unknown) | null,
+ * }} [options]
  */
 export function mountDashboardShell(container, {
   title = 'Dashboard',
@@ -152,13 +173,13 @@ export function mountDashboardShell(container, {
     refreshBtn.addEventListener('click', () => { void onRefresh(); });
     pills.append(refreshBtn);
   }
-  let wakeLease = null;
+  /** @type {import('@tendriller/core/contract').WakeLockLease | null} */ let wakeLease = null;
   let offWakeStop = () => {};
   if (keepAwakeToggle && runtime?.sensors?.wakeLock) {
     const awakeBtn = el('button', 'td-btn', 'Keep awake');
     awakeBtn.type = 'button';
     awakeBtn.setAttribute('aria-pressed', 'false');
-    const setPressed = active => {
+    const setPressed = (/** @type {boolean} */ active) => {
       awakeBtn.setAttribute('aria-pressed', String(active));
       awakeBtn.classList.toggle('primary', active);
       awakeBtn.textContent = active ? 'Awake: On' : 'Keep awake';
@@ -173,7 +194,7 @@ export function mountDashboardShell(container, {
         return;
       }
       // Call synchronously inside click handler to preserve user gesture.
-      void runtime.sensors.wakeLock({ label: 'Keep dashboard awake', autoReacquire: true }).then(lease => {
+      void runtime.sensors?.wakeLock?.({ label: 'Keep dashboard awake', autoReacquire: true }).then(lease => {
         if (!lease.supported) { setPressed(false); return; }
         wakeLease = lease;
         setPressed(true);
@@ -187,15 +208,15 @@ export function mountDashboardShell(container, {
   shell.append(header, grid);
   container.append(shell);
 
-  const setStatus = (tone, label) => {
+  const setStatus = (/** @type {Tone} */ tone, /** @type {string} */ label) => {
     connPill.dataset.tone = tone;
     connLabel.textContent = label;
   };
-  const setAgentStatus = (tone, label) => {
+  const setAgentStatus = (/** @type {Tone} */ tone, /** @type {string} */ label) => {
     agentPill.dataset.tone = tone;
     agentLabel.textContent = label;
   };
-  const setFreshness = text => {
+  const setFreshness = (/** @type {string} */ text) => {
     freshLabel.textContent = text;
   };
 
@@ -224,7 +245,7 @@ export function mountDashboardShell(container, {
     setStatus,
     setAgentStatus,
     setFreshness,
-    addCard(node) { grid.append(node); return node; },
+    addCard(/** @type {Element} */ node) { grid.append(node); return node; },
     close() { offParticipation(); offWakeStop(); void wakeLease?.release(); wakeLease = null; shell.remove(); },
   });
 }
@@ -233,13 +254,14 @@ export function mountDashboardShell(container, {
  * Glanceable KPI card: value, delta, sparkline, freshness, and an "Ask" button that opens the page
  * chat about this card (`{ label: title, data: { value, unit, delta, detail, history, updatedAt } }`).
  * `ask: false` drops the button; `ask: context => …` hands the context to your own handler.
- * @param {any} container
- * @param {{ title?: any, unit?: string, format?: (...args: any[]) => any, historyLimit?: number, staleAfterMs?: number, ask?: boolean }} [options]
+ * @template {number | string | null} [V=number]
+ * @param {Element} container
+ * @param {{ title?: string, unit?: string, format?: (value: V) => string, historyLimit?: number, staleAfterMs?: number, ask?: AskOption }} [options]
  */
 export function mountMetricCard(container, {
   title,
   unit = '',
-  format = v => (typeof v === 'number' ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : String(v ?? '—')),
+  format = (/** @type {V} */ v) => (typeof v === 'number' ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : String(v ?? '—')),
   historyLimit = 24,
   staleAfterMs = 60_000,
   ask = true,
@@ -271,9 +293,10 @@ export function mountMetricCard(container, {
   card.append(head, row, sparkSlot, detailNode, foot);
   container.append(card);
 
-  let history = [];
-  let latest = null;
-  let fetchedAtMs = null;
+  /** @typedef {{ value?: V, delta?: string, detail?: string, tone?: Tone, history?: readonly number[], fetchedAtMs?: number }} MetricUpdate */
+  /** @type {number[]} */ let history = [];
+  /** @type {MetricUpdate | null} */ let latest = null;
+  /** @type {number | null} */ let fetchedAtMs = null;
 
   const refreshAge = () => {
     ageNode.textContent = formatAge(fetchedAtMs);
@@ -283,7 +306,7 @@ export function mountMetricCard(container, {
 
   return Object.freeze({
     element: card,
-    update(next = {}) {
+    update(/** @type {MetricUpdate} */ next = {}) {
       latest = next;
       if (next.value !== undefined) {
         valNode.textContent = format(next.value);
@@ -308,7 +331,7 @@ export function mountMetricCard(container, {
       sparkSlot.replaceChildren(renderSparklineSvg(history));
       refreshAge();
     },
-    setError(message) {
+    setError(/** @type {string} */ message) {
       card.dataset.tone = 'alert';
       detailNode.textContent = String(message || 'Feed unavailable');
       detailNode.hidden = false;
@@ -317,9 +340,13 @@ export function mountMetricCard(container, {
   });
 }
 
+/** @typedef {{ title?: string, detail?: string, badge?: string, tone?: Tone }} FeedItem */
+
 /**
  * Glanceable live list card (alerts, jobs, logs, sensors). Each item gets an "Ask" button that opens
  * the page chat about it (`{ label: "<card>: <item>", data: item }`); `ask` works as on the metric card.
+ * @param {Element} container
+ * @param {{ title?: string, emptyText?: string, maxItems?: number, ask?: AskOption }} [options]
  */
 export function mountFeedListCard(container, {
   title = 'Live activity',
@@ -341,7 +368,7 @@ export function mountFeedListCard(container, {
 
   return Object.freeze({
     element: card,
-    update(items = [], { fetchedAtMs = Date.now() } = {}) {
+    update(/** @type {readonly FeedItem[]} */ items = [], { fetchedAtMs = Date.now() } = {}) {
       list.replaceChildren();
       const slice = items.slice(0, maxItems);
       empty.hidden = slice.length > 0;
@@ -370,8 +397,11 @@ export function mountFeedListCard(container, {
 
 /**
  * 1-tap user-to-agent feedback & decision card (choice chips + optional note).
- * @param {any} container
- * @param {{ title?: string, prompt?: string, choices?: any[], allowNote?: boolean, submitLabel?: string, onSubmit?: any }} [options]
+ * @param {Element} container
+ * @param {{
+ *   title?: string, prompt?: string, choices?: readonly (string | { label: string, value: string })[], allowNote?: boolean, submitLabel?: string,
+ *   onSubmit?: (feedback: { choice: string | null, note: string }) => unknown,
+ * }} [options]
  */
 export function mountFeedbackCard(container, {
   title = 'Quick feedback',
@@ -385,7 +415,7 @@ export function mountFeedbackCard(container, {
   const card = el('article', 'td-card');
   card.append(el('h2', 'td-card-title', title), el('p', 'td-subtitle', prompt));
   const chips = el('div', 'td-chips');
-  let selected = null;
+  /** @type {string | null} */ let selected = null;
   let hasSelection = false;
   let submitting = false;
   const chipButtons = choices.map(choice => {

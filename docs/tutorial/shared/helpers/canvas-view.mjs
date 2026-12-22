@@ -3,16 +3,42 @@
  * for `chronolog-canvas/v1` and `v2` Wasm apps.
  */
 
+/** @typedef {[number, number]} CanvasPoint */
+/** @typedef {{ op: 'line', x1: number, y1: number, x2: number, y2: number, color?: string, width?: number }} LineOp */
+/** @typedef {{ op: 'circle', x: number, y: number, r?: number, color?: string, label?: string }} CircleOp */
+/** @typedef {{ op: 'rect', x: number, y: number, w: number, h: number, color?: string, fill?: string, stroke?: string, width?: number }} RectOp */
+/** @typedef {{ op: 'polyline', points: CanvasPoint[], color?: string, width?: number }} PolylineOp */
+/** @typedef {{ op: 'roundRect', x: number, y: number, w: number, h: number, r?: number, color?: string, fill?: string, stroke?: string, width?: number, label?: string, size?: number, textColor?: string }} RoundRectOp */
+/** @typedef {{ op: 'arrow', x1: number, y1: number, x2: number, y2: number, curved?: boolean, color?: string, width?: number, label?: string }} ArrowOp */
+/** @typedef {{ op: 'path', points: CanvasPoint[], closed?: boolean, fill?: string, color?: string, width?: number }} PathOp */
+/** @typedef {{ op: 'bitmap', x?: number, y?: number, w: number, h: number, scale?: number, encoding: string, palette: string[], data: string }} BitmapOp */
+/** @typedef {{ op: 'text', x: number, y: number, text?: string, color?: string, size?: number }} TextOp */
+/** One entry of an app's display list. @typedef {LineOp | CircleOp | RectOp | PolylineOp | RoundRectOp | ArrowOp | PathOp | BitmapOp | TextOp} CanvasOp */
+/** A `chronolog-canvas` frame. @typedef {{ format?: string, width?: number, height?: number, bg?: string, grid?: boolean, ops?: readonly CanvasOp[], step?: number, count?: number }} CanvasFrame */
+/** A shape being drawn, not yet sent. @typedef {{ color?: string } & ({ type: 'line', x1: number, y1: number, x2: number, y2: number } | { type: 'rect', x: number, y: number, w: number, h: number } | { type: 'circle', x: number, y: number, r: number } | { type: 'polyline', points: CanvasPoint[] })} CanvasGhost */
+/** What a drawing tool or a toolbar button asks of the app. @typedef {{ type: 'undo' | 'clear' } | { type: 'line', x1: number, y1: number, x2: number, y2: number, color: string, width: number } | { type: 'polyline', points: CanvasPoint[], color: string, width: number } | { type: 'circle', x: number, y: number, r: number, color: string, label: string } | { type: 'rect', x: number, y: number, w: number, h: number, color: string }} CanvasAction */
+/** @typedef {{ x: number, y: number, color?: string }} CanvasCursor */
+/** @typedef {{ label?: string | null, cursor: CanvasCursor, at: number }} RemoteCursor */
+/** @typedef {{ label?: string | null, overlay: CanvasGhost, at: number }} RemoteDraft */
+/** A step of the frame history. @typedef {{ frame: CanvasFrame | null, step: number, checkpointRoot?: string | null, label?: string | null }} CanvasHistoryEntry */
+
 const PALETTE = ['#f59e0b', '#22d3ee', '#34d399', '#fb7185', '#a78bfa', '#f8fafc'];
 
 const MAX_RLE_BYTES = 131_072;
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
-const bitmapSurfaceCache = new Map();
-const staticLayerCache = new WeakMap();
+const bitmapSurfaceCache = /** @type {Map<string, BitmapSurface>} */ (new Map());
+/** @typedef {{ surface: OffscreenCanvas | HTMLCanvasElement, target: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, pixels: ImageData }} BitmapSurface */
+/** @typedef {{ surface: OffscreenCanvas, ctx: OffscreenCanvasRenderingContext2D, frame: CanvasFrame, w: number, h: number, dpr: number }} StaticLayer */
+/** @typedef {CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D} Draw2D */
+const staticLayerCache = /** @type {WeakMap<HTMLCanvasElement, StaticLayer>} */ (new WeakMap());
 
+/**
+ * @param {unknown} op a `bitmap` op, checked here
+ * @returns {{ width: number, height: number, rgba: Uint8ClampedArray<ArrayBuffer> }}
+ */
 export function decodeRle1Bitmap(op) {
-  const { w, h, palette, encoding, data } = op ?? {};
+  const { w, h, palette, encoding, data } = /** @type {{ w: number, h: number, palette?: unknown, encoding?: unknown, data?: unknown }} */ (op ?? {});
   if (encoding !== 'rle1') throw Error('Expected bitmap encoding rle1');
   if (![w, h].every(n => Number.isInteger(n) && n >= 1 && n <= 1024)) {
     throw Error('Bitmap width and height must be integers from 1 to 1024');
@@ -69,11 +95,12 @@ export function decodeRle1Bitmap(op) {
   return { width: w, height: h, rgba };
 }
 
-function bitmapScale(op) {
-  return Number.isFinite(op.scale) && op.scale > 0 ? op.scale : 1;
+function bitmapScale(/** @type {BitmapOp} */ op) {
+  const { scale } = op;
+  return typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : 1;
 }
 
-function getBitmapSurface(width, height) {
+function getBitmapSurface(/** @type {number} */ width, /** @type {number} */ height) {
   const key = `${width}x${height}`;
   const cached = bitmapSurfaceCache.get(key);
   if (cached) return cached;
@@ -95,7 +122,7 @@ function getBitmapSurface(width, height) {
   return entry;
 }
 
-function drawBitmap(ctx, op) {
+function drawBitmap(/** @type {Draw2D} */ ctx, /** @type {BitmapOp} */ op) {
   let bitmap;
   try {
     bitmap = decodeRle1Bitmap(op);
@@ -126,6 +153,7 @@ function drawBitmap(ctx, op) {
   }
 }
 
+/** @param {Draw2D} ctx @param {number} x @param {number} y @param {number} w @param {number} h @param {number} radius */
 function roundedPath(ctx, x, y, w, h, radius) {
   const r = Math.max(0, Math.min(radius, w / 2, h / 2));
   ctx.beginPath();
@@ -147,6 +175,7 @@ function roundedPath(ctx, x, y, w, h, radius) {
   }
 }
 
+/** @param {Draw2D} ctx @param {string} label @param {number} x @param {number} y @param {number} size @param {string} color @param {boolean} [pill] */
 function centeredLabel(ctx, label, x, y, size, color, pill = false) {
   ctx.save();
   ctx.font = `${size}px ui-monospace, monospace`;
@@ -163,7 +192,7 @@ function centeredLabel(ctx, label, x, y, size, color, pill = false) {
   ctx.restore();
 }
 
-function drawArrow(ctx, op) {
+function drawArrow(/** @type {Draw2D} */ ctx, /** @type {ArrowOp} */ op) {
   const { x1, y1, x2, y2 } = op;
   const dx = x2 - x1;
   const dy = y2 - y1;
@@ -202,7 +231,7 @@ function drawArrow(ctx, op) {
   }
 }
 
-function drawSceneOp(ctx, op) {
+function drawSceneOp(/** @type {Draw2D} */ ctx, /** @type {CanvasOp} */ op) {
   if (op.op === 'line') {
     ctx.strokeStyle = op.color || '#f59e0b';
     ctx.lineWidth = op.width || 3;
@@ -276,6 +305,7 @@ function drawSceneOp(ctx, op) {
   }
 }
 
+/** @param {Draw2D} ctx @param {CanvasFrame | null | undefined} frame @param {number} w @param {number} h */
 function drawStaticFrame(ctx, frame, w, h) {
   ctx.fillStyle = frame?.bg || '#0d1017';
   ctx.fillRect(0, 0, w, h);
@@ -304,6 +334,7 @@ function drawStaticFrame(ctx, frame, w, h) {
   for (const op of ops) drawSceneOp(ctx, op);
 }
 
+/** @param {HTMLCanvasElement} canvas @param {CanvasFrame} frame @param {number} w @param {number} h @param {number} dpr */
 function getStaticLayer(canvas, frame, w, h, dpr) {
   if (typeof OffscreenCanvas !== 'function') return null;
   let entry = staticLayerCache.get(canvas);
@@ -316,11 +347,13 @@ function getStaticLayer(canvas, frame, w, h, dpr) {
   let offCtx = entry?.ctx;
   if (!surface || surface.width !== pw || surface.height !== ph) {
     surface = new OffscreenCanvas(pw, ph);
-    offCtx = surface.getContext?.('2d');
+    offCtx = surface.getContext?.('2d') ?? undefined;
     if (typeof offCtx?.save !== 'function' || typeof offCtx?.scale !== 'function' || typeof offCtx?.fillRect !== 'function') {
       return null;
     }
   }
+  // A kept surface keeps its context; a new one got one above
+  offCtx = /** @type {OffscreenCanvasRenderingContext2D} */ (offCtx);
   offCtx.save();
   offCtx.scale(dpr, dpr);
   drawStaticFrame(offCtx, frame, w, h);
@@ -329,13 +362,13 @@ function getStaticLayer(canvas, frame, w, h, dpr) {
   return surface;
 }
 
-function drawGhostOverlay(ctx, ghost, label = null) {
+function drawGhostOverlay(/** @type {Draw2D} */ ctx, /** @type {CanvasGhost} */ ghost, /** @type {string | null} */ label = null) {
   ctx.save();
   ctx.setLineDash([5, 4]);
   ctx.strokeStyle = ghost.color || '#f59e0b';
   ctx.lineWidth = 2;
-  let tagX = null;
-  let tagY = null;
+  let tagX = /** @type {number | null} */ (null);
+  let tagY = /** @type {number | null} */ (null);
   if (ghost.type === 'line') {
     ctx.beginPath(); ctx.moveTo(ghost.x1, ghost.y1); ctx.lineTo(ghost.x2, ghost.y2); ctx.stroke();
     tagX = ghost.x2; tagY = ghost.y2;
@@ -368,6 +401,14 @@ function drawGhostOverlay(ctx, ghost, label = null) {
 
 const cursorLifetime = 8000;
 
+/**
+ * @param {HTMLCanvasElement} canvas
+ * @param {CanvasFrame | null | undefined} frame
+ * @param {CanvasGhost | null} [ghost]
+ * @param {Map<string, RemoteCursor> | null} [remoteCursors] expired entries are dropped from it
+ * @param {readonly CanvasOp[] | null} [pendingOps]
+ * @param {Map<string, RemoteDraft> | null} [remoteDrafts] expired entries are dropped from it
+ */
 export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = null, pendingOps = null, remoteDrafts = null) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -430,7 +471,7 @@ export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = nul
   ctx.restore();
 }
 
-function button(label, handler) {
+function button(/** @type {string} */ label, /** @type {() => unknown} */ handler) {
   const element = document.createElement('button');
   element.type = 'button';
   element.textContent = label;
@@ -440,26 +481,30 @@ function button(label, handler) {
 
 // Drawing tools: pen, line, rectangle and circle, with undo and clear.
 /**
- * @param {any} container
- * @param {{ onAction?: any, onCursor?: any, onDraftOverlay?: any, authorLabel?: string }} [options]
+ * @param {HTMLElement} container
+ * @param {object} [options]
+ * @param {(action: CanvasAction) => unknown} [options.onAction] a returned promise that rejects takes the optimistic shape back
+ * @param {((cursor: CanvasCursor | null) => unknown) | null} [options.onCursor]
+ * @param {((overlay: CanvasGhost | null) => unknown) | null} [options.onDraftOverlay]
+ * @param {string} [options.authorLabel]
  */
 export function createCanvasAppView(container, { onAction, onCursor = null, onDraftOverlay = null, authorLabel = 'peer' } = {}) {
   let tool = 'pen';
-  let history = [];
-  let preview = null;
-  let onFork;
+  let history = /** @type {CanvasHistoryEntry[]} */ ([]);
+  let preview = /** @type {CanvasHistoryEntry | null} */ (null);
+  let onFork = /** @type {((entry: CanvasHistoryEntry) => unknown) | undefined} */ (undefined);
   let liveStep = 0;
   let color = PALETTE[0];
-  let currentFrame = null;
-  let dragStart = null;
-  let freehandPts = [];
-  let ghost = null;
-  let pendingOps = [];
-  let rafId = null;
-  const remoteCursors = new Map();
+  let currentFrame = /** @type {CanvasFrame | null | undefined} */ (null);
+  let dragStart = /** @type {{ x: number, y: number } | null} */ (null);
+  let freehandPts = /** @type {CanvasPoint[]} */ ([]);
+  let ghost = /** @type {CanvasGhost | null} */ (null);
+  let pendingOps = /** @type {{ step: number, op: CanvasOp }[]} */ ([]);
+  let rafId = /** @type {number | null} */ (null);
+  const remoteCursors = /** @type {Map<string, RemoteCursor>} */ (new Map());
   // One deadline per view. A moving pointer updates its stamp without
   // creating a new timer per packet. An idle view still clears stale ink.
-  let cursorTimer;
+  let cursorTimer = /** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined);
   function expireCursors() {
     cursorTimer = undefined;
     const now = Date.now();
@@ -472,7 +517,7 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
     if (next !== Infinity) cursorTimer = setTimeout(expireCursors,next);
     scheduleRender();
   }
-  const remoteDrafts = new Map();
+  const remoteDrafts = /** @type {Map<string, RemoteDraft>} */ (new Map());
 
   const wrap = document.createElement('div');
   wrap.className = 'canvas-app';
@@ -484,8 +529,8 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
   metaEl.className = 'canvas-meta';
   metaEl.textContent = '0 shapes';
 
-  const send = action => onAction?.(action);
-  const actionButton = (label, type) => button(label, () => void send({ type }));
+  const send = (/** @type {CanvasAction} */ action) => onAction?.(action);
+  const actionButton = (/** @type {string} */ label, /** @type {'undo' | 'clear'} */ type) => button(label, () => void send({ type }));
 
   const tools = ['pen', 'line', 'rect', 'circle'];
   const toolBtns = tools.map(t => {
@@ -560,7 +605,8 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
     });
   }
 
-  function optimisticOpFor(action) {
+  /** @returns {CanvasOp | null} */
+  function optimisticOpFor(/** @type {CanvasAction | null} */ action) {
     if (!action) return null;
     if (action.type === 'line') return { op: 'line', x1: action.x1, y1: action.y1, x2: action.x2, y2: action.y2, color: action.color, width: action.width };
     if (action.type === 'polyline') return { op: 'polyline', points: action.points, color: action.color, width: action.width };
@@ -583,7 +629,7 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
     bar.inert = Boolean(preview);
   }
 
-  function selectPreview(entry) {
+  function selectPreview(/** @type {CanvasHistoryEntry | null} */ entry) {
     preview = entry;
     dragStart = null;
     freehandPts = [];
@@ -595,7 +641,7 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
 
   range.oninput = () => selectPreview(history[Number(range.value)] ?? null);
 
-  const toCoords = event => {
+  const toCoords = (/** @type {PointerEvent} */ event) => {
     const rect = canvas.getBoundingClientRect();
     const w = currentFrame?.width || 640;
     const h = currentFrame?.height || 360;
@@ -664,7 +710,7 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
     freehandPts = [];
     ghost = null;
     onDraftOverlay?.(null);
-    let action;
+    let action = /** @type {CanvasAction | null} */ (null);
     if (tool === 'pen') {
       action = pts.length >= 2
         ? { type: 'polyline', points: pts, color, width: 3 }
@@ -694,9 +740,9 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
       if (pendingOps.length > 16) pendingOps.shift();
     }
     render();
-    const settled = send(action);
+    const settled = /** @type {Partial<Promise<unknown>> | null | undefined} */ (send(action));
     if (pendingEntry && settled && typeof settled.then === 'function') {
-      void settled.catch(() => {
+      void /** @type {Promise<unknown>} */ (settled).catch(() => {
         const idx = pendingOps.indexOf(pendingEntry);
         if (idx >= 0) {
           pendingOps.splice(idx, 1);
@@ -711,7 +757,7 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
 
   return {
     canvas,
-    setRemoteCursor(from, label, cursor) {
+    setRemoteCursor(/** @type {string} */ from, /** @type {string | null | undefined} */ label, /** @type {CanvasCursor | null | undefined} */ cursor) {
       if (!cursor) remoteCursors.delete(from);
       else {
         remoteCursors.set(from, { label, cursor, at: Date.now() });
@@ -719,12 +765,17 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
       }
       scheduleRender();
     },
-    setRemoteDraft(from, label, overlay) {
+    setRemoteDraft(/** @type {string} */ from, /** @type {string | null | undefined} */ label, /** @type {CanvasGhost | null | undefined} */ overlay) {
       if (!overlay) remoteDrafts.delete(from);
       else remoteDrafts.set(from, { label, overlay, at: Date.now() });
       scheduleRender();
     },
-    update(frame, proc) {
+    /**
+     * @param {object | null | undefined} input the process's frame
+     * @param {{ step?: number } | null} [proc]
+     */
+    update(input, proc) {
+      const frame = /** @type {CanvasFrame | null | undefined} */ (input);
       const nextStep = frame?.step ?? proc?.step ?? 0;
       if (pendingOps.length && (nextStep !== liveStep || (frame && frame !== currentFrame))) {
         pendingOps = pendingOps.filter(item => item.step >= nextStep && frame === currentFrame);
@@ -737,7 +788,10 @@ export function createCanvasAppView(container, { onAction, onCursor = null, onDr
       const step = liveStep;
       metaEl.textContent = `${count} shape${count === 1 ? '' : 's'} · step ${step}`;
     },
-    setHistory(entries, options = {}) {
+    setHistory(
+      /** @type {readonly CanvasHistoryEntry[]} */ entries,
+      /** @type {{ onFork?: (entry: CanvasHistoryEntry) => unknown }} */ options = {},
+    ) {
       history = entries.slice();
       onFork = options.onFork;
       const previous = preview;

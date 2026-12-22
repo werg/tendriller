@@ -4,12 +4,15 @@
 import { seedStandardModules } from '@chronolog/peer-session/kernel';
 import { prepareTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
 
+/** @typedef {{ provisioned: false, reason: string, topic?: string } | { provisioned: true, topic: string, domain: string, image: string }} BrowserOsProvision */
+
 /**
  * Bind `source`, `vfs`, `procs`, and `os/dev` on a newly browser-created page log using the host's
  * shared OS image root (`/_tendril/shared/roots`). Best-effort and lazy: never blocks page boot
  * when offline or when a host serves no complete shared OS image.
- * @param {any} app
- * @param {{ base?: any, fetch?: any, name?: string, drive?: string, domain?: string, exceptions?: string, sdkBaseUrl?: string }} [options]
+ * @param {import('@chronolog/peer-session').LogApplicationSession | null | undefined} app
+ * @param {{ base?: string | URL, fetch?: (input: URL, init?: RequestInit) => Promise<Response>, name?: string, drive?: string, domain?: string, exceptions?: string, sdkBaseUrl?: string }} [options]
+ * @returns {Promise<BrowserOsProvision>}
  */
 export async function provisionBrowserOsFromHost(app, {
   base,
@@ -30,9 +33,9 @@ export async function provisionBrowserOsFromHost(app, {
   const osTopic = `os/${name}`;
   const rootsRes = await doFetch(new URL('/_tendril/shared/roots', base), { cache: 'no-store' }).catch(() => null);
   if (!rootsRes?.ok) return { provisioned: false, reason: 'no_shared_images' };
-  const payload = await rootsRes.json().catch(() => null);
+  const payload = /** @type {{ images?: unknown } | null} */ (await rootsRes.json().catch(() => null));
   const candidateRoots = Array.isArray(payload?.images)
-    ? payload.images.map(i => (typeof i === 'string' ? i : i?.root)).filter(r => typeof r === 'string' && /^[0-9a-f]{64}$/u.test(r))
+    ? /** @type {unknown[]} */ (payload.images).map(i => (typeof i === 'string' ? i : /** @type {{ root?: unknown } | null} */ (i)?.root)).filter(r => typeof r === 'string' && /^[0-9a-f]{64}$/u.test(r))
     : [];
   if (candidateRoots.length === 0) return { provisioned: false, reason: 'no_shared_images' };
 
@@ -40,15 +43,17 @@ export async function provisionBrowserOsFromHost(app, {
   if (typeof os.createOsFromImage !== 'function') return { provisioned: false, reason: 'browser_os_create_unavailable' };
 
   // Probe which admitted roots are complete OS images on this host (skipping kit-content roots)
-  const fetchNode = os.fetchNodeAlone ? os.fetchNodeAlone(app) : (hash => app.session.fetchContent([hash], undefined, { links: false }));
+  const fetchNode = os.fetchNodeAlone ? os.fetchNodeAlone(app) : ((/** @type {string} */ hash) => app.session.fetchContent([hash], undefined, { links: false }));
+  /** @type {string | null} */
   let chosenRoot = null;
+  /** @type {string | null} */
   let fallbackRoot = null;
   for (const hex of candidateRoots) {
     const statusRes = await doFetch(new URL(`/_tendril/shared/roots/${hex}`, base), { cache: 'no-store' }).catch(() => null);
-    const status = statusRes?.ok ? await statusRes.json().catch(() => null) : null;
+    const status = statusRes?.ok ? /** @type {{ state?: unknown } | null} */ (await statusRes.json().catch(() => null)) : null;
     if (status?.state !== 'complete') continue;
     const ref = `cas:sha256-${hex}`;
-    const info = await os.readOsImageRoot(app.cas, ref, { fetchNode }).catch(() => null);
+    const info = await os.readOsImageRoot(app.cas, ref, { fetchNode: /** @type {NonNullable<Parameters<typeof os.readOsImageRoot>[2]>['fetchNode']} */ (fetchNode) }).catch(() => null);
     if (!info) continue;
     if ((info.exceptions ?? null) === (exceptions ?? null)) {
       chosenRoot = ref;
@@ -59,12 +64,9 @@ export async function provisionBrowserOsFromHost(app, {
   chosenRoot ??= fallbackRoot;
   if (!chosenRoot) return { provisioned: false, reason: 'no_complete_image' };
 
-  const topicRes = await doFetch(new URL(`${sdkBaseUrl.replace(/\/+$/u, '')}/os-topic.mjs`, base)).catch(() => null);
-  if (!topicRes?.ok) return { provisioned: false, reason: 'os_topic_source_unavailable' };
-  const osTopicSource = await topicRes.text();
-
   const std = await seedStandardModules(app.cas);
-  const alsoBind = config => {
+  const alsoBind = (/** @type {{ derive?: { descriptors?: unknown[] } } | undefined} */ config) => {
+    /** @type {Record<string, unknown>[]} */
     const extra = [];
     if (!bindings?.has('source')) {
       extra.push({
@@ -93,7 +95,6 @@ export async function provisionBrowserOsFromHost(app, {
     domain,
     drive,
     image: chosenRoot,
-    osTopicSource,
     procs: 'procs',
     alsoBind,
     ...(exceptions ? { exceptions } : {}),
@@ -104,12 +105,12 @@ export async function provisionBrowserOsFromHost(app, {
     ...(sdkPkg ? [{ topic: osTopic, command: 'installPackage', input: { name: 'tendriller-sdk', ref: sdkPkg.ref } }] : []),
     { topic: osTopic, command: 'setPolicy', input: { writes: ['source', 'db', 'procs'] } },
   ];
-  const op = await app.submit({
+  const op = await app.submit(/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ ({
     domain,
     ...(sdkPkg ? { content: [sdkPkg.ref.slice('cas:sha256-'.length)] } : {}),
     operationId: `browser.os.init.${globalThis.crypto.randomUUID()}`,
     updates,
-  });
+  }));
   await op.materialized().catch(() => {});
   return { provisioned: true, topic: osTopic, domain, image: chosenRoot };
 }

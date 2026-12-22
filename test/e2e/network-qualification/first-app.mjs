@@ -239,7 +239,7 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
       settleQuiet = await waitForHostQuiet({ counters: transportCounters, signal });
     },
     // Name what a closed segment counted, from the final snapshot's activity ring (no extra read).
-    async requestsBetween(before, after, /** @type {{ startedAt?: any }} */ { startedAt } = {}) {
+    async requestsBetween(before, after, /** @type {{ startedAt?: string }} */ { startedAt } = {}) {
       return requestsInSegment(before, after, hostTraffic?.requestActivity, startedAt).items;
     },
     async cleanup() {
@@ -260,7 +260,8 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
     evidence(report);
     assert.equal(report.success, true, 'Requested network profile is unsupported in this browser');
     return report;
-  } catch (error) {
+  } catch (caught) {
+    const error = /** @type {Error & { networkReport?: object }} */ (caught);
     if (!error.networkReport) {
       timeline.record('startup', 'failure');
       error.networkReport = { version: 1, profile, success: false,

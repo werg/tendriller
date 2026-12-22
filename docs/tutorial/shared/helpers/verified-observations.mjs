@@ -12,14 +12,23 @@
 // the pinned sequence verifier for a proof). The page's log service,
 // the source's service and the host compute nothing on anyone's behalf (session/log-observations.mjs).
 
+/** @typedef {import('@tendriller/core/page-session').PageSession} PageSession */
+/** @typedef {NonNullable<PageSession['observations']>} PageObservations */
+/** A connection's state on this device (`session.observations.get`). @typedef {Awaited<ReturnType<PageObservations['get']>>} ObservationState */
+/** A page session serves its observations; one without has nothing here. */
+const observationsOf = (/** @type {PageSession} */ session) => /** @type {PageObservations} */ (session.observations);
+
 /** How this device verified a result: by proof, by replay, or members' attestations (which it checked, but did not re-run). */
-function verifiedBy(state) {
+function verifiedBy(/** @type {NonNullable<ObservationState>} */ state) {
   return state.evidence === 'page-proof' ? 'Verified by proof'
     : state.evidence === 'attested' ? `Attested by ${state.consent?.quorum ?? 'a quorum of'} member${state.consent?.quorum === 1 ? '' : 's'}`
       : state.evidence === 'replay' ? 'Verified by replay' : 'Verified';
 }
 
-/** The words for a connection's state. */
+/**
+ * The words for a connection's state.
+ * @param {ObservationState | null | undefined} state
+ */
 export function observationStatusLabel(state) {
   switch (state?.status) {
     case 'verified': return verifiedBy(state);
@@ -34,20 +43,23 @@ export function observationStatusLabel(state) {
 /**
  * Call `listener(state)` with a connection's state now and whenever this device's evidence
  * changes (a follower took a delivery, a packet was received). Returns `stop()`.
- * @param {any} session
- * @param {any} name
- * @param {any} listener
- * @param {{ onError?: (...args: any[]) => any }} [options]
+ * @param {PageSession} session
+ * @param {string} name
+ * @param {(state: ObservationState) => unknown} listener
+ * @param {{ onError?: (error: unknown) => unknown }} [options]
+ * @returns {() => void}
  */
 export function watchObservation(session, name, listener, { onError = () => {} } = {}) {
-  let stopped = false, running = null, again = false;
+  let stopped = false, again = false;
+  /** @type {Promise<void> | null} */
+  let running = null;
   const refresh = () => {
     if (stopped) return;
     if (running) { again = true; return; }
-    running = session.observations.get(name).then(state => { if (!stopped) listener(state); }, error => { if (!stopped) onError(error); })
+    running = observationsOf(session).get(name).then(state => { if (!stopped) listener(state); }, (/** @type {unknown} */ error) => { if (!stopped) onError(error); })
       .finally(() => { running = null; if (again) { again = false; refresh(); } });
   };
-  const stop = session.observations.onChange(refresh);
+  const stop = observationsOf(session).onChange(refresh);
   refresh();
   return () => { stopped = true; stop?.(); };
 }
@@ -57,15 +69,22 @@ export function watchObservation(session, name, listener, { onError = () => {} }
  * node; JSON by default), how many signed facts it covers, and a "Check again" button that polls
  * the source page now. Returns `stop()`.
  * @param {HTMLElement} element
- * @param {any} session
+ * @param {PageSession} session
  * @param {string} name
- * @param {{ render?: (value: any) => any, title?: string | null }} [options]
+ * @param {{ render?: (value: any) => unknown, title?: string | null }} [options] `any`: the exported query's own result.
+ * @returns {() => void}
  */
 export function mountObservation(element, session, name, { render = value => JSON.stringify(value), title = null } = {}) {
   const doc = element.ownerDocument ?? globalThis.document;
+  /**
+   * @template {keyof HTMLElementTagNameMap} K
+   * @param {K} tag
+   * @param {string} [className]
+   * @param {string} [text]
+   */
   const make = (tag, className, text) => { const node = doc.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
   element.classList?.add('tendril-observation');
-  const show = state => {
+  const show = (/** @type {NonNullable<ObservationState>} */ state) => {
     element.replaceChildren();
     element.dataset.status = state.status;
     if (title) element.append(make('strong', 'tendril-observation-title', title));
@@ -83,27 +102,32 @@ export function mountObservation(element, session, name, { render = value => JSO
     }
     const check = make('button', 'tendril-observation-check', 'Check again');
     check.type = 'button';
-    check.addEventListener('click', () => { check.disabled = true; void session.observations.follow(name).catch(() => {}).finally(() => { check.disabled = false; }); });
+    check.addEventListener('click', () => { check.disabled = true; void observationsOf(session).follow(name).catch(() => {}).finally(() => { check.disabled = false; }); });
     element.append(check);
   };
-  return watchObservation(session, name, show, { onError: error => { element.dataset.status = 'error'; element.textContent = error?.message ?? 'Unavailable'; } });
+  return watchObservation(session, name, state => show(/** @type {NonNullable<ObservationState>} */ (state)), { onError: error => { element.dataset.status = 'error'; element.textContent = /** @type {{ message?: string } | null | undefined} */ (error)?.message ?? 'Unavailable'; } });
 }
 
-/** A packet of export `name` as text (`chronolog-page-observation-packet/v1`), with its certificate id and result. */
+/**
+ * A packet of export `name` as text (`chronolog-page-observation-packet/v1`), with its certificate id and result.
+ * @param {PageSession} session
+ * @param {string} name
+ * @param {Parameters<PageObservations['share']>[1]} [options]
+ */
 export async function shareObservation(session, name, options = {}) {
-  return session.observations.share(name, options);
+  return observationsOf(session).share(name, options);
 }
 
 /**
  * Download export `name`'s packet as `<name>.observation.json` for anyone to verify. `evidence`
  * (`'replay'`, `'proof'` or `'attested'`) names the kind; by default the export's own (a proof for a
  * proved export).
- * @param {any} session
- * @param {any} name
- * @param {{ filename?: string, evidence?: any }} [options]
+ * @param {PageSession} session
+ * @param {string} name
+ * @param {{ filename?: string, evidence?: NonNullable<Parameters<PageObservations['share']>[1]>['evidence'] }} [options]
  */
 export async function downloadObservation(session, name, { filename = `${name}.observation.json`, evidence } = {}) {
-  const shared = await session.observations.share(name, evidence === undefined ? {} : { evidence });
+  const shared = await observationsOf(session).share(name, evidence === undefined ? {} : { evidence });
   const doc = globalThis.document;
   const url = URL.createObjectURL(new Blob([shared.packet], { type: 'application/json' }));
   try {
@@ -117,6 +141,7 @@ export async function downloadObservation(session, name, { filename = `${name}.o
 /**
  * The static outsider verifier on the Tendriller service (`<service>/verify/`). It runs in the
  * visitor's browser: nothing is sent to the service. `configuration.serviceOrigin` names the service.
+ * @param {string | { readonly serviceOrigin?: string } | null | undefined} configuration
  */
 export function verifierUrl(configuration) {
   const origin = typeof configuration === 'string' ? configuration : configuration?.serviceOrigin;

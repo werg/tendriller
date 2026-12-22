@@ -35,7 +35,7 @@ const traceFocus = page => page.evaluate(() => {
   addEventListener('focusin', event => note(`focus in ${name(event.target)}`), true);
   addEventListener('focusout', event => note(`focus out of ${name(event.target)} to ${name(event.relatedTarget)}`), true);
   new MutationObserver(records => {
-    for (const r of records) note(`${name(r.target)}: ${r.type === 'attributes' ? `${r.attributeName} is now ${/** @type {any} */ (r.target).getAttribute(r.attributeName)}` : `children +${r.addedNodes.length} -${r.removedNodes.length}`}`);
+    for (const r of records) note(`${name(r.target)}: ${r.type === 'attributes' ? `${r.attributeName} is now ${/** @type {Element} an attribute record's target */ (r.target).getAttribute(r.attributeName)}` : `children +${r.addedNodes.length} -${r.removedNodes.length}`}`);
   }).observe(document.getElementById('taskbar'), { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'style', 'inert'] });
   new MutationObserver(() => note(`VM scope is now ${document.documentElement.dataset.osMode}`))
     .observe(document.documentElement, { attributes: true, attributeFilter: ['data-os-mode'] });
@@ -56,7 +56,7 @@ export async function checkA11y(a) {
   // Skip links come first: Tab from the top of the page (a blur alone keeps Chrome's
   // sequential-focus starting point where focus was, e.g. on the button Welcome returned it to)
   await a.evaluate(() => {
-    (/** @type {any} */ (document.activeElement))?.blur();
+    (/** @type {HTMLElement} */ (document.activeElement))?.blur();
     document.body.tabIndex = -1;
     document.body.focus();
     document.body.removeAttribute('tabindex');

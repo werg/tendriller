@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServerlessHostAdapter} from '../../contract/serverless.mjs';
 import {handleFor} from './serverless-fixtures.mjs';
+import { fake } from './helpers/fake.mjs';
 const id='c'.repeat(64),storage={get:async()=>null,put:async()=>{}};
 const base={applicationId:id,storage,withLock:(_id,work)=>work(),authorize:()=>true,retainTask:()=>{},openSession:async()=>({session:{}})};
 const request=(path,body)=>new Request(`https://host.test/v1/apps/${id}/${path}`,body===undefined?{}:{method:'POST',body:JSON.stringify(body)});
@@ -16,7 +17,7 @@ test('missing input is rejected for the entire batch before any owner opens',asy
 
 test('canonical 512-code-unit Unicode and scoped operation IDs pass unchanged through command and inspect',async()=>{
   let seen;
-  const adapter=createServerlessHostAdapter({...base,openSession:async()=>/** @type {any} */ (({session:{
+  const adapter=createServerlessHostAdapter({...base,openSession:async()=>fake(({session:{
     async command(_name,input,{operationId}){assert.equal(input,null);seen=operationId;return handleFor(id,operationId);},
     operations:{get:async operationId=>{assert.equal(operationId,seen);return handleFor(id,operationId);}},
   }}))});
@@ -32,7 +33,7 @@ test('canonical 512-code-unit Unicode and scoped operation IDs pass unchanged th
 });
 
 test('a command result without an inspectable operation handle is an invalid session, never success',async()=>{
-  const adapter=createServerlessHostAdapter({...base,openSession:async()=>/** @type {any} */ (({session:{
+  const adapter=createServerlessHostAdapter({...base,openSession:async()=>fake(({session:{
     command:async()=>({materialized:async()=>({outcome:'accepted'})}),
     operations:{get:async()=>({outcome:'rejected'})},
   }}))});
@@ -43,10 +44,10 @@ test('a command result without an inspectable operation handle is an invalid ses
 });
 
 test('retainer is required, registered before owner work, and holds physical cleanup after the response deadline',async()=>{
-  assert.throws(()=>createServerlessHostAdapter(/** @type {any} */ ({...base,retainTask:undefined})),{code:'SERVERLESS_TASK_RETENTION_REQUIRED'});
+  assert.throws(()=>createServerlessHostAdapter(fake({...base,retainTask:undefined})),{code:'SERVERLESS_TASK_RETENTION_REQUIRED'});
   let finish,retained,retainedDone=false,closed=false;
   const applied=new Promise(resolve=>finish=resolve);
-  const adapter=createServerlessHostAdapter({...base,timeoutMs:20,retainTask:task=>{retained=task;task.then(()=>retainedDone=true);},openSession:/** @type {any} */ (async()=>{
+  const adapter=createServerlessHostAdapter({...base,timeoutMs:20,retainTask:task=>{retained=task;task.then(()=>retainedDone=true);},openSession:fake(async()=>{
     assert.ok(retained);return{session:{command:async(_name,_input,{operationId})=>handleFor(id,operationId,{materialized:()=>applied})},close:async()=>{closed=true;}};
   })});
   const response=await adapter.handleRequest(request('commands',{command:'add',operationId:'original',input:null,wait:'materialized'}));
@@ -57,7 +58,7 @@ test('retainer is required, registered before owner work, and holds physical cle
 
 test('retention registration failure prevents owner work',async()=>{
   let opens=0;
-  const adapter=createServerlessHostAdapter({...base,retainTask:()=>{throw Error('context ended');},openSession:/** @type {any} */ (async()=>{opens++;})});
+  const adapter=createServerlessHostAdapter({...base,retainTask:()=>{throw Error('context ended');},openSession:async()=>{opens++;throw Error('must not open');}});
   const response=await adapter.handleRequest(request('commands',{command:'add',operationId:'original',input:null}));
   assert.equal(response.status,500);assert.equal((await response.json()).error.code,'SERVERLESS_TASK_RETENTION_FAILED');assert.equal(opens,0);
 });

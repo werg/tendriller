@@ -33,6 +33,25 @@ const CHECKS = [
 ];
 const PHASES = { ready: 'Ready', opening: 'Opening', unknown: 'Starting', closed: 'Closed' };
 
+/**
+ * What the panel shows and publishes.
+ * @typedef {object} DiagnosticsState
+ * @property {number} schemaVersion
+ * @property {string} updatedAt
+ * @property {{ webWorkers: boolean, sharedWorker: boolean, webAssembly: boolean, webLocks: boolean, webCrypto: boolean, opfs: boolean, indexedDb: boolean, storageBackend: string, storagePersisted: boolean | 'unknown', storagePersistence?: string }} capabilities
+ * @property {string} localOwnerStatus
+ * @property {{ https: string, relayWebSocket: string, directWebRtc: string }} transportReachability
+ * @property {{ phase: string, canAuthor: boolean, connectedPeers: number }} sessionStatus
+ * @property {string | null} lastStoredOperationId
+ * @property {string} availabilityNotice
+ */
+/** @typedef {{ localOwnerStatus?: string, storageBackend?: string, lastStoredOperationId?: string | null, sessionStatus?: Partial<DiagnosticsState['sessionStatus']>, transportReachability?: Partial<DiagnosticsState['transportReachability']> }} DiagnosticsPatch */
+
+/**
+ * @param {Element | null | undefined} container Without one the JSON is published and no panel shown.
+ * @param {{ appName?: string }} [options]
+ * @returns {Readonly<{ update: (patch?: DiagnosticsPatch) => void, snapshot: () => DiagnosticsState, close: () => void }>}
+ */
 export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } = {}) {
   let script = /** @type {HTMLScriptElement | null} */ (document.getElementById('tendriller-diagnostics'));
   if (!script) {
@@ -43,9 +62,11 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
   }
   useStyle('dg-style', STYLE);
   /**
-   * @param {any} tag
-   * @param {{ dataset?: any, ariaLabel?: any, [key: string]: any }} [options]
-   * @param {...any} children
+   * @template {keyof HTMLElementTagNameMap} K
+   * @param {K} tag
+   * @param {{ dataset?: Record<string, string>, ariaLabel?: string, [key: string]: unknown }} [options]
+   * @param {...(Node | string | null | undefined)} children
+   * @returns {HTMLElementTagNameMap[K]}
    */
   const h = (tag, { dataset, ariaLabel, ...props } = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); Object.assign(n.dataset, dataset ?? {}); if (ariaLabel) n.setAttribute('aria-label', ariaLabel); n.append(...children.filter(c => c != null)); return n; };
 
@@ -67,6 +88,7 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
     h('details', {}, h('summary', { textContent: `Technical details (${appName})` }), pre));
   if (container) container.appendChild(panel);
 
+  /** @type {DiagnosticsState} */
   const state = {
     schemaVersion: 1,
     updatedAt: new Date().toISOString(),
@@ -88,20 +110,20 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
     availabilityNotice: 'A closed or suspended browser tab cannot accept remote commands until reopened or handed off.',
   };
 
-  const row = (ok, title, detail) => h('li', { dataset: { ok: String(ok) } }, h('span', { className: 'mark', textContent: ok === true ? '✓' : ok === false ? '✕' : ok === 'warn' ? '!' : '…' }), h('span', {}, title, detail ? h('small', { textContent: ` · ${detail}` }) : null));
+  const row = (/** @type {boolean | 'warn' | 'unknown'} */ ok, /** @type {string} */ title, /** @type {string | null} */ detail = null) => h('li', { dataset: { ok: String(ok) } }, h('span', { className: 'mark', textContent: ok === true ? '✓' : ok === false ? '✕' : ok === 'warn' ? '!' : '…' }), h('span', {}, title, detail ? h('small', { textContent: ` · ${detail}` }) : null));
   function render() {
     state.updatedAt = new Date().toISOString();
     const serialized = JSON.stringify(state, null, 2);
-    script.textContent = serialized;
+    /** @type {HTMLScriptElement} */ (script).textContent = serialized;
     pre.textContent = serialized;
     const caps = state.capabilities, s = state.sessionStatus;
     deviceList.replaceChildren(...CHECKS.map(([key, title, hint]) => {
-      const value = caps[key];
+      const value = caps[/** @type {keyof typeof caps} */ (key)];
       return row(value === 'unknown' ? 'unknown' : value ? true : key === 'storagePersisted' ? 'warn' : false, title, value === false && key === 'storagePersisted' ? hint : null);
     }));
-    const missing = CHECKS.filter(([key]) => key !== 'storagePersisted' && caps[key] === false);
+    const missing = CHECKS.filter(([key]) => key !== 'storagePersisted' && caps[/** @type {keyof typeof caps} */ (key)] === false);
     connectionList.replaceChildren(
-      row(s.phase === 'ready' ? true : s.phase === 'unknown' ? 'unknown' : false, `Local copy: ${PHASES[s.phase] ?? s.phase}`, state.localOwnerStatus !== 'unknown' ? `owner ${state.localOwnerStatus}` : null),
+      row(s.phase === 'ready' ? true : s.phase === 'unknown' ? 'unknown' : false, `Local copy: ${PHASES[/** @type {keyof typeof PHASES} */ (s.phase)] ?? s.phase}`, state.localOwnerStatus !== 'unknown' ? `owner ${state.localOwnerStatus}` : null),
       row(Boolean(s.canAuthor), s.canAuthor ? 'This device can make changes' : 'This device can’t make changes yet'),
       row(s.connectedPeers > 0 ? true : 'unknown', s.connectedPeers > 0 ? `Connected to ${s.connectedPeers} other ${s.connectedPeers === 1 ? 'device' : 'devices'}` : 'No other device linked directly right now', s.connectedPeers > 0 ? null : 'changes still sync through the host'),
       ...(state.lastStoredOperationId ? [row(true, 'Last saved change', String(state.lastStoredOperationId).slice(0, 8) + '…')] : []));
@@ -133,7 +155,7 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
   render();
 
   return Object.freeze({
-    update(patch = {}) {
+    update(/** @type {DiagnosticsPatch} */ patch = {}) {
       if (patch.localOwnerStatus !== undefined) state.localOwnerStatus = patch.localOwnerStatus;
       if (patch.storageBackend !== undefined) state.capabilities.storageBackend = patch.storageBackend;
       if (patch.lastStoredOperationId !== undefined) state.lastStoredOperationId = patch.lastStoredOperationId;
@@ -151,13 +173,14 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
  * does not flush storage or create a checkpoint. Browsers need not await promises
  * during eviction. Durable intent must already be saved before sending commands.
  * Once this page's local data is removed (`tendril.local.closed`), it never flushes again.
- * @param {any} onFlush
- * @param {{ onError?: (...args: any[]) => any, runtime?: any }} [options]
+ * @param {() => unknown} onFlush
+ * @param {{ onError?: (error: unknown) => unknown, runtime?: Window['tendril'] | null }} [options]
+ * @returns {() => void} Stops listening.
  */
-export function registerLifecycleFlush(onFlush, { onError = () => {}, runtime = globalThis.tendril } = {}) {
+export function registerLifecycleFlush(onFlush, { onError = () => {}, runtime = /** @type {{ tendril?: Window['tendril'] }} */ (/** @type {unknown} */ (globalThis)).tendril } = {}) {
   if (typeof onFlush !== 'function') throw TypeError('Provide a lifecycle flush callback.');
   // Observe asynchronous failures too, including a rejecting error reporter.
-  const failed = error => { try { Promise.resolve(onError(error)).catch(() => {}); } catch {} };
+  const failed = (/** @type {unknown} */ error) => { try { Promise.resolve(onError(error)).catch(() => {}); } catch {} };
   const flush = () => { if (localDataClosed(runtime)) return; try { Promise.resolve(onFlush()).catch(failed); } catch (error) { failed(error); } };
   const onVisibility = () => { if (document.visibilityState === 'hidden') flush(); };
   document.addEventListener('visibilitychange', onVisibility);

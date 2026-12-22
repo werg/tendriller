@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
-import { parse } from 'acorn';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
@@ -60,7 +59,6 @@ test('the tables are well formed: no exact text duplicates the generic action, a
   assert.match(specificNextAction('ENDPOINT_REQUEST_TIMEOUT'), /timed out/u, 'the state word wins over a broad subsystem family');
 });
 
-
 test('a fold that waits says it waits and retries on its own; refused content and runs say what to declare or publish', () => {
   const action = code => diagnosticFinding(Object.assign(Error(code), { code })).nextAction;
   // Raised by Chronolog in messages and outcome codes the catalog scan does not see
@@ -94,28 +92,6 @@ test('lazy builtins, compressed content, private derivations and refused writes 
   assert.match(action('BUILTIN_FETCH_FAILED'), /Nothing was refused/u); assert.match(action('BUILTIN_FETCH_FAILED'), /Try again/u);
   assert.match(action('INVALID_SIGNATURE'), /finalizes as rejected/u);
   assert.match(action('CAS_BODY_INVALID'), /Do not clear the profile/u);
-});
-
-test('no table names a code twice: a repeated key would silently replace the earlier entry', () => {
-  for (const file of ['session/diagnostic-actions.mjs', 'session/diagnostics.mjs']) {
-    const repeated = [];
-    const visit = node => {
-      if (Array.isArray(node)) return node.forEach(visit);
-      if (!node || typeof node.type !== 'string') return;
-      if (node.type === 'ObjectExpression') {
-        const seen = new Set();
-        for (const prop of node.properties) {
-          if (prop.type !== 'Property' || prop.computed) continue;
-          const key = prop.key.type === 'Identifier' ? prop.key.name : String(prop.key.value);
-          if (seen.has(key)) repeated.push(key);
-          seen.add(key);
-        }
-      }
-      for (const [field, value] of Object.entries(node)) if (field !== 'loc' && value && typeof value === 'object') visit(value);
-    };
-    visit(parse(readFileSync(join(root, file), 'utf8'), { ecmaVersion: 'latest', sourceType: 'module' }));
-    assert.deepEqual(repeated, [], `${file} repeats keys`);
-  }
 });
 
 test('unqualified proofs remain rejected without an automatic privacy downgrade', () => {

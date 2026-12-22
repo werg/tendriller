@@ -2,6 +2,7 @@
 // and keyed capability (`page_url`) page URLs across CLI commands.
 export const PUBLIC_ACCESS_MODES = Object.freeze(['read', 'write', 'write-anonymous']);
 
+/** @param {unknown} access @returns {access is string} */
 export function isPublicAccess(access) {
   return typeof access === 'string' && PUBLIC_ACCESS_MODES.includes(access);
 }
@@ -10,6 +11,7 @@ export function isPublicAccess(access) {
  * Clean origin URL (`https://<host>/`) without any `/s/<key>/` capability segment.
  * Prefers an explicit `bare_url` returned by the host, falling back to the origin of `page_url`.
  */
+/** @param {{ bare_url?: unknown, page_url?: unknown } | null | undefined} page */
 export function bareUrlForPage(page) {
   if (typeof page?.bare_url === 'string' && page.bare_url.trim()) return page.bare_url.trim();
   const raw = typeof page?.page_url === 'string' ? page.page_url.trim() : '';
@@ -26,7 +28,7 @@ export function bareUrlForPage(page) {
 /**
  * Clear URL sharing guidance for public pages (`read`, `write`, `write-anonymous`),
  * distinguishing `bare_url`, `open_url`, and keyed `page_url`.
- * @param {{ access?: any, bareUrl?: any, hasOpenUrl?: boolean }} [options]
+ * @param {{ access?: unknown, bareUrl?: string | null, hasOpenUrl?: boolean }} [options]
  */
 export function publicUrlGuidance({ access, bareUrl, hasOpenUrl = true } = {}) {
   const mode = isPublicAccess(access) ? access : 'public';

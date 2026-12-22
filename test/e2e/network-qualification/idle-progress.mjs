@@ -5,7 +5,7 @@ import { writeFile, rename, chmod } from 'node:fs/promises';
 // Node timers can return before a fractional monotonic deadline. Re-arm only
 // for the remaining time; neither an early wake nor a UTC clock adjustment can
 // shorten the idle measurement. The injected clock/wait are local unit seams.
-/** @param {number} deadline @param {{ signal?: AbortSignal, now?: () => number, wait?: (ms: number, signal?: AbortSignal) => Promise<any> }} [options] */
+/** @param {number} deadline @param {{ signal?: AbortSignal, now?: () => number, wait?: (ms: number, signal?: AbortSignal) => unknown }} [options] */
 export async function waitForIdleDeadline(deadline, { signal,
   now = () => performance.now(), wait = (ms, signal) => sleep(ms, undefined, { signal }) } = {}) {
   for (;;) {
@@ -17,7 +17,9 @@ export async function waitForIdleDeadline(deadline, { signal,
 }
 
 // Progress is local observer liveness, never an application/network probe.
-/** @param {number} durationMs @param {{ signal?: AbortSignal, onProgress?: (value: any) => any, intervalMs?: number }} [options] */
+/** What an open observation reports while it waits.
+ * @typedef {{ state: string, at: string, idleStartedAt: string, idlePlannedEndAt: string, requestedMs: number, elapsedMs: number, counterCoverage: string, modelTurns: null, [detail: string]: unknown }} IdleProgress */
+/** @param {number} durationMs @param {{ signal?: AbortSignal, onProgress?: (value: IdleProgress) => unknown, intervalMs?: number }} [options] */
 export async function observeIdleDuration(durationMs, { signal, onProgress, intervalMs = 60_000 } = {}) {
   signal?.throwIfAborted();
   const monotonicStarted = performance.now();
@@ -25,7 +27,7 @@ export async function observeIdleDuration(durationMs, { signal, onProgress, inte
   const started = Date.now();
   const idleStartedAt = new Date(started).toISOString();
   const idlePlannedEndAt = new Date(started + durationMs).toISOString();
-  let queue = Promise.resolve();
+  let queue = /** @type {Promise<unknown>} */ (Promise.resolve());
   let writeFailure;
   const publish = () => {
     const value = { state: 'idle-observation-open', at: new Date().toISOString(),

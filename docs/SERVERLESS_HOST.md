@@ -71,9 +71,8 @@ the original signed proposal.
 
 | `wait` | Meaning |
 | --- | --- |
-| `stored` (default) | `session.command` resolved, so the exact signed intent is durable in the owned store. No network, materialization or retention wait. |
+| `stored` (default) | `session.command` resolved, so the exact signed intent is durable in the owned store. No network or materialization wait. |
 | `materialized` | The current accepted or rejected outcome exists at a revision. It remains revisable by earlier operations. |
-| `retained` | Authenticated peer retention evidence exists. A page log session has no peer retention: its `retained()` resolves at once with an empty list. |
 | `finalized` | The session reports the operation final: an anchor statement from the log's settlement signers covers it. Use only for a genuine transaction; this wait can take as long as the signers do. |
 
 Unknown values are rejected with no aliases.
@@ -84,7 +83,7 @@ reply was not observed) or `stored`. `operation` is an explicit plain-data
 projection of the session's operation inspection: `applicationId`, `author`,
 `authorTimestampMs`, `opId`, `operationId`, `stored`, `pending`,
 `materialized` (`outcome`, `rejectionCode`, `failingStatementIndex` and the revision's
-`digest`, `stateRoot` and `evidence`, the digest of what each domain's state rests on), `retained` (`peer`, `storageId`), `finalized` and `excluded`. The
+`digest`, `stateRoot` and `evidence`, the digest of what each domain's state rests on), `finalized` and `excluded`. The
 session, its operation handle, private owner state and signed evidence bytes are
 never serialized.
 

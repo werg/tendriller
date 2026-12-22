@@ -18,7 +18,7 @@
 // idle after that, or at once on intent (the scene's own button, whose click still waits for it).
 // Pure: no DOM.
 
-const defaultIdle = run => {
+const defaultIdle = (/** @type {() => void} */ run) => {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 4_000 });
   else setTimeout(run, 1_000);
 };
@@ -26,13 +26,15 @@ const defaultIdle = run => {
 /**
  * A warmer for one scene: `{ whenIdle(), now(), settled(), state }`. `state` is `cold`,
  * `scheduled` (waiting for idle), `warming` or `done` (warmed, or failed and not retried).
- * @param {{ warm?: any, ready?: (...args: any[]) => any, savesData?: (...args: any[]) => any, isHidden?: (...args: any[]) => any, idle?: any, waitMs?: number, quietMs?: number, clock?: (...args: any[]) => any, later?: (...args: any[]) => any, onError?: (...args: any[]) => any }} options
+ * @param {{ warm: (signal: AbortSignal) => unknown, ready?: () => unknown, savesData?: () => unknown, isHidden?: () => unknown, idle?: (run: () => void) => void, waitMs?: number, quietMs?: number, clock?: () => number, later?: (run: () => void, ms: number) => unknown, onError?: (error: unknown) => unknown }} options
  */
 export function createSceneWarm({ warm, ready = () => true, savesData = () => false, isHidden = () => false,
   idle = defaultIdle, waitMs = 15_000, quietMs = 10_000, clock = () => performance.now(), later = (run, ms) => setTimeout(run, ms),
   onError = error => console.warn('Warming the scene', error) }) {
   let state = 'cold';
+  /** @type {Promise<unknown> | null} */
   let inFlight = null;
+  /** @type {AbortController | null} */
   let controller = null;
   let quietUntil = -Infinity;
   let clicked = false;
@@ -88,6 +90,7 @@ export function createSceneWarm({ warm, ready = () => true, savesData = () => fa
         state = 'done';
         return Promise.resolve();
       }
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
       let timer;
       return Promise.race([inFlight, new Promise(resolve => { timer = setTimeout(resolve, waitMs); })])
         .finally(() => clearTimeout(timer));

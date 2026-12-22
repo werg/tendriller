@@ -30,26 +30,51 @@ import { addWindowCommand } from './window-menu.mjs';
 // The match is the log's facts: a viewer joins from the newest snapshot and the tape since, the
 // timeline rebuilds any sealed moment, and "Take over from here" forks the match at that moment.
 
+/** @typedef {import('./sim-lobby.mjs').InputFields} InputFields */
+/** @typedef {[field: string, scale: number, negative: string[], positive: string[], negativeLabel?: string | null, positiveLabel?: string | null]} KeyBinding */
+/** @typedef {{ stick: [string, string], buttons: [field: string, sign: number, label: string, title: string][], dead?: number }} TouchLayout */
+/** A simulation's catalog entry (simulation-catalog.mjs) with its title. @typedef {import('./gui-catalog.mjs').CatalogApp & import('@tendriller/kit/helpers/simulation-runtime').SimulationSpec & { engine: string, dataKey: string, fields: InputFields, keys?: KeyBinding[], touch?: TouchLayout, pointer?: string, help?: string, lobby?: boolean, inputModel?: string, licenses?: string, source?: string, sound?: boolean, intro?: string, hud?: [field: string, label: string][], snapshotSeconds?: number, digest?: string }} SimApp */
+/** @typedef {import('./sim-tape.mjs').Sim} Sim */
+/** @typedef {import('./sim-tape.mjs').SimWindow} SimWindow */
+/** @typedef {import('./sim-tape.mjs').Segment} Segment */
+/** @typedef {import('./sim-tape.mjs').SimSnapshot} SimSnapshot */
+/** @typedef {import('./sim-recording.mjs').BoundaryDigest} BoundaryDigest */
+/** @typedef {import('./sim/simulation-worker.mjs').WorkerCall} WorkerCall */
+/** @typedef {import('./sim/simulation-worker.mjs').WorkerCalls} WorkerCalls */
+/** @typedef {import('./sim/simulation-worker.mjs').WorkerFrame} WorkerFrame */
+/** @typedef {{ stick: number[], held: [field: string, sign: number][] }} TouchState */
+/** Where a snapshot-or-origin replay starts. @typedef {{ snap: SimSnapshot | null, from: number, tick: number }} Base */
+/** @typedef {{ sealed: number, segments: readonly Segment[] }} DurableFold */
+/** @typedef {{ sample: () => number[], clear: () => void, setTouch: (state: TouchState) => void, close: () => void }} KeyControls */
+/** @typedef {{ readonly tool: string, readonly facing: number, action: (name: string, x?: number) => void, sample: () => number[], close: () => void, clear?: undefined }} LifeControls */
+/** @typedef {(def: { id: string, keys: string[], label: string, run: (event: KeyboardEvent) => unknown }) => unknown} RegisterKey */
+/** @typedef {{ x: number, y: number } | null} Cell */
+/** A caught value, read as an error. @typedef {{ message?: string, code?: string } | null | undefined} Caught */
+
 const { tapeText, indexText, ...ledgerView } = simulationLedger({}, null);
 const LIFE_TOOLS = [['draw', 'Draw'], ['erase', 'Erase'], ['glider', 'Glider'], ['gun', 'Glider gun'], ['pulsar', 'Pulsar'],
   ['soup', 'Soup']];
+/** @type {Record<string, number>} */
 const LIFE_OPS = { draw: 1, erase: 2, glider: 3, pulsar: 4, pause: 5, resume: 6, step: 7, clear: 8, soup: 9, speed: 10, gun: 11 };
 // Life's rarely used board actions (Clear, Speed), behind the window's ⋯ (More options)
 const LIFE_BOARD_OPTIONS = `<label>Speed <select data-sim="speed" aria-label="Speed"><option value="1">Fast</option>
   <option value="2" selected>Normal</option><option value="4">Slow</option><option value="8">Very slow</option></select></label>
   <button data-sim="clear" title="Remove every cell">Clear board</button>`;
 // What a Life tool does, for its button's title (the drawing hints the controls strip shows for other games)
+/** @type {Record<string, string | undefined>} */
 const LIFE_TOOL_TITLES = { draw: 'Drag on the board to draw · right-drag erases', erase: 'Drag on the board to erase',
   glider: 'Click to place a glider · R turns it', gun: 'Click to place a glider gun · R turns it', pulsar: 'Click to place a pulsar',
   soup: 'Click to scatter random cells' };
 
+/** @returns {{ call: WorkerCall, close: () => void }} */
 function engineWorker() {
   /** @type {Worker | null} */
   let worker = null;
   let closed = false;
+  /** @type {Map<number, { resolve: (value: any) => void, reject: (error: Error) => void }>} each op answers its own shape */
   const calls = new Map();
   let next = 0;
-  const failAll = error => { for (const call of calls.values()) call.reject(error); calls.clear(); };
+  const failAll = (/** @type {Error} */ error) => { for (const call of calls.values()) call.reject(error); calls.clear(); };
   const started = releaseWorkerUrl('./sim/simulation-worker.mjs', import.meta.url).then(url => {
     if (closed) return;
     worker = new Worker(url, { type: 'module' });
@@ -62,7 +87,7 @@ function engineWorker() {
     worker.onerror = e => failAll(Error(e.message || 'Simulation worker stopped'));
   });
   return {
-    call: (op, args = {}, transfer = []) => new Promise((resolve, reject) => {
+    call: (/** @type {string} */ op, /** @type {object} */ args = {}, /** @type {Transferable[]} */ transfer = []) => new Promise((resolve, reject) => {
       const id = ++next;
       calls.set(id, { resolve, reject });
       started.then(() => worker?.postMessage({ id, op, ...args }, transfer)).catch(reject);
@@ -71,13 +96,13 @@ function engineWorker() {
   };
 }
 
-function paint(canvas, frame) {
+function paint(/** @type {HTMLCanvasElement} */ canvas, /** @type {WorkerFrame | null | undefined} */ frame) {
   if (!frame) return;
   if (canvas.width !== frame.width || canvas.height !== frame.height) {
     canvas.width = frame.width;
     canvas.height = frame.height;
   }
-  canvas.getContext('2d', { alpha: false }).putImageData(new ImageData(frame.rgba, frame.width, frame.height), 0, 0);
+  /** @type {CanvasRenderingContext2D} only ever a 2d canvas */ (canvas.getContext('2d', { alpha: false })).putImageData(new ImageData(frame.rgba, frame.width, frame.height), 0, 0);
 }
 
 // Held keys: opposite directions cancel; sampled once per tick, never on DOM key repeat. On-screen
@@ -85,13 +110,15 @@ function paint(canvas, frame) {
 // registered with the Desktop's shortcuts (desktop-keys.mjs) for the focused view, so its help
 // lists them; a key's repeats and its release still reach the view itself.
 /**
- * @param {any} canvas
- * @param {any} app
- * @param {any} register
- * @param {(...args: any[]) => any} [resetTouch]
+ * @param {HTMLCanvasElement} canvas
+ * @param {SimApp} app
+ * @param {RegisterKey} register
+ * @param {() => unknown} [resetTouch]
+ * @returns {KeyControls}
  */
 export function keyControls(canvas, app, register, resetTouch = () => {}) {
   const pressed = sampledKeys();
+  /** @type {TouchState} */
   let touch = { stick: [0, 0], held: [] };
   const keys = new Set((app.keys ?? []).flatMap(([, , a, b]) => [...a, ...b]));
   const index = new Map(app.fields.map(([name], i) => [name, i]));
@@ -100,7 +127,7 @@ export function keyControls(canvas, app, register, resetTouch = () => {}) {
     touch = { stick: [0, 0], held: [] };
     resetTouch();
   };
-  const down = e => {
+  const down = (/** @type {KeyboardEvent} */ e) => {
     // Don't carry spectator taps into a later seat or steal browser shortcuts.
     if (canvas.dataset.input !== 'on' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || !keys.has(e.code)) return;
     e.preventDefault();
@@ -108,7 +135,7 @@ export function keyControls(canvas, app, register, resetTouch = () => {}) {
   };
   canvas.onkeydown = down;
   for (const [field, , negative, positive, negativeLabel, positiveLabel] of app.keys ?? []) {
-    for (const [codes, label, side] of [[negative, negativeLabel, 'minus'], [positive, positiveLabel, 'plus']]) {
+    for (const [codes, label, side] of /** @type {const} */ ([[negative, negativeLabel, 'minus'], [positive, positiveLabel, 'plus']])) {
       if (codes.length) register({ id: field + '.' + side, keys: codes, label: label ?? field, run: down });
     }
   }
@@ -120,14 +147,14 @@ export function keyControls(canvas, app, register, resetTouch = () => {}) {
     sample() {
       const vector = app.fields.map(() => 0);
       for (const [field, scale, negative, positive] of app.keys ?? [])
-        vector[index.get(field)] = scale * (Number(positive.some(k => pressed.has(k))) - Number(negative.some(k => pressed.has(k))));
+        vector[/** @type {number} every key binds a field of the app */ (index.get(field))] = scale * (Number(positive.some(k => pressed.has(k))) - Number(negative.some(k => pressed.has(k))));
       pressed.sampled();
       if (!app.touch) return vector;
       const extra = touchVector(app.fields, app.touch, touch);
       return vector.map((v, i) => Math.max(app.fields[i][1], Math.min(app.fields[i][2], v + extra[i])));
     },
     clear,
-    setTouch(state) { if (canvas.dataset.input === 'on') touch = state; },
+    setTouch(/** @type {TouchState} */ state) { if (canvas.dataset.input === 'on') touch = state; },
     close() {
       clear();
       canvas.onkeydown = canvas.onkeyup = canvas.onblur = null;
@@ -140,26 +167,30 @@ export function keyControls(canvas, app, register, resetTouch = () => {}) {
 // Life: strokes become one line op per tick; stamps and board actions queue one op per tick. A
 // stamp lands centred on the pointer, turned as its preview shows (R or Turn changes it).
 /**
- * @param {any} canvas
- * @param {any} app
- * @param {any} tools
- * @param {any} onTool
- * @param {(...args: any[]) => any} [onHover]
- * @param {(...args: any[]) => any} [register]
- * @param {(...args: any[]) => any} [aliveAt]
+ * @param {HTMLCanvasElement} canvas
+ * @param {SimApp} app
+ * @param {HTMLElement} tools
+ * @param {(name: string) => unknown} onTool
+ * @param {(at: number[] | null) => unknown} [onHover]
+ * @param {RegisterKey} [register]
+ * @param {(x: number, y: number) => boolean | undefined} [aliveAt]
+ * @returns {LifeControls}
  */
 function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register = () => {}, aliveAt = () => undefined) {
   const [width, height] = [app.fields[1][2] + 1, app.fields[2][2] + 1];
+  /** @type {number[][]} */
   const queue = [];
-  let tool = 'draw', stroke = null, facing = 0, hover = null;
-  const cell = e => {
+  let tool = 'draw', facing = 0;
+  let stroke = /** @type {{ op: number, from: number[], to: number[], pending: boolean, ended?: boolean } | null} */ (null);
+  let hover = /** @type {number[] | null} */ (null);
+  const cell = (/** @type {MouseEvent} */ e) => {
     // The board is letterboxed inside the element (object-fit: contain)
     const box = canvas.getBoundingClientRect(), scale = Math.min(box.width / width, box.height / height);
     const left = box.left + (box.width - width * scale) / 2, top = box.top + (box.height - height * scale) / 2;
     return [Math.min(width - 1, Math.max(0, Math.floor((e.clientX - left) / scale))),
       Math.min(height - 1, Math.max(0, Math.floor((e.clientY - top) / scale)))];
   };
-  const hovered = at => { hover = at; onHover(at); };
+  const hovered = (/** @type {number[] | null} */ at) => { hover = at; onHover(at); };
   const turn = () => {
     if (!LIFE_STAMPS[tool]?.turns) return;
     facing = (facing + 1) & 3;
@@ -188,7 +219,7 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
   register({ id: 'turn', keys: ['R'], label: 'Turn the glider or the gun', run: turn });
   // A keyboard cursor, the same one the pointer moves: arrows move it (Shift: 8 cells), wrapping
   // like the board; Space or Enter flips the cell under it, or stamps the chosen pattern there
-  const moveCursor = (dx, dy) => {
+  const moveCursor = (/** @type {number} */ dx, /** @type {number} */ dy) => {
     const [x, y] = hover ?? [width >> 1, height >> 1];
     hovered(hover ? [(x + dx + width) % width, (y + dy + height) % height] : [x, y]);
   };
@@ -224,7 +255,7 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
   return {
     get tool() { return tool; },
     get facing() { return facing; },
-    action(name, x = 0) { if (queue.length < 32) queue.push([LIFE_OPS[name], x, 0, 0, 0]); },
+    action(/** @type {string} */ name, x = 0) { if (queue.length < 32) queue.push([LIFE_OPS[name], x, 0, 0, 0]); },
     sample() {
       if (stroke?.pending) {
         const op = [stroke.op, ...stroke.from, ...stroke.to];
@@ -240,11 +271,11 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
   };
 }
 
-function escapeHtml(text) {
+function escapeHtml(/** @type {unknown} */ text) {
   return String(text ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-function controlsHintHtml(app) {
+function controlsHintHtml(/** @type {SimApp} */ app) {
   if (app.pointer === 'life') {
     return '<kbd>Drag</kbd> Draw · <kbd>Right-drag</kbd> Erase · <kbd>R</kbd> Rotate stamp';
   }
@@ -258,6 +289,23 @@ function controlsHintHtml(app) {
   return '<kbd>W A S D</kbd> Move · <kbd>← →</kbd> Turn · <kbd>Space</kbd> Use · <kbd>F</kbd> Fire';
 }
 
+/**
+ * The shared match of simulation window `win`, in `body`.
+ * @param {HTMLElement} body
+ * @param {object} options
+ * @param {SimApp} options.app
+ * @param {SimWindow} options.win
+ * @param {ReturnType<typeof import('@tendriller/core/os-bridge').createOsBridge>} options.os
+ * @param {import('@tendriller/core/browser-owner').BrowserPageSession} options.session
+ * @param {string} options.tabId
+ * @param {() => boolean} options.canWrite
+ * @param {(claim: { id: string, client: string, join: boolean, slot?: number, epoch?: number }) => unknown} options.setSeat
+ * @param {(tick: number) => unknown} options.fork take the match over in a new window
+ * @param {((origin: Awaited<ReturnType<typeof import('./sim-tape.mjs').adoptRecording>>) => unknown) | null} [options.adopt]
+ * @param {(id: string) => import('./desktop-store.mjs').DesktopWindow | null | undefined} [options.windowOf]
+ * @param {boolean} [options.visible]
+ * @param {string | null} [options.contentVisibility]
+ */
 export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, adopt = null, windowOf = _id => null, visible = true, contentVisibility = null }) {
   const profile = simulationProfile(app);
   const S = profile.segment;
@@ -310,10 +358,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     <ol class="sim-feed" aria-label="Who did what" aria-live="polite" hidden></ol>
     <div class="sim-help" hidden><span></span><a target="_blank" rel="noopener" hidden>Credits</a><button data-sim="source" hidden>Engine source</button></div>`;
   body.replaceChildren(root);
-  const el = s => root.querySelector(s), btn = name => el('[data-sim="' + name + '"]');
-  const status = el('.sim-readout [role=status]'), readoutRow = el('.sim-readout'), canvas = el('.sim-live'), preview = el('.sim-preview'), intro = el('.sim-intro');
+  // Both read the markup above, so what they name is there
+  const el = (/** @type {string} */ s) => /** @type {HTMLElement} */ (root.querySelector(s)), btn = (/** @type {string} */ name) => /** @type {HTMLButtonElement} */ (el('[data-sim="' + name + '"]'));
+  const speedSelect = () => /** @type {HTMLSelectElement} */ (/** @type {HTMLElement} */ (btn('speed')));
+  const status = el('.sim-readout [role=status]'), readoutRow = el('.sim-readout'), canvas = /** @type {HTMLCanvasElement} */ (el('.sim-live')), preview = /** @type {HTMLCanvasElement} */ (el('.sim-preview')), intro = el('.sim-intro');
   const overlay = el('.sim-overlay');
-  const timeline = el('.sim-timeline'), range = timeline.querySelector('input');
+  const timeline = el('.sim-timeline'), range = /** @type {HTMLInputElement} */ (timeline.querySelector('input'));
   el('.sim-bar strong').textContent = app.title;
   el('.sim-intro b').textContent = app.title;
   el('.sim-intro p').textContent = 'Loading Wasm engine…';
@@ -329,16 +379,17 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   el('.sim-help span').textContent = (app.pointer ? '' : 'Click the view for controls · ') + app.help;
   if (app.licenses) {
     el('.sim-help a').hidden = false;
-    el('.sim-help a').href = assetUrl(app.licenses);
+    /** @type {HTMLAnchorElement} */ (el('.sim-help a')).href = assetUrl(app.licenses);
   }
-  if (app.source) {
+  const source = app.source;
+  if (source) {
     btn('source').hidden = false;
     btn('source').onclick = async () => {
       try {
-        const { bytes } = await unpackAsset(app.source);
+        const { bytes } = await unpackAsset(source);
         const a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([bytes]));
-        a.download = app.source + '.tar';
+        a.download = source + '.tar';
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 30000);
       } catch (e) { report(e); }
@@ -346,13 +397,16 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   }
 
   let current = win, closed = false, generation = 0, seat = -1, joined = false;
-  let live = null; // the running match
+  /** @type {{ close: () => void, update?: (w: SimWindow) => void } | null} the running match */
+  let live = null;
+  /** @type {ReturnType<typeof simulationData> | null} */
   let asset = null;
+  /** @type {Map<number, string>} */
   const finals = new Map();
-  /** @type {HTMLElement & { simFinals?: Map<any, any> }} */ (root).simFinals = finals;
-  const mine = s => s && s.author === session.identity.publicKey && s.client === tabId;
-  const report = e => {
-    status.textContent = e?.message || String(e);
+  /** @type {HTMLElement & { simFinals?: Map<number, string> }} */ (root).simFinals = finals;
+  const mine = (/** @type {import('./sim-tape.mjs').SimSeat | null} */ s) => Boolean(s && s.author === session.identity.publicKey && s.client === tabId);
+  const report = (/** @type {unknown} */ e) => {
+    status.textContent = /** @type {Caught} */ (e)?.message || String(e);
     readoutRow.hidden = false;
   };
 
@@ -361,26 +415,28 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   const me = { author: session.identity.publicKey, client: tabId };
   const gated = Boolean(app.lobby);
   const openCanvas = app.inputModel === 'open-canvas';
-  let labels = new Map(), labelsAt = -Infinity, viewersOf = () => [], viewers = [];
+  let labels = /** @type {Map<string, string>} */ (new Map()), labelsAt = -Infinity;
+  let viewersOf = /** @type {() => { device: string, label?: string | null }[]} */ (() => []), viewers = /** @type {string[]} */ ([]);
   const refreshLabels = () => {
     if (performance.now() - labelsAt < 1000) return;
     labelsAt = performance.now();
     try {
       const present = viewersOf();
-      labels = new Map(present.filter(v => v.label).map(v => [v.device, v.label]));
+      labels = new Map(present.flatMap(v => (v.label ? [/** @type {[string, string]} */ ([v.device, v.label])] : [])));
       viewers = present.map(v => v.device);
     } catch { /* No presence here */ }
   };
-  let liveSeats = new Set(), startOverride = false;
+  let liveSeats = /** @type {Set<number>} */ (new Set()), startOverride = false;
   const lobby = () => lobbyView({ seats: current.seats, sim: current.sim, me, canWrite: canWrite(),
     stale: holder => ledgerView.stale(current, holder), labels, live: liveSeats, gated, viewers });
   const [boardW, boardH] = app.pointer === 'life' ? [app.fields[1][2] + 1, app.fields[2][2] + 1] : [0, 0];
 
   // The board's feed: who did what (Life's control ops and stamps) and who came and went
   const activity = app.pointer === 'life' ? lifeActivity({ seats: () => current.seats, labels: () => labels }) : null;
+  /** @type {{ key: string, tick: number, text: string, colour: string }[]} */
   const notices = [];
   let noticeCount = 0;
-  function notice(text, slot) {
+  function notice(/** @type {string} */ text, /** @type {number} */ slot) {
     notices.unshift({ key: 'n' + (++noticeCount), tick: Number(root.dataset.tick ?? 0), text,
       colour: slot >= 0 ? seatColour(slot).hex : WATCHER_COLOUR.hex });
     notices.length = Math.min(notices.length, 6);
@@ -400,8 +456,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     }));
   }
   const decoded = new Set();
-  function addDurable(segments) {
+  function addDurable(/** @type {readonly Segment[]} */ segments) {
     if (!activity) return;
+    /** @type {[seat: number, tick: number, vector: readonly number[]][]} */
     const facts = [];
     for (const [k, perSeat] of segments) perSeat.forEach((runs, s) => {
       const key = k + ':' + s;
@@ -413,13 +470,15 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   }
 
   // The stamp under the pointer, as the engine will place it
-  const ghost = el('.sim-ghost');
-  function drawGhost(at) {
-    const stamp = controls && LIFE_STAMPS[controls.tool];
-    ghost.hidden = !at || !controls || canvas.dataset.input !== 'on' || canvas.hidden;
-    if (ghost.hidden) return;
+  const ghost = /** @type {HTMLCanvasElement} */ (el('.sim-ghost'));
+  function drawGhost(/** @type {number[] | null} */ at) {
+    // Only a Life board has a ghost, and its controls are `lifeControls`
+    const board = /** @type {LifeControls | undefined} */ (controls);
+    const stamp = board && LIFE_STAMPS[board.tool];
+    ghost.hidden = !at || !board || canvas.dataset.input !== 'on' || canvas.hidden;
+    if (ghost.hidden || !at || !board) return;
     if (ghost.width !== boardW || ghost.height !== boardH) { ghost.width = boardW; ghost.height = boardH; }
-    const g = ghost.getContext('2d');
+    const g = /** @type {CanvasRenderingContext2D} */ (ghost.getContext('2d'));
     g.clearRect(0, 0, boardW, boardH);
     g.fillStyle = g.strokeStyle = seat >= 0 ? seatColour(seat).hex : WATCHER_COLOUR.hex;
     // Drawing or erasing: the one cell under the cursor (the keyboard cursor shows here too)
@@ -429,10 +488,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       g.globalAlpha = 1;
       return;
     }
-    const cells = stampCells(controls.tool, at[0], at[1], controls.facing, boardW, boardH);
+    const cells = stampCells(board.tool, at[0], at[1], board.facing, boardW, boardH);
     if (cells) for (const [x, y] of cells) g.fillRect(x, y, 1, 1);
     else {
-      const [, x, y] = stampInput(controls.tool, at[0], at[1], 0, boardW, boardH);
+      const [, x, y] = stampInput(board.tool, at[0], at[1], 0, boardW, boardH);
       g.globalAlpha = 0.35;
       g.fillRect(x, y, Math.min(stamp.w, boardW - x), Math.min(stamp.h, boardH - y));
       g.globalAlpha = 1;
@@ -440,36 +499,39 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   }
 
   // Game keys work while the view has focus and this tab holds a seat (desktop-keys.mjs `within`)
+  /** @type {(() => unknown)[]} */
   const unregister = [];
-  const register = def => {
+  const register = (/** @type {Parameters<RegisterKey>[0]} */ def) => {
     try {
       unregister.push(desktopShortcuts().register({ ...def, id: 'sim.' + win.id + '.' + def.id, group: app.title,
         within: canvas, when: () => canvas.dataset.input === 'on' }));
     } catch (e) { report(e); }
   };
-  let controls, hoverCell = null, resetTouch = () => {};
+  /** @type {KeyControls | LifeControls} */
+  let controls;
+  let hoverCell = /** @type {Cell} */ (null), resetTouch = () => {};
   // Whether a Life cell is alive in the frame on screen: one pixel per cell, empty cells are the
   // engine's background colour (life-engine.wat render); undefined before the first frame
-  const lifeAlive = (x, y) => {
+  const lifeAlive = (/** @type {number} */ x, /** @type {number} */ y) => {
     if (!canvas.width || x >= canvas.width || y >= canvas.height) return undefined;
     try {
-      const [r, g, b] = canvas.getContext('2d', { alpha: false }).getImageData(x, y, 1, 1).data;
+      const [r, g, b] = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d', { alpha: false })).getImageData(x, y, 1, 1).data;
       return !(r === 7 && g === 10 && b === 16);
     } catch { return undefined; }
   };
   if (app.pointer === 'life') {
     el('.sim-tools').hidden = false;
-    controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
-      for (const b of root.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
+    const board = controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
+      for (const b of /** @type {NodeListOf<HTMLElement>} */ (root.querySelectorAll('[data-tool]'))) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
       btn('turn').hidden = !LIFE_STAMPS[name]?.turns;
     }, at => { hoverCell = at && { x: at[0], y: at[1] }; drawGhost(at); }, register, lifeAlive);
     if (openCanvas) {
       canvas.addEventListener('pointerdown', () => { void ensureOpenCanvasSeat(); }, true);
     }
-    btn('pause').onclick = () => { void ensureOpenCanvasSeat(); controls.action(root.dataset.paused === 'true' ? 'resume' : 'pause'); };
-    btn('step').onclick = () => { void ensureOpenCanvasSeat(); controls.action('step'); };
-    btn('clear').onclick = () => { void ensureOpenCanvasSeat(); controls.action('clear'); };
-    btn('speed').onchange = () => { void ensureOpenCanvasSeat(); controls.action('speed', Number(btn('speed').value)); };
+    btn('pause').onclick = () => { void ensureOpenCanvasSeat(); board.action(root.dataset.paused === 'true' ? 'resume' : 'pause'); };
+    btn('step').onclick = () => { void ensureOpenCanvasSeat(); board.action('step'); };
+    btn('clear').onclick = () => { void ensureOpenCanvasSeat(); board.action('clear'); };
+    btn('speed').onchange = () => { void ensureOpenCanvasSeat(); board.action('speed', Number(speedSelect().value)); };
   } else controls = keyControls(canvas, app, register, () => resetTouch());
   // The canvas in words for screen readers, from the heads-up values and the lobby (game-descriptions.mjs, UX8b)
   const described = mountCanvasDescription(canvas, { kind: app.pointer === 'life' ? 'life' : 'doom', read: () => {
@@ -491,16 +553,17 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     toggle.hidden = false;
     toggle.setAttribute('aria-pressed', String(touchOn));
     toggle.onclick = () => { touchOn = !touchOn; toggle.setAttribute('aria-pressed', String(touchOn)); showTouch(); };
-    const state = { stick: [0, 0], held: new Set() };
-    const push = () => controls.setTouch({ stick: state.stick, held: [...state.held].map(i => app.touch.buttons[i].slice(0, 2)) });
-    const stick = el('.sim-stick'), knob = stick.querySelector('span');
+    const layout = app.touch;
+    const state = { stick: [0, 0], held: /** @type {Set<number>} */ (new Set()) };
+    const push = () => /** @type {KeyControls} */ (controls).setTouch({ stick: state.stick, held: [...state.held].map(i => /** @type {[string, number]} */ (layout.buttons[i].slice(0, 2))) });
+    const stick = el('.sim-stick'), knob = /** @type {HTMLElement} */ (stick.querySelector('span'));
     resetTouch = () => {
       state.stick = [0, 0];
       state.held.clear();
       knob.style.transform = '';
       push();
     };
-    const moveStick = e => {
+    const moveStick = (/** @type {PointerEvent} */ e) => {
       const box = stick.getBoundingClientRect(), r = box.width / 2;
       const dx = Math.max(-1, Math.min(1, (e.clientX - box.left - r) / r)), dy = Math.max(-1, Math.min(1, (e.clientY - box.top - r) / r));
       state.stick = [dx, dy];
@@ -520,6 +583,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   }
 
   // What has arrived of the app's data, out of its size (download-progress.mjs), while a match loads
+  /** @type {((text: string) => unknown) | null} */
   let loadingReport = null;
   async function data() {
     asset ??= simulationData(app, text => loadingReport?.(text));
@@ -527,23 +591,28 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     return (await asset).bytes;
   }
   // The newest base at or before `until`: a snapshot no attestation contradicts, else the origin
-  function basePlan(sim, until, skip = new Set()) {
+  /** @returns {Base} */
+  function basePlan(/** @type {Sim} */ sim, /** @type {number} */ until, /** @type {Set<number | string>} */ skip = new Set()) {
     const own = sim.snaps.filter(s => s.tick <= until && !skip.has(s.tick) && (sim.split === null || s.tick < sim.split)).at(-1);
     const snap = own ?? (skip.has('origin') ? null : sim.origin?.snap ?? null);
     const from = own ? own.tick / S : sim.origin ? sim.origin.from : 0;
     return { snap, from, tick: snap ? snap.tick : from * S };
   }
   // Sealed segments, inline or on tape files (merged ones too), and snapshots: sim-tape.mjs
-  const { segmentsFrom, snapshotBytes } = simTape(os, S, session);
+  // The page session as the checkpoint helpers name it: its `content.get` is typed over any buffer, and only hands out ArrayBuffer-backed bytes
+  const points = /** @type {import('./shared-points.mjs').PointSession} */ (/** @type {unknown} */ (session));
+  const { segmentsFrom, snapshotBytes } = simTape(os, S, points);
   // A replay worker: builds the state at `until` from the best base, reporting final digests
-  let replayer = null, replayerLoaded = false;
-  async function rebuild(until, base = basePlan(current.sim, until)) {
+  /** @type {ReturnType<typeof engineWorker> | null} */
+  let replayer = null;
+  let replayerLoaded = false;
+  async function rebuild(/** @type {number} */ until, base = basePlan(current.sim, until)) {
     replayer ??= engineWorker();
     const state = base.snap ? await snapshotBytes(base.snap) : null;
     const segments = await segmentsFrom(current.sim, base.from, until);
     const bytes = replayerLoaded ? undefined : await data();
     const result = await replayer.call('replay', { spec: app, bytes, state, digest: base.snap?.state,
-      tick: base.tick, segments, until }, state ? [state.buffer] : []);
+      tick: base.tick, segments, until }, state ? [/** @type {ArrayBuffer} */ (state.buffer)] : []);
     replayerLoaded = true;
     return result;
   }
@@ -559,10 +628,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // Automatic place claim + sleek Start Overlay for real-time games (Freedoom), and
   // zero-ceremony instant play for open-canvas simulations (Game of Life).
   let joining = false, leaving = false, focusOnBoot = false, userLeftSeat = false, overlayDismissed = !gated;
-  let claimRetry = null, claimTries = 0;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let claimRetry;
+  let claimTries = 0;
   async function claimSeatAutomatically({ start = false } = {}) {
     clearTimeout(claimRetry);
-    claimRetry = null;
+    claimRetry = undefined;
     if (!canWrite() || seat >= 0 || joining || closed || userLeftSeat) return false;
     if (lobby().place < 0) return false;
     joining = joined = true;
@@ -636,7 +707,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   extra.className = 'sim-bar sim-extra';
   extra.hidden = true;
   let moreOpen = false;
-  function setMore(open) {
+  function setMore(/** @type {boolean} */ open) {
     moreOpen = open;
     extra.hidden = !open;
     if (gated) el('.sim-people').hidden = !open;
@@ -647,7 +718,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   root.classList.add('sim-compact');
   {
     const bar = el('.sim-bar');
-    bar.querySelector('strong').hidden = true;
+    /** @type {HTMLElement} of the markup above */ (bar.querySelector('strong')).hidden = true;
     if (app.pointer === 'life') {
       el('.sim-board-options').hidden = false;
       extra.append(el('.sim-board-options'));
@@ -684,7 +755,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       });
     };
     overlay.addEventListener('click', e => {
-      if (e.target?.closest?.('[data-sim="overlay-invite"]')) return;
+      if (/** @type {Element | null} */ (e.target)?.closest?.('[data-sim="overlay-invite"]')) return;
       void startFromOverlay();
     });
     overlay.addEventListener('keydown', e => {
@@ -695,7 +766,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     });
   }
   // Who plays (name, colour, a live dot when heard just now) and how many watch; no actions
-  function renderRoster(list, view) {
+  function renderRoster(/** @type {HTMLElement} */ list, /** @type {ReturnType<typeof lobby>} */ view) {
     const items = view.players.map(player => {
       const li = document.createElement('li');
       li.className = 'sim-player';
@@ -773,7 +844,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const inviting = el('.sim-invite');
     inviting.hidden = !view.invite;
     if (view.invite) {
-      inviting.firstElementChild.textContent = view.invite;
+      /** @type {Element} the span of the markup */ (inviting.firstElementChild).textContent = view.invite;
       if (!inviting.querySelector('button')) {
         const all = button('Invite friends', { variant: 'primary', title: 'Show a link and a QR code for this game' });
         all.dataset.sim = 'invite';
@@ -812,6 +883,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       const bytes = await data().finally(() => { loadingReport = null; });
       if (app.sound) sound ??= createSoundPlayer({ wad: bytes });
       let sim = current.sim, base, booted;
+      /** @type {Set<number | string>} */
       const skip = new Set();
       for (;;) {
         base = basePlan(sim, sim.sealed * S, skip);
@@ -819,7 +891,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         if (base.snap && !state) { skip.add(base.snap === sim.origin?.snap ? 'origin' : base.snap.tick); continue; }
         try {
           booted = await worker.call('boot', { spec: app, seat, bytes, state, digest: base.snap?.state,
-            tick: base.tick }, state ? [state.buffer] : []);
+            tick: base.tick }, state ? [/** @type {ArrayBuffer} */ (state.buffer)] : []);
           break;
         } catch (e) {
           if (!base.snap) throw e;
@@ -846,21 +918,24 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     }
   }
 
-  function run({ worker, lifetime, valid, durable }) {
+  function run(/** @type {{ worker: ReturnType<typeof engineWorker>, lifetime: AbortSignal, valid: () => boolean, durable: DurableFold }} */ { worker, lifetime, valid, durable }) {
     const link = createLiveLink({ profile, seat });
+    /** @type {import('./sim/simulation-worker.mjs').InputFact[]} */
     const queue = [];
-    let pendingDurable = durable, vacant = current.seats.flatMap((s, i) => s ? [] : [i]);
+    let pendingDurable = /** @type {DurableFold | null} */ (durable), vacant = current.seats.flatMap((s, i) => s ? [] : [i]);
+    /** @type {ReturnType<typeof joinSimulationGroup> | null} */
     let group = null;
     let lastSpectatorAt = -Infinity;
     try {
-      group = joinSimulationGroup(session, current);
-      group.open();
-      viewersOf = () => group.viewers();
+      const joined = group = joinSimulationGroup(session, current);
+      joined.open();
+      viewersOf = () => joined.viewers();
       labelsAt = -Infinity;
+      /** @type {ReturnType<typeof setInterval> | null} */
       let watchTimer = null;
       const announceWatcher = () => {
         if (seat < 0 && !document.hidden && valid()) {
-          void group.signals.send('watch', { at: Date.now() }, { force: true }).catch(() => {});
+          void joined.signals.send('watch', { at: Date.now() }, { force: true }).catch(() => {});
         }
       };
       if (seat < 0) {
@@ -869,27 +944,28 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       }
       lifetime.addEventListener('abort', () => {
         if (watchTimer) clearInterval(watchTimer);
-        group.close();
+        joined.close();
         viewersOf = () => [];
       }, { once: true });
       void (async () => {
-        for await (const frame of group.signals.subscribe({ topics: ['sim', 'watch'], signal: lifetime })) {
+        for await (const frame of joined.signals.subscribe({ topics: ['sim', 'watch'], signal: lifetime })) {
           if (frame.topic === 'watch') {
             if (frame.authorId !== session.identity.publicKey) lastSpectatorAt = performance.now();
             continue;
           }
           const from = current.seats.findIndex(s => s?.author === frame.authorId);
           if (from < 0) continue;
-          const facts = link.receive(frame.authorId, from, frame.payload);
+          const facts = /** @type {import('./sim/simulation-worker.mjs').InputFact[]} */ (link.receive(frame.authorId, from, frame.payload));
           queue.push(...facts);
           if (activity?.add(facts)) renderFeed();
         }
       })().catch(() => {});
     } catch { /* No live signals here: the log alone carries every seat's inputs, seconds late */ }
     // The match time: the newest committed segment, then what peers say
-    const committedEnd = Math.max(durable.sealed, ...current.sim.open.map(([k]) => (k + 1) * S));
+    const committedEnd = Math.max(durable.sealed, ...current.sim.open.map((/** @type {Segment} */ [k]) => (k + 1) * S));
     let base = performance.now() - committedEnd * 1000 / profile.hz;
     let lastTarget = committedEnd, sampled = committedEnd - 1, busy = false, sent = 0;
+    /** @type {Map<number, number[]>} this seat's inputs by tick, not yet committed */
     const own = new Map();
     // Every open segment this seat has not committed yet: the seal waits for each holder's fact
     let committed = seat >= 0 ? current.sim.sealed : Infinity, lastMark = 0;
@@ -900,7 +976,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       if (root.contains(document.activeElement) || document.activeElement === document.body)
         canvas.focus({ preventScroll: true });
     }
-    live.update = w => {
+    const match = /** @type {NonNullable<typeof live>} set by `play` */ (live);
+    match.update = w => {
       const sim = w.sim;
       // Queued after anything not yet sent (the boot's tape); a later copy of a segment wins
       const segments = foldSegments(sim);
@@ -910,9 +987,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       addDurable(segments);
     };
     // The connection readout: honest numbers from the live link and the engine's corrections
+    /** @type {[at: number, ticks: number][]} */
     const rollbacks = [];
-    let netAt = 0, heldNow = false, lastSnapDigest = null, hadInputSinceSnap = false, lastActiveSegment = -Infinity;
-    const isNeutralInput = vector => Array.isArray(vector) && vector.every((v, i) => v === profile.neutral[i]);
+    let netAt = 0, heldNow = false, hadInputSinceSnap = false, lastActiveSegment = -Infinity;
+    let lastSnapDigest = /** @type {string | null} */ (null);
+    const isNeutralInput = (/** @type {number[]} */ vector) => Array.isArray(vector) && vector.every((v, i) => v === profile.neutral[i]);
     // Whether this seat writes the shared snapshots and tapes: the lowest seat whose holder is here
     const writer = () => {
       if (seat < 0) return false;
@@ -921,7 +1000,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     };
     let inFlightCommits = 0;
     // Segment k's inputs, standing for this seat's idle segments [from, k) too
-    const commit = (k, from = k) => {
+    const commit = (/** @type {number} */ k, from = k) => {
       const vectors = Array.from({ length: S }, (_, i) => own.get(k * S + i) ?? profile.neutral);
       for (let i = 0; i < S; i++) own.delete(k * S + i);
       const mark = [...finals].filter(([t]) => t > lastMark).at(-1);
@@ -938,12 +1017,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
               ? 'Your inputs reached the log after the segment sealed; the others see you idle there.'
               : 'Input refused · ' + (done.rejectionCode ?? 'refused');
         } catch (e) {
-          if (/RATE_LIMITED/u.test(String(e?.code ?? e?.message ?? e))) uploadCooldownUntil = performance.now() + 60_000;
+          if (/RATE_LIMITED/u.test(String(/** @type {Caught} */ (e)?.code ?? /** @type {Caught} */ (e)?.message ?? e))) uploadCooldownUntil = performance.now() + 60_000;
           if (valid()) report(e);
         } finally { inFlightCommits--; }
       })();
     };
-    const snapshot = async tick => {
+    const snapshot = async (/** @type {number} */ tick) => {
       snapping = true;
       lastSnapTick = tick;
       try {
@@ -954,14 +1033,14 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         if (packed.digest === lastSnapDigest) { hadInputSinceSnap = false; return; }
         const file = 'sim-' + crypto.randomUUID();
         // Omit redundant PNG preview blob on automatic background snapshots to halve CAS uploads.
-        const op = await writeChunked({ session, operationId: 'sim.snap.' + file, blob: packed.blob, closed: () => !valid(), preview: null, visibility: contentVisibility,
+        const op = await writeChunked({ session: points, operationId: 'sim.snap.' + file, blob: packed.blob, closed: () => !valid(), preview: null, visibility: contentVisibility,
           wm: { command: 'simSnapshot', arguments: { id: current.id, tick, state: state.digest,
             point: { file, size: packed.blob.size, length: state.bytes.length, digest: packed.digest, gzip: packed.gzip } } } });
         await op.materialized();
         lastSnapDigest = packed.digest;
         hadInputSinceSnap = false;
       } catch (err) {
-        if (/RATE_LIMITED/u.test(String(err?.code ?? err?.message ?? err))) uploadCooldownUntil = performance.now() + 60_000;
+        if (/RATE_LIMITED/u.test(String(/** @type {Caught} */ (err)?.code ?? /** @type {Caught} */ (err)?.message ?? err))) uploadCooldownUntil = performance.now() + 60_000;
         throw err;
       } finally { snapping = false; }
     };
@@ -980,18 +1059,18 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         // Many tape records: merge a run of them into one index file a level up (simulationLedger merge)
         const plan = tapeMerge(current.sim.tape, { at: writer() ? 16 : 24 });
         if (plan) await upload('tapes-', indexText(plan.from, plan.to, plan.records), 'simMerge', { from: plan.from, to: plan.to },
-          ref => linkTapes(session, ref, plan.records));
+          ref => linkTapes(/** @type {Parameters<typeof linkTapes>[0]} a page session has the owner's methods */ (session), ref, plan.records));
       } finally { merging = false; }
     };
-    const upload = async (prefix, text, command, args, link = null) => {
+    const upload = async (/** @type {string} */ prefix, /** @type {string} */ text, /** @type {string} */ command, /** @type {Record<string, unknown>} */ args, /** @type {((ref: unknown) => Promise<string | null | undefined>) | null} */ link = null) => {
       try {
         const bytes = new TextEncoder().encode(text);
         const file = prefix + crypto.randomUUID();
-        const op = await writeChunked({ session, operationId: 'sim.tape.' + file, blob: new Blob([bytes]), closed: () => !valid(), visibility: contentVisibility, link,
+        const op = await writeChunked({ session: points, operationId: 'sim.tape.' + file, blob: new Blob([bytes]), closed: () => !valid(), visibility: contentVisibility, link,
           wm: { command, arguments: { id: current.id, ...args, point: { file, size: bytes.length, digest: await fingerprint(bytes) } } } });
         await op.materialized();
       } catch (err) {
-        if (/RATE_LIMITED/u.test(String(err?.code ?? err?.message ?? err))) uploadCooldownUntil = performance.now() + 60_000;
+        if (/RATE_LIMITED/u.test(String(/** @type {Caught} */ (err)?.code ?? /** @type {Caught} */ (err)?.message ?? err))) uploadCooldownUntil = performance.now() + 60_000;
         throw err;
       }
     };
@@ -1017,14 +1096,14 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         } else if (seat < 0) {
           // Players advance the match; a viewer follows them, or the log when nobody plays live
           const sim = current.sim;
-          const logged = Math.max(sim.sealed * S, ...sim.open.map(([k]) => (k + 1) * S));
+          const logged = Math.max(sim.sealed * S, ...sim.open.map((/** @type {Segment} */ [k]) => (k + 1) * S));
           target = peers.length ? Math.max(lastTarget, ...peers.map(p => p.now)) : Math.max(lastTarget, logged);
           base = performance.now() - target * 1000 / profile.hz;
         } else {
           // Never behind the log's newest segment: a seat committed it early (it paused or stepped
           // there) or its clock runs ahead. Live frames say the same sooner; the log says it always
           const sim = current.sim;
-          const logged = Math.max(sim.sealed * S, ...sim.open.map(([k]) => (k + 1) * S));
+          const logged = Math.max(sim.sealed * S, ...sim.open.map((/** @type {Segment} */ [k]) => (k + 1) * S));
           if (logged > target) { base -= (logged - target) * 1000 / profile.hz; target = logged; }
           if (peers.length) {
             // Catch up to the furthest peer; never predict more than `window` past the slowest one
@@ -1039,6 +1118,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         }
         target = Math.max(target, lastTarget);
         if (seat >= 0) {
+          /** @type {import('./sim/simulation-worker.mjs').InputFact[]} */
           const sampledNow = [];
           for (let t = sampled + 1; t <= target; t++) {
             const vector = controls.sample();
@@ -1078,16 +1158,16 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         if (step.frame) {
           paint(canvas, step.frame);
           showPlayers(step.frame.players);
-          root.dataset.tick = step.tick;
+          root.dataset.tick = String(step.tick);
           root.dataset.digest = step.digest;
         }
         for (const [t, digest] of step.finals) {
           finals.set(t, digest);
           root.dataset.final = t + ':' + digest;
-          if (finals.size > 256) finals.delete(finals.keys().next().value);
+          if (finals.size > 256) finals.delete(/** @type {number} not empty */ (finals.keys().next().value));
         }
-        root.dataset.sealed = step.sealed;
-        if (step.rolledBack) root.dataset.rollback = step.rolledBack;
+        root.dataset.sealed = String(step.sealed);
+        if (step.rolledBack) root.dataset.rollback = String(step.rolledBack);
         // Send this seat's unacknowledged inputs (at most ~18 fps) whenever a peer, spectator
         // ('watch' signal), or presence viewer is in this window — never flood the relay while solo.
         const hasSpectatorPing = performance.now() - lastSpectatorAt < 25_000;
@@ -1104,16 +1184,16 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           // Idle segments need no write of their own (none while everyone watches). After its last
           // input this seat covers `lag` more, so the lag rule seals it past a silent holder; while
           // another holder has a fact open it covers up to its own clock, so the seal waits on nobody
-          const peerHasOpen = current.sim.open.some(([seg]) => seg >= current.sim.sealed);
+          const peerHasOpen = current.sim.open.some((/** @type {Segment} */ [seg]) => seg >= current.sim.sealed);
           const readySeg = Math.floor(step.tick / S) - 1;
           const targetCommitSeg = peerHasOpen ? readySeg : Math.min(readySeg, lastActiveSegment + profile.lag);
           // One fact per segment with inputs, each standing for the idle stretch before it: catching
           // up after any idle time is one write. What this seat covers already (a reload) stays
           const sim = current.sim;
           const active = new Set([...own.keys()].map(t => Math.floor(t / S)));
-          const covered = k => sim.open.some(([kk, perSeat]) => kk === k && perSeat[seat]) ||
+          const covered = (/** @type {number} */ k) => sim.open.some((/** @type {Segment} */ [kk, perSeat]) => kk === k && perSeat[seat]) ||
             sim.idle.some(([s, f, t]) => s === seat && k >= f && k < t);
-          for (const fact of seatFacts(committed, targetCommitSeg, k => active.has(k), covered)) {
+          for (const fact of seatFacts(committed, targetCommitSeg, (/** @type {number} */ k) => active.has(k), covered)) {
             if (inFlightCommits >= 2) break;
             commit(fact.k, fact.from);
             committed = fact.k + 1;
@@ -1153,7 +1233,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     lifetime.addEventListener('abort', () => clearInterval(timer), { once: true });
   }
 
-  function showPlayers(players) {
+  function showPlayers(/** @type {Record<string, unknown>[] | undefined} */ players) {
     if (!players) return;
     const values = players[Math.max(seat, 0)];
     el('.sim-hud').textContent = (app.hud || []).map(([field, label]) => label + ' ' + values[field]).join(' · ');
@@ -1163,10 +1243,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       btn('pause').textContent = values.paused ? 'Resume' : 'Pause';
     }
     // The shared speed, unless someone here is choosing one
-    if (values.speed !== undefined && LIFE_SPEEDS[values.speed] && document.activeElement !== btn('speed'))
-      btn('speed').value = String(values.speed);
+    if (values.speed !== undefined && LIFE_SPEEDS[Number(values.speed)] && document.activeElement !== btn('speed'))
+      speedSelect().value = String(values.speed);
   }
-  function renderStatus(step, peers, held = false) {
+  function renderStatus(/** @type {{ tick: number, sealed: number }} */ step, /** @type {number} */ peers, held = false) {
     if (held) {
       status.textContent = 'Ready · click Play to start';
       return;
@@ -1178,6 +1258,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
 
   // Rewind: scrub sealed moments in a separate engine; take over forks the match there
   let scrubbing = false, scrubJob = 0;
+  /** @type {(() => void)[]} */
   const thumbStops = [];
   function refreshTimeline() {
     const sim = current.sim;
@@ -1233,9 +1314,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     try { await fork(Number(range.value) * S); } catch (e) { report(e); } finally { btn('takeover').disabled = !canWrite(); }
   };
   // Recordings: save this match so far, play saved ones back like a video (recording-ui.mjs)
-  const recordings = recordingButtons({ os, session, app, current: () => current, canWrite,
-    fork: tick => fork(Math.max(tick, current.sim.start * S)), adopt, windowOf,
-    people: () => (refreshLabels(), current.seats.filter(Boolean).map(s => (s.author === me.author ? myLabel() : labels.get(s.author)) ?? 'A player')),
+  const recordings = recordingButtons({ os, session: points, app, current: () => current, canWrite,
+    fork: (/** @type {number} */ tick) => fork(Math.max(tick, current.sim.start * S)), adopt, windowOf,
+    people: () => (refreshLabels(), /** @type {import('./sim-tape.mjs').SimSeat[]} */ (current.seats.filter(Boolean)).map(s => (s.author === me.author ? myLabel() : labels.get(s.author)) ?? 'A player')),
     savedBy: () => myLabel() ?? 'Someone' });
   extra.append(recordings.list);
   btn('takeover').after(recordings.save);
@@ -1248,11 +1329,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     try {
       const sim = current.sim, until = sim.sealed * S;
       const snaps = sim.snaps.filter(s => s.tick < until && (sim.split === null || s.tick < sim.split));
-      const base = snaps.length >= 2 ? { snap: snaps.at(-2), from: snaps.at(-2).tick / S, tick: snaps.at(-2).tick }
+      const older = snaps.at(-2);
+      const base = older ? { snap: older, from: older.tick / S, tick: older.tick }
         : basePlan(sim, 0);
       const result = await rebuild(until, base);
-      const check = stretchCheck(result.finals, [...sim.snaps.map(s => [s.tick, s.state, 'snapshot']), ...sim.marks.map(m => [m[0], m[1], 'the ' + seatColour(m[2]).name + ' player']),
-        ...[...finals].map(([t, d]) => [t, d, 'this replica'])]);
+      const check = stretchCheck(result.finals, [...sim.snaps.map(s => /** @type {[number, string, string]} */ ([s.tick, s.state, 'snapshot'])), ...sim.marks.map(m => /** @type {[number, string, string]} */ ([m[0], m[1], 'the ' + seatColour(m[2]).name + ' player'])),
+        ...[...finals].map(([t, d]) => /** @type {[number, string, string]} */ ([t, d, 'this replica']))]);
       if (check.outcome === 'verified') {
         root.dataset.verified = until + ':' + result.digest;
         status.textContent = 'Verified ticks ' + base.tick + '–' + until + ' · ' + check.compared + ' digests agree · ' + result.digest;
@@ -1273,7 +1355,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // Sound (catalog `sound`, Freedoom): on for a seated player, off for a spectator until turned on;
   // the button overrides either. Browsers allow audio only after a click or key press in the page,
   // so the player starts on the first one in this view. Hidden or muted, nothing plays.
-  let sound = null, soundChoice = null, lastPlayers = null, soundable = false;
+  /** @type {ReturnType<typeof createSoundPlayer> | null} */
+  let sound = null;
+  let soundable = false;
+  let soundChoice = /** @type {boolean | null} */ (null);
+  let lastPlayers = /** @type {Record<string, unknown>[] | null} */ (null);
   const soundOn = () => soundChoice ?? seat >= 0;
   function renderSound() {
     // Shown once the booted engine reports its sounds (an engine built without them has none)
@@ -1301,13 +1387,13 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     renderSound();
   }
   // What a step started, heard as the viewed marine hears it, only while this window is shown
-  function hear(step) {
+  function hear(/** @type {WorkerCalls['step']['result']} */ step) {
     if (step.frame?.players) lastPlayers = step.frame.players;
     if (!step.sounds || !sound || !soundOn() || !shownHere()) return;
     sound.play(step.sounds, lastPlayers?.[Math.max(seat, 0)]);
   }
   let parked = !shownHere();
-  function update(w) {
+  function update(/** @type {SimWindow} */ w) {
     const prior = current;
     current = w;
     // Who came and went; a player who leaves mid-match stands still until someone else joins
@@ -1345,7 +1431,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   else void play();
   // Lazy by default: a spectator's engine stops while the window is off stage and boots again from
   // the newest snapshot when it is shown. A seated player keeps running: the match needs its inputs.
-  function visibility(value) {
+  function visibility(/** @type {boolean} */ value) {
     onStage = value;
     apply();
   }
@@ -1385,6 +1471,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
 /**
  * Private/solo simulation runner for `runtime: 'fixed'` engines (Freedoom, Game of Life)
  * when launched in Private Persisted OS mode — zero network, zero seats friction, instant play.
+ */
+/**
+ * A match on this device alone, in `body`.
+ * @param {HTMLElement} body
+ * @param {{ app: SimApp, visible?: boolean, onReady?: (() => unknown) | null, onStartCoop?: (() => unknown) | null }} options
  */
 export function mountLocalSimulation(body, { app, visible = true, onReady = null, onStartCoop = null }) {
   const profile = simulationProfile(app);
@@ -1427,8 +1518,9 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
     <div class="sim-controls-strip" aria-label="Controls"></div>
     <div class="sim-readout" hidden><span role="status"></span></div>`;
   body.replaceChildren(root);
-  const el = s => root.querySelector(s), btn = name => el('[data-sim="' + name + '"]');
-  const canvas = el('.sim-live'), ghost = el('.sim-ghost'), intro = el('.sim-intro'), overlay = el('.sim-overlay');
+  const el = (/** @type {string} */ s) => /** @type {HTMLElement} */ (root.querySelector(s)), btn = (/** @type {string} */ name) => /** @type {HTMLButtonElement} */ (el('[data-sim="' + name + '"]'));
+  const speedSelect = () => /** @type {HTMLSelectElement} */ (/** @type {HTMLElement} */ (btn('speed')));
+  const canvas = /** @type {HTMLCanvasElement} */ (el('.sim-live')), ghost = /** @type {HTMLCanvasElement} */ (el('.sim-ghost')), intro = el('.sim-intro'), overlay = el('.sim-overlay');
   const status = el('.sim-readout [role=status]'), readoutRow = el('.sim-readout');
   el('.sim-intro b').textContent = app.title;
   el('.sim-intro p').textContent = 'Loading Wasm engine…';
@@ -1465,54 +1557,66 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
   canvas.setAttribute('aria-label', app.title + ' · ' + app.help);
 
   let closed = false, onStage = visible, started = !showStartOverlay;
-  let worker = null, timer = null, sound = null, soundable = false, soundChoice = true;
-  let assetPromise = null, lastPlayers = null, paused = false;
+  /** @type {ReturnType<typeof engineWorker> | null} */
+  let worker = null;
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let timer = null;
+  /** @type {ReturnType<typeof createSoundPlayer> | null} */
+  let sound = null;
+  let soundable = false, soundChoice = true, paused = false;
+  /** @type {ReturnType<typeof simulationData> | null} */
+  let assetPromise = null;
+  let lastPlayers = /** @type {Record<string, unknown>[] | null} */ (null);
   const shownHere = () => onStage && !document.hidden;
-  const report = e => { status.textContent = e?.message || String(e); readoutRow.hidden = false; };
+  const report = (/** @type {unknown} */ e) => { status.textContent = /** @type {Caught} */ (e)?.message || String(e); readoutRow.hidden = false; };
 
+  /** @type {(() => unknown)[]} */
   const unregister = [];
-  const register = def => {
+  const register = (/** @type {Parameters<RegisterKey>[0]} */ def) => {
     try {
       unregister.push(desktopShortcuts().register({ ...def, id: 'sim-local.' + app.id + '.' + def.id, group: app.title,
         within: canvas, when: () => canvas.dataset.input === 'on' }));
     } catch {}
   };
   const [boardW, boardH] = isLife ? [app.fields[1][2] + 1, app.fields[2][2] + 1] : [0, 0];
-  let controls, resetTouch = () => {};
-  const drawGhost = at => {
+  /** @type {KeyControls | LifeControls} */
+  let controls;
+  let resetTouch = () => {};
+  const drawGhost = (/** @type {number[] | null} */ at) => {
     if (!isLife) return;
-    const stamp = controls && LIFE_STAMPS[controls.tool];
-    ghost.hidden = !at || !controls || canvas.dataset.input !== 'on' || canvas.hidden;
-    if (ghost.hidden) return;
+    const board = /** @type {LifeControls | undefined} */ (controls);
+    const stamp = board && LIFE_STAMPS[board.tool];
+    ghost.hidden = !at || !board || canvas.dataset.input !== 'on' || canvas.hidden;
+    if (ghost.hidden || !at || !board) return;
     if (ghost.width !== boardW || ghost.height !== boardH) { ghost.width = boardW; ghost.height = boardH; }
-    const g = ghost.getContext('2d');
+    const g = /** @type {CanvasRenderingContext2D} */ (ghost.getContext('2d'));
     g.clearRect(0, 0, boardW, boardH);
     g.fillStyle = g.strokeStyle = seatColour(0).hex;
     if (!stamp) { g.globalAlpha = 0.6; g.fillRect(at[0], at[1], 1, 1); g.globalAlpha = 1; return; }
-    const cells = stampCells(controls.tool, at[0], at[1], controls.facing, boardW, boardH);
+    const cells = stampCells(board.tool, at[0], at[1], board.facing, boardW, boardH);
     if (cells) for (const [x, y] of cells) g.fillRect(x, y, 1, 1);
     else {
-      const [, x, y] = stampInput(controls.tool, at[0], at[1], 0, boardW, boardH);
+      const [, x, y] = stampInput(board.tool, at[0], at[1], 0, boardW, boardH);
       g.globalAlpha = 0.35; g.fillRect(x, y, Math.min(stamp.w, boardW - x), Math.min(stamp.h, boardH - y)); g.globalAlpha = 1;
     }
   };
-  const lifeAlive = (x, y) => {
+  const lifeAlive = (/** @type {number} */ x, /** @type {number} */ y) => {
     if (!canvas.width || x >= canvas.width || y >= canvas.height) return undefined;
     try {
-      const [r, g, b] = canvas.getContext('2d', { alpha: false }).getImageData(x, y, 1, 1).data;
+      const [r, g, b] = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d', { alpha: false })).getImageData(x, y, 1, 1).data;
       return !(r === 7 && g === 10 && b === 16);
     } catch { return undefined; }
   };
   if (isLife) {
     el('.sim-tools').hidden = false;
-    controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
-      for (const b of root.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
+    const board = controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
+      for (const b of /** @type {NodeListOf<HTMLElement>} */ (root.querySelectorAll('[data-tool]'))) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
       btn('turn').hidden = !LIFE_STAMPS[name]?.turns;
     }, at => drawGhost(at), register, lifeAlive);
-    btn('pause').onclick = () => controls.action(paused ? 'resume' : 'pause');
-    btn('step').onclick = () => controls.action('step');
-    btn('clear').onclick = () => controls.action('clear');
-    btn('speed').onchange = () => controls.action('speed', Number(btn('speed').value));
+    btn('pause').onclick = () => board.action(paused ? 'resume' : 'pause');
+    btn('step').onclick = () => board.action('step');
+    btn('clear').onclick = () => board.action('clear');
+    btn('speed').onchange = () => board.action('speed', Number(speedSelect().value));
   } else {
     controls = keyControls(canvas, app, register, () => resetTouch());
   }
@@ -1528,11 +1632,12 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
     toggle.hidden = false;
     toggle.setAttribute('aria-pressed', String(touchOn));
     toggle.onclick = () => { touchOn = !touchOn; toggle.setAttribute('aria-pressed', String(touchOn)); showTouch(); };
-    const state = { stick: [0, 0], held: new Set() };
-    const push = () => controls.setTouch({ stick: state.stick, held: [...state.held].map(i => app.touch.buttons[i].slice(0, 2)) });
-    const stick = el('.sim-stick'), knob = stick.querySelector('span');
+    const layout = app.touch;
+    const state = { stick: [0, 0], held: /** @type {Set<number>} */ (new Set()) };
+    const push = () => /** @type {KeyControls} */ (controls).setTouch({ stick: state.stick, held: [...state.held].map(i => /** @type {[string, number]} */ (layout.buttons[i].slice(0, 2))) });
+    const stick = el('.sim-stick'), knob = /** @type {HTMLElement} */ (stick.querySelector('span'));
     resetTouch = () => { state.stick = [0, 0]; state.held.clear(); knob.style.transform = ''; push(); };
-    const moveStick = e => {
+    const moveStick = (/** @type {PointerEvent} */ e) => {
       const box = stick.getBoundingClientRect(), r = box.width / 2;
       const dx = Math.max(-1, Math.min(1, (e.clientX - box.left - r) / r)), dy = Math.max(-1, Math.min(1, (e.clientY - box.top - r) / r));
       state.stick = [dx, dy];
@@ -1571,7 +1676,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
     };
   }
 
-  function showHud(players) {
+  function showHud(/** @type {Record<string, unknown>[] | undefined} */ players) {
     if (!players?.[0]) return;
     lastPlayers = players;
     const v = players[0];
@@ -1580,8 +1685,8 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
       paused = Boolean(v.paused);
       btn('pause').textContent = paused ? 'Resume' : 'Pause';
     }
-    if (v.speed !== undefined && LIFE_SPEEDS[v.speed] && document.activeElement !== btn('speed')) {
-      btn('speed').value = String(v.speed);
+    if (v.speed !== undefined && LIFE_SPEEDS[Number(v.speed)] && document.activeElement !== btn('speed')) {
+      speedSelect().value = String(v.speed);
     }
   }
 
@@ -1629,9 +1734,11 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
         if (target <= tick) return;
         busy = true;
         try {
+          /** @type {import('./sim/simulation-worker.mjs').InputFact[]} */
           const liveInputs = [];
           for (let t = tick + 1; t <= target; t++) liveInputs.push([0, t, controls.sample()]);
-          const step = await worker.call('step', { live: liveInputs, durable: null, vacant, target });
+          // `close` clears this timer before it drops the worker
+          const step = await /** @type {NonNullable<typeof worker>} */ (worker).call('step', { live: liveInputs, durable: null, vacant, target });
           if (!valid()) return;
           tick = step.tick;
           if (step.sounds && sound && soundChoice && shownHere()) sound.play(step.sounds, lastPlayers?.[0]);
@@ -1662,7 +1769,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
 
   return {
     update() {},
-    visibility(v) { onStage = v; if (!v) { controls.clear?.(); sound?.hush(); } },
+    visibility(/** @type {boolean} */ v) { onStage = v; if (!v) { controls.clear?.(); sound?.hush(); } },
     flush: async () => {},
     destroy() {
       closed = true;

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { REVIEW_FIXTURE_FILES } from '../scripts/review/fixture.mjs';
 import { ownedTempDir } from '../scripts/lib/owned-temp-dir.mjs';
 
+/** Zip the ChatGPT plugin with the review fixture; returns the archive's path. @param {string} root @param {string} [output] */
 export function buildPlugin(root, output = join(root, 'dist/tendriller-chatgpt-plugin.zip')) {
   const staging = ownedTempDir('tendriller-plugin-');
   const timestamp = new Date('2000-01-01T00:00:00Z');

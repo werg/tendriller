@@ -1,10 +1,25 @@
 // One fail-closed host-page creation path for workspace CLI, starters and consumers.
 // The host credential and signing identity remain in the workspace, never in this intent.
 import { randomBytes } from 'node:crypto';
+/** @param {string} code @param {string} message */
 const fail = (code, message) => Object.assign(Error(message), { code });
+/** @param {unknown} value @returns {value is string} */
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 /**
- * @param {{ workspace?: any, client?: any, store?: any, slug?: any, name?: any, mode?: any, role?: any, application?: any, subdomain?: any, semantic_subdomain?: any, icon?: any, theme_color?: any, agent_handle?: any, agent_bio?: any, signal?: AbortSignal, newApplicationId?: (...args: any[]) => any }} options
+ * The retained records of one page creation (`.tendriller/page-intents/<slug>/`).
+ * @typedef {object} IntentStore
+ * @property {(name: string, optional?: boolean) => Promise<unknown>} read
+ * @property {(name: string, value: unknown) => Promise<unknown>} save
+ * @property {(name: string, value: unknown) => Promise<boolean>} claim False when another caller claimed it first.
+ */
+/**
+ * @typedef {{ schemaVersion: 1, service: string, agentId: string, applicationId: string, name: string, mode?: 'interactive' | 'dashboard',
+ *   role?: 'participant' | 'operator', subdomain?: string, icon?: string, theme_color?: string, agent_handle?: string, agent_bio?: string }} CreationIntent
+ */
+/**
+ * @param {{ workspace: import('./workspace.mjs').Workspace, client: import('@tendriller/core').AgentClient, store: IntentStore, slug: string,
+ *   name?: string, mode?: string, role?: string, application?: { id: string }, subdomain?: string, semantic_subdomain?: boolean, icon?: string, theme_color?: string,
+ *   agent_handle?: string, agent_bio?: string, signal?: AbortSignal, newApplicationId?: () => string }} options
  */
 export async function createWorkspacePage({ workspace, client, store, slug, name = slug, mode, role, application, subdomain, semantic_subdomain, icon, theme_color, agent_handle, agent_bio, signal,
   newApplicationId = () => randomBytes(32).toString('hex') }) {
@@ -18,7 +33,8 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
     || theme_color !== undefined && (typeof theme_color !== 'string' || !/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,30})$/u.test(theme_color)))
     throw fail('invalid_page_creation', 'Supply a bounded name, a supported mode, an optional subdomain/icon/theme_color, and an exact application identity.');
   const { service, agent } = workspace.config;
-  let intent = await store.read('intent.json', true);
+  let intent = /** @type {CreationIntent | null} */ (await store.read('intent.json', true));
+  /** @param {CreationIntent} value */
   const validate = value => {
     if (value?.schemaVersion !== 1 || value.service !== service || value.agentId !== agent.id || !hex(value.applicationId)
       || value.name !== name || value.mode !== mode || application !== undefined && value.applicationId !== application.id)
@@ -38,18 +54,21 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
     catch (error) {
       // Another process may have captured the same reviewed request first. Its
       // original application identity wins; never replace it with our candidate.
-      intent = await store.read('intent.json', true);
+      intent = /** @type {CreationIntent | null} */ (await store.read('intent.json', true));
       if (!intent) throw error;
     }
-    intent ??= await store.read('intent.json');
+    intent ??= /** @type {CreationIntent} */ (await store.read('intent.json'));
     validate(intent);
   }
+  // The retained record: a `const`, so the closures below see it is present
+  const retained = /** @type {CreationIntent} */ (intent);
   const find = async () => {
+    /** @type {(import('@tendriller/core').AgentPage & { api?: string })[]} */
     const matches = [];
     for await (const page of client.pages.all({ signal })) {
       signal?.throwIfAborted();
-      if (page.application?.id !== intent.applicationId) continue;
-      if (page.api !== undefined && new URL(page.api).origin !== service) throw fail('page_creation_service_mismatch', 'The matching page is not on the retained service. Nothing was adopted or created.');
+      if (page.application?.id !== retained.applicationId) continue;
+      if (typeof page.api === 'string' && new URL(page.api).origin !== service) throw fail('page_creation_service_mismatch', 'The matching page is not on the retained service. Nothing was adopted or created.');
       matches.push(page);
       if (matches.length > 1) throw fail('page_creation_ambiguous', 'More than one granted page matches the original application identity. Inspect the grants; nothing was adopted or created.');
     }
@@ -57,8 +76,8 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
   };
   const matching = await find();
   if (matching) return workspace.registerPage(slug, { ...matching, ...(intent.agent_handle ? { agent_handle: intent.agent_handle } : {}), ...(intent.agent_bio !== undefined ? { agent_bio: intent.agent_bio } : {}) });
-  const uncertain = () => fail('page_creation_uncertain', `Creation of application ${intent.applicationId} may have been sent. No second page was created. Inspect this agent's granted pages (tendril page list or the dashboard), then retry this same intent to recover only the exact application identity.`);
-  const dispatched = await store.read('dispatched.json', true);
+  const uncertain = () => fail('page_creation_uncertain', `Creation of application ${retained.applicationId} may have been sent. No second page was created. Inspect this agent's granted pages (tendril page list or the dashboard), then retry this same intent to recover only the exact application identity.`);
+  const dispatched = /** @type {{ applicationId?: string } | null} */ (await store.read('dispatched.json', true));
   if (dispatched) {
     if (dispatched.applicationId !== intent.applicationId) throw fail('page_creation_intent_mismatch', 'The dispatch marker differs from the original intent.');
     throw uncertain();
@@ -84,6 +103,6 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
   };
   const created = await client.pages.create(createPayload, { signal });
   if (created.application?.id !== intent.applicationId) throw uncertain();
-  if (created.api !== undefined && new URL(created.api).origin !== service) throw fail('page_creation_service_mismatch', 'The created page does not belong to the retained service.');
+  if (typeof created.api === 'string' && new URL(created.api).origin !== service) throw fail('page_creation_service_mismatch', 'The created page does not belong to the retained service.');
   return workspace.registerPage(slug, { ...created, ...(intent.agent_handle ? { agent_handle: intent.agent_handle } : {}), ...(intent.agent_bio !== undefined ? { agent_bio: intent.agent_bio } : {}) });
 }

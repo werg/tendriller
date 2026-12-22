@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const { releaseSharedRoots } = await import('../lib/os-images.mjs');
 
@@ -94,7 +95,7 @@ test('a build whose installed wasm-os cannot compute the image roots, or that ha
     const chronolog = workspace(stale);
     writeFileSync(join(chronolog, 'wasm-os/src/os.mjs'), 'export const PREINSTALLED_DIR = null;\n');
     await withSandboxRoot(join(chronolog, 'wasm-os'), () => assert.rejects(releaseSharedRoots(stale),
-      (/** @type {any} */ error) => error.code === 'SHARED_ROOTS_UNAVAILABLE' && /has no osImageRoot/u.test(error.message) && /run npm ci/u.test(error.message)));
+      (/** @type {Error & { code?: string }} */ error) => error.code === 'SHARED_ROOTS_UNAVAILABLE' && /has no osImageRoot/u.test(error.message) && /run npm ci/u.test(error.message)));
     assert.equal(existsSync(join(stale, '.cache/os-images.json')), false, 'nothing is cached');
 
     // Images, but no tools or apps installed: no kit content root
@@ -103,7 +104,7 @@ test('a build whose installed wasm-os cannot compute the image roots, or that ha
     writeFileSync(join(without, 'wasm-os/src/os.mjs'), `export const PREINSTALLED_DIR = null;
 export async function osImageRoot(cas, { exceptions } = {}) { return { ref: 'cas:sha256-' + (exceptions ? 'e' : 'b').repeat(64) }; }\n`);
     await withSandboxRoot(join(without, 'wasm-os'), () => assert.rejects(releaseSharedRoots(bare),
-      (/** @type {any} */ error) => error.code === 'SHARED_ROOTS_UNAVAILABLE' && /no kit content root/u.test(error.message) && /run npm ci/u.test(error.message)));
+      (/** @type {Error & { code?: string }} */ error) => error.code === 'SHARED_ROOTS_UNAVAILABLE' && /no kit content root/u.test(error.message) && /run npm ci/u.test(error.message)));
     assert.equal(existsSync(join(bare, '.cache/os-images.json')), false, 'nothing is cached');
 
     // A cache an older build wrote with empty lists is computed again, and refused
@@ -113,7 +114,7 @@ export async function osImageRoot(cas, { exceptions } = {}) { return { ref: 'cas
       writeFileSync(join(stale, '.cache/os-images.json'), JSON.stringify({ key: await sharedRootsInputs(), osImages: [], kitContent: [] }));
       await assert.rejects(releaseSharedRoots(stale), /SHARED_ROOTS_UNAVAILABLE/u);
       // An incomplete computation is refused too
-      await assert.rejects(releaseSharedRoots(stale, { compute: async () => /** @type {any} */ (({ osImages: [], kitContent: ['c'.repeat(64)] })) }), /incomplete roots/u);
+      await assert.rejects(releaseSharedRoots(stale, { compute: async () => fake(({ osImages: [], kitContent: ['c'.repeat(64)] })) }), /incomplete roots/u);
     });
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -161,15 +162,15 @@ test('a Chronolog pin bump changes the key', async () => {
     await withSandboxRoot(join(chronolog, 'wasm-os'), async () => {
       assert.equal(packageDir(join(chronolog, 'wasm-os'), '@chronolog/peer-session'), realpathSync(peerSession));
       assert.deepEqual((await sharedRootsKey()).missing, []);
-      assert.deepEqual((await releaseSharedRoots(directory, { compute: /** @type {any} */ (compute(1)) })).osImages, ['a1'.repeat(32), 'b1'.repeat(32)]);
-      assert.deepEqual((await releaseSharedRoots(directory, { compute: /** @type {any} */ (compute(2)) })).osImages, ['a1'.repeat(32), 'b1'.repeat(32)], 'an unchanged install reuses its roots');
+      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(1)) })).osImages, ['a1'.repeat(32), 'b1'.repeat(32)]);
+      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(2)) })).osImages, ['a1'.repeat(32), 'b1'.repeat(32)], 'an unchanged install reuses its roots');
       // A pin bump: another version of peer-session
       const manifest = JSON.parse(readFileSync(join(peerSession, 'package.json'), 'utf8'));
       writeFileSync(join(peerSession, 'package.json'), JSON.stringify({ ...manifest, version: `${manifest.version}-next` }));
-      assert.deepEqual((await releaseSharedRoots(directory, { compute: /** @type {any} */ (compute(2)) })).osImages, ['a2'.repeat(32), 'b2'.repeat(32)], 'a new peer-session version computes new roots');
+      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(2)) })).osImages, ['a2'.repeat(32), 'b2'.repeat(32)], 'a new peer-session version computes new roots');
       // The same version with other contents (a local build swapped in)
       writeFileSync(join(peerSession, 'kernel-encoding.mjs'), 'export const format = 2;\n');
-      assert.deepEqual((await releaseSharedRoots(directory, { compute: /** @type {any} */ (compute(3)) })).osImages, ['a3'.repeat(32), 'b3'.repeat(32)], 'new peer-session contents compute new roots');
+      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(3)) })).osImages, ['a3'.repeat(32), 'b3'.repeat(32)], 'new peer-session contents compute new roots');
       assert.equal(computed, 3);
     });
   } finally {
@@ -186,14 +187,14 @@ test('a peer-session found nowhere is never keyed as absent: the roots are compu
     const keyOf = async () => ({ key: 'k'.repeat(64), missing: ['@chronolog/peer-session beside wasm-os'] });
     mkdirSync(join(directory, '.cache'));
     writeFileSync(join(directory, '.cache/os-images.json'), JSON.stringify({ key: 'k'.repeat(64), osImages: ['d'.repeat(64), 'e'.repeat(64)], kitContent: ['c'.repeat(64)] }));
-    assert.deepEqual((await releaseSharedRoots(directory, { compute: /** @type {any} */ (compute), keyOf })).osImages, ['a'.repeat(64), 'b'.repeat(64)], 'a key that cannot see peer-session is not trusted');
+    assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute), keyOf })).osImages, ['a'.repeat(64), 'b'.repeat(64)], 'a key that cannot see peer-session is not trusted');
     rmSync(join(directory, '.cache/os-images.json'));
-    await releaseSharedRoots(directory, { compute: /** @type {any} */ (compute), keyOf });
+    await releaseSharedRoots(directory, { compute: fake(compute), keyOf });
     assert.equal(existsSync(join(directory, '.cache/os-images.json')), false, 'nothing is cached under such a key');
     assert.equal(computed, 2);
     // The same key with nothing missing is trusted
     writeFileSync(join(directory, '.cache/os-images.json'), JSON.stringify({ key: 'k'.repeat(64), osImages: ['d'.repeat(64), 'e'.repeat(64)], kitContent: ['c'.repeat(64)] }));
-    assert.deepEqual((await releaseSharedRoots(directory, { compute: /** @type {any} */ (compute), keyOf: async () => ({ key: 'k'.repeat(64), missing: [] }) })).osImages, ['d'.repeat(64), 'e'.repeat(64)]);
+    assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute), keyOf: async () => ({ key: 'k'.repeat(64), missing: [] }) })).osImages, ['d'.repeat(64), 'e'.repeat(64)]);
     assert.equal(computed, 2);
   } finally {
     rmSync(directory, { recursive: true, force: true });

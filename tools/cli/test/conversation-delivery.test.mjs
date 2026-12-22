@@ -7,6 +7,7 @@ import { assessConversationDelivery, declaresConversation, pageConversationPolic
   readConversationReport, recordConversationReport, recordConversationDeclaration,
   readPreparedConversationDeclaration, monitorConversationDelivery } from '../lib/conversation-delivery.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 test('interactive pages fail loudly until a receiver is observed, but explicit passive pages do not', () => {
   assert.equal(declaresConversation({ commands: { agentMessage: {} } }), true);
@@ -30,7 +31,7 @@ test('workspace diagnostics retain declaration but do not use receiver evidence 
   const policyFile = join(root, 'pages', 'review', 'conversation-delivery.json');
   await writeFile(policyFile, '{"mode":"listen","route":"codex"}');
   await recordConversationDeclaration(root, 'review', { pageId: 'first', declared: true });
-  await recordConversationReport(root, 'review', /** @type {any} */ ({ pageId: 'first', observedAt: Date.now() }));
+  await recordConversationReport(root, 'review', ({ pageId: 'first', observedAt: Date.now() }));
   assert.equal((await readConversationReport(root, 'review', { pageId: 'first' })).conversationWake, 'listener-observed');
   const unrelated = await readConversationReport(root, 'review', { pageId: 'second' });
   assert.equal(unrelated.conversationWake, 'not-established');
@@ -54,7 +55,7 @@ test('declaration update cannot replace newer monitor evidence or retain a stale
   const observedAt = Date.now();
   // Force the problematic interleaving: the monitor commits after the
   // publisher's read and before the publisher commits its declaration.
-  await recordConversationReport(root, slug, /** @type {any} */ ({ pageId, observedAt }));
+  await recordConversationReport(root, slug, ({ pageId, observedAt }));
   await recordConversationDeclaration(root, slug, { pageId, declared: true });
   assert.equal((await readConversationReport(root, slug, { pageId })).observedAt, observedAt);
   await monitorConversationDelivery({}, { root, pageId, slug, declared: false,
@@ -136,7 +137,7 @@ test('tendril.json conversationDelivery and project-hub on-demand policy work wi
   const hubIdle = await readConversationReport(root, 'hub', { pageId: 'bbbbbbbbbbbb', declared: true });
   assert.equal(hubIdle.conversationWake, 'on-demand');
   assert.equal(hubIdle.finding, undefined);
-  await recordConversationReport(root, 'hub', /** @type {any} */ ({ pageId: 'bbbbbbbbbbbb', observedAt: Date.now() }));
+  await recordConversationReport(root, 'hub', ({ pageId: 'bbbbbbbbbbbb', observedAt: Date.now() }));
   assert.equal((await readConversationReport(root, 'hub', { pageId: 'bbbbbbbbbbbb', declared: true })).conversationWake, 'listener-observed');
 
   // 3. tendril.json "conversationDelivery": { mode: "listen", route: "codex" } still requires live confirmation
@@ -196,7 +197,7 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
     status: { online: true, canAuthor: true, awaitingKeys: false, lastSyncAtMs: Date.now() },
     isMember: () => true,
     can: () => true,
-    roles: () => ['admin'],
+    roles: () => [{ name: 'admin' }],
     groups: () => [],
     holdsGroup: () => true,
     groupOfTopic: () => null,
@@ -228,7 +229,7 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
   };
 
   const { port1, port2 } = new MessageChannel();
-  const stopServe = serveLogApplication(/** @type {any} */ (ownerApp), port1, { access: 'admin' });
+  const stopServe = serveLogApplication(fake(ownerApp), port1, { access: 'admin' });
   t.after(() => {
     stopServe();
     port1.close();
@@ -239,7 +240,7 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
     await Promise.resolve(remote.close?.()).catch(() => {});
   });
 
-  const ownerSession = pageSession(ownerApp, { applicationId: pageId });
+  const ownerSession = pageSession(/** @type {import('../../../session/page-session.mjs').LogSession} */ (fake(ownerApp)), { applicationId: pageId });
   const attachedSession = pageSession(remote, { applicationId: pageId });
 
   // Owner sets its `who` section first; attached consumer announces its `agent` card over real IPC.
@@ -254,7 +255,8 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
     signal: lifetime.signal,
     keepaliveMs: 40,
     report: value => events.push(value.conversationDelivery),
-    loadPresence: async () => ({ watchAgentsPresence }),
+    // The CLI loads this module at run time and types only the part of the session it reads
+    loadPresence: async () => ({ watchAgentsPresence: /** @type {import('../lib/conversation-delivery.mjs').WatchPresence} */ (/** @type {unknown} */ (watchAgentsPresence)) }),
   });
 
   const announcement = announceAgentPresence(attachedSession, {
@@ -275,6 +277,6 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
   const live = await readConversationReport(root, slug, { pageId });
   assert.equal(live.conversationWake, 'listener-observed', `Expected listener-observed over real IPC, got: ${JSON.stringify(live)}`);
   assert.deepEqual(ownerSession.presence.section('who'), { label: 'OwnerHost', kind: 'agent' }, 'Attached consumer must not clobber owner who section');
-  assert.equal(ownerSession.presence.section('agent')?.handle, 'chronos', 'Owner observes attached consumer agent section');
+  assert.equal(/** @type {{ handle?: string } | undefined} */ (ownerSession.presence.section('agent'))?.handle, 'chronos', 'Owner observes attached consumer agent section');
   assert.deepEqual(attachedSession.presence.section('who'), { label: 'OwnerHost', kind: 'agent' }, 'Attached consumer observes owner who section');
 });

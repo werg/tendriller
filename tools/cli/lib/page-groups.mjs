@@ -16,13 +16,16 @@ import { declaredGroups, groupedTopics } from '@tendriller/core/log-groups';
 import { assertPageDomain } from './page-domain.mjs';
 import { PAGE_MANIFEST_FILE, pageSource } from './template-registry.mjs';
 
+/** @param {string} code @param {string} message */
 const failure = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
 
+/** @typedef {{ module?: string | null, export?: string, initialState?: unknown, config?: unknown, domain?: string }} TopicBinding */
+/** @typedef {{ extensions: { call(name: string, args: unknown[]): Promise<unknown> } }} ExtensionSession an owner extension answers with the shape of its name */
 /**
  * The page's declared groups (`{ [label]: declaration }`), the domain's bindings of their topics,
  * its module sources and the topics no group holds (`defaultTopics`).
  */
-export async function pageGroupDeclarations(root, slug) {
+export async function pageGroupDeclarations(/** @type {string} */ root, /** @type {string} */ slug) {
   const source = await pageSource(root, slug);
   const manifestPath = join(source.directory, PAGE_MANIFEST_FILE);
   // A declarative page's tendril.json, its template's tendril.json, or the template.json of an instance.
@@ -32,7 +35,8 @@ export async function pageGroupDeclarations(root, slug) {
   if (!Object.keys(groups).length) return { groups, bindings: {}, imports: {} };
   const domainPath = join(source.directory, 'domain.mjs');
   if (!existsSync(domainPath)) throw failure('group_domain_missing', `pages/${slug} declares groups but has no domain.mjs defining their topics.`);
-  const domain = assertPageDomain(await import(pathToFileURL(domainPath).href), { slug });
+  const domain = /** @type {{ topics?: Record<string, TopicBinding>, imports?: Record<string, string> }} */ (assertPageDomain(await import(pathToFileURL(domainPath).href), { slug }));
+  /** @type {Record<string, TopicBinding>} */
   const bindings = {};
   for (const decl of Object.values(groups)) {
     for (const topic of decl.topics) {
@@ -53,21 +57,23 @@ export async function pageGroupDeclarations(root, slug) {
  * Reconcile declared groups through an attached page owner (`groups.declare`). Without `apply`,
  * removals (rotations) are only planned. Returns one result per label.
  */
-export async function reconcilePageGroups(session, declared, { apply = false } = {}) {
+export async function reconcilePageGroups(/** @type {ExtensionSession} */ session, /** @type {Pick<Awaited<ReturnType<typeof pageGroupDeclarations>>, 'groups'>} */ declared, { apply = false } = {}) {
+  /** @type {{ status?: string, [detail: string]: unknown }[]} */
   const results = [];
   for (const decl of Object.values(declared.groups)) {
-    results.push(await session.extensions.call('groups.declare', [decl, { apply }]));
+    results.push(/** @type {{ status?: string }} */ (await session.extensions.call('groups.declare', [decl, { apply }])));
   }
   return results;
 }
 
 /**
  * `tendril page groups <slug> [--apply]`: reconcile, or report status when nothing is declared.
- * @param {any} workspace
- * @param {any} slug
- * @param {{ apply?: boolean, attach?: any, signal?: AbortSignal, declared?: any }} [options]
+ * @param {{ root: string }} workspace
+ * @param {string} slug
+ * @param {{ apply?: boolean, attach: (slug: string, options: { signal?: AbortSignal }) => Promise<{ session: ExtensionSession, detach(): Promise<unknown> }>,
+ *   signal?: AbortSignal, declared?: Awaited<ReturnType<typeof pageGroupDeclarations>> }} options
  */
-export async function pageGroupsCommand(workspace, slug, { apply = false, attach, signal, declared } = {}) {
+export async function pageGroupsCommand(workspace, slug, { apply = false, attach, signal, declared }) {
   declared ??= await pageGroupDeclarations(workspace.root, slug);
   const owned = await attach(slug, { signal });
   try {

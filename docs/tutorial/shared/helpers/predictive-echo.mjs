@@ -19,6 +19,15 @@ export const PREDICT_STYLE_OFF = '\x1b[22;24m';
 // Shared by the browser and the native client. A paste may contain edits.
 // If an erase reaches already-published text, send the whole chunk to the
 // guest. Never consume a prefix of a chunk that needs guest interpretation.
+/** What of a guest TTY's modes decides local echo. @typedef {{ echo?: boolean, raw?: boolean, blockingStdin?: boolean }} EchoTty */
+/** An edit of the line to draw at once: erase `remove` characters, then write `append`. @typedef {{ remove: number, append: string }} LineEdit */
+
+/**
+ * @param {EchoTty | null | undefined} tty
+ * @param {unknown} data
+ * @param {number} editableChars how many characters of the line are this echo's to erase
+ * @returns {LineEdit | null}
+ */
 export function localLineEdit(tty, data, editableChars) {
   if (tty?.echo !== true || tty.raw || tty.blockingStdin === false ||
       typeof data !== 'string' || !/^[\x20-\x7f]+$/u.test(data)) return null;
@@ -32,6 +41,9 @@ export function localLineEdit(tty, data, editableChars) {
   return { remove, append };
 }
 
+/** @typedef {ReturnType<typeof createPredictiveEcho>} PredictiveEcho */
+
+/** @param {{ styled?: boolean, maxMismatches?: number }} [options] */
 export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {}) {
   let lineEcho = '';
   let editableChars = 0;
@@ -43,7 +55,7 @@ export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {})
     return consecutiveMismatches >= maxMismatches;
   }
 
-  function predictLine(data, { tty = null, isAlternate = false } = {}) {
+  function predictLine(/** @type {string} */ data, /** @type {{ tty?: EchoTty | null, isAlternate?: boolean }} */ { tty = null, isAlternate = false } = {}) {
     if (waitingForLine || isAlternate || isSuppressed()) return null;
     const edit = localLineEdit(tty, data, editableChars);
     if (!edit) return null;
@@ -58,7 +70,7 @@ export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {})
     return { rawBytes, displayBytes };
   }
 
-  function predictGrid(data, { cx = 0, cy = 0, cols = 80, rows = 24, predictMinCol = 0 } = {}) {
+  function predictGrid(/** @type {unknown} */ data, /** @type {{ cx?: number, cy?: number, cols?: number, rows?: number, predictMinCol?: number }} */ { cx = 0, cy = 0, cols = 80, rows = 24, predictMinCol = 0 } = {}) {
     if (!data || typeof data !== 'string' || isSuppressed()) return null;
     if (rows >= 4 && cy >= rows - 2 && predictMinCol === 0) return null;
     if (PRINTABLE_ASCII_RE.test(data)) {
@@ -90,7 +102,7 @@ export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {})
     editableChars = 0;
   }
 
-  function reconcileStream(prevText, nextText, { isStream = true } = {}) {
+  function reconcileStream(/** @type {unknown} */ prevText, /** @type {unknown} */ nextText, { isStream = true } = {}) {
     const prev = String(prevText ?? '');
     const next = String(nextText ?? '');
     const hadPending = hasUnreconciledEcho;
@@ -150,10 +162,10 @@ export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {})
 // offset accounts for edits already drawn on a native terminal while its
 // headless buffer still describes the last authoritative frame.
 /**
- * @param {any} predictor
- * @param {any} term
- * @param {any} data
- * @param {{ getLineTty?: any, predictMinCol?: number, offset?: number }} [options]
+ * @param {PredictiveEcho} predictor
+ * @param {{ buffer?: { active?: { type?: string, cursorX?: number, cursorY?: number } }, cols?: number, rows?: number }} term an xterm.js terminal, or its headless one
+ * @param {string} data
+ * @param {{ getLineTty?: (() => EchoTty | null | undefined) | null, predictMinCol?: number, offset?: number }} [options]
  */
 export function predictTerminalInput(predictor, term, data, {getLineTty, predictMinCol=0, offset=0}={}) {
   const buf=term.buffer?.active;

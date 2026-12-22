@@ -36,7 +36,9 @@ export async function buildIdentity(root) {
     source: proof?.source ?? null, dirty: proof?.dirty ?? null };
 }
 
-export async function prepareWorld(/** @type {{ root?: string, directory?: string, port?: number, pages?: any[], log?: (message: any) => void, rateLimit?: number, frames?: boolean, trackSockets?: boolean, pageSettlement?: any, aroundPage?: (slug: any, service: any, work: () => any) => any, fillImages?: boolean, tracePreload?: any, cacheDesktopImages?: boolean, combinedDesktopSetup?: boolean }} */ { root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work(), fillImages = pages.some(page => page?.template === 'desktop'), tracePreload = null, cacheDesktopImages = false, combinedDesktopSetup = false }) {
+/** A page to publish (a slug alone takes the notes template), or `official`: a template page the operator publishes.
+ * @typedef {{ slug?: string, template?: string, account?: number, official?: string, browserFirst?: boolean, access?: string }} PageSpec */
+export async function prepareWorld(/** @type {{ root?: string, directory?: string, port?: number, pages?: (string | PageSpec)[], log?: (message: string) => void, rateLimit?: number, frames?: boolean, trackSockets?: boolean, pageSettlement?: Parameters<typeof startPackedHost>[0]['pageSettlement'], aroundPage?: <T>(slug: string, service: string, work: () => Promise<T>) => Promise<T>, fillImages?: boolean, tracePreload?: string | null, cacheDesktopImages?: boolean, combinedDesktopSetup?: boolean }} */ { root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work(), fillImages = pages.some(page => typeof page === 'object' && page.template === 'desktop'), tracePreload = null, cacheDesktopImages = false, combinedDesktopSetup = false }) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
   const chronolog = await selectChronologArchives(root);

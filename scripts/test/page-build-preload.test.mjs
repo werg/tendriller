@@ -6,9 +6,10 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { buildPageDirectory, pageBootHints, pageStartupReport } from '../../tools/cli/lib/page-derivation.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 /** Build `src` (the page folder) of workspace `dir` into `out` with the one pinned page build. */
-const buildPage = (dir, src, out) => buildPageDirectory(/** @type {any} */ ({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {} } }));
+const buildPage = (dir, src, out) => buildPageDirectory(fake({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {} } }));
 
 test('index.html preloads configuration.json, page.mjs and its first-level imports, never the Worker graph or WASM; the boot hints add worker.mjs and its WASM', async () => {
   const dir = ownedTempDir('page-build-');
@@ -61,16 +62,16 @@ test('index.html preloads configuration.json, page.mjs and its first-level impor
     assert.ok(!boot.workerModules.includes(lazy), `the lazy chunk ${lazy} is not preloaded`);
     const compact = join(dir,'compact');
     await mkdir(compact);
-    await buildPageDirectory(/** @type {any} */ ({workspaceRoot:dir,pageDir:src,output:compact,
+    await buildPageDirectory(fake({workspaceRoot:dir,pageDir:src,output:compact,
       params:{entry:'page.mjs',workerEntry:'worker.mjs',configuration:{},compactWorker:true}}));
     const bundled = JSON.parse(await readFile(join(compact,'tendriller-boot.json'),'utf8'));
     assert.deepEqual(bundled.workerModules,['worker.mjs']);
     assert.equal(bundled.modules.length,2);
     assert.throws(() => validatePageManifest({ format: 'tendriller-page/v1', name: 'demo', compactPage: 'false' }), /boolean/);
-    const /** @type {any} */ { compactPage } = validatePageManifest({ format: 'tendriller-page/v1', name: 'demo', compactPage: true });
+    const { compactPage } = validatePageManifest({ format: 'tendriller-page/v1', name: 'demo', compactPage: true });
     const flat = join(dir,'flat');
     await mkdir(flat);
-    await buildPageDirectory(/** @type {any} */ ({workspaceRoot:dir,pageDir:src,output:flat,
+    await buildPageDirectory(fake({workspaceRoot:dir,pageDir:src,output:flat,
       params:{entry:'page.mjs',workerEntry:'worker.mjs',configuration:{},compactPage,compactWorker:true}}));
     const flatBoot=JSON.parse(await readFile(join(flat,'tendriller-boot.json'),'utf8'));
     assert.deepEqual(flatBoot.modules,['page.mjs']);
@@ -106,14 +107,14 @@ test('the Worker loads the session packages\' lazy chunks with its first wave; i
     assert.match(worker, /import\("\.\/chunks\/own-lazy-[^"]+\.mjs"\)/, 'the page\'s own lazy module stays an import()');
     assert.ok(!statics.some(path => path.includes('own-lazy')));
     const grouped = join(dir,'grouped');
-    await buildPageDirectory(/** @type {any} */ ({workspaceRoot:dir,pageDir:src,output:grouped,
+    await buildPageDirectory(fake({workspaceRoot:dir,pageDir:src,output:grouped,
       params:{entry:'page.mjs',workerEntry:'worker.mjs',configuration:{},sharedRuntime:true,runtimeGroups:1}}));
     const bundled = await readFile(join(grouped,'worker.mjs'),'utf8');
     assert.match(bundled,/session runtime/);
     assert.match(bundled,/import\("\.\/runtime-own-lazy-/);
     const previous = globalThis.self;
     try {
-      globalThis.self = /** @type {any} */ ({});
+      globalThis.self = fake({});
       await import(join(grouped,'worker.mjs'));
       assert.equal(await self.open(),'session runtime');
       assert.equal((await self.later()).default,'own');
@@ -134,8 +135,8 @@ test('shared runtime builds ship one copy of the deferred runtime and wait for S
       'worker.mjs': 'import {start} from "./engine.mjs";import sql from "./sqlite-cas.wasm";start();self.getSQL=()=>sql',
       'sqlite-cas.wasm': new Uint8Array([0,97,115,109,1,0,0,0]),
     })) await writeFile(join(src,file),body);
-    const /** @type {any} */ { sharedRuntime } = validatePageManifest({ format: 'tendriller-page/v1', name: 'demo', sharedRuntime: true });
-    await buildPageDirectory(/** @type {any} */ ({workspaceRoot:dir,pageDir:src,output,
+    const { sharedRuntime } = validatePageManifest({ format: 'tendriller-page/v1', name: 'demo', sharedRuntime: true });
+    await buildPageDirectory(fake({workspaceRoot:dir,pageDir:src,output,
       params:{entry:'page.mjs',workerEntry:'worker.mjs',configuration:{},sharedRuntime}}));
     const boot = JSON.parse(await readFile(join(output,'tendriller-boot.json'),'utf8'));
     assert.deepEqual(boot.modules,['page.mjs']);
@@ -154,7 +155,8 @@ test('startup report counts shared imports once, excludes optional code and flag
   const files = new Map(['index.html','configuration.json','page.mjs','shared.mjs','worker.mjs','lazy.mjs']
     .map((name,i) => [name, new Uint8Array(i+1)]));
   files.set('tendriller-boot.json', Buffer.from(JSON.stringify(hints)));
-  const /** @type {any} */ report = pageStartupReport(files);
+  const report = pageStartupReport(files);
+  assert.ok('largest' in report);
   assert.equal(report.hintedBytes, 15);
   assert.equal(report.hintedFiles, 5);
   assert.deepEqual(report.largest.map(item => item.path), ['worker.mjs','shared.mjs','page.mjs']);
@@ -183,7 +185,7 @@ test('page-derivation preserves /*! @chronolog-lazy */ imports and rewrites root
     await writeFile(join(pkg, 'eager-sub.mjs'), "export const value = 'eager-sub';");
     await writeFile(join(pkg, 'heavy-opt.mjs'), "export const heavy = 'heavy-opt';");
 
-    await buildPageDirectory(/** @type {any} */ ({
+    await buildPageDirectory(({
       workspaceRoot: dir,
       pageDir: src,
       output: out,

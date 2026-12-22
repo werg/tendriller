@@ -54,10 +54,12 @@ export const STAGES = Object.freeze([
 /**
  * What node:test's TAP reporter ended with: the summary counts and the names of the top-level tests
  * that passed (`ok N - name`). Null when the output holds no summary.
+ * @param {string} text
+ * @returns {{ tests: number, pass: number, fail: number, cancelled: number, skipped: number, todo: number, passed: string[] } | null}
  */
 export function parseTap(text) {
-  const counts = {};
-  for (const name of ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo']) {
+  const counts = /** @type {Record<'tests' | 'pass' | 'fail' | 'cancelled' | 'skipped' | 'todo', number>} */ ({});
+  for (const name of /** @type {const} */ (['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo'])) {
     const match = new RegExp(`^# ${name} (\\d+)\\s*$`, 'mu').exec(text);
     if (!match) return null;
     counts[name] = Number(match[1]);
@@ -262,7 +264,7 @@ async function inputs({ variant }) {
       const wasmOs = resolveWasmOsDir();
       if (relative(join(ROOT, 'node_modules'), wasmOs).startsWith('..')) problems.push(`@chronolog/wasm-os resolves to ${wasmOs}, not to the pinned archive in node_modules`);
     } catch (error) {
-      problems.push(`@chronolog/wasm-os is not installed: ${error.message}`);
+      problems.push(`@chronolog/wasm-os is not installed: ${/** @type {Error} */ (error).message}`);
     }
     // The Desktop's external app bundles (Chess, Doom, NetHack, puzzles) the e2e host seeds: declared by the build, present and verified
     const { declaredDesktopAssets } = await import(pathToFileURL(join(ROOT, 'scripts/publish-runtime.mjs')).href);
@@ -271,7 +273,7 @@ async function inputs({ variant }) {
       if (assets.length === 0) problems.push('the built kit declares no external Desktop assets, so Chess, Doom and NetHack would not open');
       else console.log(`Desktop assets: ${assets.length} declared, each matching its digest`);
     } catch (error) {
-      problems.push(`Desktop assets: ${error.message}`);
+      problems.push(`Desktop assets: ${/** @type {Error} */ (error).message}`);
     }
   }
   if (problems.length) {

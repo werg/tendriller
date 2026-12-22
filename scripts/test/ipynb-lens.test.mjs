@@ -5,6 +5,7 @@ import {
   connectNotebook, describeNotebookChange, fromIpynb, ipynbLens as lens, ipynbText, sourceStamp, toIpynb,
 } from '../../docs/tutorial/shared/helpers/ipynb-lens.mjs';
 import { reconcileGuiCheckpoint } from '../../docs/tutorial/shared/helpers/gui-reconcile.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // A notebook as Jupyter writes it: multiline strings as line lists, keys in any order.
 const file = {
@@ -17,14 +18,17 @@ const file = {
     { cell_type: 'code', id: 'total', metadata: {}, execution_count: null, outputs: [], source: 'sum(int(r["revenue"]) for r in rows)' },
   ],
 };
-const base = () => fromIpynb(file);
+/** @typedef {import('../../docs/tutorial/shared/helpers/ipynb-lens.mjs').NotebookDocument & { merge?: unknown }} Doc the document, with its merge rules */
+/** The canonical document of a notebook. @param {unknown} scene */
+const notebookOf = scene => /** @type {Doc} */ (fake(lens.document(/** @type {Parameters<typeof lens.document>[0]} */ (scene))));
+const base = () => /** @type {Doc} */ (fromIpynb(file));
 const cell = (doc, id) => doc.cells.find(item => item.id === id);
-const edit = (doc, id, change) => lens.document({ ...doc, cells: doc.cells.map(item => item.id === id ? { ...item, ...change } : item) });
+const edit = (doc, id, change) => notebookOf({ ...doc, cells: doc.cells.map(item => item.id === id ? { ...item, ...change } : item) });
 const kernel = (step, extra = {}) => ({ pid: 'nb-win-1-a', window: 'win-1', incarnation: 1, step,
   checkpointRoot: 'cas:sha256-' + String(step).padStart(64, '0'), count: step, implementation: 'python', python: '3.13.17', ...extra });
 // A run names its record in the kernel's process tree (pid and request: who ran it is read there,
 // never from the document), when it ran, and which source it executed (run.of).
-const ran = (doc, id, count, text, step = count, by = 'Ada', at = 1765700000000 + step) => lens.document({
+const ran = (doc, id, count, text, step = count, by = 'Ada', at = 1765700000000 + step) => notebookOf({
   ...edit(doc, id, { execution_count: count, outputs: [{ output_type: 'execute_result', execution_count: count, data: { 'text/plain': text }, metadata: {} }],
     run: { pid: 'nb-w-1', request: 'r-' + by + '-' + step, at, of: sourceStamp(cell(doc, id).source) } }),
   kernel: kernel(step),
@@ -54,7 +58,7 @@ test('a notebook has one canonical spelling, keyed by cell id', () => {
 
 test('export writes nbformat 4.5 with the kernel record under metadata.chronolog', () => {
   const doc = ran(base(), 'total', 1, '20600');
-  const notebook = toIpynb(doc);
+  const notebook = /** @type {{ nbformat_minor: number, metadata: { chronolog: { kernel: unknown }, kernelspec: { display_name: string } }, cells: { id: string, metadata: { chronolog: unknown } }[] }} */ (toIpynb(doc));
   assert.deepEqual(Object.keys(notebook), ['cells', 'metadata', 'nbformat', 'nbformat_minor']);
   assert.equal(notebook.nbformat_minor, 5);
   assert.deepEqual(notebook.metadata.chronolog.kernel, kernel(1));
@@ -71,31 +75,31 @@ test('history labels name cells by position: ran, edited, added, deleted, moved'
   assert.equal(describeNotebookChange(doc, ran(doc, 'total', 1, '20600')), 'Ran cell 3');
   assert.equal(describeNotebookChange(doc, edit(doc, 'load', { source: 'rows = []' })), 'Edited cell 2');
   assert.equal(describeNotebookChange(doc, ran(edit(doc, 'total', { source: 'len(rows)' }), 'total', 1, '6')), 'Edited and ran cell 3');
-  const added = lens.document({ ...doc, cells: [...doc.cells, { id: 'plot', cell_type: 'code', source: '', outputs: [], execution_count: null, metadata: {} }] });
+  const added = notebookOf({ ...doc, cells: [...doc.cells, { id: 'plot', cell_type: 'code', source: '', outputs: [], execution_count: null, metadata: {} }] });
   assert.equal(describeNotebookChange(doc, added), 'Added cell 4');
-  assert.equal(describeNotebookChange(doc, lens.document({ ...doc, cells: doc.cells.filter(item => item.id !== 'load') })), 'Deleted cell 2');
+  assert.equal(describeNotebookChange(doc, notebookOf({ ...doc, cells: doc.cells.filter(item => item.id !== 'load') })), 'Deleted cell 2');
   const [intro, load, total] = doc.cells;
-  assert.equal(describeNotebookChange(doc, lens.document({ ...doc, cells: [intro, total, load] })), 'Moved cell 2', 'a new order key alone is a move');
+  assert.equal(describeNotebookChange(doc, notebookOf({ ...doc, cells: [intro, total, load] })), 'Moved cell 2', 'a new order key alone is a move');
   const both = ran(edit(doc, 'intro', { source: '# Sales' }), 'load', 1, '');
   assert.equal(describeNotebookChange(doc, both), 'Ran cell 2, edited cell 1');
   assert.equal(describeNotebookChange(doc, edit(doc, 'load', { cell_type: 'markdown' })), 'Changed the type of cell 2');
-  const forked = lens.document({ ...doc, kernel: kernel(3, { pid: 'nb-win-2-b', window: 'win-2', forkedFrom: { pid: 'nb-win-1-a', step: 3 } }) });
-  assert.equal(describeNotebookChange(lens.document({ ...doc, kernel: kernel(3) }), forked), 'Forked the kernel');
+  const forked = notebookOf({ ...doc, kernel: kernel(3, { pid: 'nb-win-2-b', window: 'win-2', forkedFrom: { pid: 'nb-win-1-a', step: 3 } }) });
+  assert.equal(describeNotebookChange(notebookOf({ ...doc, kernel: kernel(3) }), forked), 'Forked the kernel');
 });
 
 // Cell edits as the Notebook makes them: a new cell has no order key, a moved cell loses its own.
 const insert = (doc, after, item) => {
   const cells = [...doc.cells];
   cells.splice(after === null ? 0 : cells.findIndex(entry => entry.id === after) + 1, 0, item);
-  return lens.document({ ...doc, cells });
+  return notebookOf({ ...doc, cells });
 };
 const text = (id, source) => ({ id, cell_type: 'markdown', source, metadata: {} });
-const remove = (doc, id) => lens.document({ ...doc, cells: doc.cells.filter(item => item.id !== id) });
+const remove = (doc, id) => notebookOf({ ...doc, cells: doc.cells.filter(item => item.id !== id) });
 const move = (doc, id, to) => {
   const cells = doc.cells.filter(item => item.id !== id);
   const { order, ...moved } = cell(doc, id);
   cells.splice(to, 0, moved);
-  return lens.document({ ...doc, cells });
+  return notebookOf({ ...doc, cells });
 };
 const ids = doc => doc.cells.map(item => item.id);
 const spelled = bytes => new TextDecoder().decode(bytes);
@@ -106,7 +110,7 @@ async function both(base, a, b) {
   assert.equal(spelled(one.bytes), spelled(two.bytes), 'either argument order gives the same bytes');
   assert.equal(one.decision, two.decision);
   const value = decode(one.bytes);
-  assert.equal(canonicalText(lens.document(value)), spelled(one.bytes), 'the merged notebook is a canonical document');
+  assert.equal(canonicalText(notebookOf(value)), spelled(one.bytes), 'the merged notebook is a canonical document');
   return { decision: one.decision, value };
 }
 
@@ -162,7 +166,7 @@ test('merge: two edits to the same place in one cell keep both versions, the oth
   assert.deepEqual(other?.conflict, { of: 'load' }, 'my version sits beside it, marked');
   assert.equal(one.decision, 'kept');
   assert.equal(spelled((await reconcile(doc, mine, theirs)).bytes), spelled(one.bytes), 'the same inputs give the same bytes');
-  assert.equal(canonicalText(lens.document(value)), spelled(one.bytes));
+  assert.equal(canonicalText(notebookOf(value)), spelled(one.bytes));
   assert.deepEqual(ids(value), ['intro', 'load', other.id, 'total'], 'right after the shared version');
   const shared = cell(value, 'load');
   assert.equal(shared.source, 'rows = load("b")', 'the shared copy keeps its place');

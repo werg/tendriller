@@ -78,11 +78,165 @@ const loadEgress = lazyModule(() => import('./egress-approval.mjs'));
 const loadInvite = lazyModule(() => import('./invite.mjs'));
 const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
 
+// The shapes the Desktop passes around. Modules take `Pick<DesktopContext, …>` of what they use.
+/** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
+/**
+ * A window as the page holds it: `isLocal` says which side, and a private one carries what opened it.
+ * @typedef {DesktopWindow & { isLocal?: boolean, app?: Parameters<typeof mountLocalApp>[1]['app'], initialDir?: string, onReady?: (() => unknown) | null }} PageWindow
+ */
+/** The page's session, with what the page session serves beside the log's own. @typedef {DesktopSession & Pick<import('@tendriller/core/browser-owner').BrowserPageSession, 'presence' | 'status' | 'onStatus' | 'extensions' | 'command'>} PageSession */
+/** @typedef {{ kind?: string, tty?: import('@chronolog/wasm-os/shapes').Tty | null, args?: string[], forceLocal?: boolean, forceShared?: boolean }} LaunchOptions */
+/** An installed program as the window manager lists it. @typedef {{ descriptorRef: string }} AppSpec */
+/** @typedef {import('./process-views.mjs').ProcWindow} ProcWindow */
+/** @typedef {NonNullable<Parameters<NonNullable<NonNullable<Window['tendril']>['chat']>['configure']>[0]>['relays']} ChatRelays */
+/** The session status, with what a failing sync says. @typedef {PageSession['status'] & { canAuthor?: boolean, network?: unknown, connected?: unknown, signalStream?: unknown, signalError?: unknown, syncError?: string | null, contentPublishError?: string | null, lastPrefetchError?: string | null }} SessionStatus */
+/** @typedef {{ message?: string, code?: unknown, limit?: { kind?: unknown } } | null | undefined} OpenFailure */
+/** @typedef {Parameters<Runtime['desktopProcessViews']>[0]} ProcessViewOptions */
+/** @typedef {NonNullable<Parameters<Runtime['notebookKernels']>[0]>} NotebookOptions */
+/** @typedef {import('@tendriller/kit/helpers/deep-link').DeepLinkResult} DeepLinkResult */
+/** @typedef {Parameters<NonNullable<NonNullable<Window['tendril']>['application']['install']>>[0]} ApplicationBackend */
+/** @typedef {(text: string) => unknown} Report a step of what is starting, as its status shows it */
+/** @typedef {typeof import('./desktop-session.mjs')} Runtime what loads once the page is configured */
+/** @typedef {Parameters<NonNullable<WindowController['update']>>} UpdateArgs */
+/** @typedef {NonNullable<ReturnType<Runtime['joinWindowGroup']>>} WindowGroup */
+/** @typedef {NonNullable<ReturnType<Runtime['joinProcessGroup']>>} ProcessGroup */
+/**
+ * A window on screen.
+ * @typedef {object} MountedWindow
+ * @property {HTMLElement} el
+ * @property {HTMLElement} titleSpan
+ * @property {HTMLElement} agentBadge
+ * @property {WindowController} controller
+ * @property {HTMLButtonElement | null} forkBtn
+ * @property {HTMLButtonElement} maxBtn
+ * @property {HTMLButtonElement} closeBtn
+ * @property {WindowGroup | null} group
+ * @property {ProcessGroup | null} processGroup
+ * @property {HTMLElement} viewersEl
+ * @property {ReturnType<typeof slowConfirmation>} slowSave
+ * @property {ForkSource['run']} [forkRun]
+ * @property {{ destroy(): unknown } | null} [presenceUi]
+ * @property {boolean} [shown]
+ * @property {boolean} [closing]
+ * @property {PageWindow} [closeWindow] what the Close button closes
+ */
+/** What a window's Fork button does. @typedef {{ label: string, title?: string, enabled?: unknown, highlight?: unknown, run: () => unknown }} ForkSource */
+/** @typedef {import('./gui-catalog.mjs').CatalogApp} CatalogApp */
+/**
+ * The session the page writes through. A log finds a write's domain by its topics; the Desktop names
+ * it as well (`OsSubmission`).
+ * @typedef {import('@chronolog/peer-session').LogApplicationSession & { submit(submission: import('@chronolog/wasm-os/shapes').OsSubmission, options?: { expected?: ((code: string) => unknown) | null }): Promise<import('@chronolog/peer-session').LogOperation>, extensions?: { call?: (name: string, ...args: unknown[]) => Promise<unknown> } }} DesktopSession
+ */
+/** @typedef {ReturnType<typeof import('@tendriller/kit/helpers/local-sandbox').localProcessBranch>} DesktopBranch the private, device-only branch */
+/** @typedef {ReturnType<typeof import('@tendriller/core/os-bridge').createOsBridge>} DesktopOs the OS handle */
+/** @typedef {{ topic: string, command: string, input: { command: string, arguments: Record<string, unknown> } }} DesktopUpdate */
+/** A process with the proc-tree topic that holds it. @typedef {import('@chronolog/wasm-os/shapes').ProcRecord & { procTopic: string }} ListedProc */
+/** @typedef {import('@chronolog/wasm-os/shapes').ProcMap} ProcMap */
+/**
+ * What the page renders from: the snapshot reader's answer, or the empty one before the first read.
+ * @typedef {Partial<import('./desktop-store.mjs').DesktopSnapshot> & Pick<import('./desktop-store.mjs').DesktopSnapshot, 'wm' | 'trees'> & { mail?: unknown[], sudo?: unknown[] }} PageSnapshot
+ */
+/**
+ * A mounted window body. Each kind implements what it can.
+ * @typedef {object} WindowController
+ * @property {(win?: DesktopWindow, extra?: { vfsLastOpId?: string | null }) => unknown} [update]
+ * @property {() => unknown} [destroy]
+ * @property {(options?: { requireSaved?: boolean, background?: boolean }) => Promise<unknown>} [flush]
+ * @property {() => unknown} [focus]
+ * @property {() => unknown} [fit]
+ * @property {(visible: boolean) => unknown} [visibility]
+ * @property {() => unknown} [start] mounts a window shown only as a summary (observed-window.mjs)
+ * @property {boolean} [live] false while only the summary is shown
+ * @property {(cell: number | string) => unknown} [reveal]
+ * @property {() => unknown} [dismissRefusal]
+ * @property {(path: string) => unknown} [openPath]
+ * @property {(tab: string) => unknown} [selectTab]
+ * @property {(command: string) => unknown} [runCommand] terminals
+ * @property {(text: string) => unknown} [note] terminals
+ */
+/**
+ * Starts and ends processes on this device's private branch.
+ * @typedef {object} LocalJob
+ * @property {(options: { pid: string, descriptorRef: string, tty?: import('@chronolog/wasm-os/shapes').Tty | null, maxFuel?: number, quantumFuel?: number, args?: string[], env?: Record<string, string> }) => Promise<unknown>} spawn
+ * @property {DesktopContext['submitLocalProcBatch']} submitBatch
+ * @property {(pid: string, topic?: string) => Promise<unknown>} kill
+ */
+/**
+ * What page.mjs hands the modules it mounts.
+ * @typedef {object} DesktopContext
+ * @property {string} OS_TOPIC
+ * @property {typeof import('@chronolog/wasm-os/effect-jobs').classifyEffectCommand} classifyEffectCommand
+ * @property {typeof import('@tendriller/kit/helpers/xterm-terminal').createTerminalWidget} createTerminalWidget
+ * @property {typeof import('@chronolog/wasm-os/jobs').foregroundArgv} foregroundArgv
+ * @property {typeof import('@chronolog/wasm-os/jobs').processTreeTopic} processTreeTopic
+ * @property {typeof import('@tendriller/kit/helpers/provisional-proc').roomProcessPermissions} roomProcessPermissions
+ * @property {typeof import('@tendriller/kit/helpers/provisional-proc').templateForkUpdates} templateForkUpdates
+ * @property {typeof import('@tendriller/kit/helpers/provisional-proc').terminalJobUpdates} terminalJobUpdates
+ * @property {ReturnType<typeof import('./process-views.mjs').desktopProcessViews>['mountTuiBody']} mountTuiBody
+ * @property {() => { ready: boolean, activeCount: number }} nudgeEgress
+ * @property {ReturnType<typeof wheelhouseReader>} wheelNames
+ * @property {ReturnType<typeof createActivityTracker>} activity
+ * @property {ReturnType<typeof import('./desktop-store.mjs').createAdmissionCache> | null} admissionCache
+ * @property {() => DesktopWindow[]} allWindows shared and private ones
+ * @property {(error: unknown, operation: string) => void} backgroundError
+ * @property {ReturnType<typeof desktopBuildClaims>} buildClaims
+ * @property {(bytes: Uint8Array) => string} bytesToBase64
+ * @property {() => boolean} canWrite
+ * @property {(topic: string, name: string, args: Record<string, unknown>) => DesktopUpdate} command
+ * @property {(updates: DesktopUpdate[], options?: { expected?: ((code: string) => unknown) | null }) => Promise<unknown>} submitShared
+ * @property {(name: string, args: unknown) => Promise<unknown>} wmCommand
+ * @property {import('@tendriller/kit/helpers/boot-fetch').PageConfiguration} configuration
+ * @property {ReturnType<typeof createDesktopTrust>} desktopTrust
+ * @property {() => DesktopBranch} ensureLocalSandboxBranch
+ * @property {(win: DesktopWindow) => void} focusAnyWindow
+ * @property {() => { refresh(): Promise<unknown> }} getLive
+ * @property {() => boolean} getMember
+ * @property {() => DesktopOs} getOs
+ * @property {() => ReturnType<typeof createProcessPrefetcher> | null} getPrefetchProcess
+ * @property {() => DesktopSession} getSession
+ * @property {() => ReturnType<typeof createShellWarmer> | null} getShellWarmer
+ * @property {() => PageSnapshot} getSnapshot
+ * @property {() => Promise<typeof import('@tendriller/kit/helpers/pkg-registry')>} loadPkgRegistry
+ * @property {LocalJob} localJob
+ * @property {Map<string, DesktopWindow>} localWindows
+ * @property {(base: string, path: string) => string} normalizeMountPath
+ * @property {(path: string) => unknown} openFileInWorkspace
+ * @property {(win: Pick<DesktopWindow, 'isLocal' | 'pid' | 'procTopic'>) => import('@chronolog/wasm-os/shapes').ProcRecord | null | undefined} procOf
+ * @property {<T>(title: string, task: (...args: Parameters<Parameters<ReturnType<typeof createActivityTracker>['track']>[1]>) => T | Promise<T>) => Promise<T>} progress
+ * @property {(error: unknown) => void} reportError
+ * @property {(branch?: DesktopBranch | Promise<DesktopBranch> | null, options?: { prefetchOnly?: boolean }) => void} scheduleShellWarm
+ * @property {(priority?: 'idle' | 'high') => void} scheduleWarmTemplatePrefetch
+ * @property {(appName: string, options: { kind?: string, tty?: import('@chronolog/wasm-os/shapes').Tty | null, args?: string[], forceLocal?: boolean, forceShared?: boolean }, report?: unknown) => Promise<unknown>} startProcApp
+ * @property {(updates: (DesktopUpdate | ReturnType<DesktopContext['terminalJobUpdates']>[number])[], options?: { authorTimeMs?: number, signal?: AbortSignal, operationId?: string }) => Promise<unknown>} submitLocalProcBatch
+ * @property {() => unknown} syncWindows
+ * @property {(win: Pick<DesktopWindow, 'pid' | 'kind' | 'isLocal' | 'procTopic'> & Partial<DesktopWindow>, step?: import('@chronolog/wasm-os/shapes').ProcStep | null) => Promise<unknown>} forkProcWindow
+ * @property {() => unknown[]} runningIndex the room's index of shared processes
+ * @property {() => number} unlistedCount processes the full index dropped
+ * @property {() => boolean} showingAll
+ * @property {(on: boolean, options?: { refresh?: boolean }) => Promise<unknown>} setShowAll
+ * @property {(entry: import('./window-close.mjs').RunningEntry) => Promise<unknown>} openRunningWindow
+ * @property {() => ListedProc[]} localProcesses
+ * @property {() => ListedProc[]} sharedProcesses
+ * @property {(proc: { status?: string } | null | undefined) => boolean} procRunning
+ */
+
+/**
+ * A controller for a body whose module is still loading; what it is told meanwhile reaches it after.
+ * @param {HTMLElement} body
+ * @param {() => Promise<WindowController | null | undefined>} loader
+ * @param {string} [label]
+ * @param {DesktopContext['activity'] | null} [activity]
+ * @returns {WindowController}
+ */
 function mountLazyController(body, loader, label = 'Loading…', activity = null) {
   let destroyed = false;
+  /** @type {WindowController | null | undefined} */
   let inner = null;
+  /** @type {string | null} */
   let pendingTab = null;
+  /** @type {string | null} */
   let pendingPath = null;
+  /** @type {UpdateArgs | null} */
   let pendingUpdateArgs = null;
   const placeholder = document.createElement('div');
   placeholder.className = 'pane-pad';
@@ -104,7 +258,7 @@ function mountLazyController(body, loader, label = 'Loading…', activity = null
     if (!destroyed) placeholder.textContent = `Load error: ${err?.message ?? err}`;
   });
   return {
-    update(...args) {
+    update(/** @type {UpdateArgs} */ ...args) {
       if (inner) inner.update?.(...args);
       else pendingUpdateArgs = args;
     },
@@ -130,7 +284,7 @@ function mountLazyController(body, loader, label = 'Loading…', activity = null
 const $ = id => /** @type {PageElement} */ (document.getElementById(id));
 const OS_TOPIC = 'os/desktop';
 const PROCS_TOPIC = 'proc-tree';
-const bytesToBase64 = bytes => {
+const bytesToBase64 = (/** @type {Uint8Array} */ bytes) => {
   let text = '';
   for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(text);
@@ -140,8 +294,10 @@ const bytesToBase64 = bytes => {
 adoptTokens(document, { page: false });
 // The runtime's own chrome gets one home each in the status bar: Page options in Settings (with its
 // attention dot on the gear) and the name question in the session popover (name-prompt.mjs).
-globalThis.tendril?.hostUi?.configure({ pageOptions: 'page', nameNotice: 'page' });
-mountPageOptions({ hostUi: globalThis.tendril?.hostUi, row: $('page-options-row'), button: $('settings-page-options'),
+/** What the host puts on the page. */
+const host = /** @type {{ tendril?: Window['tendril'], __TENDRIL__?: { id?: string, application?: { id?: string } } }} */ (/** @type {unknown} */ (globalThis));
+host.tendril?.hostUi?.configure({ pageOptions: 'page', nameNotice: 'page' });
+mountPageOptions({ hostUi: host.tendril?.hostUi, row: $('page-options-row'), button: $('settings-page-options'),
   dot: $('page-options-dot'), gear: $('sb-settings'), gearDot: $('sb-settings-dot'),
   closeSettings: () => { try { $('settings-pop').hidePopover(); } catch { /* Not open */ } } });
 const appearance = mountAppearance();
@@ -157,12 +313,54 @@ const boot = async () => {
   const activity = createActivityTracker({ delayMs: 1000 });
   mountActivityHud(activity);
   const bootActivity = activity.start('Chronolog OS', { detail: 'Connecting to workspace…' });
-  let session, os, configuration, signInUrl, processStorage;
-  /** @type {any} The page's direct links to other members, for the Shared Browser window. */
+  // Set when the workspace opens: what uses them waits for that (`workspaceReady`)
+  /** @type {PageSession} */
+  let session;
+  /** @type {DesktopOs} */
+  let os;
+  /** @type {DesktopContext['configuration']} */
+  let configuration;
+  /** @type {string | null | undefined} */
+  let signInUrl;
+  /** @type {ReturnType<typeof openPageStorage>} */
+  let processStorage;
+  /** @type {import('@tendriller/core/browser-owner').BrowserOwnerAttachment['rtc'] | null} other members' direct links, for the Shared Browser */
   let directLinks = null;
-  let terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
-  let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
+  /** @type {Runtime['terminalJobUpdates']} */
+  let terminalJobUpdates;
+  /** @type {Runtime['templateForkUpdates']} */
+  let templateForkUpdates;
+  /** @type {Runtime['roomProcessPermissions']} */
+  let roomProcessPermissions;
+  /** @type {Runtime['submitProcessWindow']} */
+  let submitProcessWindow;
+  /** @type {Runtime['writeRefusal']} */
+  let writeRefusal;
+  /** @type {Runtime['createTerminalWidget']} */
+  let createTerminalWidget;
+  /** @type {Runtime['foregroundArgv']} */
+  let foregroundArgv;
+  /** @type {Runtime['processTreeTopic']} */
+  let processTreeTopic;
+  /** @type {Runtime['classifyEffectCommand']} */
+  let classifyEffectCommand;
+  /** @type {DesktopContext['mountTuiBody']} */
+  let mountTuiBody;
+  /** @type {ReturnType<Runtime['desktopProcessViews']>['mountCanvasBody']} */
+  let mountCanvasBody;
+  /** @type {ReturnType<Runtime['desktopProcessViews']>['mountViewBody']} */
+  let mountViewBody;
+  /** @type {ReturnType<Runtime['sharedGui']>} */
+  let gui;
+  /** @type {ReturnType<Runtime['createLiveView']>} */
+  let live;
+  /** @type {ReturnType<Runtime['roomAgents']>} */
+  let roomAgent;
+  /** @type {((pkg: Parameters<ReturnType<Runtime['sharedGui']>['launch']>[0] & import('./portable-apps.mjs').InstalledPackage & { id: string }) => Promise<unknown>) | undefined} */
+  let launchRoomPackage;
+  let syncRoomChat = () => {};
   let workspaceReady = false;
+  /** @type {() => void} */
   let workspaceOpened = () => {};
   const workspaceOpen = new Promise(resolve => { workspaceOpened = () => resolve(undefined); });
   // Launches asked for before the workspace opens: their controls pulse and a toast offers Cancel (launch-queue.mjs)
@@ -175,10 +373,11 @@ const boot = async () => {
   });
   // While an earlier moment is shown, the session the page writes through refuses shared writes
   const timeTravel = createTimeTravel();
-  const applicationId = globalThis.__TENDRIL__?.application?.id;
+  const applicationId = host.__TENDRIL__?.application?.id;
   const index = desktopIndex(/^[a-f0-9]{64}$/.test(applicationId ?? '') ?
     openPageStorage({profileId:browserProfileId(applicationId)}).storage : null);
   const lastWindows = index.read();
+  /** @type {string | undefined} */
   let restoreFocus;
   const configurationReady = loadPublicConfiguration({
     url: new URL('./configuration.json', import.meta.url),
@@ -197,15 +396,16 @@ const boot = async () => {
     status.textContent = 'Private desktop · ' + opening + queued;
     if (!workspaceReady && !failed) bootActivity.update(opening + queued);
   }
-  function queueLaunch(event) {
-    const button = event.target.closest?.('button');
-    if (!queuedControls.has(button?.id)) return;
+  function queueLaunch(/** @type {Event} */ event) {
+    const button = /** @type {Element} */ (event.target).closest?.('button');
+    if (!button || !queuedControls.has(button.id)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (failed) return;
     if (button.id === 'launch-demo') {
       $('computer-section').scrollIntoView({block: 'start'});
     }
+    /** @type {Record<string, string>} */
     const aliases = { 'deck-open-shell': 'open-local-shell',
       'open-connect-agent-side': 'open-connect-agent' };
     startup.set(aliases[button.id] || button.id, button);
@@ -214,11 +414,15 @@ const boot = async () => {
   document.addEventListener('click', queueLaunch, true);
   showOpening();
   const tabId = crypto.randomUUID().slice(0, 8);
+  /** @type {import('./name-prompt.mjs').NameState | null} */
   let names = null;
   let syncHttpEgress = () => {};
   let administrator = false;
+  /** @type {Awaited<ReturnType<Awaited<ReturnType<typeof loadInlineCopy>>['mountInlineCopy']>> | null} */
   let welcomeCopy = null;
+  /** @type {import('./vm-hub-controller.mjs').RoomMeta | null} */
   let roomMeta = null;
+  /** @type {ReturnType<typeof createVmHubController> | null} */
   let vmHub = null;
   let roomFullNotified = false;
   // An administrator sees when the log's OS is older than the image this page ships.
@@ -227,10 +431,13 @@ const boot = async () => {
   const osUpdateUi = mountOsUpdate({ button: $('sb-os-update'), pop: $('os-update-pop') });
   let publicWorkspace = false;
   let anonymousWrite = false;
+  /** @type {string | null} */
   let pageAccess = null;
+  /** @type {(value?: unknown) => void} */
   let accessReady;
   const accessKnown = new Promise(resolve => { accessReady = resolve; });
   let member = false;
+  /** @type {PageSnapshot} */
   let snapshot = {
     wm: { windows: {}, list: [], apps: {} },
     os: null,
@@ -260,10 +467,13 @@ const boot = async () => {
   const isPrivateMode = () => !sharedScope();
 
   // Per-client ephemeral windows & zero-sign-in local sandbox procs (0 log writes!)
+  /** @type {Map<string, PageWindow>} */
   const localWindows = new Map();
+  /** @type {DesktopBranch | null} */
   let localSandboxBranch = null;
+  /** @type {Map<string, ProcMap>} */
   const localTrees = new Map();
-  const localTopicFor = pid => {
+  const localTopicFor = (/** @type {string} */ pid) => {
     for (const [topic, tree] of localTrees) if (Object.hasOwn(tree, pid)) return topic;
     return processTreeTopic(pid);
   };
@@ -271,9 +481,11 @@ const boot = async () => {
     Object.values(tree).map(proc => ({ ...proc, procTopic })));
   const sharedProcesses = () => Object.entries(snapshot.trees ?? {}).flatMap(([procTopic, tree]) =>
     Object.values(tree).map(proc => ({ ...proc, procTopic })));
+  /** @type {string | null} */
   let localFocusedId = null;
   let forceTour = false;
   let autoDemoStarted = welcomeOnArrival;
+  /** @type {Map<string, MountedWindow>} */
   const mounted = new Map();
 
   function ensureLocalSandboxBranch() {
@@ -283,21 +495,21 @@ const boot = async () => {
   let yieldSceneWarm = () => {};
 
   /**
-   * @param {any} updates
+   * @param {Parameters<DesktopContext['submitLocalProcBatch']>[0]} updates
    * @param {{ authorTimeMs?: number, signal?: AbortSignal }} [options]
    */
   async function submitLocalProcBatch(updates, { authorTimeMs, signal } = {}) {
     yieldSceneWarm();
     const branch = await ensureLocalSandboxBranch();
-    const runBatch = async batch => {
-      const res = await branch.submit({ updates: batch, authorTimeMs, ...(signal ? { signal } : {}) });
+    const runBatch = async (/** @type {typeof updates} */ batch) => {
+      const res = await branch.submit({ updates: /** @type {Parameters<DesktopBranch['submit']>[0]['updates']} terminal job updates are the same records */ (batch), authorTimeMs, ...(signal ? { signal } : {}) });
       if (!res.accepted) {
         const reason = procFailureReason(res.outcomes);
         throw Object.assign(new Error(reason), { outcome: 'rejected' });
       }
       for (const topic of new Set(batch.map(u => u.topic).filter(isProcessTreeTopic))) {
-        const tree = res.states?.[topic]?.procs ?? (await branch.query(topic, { query: 'list', arguments: {} })).procs;
-        localTrees.set(topic, tree);
+        const tree = /** @type {{ procs?: unknown } | undefined} */ (res.states?.[topic])?.procs ?? /** @type {{ procs?: unknown }} */ (await branch.query(topic, { query: 'list', arguments: {} })).procs;
+        localTrees.set(topic, /** @type {ProcMap} a process topic lists its processes */ (tree));
       }
       return res;
     };
@@ -307,12 +519,13 @@ const boot = async () => {
     return res;
   }
 
-  async function submitLocalProc(command, args, topic = processTreeTopic(args.pid)) {
+  async function submitLocalProc(/** @type {string} */ command, /** @type {{ pid: string } & Record<string, unknown>} */ args, topic = processTreeTopic(args.pid)) {
     return submitLocalProcBatch(
       [{ topic, command, input: { command, arguments: args } }],
     );
   }
 
+  /** @type {LocalJob} */
   const localJob = {
     spawn: ({ pid, descriptorRef, tty = null, maxFuel = 12_000_000, quantumFuel = 6_000_000, args = [], env = {} }) => submitLocalProc('spawn', {
       pid,
@@ -330,8 +543,8 @@ const boot = async () => {
     kill: (pid, topic) => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }, topic),
   };
 
-  const wake = (args,topic) => [{topic,command:'step',input:{command:'step',arguments:args}}];
-  async function dispatchWake(args,isLocal,topic){
+  const wake = (/** @type {Record<string, unknown>} */ args, /** @type {string} */ topic) => [{topic,command:'step',input:{command:'step',arguments:args}}];
+  async function dispatchWake(/** @type {Record<string, unknown>} */ args,/** @type {boolean} */ isLocal,/** @type {string} */ topic){
     const updates=wake(args,topic), options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
     if(isLocal)await submitLocalProcBatch(updates,options);
     else {
@@ -340,21 +553,23 @@ const boot = async () => {
     }
   }
   const localClock = processScheduler({
-    dispatch:(args,_signal,topic)=>dispatchWake(args,true,topic),
+    dispatch:(args,_signal,topic)=>dispatchWake(args,true,/** @type {string} the scheduler names a process's tree */ (topic)),
     onError:e=>console.warn('Private continuation',e.message)
   });
   const sharedClock = processScheduler({
     delay:450,
-    dispatch:(args,_signal,topic)=>dispatchWake(args,false,topic),
+    dispatch:(args,_signal,topic)=>dispatchWake(args,false,/** @type {string} */ (topic)),
     onError:e=>{if(!/continuation_fenced|deadline_not_due|terminated/.test(e.message))console.warn('Shared continuation',e.message);}
   });
   // The shared processes whose windows this tab shows (syncWindows keeps it).
+  /** @type {Map<string, Set<string>>} by proc-tree topic */
   let shownPids = new Map();
   function scheduleProcesses(){
     const visible=document.visibilityState==='visible';
     localClock.update(visible ? Object.fromEntries(localProcesses().map(p => [p.procTopic + '/' + p.pid, p])) : {});
     // Lazy by default: a shared process steps on the device that shows it or started it. Others'
     // background processes are folded from their signed steps and never run here.
+    /** @type {Record<string, ListedProc>} */
     const mine = Object.create(null);
     for (const [procTopic, tree] of Object.entries(snapshot.trees ?? {})) {
       const active = wakeableHere(tree, { shown: shownPids.get(procTopic), publicKeyHex: session?.publicKeyHex ?? null, principal: names?.account ?? null });
@@ -362,28 +577,31 @@ const boot = async () => {
     }
     sharedClock.update(visible && canWrite()?mine:{});
   }
-  const procOf = win => (win?.isLocal ? localTrees.get(win.procTopic)?.[win.pid] : snapshot.trees?.[win?.procTopic]?.[win?.pid]);
-  const jobFor = win => (win?.isLocal ? localJob : os.job);
-  async function refreshProc(win) {
+  // A window with no process or no tree names none
+  const procOf = (/** @type {Pick<PageWindow, 'isLocal' | 'procTopic' | 'pid'> | null | undefined} */ win) => (win?.isLocal ? localTrees.get(win.procTopic ?? '')?.[win.pid ?? ''] : snapshot.trees?.[win?.procTopic ?? '']?.[win?.pid ?? '']);
+  const jobFor = (/** @type {PageWindow} */ win) => (win?.isLocal ? /** @type {DesktopOs['job']} the private sandbox takes what the process views ask of a job */ (/** @type {unknown} */ (localJob)) : os.job);
+  async function refreshProc(/** @type {PageWindow} */ win) {
     if (!win || win.isLocal) return;
-    const raw = await readDesktopProcess(session, win.pid, win.procTopic, { history: 'refs' });
+    const pid = /** @type {string} only process windows refresh */ (win.pid);
+    const raw = await readDesktopProcess(session, pid, win.procTopic, { history: 'refs' });
     const proc = slimProcessRecord(raw);
     if (proc && typeof proc === 'object') {
       if (win.procTopic) {
-        snapshot.trees = { ...snapshot.trees, [win.procTopic]: { ...snapshot.trees?.[win.procTopic], [win.pid]: proc } };
+        snapshot.trees = { ...snapshot.trees, [win.procTopic]: { ...snapshot.trees?.[win.procTopic], [pid]: proc } };
       }
       mounted.get(win.id)?.controller?.update?.();
       return;
     }
     await live.refresh();
   }
-  const refreshFor = win => (win?.isLocal ? Promise.resolve() : refreshProc(win));
+  const refreshFor = (/** @type {PageWindow} */ win) => (win?.isLocal ? Promise.resolve() : refreshProc(win));
 
   const desktop = $('desktop');
   const presenceEl = $('presence-list');
 
   const warningTimes = new Map();
-  function backgroundError(error, operation) {
+  function backgroundError(/** @type {unknown} */ thrown, /** @type {string} */ operation) {
+    const error = /** @type {Error & { code?: string } | null | undefined} */ (thrown);
     if (error?.name === 'AbortError' || error?.code === 'kernel:interrupted') return;
     console.warn(operation, error);
     // Repeated change notifications can encounter the same offline worker.
@@ -393,41 +611,52 @@ const boot = async () => {
     const detail = friendlyError(error)?.title ?? error?.message ?? String(error);
     toast(`${operation} failed. ${String(detail).slice(0, 240)}`, { tone: 'warn' });
   }
-  const warnOn = operation => error => backgroundError(error, operation);
+  const warnOn = (/** @type {string} */ operation) => (/** @type {unknown} */ error) => backgroundError(error, operation);
 
   const editMode = $('shared-edit-mode');
   const previewUntilDone = () => editMode.value === 'preview';
+  /** @type {import('./startup.mjs').FileVersionCache} */
   const draftCache = {};
   try { if (sessionStorage.getItem('desktop.shared-edits') === 'preview') editMode.value = 'preview'; } catch (error) { backgroundError(error, 'Reading editor preferences'); }
   // Mounted views retain their mode until they close. Keep serving their file versions.
   let needFileVersions = previewUntilDone();
   editMode.onchange = () => {
-    try { sessionStorage.setItem('desktop.shared-edits', editMode.value); } catch (error) { backgroundError(error, 'Saving editor preferences'); }
+    try { sessionStorage.setItem('desktop.shared-edits', /** @type {string} a select */ (editMode.value)); } catch (error) { backgroundError(error, 'Saving editor preferences'); }
     if (previewUntilDone()) {
       needFileVersions = true;
       void live?.refresh().catch(reportError);
     }
   };
+  /** @type {ReturnType<Runtime['createDesktopSnapshotReader']> | null} */
   let snapshotReader = null;
   // Process Manager's Show all: read every process tree while it lasts (desktop-store.mjs allTrees)
   let showAllProcesses = false;
+  /** @type {ReturnType<Runtime['createAdmissionCache']> | null} */
   let admissionCache = null;
-  let createAdmissionCache = null;
-  let createDesktopSnapshotReader = null;
-  let joinWindowGroup = null;
-  let joinProcessGroup = null;
+  /** @type {Runtime['createAdmissionCache']} */
+  let createAdmissionCache;
+  /** @type {Runtime['createDesktopSnapshotReader']} */
+  let createDesktopSnapshotReader;
+  /** @type {Runtime['joinWindowGroup']} */
+  let joinWindowGroup;
+  /** @type {Runtime['joinProcessGroup']} */
+  let joinProcessGroup;
+  /** @type {ReturnType<typeof createShellWarmer> | null} */
   let shellWarmer = null;
+  /** @type {ReturnType<typeof createProcessPrefetcher> | null} */
   let prefetchProcess = null;
+  /** @type {string | null} */
   let lastWelcomeVfsKey = null;
-  const derive = view => {
+  const derive = (/** @type {Parameters<ReturnType<Runtime['createDesktopSnapshotReader']>['read']>[0]} */ view) => {
     snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session, onError: backgroundError });
     return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions, allTrees: showAllProcesses });
   };
 
   // A refused shared write is told once, where followRefusals tells it (toast and tray)
-  const reportError = error => { if (!alreadyTold(error)) void showFailure(error, { status: $('status') }); };
-  const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
+  const reportError = (/** @type {unknown} */ error) => { if (!alreadyTold(error)) void showFailure(error, { status: $('status') }); };
+  const command = (/** @type {string} */ topic, /** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => ({ topic, command: name, input: { command: name, arguments: args } });
   // `expected(code)`: refusals the caller handles itself (followRefusals does not tell them)
+  /** @param {DesktopUpdate[]} updates @param {{ expected?: ((code: string) => unknown) | null }} [options] */
   async function submitShared(updates, { expected = null } = {}) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
@@ -438,14 +667,14 @@ const boot = async () => {
     }, { detail: 'Syncing change…' });
   }
 
-  async function submitProcAndWindow(procCmd, windowArgs) {
+  async function submitProcAndWindow(/** @type {Parameters<Runtime['submitProcessWindow']>[1]} */ procCmd, /** @type {Parameters<Runtime['submitProcessWindow']>[2]} */ windowArgs) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     yieldSceneWarm();
     await submitProcessWindow(session, procCmd, windowArgs, `proc.${procCmd.command}.${windowArgs.pid}`);
     await live.refresh();
   }
 
-  async function wmCommand(name, args) {
+  async function wmCommand(/** @type {string} */ name, /** @type {unknown} */ args) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     if (name === 'openWindow') yieldSceneWarm();
     return activity.track('Workspace', async () => {
@@ -456,12 +685,12 @@ const boot = async () => {
     }, { detail: 'Updating desktop…' });
   }
 
-  async function forkProcWindow(win, step = null) {
+  async function forkProcWindow(/** @type {Parameters<DesktopContext['forkProcWindow']>[0]} */ win, /** @type {Parameters<DesktopContext['forkProcWindow']>[1]} */ step = null) {
     if (!win.pid || (!win.isLocal && !canWrite())) return;
     return activity.track(win.title || win.appName || 'Process', async () => {
-      await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
-      const childPid = `${win.pid.slice(0, 40)}-f${crypto.randomUUID().slice(0, 5)}`;
-      const args = { pid: win.pid, childPid, ...(step ? { fromStep: step.step, fromCheckpointRoot: step.checkpointRoot } : {}) };
+      await mounted.get(/** @type {string} a shown window */ (win.id))?.controller?.flush?.({ requireSaved: true });
+      const childPid = `${/** @type {string} */ (win.pid).slice(0, 40)}-f${crypto.randomUUID().slice(0, 5)}`;
+      const args = { pid: /** @type {string} checked above */ (win.pid), childPid, ...(step ? { fromStep: step.step, fromCheckpointRoot: step.checkpointRoot } : {}) };
       const window = {
         id: `${win.isLocal ? 'local' : 'win'}-${childPid}`,
         title: `${win.appName || win.kind} · fork${step ? ` at step ${step.step}` : ''}`,
@@ -476,7 +705,7 @@ const boot = async () => {
         openLocalWorkspaceApp(window.id, window.title, win.kind, { ...window, procTopic: win.procTopic });
       } else {
         localFocusedId = window.id;
-        await submitProcAndWindow(command(win.procTopic ?? processTreeTopic(win.pid), 'fork', args), window);
+        await submitProcAndWindow(command(win.procTopic ?? processTreeTopic(args.pid), 'fork', args), window);
       }
       toast(step ? `Forked from step ${step.step} — both copies run independently!` : 'Forked live process — try two different answers side-by-side!', { tone: 'ok' });
     }, { detail: 'Forking live process…' });
@@ -484,9 +713,9 @@ const boot = async () => {
 
   // Check the current record again after saves. A terminal may have started a
   // job, or someone may have closed it and opened a new window with the same ID.
-  const procRunning = proc => Boolean(proc) && !['exited', 'killed'].includes(proc.status);
+  const procRunning = (/** @type {{ status?: string } | null | undefined} */ proc) => Boolean(proc) && !['exited', 'killed'].includes(proc?.status ?? '');
   const myPrincipal = () => names?.account || session?.publicKeyHex;
-  function closeRestriction(win) {
+  function closeRestriction(/** @type {PageWindow} */ win) {
     if (win.isLocal) return '';
     if (!canWrite()) return 'You need write access to close a shared window';
     if (administrator) return '';
@@ -496,13 +725,13 @@ const boot = async () => {
       return 'Only the person who opened this window or a room administrator can close it';
     return '';
   }
-  function ownsWindowAndJob(win) {
+  function ownsWindowAndJob(/** @type {PageWindow} */ win) {
     const proc = procOf(win);
     const me = myPrincipal();
     return Boolean(me && win.owner === me && proc &&
       (proc.owner === me || proc.ownerKey === session.publicKeyHex));
   }
-  async function closeWindowAndProcess(clicked) {
+  async function closeWindowAndProcess(/** @type {PageWindow} */ clicked) {
     const plan = windowClosePlan(allWindows(), clicked.id, procOf, procRunning);
     if (!plan) return;
     const { win, ends } = plan;
@@ -514,7 +743,7 @@ const boot = async () => {
       if (localFocusedId === win.id) localFocusedId = null;
       // The window goes at once; its process ends as the private sandbox folds the signal, which
       // may wait behind a run there, so the close never waits on it
-      if (ends) void localJob.kill(win.pid, win.procTopic).catch(reportError);
+      if (ends) void localJob.kill(/** @type {string} a window that ends has a process */ (win.pid), win.procTopic).catch(reportError);
       return;
     }
     const target = { id: win.id, order: win.order };
@@ -523,31 +752,31 @@ const boot = async () => {
     // runs on in the room's running index and Process Manager lists it ("running · no window"),
     // and the refusal that says so is no news to tell. The signal comes first, so the window
     // manager sees the process ended and takes it off the index in the same fact.
-    const denied = code => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');
+    const denied = (/** @type {string | null | undefined} */ code) => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');
     try {
-      await submitShared([command(win.procTopic ?? processTreeTopic(win.pid), 'signal', { pid: win.pid, signal: 'SIGKILL' }), command('wm', 'closeWindow', { ...target, pid: win.pid })],
+      await submitShared([command(win.procTopic ?? processTreeTopic(/** @type {string} */ (win.pid)), 'signal', { pid: win.pid, signal: 'SIGKILL' }), command('wm', 'closeWindow', { ...target, pid: win.pid })],
         { expected: denied });
     } catch (error) {
-      if (!denied(error.message)) throw error;
+      if (!denied(/** @type {Error} */ (error).message)) throw error;
       await wmCommand('closeWindow', target);
     }
   }
 
   // The link that opens shared window `id` (desktop-links.mjs), on this page and branch
-  function windowLinkUrl(id) {
+  function windowLinkUrl(/** @type {string} */ id) {
     const url = new URL(location.href);
     url.searchParams.delete('demo');
     const { branch } = parseRouteHash(location.hash, { defaultPath: '/' });
     url.hash = formatRouteHash(desktopLinkPath({ kind: 'window', id }), { branch, defaultPath: '/' });
     return url.href;
   }
-  const inviteNote = () => ({
+  const inviteNote = () => /** @type {Record<string, string>} */ ({
     'write-anonymous': 'Anyone with this link opens this window and can use it with you. No account needed.',
     write: 'Anyone with this link can watch. People who sign in can use it with you.',
     read: 'Anyone with this link can watch this window. Only members of this page can change it.',
-  })[pageAccess] ?? 'Only people with access to this page can open this link.';
+  })[pageAccess ?? ''] ?? 'Only people with access to this page can open this link.';
 
-  async function shareProcWindow(win) {
+  async function shareProcWindow(/** @type {PageWindow & { pid: string }} */ win) {
     await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
     const pid = `${win.pid.slice(0, 40)}-s${crypto.randomUUID().slice(0, 5)}`;
     localFocusedId = `win-${pid}`;
@@ -559,21 +788,24 @@ const boot = async () => {
   // A window keeps the scope it opened with. The one change the model has is a copy: a private
   // process window's ⋯ menu shares a copy of it, at its current checkpoint, with the Shared VM and
   // leaves the private window as it is. Other windows choose their scope at launch (launchPrivately).
-  const canShareCopy = win => {
+  const canShareCopy = (/** @type {PageWindow | null | undefined} */ win) => {
     if (!win?.isLocal || !win.pid || !publicWorkspace || !canWrite()) return false;
     const proc = procOf(win);
-    return Boolean(proc?.checkpointRoot) && !(proc.httpRequest || (proc.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
+    return Boolean(proc?.checkpointRoot) && !(proc?.httpRequest || (proc?.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
   };
   addWindowMenuItem(win => canShareCopy(win)
-    ? { id: 'share-copy', text: 'Share a copy with the Shared VM', run: () => shareProcWindow(win).catch(reportError) } : null);
+    ? { id: 'share-copy', text: 'Share a copy with the Shared VM', run: () => shareProcWindow(/** @type {PageWindow & { pid: string }} only a window with a process is offered this */ (win)).catch(reportError) } : null);
 
   // Every window has one Fork action in its title bar. It copies what the window shows:
   // the latest state, or the step selected in its history. Apps with their own
   // timeline (GUI apps, simulations) report that point through setFork.
+  /** @type {Map<string, ForkSource>} */
   const forkSources = new Map();
+  /** @type {Map<string, NonNullable<Parameters<DesktopContext['forkProcWindow']>[1]>>} */
   const historicalSteps = new Map();
+  /** @type {Map<string, { fromStep: number | null | undefined, fromTitle?: string }>} */
   const forkedWindows = new Map();
-  function renderFork(win) {
+  function renderFork(/** @type {PageWindow} */ win) {
     const entry = mounted.get(win.id);
     const button = entry?.forkBtn;
     if (!button || button.dataset.busy) return;
@@ -598,23 +830,24 @@ const boot = async () => {
     button.classList.toggle('primary', Boolean(source.highlight && source.enabled));
     entry.forkRun = source.run;
   }
-  const forkSetter = win => source => {
+  const forkSetter = (/** @type {PageWindow} */ win) => (/** @type {ForkSource | null | undefined} */ source) => {
     if (source) forkSources.set(win.id, source); else forkSources.delete(win.id);
     renderFork(win);
   };
 
   // A process window's history bar (scrubber.mjs) stays hidden until its ⋯ menu's History opens
   // it, as in app windows (app-timeline.mjs); it shows by itself while an earlier step is on screen.
+  /** @type {Map<string, ReturnType<typeof mountProcessScrubber>>} */
   const processHistories = new Map();
   addWindowMenuItem(win => {
     const history = processHistories.get(win?.id);
     return history?.available
       ? { id: 'history', text: history.open ? 'Hide history' : 'History', run: () => history.setOpen(!history.open) } : null;
   });
-  const scrubberFor = (win, body, render) => {
+  const scrubberFor = (/** @type {PageWindow} */ win, /** @type {HTMLElement} */ body, /** @type {(proc: import('@chronolog/wasm-os/shapes').ProcRecord) => unknown} */ render) => {
     const history = mountProcessScrubber(body, {
-      render,
-      loadFullHistory: () => (win.isLocal ? procOf(win) : readDesktopProcess(session, win.pid, win.procTopic)),
+      render: /** @type {Parameters<typeof mountProcessScrubber>[1]['render']} the views update it with whole records */ (render),
+      loadFullHistory: () => (win.isLocal ? procOf(win) : readDesktopProcess(session, /** @type {string} a window with history has a process */ (win.pid), win.procTopic)),
       onSelect: step => {
         if (step) historicalSteps.set(win.id, step); else historicalSteps.delete(win.id);
         renderFork(win);
@@ -624,12 +857,12 @@ const boot = async () => {
     return history;
   };
 
-  const previewProvisional = params => session.extensions.call('sandbox.previewProvisional', [{ domain: resolveDesktopDomain(session), ...params }]);
-  const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: resolveDesktopDomain(session), ...params }]);
+  const previewProvisional = (/** @type {Record<string, unknown>} */ params) => session.extensions.call('sandbox.previewProvisional', [{ domain: resolveDesktopDomain(session), ...params }]);
+  const resolveConflict = (/** @type {Record<string, unknown>} */ params) => session.extensions.call('sandbox.resolveConflict', [{ domain: resolveDesktopDomain(session), ...params }]);
 
   // A port cannot carry an AbortSignal through an extension call: abortable member shared runs go
   // to session.simulate directly, while guest/extension runs use an explicit abortToken + sandbox.abort.
-  const abortableSandboxSimulate = (args, signal) => {
+  const abortableSandboxSimulate = (/** @type {Record<string, unknown>} */ args, /** @type {AbortSignal | undefined} */ signal) => {
     if (!signal) return session.extensions.call('sandbox.simulate', [args]);
     if (signal.aborted) return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
     const abortToken = crypto.randomUUID();
@@ -641,13 +874,16 @@ const boot = async () => {
       signal.removeEventListener('abort', onAbort);
     });
   };
-  const simulateSubmission = (mode, { signal, ...submission }) => mode === 'shared' && signal && member
-    ? session.simulate({ domain: resolveDesktopDomain(session), ...submission, signal })
+  /** @typedef {{ signal?: AbortSignal, selectProcess?: unknown }} Simulation */
+  const simulateSubmission = (/** @type {'private' | 'shared'} */ mode, /** @type {Simulation} */ { signal, ...submission }) => mode === 'shared' && signal && member
+    ? session.simulate(/** @type {Parameters<PageSession['simulate']>[0]} named for the domain, as a write is */ (/** @type {unknown} */ ({ domain: resolveDesktopDomain(session), ...submission, signal })))
     : mode === 'private' && submission.selectProcess
-      ? ensureLocalSandboxBranch().simulate({ ...submission, ...(signal ? { signal } : {}) })
+      ? ensureLocalSandboxBranch().simulate(/** @type {Parameters<DesktopBranch['simulate']>[0]} the caller's updates */ (/** @type {unknown} */ ({ ...submission, ...(signal ? { signal } : {}) })))
       : abortableSandboxSimulate({ domain: resolveDesktopDomain(session), mode, ...submission }, signal);
   // Notebook windows run cells in a kernel process (notebook-host.mjs), once the workspace is open.
+  /** @type {ReturnType<Runtime['notebookKernels']> | null} */
   let notebookKernel = null;
+  /** @type {ReturnType<Awaited<ReturnType<typeof loadEgress>>['desktopEgress']> | null} */
   let egress = null;
   const egressList = document.createElement('button');
   egressList.type = 'button';
@@ -657,11 +893,13 @@ const boot = async () => {
   egressList.onclick = () => void egress?.showApprovals();
   // The image's wheels, read once, for `pip install` suggestions.
   const wheelNames = wheelhouseReader(() => os?.file('/pkg/wheels/wheelhouse.json').readText());
-  const kernelOf = (win, mode) => (request, options) => notebookKernel
+  /** @typedef {ReturnType<ReturnType<Runtime['notebookKernels']>>} Kernel */
+  const kernelOf = (/** @type {PageWindow} */ win, /** @type {'private' | 'shared'} */ mode) => (/** @type {Parameters<Kernel>[0]} */ request, /** @type {Parameters<Kernel>[1]} */ options) => notebookKernel
     ? notebookKernel(win, mode)(request, options) : Promise.reject(Error('The workspace is still opening.'));
 
-  function normalizeMountPath(base, rawTarget) {
+  function normalizeMountPath(/** @type {string} */ base, /** @type {string} */ rawTarget) {
     const joined = rawTarget.startsWith('/') ? rawTarget : `${base.replace(/\/$/u, '')}/${rawTarget}`;
+    /** @type {string[]} */
     const parts = [];
     for (const seg of joined.split('/')) {
       if (!seg || seg === '.') continue;
@@ -680,10 +918,14 @@ const boot = async () => {
   // Who is here: the page's one presence (`session.presence`, read with the kit's
   // helpers/presence.mjs). This device publishes who it is and what it is doing; Chronolog
   // republishes it and withdraws it when the tab closes, so there is no heartbeat here.
+  /** @type {ReturnType<typeof presencePeople>} */
   let people = [];
+  /** @type {{ label?: string } | null} */
   let networkDegraded = null; // the network summary while the connection is degraded, else null (together.mjs)
   let followAgent = false;
+  /** @type {Map<string, string | null>} */
   const followed = new Map(); // device -> the window it last focused
+  /** @type {Map<string, string>} */
   const followedAgentPath = new Map(); // agent device -> last path
 
   function renderAgentPresence() {
@@ -704,6 +946,7 @@ const boot = async () => {
 
   // After an agent changes files or apps, one toast offers Review (go there) and Rewind (time travel).
   // The first sighting of an agent never toasts, nor does a moving agent you already follow.
+  /** @type {Map<string, string>} */
   const agentPathSeen = new Map(); // agent device -> its last path
   let agentToastAt = 0;
   function noticeAgentEdits() {
@@ -717,12 +960,12 @@ const boot = async () => {
       agentToastAt = Date.now();
       const where = allWindows().find(w => w.id === p.path);
       toast(`${p.label ?? 'An agent'} changed ${where ? displayTitle(where) : String(p.path).split('/').filter(Boolean).at(-1) ?? p.path}`, { tone: 'info', actions: [
-        { text: 'Review', id: 'agent-review', onClick: () => reviewAgentPath(p.path) },
+        { text: 'Review', id: 'agent-review', onClick: () => reviewAgentPath(/** @type {string} checked above */ (p.path)) },
         { text: 'Rewind', id: 'agent-rewind', onClick: () => openTimeTravel() },
       ] });
     }
   }
-  function reviewAgentPath(path) {
+  function reviewAgentPath(/** @type {string} */ path) {
     const win = allWindows().find(w => w.id === path);
     if (win) { minimizeWelcome(); focusAnyWindow(win); return; }
     if (typeof path === 'string' && (path.startsWith('/shared/') || path.startsWith('/src/'))) void openFileInWorkspace(path);
@@ -734,7 +977,7 @@ const boot = async () => {
     void timeTravel.open().catch(reportError);
   };
 
-  function announceSelf(phase = 'online', { path = localFocusedId, summary = '' } = {}) {
+  function announceSelf(phase = 'online', /** @type {{ path?: string | null, summary?: string }} */ { path = localFocusedId, summary = '' } = {}) {
     if (!workspaceReady) return;
     void session.presence.set('who', { label: shortWho(), kind: 'human' }).catch(warnOn('Updating presence'));
     void session.presence.set('activity', { phase, ...(path ? { path: String(path).slice(0, 256) } : {}),
@@ -747,16 +990,17 @@ const boot = async () => {
 
   // Who else has a shared window open: the window group's viewers, as avatars in its titlebar
   // (ringed for whoever has it focused), and their pointers and typing over it (together.mjs)
+  /** @type {ReturnType<Awaited<ReturnType<typeof loadTogether>>['mountTogether']> | null} */
   let together = null;
   let togetherLoading = false;
-  function renderViewers(entry) {
+  function renderViewers(/** @type {MountedWindow} */ entry) {
     if (!entry.viewersEl) return;
     const viewers = entry.group?.isOpen ? entry.group.viewers() : [];
     if (together && entry.group && !entry.presenceUi) {
-      entry.presenceUi = together.attachWindow({ id: entry.el.dataset.winId, kind: entry.el.dataset.winKind },
-        { body: entry.el.querySelector('.wm-body'), group: entry.group });
+      entry.presenceUi = together.attachWindow({ id: /** @type {string} set when made */ (entry.el.dataset.winId), kind: /** @type {string} */ (entry.el.dataset.winKind) },
+        { body: /** @type {HTMLElement} */ (entry.el.querySelector('.wm-body')), group: entry.group });
     }
-    if (together) together.renderAvatars(entry.viewersEl, viewers, entry.el.dataset.winId);
+    if (together) together.renderAvatars(entry.viewersEl, viewers, /** @type {string} */ (entry.el.dataset.winId));
     else {
       entry.viewersEl.hidden = !viewers.length;
       // data-count as the avatars keep it (together.mjs renderAvatars), whichever shows
@@ -808,12 +1052,12 @@ const boot = async () => {
   // The link that opens this desktop (the invitation to a second screen): UX1's link format
   const pageLinkUrl = () => deepLinkUrl({});
   // Run `cmd` in a shared terminal, opening one if there is none (the tour's "Run it for me")
-  async function runInSharedTerminal(cmd) {
+  async function runInSharedTerminal(/** @type {string} */ cmd) {
     const existing = allWindows().find(w => w.kind === 'terminal' && !w.isLocal);
     const id = existing?.id ?? await openTerminal({ shared: true });
     localFocusedId = id;
     syncWindows();
-    (await untilMounted(id)).runCommand(cmd);
+    (await untilMounted(id)).runCommand?.(cmd);
   }
   // Changes whenever a command finishes in a shared terminal (its journal's newest row)
   const lastShellRun = () => (snapshot.journals ?? []).filter(s => String(s?.id).startsWith('sh:'))
@@ -854,14 +1098,14 @@ const boot = async () => {
     showPeople();
   }
 
-  function activeWindowId(all) {
+  function activeWindowId(/** @type {PageWindow[]} */ all) {
     if (localFocusedId && all.some(w => w.id === localFocusedId)) return localFocusedId;
     return all.findLast(w => !minimized.has(w.id))?.id ?? null;
   }
 
   // A touch screen's caret goes in a terminal only when the person taps it (touch-wm.mjs focusesInput)
   const touchScreen = () => Boolean(globalThis.matchMedia?.('(pointer: coarse)')?.matches);
-  function revealWindow(id, { focusInput = false } = {}) {
+  function revealWindow(/** @type {string} */ id, { focusInput = false } = {}) {
     const entry = mounted.get(id);
     if (!entry?.el) return;
     entry.el.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
@@ -872,15 +1116,16 @@ const boot = async () => {
   // Others show their latest signed step without loading the app (observed-window.mjs).
   const openedHere = rememberedOpens({ storage: () => processStorage?.storage ?? null, viewer: () => session?.publicKeyHex ?? null });
   const refusals = refusalLog();
-  mountRefusals({ log: refusals, button: $('sb-refused'), count: $('refused-count'), list: $('refused-list'), clear: $('refused-clear'), toast });
+  mountRefusals({ log: refusals, button: /** @type {HTMLButtonElement} */ (/** @type {HTMLElement} */ ($('sb-refused'))), count: $('refused-count'), list: $('refused-list'), clear: $('refused-clear'), toast });
   const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
   let privateWorkspaceHydrated = false;
-  const partHere = win => partOfWindow(win, { opened: openedHere, inlineApps: INLINE_APP_IDS,
-    me: [names?.account, session?.publicKeyHex, session?.identity?.publicKey] });
+  const partHere = (/** @type {PageWindow} */ win) => partOfWindow(win, { opened: openedHere, inlineApps: INLINE_APP_IDS,
+    me: [names?.account, session?.publicKeyHex, /** @type {{ publicKey?: string } | undefined} a page session's is its hex */ (/** @type {unknown} */ (session?.identity))?.publicKey] });
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
   // Verify. A shown window holds a lease on its topic (demand.mjs).
-  const demand = createDemand({ session: () => session });
+  const demand = createDemand({ session: () => /** @type {import('@tendriller/kit/helpers/demand').DemandSession} its `verify` takes a target or none */ (/** @type {unknown} */ (session)) });
   // Pictures signed into others' writes, read only while a summary shows one (previews.mjs)
+  /** @type {NonNullable<Parameters<typeof mountObservedWindow>[2]['previews']>} */
   const signedPictures = { list: (topic, options) => sessionPreviews(session).list(topic, options), read: preview => sessionPreviews(session).read(preview) };
   // Trust and provenance (trust-ui.mjs): badges, Verify, "Where from?", "What my browser did"
   const desktopTrust = createDesktopTrust({ session: () => session, demand, windows: () => [
@@ -890,6 +1135,7 @@ const boot = async () => {
   $('sb-settings')?.before(desktopTrust.trayButton());
   // A compile is claimed as a build of its inputs on the OS topic (build-note.mjs), when the line is
   // the compile alone and its run kept its read set; the toast names who claimed the same build.
+  /** @type {{ session: PageSession, builds: ReturnType<typeof sessionBuilds> } | null} */
   let buildsHeld = null;
   const buildsNow = () => (buildsHeld?.session === session ? buildsHeld
     : (buildsHeld = { session, builds: sessionBuilds(session, { domain: resolveDesktopDomain(session), topic: OS_TOPIC }) })).builds;
@@ -901,16 +1147,16 @@ const boot = async () => {
       try { return await view.query(OS_TOPIC, { query: 'image' }); } finally { view.release?.(); }
     },
   });
-  const windowTarget = win => (win.isLocal ? null
+  const windowTarget = (/** @type {PageWindow} */ win) => (win.isLocal ? null
     : win.pid ? { topic: win.procTopic ?? processTreeTopic(win.pid) }
     : win.kind === 'gui' ? { topic: 'wm' }
     : null);
-  const windowView = win => {
+  const windowView = (/** @type {PageWindow} */ win) => {
     const target = windowTarget(win);
     const existing = demand.get(win.id);
     return existing ? existing.update({ pid: win.pid, target }) : demand.view(win.id, { pid: win.pid, target });
   };
-  function focusAnyWindow(win) {
+  function focusAnyWindow(/** @type {PageWindow} */ win) {
     if (win.kind === 'gui') openedHere.add(win.id);
     minimized.delete(win.id);
     localFocusedId = win.id;
@@ -919,6 +1165,7 @@ const boot = async () => {
     revealWindow(win.id, { focusInput: win.kind === 'terminal' });
   }
 
+  /** @type {DesktopContext['scheduleShellWarm']} */
   function scheduleShellWarm(branch = null, options = undefined) {
     shellWarmer?.(branch, options);
   }
@@ -935,13 +1182,15 @@ const boot = async () => {
     else setTimeout(run, 800);
   }
 
+  /** @type {Map<string, number>} */
   const prefetchedWarmTemplates = new Map();
   function scheduleWarmTemplatePrefetch(priority = 'idle') {
     if (document.hidden || savesData() || !prefetchProcess) return;
     // Collect all installed interpreted/interactive runtimes that declare a warm CoW template
     // (python3, js, sqlite3, or any future language registered in the OS image).
+    /** @type {Map<string, { program: string, desc: string }>} */
     const candidates = new Map();
-    const record = (name, desc) => {
+    const record = (/** @type {unknown} */ name, /** @type {unknown} */ desc) => {
       if (typeof name !== 'string' || typeof desc !== 'string' || !desc.startsWith('cas:sha256-')) return;
       const profile = describeOsProgram(name);
       if (!profile.warmTemplate) return;
@@ -949,9 +1198,10 @@ const boot = async () => {
       if (!candidates.has(key)) candidates.set(key, { program: profile.warmTemplate, desc });
     };
     for (const entry of snapshot.jobs ?? []) {
-      const name = typeof entry === 'string' ? entry : entry?.name;
-      const desc = snapshot.jobDescriptors?.[name] ?? entry?.descriptor ?? snapshot.os?.packages?.[name]?.job ?? null;
-      record(name, desc);
+      const job = /** @type {string | { name: string, descriptor?: unknown }} a job is its name */ (entry);
+      const name = typeof job === 'string' ? job : job?.name;
+      const desc = snapshot.jobDescriptors?.[name] ?? (typeof job === 'string' ? undefined : job?.descriptor) ?? snapshot.os?.packages?.[name]?.job ?? null;
+      record(name, /** @type {string | null} a package's job names its descriptor */ (desc));
     }
     for (const [name, desc] of Object.entries(snapshot.jobDescriptors ?? {})) record(name, desc);
     for (const [name, pkg] of Object.entries(snapshot.os?.packages ?? {})) record(name, pkg?.job);
@@ -971,7 +1221,7 @@ const boot = async () => {
           trees: snapshot.trees,
           session,
         })
-          .then(found => { if (found?.proc) prefetchProcess(found.proc, { priority }); })
+          .then(found => { if (found?.proc) prefetchProcess?.(found.proc, { priority }); })
           .catch(() => {});
       }
     };
@@ -1023,7 +1273,7 @@ const boot = async () => {
     get roomProcessPermissions() { return roomProcessPermissions; },
     scheduleShellWarm,
     scheduleWarmTemplatePrefetch,
-    startProcApp: (...args) => startProcApp(...args),
+    startProcApp: (name, options, report) => startProcApp(name, options, /** @type {Report} */ (report)),
     submitLocalProcBatch,
     submitShared,
     syncWindows: () => syncWindows(),
@@ -1059,19 +1309,23 @@ const boot = async () => {
     submitShared,
   });
 
-  const allWindows = () => [
+  const allWindows = /** @returns {PageWindow[]} */ () => [
     ...(isPrivateFirstDemo() && !sharedScope() ? [] : (snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false }))),
     ...[...localWindows.values()].map(w => ({ ...w, isLocal: true })),
   ];
+  /** @type {string[]} */
   let mruWindowIds = [];
+  /** @type {string[]} */
   let stageSlots = []; // explicit visual left/right ordering for drag-to-swap & tab-drop
+  /** @type {Set<string>} */
   const knownWinIds = new Set();
-  const touchMru = id => {
+  const touchMru = (/** @type {string | null | undefined} */ id) => {
     if (!id) return;
     mruWindowIds = [id, ...mruWindowIds.filter(x => x !== id)].slice(0, 24);
   };
+  /** @type {string | null} */
   let dragWinId = null;
-  function clearDrop(el) {
+  function clearDrop(/** @type {HTMLElement} */ el) {
     el.classList.remove('drag-over');
     delete el.dataset.dropSide;
   }
@@ -1079,11 +1333,11 @@ const boot = async () => {
     dragWinId = null;
     for (const el of desktop.querySelectorAll('.drag-over')) clearDrop(el);
   }
-  function dropSide(el, x) {
+  function dropSide(/** @type {HTMLElement} */ el, /** @type {number} */ x) {
     return tileDropSide(x, el.getBoundingClientRect(), getComputedStyle(desktop).getPropertyValue('--split-left'),
       desktop.classList.contains('layout-single') && !narrow());
   }
-  function placeWindowIntoSlot(sourceId, targetId, side = '') {
+  function placeWindowIntoSlot(/** @type {string} */ sourceId, /** @type {string} */ targetId, side = '') {
     if (!sourceId || !targetId || sourceId === targetId) return;
     const all = allWindows();
     const activeIds = new Set(all.map(w => w.id));
@@ -1114,6 +1368,12 @@ const boot = async () => {
     });
   }
   let lastNavSig = '';
+  /** @type {string[]} */
+  let lastStage = [];
+  /** @type {string | null} */
+  let lastFocused = null;
+  /** @type {boolean | null} */
+  let readsRoom = null;
   // A shared window someone else opens (an app, a fork, a take-over) takes a stage place only when
   // one is free or held by a window this person is not using: the focused one, one they play in,
   // or one focused or typed into lately (stage-arrivals.mjs). Otherwise it waits in the taskbar,
@@ -1124,26 +1384,36 @@ const boot = async () => {
   // up with, not news. They fill free places and the rest wait in the taskbar without a notice.
   // Catching up starts when the room becomes readable and ends with the first look at its windows
   // (in a room with none yet, the first window to come is caught up with too).
-  let arrivalsLive = false, lastStage = [], lastFocused = null, readsRoom = null, catchingUp = false;
-  const everListed = new Set(), focusedAt = new Map(), inputAt = new Map(), noticedArrivals = new Set();
+  let arrivalsLive = false, catchingUp = false;
+  /** @type {Set<string>} */
+  const everListed = new Set();
+  /** @type {Map<string, number>} */
+  const focusedAt = new Map();
+  /** @type {Map<string, number>} */
+  const inputAt = new Map();
+  /** @type {Set<string>} */
+  const noticedArrivals = new Set();
   for (const type of ['keydown', 'pointerdown']) {
     desktop?.addEventListener(type, event => {
-      const id = event.target?.closest?.('.wm-window')?.dataset?.winId;
+      const id = /** @type {Partial<Element> | null} */ (event.target)?.closest?.('.wm-window')?.dataset?.winId;
       if (id) inputAt.set(id, performance.now());
     }, true);
   }
   const myKeys = () => new Set([myPrincipal(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
-  const ownWindow = win => win.isLocal || !win.owner || myKeys().has(win.owner);
-  const playingIn = win => Array.isArray(win?.seats) && win.seats.some(seat => seat && myKeys().has(seat.author));
+  const ownWindow = (/** @type {PageWindow} */ win) => win.isLocal || !win.owner || myKeys().has(win.owner);
+  const playingIn = (/** @type {PageWindow | null | undefined} */ win) => Array.isArray(win?.seats) && win.seats.some(seat => seat && myKeys().has(seat.author));
   // One notice at a time: arrivals while it shows join it ("Ada opened Chess and 1 more")
-  let arrivalToast = null, arrivalsNoticed = [];
-  function noticeArrivals(waiting) {
+  /** @type {ReturnType<typeof toast> | null} */
+  let arrivalToast = null;
+  /** @type {PageWindow[]} */
+  let arrivalsNoticed = [];
+  function noticeArrivals(/** @type {PageWindow[]} */ waiting) {
     const fresh = waiting.filter(win => !noticedArrivals.has(win.id));
     if (!fresh.length) return;
     for (const win of fresh) noticedArrivals.add(win.id);
     arrivalsNoticed = arrivalToast?.element.isConnected ? [...arrivalsNoticed, ...fresh] : fresh;
     arrivalToast?.dismiss();
-    const latest = arrivalsNoticed.at(-1);
+    const latest = /** @type {PageWindow} just added */ (arrivalsNoticed.at(-1));
     const who = people.find(p => p.device === latest.owner)?.label || keyName(latest.owner, { me: myPrincipal() });
     arrivalToast = toast(arrivalNotice(who, displayTitle(latest), arrivalsNoticed.length), { tone: 'info', actions: [{ text: 'Show', id: 'show-arrival',
       onClick: () => {
@@ -1154,6 +1424,7 @@ const boot = async () => {
   function syncWindows() {
     const all = allWindows();
     const activeIds = new Set(all.map(w => w.id));
+    /** @type {PageWindow[]} */
     const newlyArrived = [];
     for (const w of all) {
       if (!knownWinIds.has(w.id)) {
@@ -1184,10 +1455,11 @@ const boot = async () => {
       const arrivedIds = new Set(newlyArrived.map(w => w.id));
       const before = all.filter(w => !arrivedIds.has(w.id));
       const was = activeWindowId(before);
-      const places = layout === 'focus' || narrowViewport || mounted.get(was)?.el?.classList.contains('wide') ? 1 : 2;
-      const inUse = id => windowInUse({ now, playing: playingIn(before.find(w => w.id === id)), focusedAt: focusedAt.get(id) ?? -Infinity,
+      const places = layout === 'focus' || narrowViewport || mounted.get(was ?? '')?.el?.classList.contains('wide') ? 1 : 2;
+      const inUse = (/** @type {string} */ id) => windowInUse({ now, playing: playingIn(before.find(w => w.id === id)), focusedAt: focusedAt.get(id) ?? -Infinity,
         inputAt: inputAt.get(id) ?? -Infinity });
       let stage = lastStage.filter(id => before.some(w => w.id === id));
+      /** @type {PageWindow[]} */
       const waiting = [];
       for (const win of live) {
         // A link this person follows focuses its window
@@ -1217,6 +1489,7 @@ const boot = async () => {
     lastFocused = chosen;
     const focusedWide = Boolean(focused && mounted.get(focused)?.el?.classList.contains('wide'));
     const maxVisible = (layout === 'focus' || narrowViewport || focusedWide) ? 1 : 2;
+    /** @type {string[]} */
     const stageOrder = [];
     const arrivedOnStage = newlyArrived.filter(w => !minimized.has(w.id)).map(w => w.id);
     // Only someone else's windows arrived: the places stage-arrivals.mjs gave them, never one in use
@@ -1237,7 +1510,7 @@ const boot = async () => {
     } else {
       // Focus moving to a window off stage keeps the one this person is using beside it (a game they play in)
       const usedAt = performance.now();
-      const using = id => windowInUse({ now: usedAt, playing: playingIn(all.find(w => w.id === id)),
+      const using = (/** @type {string} */ id) => windowInUse({ now: usedAt, playing: playingIn(all.find(w => w.id === id)),
         focusedAt: focusedAt.get(id) ?? -Infinity, inputAt: inputAt.get(id) ?? -Infinity });
       const slots = [...stageSlots].sort((x, y) => Number(using(y)) - Number(using(x)));
       for (const id of [focused, ...slots, ...mruWindowIds, ...all.map(w => w.id).reverse()]) {
@@ -1271,7 +1544,7 @@ const boot = async () => {
     const navSig = `${welcomeState}:${workspaceReady}:${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}:${w.appName}:${w.pid}:${minimized.has(w.id)}`).join('\n')}`;
     if (navSig !== lastNavSig) {
       lastNavSig = navSig;
-      const bindDrag = (tab, win) => {
+      const bindDrag = (/** @type {HTMLElement} */ tab, /** @type {PageWindow} */ win) => {
         tab.draggable = true;
         tab.ondragstart = ev => {
           dragWinId = win.id;
@@ -1293,7 +1566,7 @@ const boot = async () => {
       const reconnecting = !workspaceReady && !all.length && lastWindows.length > 0;
       renderTasks($('window-tabs'), reconnecting ? lastWindows : all, {
         reconnecting, focused: reconnecting ? restoreFocus : focused, visibleIds, minimized,
-        running: win => procRunning(procOf(win)), bindDrag,
+        running: win => procRunning(procOf(win)), bindDrag: /** @type {Parameters<typeof renderTasks>[2]['bindDrag']} */ (bindDrag),
         welcomeState,
         select(id) {
           minimizeWelcome();
@@ -1323,7 +1596,8 @@ const boot = async () => {
     }
 
     for (const win of all) {
-      let entry = mounted.get(win.id);
+      // Made below when this is a new window
+      let entry = /** @type {MountedWindow} */ (mounted.get(win.id));
       // The window list and history live in the room snapshot. A spectator
       // need not load every iframe to see the tabs. Keep existing controllers
       // alive for pending saves, and let background package providers run.
@@ -1391,7 +1665,7 @@ const boot = async () => {
         }
         let processGroup = null;
         if (!win.isLocal && !tool && win.pid && ['tui', 'canvas', 'view', 'terminal', 'notebook'].includes(win.kind)) {
-          try { processGroup = joinProcessGroup(session, processGroupRoot(win.pid, snapshot.trees?.[win.procTopic], win.procTopic)); } catch (error) { backgroundError(error, 'Joining process signals'); }
+          try { processGroup = joinProcessGroup(session, processGroupRoot(win.pid, snapshot.trees?.[/** @type {string} */ (win.procTopic)], win.procTopic)); } catch (error) { backgroundError(error, 'Joining process signals'); }
         }
         const viewersEl = document.createElement('span');
         viewersEl.className = 'wm-viewers';
@@ -1417,7 +1691,7 @@ const boot = async () => {
         savingEl.textContent = 'Saving…';
         savingEl.hidden = true;
         const slowSave = slowConfirmation(shown => { savingEl.hidden = !shown; });
-        const onSyncStatus = st => {
+        const onSyncStatus = /** @type {(status: unknown) => unknown} */ ((/** @type {Parameters<typeof deliveryProblem>[0] & { phase?: string, text?: string, awaitingConfirmation?: boolean, heldLine?: unknown, canFlushNow?: boolean, refused?: boolean } | null | undefined} */ st) => {
           if (!win.isLocal && !tool) slowSave.update(Boolean(st?.phase === 'idle' && st.awaitingConfirmation));
           if (!st || st.phase === 'idle' || !st.text) {
             syncPill.hidden = true;
@@ -1438,12 +1712,14 @@ const boot = async () => {
           syncPill.title = problem ? hint : hint ? st.text + ' · ' + hint : st.text;
           if (syncPill.textContent !== text) syncPill.textContent = text;
           // Sending only part of a line is different from pressing Enter.
-          syncPill.disabled = line || (!st.canFlushNow && !st.refused);
+          syncPill.disabled = Boolean(line || (!st.canFlushNow && !st.refused));
           if (st.refused) syncPill.dataset.refused = 'true';
           else delete syncPill.dataset.refused;
-        };
+        });
 
+        /** @type {HTMLButtonElement | null} */
         let forkBtn = null;
+        /** @type {HTMLElement | null} */
         let forkNotice = null;
         if (!tool) {
           forkNotice = document.createElement('p');
@@ -1457,22 +1733,24 @@ const boot = async () => {
           forkBtn.textContent = 'Fork';
           forkBtn.dataset.action = 'fork';
           forkBtn.hidden = true;
+          const button = forkBtn, notice = forkNotice;
           forkBtn.onclick = async () => {
             const run = mounted.get(win.id)?.forkRun;
             if (!run) return;
-            forkNotice.hidden = true;
-            forkBtn.disabled = true;
-            forkBtn.dataset.busy = '1';
+            notice.hidden = true;
+            button.disabled = true;
+            button.dataset.busy = '1';
             try {
               await run();
-            } catch (error) {
+            } catch (caught) {
+              const error = /** @type {{ message?: string } | null | undefined} */ (caught);
               // A refusal in plain words (the OS's, or the page service's: refused-writes.mjs)
               const plain = friendlyError(error);
-              const service = /^[A-Za-z_:]+$/u.test(error?.message ?? '') ? refusalWords(error.message) : null;
-              forkNotice.textContent = plain ? `${plain.title} ${plain.next}` : service ? `${service.title} ${service.next}` : error?.message ?? String(error);
-              forkNotice.hidden = false;
+              const service = /^[A-Za-z_:]+$/u.test(error?.message ?? '') ? refusalWords(/** @type {{ message: string }} the test matched it */ (error).message) : null;
+              notice.textContent = plain ? `${plain.title} ${plain.next}` : service ? `${service.title} ${service.next}` : error?.message ?? String(error);
+              notice.hidden = false;
             } finally {
-              delete forkBtn.dataset.busy;
+              delete button.dataset.busy;
               renderFork(win);
             }
           };
@@ -1514,7 +1792,7 @@ const boot = async () => {
           closeBtn.title = 'Waiting for saves before closing';
           try {
             await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
-            await closeWindowAndProcess(clicked);
+            await closeWindowAndProcess(/** @type {PageWindow} set each time the window renders */ (clicked));
             if (win.isLocal) renderStatus();
           } catch (error) { reportError(error); }
           finally {
@@ -1547,43 +1825,44 @@ const boot = async () => {
 
         let controller;
         if (win.kind === 'gui') {
-          el.dataset.sharedApp = win.appName;
+          el.dataset.sharedApp = String(win.appName);
           const live = () => gui.mount(body,win,onSyncStatus,forkSetter(win),{visible:visibleIds.has(win.id),demand:windowView(win),link:cell => copyCellLink(win, cell)});
-          controller = partHere(win) ? live() : mountObservedWindow(body, win, {
-            live, isPart: partHere, previews: signedPictures,
+          controller = partHere(win) ? /** @type {WindowController} */ (/** @type {unknown} */ (live())) : /** @type {WindowController} updated with its window each render */ (/** @type {unknown} */ (mountObservedWindow(body, win, {
+            live: /** @type {() => import('./observed-window.mjs').Pane} an app is always updated with its window */ (/** @type {unknown} */ (live)), isPart: partHere, previews: signedPictures,
             who: id => keyName(id, { me: session?.publicKeyHex }),
-            sizeBytes: appManifestOf(win.appName)?.assetBytes ?? null,
-            open: () => { openedHere.add(win.id); mounted.get(win.id)?.controller.start(); focusAnyWindow(win); },
-          });
+            sizeBytes: appManifestOf(win.appName ?? '')?.assetBytes ?? null,
+            open: () => { openedHere.add(win.id); mounted.get(win.id)?.controller.start?.(); focusAnyWindow(win); },
+          })));
         } else if (win.isLocal && win.kind === 'local-app') {
-          el.dataset.localApp = win.app.id;
+          const app = /** @type {NonNullable<PageWindow['app']>} a local app window carries its catalog entry */ (win.app);
+          el.dataset.localApp = app.id;
           if (win.app?.runtime === 'fixed') {
             controller = mountLazyController(body, async () => {
               const { mountLocalSimulation } = await loadSimulationView();
               return mountLocalSimulation(body, {
-                app: win.app,
+                app: /** @type {import('./simulation-view.mjs').SimApp} a fixed app is a simulation */ (/** @type {unknown} */ (app)),
                 visible: visibleIds.has(win.id),
                 onReady: win.onReady,
                 onStartCoop: () => openSharedVms(),
               });
             }, `Loading ${win.app?.title ?? 'simulation'}…`, activity);
           } else {
-            controller = mountLocalApp(body, {...win,setFork:forkSetter(win),link:cell => copyCellLink(win, cell),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
+            controller = mountLocalApp(body, /** @type {Parameters<typeof mountLocalApp>[1]} */ (/** @type {unknown} */ ({...win,setFork:forkSetter(win),link:(/** @type {string | number} */ cell) => copyCellLink(win, cell),...(app.kernel && {kernel:kernelOf(win,'private')})})), () => {
               if (localFocusedId !== win.id) focusAnyWindow(win);
             });
           }
         }
         // Process windows mount when first shown (observed-window.mjs)
         else if (win.kind === 'terminal') controller = mountWhenShown(() => mountShellBody(win, body, onSyncStatus));
-        else if (win.kind === 'tui') controller = mountWhenShown(() => mountTuiBody(win, body, { onSyncStatus, group: processGroup }));
-        else if (win.kind === 'canvas') controller = mountWhenShown(() => mountCanvasBody(win, body, { onSyncStatus, group: processGroup }));
-        else if (win.kind === 'view') controller = mountWhenShown(() => mountViewBody(win, body, { onSyncStatus, group: processGroup }));
+        else if (win.kind === 'tui') controller = mountWhenShown(() => mountTuiBody(/** @type {ProcWindow} */ (win), body, { onSyncStatus, group: processGroup }));
+        else if (win.kind === 'canvas') controller = mountWhenShown(() => mountCanvasBody(/** @type {ProcWindow} */ (win), body, { onSyncStatus, group: processGroup }));
+        else if (win.kind === 'view') controller = mountWhenShown(() => mountViewBody(/** @type {ProcWindow} a process window has its pid */ (win), body, { onSyncStatus, group: processGroup }));
         else if (win.kind === 'forks-gallery') controller = mountLazyController(body, async () => {
           const { mountPageForks } = await loadForksView();
           const pad = document.createElement('div');
           pad.className = 'pane-pad';
           body.replaceChildren(pad);
-          const panel = mountPageForks({ root: pad, session, configuration });
+          const panel = mountPageForks({ root: pad, session, configuration: /** @type {import('@tendriller/core/browser-forks').BrowserForkConfiguration} the host's configuration.json states page_url */ (configuration) });
           return { update() {}, destroy() { panel.close(); } };
         }, 'Loading Remix & Forks…');
         else if (win.kind === 'connect-agent') controller = mountLazyController(body, async () => {
@@ -1608,8 +1887,8 @@ const boot = async () => {
               onBeforeSignIn: () => {
                 try { sessionStorage.setItem('chronolog.desktop.pendingAction', 'connect-agent'); } catch {}
               },
-              onPromoteToShared: () => vmHub.promoteToSharedVm(),
-              onCreateAgentInvite: () => vmHub.createAgentInvite(),
+              onPromoteToShared: () => /** @type {NonNullable<typeof vmHub>} mounted with the session, before a window asks */ (vmHub).promoteToSharedVm(),
+              onCreateAgentInvite: () => /** @type {NonNullable<typeof vmHub>} */ (vmHub).createAgentInvite(),
             },
             onOpenChat: () => window.tendril?.chat?.open(),
             onRewind: () => $('agent-rewind-btn')?.click(),
@@ -1619,38 +1898,38 @@ const boot = async () => {
           return { update: () => guide.update(), destroy: () => guide.destroy() };
         }, 'Loading…', activity);
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
-          const { createFileExplorer } = await loadWorkspaceApps();
-          const onPreview = target => openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview', {
+          const { createFileExplorer, privateExplorerOs } = await loadWorkspaceApps();
+          const onPreview = (/** @type {string} */ target) => openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview', {
             initialDir: target === '/src' ? '/src' : '/shared/app',
           });
           if (isPrivateMode()) {
             const branch = ensureLocalSandboxBranch();
-            const localOs = localVfsAdapter(branch, 'vfs');
-            const localSession = {
+            const localOs = privateExplorerOs(localVfsAdapter(branch, 'vfs'));
+            const localSession = /** @type {import('./workspace-apps.mjs').ExplorerSession} the branch answers the explorer's queries */ (/** @type {unknown} */ ({
               applicationId: configuration?.applicationId ?? 'private-os',
-              query: (topic, input) => branch.query(topic, input),
-            };
+              query: (/** @type {Parameters<DesktopBranch['query']>[0]} */ topic, /** @type {Parameters<DesktopBranch['query']>[1]} */ input) => branch.query(topic, input),
+            }));
             return createFileExplorer(body, { os: localOs, session: localSession, canWrite: () => true, onPreview, activity });
           }
           return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path),
             copyLink: path => timeTravel.copyLink({ file: path }, path), onPreview, activity });
         }, 'Loading File Explorer…', activity);
         else if (win.kind === 'live-preview') controller = mountLazyController(body, async () => {
-          const { createLivePreview } = await loadLivePreview();
+          const { createLivePreview, privatePreviewOs } = await loadLivePreview();
           const initialDir = win.initialDir === '/src' ? '/src' : '/shared/app';
           if (isPrivateMode()) {
-            const localOs = localVfsAdapter(ensureLocalSandboxBranch(), 'vfs');
+            const localOs = privatePreviewOs(localVfsAdapter(ensureLocalSandboxBranch(), 'vfs'));
             return createLivePreview(body, { os: localOs, initialDir, canWrite: () => true, onOpenFile: path => openFileInWorkspace(path) });
           }
           let reportedErrorBefore = false;
-          const onTelemetry = payload => {
+          const onTelemetry = (/** @type {import('./live-preview.mjs').Telemetry} */ payload) => {
             if (!canWrite()) return;
             const isProblem = payload.status !== 'ok' || (payload.consoleErrors?.length ?? 0) > 0;
             if (!isProblem && !reportedErrorBefore) return;
             reportedErrorBefore = isProblem;
             void wmCommand('reportPreviewStatus', payload).catch(() => {});
           };
-          const publishBranch = args => session.extensions.call('branches.publish', [args]);
+          const publishBranch = (/** @type {Record<string, unknown>} */ args) => /** @type {Promise<import('./live-preview.mjs').Staged>} */ (session.extensions.call('branches.publish', [args]));
           return createLivePreview(body, {
             os,
             session,
@@ -1672,7 +1951,7 @@ const boot = async () => {
             nameOf: device => people.find(p => p.device === device)?.label ?? keyName(device, { me: session.publicKeyHex }),
           });
         }, 'Loading Shared Browser…', activity);
-        else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
+        else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, /** @type {Parameters<typeof mountPuzzlePicker>[1]} its opener passes these */ (/** @type {unknown} */ (win)));
         else controller = mountProcsBody(body);
 
         if (forkNotice) body.prepend(forkNotice);
@@ -1712,7 +1991,7 @@ const boot = async () => {
       if (!win.isLocal && ['tui', 'canvas', 'view', 'terminal', 'notebook', 'gui'].includes(win.kind)) {
         let desiredTopic = null;
         if (win.pid) {
-          try { desiredTopic = processGroupRoot(win.pid, snapshot.trees?.[win.procTopic], win.procTopic); } catch (error) { backgroundError(error, 'Finding process signals'); desiredTopic = null; }
+          try { desiredTopic = processGroupRoot(win.pid, snapshot.trees?.[/** @type {string} */ (win.procTopic)], win.procTopic); } catch (error) { backgroundError(error, 'Finding process signals'); desiredTopic = null; }
         }
         const expectedTopic = desiredTopic ? resolveProcessTreeTopic(desiredTopic) : null;
         if ((entry.processGroup?.topic ?? null) !== expectedTopic) {
@@ -1763,18 +2042,20 @@ const boot = async () => {
     refreshWindowMenus();
     renderInspector(all.find(w => w.id === focused));
     if (isPrivateMode() && privateWorkspaceHydrated) {
-      savePrivateWindows(all, localFocusedId);
+      savePrivateWindows(all, localFocusedId ?? undefined);
     }
     shownPids = new Map();
     for (const w of all) if (!w.isLocal && w.pid && visibleIds.has(w.id)) {
-      if (!shownPids.has(w.procTopic)) shownPids.set(w.procTopic, new Set());
-      shownPids.get(w.procTopic).add(w.pid);
+      const topic = /** @type {string} a window with a process has its tree */ (w.procTopic);
+      const pids = shownPids.get(topic) ?? new Set();
+      shownPids.set(topic, pids);
+      pids.add(w.pid);
     }
     scheduleProcesses();
     scheduleProcIdleTrim();
   }
 
-  function renderInspector(win) {
+  function renderInspector(/** @type {PageWindow | undefined} */ win) {
     const proc = procOf(win);
     $('inspector-data').textContent = [
       `Database Merkle root: ${snapshot.dbRoot ?? '—'}`,
@@ -1788,6 +2069,7 @@ const boot = async () => {
     // Refresh from one coherent view even when no further changes arrive.
     void live?.refresh().catch(reportError);
   };
+  /** @type {(() => unknown) | undefined} */
   let renderPackages;
   let drawerNoteShown = '';
   const syncScopeButtons = () => {
@@ -1834,7 +2116,7 @@ const boot = async () => {
   // the same app in this browser instead. In a private VM every window is private already. Null for
   // a launcher with no private form (Files, Workspace apps, the Puzzles picker).
   const PI_LAUNCH = { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] }; // dock.mjs's open-pi
-  function privateLaunch(button) {
+  function privateLaunch(/** @type {HTMLElement | null | undefined} */ button) {
     const target = button?.dataset?.launch ? $(button.dataset.launch) : button;
     if (!target) return null;
     if (target.id === 'open-local-shell') return () => openTerminal({ shared: false, forceNew: true });
@@ -1843,7 +2125,7 @@ const boot = async () => {
     if (app && guiCatalog.some(spec => spec.id === app)) return () => localApps.open(app, { privately: true });
     return null;
   }
-  function launchPrivately(button) {
+  function launchPrivately(/** @type {HTMLElement & { disabled?: boolean }} */ button) {
     const run = sharedScope() && !button.disabled ? privateLaunch(button) : null;
     if (!run) return false;
     closeDesktopDock();
@@ -1852,9 +2134,10 @@ const boot = async () => {
     return true;
   }
   // Right-click, long-press, the Menu key or Shift+F10 on a launcher in a Shared VM: where to open it
+  /** @type {((options?: { refocus?: boolean }) => unknown) | null} */
   let closeLaunchMenu = null;
-  function launchMenu(event) {
-    const button = event.target.closest?.('#sidebar .dock-grid > button[id^="open-"], .tb-pinned [data-launch]');
+  function launchMenu(/** @type {MouseEvent} */ event) {
+    const button = /** @type {HTMLButtonElement | null | undefined} */ (/** @type {Partial<Element>} */ (event.target).closest?.('#sidebar .dock-grid > button[id^="open-"], .tb-pinned [data-launch]'));
     if (!button || button.disabled) return;
     // A pinned app that runs is its window button (task-stacks.mjs): its launcher opens another
     const launcher = button.dataset.launch ? $(button.dataset.launch) : button;
@@ -1875,20 +2158,21 @@ const boot = async () => {
   $('sidebar').addEventListener('contextmenu', launchMenu);
   document.querySelector('.tb-pinned')?.addEventListener('contextmenu', launchMenu);
 
+  /** @type {{ openVms?: number | null, totalOnline?: number | null } | null} */
   let sharedVmDirectoryStats = null;
   // The public Shared VMs directory (vm-hub-controller.mjs) as a hint on the session popover's launch buttons
   function renderSharedVmStats() {
     const openVms = sharedVmDirectoryStats?.openVms ?? null;
     const totalOnline = sharedVmDirectoryStats?.totalOnline ?? null;
-    const hint = totalOnline > 0 ? `${totalOnline} online across ${openVms} public Shared VM${openVms === 1 ? '' : 's'}`
-      : openVms > 0 ? `${openVms} open public Shared VM${openVms === 1 ? '' : 's'}` : 'Launch a live Shared VM or join a public one';
-    for (const id of ['session-share', 'session-switch-vm']) if ($(id)) $(id).title = hint;
+    const hint = (totalOnline ?? 0) > 0 ? `${totalOnline} online across ${openVms} public Shared VM${openVms === 1 ? '' : 's'}`
+      : (openVms ?? 0) > 0 ? `${openVms} open public Shared VM${openVms === 1 ? '' : 's'}` : 'Launch a live Shared VM or join a public one';
+    for (const id of ['session-share', 'session-switch-vm']) if ($(id)) /** @type {HTMLElement} */ ($(id)).title = hint;
   }
 
   // The status bar's one session chip: "Private VM · Share", or "Shared VM" with who is here, and a
   // warning dot only while the connection is degraded. Its popover holds people, invite, chat and the
   // connection's detail (together.mjs).
-  const avatarHue = text => { let h = 0; for (const ch of String(text)) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
+  const avatarHue = (/** @type {unknown} */ text) => { let h = 0; for (const ch of String(text)) h = (h * 31 + /** @type {number} a character has a code point */ (ch.codePointAt(0))) % 360; return h; };
   function renderSessionChip() {
     const chip = $('sb-session');
     if (!chip) return;
@@ -1914,7 +2198,7 @@ const boot = async () => {
       if (avatars.dataset.key !== key) {
         avatars.dataset.key = key;
         // The initial is drawn by CSS (data-initial): it is decoration, not a word of the chip's label
-        const avatar = (initial, className = 'sb-avatar') => {
+        const avatar = (/** @type {string} */ initial, className = 'sb-avatar') => {
           const dot = document.createElement('span');
           dot.className = className;
           dot.dataset.initial = initial;
@@ -1983,15 +2267,21 @@ const boot = async () => {
     renderScenes();
   }
 
+  /**
+   * @template T
+   * @param {string} title
+   * @param {(...args: Parameters<Parameters<typeof activity.track>[1]>) => T | Promise<T>} task
+   * @returns {Promise<T>}
+   */
   function progress(title, task) {
     return activity.track(title, task, { detail: 'Opening…' });
   }
-  function launchProcApp(name,options) {
+  function launchProcApp(/** @type {string} */ name,/** @type {LaunchOptions} */ options) {
     return progress(name, report=>startProcApp(name,options,report)).catch(error=>{ reportError(error); return null; });
   }
   // Errors go to the caller, which tells them once (launchProcApp's report, or the terminal that ran it)
-  async function startProcApp(appName, { kind, tty = null, args = [], forceLocal = false, forceShared = false },report) {
-    const appSpec = snapshot.wm?.apps?.[appName];
+  async function startProcApp(/** @type {string} */ appName, /** @type {LaunchOptions} */ { kind, tty = null, args = [], forceLocal = false, forceShared = false },/** @type {Report} */ report) {
+    const appSpec = /** @type {AppSpec | undefined} */ (snapshot.wm?.apps?.[appName]);
     if (!appSpec) throw Error('This program is unavailable on the current machine.');
     forceTour = false;
     closeDesktopDock();
@@ -2001,12 +2291,12 @@ const boot = async () => {
     report(isLocal ? 'Starting private process…' : 'Starting shared process…');
     if (isLocal) {
       await localJob.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty, args });
-      openLocalWorkspaceApp(`local-${pid}`, appName, kind, { appName, pid, procTopic: processTreeTopic(pid) });
+      openLocalWorkspaceApp(`local-${pid}`, appName, /** @type {string} each launcher states it */ (kind), { appName, pid, procTopic: processTreeTopic(pid) });
       return { pid, isLocal: true };
     }
     const id = `win-${pid}`;
     localFocusedId = id;
-    const guests = await admissionCache.guests();
+    const guests = await /** @type {NonNullable<typeof admissionCache>} a shared window exists only with a session */ (admissionCache).guests();
     await submitProcAndWindow(
       command(processTreeTopic(pid), 'spawn', {
         pid,
@@ -2027,7 +2317,7 @@ const boot = async () => {
   // One launcher by id (desktop-scenes.mjs): the desktop's own windows, bundled GUI apps and the
   // programs the machine registered. Scenes and app links go through it.
   function launcherContext() { return { gui: new Set(guiCatalog.map(app => app.id)), procs: snapshot.wm?.apps ?? {} }; }
-  async function openAppById(id, options = {}) {
+  async function openAppById(/** @type {string} */ id, /** @type {NonNullable<Parameters<ReturnType<typeof connectLocalApps>['open']>[1]>} */ options = {}) {
     const target = resolveLauncher(id, launcherContext());
     if (!target) throw Error('This app is not on this desktop.');
     forceTour = false;
@@ -2062,7 +2352,7 @@ const boot = async () => {
     return id;
   }
 
-  async function untilMounted(id, timeoutMs = 15_000) {
+  async function untilMounted(/** @type {string} */ id, timeoutMs = 15_000) {
     for (const end = Date.now() + timeoutMs; Date.now() < end;) {
       const controller = mounted.get(id)?.controller;
       if (controller) return controller;
@@ -2072,7 +2362,7 @@ const boot = async () => {
   }
 
   // The fork scene's program on the drive it runs from: this browser's copy for a private terminal
-  async function ensureReportScript(shared) {
+  async function ensureReportScript(/** @type {boolean} */ shared) {
     if (!shared) {
       const result = await ensureLocalSandboxBranch().submit({ updates: [reportScriptUpdate()] });
       if (!result.accepted) throw Error('Could not copy the example program into this browser.');
@@ -2099,10 +2389,10 @@ const boot = async () => {
     const terminal = await untilMounted(id);
     performance.measure('desktop.scene.fork.terminal', { start: opening, detail: { shared } });
     terminal.note?.(FORK_HINT);
-    terminal.runCommand(REPORT_COMMAND);
+    terminal.runCommand?.(REPORT_COMMAND);
   }
 
-  async function startScene(id) {
+  async function startScene(/** @type {string} */ id) {
     const scene = availableScene(id, launcherContext());
     if (!scene) throw Error('This scene needs an app that is not on this desktop.');
     if (scene.run === 'fork') return startForkScene();
@@ -2112,7 +2402,7 @@ const boot = async () => {
     return openAppById(scene.app);
   }
   let sceneRunning = false;
-  function runScene(id, button = null) {
+  function runScene(/** @type {string} */ id, /** @type {Element | null} */ button = null) {
     if (sceneRunning) return;
     sceneRunning = true;
     performance.mark('desktop.scene.start', { detail: { id } });
@@ -2138,7 +2428,7 @@ const boot = async () => {
       const procTopic = processTreeTopic(pid);
       const started = performance.now();
       const result = await ensureLocalSandboxBranch().simulate({
-        updates: forkSceneUpdates({ pid, procTopic, osTopic: OS_TOPIC, tty: { cols: 80, rows: 24 }, jobUpdates: terminalJobUpdates, argvOf: foregroundArgv }),
+        updates: /** @type {Parameters<DesktopBranch['submit']>[0]['updates']} */ (forkSceneUpdates({ pid, procTopic, osTopic: OS_TOPIC, tty: { cols: 80, rows: 24 }, jobUpdates: terminalJobUpdates, argvOf: /** @type {(line: string) => string[]} the report command is one program */ (foregroundArgv) })),
         selectProcess: { topic: procTopic, pid },
         signal,
       }).catch(error => {
@@ -2159,12 +2449,12 @@ const boot = async () => {
   function renderScenes() {
     const context = launcherContext();
     for (const card of document.querySelectorAll('[data-scene]')) {
-      const available = Boolean(availableScene(card.dataset.scene, context));
+      const available = Boolean(availableScene(/** @type {string} */ (card.dataset.scene), context));
       if (card.hidden === available) card.hidden = !available;
     }
   }
   for (const card of document.querySelectorAll('[data-scene]')) {
-    card.onclick = () => runScene(card.dataset.scene, card);
+    card.onclick = () => runScene(/** @type {string} a scene card names one */ (card.dataset.scene), card);
     queuedControls.add(card.id);
   }
 
@@ -2172,7 +2462,7 @@ const boot = async () => {
    * @param {string} id
    * @param {string} title
    * @param {string} kind
-   * @param {{ replaces?: string, appName?: string, app?: { id?: string }, branch?: { app?: string }, [key: string]: any }} [options]
+   * @param {{ replaces?: string, appName?: string | null, app?: PageWindow['app'], branch?: { app?: string }, [key: string]: unknown }} [options]
    */
   function openLocalWorkspaceApp(id, title, kind, { replaces, ...extra } = {}) {
     yieldSceneWarm();
@@ -2183,36 +2473,36 @@ const boot = async () => {
       knownWinIds.add(id);
     }
     const resolvedAppName = extra.appName ?? extra.app?.id ?? extra.branch?.app ?? null;
-    localWindows.set(id, { id, title, kind, ...(resolvedAppName ? { appName: resolvedAppName } : {}), ...extra });
+    localWindows.set(id, /** @type {PageWindow} */ ({ id, title, kind, ...(resolvedAppName ? { appName: resolvedAppName } : {}), ...extra }));
     localFocusedId = id;
     syncWindows();
     renderStatus();
     revealWindow(id, { focusInput: kind === 'terminal' });
   }
 
-  async function openFileInWorkspace(filePath) {
+  async function openFileInWorkspace(/** @type {string} */ filePath) {
     const clean = filePath.startsWith('/mnt/') ? filePath.slice(4) : filePath;
     const id = 'local-files';
     if (localWindows.has(id) && mounted.get(id)?.controller?.openPath) {
       localFocusedId = id;
       syncWindows();
-      await mounted.get(id).controller.openPath(clean);
+      await mounted.get(id)?.controller.openPath?.(clean);
       return;
     }
     openLocalWorkspaceApp(id, 'File Explorer', 'file-explorer');
-    await mounted.get(id)?.controller?.openPath(clean);
+    await mounted.get(id)?.controller?.openPath?.(clean);
   }
 
   // The host injects the page ID in the HTML, before the configuration or owner is needed.
-  const pageId = globalThis.__TENDRIL__?.id || configurationReady.then(value => value.pageId || value.applicationId);
+  const pageId = host.__TENDRIL__?.id || configurationReady.then(value => value.pageId || value.applicationId);
   // Intent-driven prefetch of an app's warm WASI runtime + pre-booted template checkpoint when the
   // user opens the app (never on page boot, preserving lazy-replica conformance). Works identically
   // in both Private Persisted and Shared VM workspaces, bundling descriptor + checkpointRoot into
   // one parallel `active`-priority prefetch job.
-  function prefetchAppWarmTemplate(appName, { mode = 'shared' } = {}) {
+  function prefetchAppWarmTemplate(/** @type {string} */ appName, { mode = 'shared' } = {}) {
     const openedManifest = appManifestOf(appName);
     if (openedManifest?.warmTemplate !== 'python-kernel' || savesData()) return;
-    const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
+    const kernelDesc = /** @type {AppSpec | undefined} */ (snapshot.wm?.apps?.['python-kernel'])?.descriptorRef;
     if (!kernelDesc) return;
     if (kernelDesc.startsWith('cas:sha256-')) {
       const tplPid = `tpl-python-kernel-${kernelDesc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
@@ -2222,7 +2512,7 @@ const boot = async () => {
         prefetchProcess?.({ descriptorRef: kernelDesc, checkpointRoot: cachedTpl.checkpointRoot }, { priority: 'high' });
       } else {
         prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
-        void session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } })
+        void /** @type {Promise<{ checkpointRoot?: string } | null>} */ (session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } }))
           .then(tpl => {
             if (tpl?.checkpointRoot) prefetchProcess?.({ descriptorRef: kernelDesc, checkpointRoot: tpl.checkpointRoot }, { priority: 'high' });
           })
@@ -2233,20 +2523,21 @@ const boot = async () => {
     }
     // Only an administrator boots a shared template; anyone else's notebook starts cold.
     if (mode === 'shared' && administrator && canWrite() && kernelDesc) {
-      void notebookKernel?.warmTemplate?.('shared').catch(warnOn('Notebook warm-up'));
+      void notebookKernel?.warmTemplate?.('shared')?.catch(warnOn('Notebook warm-up'));
     }
   }
 
   const localApps = connectLocalApps({progress,
     // A game with seats opens shared whenever this visitor may write: it has no private mode
-    shared: ({ force = false } = {}) => (force ? canWrite() : sharedScope()) ? gui : null,
+    shared: (/** @type {{ force?: boolean }} */ { force = false } = {}) => (force ? canWrite() : sharedScope()) ? gui : null,
     page: pageId,
     open(id, title, kind, options) {
       forceTour = false;
-      if (options.branch?.recovery) localLayout = 'focus';
-      else if (options.source) localLayout = 'grid';
-      openLocalWorkspaceApp(id, title, kind, options);
-      const appName = options?.appName ?? options?.app?.id ?? options?.branch?.app ?? null;
+      const props = /** @type {NonNullable<Parameters<typeof openLocalWorkspaceApp>[3]> & { source?: unknown, branch?: { recovery?: unknown } }} what local-apps.mjs passes */ (options);
+      if (props.branch?.recovery) localLayout = 'focus';
+      else if (props.source) localLayout = 'grid';
+      openLocalWorkspaceApp(id, title, kind, props);
+      const appName = props?.appName ?? props?.app?.id ?? props?.branch?.app ?? null;
       if (appName) prefetchAppWarmTemplate(appName, { mode: 'private' });
     },
     close(id) {
@@ -2270,18 +2561,19 @@ const boot = async () => {
   }
   // Cell links (c=): the app in a window asks for one, the Desktop copies it; opening one asks
   // the window's app to scroll to the cell and mark it (app-frame.mjs `reveal`)
-  function copyCellLink(win, cell) {
+  function copyCellLink(/** @type {PageWindow} */ win, /** @type {string | number} */ cell) {
     const what = typeof cell === 'number' ? `cell ${cell + 1}` : `cell ${cell}`;
     if (win.isLocal) { toast(`This window is only in this tab, so ${what} has no link yet. Share the window to link to it.`); return; }
     void timeTravel.copyLink({ window: win.id, cell }, `${what} of ${win.title || 'this window'}`);
   }
-  async function revealCell(id, cell) {
+  /** @returns {Promise<DeepLinkResult>} */
+  async function revealCell(/** @type {string | null | undefined} */ id, /** @type {string | number} */ cell) {
     if (id === undefined) return { status: 'invalid', message: 'A link to a cell names its window too.' };
     const win = allWindows().find(w => w.id === id);
     if (!win) return { status: 'gone', message: 'That window has been closed, and its cells with it.' };
     const controller = mounted.get(win.id)?.controller;
     // A shared app window shown as a picture opens its app first, as Open does
-    if (controller?.live === false) { openedHere.add(win.id); controller.start(); focusAnyWindow(win); }
+    if (controller?.live === false) { openedHere.add(win.id); controller.start?.(); focusAnyWindow(win); }
     if (typeof controller?.reveal !== 'function') return { status: 'unsupported', message: 'This window cannot show a single cell.' };
     const found = await Promise.race([controller.reveal(cell), new Promise(resolve => setTimeout(() => resolve(null), 20000))]);
     if (found === true) return { status: 'ok' };
@@ -2289,7 +2581,7 @@ const boot = async () => {
     return { status: 'gone', message: `That cell is no longer in ${win.title || 'this window'}. The rest of it is here.` };
   }
 
-  async function followLink(link) {
+  async function followLink(/** @type {NonNullable<ReturnType<typeof readLink>>} */ link) {
     clearLink();
     try {
       // The default scope depends on whether this visitor may write
@@ -2314,18 +2606,18 @@ const boot = async () => {
   };
   followDeepLink();
   addEventListener('hashchange', followDeepLink);
-  const warmLink = link => {
+  const warmLink = (/** @type {ReturnType<typeof readLink>} */ link) => {
     if (!document.hidden && !savesData()) void warmLinkedApp(link).catch(warnOn('Linked app prefetch'));
   };
   let arrivingLink = readLink();
   warmLink(arrivingLink);
-  if (arrivalPlan(arrivingLink).when === 'now') { autoDemoStarted = true; void followLink(arrivingLink); arrivingLink = null; }
+  if (arrivalPlan(arrivingLink).when === 'now') { autoDemoStarted = true; void followLink(/** @type {NonNullable<typeof arrivingLink>} acted on now, so there is one */ (arrivingLink)); arrivingLink = null; }
   else if (arrivalPlan(arrivingLink).when !== 'workspace') arrivingLink = null;
   addEventListener('hashchange', () => {
     const link = readLink();
     warmLink(link);
     const { when } = arrivalPlan(link);
-    if (when === 'now' || (when === 'workspace' && workspaceReady)) void followLink(link);
+    if (when === 'now' || (when === 'workspace' && workspaceReady)) void followLink(/** @type {NonNullable<typeof link>} */ (link));
     else if (when === 'workspace') arrivingLink = link;
   });
   renderScenes();
@@ -2376,9 +2668,10 @@ const boot = async () => {
       }
     });
   };
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let vpResizeTimer = null;
   window.addEventListener('resize', () => {
-    clearTimeout(vpResizeTimer);
+    clearTimeout(vpResizeTimer ?? undefined);
     vpResizeTimer = setTimeout(() => {
       syncWindows();
       fitVisibleWindows();
@@ -2388,14 +2681,16 @@ const boot = async () => {
     for (const entry of mounted.values()) void entry.controller?.flush?.({ background: true }).catch(warnOn('Saving pending edits'));
   };
   window.addEventListener('pagehide', flushAllProvisional);
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let hideTrimTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let idleProcTrimTimer = null;
   let hadProcWin = false;
   function scheduleProcIdleTrim() {
     const hasProcWin = allWindows().some(w => w.kind === 'terminal' || w.kind === 'tui' || w.kind === 'canvas' || w.kind === 'view');
     if (hasProcWin) {
       hadProcWin = true;
-      if (idleProcTrimTimer !== null) { clearTimeout(idleProcTrimTimer); idleProcTrimTimer = null; }
+      if (idleProcTrimTimer !== null) { clearTimeout(idleProcTrimTimer ?? undefined); idleProcTrimTimer = null; }
       return;
     }
     if (!hadProcWin || idleProcTrimTimer !== null || !session?.extensions?.call) return;
@@ -2412,7 +2707,7 @@ const boot = async () => {
     scheduleProcesses();
     if (document.visibilityState === 'hidden') {
       flushAllProvisional();
-      clearTimeout(hideTrimTimer);
+      clearTimeout(hideTrimTimer ?? undefined);
       hideTrimTimer = setTimeout(() => {
         hideTrimTimer = null;
         if (document.visibilityState === 'hidden' && session?.extensions?.call) {
@@ -2420,7 +2715,7 @@ const boot = async () => {
         }
       }, 15_000);
     } else if (hideTrimTimer !== null) {
-      clearTimeout(hideTrimTimer);
+      clearTimeout(hideTrimTimer ?? undefined);
       hideTrimTimer = null;
     }
   });
@@ -2440,7 +2735,7 @@ const boot = async () => {
     renderAgentPresence();
     toast(followAgent ? 'Following the agent across windows and files' : 'Stopped following the agent', { tone: 'ok' });
   }
-  const openPopover = id => {
+  const openPopover = (/** @type {string} */ id) => {
     for (const pop of document.querySelectorAll('.sb-pop:popover-open')) if (pop.id !== id) pop.hidePopover?.();
     try { $(id)?.showPopover?.(); } catch { /* Already open */ }
   };
@@ -2448,7 +2743,7 @@ const boot = async () => {
   function paletteCommands() {
     const shared = sharedScope();
     const agents = people.filter(p => p.kind === 'agent');
-    const cmd = (icon, label, hint, run, extra = {}) => ({ cat: 'Action', icon, label, hint, run, ...extra });
+    const cmd = (/** @type {string} */ icon, /** @type {string} */ label, /** @type {string} */ hint, /** @type {() => unknown} */ run, extra = {}) => ({ cat: 'Action', icon, label, hint, run, ...extra });
     // The focused window's own actions (a game's Stop playing), named with the window's title
     const focusedWin = allWindows().find(w => w.id === activeWindowId(allWindows()));
     const windowActions = focusedWin ? windowCommands(focusedWin).map(item => cmd(iconKey(focusedWin), item.text, displayTitle(focusedWin), item.run)) : [];
@@ -2458,7 +2753,7 @@ const boot = async () => {
       cmd('shield', 'Verified locally · What my browser did', 'Trust', () => $('sb-browser-work')?.click()),
       cmd('rooms', shared ? 'Shared VM · People, invite & connection' : 'Private VM · Share it', 'Session', () => openPopover('people-pop')),
       shared && roomMeta?.inviteUrl ? cmd('link', 'Copy invite link', 'Shared VM', () => $('session-copy-invite')?.click()) : null,
-      shared && together ? cmd('rooms', 'Invite people · QR code and link', 'Shared VM', () => together.invite()) : null,
+      shared && together ? cmd('rooms', 'Invite people · QR code and link', 'Shared VM', () => together?.invite()) : null,
       shared ? cmd('chat', 'Chat with this Shared VM', 'Chat & voice', openChat) : null,
       shared ? cmd('rooms', followPeers ? 'Stop following others' : 'Follow others', 'Shared VM', () => { followPeers = !followPeers; syncWindows(); }) : null,
       agents.length ? cmd('agent', followAgent ? 'Stop following the agent' : 'Follow the agent', 'Agent', toggleFollowAgent) : null,
@@ -2472,7 +2767,7 @@ const boot = async () => {
       cmd('remix', 'Build your own · Remix this page or make an app with Tendriller', 'Learn', () => openWelcomeAt('build-your-own')),
       cmd('link', 'Chronolog OS on GitHub', 'Learn', () => window.open('https://github.com/werg/chronolog-os', '_blank', 'noopener')),
       cmd('link', 'Chronolog on GitHub', 'Learn', () => window.open('https://github.com/werg/chronolog', '_blank', 'noopener')),
-      globalThis.tendril?.hostUi ? cmd('palette', 'Page options · Share, agents, voice, sync, offline, diagnostics', 'Settings', () => globalThis.tendril.hostUi.openPageOptions()) : null,
+      host.tendril?.hostUi ? cmd('palette', 'Page options · Share, agents, voice, sync, offline, diagnostics', 'Settings', () => host.tendril?.hostUi?.openPageOptions()) : null,
     ];
   }
 
@@ -2496,7 +2791,7 @@ const boot = async () => {
     openLocalWorkspaceApp('local-connect-agent', 'Connect an agent', 'connect-agent');
   }
 
-  const setSettingsPanel = panel => {
+  const setSettingsPanel = (/** @type {string} */ panel) => {
     const pop = $('settings-pop');
     if (!pop) return;
     const next = panel === 'settings' ? 'settings' : 'customize';
@@ -2507,7 +2802,7 @@ const boot = async () => {
     pop.scrollTop = 0;
   };
   for (const tab of document.querySelectorAll('#settings-pop [data-pop-tab]')) {
-    tab.addEventListener('click', () => setSettingsPanel(tab.dataset.popTab));
+    tab.addEventListener('click', () => setSettingsPanel(/** @type {string} */ (tab.dataset.popTab)));
   }
   // One settings popover with two tabs (Customize, Settings): the gear reopens the tab last shown
   // (Customize at first); the desktop name and Customize open Customize, the palette's Settings opens Settings.
@@ -2525,7 +2820,7 @@ const boot = async () => {
       if (!matchMedia('(pointer: coarse)').matches) $('instance-name')?.focus?.({ preventScroll: true });
     });
   };
-  const minimizeWindow = id => {
+  const minimizeWindow = (/** @type {string} */ id) => {
     animateMinimize(mounted.get(id)?.el, document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`));
     minimized.add(id);
     stageSlots = stageSlots.filter(x => x !== id);
@@ -2583,7 +2878,7 @@ const boot = async () => {
   // Welcome's "Things to try": each ticks once tried in this browser (launch-demo and hero-agent run their own launchers)
   const TRIED = 'chronolog-desktop.tried';
   const tried = () => { try { return new Set(JSON.parse(localStorage.getItem(TRIED) ?? '[]')); } catch { return new Set(); } };
-  const markTried = (key, set = tried()) => {
+  const markTried = (/** @type {string} */ key, set = tried()) => {
     set.add(key);
     try { localStorage.setItem(TRIED, JSON.stringify([...set])); } catch { /* Private mode: this view only */ }
     for (const btn of document.querySelectorAll(`[data-try="${CSS.escape(key)}"]`)) btn.dataset.tried = 'true';
@@ -2591,7 +2886,7 @@ const boot = async () => {
   for (const key of tried()) for (const btn of document.querySelectorAll(`[data-try="${CSS.escape(key)}"]`)) btn.dataset.tried = 'true';
   for (const btn of document.querySelectorAll('[data-try]')) {
     btn.addEventListener('click', () => {
-      markTried(btn.dataset.try);
+      markTried(/** @type {string} */ (btn.dataset.try));
       if (btn.dataset.try === 'rewind') openTimeTravel();
       else if (btn.dataset.try === 'invite') { if (sharedScope() && together) together.invite(); else openSharedVms(); }
       else if (btn.dataset.try === 'verify') $('sb-browser-work')?.click();
@@ -2599,7 +2894,7 @@ const boot = async () => {
     });
   }
   // Welcome, scrolled to one of its sections (the palette's Build your own)
-  const openWelcomeAt = id => {
+  const openWelcomeAt = (/** @type {string} */ id) => {
     if ($('welcome')?.hidden) $('open-tour')?.click();
     requestAnimationFrame(() => $(id)?.scrollIntoView({ block: 'start' }));
   };
@@ -2643,7 +2938,7 @@ const boot = async () => {
   }
   // Keyboard access to the window manager: Alt+Shift keys, help, split divider (desktop-a11y.mjs)
   const narrow = () => matchMedia('(max-width: 860px)').matches;
-  const wmFocus = id => {
+  const wmFocus = (/** @type {string} */ id) => {
     const win = allWindows().find(w => w.id === id);
     if (!win) return;
     minimizeWelcome();
@@ -2708,7 +3003,7 @@ const boot = async () => {
     const {
       openBrowserOwner, createApplicationBackend, createOsBridge, createLiveView, desktopProcessViews,
       packageShelf, enablePackage, sharedGui, roomAgents, reviewedSharedFile, notebookKernels,
-    } = runtime;
+    } = /** @type {Runtime & { createApplicationBackend: (session: PageSession) => ApplicationBackend }} the backend over the page session */ (runtime);
     const attachment = await openBrowserOwner({
       workerUrl: new URL('./worker.mjs', import.meta.url),
       profileId,
@@ -2720,7 +3015,7 @@ const boot = async () => {
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     directLinks = attachment.rtc ?? null;
-    session = followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add });
+    session = /** @type {PageSession} the page session, its writes guarded */ (/** @type {unknown} */ (followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add })));
     activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
     window.tendril?.transport?.install?.(attachment.session);
@@ -2747,7 +3042,10 @@ const boot = async () => {
     };
     renderHttpOrigins();
     $('settings-pop').addEventListener('toggle', renderHttpOrigins);
-    let httpGateway = null, httpOwner = null;
+    /** @type {ReturnType<Runtime['startHttpEgress']> | null} */
+    let httpGateway = null;
+    /** @type {string | null | undefined} */
+    let httpOwner = null;
     syncHttpEgress = () => {
       const owner = names?.account || session.publicKeyHex;
       // Anyone who may run processes here releases their own requests.
@@ -2756,7 +3054,7 @@ const boot = async () => {
       if (httpGateway || !able || !owner) return;
       httpOwner = owner;
       httpGateway = runtime.startHttpEgress({
-        session, owner, origins: httpOrigins, procTopic: PROCS_TOPIC, driveTopic: 'vfs', domain: resolveDesktopDomain(session),
+        session: /** @type {import('@chronolog/wasm-os/http').GatewayApp} the page session */ (/** @type {unknown} */ (session)), owner, origins: httpOrigins, procTopic: PROCS_TOPIC, driveTopic: 'vfs', domain: resolveDesktopDomain(session),
         prompt: async request => { const answer = await askHttp(request); renderHttpOrigins(); return answer; },
         programOf: proc => {
           const win = allWindows().find(w => !w.isLocal && w.pid === proc.pid);
@@ -2766,14 +3064,14 @@ const boot = async () => {
           if (receipt.error) status.textContent = `Request to ${receipt.origin} ${receipt.error === 'denied' ? 'denied' : 'failed: ' + receipt.error}`;
           void live.refresh().catch(reportError);
         },
-        onError: error => { status.textContent = `Internet request did not complete: ${error?.message ?? error}`; },
+        onError: error => { status.textContent = `Internet request did not complete: ${/** @type {Error | undefined} */ (error)?.message ?? error}`; },
       });
     };
-    const rebasing = rebasePreference($('rebase-mode'), $('rebase-help'), processStorage.storage,
+    const rebasing = rebasePreference(/** @type {HTMLSelectElement} */ (/** @type {HTMLElement} */ ($('rebase-mode'))), $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);
     member = Boolean(session.status?.canAuthor);
     os = createOsBridge(session, {
-      topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic, vfsTopic: 'vfs',
+      topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: /** @type {(pid?: string) => string} asked for one process's tree */ (processTreeTopic), vfsTopic: 'vfs',
       writeTopics: ['db', 'source', 'wm', 'mail', 'sudo'], domain: resolveDesktopDomain(session),
     });
     admissionCache = createAdmissionCache(session);
@@ -2793,28 +3091,31 @@ const boot = async () => {
       }).catch(warnOn('Loading welcome text'));
     }
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
-      allowOrdered: rebasing.enabled, previewUntilDone, draftCache, getDraftReads: () => snapshot.processReads,
-      session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
-      procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage, activity,
+      allowOrdered: rebasing.enabled, previewUntilDone, draftCache, getDraftReads: () => /** @type {import('@chronolog/wasm-os/proc-interactions').DriveReads | null | undefined} */ (snapshot.processReads),
+      session, pageId: /** @type {string} a page's configuration.json names it */ (configuration.pageId), tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
+      procOf, jobFor, refreshFor, scrubberFor,
+      previewProvisional: /** @type {ProcessViewOptions['previewProvisional']} the Worker's answer */ (previewProvisional),
+      resolveConflict: /** @type {ProcessViewOptions['resolveConflict']} */ (resolveConflict),
+      simulateSubmission: /** @type {ProcessViewOptions['simulateSubmission']} */ (/** @type {unknown} */ (simulateSubmission)), processStorage, activity,
     }));
     const kernelTopics = new Map();
-    const kernelTopic = (mode, pid) => mode === 'private' ? localTopicFor(pid) :
+    const kernelTopic = (/** @type {'private' | 'shared'} */ mode, /** @type {string} */ pid) => mode === 'private' ? localTopicFor(pid) :
       kernelTopics.get(pid) ?? Object.keys(snapshot.trees ?? {}).find(t => Object.hasOwn(snapshot.trees[t], pid)) ?? processTreeTopic(pid);
     notebookKernel = notebookKernels({
-      topicFor: kernelTopic,
+      topicFor: /** @type {(mode: 'private' | 'shared', pid: unknown) => string} a kernel's pid */ (kernelTopic),
       onError: backgroundError,
       onTree(mode, pid, topic) { if (mode === 'shared') kernelTopics.set(pid, topic); },
       rootPidFor: pid => processGroupRoot(pid, snapshot.trees?.[kernelTopic('shared', pid)], kernelTopic('shared', pid)),
       topic: PROCS_TOPIC,
       programs: () => snapshot.wm?.apps ?? {},
-      simulate: (mode, submission) => activity.track('Notebook', () => simulateSubmission(mode, submission), { detail: 'Running cell…' }),
-      submit: (mode, updates, options) => activity.track('Notebook', () => (mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options)), { detail: 'Saving output…' }),
-      permissions: async () => roomProcessPermissions(await admissionCache.guests()),
+      simulate: /** @type {NotebookOptions['simulate']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {Simulation} */ submission) => activity.track('Notebook', () => simulateSubmission(mode, submission), { detail: 'Running cell…' }))),
+      submit: /** @type {NotebookOptions['submit']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {DesktopUpdate[]} */ updates, /** @type {Parameters<typeof submitLocalProcBatch>[1]} */ options) => activity.track('Notebook', () => /** @type {Promise<unknown>} */ (mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options)), { detail: 'Saving output…' }))),
+      permissions: async () => roomProcessPermissions(await /** @type {NonNullable<typeof admissionCache>} made with the session */ (admissionCache).guests()),
       // Plots: files on the shared or private persisted drive, read when a cell shows them.
       writeFiles: (mode, files) => mode === 'private'
         ? Promise.all(files.map(({ path, bytes, mediaType }) =>
             localVfsAdapter(ensureLocalSandboxBranch(), 'vfs').file(path).writeBytes(bytes, { mediaType })))
-        : os.writeFiles(files.map(({ path, bytes, mediaType }) => ({ path, bytes, mediaType })), { settle: true }),
+        : os.writeFiles(files.map(({ path, bytes, mediaType }) => ({ path, bytes, mediaType }))),
       readFile: async (mode, path) => mode === 'private'
         ? localVfsAdapter(ensureLocalSandboxBranch(), 'vfs').file(path).readBytes().catch(() => null)
         : os.file(path).readBytes(),
@@ -2824,24 +3125,24 @@ const boot = async () => {
       deviceKey: () => session?.publicKeyHex ?? null,
       // Bytes of the Python image and packages a cold kernel start downloads (shown under the cell).
       onContentProgress: (_mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
-      signals: session.signals ?? null,
+      signals: /** @type {NotebookOptions['signals']} the page session's */ (/** @type {unknown} */ (session.signals ?? null)),
       autoCoprocess: () => canWrite(),
       // A cell's badge, as the terminal's: who signed it, whether this tab ran it, what was checked
       // of that run and whether the cell shows what it printed. The run is one fact in its kernel's
       // process tree (notebook-host.mjs reads its record): no topic's counts speak for it
       // (trust-ui.mjs `runBadge`); a private kernel runs here.
       async trust(mode, { signerKey, factId, mine, output }) {
-        const b = await desktopTrust.runBadge({ signerKey, factId, mine: mine || mode === 'private', output });
+        const b = await desktopTrust.runBadge({ signerKey, factId, mine: mine || mode === 'private', output: /** @type {Parameters<typeof import('./trust-ui.mjs').runOutput>[1]} notebook-host.mjs names how they compare */ (output) });
         return { state: b.state, label: b.text, tone: b.tone, detail: b.detail, signer: b.signers };
       },
       // The notebook asks for its badges again when this browser checks something (a Verify, a proof)
       // or the log folds a step it ran, checked or proved: the answers read that evidence (notebook-host.mjs)
       checks: { costs: () => demand.costs(), onChecked: fn => demand.onChecked(fn) },
       async read(mode, pid) {
-        const readOne = async (topic, queryFn) => {
-          try { return slimProcessRecord(await queryFn(topic)); }
+        const readOne = async (/** @type {string} */ topic, /** @type {(topic: string) => Promise<unknown>} */ queryFn) => {
+          try { return slimProcessRecord(/** @type {Parameters<typeof slimProcessRecord>[0]} a `get` answer */ (await queryFn(topic))); }
           catch (error) {
-            if (/^(?:SESSION_TOPIC_NOT_QUERYABLE|UNKNOWN_TOPIC):/u.test(String(error?.message ?? ''))) return null;
+            if (/^(?:SESSION_TOPIC_NOT_QUERYABLE|UNKNOWN_TOPIC):/u.test(String(/** @type {Error | undefined} */ (error)?.message ?? ''))) return null;
             throw error;
           }
         };
@@ -2851,11 +3152,11 @@ const boot = async () => {
           // Query the private persisted branch (which clones the hydrated shared templates
           // read-only, plus retains persisted private kernels across page reloads).
           const branch = ensureLocalSandboxBranch();
-          const queryLocal = topic => branch.query(topic, { query: 'get', arguments: { pid, history: 'refs' } });
+          const queryLocal = (/** @type {string} */ topic) => branch.query(topic, { query: 'get', arguments: { pid, history: 'refs' } });
           const topic = localTopicFor(pid);
           const found = await readOne(topic, queryLocal);
           if (found) return { proc: found };
-          const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
+          const kernelDesc = /** @type {AppSpec | undefined} */ (snapshot.wm?.apps?.['python-kernel'])?.descriptorRef;
           const tplPid = typeof kernelDesc === 'string' && notebookKernel?.templatePidFor?.(kernelDesc);
           const tplTopic = tplPid ? processTreeTopic(tplPid) : null;
           if (tplTopic && tplTopic !== topic) {
@@ -2864,13 +3165,13 @@ const boot = async () => {
           }
           return { proc: null };
         }
-        const queryShared = topic => readDesktopProcess(session, pid, topic, { history: 'refs' });
+        const queryShared = (/** @type {string} */ topic) => readDesktopProcess(session, pid, topic, { history: 'refs' });
         const topic = kernelTopic(mode, pid);
         const found = await readOne(topic, queryShared);
         if (found) return { proc: found };
         // A shared notebook kernel forked from the warm CPython template lives in the
         // template's `proc-tree/tpl-python-kernel-*` topic rather than `proc-tree/<childPid>`.
-        const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
+        const kernelDesc = /** @type {AppSpec | undefined} */ (snapshot.wm?.apps?.['python-kernel'])?.descriptorRef;
         const tplPid = typeof kernelDesc === 'string' && notebookKernel?.templatePidFor?.(kernelDesc);
         const tplTopic = tplPid ? processTreeTopic(tplPid) : null;
         if (tplTopic && tplTopic !== topic) {
@@ -2885,11 +3186,11 @@ const boot = async () => {
     });
     // Network access for this device's own processes in the shared workspace, asked here (egress-approval.mjs).
     void loadEgress().then(({ desktopEgress }) => {
-      egress = desktopEgress({ session, simulate: simulateSubmission, storage: processStorage.storage, procTopic: PROCS_TOPIC,
+      egress = desktopEgress({ session, simulate: /** @type {import('./egress-approval.mjs').PageSimulate} */ (/** @type {unknown} */ (simulateSubmission)), storage: processStorage.storage, procTopic: PROCS_TOPIC,
         onError: error => {
           console.warn('Network access:', error);
           const plain = friendlyError(error);
-          toast(plain ? `${plain.title} ${plain.next}` : `Network access failed: ${error?.message ?? error}`, { tone: 'warn', duration: 6000 });
+          toast(plain ? `${plain.title} ${plain.next}` : `Network access failed: ${/** @type {Error | undefined} */ (error)?.message ?? error}`, { tone: 'warn', duration: 6000 });
         } });
       const initialOwner = names?.account || session.publicKeyHex;
       if (initialOwner) egress.setOwner(initialOwner);
@@ -2897,7 +3198,7 @@ const boot = async () => {
       window.addEventListener('pagehide', () => egress?.stop?.());
     }).catch(err => console.warn('Network access setup failed:', err));
     egressList.hidden = false;
-    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity,windowOf:id=>snapshot.wm?.list?.find(w=>w.id===id)??null,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    gui = sharedGui({os,session:/** @type {Parameters<Runtime['sharedGui']>[0]['session']} the page session */ (/** @type {unknown} */ (session)),tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity:/** @type {Parameters<Runtime['sharedGui']>[0]['activity']} the same tracker */ (/** @type {unknown} */ (activity)),windowOf:id=>snapshot.wm?.list?.find(w=>w.id===id)??null,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       pictures: configuration.privateLog === false,
       contentVisibility: configuration.privateLog === true ? 'private' : 'public',
@@ -2924,19 +3225,19 @@ const boot = async () => {
       });
     };
     renderPackages=packageShelf({os,session,launch:launchRoomPackage,command:wmCommand,admin:()=>administrator,
-      shared:sharedScope,packages:()=>snapshot.wm?.packages??{}});
+      shared:sharedScope,packages:()=>/** @type {Record<string, import('./portable-apps.mjs').InstalledPackage>} */ (snapshot.wm?.packages??{})});
     $('package-install').onclick=()=>$('package-file').click();
     // Chat is the Shared VM's conversation (the agent pipe in `os`), shown by the runtime chat:
     // @cloud / @local are relays this tab asks, and a file in a message saves to /shared/proposals/.
     const chat = window.tendril?.chat ?? null;
-    roomAgent = roomAgents({ configuration, onChange(relays) { chat?.configure({ relays }); } });
+    roomAgent = roomAgents({ configuration, onChange(relays) { chat?.configure({ relays: /** @type {ChatRelays} */ (relays) }); } });
     let cloudChecked = false;
     // The taskbar's Chat (and the session popover's Open chat) is the one way in: the runtime floats
     // no chat button of its own over the Desktop (`hidden` hides only that trigger; open() still works)
     chat?.configure({
       hidden: true,
       title: 'Chat',
-      relays: roomAgent.relays(),
+      relays: /** @type {ChatRelays} a relay this tab asks */ (roomAgent.relays()),
       saveFile: reviewedSharedFile({session, submit: submitShared, canWrite}),
       connectAgent() { chat.close(); openConnectAgent(); },
       resolveAuthor(publicKeyHex, { self }) {
@@ -2946,6 +3247,7 @@ const boot = async () => {
         return guestName(String(publicKeyHex ?? '').slice(0, 4)) || null;
       },
     });
+    /** @type {'private' | 'loading' | 'signin' | 'open' | 'no-agent' | undefined} */
     let roomNotice;
     const hasAnsweringAgent = () => people.some(p => p.kind === 'agent')
       || (window.tendril?.agents?.snapshot?.()?.agents?.length ?? 0) > 0
@@ -2984,7 +3286,7 @@ const boot = async () => {
     };
     syncRoomChat();
     let customPageTitle = document.title;
-    const showRoomPings = ({ pingIds, unreadCount }) => {
+    const showRoomPings = (/** @type {{ pingIds?: readonly unknown[] | null, unreadCount?: number | null }} */ { pingIds, unreadCount }) => {
       const count = sharedScope() ? (pingIds?.length ?? 0) : 0;
       // The taskbar's Chat is the one way in, so it carries what the floating button did: pings, else unread
       const unread = sharedScope() ? Math.max(0, unreadCount ?? 0) : 0;
@@ -3038,9 +3340,10 @@ const boot = async () => {
 
 
     // Pi's private scratchpad and descriptor load when someone reaches for Pi, not for every visitor.
+    /** @type {string | null} */
     let warmedPiDescriptor = null;
     const warmPi = () => {
-      const descriptorRef = snapshot.wm?.apps?.pi?.descriptorRef;
+      const descriptorRef = /** @type {AppSpec | undefined} */ (snapshot.wm?.apps?.pi)?.descriptorRef;
       if (warmedPiDescriptor === descriptorRef || !workspaceReady || !descriptorRef || savesData()) return;
       warmedPiDescriptor = descriptorRef;
       void session.extensions.call('sandbox.warm', [{ domain: resolveDesktopDomain(session), casRefs: [descriptorRef] }]).catch(error => {
@@ -3058,15 +3361,18 @@ const boot = async () => {
       readView: () => session.readView(),
     }, derive, {
       pauseWhenHidden: true,
-      onError(/** @type {Error} */ err) {
+      onError(/** @type {unknown} */ caught) {
+        const err = /** @type {Error | undefined} */ (caught);
         if (!workspaceReady && /UNKNOWN_TOPIC:/u.test(String(err?.message ?? err))) return;
         console.error('Desktop snapshot failed', err);
         if (!workspaceReady) showOpening('workspace sync interrupted');
         else { const plain = friendlyError(err); status.textContent = plain ? plain.title : `Sync error: ${err?.message ?? err}`; }
       },
     });
+    /** @type {Promise<unknown> | null} */
     let accessRefreshInFlight = null;
     let accessRefreshPending = false;
+    /** @type {string | undefined} */
     let announcedLabel;
     // Your name: one home in the session popover, and a short hint under the chip the first time
     const nameHome = $('session-name') ? mountNameHome({
@@ -3084,8 +3390,8 @@ const boot = async () => {
     }) : null;
     live.subscribe(snap => {
       if (snap?.value) {
-        const changedAuthority = workspaceReady && snapshot.authorityRoot !== snap.value.authorityRoot;
-        snapshot = snap.value;
+        const changedAuthority = workspaceReady && snapshot.authorityRoot !== /** @type {PageSnapshot} */ (snap.value).authorityRoot;
+        snapshot = /** @type {PageSnapshot} what `derive` answered */ (snap.value);
         if (changedAuthority) void refreshAccess().catch(warnOn('Refreshing workspace access'));
         egress?.setTrees(snapshot.trees);
         index.record(snapshot.wm?.list);
@@ -3115,8 +3421,8 @@ const boot = async () => {
             localFocusedId = restoreFocus;
           localApps.setMergeRecovery(record => {
             // A window shown as a picture opens its app first, as Open does
-            const id = record.recovery?.window, controller = mounted.get(id)?.controller;
-            if (controller?.live === false) { openedHere.add(id); controller.start(); }
+            const id = record.recovery?.window, controller = mounted.get(/** @type {string} no window, no entry */ (id))?.controller;
+            if (controller?.live === false) { openedHere.add(/** @type {string} */ (id)); controller.start?.(); }
             return gui.reconcileRecovery(record);
           });
           $('open-room-chat').disabled = !window.tendril?.chat;
@@ -3140,7 +3446,7 @@ const boot = async () => {
           const launches = startup.take();
           queueMicrotask(() => {
             for (const button of launches) {
-              if (button.disabled) reportError(Error('A queued app is unavailable on the current machine.'));
+              if (/** @type {HTMLButtonElement} */ (button).disabled) reportError(Error('A queued app is unavailable on the current machine.'));
               else button.click();
             }
             if (arrivingLink) {
@@ -3174,7 +3480,8 @@ const boot = async () => {
           });
         } else if (workspaceReady && isPrivateMode() && !loadCachedPrivateMeta()) {
           void ensureLocalSandboxBranch().topicState('wm').then(localWm => {
-            const restored = localWm?.privateMeta ?? localWm?.desktopMeta;
+            const meta = /** @type {{ privateMeta?: unknown, desktopMeta?: unknown } | null | undefined} */ (localWm);
+            const restored = meta?.privateMeta ?? meta?.desktopMeta;
             if (restored) {
               saveCachedPrivateMeta(restored);
               applyDesktopMeta(restored);
@@ -3192,7 +3499,7 @@ const boot = async () => {
               autoDemoStarted = true;
               for (const item of saved.windows) {
                 if (item.kind === 'local-app') {
-                  if (guiCatalog.some(a => a.id === item.appId)) void localApps.open(item.appId);
+                  if (guiCatalog.some(a => a.id === item.appId)) void localApps.open(/** @type {string} in the catalog */ (item.appId));
                 } else {
                   openLocalWorkspaceApp(item.id, item.title, item.kind);
                 }
@@ -3221,27 +3528,28 @@ const boot = async () => {
       }
     });
 
-    const accessKey = st => `${Boolean(st?.canAuthor)}|${st?.network ?? st?.connected ?? st?.online}|${Boolean(st?.signalStream)}`;
+    const accessKey = (/** @type {SessionStatus | null | undefined} */ st) => `${Boolean(st?.canAuthor)}|${st?.network ?? st?.connected ?? st?.online}|${Boolean(st?.signalStream)}`;
     let lastAccessStatusKey = accessKey(session.status);
-    let previousStatus = {};
-    function reportSessionErrors(st) {
+    /** @type {SessionStatus | null | undefined} */
+    let previousStatus;
+    function reportSessionErrors(/** @type {SessionStatus | null | undefined} */ st) {
       if (!roomFullNotified && String(st?.syncError ?? st?.signalError ?? '').includes('ROOM_FULL')) {
         roomFullNotified = true;
         toast('This Shared VM is at its 10-person limit (returning participants can rejoin). Open Shared VMs to launch your own or join another!', { tone: 'warn' });
       }
       // Updating access keys is a pending state: one quiet note, no failure (the write goes out by itself)
       if (pendingSync(st?.syncError) && !pendingSync(previousStatus?.syncError)) {
-        const note = friendlyError(st.syncError);
+        const note = friendlyError(st?.syncError);
         toast(`${note?.title ?? 'Updating access keys…'} ${note?.next ?? ''}`.trim());
       }
-      for (const [field, operation] of [['contentPublishError', 'Publishing local content'], ['lastPrefetchError', 'Background download'], ['syncError', 'Workspace sync']]) {
+      for (const [field, operation] of /** @type {const} */ ([['contentPublishError', 'Publishing local content'], ['lastPrefetchError', 'Background download'], ['syncError', 'Workspace sync']])) {
         if (field === 'syncError' && pendingSync(st?.syncError)) continue;
         if (st?.[field] && st[field] !== previousStatus?.[field]) backgroundError(Error(st[field]), operation);
       }
       previousStatus = st;
     }
     reportSessionErrors(session.status);
-    session.onStatus?.(st => {
+    session.onStatus?.((/** @type {SessionStatus} */ st) => {
       reportSessionErrors(st);
       const nextMember = Boolean(st?.canAuthor);
       member = nextMember;
@@ -3254,7 +3562,7 @@ const boot = async () => {
     });
 
     async function refreshAccess() {
-      admissionCache.set(null);
+      /** @type {NonNullable<typeof admissionCache>} made with the session */ (admissionCache).set(null);
       if (accessRefreshInFlight) {
         accessRefreshPending = true;
         return accessRefreshInFlight;
@@ -3262,7 +3570,7 @@ const boot = async () => {
       accessRefreshInFlight = (async () => {
         const [pageName, admission] = await Promise.all([
           session.extensions.call('name.state', []).catch(warnOn('Refreshing display name')),
-          admissionCache.ensure().catch(warnOn('Refreshing room permissions')),
+          /** @type {NonNullable<typeof admissionCache>} */ (admissionCache).ensure().catch(warnOn('Refreshing room permissions')),
         ]);
         if (accessRefreshPending) return;
         names = pageName ?? null;
@@ -3311,14 +3619,14 @@ const boot = async () => {
     failed = true;
     const discarded = startup.size;
     startup.clear();
-    if (error?.limit?.kind === 'hard-quota' || error?.code === 'do_daily_quota_exceeded') {
+    if (/** @type {OpenFailure} */ (error)?.limit?.kind === 'hard-quota' || /** @type {OpenFailure} */ (error)?.code === 'do_daily_quota_exceeded') {
       document.removeEventListener('click', queueLaunch, true);
       showOpening('service quota reached · local private apps remain available');
       reportError(error);
     } else {
       showOpening(discarded ? 'workspace unavailable · queued launches cancelled' : 'workspace unavailable');
     }
-    status.title = error?.message ?? String(error);
+    status.title = /** @type {OpenFailure} */ (error)?.message ?? String(error);
   }
 };
 

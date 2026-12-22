@@ -2,6 +2,7 @@ import { ARCHIVE_METADATA } from './archive-metadata.mjs';
 // Optional Node artifacts consume the built public packages. They are never
 // imported by the Worker or the browser runtime.
 import { createBuildCache } from './lib/build-cache.mjs';
+import { writeEntryTypes } from './lib/package-types.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
@@ -71,13 +72,12 @@ async function bundle(source, target, plugins = []) {
   recordNotices(result.metafile.inputs);
 }
 
-await bundle('tools/preview/lib/preview.mjs', 'lib/preview.mjs');
-await bundle('tools/cli/lib/pack.mjs', 'lib/pack.mjs');
-await bundle('tools/cli/lib/runtime-bundle.mjs', 'lib/runtime-bundle.mjs');
-await bundle('tools/cli/lib/session.mjs', 'lib/session.mjs');
-await bundle('tools/cli/lib/workspace.mjs', 'lib/workspace.mjs');
-await bundle('tools/cli/lib/page-publish.mjs', 'lib/templates.mjs');
-await bundle('tools/cli/lib/source-git.mjs', 'lib/source-git.mjs');
+/** The modules a program imports: each one's source, bundled to lib/, with the declarations of that source. */
+const libraries = { 'runtime-bundle': 'cli/lib/runtime-bundle', preview: 'preview/lib/preview', session: 'cli/lib/session', pack: 'cli/lib/pack',
+  workspace: 'cli/lib/workspace', templates: 'cli/lib/page-publish', 'source-git': 'cli/lib/source-git' };
+for (const [name, source] of Object.entries(libraries)) await bundle(`tools/${source}.mjs`, `lib/${name}.mjs`);
+writeEntryTypes({ root, sdk: join(dist, 'sdk'), project: 'tools/tsconfig.types.json', source: 'tools', entries: Object.values(libraries).map(source => source + '.d.mts'), out });
+const libraryExports = Object.fromEntries(Object.entries(libraries).map(([name, source]) => ['./' + name, { types: `./types/${source}.d.mts`, import: `./lib/${name}.mjs` }]));
 await bundle('tools/cli/lib/node-version.mjs', 'lib/node-version.mjs');
 // The workspace upgrader runs before the optional OS and session peers are installed.
 // Keep their static imports in the terminal entry, behind the CLI's dynamic import.
@@ -104,7 +104,7 @@ const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=n
 writeJson(join(out, 'package.json'), { name: '@tendriller/tools', version: pkg.version, type: 'module',
   description: 'Application session, signed publication and browser preview tools for Tendriller', engines: pkg.engines,
   bin: Object.fromEntries(Object.keys(entries).map(name => [name, `bin/${name}.mjs`])),
-  exports: { './runtime-bundle': './lib/runtime-bundle.mjs', './preview': './lib/preview.mjs', './session': './lib/session.mjs', './pack': './lib/pack.mjs', './workspace': './lib/workspace.mjs', './templates': './lib/templates.mjs', './source-git': './lib/source-git.mjs' },
+  exports: libraryExports,
   // The pinned esbuild-wasm every page build and verifier runs (the exact version @chronolog/pack pins).
   dependencies: { 'esbuild-wasm': packManifest.dependencies['esbuild-wasm'] },
   // The same version natively, when the platform has a binary: `npm install` adds it (no install script is needed), and page builds

@@ -1,6 +1,12 @@
-/** Human-facing recovery instructions. Raw protocol errors belong in diagnostic details. */
+/**
+ * Human-facing recovery instructions. Raw protocol errors belong in diagnostic details.
+ * @param {unknown} error An Error, a code or a message.
+ * @param {string} [fallback]
+ * @returns {string}
+ */
 export function accessFeedback(error, fallback = 'We could not confirm that change. Try again to check the same request.') {
-  const code = String(error?.code ?? error?.message ?? error ?? '');
+  const thrown = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (error);
+  const code = String(thrown?.code ?? thrown?.message ?? error ?? '');
   if (/cancel|not approved|declin/i.test(code)) return 'Request closed. Any approvals already saved are kept. You can try again when you are ready.';
   if (/window.*closed|HOME_WINDOW_CLOSED/i.test(code)) return 'The Home window was closed before approval finished. Choose Open Home to try again.';
   if (/popup|Allow a Home window|HOME_POPUP_BLOCKED/i.test(code)) return 'Your browser blocked the Home window. Allow pop-ups for this page, then choose Open Home again.';
@@ -20,11 +26,14 @@ export function accessFeedback(error, fallback = 'We could not confirm that chan
  * What a new invite link lets whoever holds it do, plainly (the devices view's share control). A link
  * that carries the page key (`carriesKeys`) reads the page with nobody else online; a public one
  * does so for anyone who has it.
+ * @param {{ carriesKeys?: boolean } | null | undefined} invite
+ * @param {{ kind?: string, email?: string, max?: number | null } | null | undefined} binding Whom the link is bound to.
+ * @returns {string}
  */
 export function inviteLinkHint(invite, binding) {
   const again = ' This page won’t show it again.';
   if (!invite?.carriesKeys) return binding?.kind === 'public' ? `Anyone with this link can join until it expires or you revoke it.${again}` : `Send it only to them: the link is the key.${again}`;
-  if (binding.kind === 'public') return `Anyone with this link can read this page, even when nobody else is online, until it expires or you revoke it.${again}`;
-  if (binding.kind === 'email') return `Only ${binding.email}, signed in, can use it. It opens the page even when nobody else is online.${again}`;
+  if (binding?.kind === 'public') return `Anyone with this link can read this page, even when nobody else is online, until it expires or you revoke it.${again}`;
+  if (binding?.kind === 'email') return `Only ${binding.email}, signed in, can use it. It opens the page even when nobody else is online.${again}`;
   return `Whoever opens this link first can read this page, even when nobody else is online. Send it only to them.${again}`;
 }

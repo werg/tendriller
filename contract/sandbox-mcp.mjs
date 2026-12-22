@@ -19,6 +19,19 @@ import { runSandboxTestSuite } from './sandbox-test-runner.mjs';
 import { runSpeculativeMachineForks } from './machine-fork-compare.mjs';
 import { buildProcExecutionTimeline, replayProcFromFrame } from './proc-debugger.mjs';
 
+/** @import { EnvLock, SandboxSession, SandboxSourceFiles } from './sandbox-tools-types.mjs' */
+/**
+ * A tool as both MCP servers list it.
+ * @typedef {object} DevBoxMcpToolSpec
+ * @property {string} name
+ * @property {string} description
+ * @property {'applications:read' | 'applications:write'} scope
+ * @property {boolean} readOnly
+ * @property {Record<string, Record<string, unknown>>} properties
+ * @property {readonly string[]} required
+ */
+
+/** @type {ReadonlySet<string>} */
 export const SANDBOX_MCP_TOOL_NAMES = new Set([
   'page_tool_run',
   'page_os_exec',
@@ -37,14 +50,16 @@ export const SANDBOX_MCP_TOOL_NAMES = new Set([
   'page_proc_debug',
 ]);
 
+/** @param {string} name */
 export const isSandboxMcpTool = (name) => SANDBOX_MCP_TOOL_NAMES.has(name);
 
 /**
  * Shared JSON schema specifications for the unified Dev Box MCP tools, consumed by BOTH
  * Hosted Cloud MCP (`server/src/mcp-gateway.ts`) and local stdio MCP (`tools/cli/lib/mcp-stdio.mjs`)
  * so tool discovery and validation stay 100% in sync.
+ * @type {readonly DevBoxMcpToolSpec[]}
  */
-export const DEVBOX_MCP_TOOL_SPECS = Object.freeze([
+export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[]} */ ([
   {
     name: 'page_test',
     description: 'Run deterministic in-log tests & typechecks (JS node:test/assert in QuickJS, Oxc --lint, Python unittest, or C wcc+wasm-tools) inside an isolated branch and return a canonical tendriller/test-receipt/v1.',
@@ -141,12 +156,16 @@ export const DEVBOX_MCP_TOOL_SPECS = Object.freeze([
     },
     required: ['pid'],
   },
-]);
+]));
 
+/** @param {unknown} v @returns {v is Record<string, unknown>} */
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
  * Determine whether a sandbox MCP tool invocation requires `'read'` or `'write'` permission.
+ * @param {string} name
+ * @param {unknown} [params]
+ * @returns {'read' | 'write'}
  */
 export function sandboxMcpToolAccess(name, params = {}) {
   const p = isPlainObject(params) ? params : {};
@@ -173,10 +192,18 @@ export function sandboxMcpToolAccess(name, params = {}) {
 
 /**
  * Dispatch a sandbox/OS/Desktop MCP tool against a Chronolog `LogApplicationSession`.
+ * @param {SandboxSession} session
+ * @param {string} name
+ * @param {unknown} [params] the caller's arguments, checked here
+ * @param {{ deviceKey?: string | null }} [options]
+ * @returns {Promise<object>}
  */
 export async function dispatchSandboxMcpTool(session, name, params = {}, { deviceKey = null } = {}) {
   const p = isPlainObject(params) ? params : {};
-  const str = (key) => (typeof p[key] === 'string' ? { [key]: p[key] } : {});
+  /** An argument, if it is a string. @template {string} K @param {K} key @returns {{ [P in K]?: string }} */
+  const str = (key) => (typeof p[key] === 'string' ? /** @type {{ [P in K]?: string }} */ ({ [key]: p[key] }) : {});
+  /** @type {{ attest?: boolean | 'deferred' }} */
+  const attest = typeof p.attest === 'boolean' || p.attest === 'deferred' ? { attest: p.attest } : {};
 
   if (name === 'page_tool_run') {
     if (typeof p.topic !== 'string' || !p.topic.trim() || p.topic.length > 128) {
@@ -194,7 +221,7 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
       ...(Array.isArray(p.writes) ? { writes: p.writes } : {}),
       preview: p.preview !== false,
       ...str('ephemeral'),
-      ...(p.attest !== undefined ? { attest: p.attest } : {}),
+      ...attest,
     });
   }
 
@@ -208,7 +235,7 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
       ...str('stdin'),
       preview: p.preview === true,
       ...str('ephemeral'),
-      ...(p.attest !== undefined ? { attest: p.attest } : {}),
+      ...attest,
       ...str('operationId'),
     });
   }
@@ -229,7 +256,7 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
       ...str('topic'),
       ...str('domain'),
       ...str('operationId'),
-      ...(typeof p.expectedVersion === 'string' || Number.isSafeInteger(p.expectedVersion) ? { expectedVersion: p.expectedVersion } : {}),
+      ...(typeof p.expectedVersion === 'string' || (typeof p.expectedVersion === 'number' && Number.isSafeInteger(p.expectedVersion)) ? { expectedVersion: p.expectedVersion } : {}),
     });
   }
 
@@ -304,7 +331,7 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
 
   if (name === 'page_env_apply') {
     return pageEnvApply(session, {
-      lock: isPlainObject(p.lock) ? p.lock : null,
+      lock: isPlainObject(p.lock) ? /** @type {EnvLock} */ (p.lock) : null,
       ...str('topic'),
       ...str('drive'),
       ...str('sqlTopic'),
@@ -344,7 +371,7 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
       lint: p.lint !== false,
       build: p.build !== false,
       minify: p.minify !== false,
-      ...(isPlainObject(p.sourceFiles) ? { sourceFiles: p.sourceFiles } : {}),
+      ...(isPlainObject(p.sourceFiles) ? { sourceFiles: /** @type {SandboxSourceFiles} */ (p.sourceFiles) } : {}),
     });
   }
 
@@ -374,7 +401,7 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
     const procsTopic = typeof p.procsTopic === 'string' ? p.procsTopic : 'procs';
     const pid = typeof p.pid === 'string' ? p.pid : '';
     if (!pid) throw Object.assign(new Error('page_proc_debug requires pid.'), { code: 'invalid_arguments' });
-    const proc = await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null);
+    const proc = /** @type {import('./proc-debugger.mjs').ProcSnapshot | null} */ (await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null));
     if (op === 'replay') {
       return replayProcFromFrame(session, {
         ...str('domain'),
@@ -384,7 +411,7 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
         fromFrame: isPlainObject(p.fromFrame) ? p.fromFrame : proc,
         ...(Array.isArray(p.patchFiles) ? { patchFiles: p.patchFiles } : {}),
         ...(typeof p.stdin === 'string' ? { stdin: p.stdin } : {}),
-        ...(Number.isSafeInteger(p.maxSteps) ? { maxSteps: p.maxSteps } : {}),
+        ...(typeof p.maxSteps === 'number' && Number.isSafeInteger(p.maxSteps) ? { maxSteps: p.maxSteps } : {}),
       });
     }
     const snapshots = Array.isArray(p.snapshots) ? p.snapshots : (proc ? [proc] : []);

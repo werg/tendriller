@@ -5,7 +5,8 @@ import test from 'node:test';
 import { openDialog } from '../../docs/tutorial/templates/desktop/desktop-design.mjs';
 
 /** A document with as much DOM as openDialog uses.
- * @returns {any} */
+
+ * any: a deliberately partial document. @returns {any} */
 function fakeDocument() {
   const doc = { activeElement: null, fullscreenElement: null };
   class Node {
@@ -46,7 +47,7 @@ test('a closed dialog gives focus back to its opener only when focus went nowher
     assert.equal(doc.activeElement, dialog, 'the dialog has focus while open');
     close('close');
     moveTo({ doc, dialog, terminal, taskbar }); // between close() and its event
-    dialog.fire('close');
+    /** @type {HTMLDialogElement & { fire(type: string): void }} the fake */ (dialog).fire('close');
     assert.equal(await closed, 'close');
     assert.equal(dialog.isConnected, false);
     return doc.activeElement === terminal ? 'terminal' : doc.activeElement === taskbar ? 'taskbar' : 'elsewhere';

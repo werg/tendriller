@@ -6,6 +6,7 @@ import { liveViewStorage, persistedSnapshot } from '../../docs/tutorial/shared/h
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
 import { mountDevTelemetry } from '../../docs/tutorial/shared/helpers/dev-telemetry.mjs';
 import { pageElement, untilLocalOpen } from '../../docs/tutorial/shared/helpers/page-element.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // The starter's local write paths stop for good once this page's local data closes
 // (`tendril.local.closed`: a confirmed removal or "Sign out and remove"), and the removal
@@ -26,11 +27,14 @@ function runtime() {
   return { local, async remove() { local.closed = true; for (const listener of listeners) listener(); for (const wipe of wipes) await wipe(); } };
 }
 
+/** The same page as the whole runtime: deliberately partial, only `local` is read. */
+const asRuntime = (/** @type {object} */ page) => /** @type {import('../../contract/index.mjs').RuntimeApi} */ (page);
+
 const reference = { applicationId: 'a'.repeat(64), author: 'b'.repeat(3904), operationId: 'op-1', opId: 'c'.repeat(64) };
 
 test('after the wipe starts, view store drafts and retained operations never touch storage, and the wipe removes every page key', async t => {
   const local = webStorage([['unrelated', 'kept']]), tab = webStorage();
-  globalThis.localStorage = /** @type {any} */ (local); globalThis.sessionStorage = /** @type {any} */ (tab);
+  globalThis.localStorage = fake(local); globalThis.sessionStorage = fake(tab);
   t.after(() => { delete globalThis.localStorage; delete globalThis.sessionStorage; });
   const page = runtime();
   const { storage, viewId, persistent } = openPageStorage({ profileId: 'profile-1', runtime: page });
@@ -59,7 +63,7 @@ test('after the wipe starts, view store drafts and retained operations never tou
 test('a page opened after the close neither writes its view id nor fails without browser storage', t => {
   const page = runtime(); page.local.closed = true;
   const tab = webStorage();
-  globalThis.localStorage = /** @type {any} */ (webStorage()); globalThis.sessionStorage = /** @type {any} */ (tab);
+  globalThis.localStorage = fake(webStorage()); globalThis.sessionStorage = fake(tab);
   t.after(() => { delete globalThis.localStorage; delete globalThis.sessionStorage; });
   openPageStorage({ profileId: 'profile-2', runtime: page });
   assert.deepEqual(tab.writes, []);
@@ -72,7 +76,7 @@ test('a page opened after the close neither writes its view id nor fails without
 
 test('after the close, reads answer their fallback even when browser storage itself throws', async () => {
   const page = runtime();
-  const broken = { get length() { throw Error('gone'); }, key() { throw Error('gone'); }, getItem() { throw Error('gone'); }, setItem() { throw Error('gone'); }, removeItem() { throw Error('gone'); } };
+  const broken = { get length() { return assert.fail('gone'); }, key() { throw Error('gone'); }, getItem() { throw Error('gone'); }, setItem() { throw Error('gone'); }, removeItem() { throw Error('gone'); } };
   const storage = guardStorage(broken, { runtime: page });
   assert.throws(() => storage.getItem('k'), /gone/, 'before the close, a storage failure is the page\'s to handle');
   await page.remove();
@@ -86,18 +90,18 @@ test('after the close, reads answer their fallback even when browser storage its
 
 test('pageElement finds nothing as null until the close, then a detached stand-in; untilLocalOpen holds a closed page', async t => {
   const page = runtime(), created = [];
-  globalThis.document = /** @type {any} */ ({ querySelector: selector => (selector === '#here' ? { id: 'here' } : null),
+  globalThis.document = fake({ querySelector: selector => (selector === '#here' ? { id: 'here' } : null),
     createElement(tag) { const element = { tag, isConnected: false }; created.push(element); return element; } });
   t.after(() => { delete globalThis.document; });
-  assert.deepEqual(pageElement('#here', { runtime: page }), { id: 'here' });
-  assert.equal(pageElement('#gone', { runtime: page }), null);
-  assert.equal(await Promise.race([untilLocalOpen({ runtime: page }).then(() => 'open'), new Promise(resolve => setTimeout(resolve, 20, 'held'))]), 'open');
+  assert.deepEqual(pageElement('#here', { runtime: asRuntime(page) }), { id: 'here' });
+  assert.equal(pageElement('#gone', { runtime: asRuntime(page) }), null);
+  assert.equal(await Promise.race([untilLocalOpen({ runtime: asRuntime(page) }).then(() => 'open'), new Promise(resolve => setTimeout(resolve, 20, 'held'))]), 'open');
   await page.remove();
-  const /** @type {any} */ standIn = pageElement('#gone', { runtime: page });
+  const standIn = /** @type {HTMLElement & { tag: string, value: string }} the stand-in a closed page hands out */ (pageElement('#gone', { runtime: asRuntime(page) }));
   assert.equal(standIn.tag, 'input');
   standIn.value = 'late'; standIn.textContent = 'late';
   assert.equal(created.length, 1);
-  assert.equal(await Promise.race([untilLocalOpen({ runtime: page }).then(() => 'open'), new Promise(resolve => setTimeout(resolve, 20, 'held'))]), 'held');
+  assert.equal(await Promise.race([untilLocalOpen({ runtime: asRuntime(page) }).then(() => 'open'), new Promise(resolve => setTimeout(resolve, 20, 'held'))]), 'held');
 });
 
 test('guardStorage passes writes through until the close, then drops them', () => {
@@ -123,19 +127,18 @@ test('closed live-view snapshot storage neither reads nor writes IndexedDB', asy
 });
 
 test('lifecycle flushes and dev telemetry stop once local data closes', async t => {
-  const /** @type {any} */ document = new EventTarget(), window = new EventTarget();
-  document.visibilityState = 'hidden';
-  globalThis.document = document; globalThis.window = /** @type {any} */ (window);
+  const document = Object.assign(new EventTarget(), { visibilityState: 'hidden' }), window = new EventTarget();
+  Object.assign(globalThis, { document, window });
   t.after(() => { delete globalThis.document; delete globalThis.window; });
   const page = runtime();
   let flushes = 0;
-  registerLifecycleFlush(() => { flushes++; }, { runtime: page });
+  registerLifecycleFlush(() => { flushes++; }, { runtime: asRuntime(page) });
   window.dispatchEvent(new Event('pagehide'));
   assert.equal(flushes, 1);
 
   const sent = [];
-  const session = { status: { connectedPeers: 1 }, onStatus: () => () => {}, signals: { async send(_topic, payload) { sent.push(payload.kind); } } };
-  const telemetry = mountDevTelemetry({ session, runtime: { ...page, errors: { on: () => () => {}, list: () => [] } }, captureConsoleError: false });
+  const session = { status: { connectedPeers: 1 }, onStatus: () => () => {}, signals: { async send(_topic, payload) { sent.push(payload.kind); }, async *subscribe() {} } };
+  const telemetry = mountDevTelemetry({ session, runtime: asRuntime({ ...page, errors: { on: () => () => {}, list: () => [] } }), captureConsoleError: false });
   await new Promise(resolve => setImmediate(resolve));
   const before = sent.length;
   assert.ok(before > 0);

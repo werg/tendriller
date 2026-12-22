@@ -56,7 +56,7 @@ async function syncMesh(sessions, rng) {
 async function createCluster(t) {
   const host = pageLogHost();
   t.after(() => host.close());
-  const open = async account => pageClient(await host.open(/** @type {any} */ ({ account, imports: projectHubImports, topics: projectHubTopics, definition, sql: true })), definition);
+  const open = async account => pageClient(await host.open({ account, imports: projectHubImports, topics: projectHubTopics, definition }), definition);
   const laptop = await open('acct:owner');
   const phone = await open('acct:owner');
   const teammate = await open('acct:teammate');
@@ -388,7 +388,7 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
 test('busy-codebase scale flood: 64 worktrees, 30 large plans, 80 sessions & 1560 events stay within fuel, size & FTS5 invariants', { timeout: 300_000 }, async t => {
   const host = pageLogHost();
   t.after(() => host.close());
-  const session = pageClient(await host.open(/** @type {any} */ ({ imports: projectHubImports, topics: projectHubTopics, definition, sql: true })), definition);
+  const session = pageClient(await host.open({ imports: projectHubImports, topics: projectHubTopics, definition }), definition);
   const dev = { identity: session.identity };
   const hub = createProjectHub(session);
 

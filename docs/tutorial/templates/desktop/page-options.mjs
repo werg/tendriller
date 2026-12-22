@@ -7,8 +7,10 @@
 //   pageOptionsLabel(status)   { gear, row } accessible names for a `hostUi.status()`
 //   mountPageOptions({ ... })  wires the row and the gear's dot; returns a stop function
 
+/** @typedef {import('@tendriller/core/contract').RuntimePageOptionsStatus} Status */
+
 /** What the gear and the row are called for `status` (`{ attention, tone, reason }`). */
-export function pageOptionsLabel(status) {
+export function pageOptionsLabel(/** @type {Status | null | undefined} */ status) {
   const reason = status?.attention ? status.reason || 'Needs attention' : null;
   return {
     gear: reason ? `Settings, ${reason.toLowerCase()}` : 'Settings',
@@ -17,7 +19,7 @@ export function pageOptionsLabel(status) {
 }
 
 /**
- * @param {{ hostUi?: any, row?: any, button?: any, dot?: any, gear?: any, gearDot?: any, closeSettings?: (...args: any[]) => any }} options
+ * @param {{ hostUi?: Pick<import('@tendriller/core/contract').RuntimeHostUi, 'openPageOptions' | 'status' | 'onStatus'> | null, row?: HTMLElement | null, button?: HTMLElement | null, dot?: HTMLElement | null, gear?: HTMLElement | null, gearDot?: HTMLElement | null, closeSettings?: () => unknown }} options
  */
 export function mountPageOptions({ hostUi, row, button, dot, gear, gearDot, closeSettings = () => {} }) {
   if (!row || !button) return () => {};
@@ -29,7 +31,7 @@ export function mountPageOptions({ hostUi, row, button, dot, gear, gearDot, clos
     gear?.focus();
     hostUi.openPageOptions();
   };
-  const show = status => {
+  const show = (/** @type {Status} */ status) => {
     const { gear: gearName, row: rowName } = pageOptionsLabel(status);
     for (const node of [dot, gearDot]) {
       if (!node) continue;

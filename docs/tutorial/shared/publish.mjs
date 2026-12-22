@@ -2,10 +2,22 @@ import { readdir, readFile } from 'node:fs/promises';
 import { preparePublication, publishPageRelease } from '@tendriller/core/publication';
 import { refuseLinkKey } from './helpers/public-links.mjs';
 
+/** @typedef {Parameters<typeof publishPageRelease>[0]} Release */
+/** @typedef {NonNullable<Release['session']>} PublishingSession */
+/** What publishing reads of a page context (`local.mjs` `pageContext`). @typedef {{ readonly page: { readonly pageUrl?: string | null }, readonly host: { request: Release['request'] } }} PublishContext */
+/** @typedef {{ readonly path: string, readonly bytes: Uint8Array | ArrayBuffer, readonly type?: string }} PrivateFile */
+
 // A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
 // when no tracer is installed (every normal run, browsers included), else timed and nested by it.
+/**
+ * @template T
+ * @param {string} name
+ * @param {() => T} run
+ * @returns {T}
+ */
 const traceSpan = (name, run) => {
-  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  const scope = /** @type {Record<symbol, { span<R>(name: string, run: () => R): R } | undefined>} */ (/** @type {unknown} */ (globalThis));
+  const tracer = scope[Symbol.for('tendriller.trace')];
   return tracer ? tracer.span(name, run) : run();
 };
 
@@ -15,15 +27,15 @@ const traceSpan = (name, run) => {
  * log (through `session`, the page's log session: needs `bind`), which the host serves once it
  * settles. Before the page has a log, the host serves it as the page's bootstrap release (a
  * browser-first page's first deploy) until the log names one.
- * @param {any} context
- * @param {{ root?: any, session?: any, derivation?: any, branch?: any }} [options]
+ * @param {PublishContext} context
+ * @param {{ root?: URL, session?: PublishingSession, derivation?: unknown, branch?: string }} [options] `root` is required.
  */
 export async function publishPage(context, { root, session, derivation, branch } = {}) {
   if (derivation) {
     throw Object.assign(Error('Release provenance (a derivation claim) is not on the page log yet; publish without it.'), { code: 'publish_provenance_unported' });
   }
-  const entries = [];
-  async function visit(base, prefix = '') {
+  /** @type {{ path: string, bytes: Uint8Array }[]} */ const entries = [];
+  async function visit(/** @type {URL} */ base, prefix = '') {
     for (const item of await readdir(base, { withFileTypes: true })) {
       const path = prefix + item.name;
       if (item.isSymbolicLink()) throw Error('Authored output may not contain symbolic links');
@@ -31,23 +43,35 @@ export async function publishPage(context, { root, session, derivation, branch }
       else if (item.isFile()) entries.push({ path, bytes: new Uint8Array(await readFile(new URL(item.name, base))) });
     }
   }
-  await traceSpan('publish:read-files', () => visit(root));
+  await traceSpan('publish:read-files', () => visit(/** @type {URL} */ (root)));
   const publish = await prepareEntries(context, entries);
   return publish(session, branch);
 }
 
 // A standard build already holds these exact files in memory. Prepare
 // locally while setup runs, retaining all network effects for publication.
+/**
+ * @param {PublishContext} context
+ * @param {Iterable<readonly [path: string, bytes: Uint8Array]>} files
+ */
 export function preparePagePublisher(context, files) {
   return prepareEntries(context, Array.from(files, ([path, bytes]) => ({ path, bytes })));
 }
 
+/**
+ * @param {PublishContext} context
+ * @param {Parameters<typeof preparePublication>[0]} entries
+ */
 async function prepareEntries(context, entries) {
   refuseLinkKey(entries, context.page.pageUrl);
   const { files, assets, treeRoot } = await traceSpan('publish:prepare', () => preparePublication(entries));
-  return (session, branch) => publishPrepared(context, { session, branch, files, assets, treeRoot });
+  return (/** @type {PublishingSession | undefined} */ session = undefined, /** @type {string | undefined} */ branch = undefined) => publishPrepared(context, { session, branch, files, assets, treeRoot });
 }
 
+/**
+ * @param {PublishContext} context
+ * @param {{ session?: PublishingSession, branch?: string } & Pick<Release, 'files' | 'assets' | 'treeRoot'>} release
+ */
 async function publishPrepared(context, { session, branch, files, assets, treeRoot }) {
   const { uploaded, version = null } = await publishPageRelease({
     request: (path, init) => context.host.request(path, init), session, files, assets, treeRoot, ...(branch ? { branch } : {}),
@@ -75,8 +99,12 @@ async function publishPrepared(context, { session, branch, files, assets, treeRo
  * 2. Then publishes the generic public shell and preloaded shared dependencies (`publicRoot`) as
  *    the page's public release (when given). In this order an open page learns of the private
  *    release before the shell update, and holds the switch until the release is on its device.
- * @param {any} context
- * @param {{ session?: any, publicRoot?: any, encryptedFiles?: any[], externalBlobs?: any[], entry?: string, css?: any[], params?: any, group?: string, branch?: string, derivation?: any }} [options]
+ * @param {PublishContext} context
+ * @param {{
+ *   session?: PublishingSession & { readonly extensions?: { call?(name: string, args: unknown[]): Promise<unknown> } },
+ *   publicRoot?: URL, encryptedFiles?: readonly PrivateFile[], externalBlobs?: readonly PrivateFile[], entry?: string,
+ *   css?: readonly string[], params?: Readonly<Record<string, unknown>>, group?: string, branch?: string, derivation?: unknown,
+ * }} [options] `session` is required.
  */
 export async function publishEncryptedPage(context, {
   session,
@@ -100,7 +128,8 @@ export async function publishEncryptedPage(context, {
   // The private release first: a member's page switches to the new shell only once the private
   // release it opens is on the device (the loader's guardPrivateSwitch), so the release must be in
   // the log before the shell's update reaches the page
-  const published = await session.extensions.call('privatePub.publish', [{ files, entry, css, params: params ?? {}, group, branch }], { timeoutMs: 300_000 });
+  const published = /** @type {{ group: string, revision: unknown, treeRoot: string, unchanged?: boolean }} */ (
+    await session.extensions.call('privatePub.publish', [{ files, entry, css, params: params ?? {}, group, branch }]));
   let publicResult = null;
   if (publicRoot) publicResult = await publishPage(context, { root: publicRoot, session });
   const pageUrl = context.page.pageUrl;

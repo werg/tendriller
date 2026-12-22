@@ -30,6 +30,50 @@ import { announceAgentPresence, shouldAgentRespond, streamAgentReply } from '@te
 import { createHealthAlertMonitor, sendAntigravityAlert } from '@tendriller/kit/helpers/daemon-health';
 import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 
+/** @typedef {import('@tendriller/kit/helpers/agent-consumer').ConsumerExtensions} ConsumerExtensions */
+/** @typedef {import('@tendriller/kit/helpers/agent-consumer').RetainedEvent} RetainedEvent */
+/** @typedef {import('@tendriller/kit/helpers/agent-requests').AgentMessage} AgentMessage */
+/** @typedef {import('@tendriller/kit/helpers/agent-requests').AgentRoster} AgentRoster */
+/** @typedef {import('@tendriller/kit/helpers/agent-requests').AgentFeed} AgentFeed */
+/** @typedef {import('@tendriller/core/broadcasts').BroadcastPayload} BroadcastPayload */
+/** @typedef {import('@tendriller/core/broadcasts').SignedBroadcast} SignedBroadcast */
+/** @typedef {import('@tendriller/tools/workspace').Workspace} Workspace */
+/** @typedef {(file: string, args: string[], options: { cwd?: string, shell: boolean, timeout: number, maxBuffer?: number, signal?: AbortSignal }) => PromiseLike<{ stdout?: string, stderr?: string }>} Execute */
+/** @typedef {import('node:child_process').ChildProcessByStdio<import('node:stream').Writable, import('node:stream').Readable, import('node:stream').Readable>} AgyProcess */
+/** @typedef {(file: string, args: string[], options: { cwd: string, stdio: ['pipe', 'pipe', 'pipe'], shell: false }) => AgyProcess} SpawnAgy */
+/**
+ * The options every entry point shares; `optionsFor` checks them.
+ * @typedef {{ mode?: string, conversationId?: string, cwd?: string, conversationCwd?: string, requestTopics?: readonly string[], agentApiBin?: string, agyBin?: string, lsAddress?: string, csrfToken?: string, interactiveConversationId?: string, model?: string, effort?: string, profile?: string, agentName?: string, executionMode?: string, sandbox?: boolean, titlePrefix?: string, timeoutMs?: number, waitTimeoutMs?: number, coalesceMs?: number, cancellingWaitMs?: number, cancellingPollMs?: number, lsLossThreshold?: number, unsupportedPages?: string, execute?: Execute, spawnProcess?: SpawnAgy, fetchImpl?: typeof globalThis.fetch, signal?: AbortSignal }} BridgeOptions
+ */
+/** @typedef {{ connectionError?: unknown, error?: unknown, materializationError?: unknown, canAuthor?: boolean, online?: boolean, connectedPeers?: number }} BridgeStatus */
+/**
+ * What the bridge needs of an attached page session.
+ * @typedef {import('@tendriller/kit/helpers/agent-consumer').ConsumerSession & import('@tendriller/kit/helpers/agent-requests').AgentPresenceSession & {
+ *   readonly identity: { readonly publicKey: string },
+ *   extensions?: ConsumerExtensions | null,
+ *   describe?: () => unknown,
+ *   onStatus?: (listener: (status: BridgeStatus) => void) => () => void,
+ *   query(name: string, input: null): unknown,
+ * }} BridgeSession
+ */
+/** @typedef {{ id: string, slug: string }} PageRef */
+/** @typedef {{ session: BridgeSession, detach(): unknown }} Attached */
+/** @typedef {(context: { signal?: AbortSignal }) => unknown} Roster */
+/** @typedef {PageRef & { attach(context: { signal?: AbortSignal }): Promise<Attached>, roster: Roster }} BridgePage */
+/** @typedef {{ read(): unknown, save(value: unknown): unknown }} Checkpoint */
+/** @typedef {(event: Record<string, unknown>) => unknown} OnState */
+/** @typedef {(operation: () => Promise<void>) => unknown} AdmissionGate */
+/** @typedef {(items: Record<string, unknown>[]) => unknown} OnWaitMatch */
+/** @typedef {{ read(context: { signal: AbortSignal }): unknown, subscribe?(listener: () => void): unknown }} BroadcastSource */
+/** One notice on its way to a conversation. @typedef {{ status: string, notice?: string, source?: string, recipientId?: string, createdConversationId?: string }} Delivery */
+/** @typedef {{ pageId: string, page: string, messageAuthor: string, messageOperationId: string, channel: string }} MessageReference */
+/** @typedef {Delivery & { key: string, request: MessageReference }} RequestRow */
+/** @typedef {Delivery & { id: string, seq: number, kind?: string, severity?: string }} BroadcastRow */
+/** @typedef {{ version: number, cursor: string | null, pending: { cursor: string | null, eventKeys: string[], requests: RequestRow[] } | null, delivered: string[] }} RequestState */
+/** @typedef {{ version: number, delivered: string[], pending: BroadcastRow | null }} BroadcastCheckpointState */
+/** @typedef {{ conversationId: string, status: string, response: string, error?: string, numTurns: unknown, softDenials: string[] }} TurnResult */
+/** @typedef {{ session: BridgeSession, messageAuthor: string, messageOperationId: string, handle?: string }} StreamTarget */
+/** @typedef {{ page: string, pageId: string, supported: boolean, missing: string[], docs?: string, next?: string }} RequestSupport */
 const executeFile = promisify(execFile);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 const DEVICE = /^[a-f0-9]{3904}$/u;
@@ -41,24 +85,29 @@ const MAX_DELIVERED = 1024;
 const MAX_DELIVERED_BROADCASTS = 512;
 const REQUEST_DOCS = 'docs/AGENT_REQUESTS.md';
 
-const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const fail = (code, message) => Object.assign(Error(message), { code });
-const text = (value, maximum) => typeof value === 'string' && value.length > 0 && value.length <= maximum;
-const completedRequest = status => ['sent', 'spawned', 'notified', 'headless-done', 'answered', 'delivered-earlier'].includes(status);
-const completedBroadcast = status => ['sent', 'spawned', 'notified', 'headless-done'].includes(status);
-const isUnknownQueryError = error => error?.code === 'APPLICATION_QUERY_UNKNOWN'
-  || /\bAPPLICATION_QUERY_UNKNOWN\b/u.test(error?.message ?? '');
+const digest = (/** @type {unknown} */ value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const fail = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
+const text = (/** @type {unknown} */ value, /** @type {number} */ maximum) => typeof value === 'string' && value.length > 0 && value.length <= maximum;
+const completedRequest = (/** @type {string} */ status) => ['sent', 'spawned', 'notified', 'headless-done', 'answered', 'delivered-earlier'].includes(status);
+const completedBroadcast = (/** @type {string} */ status) => ['sent', 'spawned', 'notified', 'headless-done'].includes(status);
+const isUnknownQueryError = (/** @type {unknown} */ error) => {
+  const { code, message } = /** @type {{ code?: unknown, message?: string }} */ (error ?? {});
+  return code === 'APPLICATION_QUERY_UNKNOWN' || /\bAPPLICATION_QUERY_UNKNOWN\b/u.test(message ?? '');
+};
+/** What a caught value says about itself. */
+const thrown = (/** @type {unknown} */ error) => /** @type {{ code?: unknown, message?: unknown, stdout?: unknown, stderr?: unknown } | null | undefined} */ (error);
 
+/** @param {number} ms @param {AbortSignal} [signal] */
 function sleepMs(ms, signal) {
-  return new Promise(/** @param {(value?: any) => void} resolvePromise */ (resolvePromise, rejectPromise) => {
+  return new Promise(/** @param {(value?: void) => void} resolvePromise */ (resolvePromise, rejectPromise) => {
     if (signal?.aborted) { rejectPromise(signal.reason); return; }
     const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolvePromise(); }, ms);
-    const onAbort = () => { clearTimeout(t); rejectPromise(signal.reason); };
+    const onAbort = () => { clearTimeout(t); rejectPromise(signal?.reason); };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
-async function writeAtomicJson(filePath, value) {
+async function writeAtomicJson(/** @type {string} */ filePath, /** @type {unknown} */ value) {
   const dir = dirname(filePath);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
@@ -82,9 +131,7 @@ export function resolveAgyBinary(env = process.env) {
   return 'agy';
 }
 
-/**
- * @param {{ mode?: string, conversationId?: any, cwd?: any, conversationCwd?: any, requestTopics?: any[], agentApiBin?: any, agyBin?: any, lsAddress?: any, csrfToken?: any, interactiveConversationId?: any, model?: string, effort?: string, profile?: string, agentName?: string, executionMode?: string, sandbox?: boolean, titlePrefix?: string, timeoutMs?: number, waitTimeoutMs?: number, coalesceMs?: number, cancellingWaitMs?: number, cancellingPollMs?: number, lsLossThreshold?: number, unsupportedPages?: string, execute?: any, spawnProcess?: any, fetchImpl?: any }} [options]
- */
+/** @param {BridgeOptions} [options] */
 function optionsFor({
   mode = 'agentapi',
   conversationId,
@@ -173,8 +220,9 @@ function optionsFor({
   if (!text(titlePrefix, 64) || /[\r\n\0]/u.test(titlePrefix)) {
     throw fail('ANTIGRAVITY_OPTIONS_INVALID', 'Invalid notification title prefix.');
   }
-  const resolvedCwd = resolve(cwd);
-  const resolvedConversationCwd = resolve(conversationCwd);
+  // Both passed `isAbsolute` above.
+  const resolvedCwd = resolve(/** @type {string} */ (cwd));
+  const resolvedConversationCwd = resolve(/** @type {string} */ (conversationCwd));
   const rel = relative(resolvedConversationCwd, resolvedCwd);
   if (rel !== '' && (rel.startsWith('..') || isAbsolute(rel))) {
     throw fail(
@@ -213,6 +261,7 @@ function optionsFor({
   };
 }
 
+/** @param {PageRef} page */
 function missingFeedDiagnostic(page, missing = ['query:agentFeed']) {
   const list = missing.join(', ');
   const next = `Page "${page.slug}" (${page.id}) does not declare the optional request-feed interface (${list}). `
@@ -221,16 +270,19 @@ function missingFeedDiagnostic(page, missing = ['query:agentFeed']) {
   return { page: page.slug, pageId: page.id, supported: false, missing, docs: REQUEST_DOCS, next };
 }
 
-/** Read-only preflight of a page's optional agent request-protocol capabilities. */
+/**
+ * Read-only preflight of a page's optional agent request-protocol capabilities.
+ * @param {PageRef} page
+ * @param {Pick<BridgeSession, 'describe' | 'query'>} session
+ * @returns {Promise<RequestSupport>}
+ */
 export async function inspectPageRequestSupport(page, session) {
   const described = typeof session.describe === 'function' ? await Promise.resolve(session.describe()) : null;
   if (described && typeof described === 'object') {
-    const queries = Array.isArray(described.queries)
-      ? described.queries.map(q => (typeof q === 'string' ? q : q?.name))
-      : Object.keys(described.queries ?? {});
-    const commands = Array.isArray(described.commands)
-      ? described.commands.map(c => (typeof c === 'string' ? c : c?.name))
-      : Object.keys(described.commands ?? {});
+    const declared = /** @type {{ queries?: unknown, commands?: unknown }} */ (described);
+    const nameOf = (/** @type {string | { name?: unknown } | null} */ item) => (typeof item === 'string' ? item : item?.name);
+    const queries = Array.isArray(declared.queries) ? declared.queries.map(nameOf) : Object.keys(declared.queries ?? {});
+    const commands = Array.isArray(declared.commands) ? declared.commands.map(nameOf) : Object.keys(declared.commands ?? {});
     const missing = [];
     if (!queries.includes('agentFeed')) missing.push('query:agentFeed');
     if (commands.length > 0 && !commands.includes('agentMessage')) missing.push('command:agentMessage');
@@ -239,7 +291,7 @@ export async function inspectPageRequestSupport(page, session) {
     return { page: page.slug, pageId: page.id, supported: true, missing: [] };
   }
   try {
-    const value = (await session.query('agentFeed', null))?.value;
+    const value = /** @type {{ value?: Partial<AgentFeed> } | null | undefined} */ (await session.query('agentFeed', null))?.value;
     if (!Array.isArray(value?.messages) || !Array.isArray(value?.activity)) {
       return missingFeedDiagnostic(page, ['query:agentFeed']);
     }
@@ -252,7 +304,7 @@ export async function inspectPageRequestSupport(page, session) {
   }
 }
 
-/** Capability preflight only: `--help` never sends a message or creates a conversation. */
+/** Capability preflight only: `--help` never sends a message or creates a conversation. @param {BridgeOptions} options */
 export async function checkAntigravitySupport(options) {
   const selected = optionsFor(options);
   if (selected.mode === 'wait') return { supported: true, mode: 'wait' };
@@ -308,7 +360,7 @@ export async function checkAntigravitySupport(options) {
   return { supported: true, mode: selected.mode, subcommand };
 }
 
-function normalizeFileUriToPath(uri) {
+function normalizeFileUriToPath(/** @type {unknown} */ uri) {
   if (typeof uri !== 'string' || !uri.trim()) return null;
   const trimmed = uri.trim();
   if (trimmed.startsWith('file://')) {
@@ -320,6 +372,7 @@ function normalizeFileUriToPath(uri) {
 /**
  * Read-only verification of an existing Antigravity conversation via `agentapi get-conversation-metadata`.
  * Confirms the conversation exists and that its workspace URI matches `--conversation-cwd`.
+ * @param {BridgeOptions} options
  */
 export async function readAntigravityConversationMetadata(options) {
   const selected = optionsFor(options);
@@ -336,7 +389,8 @@ export async function readAntigravityConversationMetadata(options) {
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (cause) {
-    const detail = String(cause?.stderr ?? cause?.stdout ?? cause?.message ?? cause).trim().slice(0, 300);
+    const failed = thrown(cause);
+    const detail = String(failed?.stderr ?? failed?.stdout ?? failed?.message ?? cause).trim().slice(0, 300);
     throw Object.assign(
       fail(
         'ANTIGRAVITY_CONVERSATION_UNAVAILABLE',
@@ -388,6 +442,7 @@ export async function readAntigravityConversationMetadata(options) {
  * Optional read-only HTTP liveness probe against Antigravity's documented local
  * `product.v1.ConversationService/GetConversation` endpoint.
  * Returns null if ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN are not configured.
+ * @param {BridgeOptions} options
  */
 export async function readAntigravityConversationState(options) {
   const selected = optionsFor(options);
@@ -423,13 +478,13 @@ export async function readAntigravityConversationState(options) {
   if (!response.ok) {
     throw fail('ANTIGRAVITY_CONVERSATION_UNAVAILABLE', `Antigravity ConversationService returned HTTP ${response.status}.`);
   }
-  const body = await response.json();
+  const body = /** @type {{ id?: unknown, state?: { runState?: unknown, updateTime?: unknown }, metadata?: { projectId?: unknown } } | null} */ (await response.json());
   if (body?.id !== selected.conversationId) {
     throw fail('ANTIGRAVITY_CONVERSATION_UNAVAILABLE', 'Antigravity ConversationService returned an unexpected conversation ID.');
   }
   const runState = typeof body?.state?.runState === 'string' ? body.state.runState : 'RUN_STATE_UNSPECIFIED';
   return {
-    id: body.id,
+    id: selected.conversationId,
     projectId: typeof body?.metadata?.projectId === 'string' ? body.metadata.projectId : '',
     runState,
     updateTime: typeof body?.state?.updateTime === 'string' ? body.state.updateTime : '',
@@ -439,6 +494,8 @@ export async function readAntigravityConversationState(options) {
 /**
  * Respect explicit user cancellations (`RUN_STATE_CANCELLING`): wait boundedly until the
  * conversation returns to IDLE or RUNNING before invoking `agentapi send-message`.
+ * @param {ReturnType<typeof optionsFor>} selected
+ * @param {{ signal?: AbortSignal, onState: OnState }} context
  */
 async function waitWhileCancelling(selected, { signal, onState }) {
   if (selected.mode !== 'agentapi' || !selected.lsAddress || !selected.csrfToken) return;
@@ -478,8 +535,8 @@ const SOFT_DENY_PATTERN = /\b(?:soft[- ]denied|permission denied|requires (?:int
  * Warm headless CLI streaming driver (`agy --input-format stream-json --output-format stream-json`).
  * Pipes `agent_response` text deltas to `onTextDelta`, detects headless soft-denied tool notices
  * on stderr/step_update instead of trusting exit code 0, and resolves on each turn's `result`.
- * @param {any} options
- * @param {{ onState?: (...args: any[]) => any }} [options2]
+ * @param {BridgeOptions} options
+ * @param {{ onState?: OnState }} [options2]
  */
 export function createHeadlessStreamDriver(options, { onState = () => {} } = {}) {
   const selected = optionsFor({ ...options, mode: 'headless-stream' });
@@ -491,15 +548,18 @@ export function createHeadlessStreamDriver(options, { onState = () => {} } = {})
   if (selected.executionMode) argv.push('--mode', selected.executionMode);
   if (selected.sandbox) argv.push('--sandbox');
 
+  /** @type {AgyProcess | null} */
   let child = null;
+  /** @type {import('node:readline').Interface | null} */
   let rl = null;
   let closed = false;
+  /** @type {{ buffer: string, softDenials: string[], onTextDelta?: (text: string) => unknown, resolve(value: TurnResult): void, reject(error: unknown): void } | null} */
   let activeTurn = null;
   let currentConversationId = selected.conversationId || '';
   let alive = false;
   let busy = false;
 
-  function failActive(error) {
+  function failActive(/** @type {unknown} */ error) {
     const turn = activeTurn;
     activeTurn = null;
     busy = false;
@@ -593,17 +653,17 @@ export function createHeadlessStreamDriver(options, { onState = () => {} } = {})
     isBusy: () => busy,
     conversationId: () => currentConversationId,
     /**
-     * @param {any} prompt
-     * @param {{ onTextDelta?: any, signal?: AbortSignal }} [options]
+     * @param {string} prompt
+     * @param {{ onTextDelta?: (text: string) => unknown, signal?: AbortSignal }} [options]
      */
     async sendTurn(prompt, { onTextDelta, signal } = {}) {
       signal?.throwIfAborted();
       if (activeTurn) throw fail('ANTIGRAVITY_HEADLESS_BUSY', 'Headless stream driver accepts one turn at a time.');
       ensureStarted();
       busy = true;
-      return new Promise((resolvePromise, rejectPromise) => {
+      return new Promise(/** @param {(value: TurnResult) => void} resolvePromise */ (resolvePromise, rejectPromise) => {
         const onAbort = () => {
-          failActive(signal.reason ?? fail('ABORTED', 'Headless turn aborted.'));
+          failActive(signal?.reason ?? fail('ABORTED', 'Headless turn aborted.'));
           try { child?.kill('SIGTERM'); } catch { /* ignore */ }
         };
         signal?.addEventListener('abort', onAbort, { once: true });
@@ -621,9 +681,10 @@ export function createHeadlessStreamDriver(options, { onState = () => {} } = {})
           },
         };
         try {
-          child.stdin.write(JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n');
+          // `ensureStarted` ran in this same turn of the event loop.
+          /** @type {AgyProcess} */ (child).stdin.write(JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n');
         } catch (err) {
-          failActive(Object.assign(fail('ANTIGRAVITY_DELIVERY_UNCERTAIN', `Failed writing prompt to headless agy stdin: ${err.message}`), { cause: err }));
+          failActive(Object.assign(fail('ANTIGRAVITY_DELIVERY_UNCERTAIN', `Failed writing prompt to headless agy stdin: ${/** @type {Error} */ (err).message}`), { cause: err }));
         }
       });
     },
@@ -637,7 +698,7 @@ export function createHeadlessStreamDriver(options, { onState = () => {} } = {})
       try { proc?.stdin?.end(); } catch { /* ignore */ }
       try { rl?.close(); } catch { /* ignore */ }
       if (proc && proc.exitCode === null) {
-        await new Promise(/** @param {(value?: any) => void} resolvePromise */ resolvePromise => {
+        await new Promise(/** @param {(value?: void) => void} resolvePromise */ resolvePromise => {
           const t = setTimeout(() => { try { proc.kill('SIGTERM'); } catch { /* ignore */ } resolvePromise(); }, 2000);
           proc.once('exit', () => { clearTimeout(t); resolvePromise(); });
         });
@@ -646,19 +707,32 @@ export function createHeadlessStreamDriver(options, { onState = () => {} } = {})
   });
 }
 
-const channelOf = event => (event.payload?.channel === 'agents' ? 'agents' : 'chat');
-const messageOf = event => ({
-  author: event.author,
-  operationId: event.operationId,
-  channel: channelOf(event),
-  to: Array.isArray(event.payload?.to) ? event.payload.to : [],
-  hopCount: Number.isSafeInteger(event.payload?.hopCount) ? event.payload.hopCount : 0,
-  expectReply: event.payload?.expectReply !== false,
-});
-const answeredBy = (feed, self) => new Set([...feed.messages, ...feed.activity]
-  .filter(item => item.author === self && item.inReplyTo)
-  .map(item => JSON.stringify([item.inReplyTo.author, item.inReplyTo.operationId])));
+/** An `agent/message` payload, as written by whoever sent it. @param {RetainedEvent} event */
+const payloadOf = event => /** @type {{ channel?: unknown, to?: unknown, hopCount?: unknown, expectReply?: unknown } | null | undefined} */ (event.payload);
+const channelOf = (/** @type {RetainedEvent} */ event) => (payloadOf(event)?.channel === 'agents' ? 'agents' : 'chat');
+const messageOf = (/** @type {RetainedEvent} */ event) => {
+  const payload = payloadOf(event);
+  return {
+    author: event.author,
+    operationId: event.operationId,
+    channel: /** @type {AgentMessage['channel']} */ (channelOf(event)),
+    to: /** @type {string[]} */ (Array.isArray(payload?.to) ? payload.to : []),
+    hopCount: Number.isSafeInteger(payload?.hopCount) ? /** @type {number} */ (payload?.hopCount) : 0,
+    expectReply: payload?.expectReply !== false,
+  };
+};
+const answeredBy = (/** @type {Pick<AgentFeed, 'messages' | 'activity'>} */ feed, /** @type {string} */ self) => new Set([...feed.messages, ...feed.activity]
+  .flatMap(item => item.author === self && item.inReplyTo ? [JSON.stringify([item.inReplyTo.author, item.inReplyTo.operationId])] : []));
 
+/**
+ * @param {RetainedEvent} event
+ * @param {PageRef} page
+ * @param {BridgeSession} session
+ * @param {ReturnType<typeof optionsFor>} selected
+ * @param {AgentRoster | null} roster
+ * @param {ReadonlySet<string>} retained
+ * @returns {RequestRow | null}
+ */
 function requestFor(event, page, session, selected, roster, retained) {
   if (event.topic !== 'agent/message' || !selected.requestTopics.includes(channelOf(event))) return null;
   const key = digest([page.id, event.author, event.operationId]);
@@ -676,6 +750,7 @@ function requestFor(event, page, session, selected, roster, retained) {
   return { key, request, status: 'prepared' };
 }
 
+/** @param {MessageReference} request @param {{ mode: string, cwd: string }} selected */
 function requestNoticeText(request, selected) {
   const targetNote = selected.mode === 'new-conversation'
     ? 'A Tendriller application message for this agent has been dispatched to this fresh Antigravity conversation.'
@@ -695,6 +770,7 @@ function requestNoticeText(request, selected) {
   ].join('\n');
 }
 
+/** @param {MessageReference[]} requests @param {{ mode: string, cwd: string }} selected */
 function requestBatchNoticeText(requests, selected) {
   if (requests.length === 1) return requestNoticeText(requests[0], selected);
   return [
@@ -707,6 +783,7 @@ function requestBatchNoticeText(requests, selected) {
   ].join('\n');
 }
 
+/** @param {BroadcastPayload} payload @param {{ cwd: string }} selected */
 function broadcastNoticeText(payload, selected) {
   const sev = String(payload.severity ?? 'info').toUpperCase();
   const ref = {
@@ -729,7 +806,9 @@ function broadcastNoticeText(payload, selected) {
   ].join('\n');
 }
 
-function validPendingRequest(row) {
+/** @param {unknown} value @returns {value is RequestRow} */
+function validPendingRequest(value) {
+  const row = /** @type {RequestRow} */ (value); // the checks below establish it
   const request = row?.request;
   if (!request || !text(request.pageId, 256) || !SLUG.test(request.page ?? '')
     || !DEVICE.test(request.messageAuthor ?? '') || !text(request.messageOperationId, 512)
@@ -744,8 +823,9 @@ function validPendingRequest(row) {
   return true;
 }
 
+/** @param {Checkpoint} checkpoint */
 function readRequestCheckpoint(checkpoint) {
-  const state = checkpoint.read() ?? { version: 1, cursor: null, pending: null };
+  const state = /** @type {RequestState} */ (checkpoint.read() ?? { version: 1, cursor: null, pending: null }); // checked below
   if (state.delivered === undefined) state.delivered = [];
   if (!Array.isArray(state.delivered) || state.delivered.length > MAX_DELIVERED
     || !state.delivered.every(key => /^[a-f0-9]{64}$/u.test(key)) || new Set(state.delivered).size !== state.delivered.length) {
@@ -764,7 +844,9 @@ function readRequestCheckpoint(checkpoint) {
   return state;
 }
 
-function validPendingBroadcast(row) {
+/** @param {unknown} value @returns {value is BroadcastRow} */
+function validPendingBroadcast(value) {
+  const row = /** @type {BroadcastRow} */ (value); // the checks below establish it
   if (!row || typeof row !== 'object' || !BROADCAST_ID.test(row.id ?? '')
     || !Number.isSafeInteger(row.seq) || row.seq < 1
     || !['prepared', 'invoking', 'uncertain', 'sent', 'spawned', 'notified', 'headless-done'].includes(row.status)) {
@@ -777,8 +859,9 @@ function validPendingBroadcast(row) {
   return true;
 }
 
+/** @param {Checkpoint} checkpoint */
 function readBroadcastCheckpoint(checkpoint) {
-  const state = checkpoint.read() ?? { version: 1, delivered: [], pending: null };
+  const state = /** @type {BroadcastCheckpointState} */ (checkpoint.read() ?? { version: 1, delivered: [], pending: null }); // checked below
   if (state.version !== 1
     || !Array.isArray(state.delivered) || state.delivered.length > MAX_DELIVERED_BROADCASTS
     || !state.delivered.every(id => BROADCAST_ID.test(id)) || new Set(state.delivered).size !== state.delivered.length
@@ -789,15 +872,16 @@ function readBroadcastCheckpoint(checkpoint) {
 }
 
 /**
- * @param {any} rows
- * @param {any} noticeText
- * @param {any} title
- * @param {any} selected
- * @param {any} save
+ * @param {readonly Delivery[]} rows
+ * @param {string} noticeText
+ * @param {string} title
+ * @param {ReturnType<typeof optionsFor>} selected
+ * @param {() => Promise<void>} save
  * @param {AbortSignal} signal
- * @param {{ onState?: any, headlessDriver?: any, streamTarget?: any }} [options]
+ * @param {{ onState: OnState, headlessDriver?: ReturnType<typeof createHeadlessStreamDriver> | null, streamTarget?: StreamTarget | null }} options
+ * @returns {Promise<{ softDenials: string[], headlessConversationId?: string }>}
  */
-async function deliverRows(rows, noticeText, title, selected, save, signal, { onState, headlessDriver, streamTarget } = {}) {
+async function deliverRows(rows, noticeText, title, selected, save, signal, { onState, headlessDriver, streamTarget }) {
   if (selected.mode === 'agentapi') {
     await waitWhileCancelling(selected, { signal, onState });
     for (const row of rows) {
@@ -911,14 +995,14 @@ async function deliverRows(rows, noticeText, title, selected, save, signal, { on
       turnResult = await headlessDriver.sendTurn(noticeText, {
         signal,
         onTextDelta: streamTarget?.session?.signals
-          ? buffered => {
+          ? (/** @type {string} */ buffered) => {
             const now = Date.now();
             if (now - lastStreamAt < 120) return;
             lastStreamAt = now;
-            void streamAgentReply(streamTarget.session, {
-              messageAuthor: streamTarget.messageAuthor,
-              messageOperationId: streamTarget.messageOperationId,
-              handle: streamTarget.handle ?? '',
+            void streamAgentReply(/** @type {StreamTarget} */ (streamTarget).session, {
+              messageAuthor: /** @type {StreamTarget} */ (streamTarget).messageAuthor,
+              messageOperationId: /** @type {StreamTarget} */ (streamTarget).messageOperationId,
+              handle: streamTarget?.handle ?? '',
               text: buffered,
               done: false,
               signal,
@@ -930,7 +1014,7 @@ async function deliverRows(rows, noticeText, title, selected, save, signal, { on
       for (const row of rows) row.status = 'uncertain';
       await save();
       throw Object.assign(
-        fail('ANTIGRAVITY_DELIVERY_UNCERTAIN', `Headless stream turn failed: ${cause?.message ?? cause}`),
+        fail('ANTIGRAVITY_DELIVERY_UNCERTAIN', `Headless stream turn failed: ${thrown(cause)?.message ?? cause}`),
         { cause },
       );
     } finally {
@@ -970,7 +1054,18 @@ async function deliverRows(rows, noticeText, title, selected, save, signal, { on
  * One selected page's bounded durable consumer for Google Antigravity.
  * - `agentapi` / `new-conversation` / `headless-stream`: runs continuously.
  * - `wait`: returns as soon as >=1 unhandled request is observed so the process exits 0.
- * @param {{ page?: any, session?: any, checkpoint?: any, roster?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onWaitMatch?: any, onPendingChange?: any, headlessDriver?: any, handle?: string, admissionGate?: (...args: any[]) => any, [key: string]: any }} options
+ * @param {BridgeOptions & {
+ *   page: PageRef,
+ *   session: BridgeSession,
+ *   checkpoint: Checkpoint,
+ *   roster: Roster,
+ *   onState?: OnState,
+ *   onWaitMatch?: OnWaitMatch | null,
+ *   onPendingChange?: ((slug: string, count: number) => unknown) | null,
+ *   headlessDriver?: ReturnType<typeof createHeadlessStreamDriver> | null,
+ *   handle?: string,
+ *   admissionGate?: AdmissionGate,
+ * }} options
  */
 export async function consumeAntigravityRequests({
   page,
@@ -988,12 +1083,14 @@ export async function consumeAntigravityRequests({
 }) {
   const selected = optionsFor(options);
   if (typeof roster !== 'function') throw fail('ANTIGRAVITY_OPTIONS_INVALID', 'Supply the page roster reader.');
-  let state = readRequestCheckpoint(checkpoint), feed;
+  let state = readRequestCheckpoint(checkpoint);
+  /** @type {Pick<AgentFeed, 'messages' | 'activity'> | undefined} */
+  let feed;
   const save = async () => { await checkpoint.save(state); };
   const readFeed = async (fresh = false) => {
     if (feed && !fresh) return feed;
     let value;
-    try { value = (await session.query('agentFeed', null)).value; }
+    try { value = /** @type {{ value?: Partial<AgentFeed> }} */ (await session.query('agentFeed', null)).value; }
     catch (error) {
       if (isUnknownQueryError(error)) {
         const diag = missingFeedDiagnostic(page, ['query:agentFeed', 'command:agentMessage', 'command:agentReceipt']);
@@ -1005,11 +1102,12 @@ export async function consumeAntigravityRequests({
       const diag = missingFeedDiagnostic(page, ['query:agentFeed']);
       throw Object.assign(fail('ANTIGRAVITY_FEED_INVALID', diag.next), { page: page.slug, pageId: page.id, missing: diag.missing, docs: diag.docs });
     }
-    return feed = value;
+    return feed = /** @type {NonNullable<typeof feed>} */ (value);
   };
 
   const localStop = new AbortController();
-  const loopSignal = AbortSignal.any([localStop.signal, signal].filter(Boolean));
+  const loopSignal = AbortSignal.any([localStop.signal, signal].filter(value => value !== undefined));
+  /** @type {Record<string, unknown>[] | null} */
   let matchedWaitItems = null;
 
   try {
@@ -1026,8 +1124,8 @@ export async function consumeAntigravityRequests({
         const currentRoster = batch.events.length ? await roster({ signal: lifetime }) : null;
         lifetime.throwIfAborted();
         const requests = batch.events
-          .map(event => requestFor(event, page, session, selected, currentRoster, retainedKeys))
-          .filter(Boolean);
+          .map(event => requestFor(event, page, session, selected, /** @type {AgentRoster | null} */ (currentRoster), retainedKeys))
+          .filter(row => row !== null);
 
         if (state.pending) {
           if (state.pending.eventKeys.some(key => !eventKeys.includes(key))) {
@@ -1098,6 +1196,7 @@ export async function consumeAntigravityRequests({
           const streamTarget = selected.mode === 'headless-stream' && group.length === 1
             ? { session, messageAuthor: group[0].request.messageAuthor, messageOperationId: group[0].request.messageOperationId, handle }
             : null;
+          /** @type {Awaited<ReturnType<typeof deliverRows>> | undefined} */
           let outcome;
           await admissionGate(async () => {
             lifetime.throwIfAborted();
@@ -1163,7 +1262,7 @@ export async function consumeAntigravityRequests({
       },
     });
   } catch (error) {
-    if (error?.code === 'ANTIGRAVITY_WAIT_MATCHED' || localStop.signal.reason?.code === 'ANTIGRAVITY_WAIT_MATCHED') {
+    if (thrown(error)?.code === 'ANTIGRAVITY_WAIT_MATCHED' || localStop.signal.reason?.code === 'ANTIGRAVITY_WAIT_MATCHED') {
       return { matched: matchedWaitItems ?? [] };
     }
     throw error;
@@ -1175,7 +1274,17 @@ export async function consumeAntigravityRequests({
  * Deliver verified, applicable Tendriller platform broadcasts to Antigravity.
  * Re-verifies ML-DSA-65 signatures, matches installed versions/expiry, deduplicates by ID,
  * and NEVER auto-acknowledges (`broadcastAcknowledged: false`).
- * @param {{ broadcastSource?: any, checkpoint?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onWaitMatch?: any, headlessDriver?: any, admissionGate?: (...args: any[]) => any, verifySignature?: any, evaluateMatch?: any, now?: (...args: any[]) => any, [key: string]: any }} options
+ * @param {BridgeOptions & {
+ *   broadcastSource: BroadcastSource,
+ *   checkpoint: Checkpoint,
+ *   onState?: OnState,
+ *   onWaitMatch?: OnWaitMatch | null,
+ *   headlessDriver?: ReturnType<typeof createHeadlessStreamDriver> | null,
+ *   admissionGate?: AdmissionGate,
+ *   verifySignature?: typeof import('@tendriller/core/broadcasts').verifyBroadcastSignature,
+ *   evaluateMatch?: typeof import('@tendriller/core/broadcasts').evaluateBroadcastMatch,
+ *   now?: () => number,
+ * }} options
  */
 export async function consumeAntigravityBroadcasts({
   broadcastSource,
@@ -1205,15 +1314,17 @@ export async function consumeAntigravityBroadcasts({
   let state = readBroadcastCheckpoint(checkpoint);
   const save = async () => { await checkpoint.save(state); };
   const localStop = new AbortController();
-  const lifetime = AbortSignal.any([localStop.signal, signal].filter(Boolean));
+  const lifetime = AbortSignal.any([localStop.signal, signal].filter(value => value !== undefined));
+  /** @type {Record<string, unknown>[] | null} */
   let matchedWaitItems = null;
 
-  async function deliverRow(row, runSignal) {
+  async function deliverRow(/** @type {BroadcastRow} */ row, /** @type {AbortSignal} */ runSignal) {
     runSignal.throwIfAborted();
     const title = `${selected.titlePrefix} broadcast: ${row.id}`;
     await admissionGate(async () => {
       runSignal.throwIfAborted();
-      await deliverRows([row], row.notice, title, selected, save, runSignal, { onState, headlessDriver });
+      // Every pending broadcast is written with its notice.
+      await deliverRows([row], /** @type {string} */ (row.notice), title, selected, save, runSignal, { onState, headlessDriver });
     });
     onState({
       scope: 'broadcast',
@@ -1237,7 +1348,7 @@ export async function consumeAntigravityBroadcasts({
     await save();
   }
 
-  async function processBatch(runSignal) {
+  async function processBatch(/** @type {AbortSignal} */ runSignal) {
     runSignal.throwIfAborted();
     if (state.pending) {
       if (completedBroadcast(state.pending.status)) {
@@ -1253,30 +1364,34 @@ export async function consumeAntigravityBroadcasts({
       }
     }
 
-    const batch = await broadcastSource.read({ signal: runSignal });
+    const batch = /** @type {{ issuer?: string, keys?: unknown, versions?: import('@tendriller/core/broadcasts').ClientVersions, acknowledged?: unknown, broadcasts?: unknown } | null | undefined} */ (
+      await broadcastSource.read({ signal: runSignal }));
     runSignal.throwIfAborted();
     const issuer = batch?.issuer;
     const trustedKeys = Array.isArray(batch?.keys) ? batch.keys : [];
     const versions = batch?.versions ?? {};
     const acknowledged = new Set(Array.isArray(batch?.acknowledged) ? batch.acknowledged : []);
-    const rawItems = Array.isArray(batch?.broadcasts) ? batch.broadcasts : [];
+    // Untrusted until the signature below verifies.
+    const rawItems = /** @type {(Partial<SignedBroadcast> & { id?: unknown, signed?: SignedBroadcast } | null)[]} */ (Array.isArray(batch?.broadcasts) ? batch.broadcasts : []);
 
+    /** @type {BroadcastPayload[]} */
     const applicable = [];
     for (const item of rawItems) {
       const signed = item?.signed && item.signed.payload && item.signed.signature
         ? item.signed
-        : (item?.payload && item?.signature ? item : null);
+        : (item?.payload && item?.signature ? /** @type {SignedBroadcast} */ (item) : null);
       if (!signed) {
         onState({ scope: 'broadcast', state: 'broadcast_rejected', broadcastId: item?.id ?? null, reason: 'missing_signed_envelope' });
         continue;
       }
-      const check = await verifyFn(signed, trustedKeys, issuer ? { issuer } : {});
+      // Both were filled in above.
+      const check = await /** @type {NonNullable<typeof verifyFn>} */ (verifyFn)(signed, trustedKeys, issuer ? { issuer } : {});
       if (!check.valid) {
         onState({ scope: 'broadcast', state: 'broadcast_rejected', broadcastId: signed.payload?.id ?? null, reason: check.reason ?? 'invalid_signature' });
         continue;
       }
       const payload = signed.payload;
-      const match = matchFn(payload, { audience: 'agents', versions, now: now() });
+      const match = /** @type {NonNullable<typeof matchFn>} */ (matchFn)(payload, { audience: 'agents', versions, now: now() });
       if (!match.matched) continue;
       if (acknowledged.has(payload.id) || state.delivered.includes(payload.id)) continue;
       applicable.push(payload);
@@ -1328,7 +1443,9 @@ export async function consumeAntigravityBroadcasts({
     }
   }
 
+  /** @type {boolean[]} */
   const queue = [];
+  /** @type {(() => void) | null} */
   let wake = null;
   const trigger = () => {
     if (wake) { const fn = wake; wake = null; fn(); }
@@ -1342,7 +1459,7 @@ export async function consumeAntigravityBroadcasts({
     if (!unsubscribe || lifetime.aborted) return { matched: matchedWaitItems ?? [] };
     while (!lifetime.aborted) {
       if (queue.length === 0) {
-        await new Promise(/** @param {(value?: any) => void} resolvePromise */ (resolvePromise, rejectPromise) => {
+        await new Promise(/** @param {(value?: void) => void} resolvePromise */ (resolvePromise, rejectPromise) => {
           if (lifetime.aborted) { rejectPromise(lifetime.reason); return; }
           const onAbort = () => { wake = null; rejectPromise(lifetime.reason); };
           wake = () => { lifetime.removeEventListener('abort', onAbort); resolvePromise(); };
@@ -1353,13 +1470,13 @@ export async function consumeAntigravityBroadcasts({
       await processBatch(lifetime);
     }
   } catch (error) {
-    if (error?.code === 'ANTIGRAVITY_WAIT_MATCHED' || localStop.signal.reason?.code === 'ANTIGRAVITY_WAIT_MATCHED') {
+    if (thrown(error)?.code === 'ANTIGRAVITY_WAIT_MATCHED' || localStop.signal.reason?.code === 'ANTIGRAVITY_WAIT_MATCHED') {
       return { matched: matchedWaitItems ?? [] };
     }
     throw error;
   } finally {
     localStop.abort();
-    try { await unsubscribe?.(); } catch { /* ignore */ }
+    try { await /** @type {(() => unknown) | null} */ (unsubscribe)?.(); } catch { /* ignore */ }
   }
   return { matched: matchedWaitItems ?? [] };
 }
@@ -1368,7 +1485,7 @@ export async function consumeAntigravityBroadcasts({
  * Conversation-owned liveness probe for Google Antigravity.
  * In `agentapi` mode, invokes `onPermanentLoss` after `lsLossThreshold` consecutive LS failures
  * so a CLI bridge cleanly releases its checkpoint lock when the old `agy` session exits.
- * @param {{ sessions?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onPermanentLoss?: any, headlessDriver?: any, probeIntervalMs?: number, handle?: string, bio?: string, capabilities?: any[], isPrimary?: boolean, [key: string]: any }} options
+ * @param {BridgeOptions & { sessions: readonly { page: PageRef, session: BridgeSession }[], onState?: OnState, onPermanentLoss?: ((error: Error) => unknown) | null, headlessDriver?: ReturnType<typeof createHeadlessStreamDriver> | null, probeIntervalMs?: number, handle?: string, bio?: string, capabilities?: string[], isPrimary?: boolean }} options
  */
 export function createAntigravityConversationLiveness({
   sessions,
@@ -1385,11 +1502,17 @@ export function createAntigravityConversationLiveness({
 }) {
   const selected = optionsFor(options);
   const stop = new AbortController();
-  const lifetime = AbortSignal.any([stop.signal, signal].filter(Boolean));
+  const lifetime = AbortSignal.any([stop.signal, signal].filter(value => value !== undefined));
+  /** @type {Map<string, ReturnType<typeof announceAgentPresence>>} */
   const activeAnnouncers = new Map();
+  /** @typedef {{ state: 'busy' | 'stopped' | 'listening' | 'unavailable', routeReachable: boolean, detail: string, reason?: unknown }} Liveness */
+  /** @typedef {Liveness | Omit<Liveness, 'state'> & { state: 'unknown' }} Observation */
+  /** @type {Observation} */
   let lastObservation = { state: 'unknown', routeReachable: false, detail: 'Checking Antigravity…' };
+  /** @type {Promise<Observation> | null} */
   let inFlight = null;
-  let timer = null;
+  /** @type {ReturnType<typeof setInterval> | undefined} */
+  let timer;
   let consecutiveFailures = 0;
   let notifiedPermanentLoss = false;
 
@@ -1410,7 +1533,7 @@ export function createAntigravityConversationLiveness({
     await Promise.allSettled(entries.map(([, ann]) => ann.close()));
   };
 
-  const applyObservation = async next => {
+  const applyObservation = async (/** @type {Liveness} */ next) => {
     const changed = next.state !== lastObservation.state
       || next.routeReachable !== lastObservation.routeReachable
       || next.detail !== lastObservation.detail;
@@ -1511,7 +1634,7 @@ export function createAntigravityConversationLiveness({
       } catch (error) {
         if (!lifetime.aborted) {
           consecutiveFailures += 1;
-          const reason = error?.code ?? error?.message ?? 'probe_failed';
+          const reason = thrown(error)?.code ?? thrown(error)?.message ?? 'probe_failed';
           await applyObservation({
             state: 'unavailable',
             routeReachable: false,
@@ -1563,7 +1686,7 @@ export function createAntigravityConversationLiveness({
 /**
  * Read-only Antigravity environment, sandbox, and Tendriller connectivity doctor (`--doctor`).
  * Detects terminal sandbox network blocks and outputs exact copy-paste `permissions.allow` rules.
- * @param {{ cwd?: any, conversationCwd?: any, conversationId?: any, serviceOrigin?: string, agentApiBin?: any, agyBin?: any, lsAddress?: any, csrfToken?: any, lsVersion?: any, execute?: any, fetchImpl?: any, signal?: AbortSignal }} [options]
+ * @param {{ cwd?: string, conversationCwd?: string, conversationId?: string, serviceOrigin?: string, agentApiBin?: string, agyBin?: string, lsAddress?: string, csrfToken?: string, lsVersion?: string, execute?: Execute, fetchImpl?: typeof globalThis.fetch, signal?: AbortSignal }} [options]
  */
 export async function runAntigravityDoctor({
   cwd,
@@ -1593,7 +1716,7 @@ export async function runAntigravityDoctor({
       if (!detectedService && typeof workspaceConfig?.service === 'string') detectedService = workspaceConfig.service;
       checks.push({ name: 'workspace', ok: true, detail: `tendriller.json found (${detectedService || 'no service'})` });
     } catch (err) {
-      checks.push({ name: 'workspace', ok: false, detail: `Invalid tendriller.json: ${err.message}` });
+      checks.push({ name: 'workspace', ok: false, detail: `Invalid tendriller.json: ${/** @type {Error} */ (err).message}` });
     }
   } else {
     checks.push({ name: 'workspace', ok: false, detail: `No tendriller.json in ${resolvedCwd}` });
@@ -1644,7 +1767,7 @@ export async function runAntigravityDoctor({
       });
       checks.push({ name: 'conversation_metadata', ok: true, detail: `Conversation ${conversationId} bound to ${resolvedConvCwd} (project: ${meta.projectId || 'default'})` });
     } catch (err) {
-      checks.push({ name: 'conversation_metadata', ok: false, detail: err.message });
+      checks.push({ name: 'conversation_metadata', ok: false, detail: /** @type {Error} */ (err).message });
       recommendations.push('Pass `--conversation-cwd <root>` matching the Antigravity workspace root shown above.');
     }
   } else {
@@ -1667,9 +1790,10 @@ export async function runAntigravityDoctor({
         fetchImpl,
         signal,
       });
-      checks.push({ name: 'conversation_service', ok: true, detail: `Reachable (${st.runState})` });
+      // Null only without an address, token or fetch; the first two are checked here.
+      checks.push({ name: 'conversation_service', ok: true, detail: `Reachable (${/** @type {NonNullable<typeof st>} */ (st).runState})` });
     } catch (err) {
-      checks.push({ name: 'conversation_service', ok: false, detail: err.message });
+      checks.push({ name: 'conversation_service', ok: false, detail: /** @type {Error} */ (err).message });
     }
   } else {
     checks.push({ name: 'conversation_service', ok: false, detail: 'ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN not set' });
@@ -1694,7 +1818,7 @@ export async function runAntigravityDoctor({
         name: 'service_readiness',
         ok: false,
         sandboxLikelyBlocked: true,
-        detail: `Outbound request to ${detectedService}/api/readiness failed (${err.message}). Antigravity's terminal sandbox blocks outbound network by default.`,
+        detail: `Outbound request to ${detectedService}/api/readiness failed (${/** @type {Error} */ (err).message}). Antigravity's terminal sandbox blocks outbound network by default.`,
       });
       sandboxSnippet = {
         permissions: {
@@ -1727,6 +1851,7 @@ export async function runAntigravityDoctor({
   };
 }
 
+/** @param {BridgePage} page @param {{ signal?: AbortSignal, attachWaitMs?: number, attachRetryMs?: number, onState: OnState }} options */
 async function attachWithRetry(page, { signal, attachWaitMs = 30_000, attachRetryMs = 500, onState }) {
   const deadline = Date.now() + Math.max(0, attachWaitMs);
   for (;;) {
@@ -1734,9 +1859,10 @@ async function attachWithRetry(page, { signal, attachWaitMs = 30_000, attachRetr
     try {
       return await page.attach({ signal });
     } catch (error) {
-      const retryable = error?.code === 'OWNER_UNREACHABLE' || error?.code === 'SUPERVISOR_PAGE_UNAVAILABLE';
+      const code = thrown(error)?.code;
+      const retryable = code === 'OWNER_UNREACHABLE' || code === 'SUPERVISOR_PAGE_UNAVAILABLE';
       if (!retryable || Date.now() >= deadline) throw error;
-      onState({ page: page.slug, pageId: page.id, state: 'waiting_for_owner', code: error.code });
+      onState({ page: page.slug, pageId: page.id, state: 'waiting_for_owner', code });
       const waitMs = Math.min(attachRetryMs, Math.max(10, deadline - Date.now()));
       await sleepMs(waitMs, signal);
     }
@@ -1745,7 +1871,19 @@ async function attachWithRetry(page, { signal, attachWaitMs = 30_000, attachRetr
 
 /**
  * Attach all selected pages to Google Antigravity; never opens a second signer.
- * @param {{ pages?: any, stateDirectory?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onOpened?: (...args: any[]) => any, onClosed?: (...args: any[]) => any, broadcastSource?: any, announceLiveness?: boolean, livenessOptions?: Record<string, any>, attachWaitMs?: number, attachRetryMs?: number, _lockEnv?: any, [key: string]: any }} options
+ * @param {BridgeOptions & {
+ *   pages: readonly BridgePage[],
+ *   stateDirectory: string,
+ *   onState?: OnState,
+ *   onOpened?: () => unknown,
+ *   onClosed?: () => unknown,
+ *   broadcastSource?: BroadcastSource | null,
+ *   announceLiveness?: boolean,
+ *   livenessOptions?: Partial<Pick<Parameters<typeof createAntigravityConversationLiveness>[0], 'handle' | 'bio' | 'capabilities' | 'isPrimary' | 'probeIntervalMs'>>,
+ *   attachWaitMs?: number,
+ *   attachRetryMs?: number,
+ *   _lockEnv?: NonNullable<Parameters<typeof openConsumerCheckpoint>[1]>['_lockEnv'],
+ * }} options
  */
 export async function runAntigravityBridge({
   pages,
@@ -1791,8 +1929,8 @@ export async function runAntigravityBridge({
         scope: 'conversation',
         state: 'conversation_route_failed',
         mode: 'agentapi',
-        code: error?.code ?? 'ANTIGRAVITY_CONVERSATION_UNAVAILABLE',
-        message: String(error?.message ?? error).slice(0, 300),
+        code: thrown(error)?.code ?? 'ANTIGRAVITY_CONVERSATION_UNAVAILABLE',
+        message: String(thrown(error)?.message ?? error).slice(0, 300),
         conversationId: selected.conversationId,
         conversationCwd: selected.conversationCwd,
         workspace: selected.cwd,
@@ -1811,24 +1949,29 @@ export async function runAntigravityBridge({
   }
 
   const stop = new AbortController();
-  let waitTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let waitTimer;
   if (selected.mode === 'wait' && selected.waitTimeoutMs > 0) {
     waitTimer = setTimeout(() => {
       stop.abort(Object.assign(Error('ANTIGRAVITY_WAIT_TIMEOUT'), { code: 'ANTIGRAVITY_WAIT_TIMEOUT' }));
     }, selected.waitTimeoutMs);
     waitTimer.unref?.();
   }
-  const lifetime = AbortSignal.any([stop.signal, signal].filter(Boolean));
+  const lifetime = AbortSignal.any([stop.signal, signal].filter(value => value !== undefined));
   const opened = new Set();
+  /** @type {Promise<unknown>} */
   let previousAdmission = Promise.resolve();
-  const admissionGate = operation => {
+  const admissionGate = (/** @type {() => Promise<void>} */ operation) => {
     const work = previousAdmission.then(operation);
     previousAdmission = work.catch(() => {});
     return work;
   };
 
+  /** @type {{ page: BridgePage, attached: Attached }[]} */
   const attachments = [];
+  /** @type {typeof attachments} */
   const supported = [];
+  /** @type {RequestSupport[]} */
   const unsupported = [];
   try {
     for (const page of pages) {
@@ -1871,8 +2014,9 @@ export async function runAntigravityBridge({
 
   const pendingByPage = new Map(supported.map(({ page }) => [page.slug, 0]));
   const statusFilePath = join(stateDirectory, 'bridge-status.json');
+  /** @type {string | null} */
   let activeHealthSummary = null;
-  const writeBridgeStatus = async bridgeState => {
+  const writeBridgeStatus = async (/** @type {string} */ bridgeState) => {
     const pendingCount = [...pendingByPage.values()].reduce((acc, n) => acc + n, 0);
     await writeAtomicJson(statusFilePath, {
       version: 1,
@@ -1909,8 +2053,8 @@ export async function runAntigravityBridge({
             report.recentSamples.length ? `Recent errors:\n${report.recentSamples.map(s => `  - ${s}`).join('\n')}` : null,
           ].filter(Boolean).join('\n'),
           env: { ...process.env, ANTIGRAVITY_CONVERSATION_ID: selected.conversationId, ANTIGRAVITY_AGENTAPI_EXE: selected.agentApiBin },
-          execute: (bin, args, opts, cb) => {
-            Promise.resolve(selected.execute(bin, args, opts)).then(() => cb?.(null), err => cb?.(err));
+          execute: (bin, args, opts, done) => {
+            Promise.resolve(selected.execute(bin, args, opts)).then(() => done(), () => done());
           },
         });
       }
@@ -1924,8 +2068,8 @@ export async function runAntigravityBridge({
           title: `${selected.titlePrefix} Recovered`,
           body: `✅ ${notice.summary}`,
           env: { ...process.env, ANTIGRAVITY_CONVERSATION_ID: selected.conversationId, ANTIGRAVITY_AGENTAPI_EXE: selected.agentApiBin },
-          execute: (bin, args, opts, cb) => {
-            Promise.resolve(selected.execute(bin, args, opts)).then(() => cb?.(null), err => cb?.(err));
+          execute: (bin, args, opts, done) => {
+            Promise.resolve(selected.execute(bin, args, opts)).then(() => done(), () => done());
           },
         });
       }
@@ -1962,8 +2106,9 @@ export async function runAntigravityBridge({
     });
   }
 
+  /** @type {Record<string, unknown>[]} */
   const waitMatched = [];
-  const onWaitMatch = items => {
+  const onWaitMatch = (/** @type {Record<string, unknown>[]} */ items) => {
     waitMatched.push(...items);
     stop.abort(Object.assign(Error('ANTIGRAVITY_WAIT_MATCHED'), { code: 'ANTIGRAVITY_WAIT_MATCHED' }));
   };
@@ -2007,7 +2152,7 @@ export async function runAntigravityBridge({
         signal: lifetime,
         onState,
         onWaitMatch: selected.mode === 'wait' ? onWaitMatch : null,
-        onPendingChange: (slug, count) => {
+        onPendingChange: (/** @type {string} */ slug, /** @type {number} */ count) => {
           pendingByPage.set(slug, count);
           void writeBridgeStatus('running');
         },
@@ -2100,6 +2245,11 @@ export async function runAntigravityBridge({
   return { matched: [] };
 }
 
+/**
+ * @param {Workspace} workspace
+ * @param {Awaited<ReturnType<Workspace['client']>>} client
+ * @param {{ detectWorkspaceVersions: typeof import('@tendriller/tools/workspace').detectWorkspaceVersions, readBroadcastState: typeof import('@tendriller/tools/workspace').readBroadcastState, pollIntervalMs?: number }} readers
+ */
 function createWorkspaceBroadcastSource(workspace, client, { detectWorkspaceVersions, readBroadcastState, pollIntervalMs = 5 * 60_000 }) {
   const serviceOrigin = new URL(workspace.config.service).origin;
   /**
@@ -2133,7 +2283,7 @@ function createWorkspaceBroadcastSource(workspace, client, { detectWorkspaceVers
       broadcasts: [...byId.values()],
     };
   };
-  const subscribe = listener => {
+  const subscribe = (/** @type {() => void} */ listener) => {
     let watcher = null;
     const broadcastsDir = dirname(workspace.paths.broadcasts);
     try {
@@ -2199,7 +2349,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       }
 
       for (const required of ['--workspace', '--pages']) if (!values.has(required)) throw Error(usage);
-      const cwd = values.get('--workspace');
+      const cwd = /** @type {string} */ (values.get('--workspace')); // required above
       const conversationId = values.get('--conversation') ?? (values.get('--mode') === 'headless-stream' ? '' : (process.env.ANTIGRAVITY_CONVERSATION_ID ?? ''));
       const mode = values.get('--mode') ?? (UUID.test(conversationId) ? 'agentapi' : 'wait');
       const timeoutSeconds = values.has('--timeout') ? Number(values.get('--timeout')) : 0;
@@ -2229,21 +2379,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const { openWorkspace, attachPage, detectWorkspaceVersions, readBroadcastState } = await import('@tendriller/tools/workspace');
       const workspace = await openWorkspace({ root: selectedOptions.cwd });
       const client = await workspace.client();
-      const pages = await Promise.all(values.get('--pages').split(',').map(async slug => {
+      const pages = await Promise.all(/** @type {string} */ (values.get('--pages')).split(',').map(async slug => {
         if (!SLUG.test(slug)) throw Error(usage);
         const page = await workspace.page(slug);
         /**
          * @param {{ signal?: AbortSignal }} [options]
          */
         const roster = async ({ signal } = {}) => {
-          const info = await client.page(page.id).request('', { signal });
+          const info = /** @type {{ primary_agent_id?: unknown, is_primary?: unknown, agents?: unknown } | null} */ (await client.page(page.id).request('', { signal }));
           return {
             primary_agent_id: info?.primary_agent_id ?? null,
             is_primary: Boolean(info?.is_primary),
             agents: Array.isArray(info?.agents) ? info.agents : [],
           };
         };
-        return { id: page.id, slug: page.slug, attach: opts => attachPage(workspace, page.id, opts), roster };
+        // The attach types only what every grant gives; the owner's page session has the rest.
+        const attach = (/** @type {{ signal?: AbortSignal }} */ opts) => /** @type {Promise<Attached>} */ (/** @type {unknown} */ (attachPage(workspace, page.id, opts)));
+        return { id: page.id, slug: page.slug, attach, roster };
       }));
       const broadcastSource = boolFlags.has('--no-broadcasts')
         ? null

@@ -19,6 +19,50 @@
  *   splitting, zero `vm:fuel_exhausted`.
  */
 
+/** @import { SandboxReader } from './sandbox-tools-types.mjs' */
+/**
+ * A file to write.
+ * @typedef {object} VfsWriteEntry
+ * @property {string} path
+ * @property {Uint8Array} [bytes]
+ * @property {string} [text]
+ * @property {number} [expectedVersion] write only over this version of the file
+ * @property {string | null} [expectedPageRoot] write only over this content of the file
+ * @property {string} [concurrency]
+ * @property {string} [onConflict]
+ */
+/** @typedef {{ entry: VfsWriteEntry, path: string }} VfsPlacedEntry an entry at its normalized path */
+/** @typedef {{ path: string, hash: string, ref: string, size: number, entry: VfsWriteEntry }} VfsUploadedFile */
+/** @typedef {{ path: string, directFiles: VfsUploadedFile[], subdirs: Map<string, VfsDirNode>, totalFiles: number }} VfsDirNode */
+/** @typedef {{ topic: string, command: 'writeTree', input: { command: 'writeTree', arguments: { path: string, tree: string } } }} VfsWriteTreeUpdate */
+/**
+ * @typedef {{ topic: string, command: 'writeFile', input: { command: 'writeFile', arguments: { path: string, ref: string, size: number,
+ *   expectedVersion?: number, expectedPageRoot?: string | null, concurrency?: string, onConflict?: string } } }} VfsWriteFileUpdate
+ */
+/** @typedef {VfsWriteTreeUpdate | VfsWriteFileUpdate} VfsUpdate */
+/** @typedef {{ update: VfsUpdate, hashes: string[], bytes: number, isTree: boolean, fileCount: number }} VfsPlannedUpdate */
+/** @typedef {{ updates: VfsUpdate[], hashes: string[], fileCount: number }} VfsWriteFact one submission: its updates and the content they name */
+/** @typedef {(bytes: Uint8Array) => Promise<string | { readonly hash?: string, readonly id?: string }>} VfsPutBlob */
+/**
+ * @typedef {object} VfsCasAdapter
+ * @property {typeof import('@chronolog/peer-session/kernel').putBlobDag} putBlobDag
+ * @property {typeof import('@chronolog/peer-session/kernel').readBlobDag} readBlobDag
+ */
+/**
+ * @typedef {object} VfsCasWriteOptions
+ * @property {VfsPutBlob} [putBlob]
+ * @property {string} [vfsTopic]
+ * @property {Set<string> | null} [existingDirs]
+ * @property {((dirPath: string) => boolean | Promise<boolean>) | null} [checkDirExists]
+ * @property {number} [maxTreeFiles]
+ * @property {number} [maxUpdatesPerFact]
+ * @property {number} [maxContentIds]
+ * @property {number} [maxFactBytes]
+ * @property {number} [minCasSingleFileBytes]
+ * @property {number} [concurrency]
+ * @property {AbortSignal | null} [signal]
+ */
+
 export const DRIVE_FILE_LIST_FORMAT = 'chronolog-file-list/v1';
 
 /**
@@ -46,11 +90,13 @@ const TEXT_ENCODER = new TextEncoder();
 const ASCII_PATH_RE = /^[\x20-\x7e]+$/u;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/iu;
 
+/** @type {VfsCasAdapter | null} */
 let registeredCasAdapter = null;
 
 /**
  * Register a fast CAS DAG adapter (`{ putBlobDag, readBlobDag }`) from the session layer
  * without introducing any `@chronolog/*` import into `contract/`.
+ * @param {VfsCasAdapter} adapter
  */
 export function registerVfsCasAdapter(adapter) {
   if (adapter && typeof adapter.putBlobDag === 'function' && typeof adapter.readBlobDag === 'function') {
@@ -58,10 +104,12 @@ export function registerVfsCasAdapter(adapter) {
   }
 }
 
+/** @param {unknown} raw */
 function normalizePath(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  /** @type {string[]} */
   const parts = [];
   for (const part of trimmed.split('/')) {
     if (!part || part === '.') continue;
@@ -75,11 +123,13 @@ function normalizePath(raw) {
   return parts.length === 0 ? '/' : `/${parts.join('/')}`;
 }
 
+/** @param {string} path */
 function parentDirOf(path) {
   const idx = path.lastIndexOf('/');
   return idx <= 0 ? '/' : path.slice(0, idx);
 }
 
+/** @param {VfsWriteEntry} entry */
 function entryBytesOf(entry) {
   if (entry.bytes !== undefined) {
     return entry.bytes instanceof Uint8Array ? entry.bytes : new Uint8Array(entry.bytes);
@@ -87,11 +137,13 @@ function entryBytesOf(entry) {
   return TEXT_ENCODER.encode(String(entry.text ?? ''));
 }
 
+/** @param {VfsWriteEntry} entry */
 function approxByteLength(entry) {
   if (entry.bytes !== undefined) return entry.bytes.byteLength ?? entry.bytes.length ?? 0;
   return String(entry.text ?? '').length;
 }
 
+/** @param {Awaited<ReturnType<VfsPutBlob>>} res */
 function normalizeCasHash(res) {
   const raw = typeof res === 'string' ? res : (res?.hash ?? res?.id ?? null);
   if (typeof raw !== 'string') throw new Error('Invalid CAS blob hash returned by uploader.');
@@ -100,6 +152,7 @@ function normalizeCasHash(res) {
   return clean.toLowerCase();
 }
 
+/** @template T, R @param {readonly T[]} items @param {number} concurrency @param {(item: T, index: number) => Promise<R>} worker @returns {Promise<R[]>} */
 async function runPool(items, concurrency, worker) {
   if (items.length === 0) return [];
   const limit = Math.max(1, Math.min(concurrency, items.length));
@@ -120,9 +173,12 @@ async function runPool(items, concurrency, worker) {
  *   non-ASCII paths, root-level paths (`/file.txt`), or file-vs-dir prefix conflicts stay out of
  *   `writeTree` (`inlineEntries`, though large files can still use CAS-ref `writeFile`).
  * - Duplicate unguarded paths keep the last entry (matching sequential `writeFile` overwrite semantics).
+ * @param {readonly VfsWriteEntry[]} entries
+ * @returns {{ treeEntries: VfsPlacedEntry[], inlineEntries: VfsWriteEntry[] }}
  */
 export function partitionWriteTreeEntries(entries) {
   const guardedPaths = new Set();
+  /** @type {{ entry: VfsWriteEntry, path: string | null, guarded: boolean }[]} */
   const ordered = [];
   for (const entry of entries) {
     const path = normalizePath(entry?.path);
@@ -142,7 +198,9 @@ export function partitionWriteTreeEntries(entries) {
   }
 
   const candidatePaths = new Set();
+  /** @type {VfsPlacedEntry[]} */
   const candidates = [];
+  /** @type {VfsWriteEntry[]} */
   const inlineEntries = [];
 
   for (let i = 0; i < ordered.length; i++) {
@@ -156,6 +214,7 @@ export function partitionWriteTreeEntries(entries) {
     candidates.push({ entry, path });
   }
 
+  /** @type {VfsPlacedEntry[]} */
   const treeEntries = [];
   for (const item of candidates) {
     let dir = parentDirOf(item.path);
@@ -170,7 +229,9 @@ export function partitionWriteTreeEntries(entries) {
   return { treeEntries, inlineEntries };
 }
 
+/** @param {readonly VfsUploadedFile[]} uploadedItems */
 function buildDirTrie(uploadedItems) {
+  /** @type {VfsDirNode} */
   const root = { path: '/', directFiles: [], subdirs: new Map(), totalFiles: 0 };
   for (const item of uploadedItems) {
     const parts = item.path.split('/').filter(Boolean);
@@ -196,13 +257,15 @@ function buildDirTrie(uploadedItems) {
   return root;
 }
 
+/** @param {VfsDirNode} node @param {VfsUploadedFile[]} [out] */
 function collectSubtreeFiles(node, out = []) {
   for (const f of node.directFiles) out.push(f);
-  const keys = [...node.subdirs.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  for (const key of keys) collectSubtreeFiles(node.subdirs.get(key), out);
+  const subdirs = [...node.subdirs].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [, child] of subdirs) collectSubtreeFiles(child, out);
   return out;
 }
 
+/** @param {string} vfsTopic @param {VfsUploadedFile} item @param {VfsWriteEntry | null} [entry] @returns {VfsPlannedUpdate} */
 function buildCasRefWriteFileUpdate(vfsTopic, item, entry = null) {
   const args = {
     path: item.path,
@@ -232,8 +295,9 @@ function buildCasRefWriteFileUpdate(vfsTopic, item, entry = null) {
  *   like `zod`), overwriting existing directories safely without `prollyRange` fuel exhaustion,
  *   and individual large files (`>= minCasSingleFileBytes`, even guarded with `expectedVersion` /
  *   `expectedPageRoot`).
- * @param {any} entries
- * @param {{ putBlob?: any, vfsTopic?: string, existingDirs?: any, checkDirExists?: any, maxTreeFiles?: any, maxUpdatesPerFact?: any, maxContentIds?: any, maxFactBytes?: number, minCasSingleFileBytes?: any, concurrency?: number, signal?: AbortSignal }} [options]
+ * @param {readonly VfsWriteEntry[]} entries
+ * @param {VfsCasWriteOptions} [options]
+ * @returns {Promise<{ facts: VfsWriteFact[], inlineEntries: VfsWriteEntry[] }>}
  */
 export async function buildVfsCasWriteFacts(entries, {
   putBlob,
@@ -259,7 +323,9 @@ export async function buildVfsCasWriteFacts(entries, {
   // from 1-fact CAS-ref `writeFile` instead of multi-fact 30 KiB inline `writeFile` + `append`.
   const bulkItems = useBulkCas ? treeEntries : [];
   const otherEntries = useBulkCas ? rawInline : entries;
+  /** @type {VfsPlacedEntry[]} */
   const casSingleItems = [];
+  /** @type {VfsWriteEntry[]} */
   const inlineEntries = [];
   for (const entry of otherEntries) {
     const path = normalizePath(entry?.path);
@@ -279,21 +345,23 @@ export async function buildVfsCasWriteFacts(entries, {
   const toUpload = [...bulkItems, ...casSingleItems];
   const uploadedAll = await runPool(toUpload, concurrency, async item => {
     signal?.throwIfAborted?.();
-    const bytes = entryBytesOf(item.entry ?? item);
+    const bytes = entryBytesOf(item.entry);
     const hash = normalizeCasHash(await putBlob(bytes));
-    return { path: item.path, hash, ref: `cas:sha256-${hash}`, size: bytes.byteLength, entry: item.entry ?? item };
+    return { path: item.path, hash, ref: `cas:sha256-${hash}`, size: bytes.byteLength, entry: item.entry };
   });
 
   const uploadedBulk = uploadedAll.slice(0, bulkItems.length);
   const uploadedSingle = uploadedAll.slice(bulkItems.length);
 
   // Directory existence cache so we ONLY emit `writeTree` on confirmed-fresh directories (0 prollyRange scan!).
+  /** @type {Map<string, boolean>} */
   const dirExistsCache = new Map();
   if (existingDirs instanceof Set) {
     for (const d of existingDirs) dirExistsCache.set(d, true);
   }
-  const dirExists = async dirPath => {
-    if (dirExistsCache.has(dirPath)) return dirExistsCache.get(dirPath);
+  const dirExists = async (/** @type {string} */ dirPath) => {
+    const known = dirExistsCache.get(dirPath);
+    if (known !== undefined) return known;
     if (typeof checkDirExists === 'function') {
       const exists = Boolean(await checkDirExists(dirPath));
       dirExistsCache.set(dirPath, exists);
@@ -302,9 +370,11 @@ export async function buildVfsCasWriteFacts(entries, {
     return false;
   };
 
+  /** @type {VfsPlannedUpdate[]} */
   const plannedUpdates = [];
   const cap = Math.max(1, Math.min(MAX_WRITE_TREE_FILES, Number(maxTreeFiles) || MAX_WRITE_TREE_FILES));
 
+  /** @param {string} basePath @param {readonly VfsUploadedFile[]} fileItems */
   const emitWriteTree = async (basePath, fileItems) => {
     signal?.throwIfAborted?.();
     const prefix = `${basePath}/`;
@@ -329,11 +399,12 @@ export async function buildVfsCasWriteFacts(entries, {
 
   if (uploadedBulk.length > 0) {
     const trie = buildDirTrie(uploadedBulk);
+    /** @param {VfsDirNode} node @param {boolean} guaranteedFresh @returns {Promise<void>} */
     const visitNode = async (node, guaranteedFresh) => {
       if (node.path === '/') {
-        const childKeys = [...node.subdirs.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-        for (const key of childKeys) {
-          await visitNode(node.subdirs.get(key), false);
+        const children = [...node.subdirs].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        for (const [, child] of children) {
+          await visitNode(child, false);
         }
         return;
       }
@@ -366,9 +437,9 @@ export async function buildVfsCasWriteFacts(entries, {
 
       // Case 3: Recurse into child subdirectories.
       // If `node` itself was fresh, every child subdirectory is automatically fresh too (0 extra stat RPCs!).
-      const childKeys = [...node.subdirs.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      for (const key of childKeys) {
-        await visitNode(node.subdirs.get(key), fresh);
+      const children = [...node.subdirs].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      for (const [, child] of children) {
+        await visitNode(child, fresh);
       }
     };
     await visitNode(trie, false);
@@ -380,8 +451,11 @@ export async function buildVfsCasWriteFacts(entries, {
   }
 
   // Pack planned updates into bounded Chronolog facts.
+  /** @type {VfsWriteFact[]} */
   const facts = [];
+  /** @type {VfsUpdate[]} */
   let curUpdates = [];
+  /** @type {Set<string>} */
   let curHashes = new Set();
   let curBytes = 0;
   let curTreeCount = 0;
@@ -422,10 +496,12 @@ export async function buildVfsCasWriteFacts(entries, {
 /**
  * Back-compat wrapper returning `writeTree` batch descriptors for callers expecting
  * `{ path, treeRef, hashes, fileCount }[]` (prefer `buildVfsCasWriteFacts` for full hybrid planning).
+ * @param {readonly (VfsWriteEntry | VfsPlacedEntry)[]} treeEntries
+ * @param {VfsCasWriteOptions} [options]
  */
 export async function buildVfsWriteTreeBatches(treeEntries, options = {}) {
   const { facts } = await buildVfsCasWriteFacts(
-    treeEntries.map(t => t.entry ?? t),
+    treeEntries.map(t => ('entry' in t ? t.entry : t)),
     { ...options, maxUpdatesPerFact: 1 },
   );
   return facts.map(f => {
@@ -456,6 +532,9 @@ export async function buildVfsWriteTreeBatches(treeEntries, options = {}) {
  *   proxies where `session.cas` is not directly exposed.
  * - Returns `null` on private Worker proxies without `session.cas` so callers safely fall back to
  *   guarded inline `writeFile` chunks.
+ * @param {Partial<SandboxReader> | null | undefined} session
+ * @param {{ domain?: string | null, putBlobDag?: VfsCasAdapter['putBlobDag'] | null }} [options]
+ * @returns {Promise<VfsPutBlob | null>}
  */
 export async function resolveVfsBlobUploader(session, { domain = null, putBlobDag = null } = {}) {
   const domainMeta = Array.isArray(session?.genesis?.domains)
@@ -465,11 +544,12 @@ export async function resolveVfsBlobUploader(session, { domain = null, putBlobDa
   const visibility = isPublic ? 'public' : 'private';
 
   const putDag = typeof putBlobDag === 'function' ? putBlobDag : registeredCasAdapter?.putBlobDag;
-  if (session?.cas && typeof putDag === 'function') {
-    return async bytes => putDag(session.cas, bytes, visibility);
+  const cas = session?.cas, content = session?.content;
+  if (cas && typeof putDag === 'function') {
+    return async bytes => putDag(cas, bytes, visibility);
   }
-  if (isPublic && typeof session?.content?.put === 'function') {
-    return async bytes => session.content.put(bytes, { visibility: 'public' });
+  if (isPublic && typeof content?.put === 'function') {
+    return async bytes => content.put(bytes, { visibility: 'public' });
   }
   return null;
 }
@@ -479,23 +559,27 @@ export async function resolveVfsBlobUploader(session, { domain = null, putBlobDa
  * Prefers `readBlobDag(session.cas, hash, 'any')` when `session.cas` and a CAS adapter are present
  * (avoids `ContentClient` `#commitCache` contention under high concurrency), falling back to
  * `session.content.get(hash)`.
+ * @param {Partial<SandboxReader> | null | undefined} session
+ * @param {{ readBlobDag?: VfsCasAdapter['readBlobDag'] | null }} [options]
+ * @returns {Promise<((hash: string) => Promise<Uint8Array | null>) | null>}
  */
 export async function resolveVfsBlobReader(session, { readBlobDag = null } = {}) {
   const readDag = typeof readBlobDag === 'function' ? readBlobDag : registeredCasAdapter?.readBlobDag;
-  if (session?.cas && typeof readDag === 'function') {
+  const cas = session?.cas, content = session?.content;
+  if (cas && typeof readDag === 'function') {
     return async hash => {
       try {
-        const bytes = await readDag(session.cas, hash, 'any');
+        const bytes = await readDag(cas, hash, 'any');
         if (bytes instanceof Uint8Array) return bytes;
       } catch {}
-      if (typeof session?.content?.get === 'function') {
-        return session.content.get(hash).catch(() => null);
+      if (typeof content?.get === 'function') {
+        return content.get(hash).catch(() => null);
       }
       return null;
     };
   }
-  if (typeof session?.content?.get === 'function') {
-    return async hash => session.content.get(hash).catch(() => null);
+  if (typeof content?.get === 'function') {
+    return async hash => content.get(hash).catch(() => null);
   }
   return null;
 }

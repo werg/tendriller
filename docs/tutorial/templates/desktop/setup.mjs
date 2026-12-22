@@ -10,8 +10,14 @@ import { EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from './notebook-seed.mj
 
 // A phase of the Desktop's setup, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as
 // it is when no tracer is installed (every normal run), else timed and nested by the tracer.
+/**
+ * @template T
+ * @param {string} name
+ * @param {() => T} run
+ * @returns {T}
+ */
 const traceSpan = (name, run) => {
-  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  const tracer = /** @type {Partial<Record<symbol, { span(name: string, run: () => T): T }>>} */ (/** @type {unknown} */ (globalThis))[Symbol.for('tendriller.trace')];
   return tracer ? tracer.span(name, run) : run();
 };
 
@@ -97,11 +103,14 @@ export const DESKTOP_SANDBOX = Object.freeze({
 // through alone. agent.mjs brings pages bound before this rule to it.
 export const DESKTOP_SUDO = Object.freeze({ voters: 'members', minQuorum: 2 });
 
+/** @typedef {NonNullable<NonNullable<Parameters<typeof provisionDeclarativeSandbox>[2]>['initialBindings']>} SandboxBindings */
+/** @typedef {{ prepare(): void, publish(session: import('@chronolog/peer-session').LogApplicationSession): unknown }} Publication */
+
 // `--access` (or the template's `demo` preset, which sets write-anonymous) decides who may use it
 /**
- * @param {any} context
- * @param {{ groups?: any, browserFirst?: boolean, ownerGrant?: any, access?: any, paranoid?: any }} options
- * @param {any} publication
+ * @param {import('@tendriller/kit/local').PageContext} context
+ * @param {Pick<NonNullable<Parameters<typeof initializePageData>[1]>, 'groups' | 'browserFirst' | 'ownerGrant' | 'access' | 'paranoid'>} options
+ * @param {Publication} [publication] set when the page is published from the same owner session
  */
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}, publication) {
   const prepared = await traceSpan('init:prepare-host', () => prepareHost(context, { definition }));
@@ -119,15 +128,20 @@ export async function initializePage(context, { groups = null, browserFirst = fa
   const topics = desktopInitialTopics(source.instance?.params ?? source.params);
   const data = await traceSpan('init:page-data', () => initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid,
     open: { deferInitialBindings: true, definition, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0, prefetch: false },
-    withOwner: owner => traceSpan('init:desktop', () => setUpDesktop(owner.app, context, owner.initialBindings)),
-    ...(publication ? { withInitializedOwner: owner => publication.publish(owner.session) } : {}),
+    withOwner: (/** @type {{ app: import('@chronolog/peer-session').LogApplicationSession, initialBindings?: SandboxBindings }} */ owner) => traceSpan('init:desktop', () => setUpDesktop(owner.app, context, /** @type {SandboxBindings} `deferInitialBindings` leaves them here */ (owner.initialBindings))),
+    ...(publication ? { withInitializedOwner: (/** @type {{ session: import('@tendriller/core/page-session').PageSession<import('@chronolog/peer-session').LogApplicationSession> }} */ owner) => publication.publish(/** @type {Parameters<NonNullable<typeof publication>['publish']>[0]} the page session over the log's */ (/** @type {unknown} */ (owner.session))) } : {}),
   }));
   return { ...prepared, ...data };
 }
 
+/**
+ * @param {import('@chronolog/peer-session').LogApplicationSession} app
+ * @param {import('@tendriller/kit/local').PageContext} context
+ * @param {SandboxBindings} initialBindings
+ */
 async function setUpDesktop(app, context, initialBindings) {
   const { bindOsServices, prepareOsServiceBindings } = await importWasmOs('os.mjs', { callerDir: import.meta.dirname });
-  const bindings = () => app.session.authority.latest().registers.bindings;
+  const bindings = () => /** @type {NonNullable<typeof app.session.authority>} a page log has authority */ (app.session.authority).latest().registers.bindings;
   const missingServices = () => ({
     mail: bindings().has('mail') ? null : 'mail',
     sudo: bindings().has('sudo') ? null : 'sudo',
@@ -137,16 +151,16 @@ async function setUpDesktop(app, context, initialBindings) {
     // The host's one shared copy of the OS image: the page stores and uploads none of it
     host: context.host,
     sync: false, initialBindings,
-    setupUpdates: apps => {
+    setupUpdates: (/** @type {{ descriptorRef: string }[]} */ apps) => {
       // The notebook uses the same CPython job as the terminal. Only
       // descriptors already public in the bindings are declared here.
-      const python = bindings().get('os/desktop')?.config?.jobs?.python3;
+      const python = /** @type {{ jobs?: { python3?: string | { descriptor?: string } } } | undefined} */ (bindings().get('os/desktop')?.config)?.jobs?.python3;
       const descriptorRef = typeof python === 'string' ? python : python?.descriptor;
       const registrations = typeof descriptorRef === 'string'
         ? [...apps, { name: 'python-kernel', kind: 'kernel', descriptorRef }] : apps;
       return {
-        content: registrations.map(reg => reg.descriptorRef.slice('cas:sha256-'.length)),
-        updates: registrations.map(reg => ({
+        content: registrations.map((/** @type {{ descriptorRef: string }} */ reg) => reg.descriptorRef.slice('cas:sha256-'.length)),
+        updates: registrations.map((/** @type {{ descriptorRef: string }} */ reg) => ({
           topic: 'wm', command: 'registerApp', input: { command: 'registerApp', arguments: reg },
         })),
       };

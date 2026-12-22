@@ -1,52 +1,16 @@
 import type { SpeechStatus } from "../../../contract/voice.mjs";
 import type { RuntimeApi, RuntimeArtifactFeatures } from "../../../contract/index.mjs";
-import { createSpeechOutput, type SpeechMediaSessionOptions } from "./output";
+import { createSpeechOutput } from "./output";
 import { createPreferences } from "./preferences";
 import { SpeechCapture, classifyCaptureError } from "./capture";
-import { getSharedSpeechWorker, decodeAudioToPcm16k, type SpeechStreamPartial } from "./shared-worker";
+import { getSharedSpeechWorker, decodeAudioToPcm16k } from "./shared-worker";
 import { WakeWordCapture, type WakeMode, type WakeState } from "./wakeword";
 import { LocalWakeCapture } from "./local-wake";
 import { acquireMicrophoneSession, type MicrophoneSession } from "./microphone";
 import { loadSpeechResources, SPEECH_DOWNLOAD_BYTES, SPEECH_LANGUAGES } from "./resources";
+import type { VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus } from "../../../contract/voice.mjs";
+export type { VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus } from "../../../contract/voice.mjs";
 
-export type VoiceConsentMode = "auto" | "session" | "prompt";
-export interface VoiceConsent {
-  purpose: "output" | "transcription" | "wake";
-  engine: string;
-  description: string;
-  phrase?: string;
-  language?: string;
-  downloadBytes?: number;
-  maxSessionMs?: number;
-}
-export interface VoiceStatus {
-  kind: "output" | "capture" | "wake";
-  state: string;
-  message?: string;
-  microphone?: boolean;
-  speaking?: boolean;
-  /** True only when spoken playback ended naturally, never on Stop, mute or errors. */
-  completed?: boolean;
-}
-export interface VoiceOptions {
-  /**
-   * "auto": immediate consent (browser permission prompt is consent; default when `consent` is omitted).
-   * "session": ask once per purpose/engine per visible session (default when `consent` is provided).
-   * "prompt": call `consent` before every start.
-   */
-  consentMode?: VoiceConsentMode;
-  consent?(request: Readonly<VoiceConsent>): boolean | Promise<boolean>;
-  transcript(text: string): void;
-  /** Optional live streaming partial updates while speaking (confirmed + pending tail). */
-  partial?(partial: SpeechStreamPartial): void;
-  status?(status: VoiceStatus): void;
-  /** Normalized 0..1 live microphone RMS level while recording. */
-  level?(level: number): void;
-  /** Automatically enable spoken output ("browser" | "neural" | true for "browser") when consent allows. */
-  autoOutput?: boolean | "browser" | "neural";
-  /** Optional Media Session metadata & play handler for lock-screen / headphone controls while speaking. */
-  mediaSession?: SpeechMediaSessionOptions;
-}
 export { matchWakePhrase } from "./wakeword";
 export type { WakeMode, WakeState } from "./wakeword";
 export { mountVoiceControls } from "./controls";
@@ -74,7 +38,7 @@ const messageOf = (error: unknown) => error instanceof Error ? error.message : "
  * "session" remembers approval per purpose/engine for the session, and
  * "prompt" calls `consent` on every start.
  */
-export function createVoice(runtime: RuntimeApi, options: VoiceOptions) {
+export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAdapter {
   const consentMode: VoiceConsentMode = options.consentMode ?? (options.consent ? "session" : "auto");
   if (consentMode !== "auto" && typeof options.consent !== "function") throw new TypeError("Session and prompt consent require a consent callback");
   const sessionGrants = new Set<string>();
@@ -139,7 +103,9 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions) {
     try { options.transcript(text); }
     catch { stopInput("error", "The page could not accept the transcript. Stop listening and use typed input."); }
   };
-  const output = createSpeechOutput(new URL(".", runtime.assetUrl("voice.mjs")).href, { on: () => () => {}, emit(type, value: any) {
+  const output = createSpeechOutput(new URL(".", runtime.assetUrl("voice.mjs")).href, { on: () => () => {}, emit(type, payload) {
+    // The speech output's own two events
+    const value = payload as { state: SpeechStatus["state"]; message?: string; speaking?: unknown; completed?: unknown };
     if (type === "tts") notify({ kind: "output", state: value.state, message: value.message, speaking: output.speaking });
     else if (type === "tts_speaking") notify({ kind: "output", state: value.speaking ? "speaking" : output.status.state, message: output.status.message, speaking: Boolean(value.speaking), completed: value.completed === true });
   } }, preferences, undefined, options.mediaSession);
@@ -260,7 +226,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions) {
   document.addEventListener("visibilitychange", visibility);
   document.addEventListener("freeze", pagehide);
   window.addEventListener("pagehide", pagehide);
-  const adapter = {
+  const adapter: VoiceAdapter = {
     get consentMode() { return consentMode; },
     get outputStatus() { const { enabled, ...status } = output.status; return { engine: enabled ? "neural" as const : "browser" as const, ...status }; },
     get muted() { return !preferences.get().audio; },

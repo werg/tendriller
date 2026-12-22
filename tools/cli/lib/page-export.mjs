@@ -9,25 +9,39 @@ import { attachPage } from './agent.mjs';
 
 export const PAGE_EXPORT_FORMAT = 'tendriller-page-export/v1';
 
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** A query's input schema, as far as choosing its default input reads it. @typedef {{ type?: unknown, required?: unknown }} QuerySchema */
+/** What a query entry of a session's description says. @typedef {{ name?: unknown, inputSchema?: unknown, input?: unknown }} QueryEntry */
+/** The attached page, as far as an export reads it.
+ * @typedef {{ session: { describe?: () => unknown, query(name: string, input: unknown): Promise<unknown>, applicationId?: unknown,
+ *     extensions?: { call?: (name: string, args: unknown[]) => Promise<unknown> } },
+ *   detach?: () => unknown, close?: () => unknown }} ExportAttachment */
+
 /** Extract normalized query descriptors `{ name, inputSchema }` from `session.describe()`. */
-export function describeQueries(description) {
+export function describeQueries(/** @type {unknown} */ value) {
+  const description = /** @type {{ queries?: unknown, definition?: { queries?: unknown } } | null | undefined} */ (value);
+  /** @type {unknown} */
   const raw = description?.queries ?? description?.definition?.queries ?? [];
   if (Array.isArray(raw)) {
     return raw
-      .map(q => (typeof q === 'string' ? { name: q, inputSchema: null } : { name: q?.name, inputSchema: q?.inputSchema ?? q?.input ?? null }))
+      .map((/** @type {string | QueryEntry | null | undefined} */ q) => (typeof q === 'string' ? { name: q, inputSchema: null } : { name: /** @type {string} others are dropped next */ (q?.name), inputSchema: q?.inputSchema ?? q?.input ?? null }))
       .filter(q => typeof q.name === 'string' && q.name.length > 0);
   }
   if (raw && typeof raw === 'object') {
     return Object.entries(raw)
-      .map(([name, spec]) => ({ name, inputSchema: spec?.inputSchema ?? spec?.input ?? null }))
+      .map(([name, spec]) => {
+        const entry = /** @type {QueryEntry | null | undefined} */ (spec);
+        return { name, inputSchema: entry?.inputSchema ?? entry?.input ?? null };
+      })
       .filter(q => typeof q.name === 'string' && q.name.length > 0);
   }
   return [];
 }
 
 /** Choose the default input (`null` vs `{}`) for a zero-arg query invocation based on its schema. */
-export function defaultQueryInput(inputSchema) {
-  if (!inputSchema || typeof inputSchema !== 'object') return null;
+export function defaultQueryInput(/** @type {unknown} */ value) {
+  if (!value || typeof value !== 'object') return null;
+  const inputSchema = /** @type {QuerySchema} */ (value);
   const t = inputSchema.type;
   if (t === 'null') return null;
   if (Array.isArray(t) && t.includes('null') && !t.includes('object')) return null;
@@ -40,10 +54,11 @@ export function defaultQueryInput(inputSchema) {
 }
 
 /** Produce a non-sensitive shape/count summary of a query result value (never exposing record text). */
-export function summarizeExportValue(value) {
+export function summarizeExportValue(/** @type {unknown} */ value) {
   if (value === null || value === undefined) return { kind: 'empty' };
   if (Array.isArray(value)) return { kind: 'array', count: value.length };
   if (typeof value === 'object') {
+    /** @type {Record<string, unknown>} */
     const fields = {};
     for (const [k, v] of Object.entries(value)) {
       if (Array.isArray(v)) fields[k] = v.length;
@@ -56,7 +71,7 @@ export function summarizeExportValue(value) {
   return { kind: typeof value };
 }
 
-async function writePrivateAtomically(filePath, data) {
+async function writePrivateAtomically(/** @type {string} */ filePath, /** @type {unknown} */ data) {
   await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${randomBytes(4).toString('hex')}.tmp`;
   await writeFile(tmp, JSON.stringify(data, (_k, v) => (typeof v === 'bigint' ? v.toString() : v), 2) + '\n', { mode: 0o600 });
@@ -70,23 +85,26 @@ function defaultExportTimestamp() {
 /**
  * Export all readable zero-arg queries of one page to a 0600 JSON snapshot.
  * Returns ONLY non-sensitive metadata and counts.
- * @param {any} workspace
- * @param {any} slug
- * @param {{ outPath?: any, attach?: any, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {string} slug
+ * @param {{ outPath?: string, attach?: (slug: string, options: { signal?: AbortSignal }) => Promise<ExportAttachment>, signal?: AbortSignal }} [options]
  */
 export async function exportPageData(workspace, slug, { outPath, attach, signal } = {}) {
   const page = await workspace.page(slug);
-  const owned = await (attach ? attach(page.slug, { signal }) : attachPage(workspace, page.slug, { signal }));
-  const detach = typeof owned?.detach === 'function' ? () => owned.detach() : () => owned?.close?.();
+  const owned = /** @type {ExportAttachment} */ (await (attach ? attach(page.slug, { signal }) : attachPage(workspace, page.slug, { signal })));
+  const detach = typeof owned?.detach === 'function' ? () => owned.detach?.() : () => owned?.close?.();
   try {
     const { session } = owned;
-    const desc = await Promise.resolve(session.describe?.() ?? null).catch(() => null);
+    const desc = /** @type {{ id?: unknown, version?: unknown, definition?: { id?: unknown, version?: unknown } } | null} */ (await Promise.resolve(session.describe?.() ?? null).catch(() => null));
     const queryList = describeQueries(desc);
     const groups = await session.extensions?.call?.('groups.status', []).catch(() => null) ?? null;
     const branches = await session.extensions?.call?.('branches.list', []).catch(() => null) ?? null;
 
+    /** @type {Record<string, { revision: unknown, value: unknown }>} */
     const queries = {};
+    /** @type {Record<string, ReturnType<typeof summarizeExportValue>>} */
     const summary = {};
+    /** @type {Record<string, { reason: string, code?: string }>} */
     const skipped = {};
 
     for (const q of queryList) {
@@ -98,10 +116,11 @@ export async function exportPageData(workspace, slug, { outPath, attach, signal 
       }
       const attempts = candidate === null ? [null] : candidate === undefined ? [null, {}] : [candidate, null];
       let done = false;
+      /** @type {{ code?: string, message?: string } | null | undefined} */
       let lastError = null;
       for (const arg of attempts) {
         try {
-          const res = await session.query(q.name, arg);
+          const res = /** @type {{ value?: unknown, revision?: unknown } | null | undefined} */ (await session.query(q.name, arg));
           const value = res && typeof res === 'object' && Object.hasOwn(res, 'value') ? res.value : res;
           queries[q.name] = {
             revision: res?.revision ?? null,
@@ -111,9 +130,9 @@ export async function exportPageData(workspace, slug, { outPath, attach, signal 
           done = true;
           break;
         } catch (error) {
-          lastError = error;
-          const msg = String(error?.message ?? '');
-          const retryableShape = /APPLICATION_INPUT_INVALID/u.test(msg) || error?.code === 'APPLICATION_INPUT_INVALID';
+          lastError = /** @type {{ code?: string, message?: string } | null | undefined} */ (error);
+          const msg = String(lastError?.message ?? '');
+          const retryableShape = /APPLICATION_INPUT_INVALID/u.test(msg) || lastError?.code === 'APPLICATION_INPUT_INVALID';
           if (!retryableShape) break;
         }
       }
@@ -165,8 +184,8 @@ export async function exportPageData(workspace, slug, { outPath, attach, signal 
 /**
  * Export all initialized pages in a workspace into `outDir` (0600 files).
  * Never fails the entire workspace export if one page is offline or uninitialized.
- * @param {any} workspace
- * @param {{ outDir?: any, attach?: any, signal?: AbortSignal }} [options]
+ * @param {Workspace} workspace
+ * @param {{ outDir?: string, attach?: (slug: string, options: { signal?: AbortSignal }) => Promise<ExportAttachment>, signal?: AbortSignal }} [options]
  */
 export async function exportWorkspaceData(workspace, { outDir, attach, signal } = {}) {
   const dir = outDir
@@ -175,7 +194,9 @@ export async function exportWorkspaceData(workspace, { outDir, attach, signal } 
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const pages = await workspace.pages();
   const initialized = pages.filter(p => p.initialized);
+  /** @type {Awaited<ReturnType<typeof exportPageData>>[]} */
   const exported = [];
+  /** @type {{ slug: string, pageId: string, code: string, message: string }[]} */
   const failed = [];
   for (const page of initialized) {
     signal?.throwIfAborted();
@@ -185,12 +206,13 @@ export async function exportWorkspaceData(workspace, { outDir, attach, signal } 
         attach,
         signal,
       }));
-    } catch (error) {
+    } catch (thrown) {
+      const error = /** @type {{ code?: string, message?: string } | null | undefined} */ (thrown);
       failed.push({
         slug: page.slug,
         pageId: page.id,
         code: error?.code ?? 'export_failed',
-        message: String(error?.message ?? error).slice(0, 200),
+        message: String(error?.message ?? thrown).slice(0, 200),
       });
     }
   }

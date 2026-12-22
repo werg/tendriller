@@ -39,7 +39,7 @@ export function callPage(runtime, profileId) {
 // A tab that cannot create RTCPeerConnections (a strict NAT/firewall stand-in): Chronolog must fall
 // back to the encrypted relay, and the call must say the peer has no video rather than freeze.
 const BLOCK_RTC = () => {
-  /** @type {any} */ (globalThis).RTCPeerConnection = class { constructor() { throw new Error('CHAOS_RTC_BLOCKED'); } };
+  Object.assign(globalThis, { RTCPeerConnection: class { constructor() { throw new Error('CHAOS_RTC_BLOCKED'); } } });
 };
 
 async function waitLobby(page, timeoutMs = 90_000) {
@@ -229,7 +229,7 @@ export const MEDIA_EXECUTORS = {
     const record = member.ok ? member.value.members.find(item => item.publicKey === key.value) : null;
     const status = await page.evaluate(() => ({ connection: document.getElementById('connection-status')?.textContent ?? null,
       submit: document.getElementById('submit') ? !document.getElementById('submit').disabled : null })).catch(() => null);
-    /** @type {any[]} */
+    /** @type {{ invariant: string, profile: string, slug: string, device: string | null, [detail: string]: unknown }[]} */
     const violations = member.ok && rendered.ok ? [] : [{ invariant: 'viewer-reads', profile: params.profile, slug: params.slug, device: key.value ?? null, admitted: member.ok, rendered: rendered.ok, status }];
     // The invite's role is what the device got: never writer or administrator.
     if (record && (record.writer || record.administrator)) violations.push({ invariant: 'viewer-never-writes', profile: params.profile, slug: params.slug, device: key.value, detail: 'A read-only invite admitted a writer', member: record });
@@ -246,10 +246,10 @@ export const MEDIA_EXECUTORS = {
       const backend = window.tendril?.application?.backend;
       if (!backend) return { error: 'no backend' };
       try {
-        const operation = /** @type {any} */ (await backend.command('putNote', { noteId, text }));
-        const facts = await operation.inspect?.().catch(() => null);
+        const operation = await backend.command('putNote', { noteId, text });
+        const facts = await Promise.resolve(operation.inspect?.()).catch(() => null);
         return { operationId: operation.operationId ?? operation.id ?? null, stored: facts?.stored ?? null, outcome: facts?.materialized?.outcome ?? null };
-      } catch (error) { return { refused: String(error?.code ?? error?.message ?? error).slice(0, 200) }; }
+      } catch (error) { return { refused: String(/** @type {NodeJS.ErrnoException} */ (error)?.code ?? /** @type {Error} */ (error)?.message ?? error).slice(0, 200) }; }
     }, { text, noteId: `viewer-${params.token}` }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
     return { via: 'api', uiSkipped: ui.skipped, ...api, retained: text, saved: Boolean(api.stored), at: Date.now() };
   },
@@ -353,7 +353,7 @@ export async function readCallView(page, { windowMs = 2_500 } = {}) {
       removed: Boolean(window.tendril?.local?.closed) || /This device was removed/.test(document.body?.innerText?.slice(0, 2000) ?? ''),
       rtcPeers: (window.__firstAppRtcPeers ?? []).filter(pc => pc.connectionState === 'connected').length,
       // Chronolog's own link diagnostics: why a peer is on relay (for example `direct_timeout`).
-      links: (() => { try { return (window.tendril?.transport?.status?.()?.connections ?? []).map((/** @type {any} */ item) => `${item.peer?.role ?? '?'}${item.peer?.handle ? '@' + item.peer.handle : ''}:${item.kind}${item.reason ? '/' + item.reason : ''}`); } catch { return null; } })(),
+      links: (() => { try { return (window.tendril?.transport?.status?.()?.connections ?? []).map(item => `${item.peer?.role ?? '?'}${item.peer?.handle ? '@' + item.peer.handle : ''}:${item.via.join('+')}`); } catch { return null; } })(),
       // RTCPeerConnections stuck mid-renegotiation (both sides in have-local-offer is glare that never resolved).
       negotiating: (window.__firstAppRtcPeers ?? []).filter(pc => pc.connectionState === 'connected' && pc.signalingState !== 'stable').map(pc => pc.signalingState),
       tiles,

@@ -7,14 +7,18 @@ const adapter = Uint8Array.from(
   ),
   (c) => c.charCodeAt(0)
 );
+/** @type {() => never} */
 const fail = () => {
   throw Error('Expected scalar Wasm with a fixed one-page env.memory and step(i32,i32,i32).');
 };
+/** @type {(n: number) => number[]} */
 const enc = (n) => (n < 128 ? [n] : [128 | (n & 127), ...enc(n >>> 7)]);
-const str = (s) => [s.length, ...Array.from(s, (c) => c.charCodeAt(0))];
-function reader(data) {
+const str = (/** @type {string} */ s) => [s.length, ...Array.from(s, (c) => c.charCodeAt(0))];
+function reader(/** @type {Uint8Array | readonly number[]} */ input) {
+  const data = /** @type {Uint8Array} */ (input);
   let pos = 0;
   const byte = () => (pos < data.length ? data[pos++] : fail());
+  /** @returns {number} */
   function num() {
     let n = 0;
     for (let i = 0; i < 5; i++) {
@@ -24,7 +28,7 @@ function reader(data) {
     }
     fail();
   }
-  function take(n) {
+  function take(/** @type {number} */ n) {
     if (n > data.length - pos) fail();
     pos += n;
     return data.subarray(pos - n, pos);
@@ -32,9 +36,9 @@ function reader(data) {
   const bytes = () => take(num());
   return { byte, num, bytes, take, left: () => data.length - pos, rest: () => take(data.length - pos) };
 }
-function sections(data) {
+function sections(/** @type {Uint8Array} */ data) {
   const r = reader(data),
-    map = {};
+    map = /** @type {Record<string, Uint8Array>} the header, then each section by id */ ({});
   map.header = r.take(8);
   while (r.left()) {
     const id = r.byte(),
@@ -45,9 +49,14 @@ function sections(data) {
   }
   return map;
 }
+/**
+ * @param {Uint8Array} body
+ * @param {(id: number) => number} index
+ * @param {number} [length]
+ */
 function relocate(body, index, length) {
   const r = reader(body),
-    out = [];
+    out = /** @type {number[]} */ ([]);
   const byte = () => {
     const v = r.byte();
     out.push(v);
@@ -98,17 +107,22 @@ function relocate(body, index, length) {
   }
   return [...enc(out.length), ...out];
 }
+/**
+ * @param {Uint8Array<ArrayBuffer>} module
+ * @param {number} length
+ * @returns {Uint8Array<ArrayBuffer>}
+ */
 export function linkStep(module, length) {
   if (!Number.isInteger(length) || length < 4 || length > 65536 || !WebAssembly.validate(module)) fail();
   const s = sections(module),
     a = sections(adapter);
   const imp = reader(s[2] ?? []);
-  const name = (r) => new TextDecoder().decode(r.bytes());
+  const name = (/** @type {ReturnType<typeof reader>} */ r) => new TextDecoder().decode(r.bytes());
   if (imp.num() !== 1 || name(imp) !== 'env' || name(imp) !== 'memory' || imp.byte() !== 2 || s[5]) fail();
   const flags = imp.num();
   if (flags > 1 || imp.num() !== 1 || (flags === 1 && imp.num() !== 1)) fail();
   const ex = reader(s[7] ?? []);
-  let step;
+  let step = /** @type {number | undefined} */ (undefined);
   for (let i = ex.num(); i > 0; i--) {
     const field = name(ex),
       kind = ex.byte(),
@@ -125,20 +139,20 @@ export function linkStep(module, length) {
     code = reader(s[10]),
     wrap = reader(a[10]);
   if (code.num() !== nf || wrap.num() !== 1) fail();
-  const parts = [s.header];
-  const emit = (id, ...chunks) =>
+  const parts = /** @type {(Uint8Array | number[])[]} */ ([s.header]);
+  const emit = (/** @type {number} */ id, /** @type {(Uint8Array | number[])[]} */ ...chunks) =>
     parts.push([id, ...enc(chunks.reduce((n, c) => n + c.length, 0))], ...chunks);
   emit(1, enc(nt + added), types.rest(), extra.rest());
-  const wasi = (field) => [...str('wasi_snapshot_preview1'), ...str(field), 0, ...enc(nt)];
+  const wasi = (/** @type {string} */ field) => [...str('wasi_snapshot_preview1'), ...str(field), 0, ...enc(nt)];
   emit(2, [2, ...wasi('fd_read'), ...wasi('fd_write')]);
   emit(3, enc(nf + 1), funcs.rest(), enc(nt + 2));
   emit(5, a[5]);
   if (s[6]) emit(6, s[6]);
   emit(7, [2, ...str('memory'), 2, 0, ...str('_start'), 0, ...enc(nf + 2)]);
   if (s[12]) emit(12, s[12]);
-  const bodies = [];
+  const bodies = /** @type {number[][]} */ ([]);
   for (let i = 0; i < nf; i++) bodies.push(relocate(code.bytes(), (id) => id + 2));
-  bodies.push(relocate(wrap.bytes(), (id) => (id === 2 ? step : id), length));
+  bodies.push(relocate(wrap.bytes(), (id) => (id === 2 ? /** @type {number} checked above */ (step) : id), length));
   emit(10, enc(nf + 1), bodies.flat());
   if (s[11]) emit(11, s[11]);
   const result = Uint8Array.from(parts.flatMap((x) => Array.from(x)));

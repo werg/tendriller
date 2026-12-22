@@ -5,11 +5,26 @@
 import { announce, reducedMotion } from './desktop-design.mjs';
 import { desktopShortcuts, registerDesktopKeys, showShortcutHelp } from './desktop-keys.mjs';
 
+/**
+ * The window-manager functions page.mjs passes (see `mountDesktopA11y`).
+ * @typedef {object} WindowManager
+ * @property {() => { id: string, title?: string }[]} list
+ * @property {() => string | null | undefined} focusedId
+ * @property {(id: string) => unknown} focus
+ * @property {(id: string) => unknown} maximize
+ * @property {(id: string) => unknown} minimize
+ * @property {(id: string, side: 'left' | 'right') => unknown} move
+ * @property {(id: string) => unknown} close
+ * @property {() => unknown} fit
+ * @property {() => unknown} openPalette
+ */
+
 /** @param {string} id @returns {PageElement} */
 const $ = id => /** @type {PageElement} */ (document.getElementById(id));
 const SPLIT_MIN = 25, SPLIT_MAX = 75, SPLIT_STEP = 5;
 
 // Windows closed from the keyboard (`refocusWhenGone`): id -> until when focus follows their close
+/** @type {Map<string, number>} */
 const refocusAsked = new Map();
 
 /**
@@ -18,7 +33,7 @@ const refocusAsked = new Map();
  * goes to the window now in front, unless something took it meanwhile. Asked once per close; a
  * close that never happens (the Shared VM refused it) is forgotten after `within` ms.
  */
-export function refocusWhenGone(id, { within = 30_000, now = Date.now() } = {}) {
+export function refocusWhenGone(/** @type {string | number} */ id, { within = 30_000, now = Date.now() } = {}) {
   for (const [asked, until] of refocusAsked) if (until < now) refocusAsked.delete(asked);
   refocusAsked.set(String(id), now + within);
 }
@@ -26,6 +41,8 @@ export function refocusWhenGone(id, { within = 30_000, now = Date.now() } = {}) 
 /**
  * Fade and shrink a closing window, then remove it (at once when motion is reduced): the window
  * manager's one way to take a window away. `doc`, `refocus` and `now` are a test's.
+ * @param {HTMLElement} el
+ * @param {{ doc?: Document, refocus?: () => unknown, now?: number }} [options]
  */
 export function removeWindowAnimated(el, { doc = document, refocus = focusDesktop, now = Date.now() } = {}) {
   const id = el.dataset?.winId;
@@ -43,7 +60,7 @@ export function removeWindowAnimated(el, { doc = document, refocus = focusDeskto
 }
 
 /** A ghost of the window glides into its taskbar button (skipped when motion is reduced). */
-export function animateMinimize(el, tab) {
+export function animateMinimize(/** @type {Element | null | undefined} */ el, /** @type {Element | null | undefined} */ tab) {
   if (reducedMotion() || !el?.isConnected || !tab?.isConnected) return;
   const from = el.getBoundingClientRect(), to = tab.getBoundingClientRect();
   if (!from.width || !to.width) return;
@@ -60,13 +77,13 @@ export function animateMinimize(el, tab) {
 }
 
 /** The split divider between the two panes, as an ARIA separator moved with the arrow keys. */
-export function splitPercent(desktop) {
+export function splitPercent(/** @type {HTMLElement} */ desktop) {
   const value = parseFloat(desktop.style.getPropertyValue('--split-left'));
   return Number.isFinite(value) ? value : 50;
 }
-export const nextSplit = (current, delta) => Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, Math.round((current + delta) / SPLIT_STEP) * SPLIT_STEP));
+export const nextSplit = (/** @type {number} */ current, /** @type {number} */ delta) => Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, Math.round((current + delta) / SPLIT_STEP) * SPLIT_STEP));
 
-function mountSplit(desktop, wm) {
+function mountSplit(/** @type {HTMLElement} */ desktop, /** @type {WindowManager} */ wm) {
   // A focusable separator (index.html) whose value is the left pane's width
   const handle = $('split-resizer');
   if (!handle) return () => {};
@@ -77,12 +94,13 @@ function mountSplit(desktop, wm) {
     handle.setAttribute('aria-valuenow', String(Math.round(value)));
     handle.setAttribute('aria-valuetext', `Left pane ${Math.round(value)}%`);
   };
-  const set = value => {
+  const set = (/** @type {number} */ value) => {
     desktop.style.setProperty('--split-left', `${value}%`);
     paint();
     wm.fit();
   };
   handle.addEventListener('keydown', event => {
+    /** @type {Record<string, number>} */
     const keys = { ArrowLeft: -SPLIT_STEP, ArrowRight: SPLIT_STEP, ArrowDown: -SPLIT_STEP, ArrowUp: SPLIT_STEP };
     if (keys[event.key]) set(nextSplit(splitPercent(desktop), keys[event.key]));
     else if (event.key === 'Home') set(SPLIT_MIN);
@@ -95,13 +113,17 @@ function mountSplit(desktop, wm) {
   const watch = new MutationObserver(paint);
   watch.observe(desktop, { attributes: true, attributeFilter: ['style'] });
   paint();
-  return value => set(nextSplit(splitPercent(desktop), value));
+  return (/** @type {number} */ value) => set(nextSplit(splitPercent(desktop), value));
 }
 
 /**
  * Where an arrow key moves focus in a row (`orientation: 'horizontal'`: tabs, a toolbar) or a
  * column (`'vertical'`: a menu) of `count` items, from index `at` (-1: none focused yet). Wraps at
  * the ends; Home and End jump to them. Null when `key` moves nothing.
+ * @param {string} key
+ * @param {number} at
+ * @param {number} count
+ * @param {{ orientation?: string }} [options]
  */
 export function rovingTarget(key, at, count, { orientation = 'horizontal' } = {}) {
   if (!(count > 0)) return null;
@@ -117,15 +139,16 @@ export function rovingTarget(key, at, count, { orientation = 'horizontal' } = {}
  * The `right` offset (px) of a status-bar popover `width` px wide in a view `viewport` px wide:
  * under its trigger's right edge (`triggerRight`, or the view's edge when the trigger is hidden),
  * moved left no further than keeps the whole popover `margin` inside the view.
+ * @param {{ viewport: number, triggerRight?: number, width: number, margin?: number }} options
  */
 export function popoverRight({ viewport, triggerRight, width, margin = 8 }) {
-  const under = Number.isFinite(triggerRight) && triggerRight > 0 ? viewport - triggerRight - margin : margin;
+  const under = triggerRight !== undefined && Number.isFinite(triggerRight) && triggerRight > 0 ? viewport - triggerRight - margin : margin;
   const most = Math.max(margin, viewport - width - margin);
   return Math.round(Math.max(margin, Math.min(under, most)));
 }
 
 /** The words the session chip shows for its mode (the chip's label span). */
-export const sessionChipLabel = shared => (shared ? 'Shared VM' : 'Private VM');
+export const sessionChipLabel = (/** @type {unknown} */ shared) => (shared ? 'Shared VM' : 'Private VM');
 
 /**
  * The session chip's accessible name. WCAG 2.5.3 (Label in Name): it contains the words the chip
@@ -134,7 +157,7 @@ export const sessionChipLabel = shared => (shared ? 'Shared VM' : 'Private VM');
  * so the name carries "Private VM · Share"; the detail the dot and avatars carry follows: how many
  * are here, and a degraded connection. The avatars' initials are drawn by CSS (they are not words
  * of the label, and a checker that counts hidden decoration would find them missing here).
- * @param {{ shared?: any, online?: number, cap?: any, degraded?: string }} [options]
+ * @param {{ shared?: unknown, online?: number, cap?: number | null, degraded?: string }} [options]
  */
 export function sessionChipName({ shared, online = 1, cap = null, degraded = '' } = {}) {
   const here = `${online}${cap ? ` of ${cap}` : ''} ${online === 1 && !cap ? 'person' : 'people'} here`;
@@ -145,8 +168,8 @@ export function sessionChipName({ shared, online = 1, cap = null, degraded = '' 
 // What a popover focuses when it opens: its first button or link, never a text field (a phone
 // would raise its keyboard over the popover). Its [autofocus] element, if any, comes first.
 const FIRST_FOCUS = '[autofocus], button, [href], select, summary, [role=tab][aria-selected=true], [tabindex="0"]';
-function firstFocusable(root) {
-  return [...root.querySelectorAll(FIRST_FOCUS)].find(node => !node.disabled && node.tabIndex >= 0
+function firstFocusable(/** @type {Element} */ root) {
+  return /** @type {HTMLElement[]} */ ([...root.querySelectorAll(FIRST_FOCUS)]).find(node => !('disabled' in node && node.disabled) && node.tabIndex >= 0
     && !node.closest('[hidden], [inert]') && node.getClientRects().length > 0) ?? null;
 }
 
@@ -157,7 +180,7 @@ function firstFocusable(root) {
  * popover closes with focus inside it. Escape and a click outside close them (native popover).
  */
 export function mountStatusPopovers(doc = document) {
-  for (const pop of doc.querySelectorAll('.sb-pop[popover]:not([popover=manual])')) {
+  for (const pop of /** @type {NodeListOf<HTMLElement>} */ (doc.querySelectorAll('.sb-pop[popover]:not([popover=manual])'))) {
     if (pop.dataset.a11y) continue;
     pop.dataset.a11y = 'on';
     if (!pop.hasAttribute('role')) pop.setAttribute('role', 'dialog');
@@ -166,13 +189,16 @@ export function mountStatusPopovers(doc = document) {
       trigger.setAttribute('aria-haspopup', 'dialog');
       trigger.setAttribute('aria-expanded', 'false');
     }
-    let opener = null, expanded = [];
-    pop.addEventListener('beforetoggle', event => {
+    /** @type {Element | null} */
+    let opener = null;
+    /** @type {Element[]} */
+    let expanded = [];
+    pop.addEventListener('beforetoggle', /** @param {Event & { newState?: string }} event */ event => {
       if (event.newState === 'open') opener = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null;
     });
-    pop.addEventListener('toggle', event => {
+    pop.addEventListener('toggle', /** @param {Event & { newState?: string }} event */ event => {
       const open = event.newState === 'open';
-      if (open) expanded = [...new Set([...triggers(), opener?.matches?.('[aria-haspopup]') ? opener : null].filter(Boolean))];
+      if (open) expanded = [...new Set(opener?.matches?.('[aria-haspopup]') ? [...triggers(), opener] : triggers())];
       for (const trigger of expanded) trigger.setAttribute('aria-expanded', String(open));
       if (open) {
         if (!pop.contains(doc.activeElement)) firstFocusable(pop)?.focus({ preventScroll: true });
@@ -182,8 +208,8 @@ export function mountStatusPopovers(doc = document) {
       // not. Back to the opener, or its status-bar button when the opener has gone (a menu item, say).
       const active = doc.activeElement;
       if (!active || active === doc.body || pop.contains(active)) {
-        const shown = node => node?.isConnected && node.getClientRects().length > 0;
-        [opener, ...triggers()].find(shown)?.focus({ preventScroll: true });
+        const shown = (/** @type {Element | null} */ node) => node?.isConnected && node.getClientRects().length > 0;
+        /** @type {HTMLElement | undefined} */ ([opener, ...triggers()].find(shown))?.focus({ preventScroll: true });
       }
       opener = null;
       expanded = [];
@@ -196,14 +222,14 @@ export function mountStatusPopovers(doc = document) {
  * next tab and focus it. Selecting is the tab's click, so the page's own handler shows its panel;
  * whoever changes aria-selected, the Tab stop follows it.
  */
-export function mountTablist(list, doc = document) {
+export function mountTablist(/** @type {HTMLElement | null} */ list, doc = document) {
   if (!list || list.dataset.keys) return;
   list.dataset.keys = 'on';
-  const tabs = () => [...list.querySelectorAll('[role=tab]')].filter(tab => !tab.hidden && !tab.disabled);
+  const tabs = () => /** @type {HTMLButtonElement[]} */ ([...list.querySelectorAll('[role=tab]')]).filter(tab => !tab.hidden && !tab.disabled);
   const sync = () => { for (const tab of tabs()) tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1; };
   list.addEventListener('keydown', event => {
     const all = tabs();
-    const to = rovingTarget(event.key, all.indexOf(doc.activeElement), all.length, { orientation: list.getAttribute('aria-orientation') ?? 'horizontal' });
+    const to = rovingTarget(event.key, all.indexOf(/** @type {HTMLButtonElement} */ (doc.activeElement)), all.length, { orientation: list.getAttribute('aria-orientation') ?? 'horizontal' });
     if (to === null) return;
     event.preventDefault();
     all[to].click();
@@ -218,19 +244,20 @@ export function mountTablist(list, doc = document) {
  * between items, focus leaving the menu closes it, and when it closes with focus inside or lost,
  * focus returns to where it was before the menu took it.
  */
-export function mountMenuKeys(menu, doc = document) {
+export function mountMenuKeys(/** @type {HTMLElement | null} */ menu, doc = document) {
   if (!menu || menu.dataset.keys) return;
   menu.dataset.keys = 'on';
+  /** @type {HTMLElement | null} */
   let before = null;
   menu.addEventListener('focusin', event => {
-    if (event.relatedTarget && !menu.contains(event.relatedTarget)) before = event.relatedTarget;
+    if (event.relatedTarget && !menu.contains(/** @type {Node} */ (event.relatedTarget))) before = /** @type {HTMLElement} */ (event.relatedTarget);
   });
   menu.addEventListener('focusout', event => {
-    if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.hidden = true;
+    if (event.relatedTarget && !menu.contains(/** @type {Node} */ (event.relatedTarget))) menu.hidden = true;
   });
   menu.addEventListener('keydown', event => {
-    const items = [...menu.querySelectorAll('[role^=menuitem]')].filter(item => !item.hidden && !item.disabled);
-    const to = rovingTarget(event.key, items.indexOf(doc.activeElement), items.length, { orientation: 'vertical' });
+    const items = /** @type {HTMLButtonElement[]} */ ([...menu.querySelectorAll('[role^=menuitem]')]).filter(item => !item.hidden && !item.disabled);
+    const to = rovingTarget(event.key, items.indexOf(/** @type {HTMLButtonElement} */ (doc.activeElement)), items.length, { orientation: 'vertical' });
     if (to === null) return;
     event.preventDefault();
     items[to].focus();
@@ -278,11 +305,12 @@ function mountSkipLinks() {
   }
 }
 
+/** @type {WindowManager | null} */
 let wmRef = null;
 function focusDesktop() {
   const id = wmRef?.focusedId();
-  if (id) wmRef.focus(id);
-  else document.querySelector('#empty-hint button:not([hidden])')?.focus();
+  if (id) /** @type {WindowManager} it named the window */ (wmRef).focus(id);
+  else /** @type {HTMLElement | null} */ (document.querySelector('#empty-hint button:not([hidden])'))?.focus();
 }
 /** Focus the taskbar: its current window's button, else its first shown button, else Apps. */
 export function focusTaskbar(doc = document) {
@@ -319,6 +347,7 @@ function mountPaletteModal() {
 // The Welcome guide sits outside the window manager. Its shortcut opens it with focus inside, and
 // however it closes (the shortcut, Escape, its own buttons), focus that would fall to <body> goes
 // back to where it was before, or to the Welcome button in the taskbar.
+/** @type {Element | null} */
 let beforeWelcome = null;
 export function toggleWelcome(doc = document) {
   const welcome = doc.getElementById('welcome'), tour = doc.getElementById('open-tour');
@@ -339,7 +368,7 @@ export function welcomeClosed(doc = document) {
   beforeWelcome = null;
   const active = doc.activeElement;
   if (active && active !== doc.body && !welcome.contains(active)) return;
-  back?.focus?.();
+  /** @type {HTMLElement | null} */ (back)?.focus?.();
 }
 function mountWelcomeFocus() {
   const welcome = $('welcome');
@@ -352,6 +381,7 @@ function mountWelcomeFocus() {
  *   list() → [{ id, title }] in taskbar order · focusedId() · focus(id) moves focus into the window
  *   maximize(id) · minimize(id) · move(id, 'left'|'right') → false when there is one pane
  *   close(id) → false when not allowed · fit() · openPalette()
+ * @param {WindowManager} wm
  */
 export function mountDesktopA11y(wm) {
   wmRef = wm;
@@ -365,12 +395,12 @@ export function mountDesktopA11y(wm) {
   mountStatusPopovers();
   mountTablist(document.querySelector('#settings-pop [role=tablist]'));
   mountMenuKeys($('desk-context-menu'));
-  const withFocused = fn => () => {
+  const withFocused = (/** @type {(id: string) => unknown} */ fn) => () => {
     const id = wm.focusedId();
     if (!id) { announce('No window is open'); return; }
     fn(id);
   };
-  const cycle = step => () => {
+  const cycle = (/** @type {number} */ step) => () => {
     const list = wm.list();
     if (!list.length) { announce('No window is open'); return; }
     const at = list.findIndex(w => w.id === wm.focusedId());
@@ -378,6 +408,7 @@ export function mountDesktopA11y(wm) {
     wm.focus(next.id);
     announce(`${next.title}, window ${list.indexOf(next) + 1} of ${list.length}`);
   };
+  /** @type {Record<string, () => unknown>} */
   const actions = {
     palette: () => wm.openPalette(),
     apps: () => $('dock-toggle')?.click(),
@@ -402,11 +433,11 @@ export function mountDesktopA11y(wm) {
     }),
   };
   // Alt+N is the Nth window button in the taskbar (a running pinned app counts where its pin is)
-  const taskbarWindow = n => {
+  const taskbarWindow = (/** @type {number} */ n) => {
     const ids = [...document.querySelectorAll('#window-tabs .wtab[data-tab-win-id]')]
-      .map(tab => tab.dataset.tabWinId).filter(id => id !== 'welcome');
+      .map(tab => /** @type {HTMLElement} */ (tab).dataset.tabWinId).filter(id => id !== 'welcome');
     const known = new Set(wm.list().map(win => win.id));
-    return ids.length ? (known.has(ids[n - 1]) ? ids[n - 1] : null) : wm.list()[n - 1]?.id ?? null;
+    return ids.length ? (known.has(/** @type {string} */ (ids[n - 1])) ? ids[n - 1] : null) : wm.list()[n - 1]?.id ?? null;
   };
   for (let n = 1; n <= 9; n++) actions[`window-${n}`] = () => { const id = taskbarWindow(n); if (id) wm.focus(id); };
   return registerDesktopKeys(keys, actions);

@@ -4,6 +4,13 @@ import { editorGrid, isNanoEditor } from '../../../dist/kit/templates/desktop/in
 
 // Keep a parsed copy of guest output. Only the real terminal receives
 // provisional edits. Never feed native responses back into the guest.
+/**
+ * @param {string} appName
+ * @param {{ write(data: string): unknown }} out
+ * @param {() => { cols: number, rows: number }} size
+ * @param {(data: string) => unknown} send
+ * @param {(action: string, name?: string) => boolean} [transact]
+ */
 export async function nativeGrid(appName, out, size, send, transact) {
   if (!isNanoEditor(appName)) return null;
   const {default:{Terminal}}=await import('@xterm/headless');
@@ -12,7 +19,7 @@ export async function nativeGrid(appName, out, size, send, transact) {
   // The prompt occupies Nano's status row. Preserve the editing cursor
   // and restore the guest row before applying any further screen deltas.
   let message='', visible=false;
-  function status(text) {
+  function status(/** @type {string} */ text) {
     out.write('\x1b7\x1b['+(term.rows-2)+';1H\x1b[0m\x1b[2K'+text.slice(0,term.cols-1)+'\x1b8');
   }
   function hide() {
@@ -28,21 +35,21 @@ export async function nativeGrid(appName, out, size, send, transact) {
   }
   let closing = '';
   const exit=nanoExitController(term,send,{
-    transact(action,name) {
+    transact(/** @type {string} */ action, /** @type {string=} */ name) {
       if (!transact?.(action,name)) return false;
       closing = action === 'save' ? 'Saving and closing…' : 'Closing…';
       return true;
     },
-    afterFrame:callback=>callback(),
+    afterFrame:(/** @type {() => void} */ callback)=>callback(),
     hide(){ hide(); message=''; },
-    show(text,...choices) {
+    show(/** @type {string} */ text, /** @type {[key: string, label: string][]} */ ...choices) {
       message=[text,...choices.filter(([key])=>key!=='edit').map(([,label])=>label)].join('  ');
       show();
     },
   });
   let offset=0, painted=false, insertOnly=true;
   return {
-    input(data) {
+    input(/** @type {string} */ data) {
       const handled = exit.input(data);
       if (closing) { message = closing; show(); }
       return handled;
@@ -50,16 +57,16 @@ export async function nativeGrid(appName, out, size, send, transact) {
     get choosing(){return exit.active;},
     reset:exit.reset,
     get painted() { return painted; },
-    async frame(bytes,reset) {
+    async frame(/** @type {string | Uint8Array | undefined} */ bytes, /** @type {boolean=} */ reset) {
       if (reset) term.reset();
       const {cols,rows}=size();
       if (term.cols!==cols || term.rows!==rows) term.resize(cols,rows);
       if (bytes) await new Promise((/** @type {(value?: unknown) => void} */ resolve)=>term.write(bytes,()=>resolve()));
     },
     rendered() { exit.rendered(); show(); },
-    predict(data) {
+    predict(/** @type {string} */ data) {
       if (!editorGrid(appName,term)) return false;
-      const edit=predictTerminalInput(predictor,term,data,{offset});
+      const edit=/** @type {{ displayBytes: string, delta: number } | null} without `getLineTty` the answer is a cursor edit */ (predictTerminalInput(predictor,term,data,{offset}));
       if (!edit) return false;
       if (!painted) {
         const buf=term.buffer.active;

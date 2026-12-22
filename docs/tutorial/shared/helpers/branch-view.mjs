@@ -1,12 +1,25 @@
 // Helpers for reading the active published branch (`window.tendril.identity.branch`)
 // and optionally mounting a lightweight branch switcher for multi-branch pages.
 
-/** Returns the active published branch metadata injected by the host, or `null`. */
+/** The page session, when the page has one. @typedef {{ identity?: { publicKey?: string | Uint8Array | null } | null, extensions?: { call: (method: string, args?: readonly unknown[]) => Promise<unknown> } | null }} BranchSession */
+/** A published encrypted release, as `privatePub.list` states it. @typedef {{ entry?: string, css?: string[], params?: Record<string, unknown>, buildAttestation?: unknown }} ReleaseRecord */
+/** What `privatePub.open` answers. @typedef {{ files?: readonly { path: string, bytes: Uint8Array | ArrayLike<number>, type?: string }[], entry?: string, css?: string[], params?: Record<string, unknown> }} OpenedRelease */
+/** @typedef {{ branch: string, created: boolean, routed: boolean, routeKey: string | null, encrypted: boolean, url: string }} PersonalBranch */
+
+/**
+ * Returns the active published branch metadata injected by the host, or `null`.
+ * @param {Window['tendril'] | null} [runtime]
+ */
 export function sessionBranch(runtime = typeof window !== 'undefined' ? window.tendril : null) {
   return runtime?.identity?.branch ?? null;
 }
 
-/** Build the canonical URL for a published branch (`P~<branch>/`, or `P` for default when `explicit` is false). */
+/**
+ * Build the canonical URL for a published branch (`P~<branch>/`, or `P` for default when `explicit` is false).
+ * @param {string} branchId
+ * @param {{ runtime?: Window['tendril'] | null, explicit?: boolean }} [options]
+ * @returns {string}
+ */
 export function branchUrl(branchId, { runtime = typeof window !== 'undefined' ? window.tendril : null, explicit = true } = {}) {
   const base = runtime?.identity?.base ?? (typeof location !== 'undefined' ? new URL('/', location.href).href : '/');
   const info = sessionBranch(runtime);
@@ -14,7 +27,7 @@ export function branchUrl(branchId, { runtime = typeof window !== 'undefined' ? 
   return new URL(`~${encodeURIComponent(branchId)}/`, base).href;
 }
 
-/** Derive a stable personal branch slug (`u-<id>`) for a participant's accountId or public key. */
+/** Derive a stable personal branch slug (`u-<id>`) for a participant's accountId or public key. @param {unknown} identity @returns {string} */
 export function personalBranchName(identity) {
   const raw = String(identity ?? '').trim().toLowerCase();
   if (!raw) return 'u-personal';
@@ -27,6 +40,9 @@ export function personalBranchName(identity) {
  * Provision (or return) a participant's personal UI branch (`u-<account>`) forked from `baseBranch`
  * over the EXACT same live Chronolog database, and register their per-account/per-key route so
  * their custom UI syncs across all their devices without affecting teammates.
+ * @param {BranchSession | null | undefined} session
+ * @param {{ baseBranch?: string, accountId?: string | null, publicKey?: string | null, group?: string, runtime?: Window['tendril'] | null }} [options]
+ * @returns {Promise<PersonalBranch>}
  */
 export async function ensurePersonalBranch(session, {
   baseBranch = 'main',
@@ -35,19 +51,22 @@ export async function ensurePersonalBranch(session, {
   group = 'default',
   runtime = typeof window !== 'undefined' ? window.tendril : null,
 } = {}) {
-  const selfKey = publicKey ?? session?.identity?.publicKey ?? null;
+  // A log session states its key as bytes: the branch and route names take it in hex
+  const held = session?.identity?.publicKey;
+  const selfKey = publicKey ?? (held instanceof Uint8Array ? Array.from(held, byte => byte.toString(16).padStart(2, '0')).join('') : held) ?? null;
   const branch = personalBranchName(accountId || selfKey);
   const routeKey = accountId ? `account:${accountId}` : (selfKey ? `pk:${selfKey}` : null);
   let created = false;
   let routed = false;
 
   if (typeof session?.extensions?.call === 'function') {
-    const listed = await session.extensions.call('privatePub.list', []).catch(() => null);
+    const listed = /** @type {{ publicationsByGroup?: Record<string, { branches?: Record<string, { current?: ReleaseRecord } | undefined> } | undefined> } | null} */ (
+      await session.extensions.call('privatePub.list', []).catch(() => null));
     const branches = listed?.publicationsByGroup?.[group]?.branches ?? null;
     if (branches) {
       if (!branches[branch]?.current && branches[baseBranch]?.current) {
         const baseRec = branches[baseBranch].current;
-        const opened = await session.extensions.call('privatePub.open', [{ release: baseRec }]);
+        const opened = /** @type {OpenedRelease} */ (await session.extensions.call('privatePub.open', [{ release: baseRec }]));
         const files = (opened.files ?? []).map(f => ({
           path: f.path,
           bytes: f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(f.bytes),
@@ -94,6 +113,9 @@ export async function ensurePersonalBranch(session, {
  * Mounts an accessible branch switcher inside `container`.
  * Hidden by default when only one branch is readable (`onlyIfMultiple: true`), unless
  * `allowPersonalFork: true` is enabled.
+ * @param {Element | null | undefined} container
+ * @param {{ runtime?: Window['tendril'] | null, session?: BranchSession | null, label?: string, onlyIfMultiple?: boolean, allowPersonalFork?: boolean, onCompare?: ((branch: string) => unknown) | null, className?: string }} [options]
+ * @returns {{ unmount: () => void }}
  */
 export function mountBranchSwitcher(container, {
   runtime = typeof window !== 'undefined' ? window.tendril : null,
@@ -109,9 +131,10 @@ export function mountBranchSwitcher(container, {
   const privBranches = Array.isArray(priv?.available) ? priv.available : [];
   if (!container || (!info && privBranches.length === 0 && !allowPersonalFork)) return { unmount() {} };
   const pubReadable = info ? (Array.isArray(info.readable) ? info.readable : [info.id]) : [];
+  /** @type {{ kind: 'public' | 'private', name: string }[]} */
   const entries = [
-    ...pubReadable.map(name => ({ kind: 'public', name })),
-    ...privBranches.filter(b => !pubReadable.includes(b.branch)).map(b => ({ kind: 'private', name: b.branch })),
+    ...pubReadable.map(name => ({ kind: /** @type {const} */ ('public'), name })),
+    ...privBranches.filter(b => !pubReadable.includes(b.branch)).map(b => ({ kind: /** @type {const} */ ('private'), name: b.branch })),
   ];
   if (onlyIfMultiple && !allowPersonalFork && entries.length <= 1) return { unmount() {} };
 
@@ -134,12 +157,13 @@ export function mountBranchSwitcher(container, {
   for (const entry of entries) {
     const opt = document.createElement('option');
     opt.value = `${entry.kind}:${entry.name}`;
+    /** @type {string[]} */
     const tags = [];
     if (entry.kind === 'public' && info && entry.name === info.defaultBranch) tags.push('default');
     if (entry.kind === 'public' && info && entry.name === info.id && info.isPersonal) tags.push('personal');
     if (entry.kind === 'private') tags.push('confidential');
     opt.textContent = tags.length ? `${entry.name} (${tags.join(', ')})` : entry.name;
-    opt.selected = activePrivate ? (entry.kind === 'private' && entry.name === activePrivate) : (entry.kind === 'public' && info && entry.name === info.id);
+    opt.selected = activePrivate ? (entry.kind === 'private' && entry.name === activePrivate) : (entry.kind === 'public' && !!info && entry.name === info.id);
     select.appendChild(opt);
   }
   select.addEventListener('change', () => {

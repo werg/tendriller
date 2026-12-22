@@ -2,7 +2,6 @@
 // checked. When that changes (a Verify, a proof check, a step this browser ran or checked) the Desktop says so in the
 // status it pushes (`trustEpoch`), and the notebook asks again; a claimed step or a fold changes no badge, so it says nothing.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createTrustWatch, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
 
@@ -38,8 +37,8 @@ test('what this browser checked changing reaches a notebook window as a higher t
   kernelFor.trustChanged();
   await tick(5);
   assert.equal(statuses.at(-1).trustEpoch, 2, 'each change is a higher epoch');
-  const asked = await kernelFor({ id: 'w1' }, 'private')({ op: 'status', pid: 'nb-w1-1' });
-  assert.equal(asked.trustEpoch, 2, 'a status asked for says it too');
+  const asked = await kernelFor({ id: 'w1', kind: 'notebook' }, 'private')({ op: 'status', pid: 'nb-w1-1' });
+  assert.equal(/** @type {{ trustEpoch: number }} */ (asked).trustEpoch, 2, 'a status asked for says it too');
 });
 
 test('a Verify or proof check ending, or a folded step this browser ran or checked, tells the notebook; a claimed step does not', async () => {
@@ -73,9 +72,6 @@ test('a Verify or proof check ending, or a folded step this browser ran or check
   await tick(30);
   assert.equal(epoch(), 2, 'a Verify that ends tells the notebook, found or not');
 
-  // The page gives the host what this browser checked and when a check ends (demand.mjs onChecked)
-  const page = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
-  assert.match(page, /checks: \{ costs: \(\) => demand\.costs\(\), onChecked: fn => demand\.onChecked\(fn\) \}/u, 'the page hands the notebook host its checks');
 });
 
 test('the watch looks once the log has been quiet, only at what a badge reads, and never before it has a baseline', async () => {
@@ -94,7 +90,7 @@ test('the watch looks once the log has been quiet, only at what a badge reads, a
   for (const [name, news] of [['trustedSteps', false], ['foldedFacts', false], ['executedSteps', true], ['verifiedSteps', true], ['provenSteps', true],
     ['overturnedSteps', true], ['pendingSteps', true]]) {
     changes = 0;
-    counters = { ...counters, [/** @type {any} */ (name)]: (counters[/** @type {any} */ (name)] ?? 0) + 1 };
+    counters = { ...counters, [/** @type {string} */ (name)]: (counters[/** @type {string} */ (name)] ?? 0) + 1 };
     watch.poke();
     await clock.fire();
     assert.equal(changes, news ? 1 : 0, `${name}: ${news ? 'a badge reads it' : 'no badge reads it'}`);

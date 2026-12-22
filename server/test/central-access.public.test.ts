@@ -17,7 +17,6 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { deliverCentralKeys, onlyWithdrewImportedGrants } from '../src/central-access';
 import { runPageAnchorDuty } from '../src/log-service';
 import { create, inDO, req, type Handle } from './helpers';
-// @ts-expect-error: a plain JS session module (no declarations)
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
 

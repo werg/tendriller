@@ -24,7 +24,7 @@ const PROCESS_MANIFESTS = Object.freeze(
   ),
 );
 
-function normalizeGuiEntry(entry) {
+function normalizeGuiEntry(/** @type {import('./gui-catalog.mjs').CatalogApp} */ entry) {
   const isSim = entry.runtime === 'fixed';
   const isPuzzle = entry.runtime === 'puzzle';
   const isNotebook = Boolean(entry.kernel) || entry.id === 'notebook';
@@ -68,7 +68,7 @@ export const INLINE_APP_IDS = new Set(
 );
 
 /** Look up the declarative manifest for any Desktop app or interactive process name. */
-export function appManifestOf(appName) {
+export function appManifestOf(/** @type {unknown} */ appName) {
   if (typeof appName !== 'string' || !appName) return null;
   const direct = MANIFEST_MAP.get(appName);
   if (direct) return direct;
@@ -78,7 +78,7 @@ export function appManifestOf(appName) {
 }
 
 /** Resolve the interactive TUI/REPL capability profile for a terminal or process window. */
-export function processManifestOf(appName, { isJob = false } = {}) {
+export function processManifestOf(/** @type {string | null | undefined} */ appName, { isJob = false } = {}) {
   const known = appManifestOf(appName);
   if (known && known.runtime === 'process') {
     const isNano = Boolean(isJob && known.stagedEditor);

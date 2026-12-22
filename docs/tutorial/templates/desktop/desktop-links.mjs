@@ -22,21 +22,31 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/u;
 const TILES = /^fifteen=((?:[1-9]|1[0-5])(?:\.(?:[1-9]|1[0-5])){0,46})$/u;
 
 /** The tile numbers of a `fifteen=<tiles>` route segment (1 to 47 slides), or null. */
-export function fifteenMoves(segment) {
+export function fifteenMoves(/** @type {unknown} */ segment) {
   const match = TILES.exec(String(segment ?? ''));
   return match ? match[1].split('.').map(Number) : null;
 }
 
 /**
+ * What a URL asks the Desktop to open.
+ * @typedef {{ kind: 'window' | 'app' | 'scene', id: string }
+ *   | { kind: 'replay', app: string, moves: readonly number[] }
+ *   | { kind: 'welcome', anchor: string }
+ *   | { kind: 'demo' }} DesktopLink
+ */
+
+/**
  * The link a URL carries: `route` is the parsed hash (`parseRouteHash(hash, { defaultPath: '/' })`)
  * and `search` the query string. The hash wins over `?demo=`, except that `?demo=replay` takes
  * its moves from the hash. Returns null when the URL is a plain visit.
+ * @param {{ route?: { reserved?: unknown, segments?: readonly string[] } | null, search?: string }} [url]
+ * @returns {Readonly<DesktopLink> | null}
  */
 export function desktopLink({ route = null, search = '' } = {}) {
   const segments = route && !route.reserved && Array.isArray(route.segments) ? route.segments : [];
   const demo = new URLSearchParams(search).get('demo');
   if (segments.length === 2 && ['window', 'app', 'scene'].includes(segments[0]) && ID.test(segments[1])) {
-    return Object.freeze({ kind: segments[0], id: segments[1] });
+    return Object.freeze({ kind: /** @type {'window' | 'app' | 'scene'} */ (segments[0]), id: segments[1] });
   }
   if (segments.length === 1) {
     const moves = fifteenMoves(segments[0]);
@@ -50,7 +60,7 @@ export function desktopLink({ route = null, search = '' } = {}) {
 }
 
 /** The route path of a link, for `formatRouteHash(path, { branch, defaultPath: '/' })`. */
-export function desktopLinkPath(link) {
+export function desktopLinkPath(/** @type {DesktopLink | { kind: 'replay', moves: readonly number[] }} */ link) {
   switch (link?.kind) {
     case 'window': case 'app': case 'scene':
       if (!ID.test(link.id ?? '')) throw new TypeError(`A ${link.kind} link needs a plain id`);
@@ -74,8 +84,8 @@ export function desktopLinkPath(link) {
  * it: `now` (runs in this browser alone, like a replay), `workspace` (needs the shared workspace:
  * windows, scenes and apps open in the visitor's default scope) or null.
  */
-export function arrivalPlan(link, { seen = false } = {}) {
+export function arrivalPlan(/** @type {DesktopLink | { kind: string } | null} */ link, { seen = false } = {}) {
   if (!link) return { welcome: seen ? null : 'overview', when: null };
-  if (link.kind === 'welcome') return { welcome: link.anchor, when: null };
+  if (link.kind === 'welcome') return { welcome: /** @type {{ anchor: string }} */ (link).anchor, when: null };
   return { welcome: null, when: link.kind === 'replay' ? 'now' : 'workspace' };
 }

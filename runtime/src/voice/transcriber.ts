@@ -1,46 +1,8 @@
 import type { RuntimeApi } from "../../../contract/index.mjs";
 import { loadSpeechResources, SPEECH_LANGUAGES } from "./resources";
 import { getSharedSpeechWorker, type SharedSpeechWorker } from "./shared-worker";
-
-export interface StreamTranscriptSegment {
-  readonly utteranceId: string;
-  readonly text: string;
-  readonly startedAtMs: number;
-  readonly endedAtMs: number;
-  readonly language: string;
-  readonly droppedSegments: number;
-}
-
-export interface StreamTranscriberStatus {
-  readonly state: "idle" | "loading" | "active" | "paused" | "error" | "disposed";
-  readonly message: string;
-  readonly droppedSegments: number;
-}
-
-export interface StreamTranscriberOptions {
-  readonly stream: MediaStream;
-  readonly language?: string;
-  readonly maxSegmentMs?: number;
-  readonly silenceMs?: number;
-  readonly maxQueuedSegments?: number;
-  /** Keep transcribing while tab is backgrounded during an active call (default: false = keep running). */
-  readonly stopOnHidden?: boolean;
-  /** Optional custom transcription function (useful for tests or alternate local engines). */
-  readonly transcribe?: (input: { samples: Float32Array; language: string; signal: AbortSignal }) => Promise<string>;
-  readonly onSegment: (segment: StreamTranscriptSegment) => void;
-  readonly onLevel?: (level: number) => void;
-  readonly onStatus?: (status: StreamTranscriberStatus) => void;
-}
-
-export interface StreamTranscriber {
-  readonly status: StreamTranscriberStatus;
-  start(): Promise<void>;
-  pause(): void;
-  resume(): void;
-  flush(): void;
-  setLanguage(tag: string): void;
-  dispose(): void;
-}
+import type { StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "../../../contract/voice.mjs";
+export type { StreamTranscriptSegment, StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "../../../contract/voice.mjs";
 
 interface QueuedSegment {
   readonly samples: Float32Array;

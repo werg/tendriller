@@ -8,6 +8,31 @@ import { diffSurface, observePaths } from '@tendriller/kit/helpers/interaction';
 import { resolveDesktopDomain } from './domain-id.mjs';
 import { keyLabel } from './desktop-keys.mjs';
 
+/** @typedef {ReturnType<typeof observePaths>} ObservedPaths */
+/** @typedef {{ phase: string, changes: { key: unknown, label: string }[] }} Comparison */
+/** The revision a write or removal assumes. @typedef {{ expectedVersion?: number, expectedPageRoot?: string | null, expectedOpId?: string | null }} FileRevision */
+/** What a write answers: `local` from this device's private drive. @typedef {{ local?: boolean, version?: number, opId?: string | null, pageRoot?: string | null }} Written */
+/** @typedef {{ version?: number, opId?: string | null, pageRoot?: string | null, size?: number, mediaType?: string }} FileStat */
+/**
+ * @typedef {object} ExplorerFile
+ * @property {() => Promise<FileStat | null | undefined>} stat
+ * @property {() => Promise<FileRevision & { text?: string | null }>} readSnapshot
+ * @property {(text: string, options: FileRevision & { mediaType?: string }) => Promise<Written>} writeText
+ * @property {(revision: FileRevision) => Promise<unknown>} remove
+ */
+/**
+ * The part of the OS bridge the explorer uses: the shared drive's, or `privateExplorerOs`.
+ * @typedef {object} ExplorerOs
+ * @property {string} [vfsTopic]
+ * @property {(path: string) => ExplorerFile} file
+ * @property {(dir: string) => { mkdir(): Promise<unknown>, walk(depth: number): Promise<TreeEntry[]> }} tree
+ * @property {(file: File, path: string) => Promise<unknown>} importFile
+ * @property {(path: string) => Promise<string | null>} blobUrl
+ */
+/** @typedef {Pick<import('./page.mjs').DesktopSession, 'applicationId' | 'query'> & Partial<Pick<import('./page.mjs').DesktopSession, 'readView' | 'submit' | 'content' | 'operations' | 'session'>>} ExplorerSession */
+/** @typedef {{ name?: string, path: string, kind?: string, size?: number, hash?: unknown }} TreeEntry */
+
+/** @type {Promise<typeof import('@tendriller/core/source')> | null} */
 let sourceRepoModulePromise = null;
 const loadSourceRepo = () => (sourceRepoModulePromise ??= import('@tendriller/core/source').catch(error => {
   sourceRepoModulePromise = null;
@@ -16,6 +41,7 @@ const loadSourceRepo = () => (sourceRepoModulePromise ??= import('@tendriller/co
 
 // Lazy-load CodeMirror 6 (~620 KiB) only when a visitor opens a text file to edit,
 // keeping the File Explorer directory tree instant (< 200 ms) on first open.
+/** @type {Promise<typeof import('@tendriller/kit/helpers/code-editor')> | null} */
 let codeEditorModulePromise = null;
 const loadCodeEditor = () => (codeEditorModulePromise ??= import('@tendriller/kit/helpers/code-editor').catch(error => {
   codeEditorModulePromise = null;
@@ -23,9 +49,12 @@ const loadCodeEditor = () => (codeEditorModulePromise ??= import('@tendriller/ki
 }));
 
 /** A read-only comparison. Keep the last meaningful change through duplicate refreshes. */
-export function workspaceComparison(before, after, previous = null) {
+export function workspaceComparison(/** @type {Parameters<typeof diffSurface>[0] | null | undefined} */ before, /** @type {Parameters<typeof diffSurface>[1]} */ after, /** @type {Comparison | null} */ previous = null) {
   if (!before) return { phase: 'baseline', changes: [] };
-  const { changes, schema } = diffSurface(before, after);
+  const diff = diffSurface(before, after);
+  // Two path surfaces differ by entry
+  const changes = /** @type {Extract<typeof diff.changes[number], { key: unknown }>[]} */ (diff.changes);
+  const { schema } = diff;
   if (schema) return { phase: 'schema', changes: [] };
   if (!changes.length) return previous ?? { phase: 'baseline', changes: [] };
   return { phase: 'changes', changes: changes.map(({ key, before, after }) => ({
@@ -33,7 +62,7 @@ export function workspaceComparison(before, after, previous = null) {
   })) };
 }
 
-function makeSurfaceOverview(kind) {
+function makeSurfaceOverview(/** @type {string} */ kind) {
   const root = document.createElement('div');
   root.dataset.surface = kind;
   const status = document.createElement('span');
@@ -46,16 +75,16 @@ function makeSurfaceOverview(kind) {
   details.append(summary, list);
   root.append(status, details);
   details.hidden = true;
-  return { root, render(comparison, message) {
+  return { root, render(/** @type {Comparison | null | undefined} */ comparison, /** @type {string} */ message) {
     const changes = comparison?.changes ?? [];
     details.hidden = changes.length === 0;
     if (changes.length) {
-      const count = label => changes.filter(change => change.label === label).length;
+      const count = (/** @type {string} */ label) => changes.filter(change => change.label === label).length;
       status.textContent = `${count('Added')} added · ${count('Changed')} changed · ${count('Removed')} removed`;
     } else status.textContent = message;
     list.replaceChildren(...changes.slice(0, 20).map(({ label, key }) => {
       const row = document.createElement('li');
-      const description = Array.isArray(key) ? JSON.stringify(key) : key;
+      const description = Array.isArray(key) ? JSON.stringify(key) : String(key);
       row.textContent = `${label} ${description.length > 200 ? description.slice(0, 200) + '…' : description}`;
       return row;
     }));
@@ -63,14 +92,14 @@ function makeSurfaceOverview(kind) {
   } };
 }
 
-function formatBytes(n) {
+function formatBytes(/** @type {unknown} */ n) {
   const num = Number(n ?? 0);
   if (!Number.isFinite(num) || num < 1024) return `${Math.max(0, Math.round(num))} B`;
   if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KiB`;
   return `${(num / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-function fileBadge(name, kind) {
+function fileBadge(/** @type {unknown} */ name, /** @type {string | undefined} */ kind) {
   if (kind === 'dir') return { label: 'DIR', tone: 'dir' };
   const ext = String(name).split('.').pop()?.toLowerCase() ?? '';
   if (['tsx', 'ts'].includes(ext)) return { label: ext.toUpperCase(), tone: 'code' };
@@ -84,16 +113,17 @@ function fileBadge(name, kind) {
   return { label: 'TXT', tone: 'doc' };
 }
 
-function isImagePath(path) {
+function isImagePath(/** @type {string} */ path) {
   return /\.(png|jpe?g|gif|webp|svg)$/iu.test(path);
 }
 
-function isBinaryPath(path) {
+function isBinaryPath(/** @type {string} */ path) {
   return /\.(png|jpe?g|gif|webp|wasm|pdf|zip|gz|tar|ico|mp3|mp4|woff2?)$/iu.test(path);
 }
 
-function mediaTypeFor(path) {
+function mediaTypeFor(/** @type {string} */ path) {
   const ext = String(path).split('.').pop()?.toLowerCase() ?? '';
+  /** @type {Record<string, string>} */
   const map = {
     md: 'text/markdown', txt: 'text/plain', tsx: 'text/tsx', ts: 'text/typescript',
     js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
@@ -103,16 +133,18 @@ function mediaTypeFor(path) {
 }
 
 /** Read the visible workspace tree at one cut, including content versions for same-size edits. */
-export async function readWorkspaceTree(session, topic = 'vfs') {
+export async function readWorkspaceTree(/** @type {Pick<ExplorerSession, 'applicationId' | 'query' | 'readView'>} */ session, topic = 'vfs') {
+  /** @typedef {{ entries?: { path: string, kind: string, size?: number, pageRoot?: string | null, ref?: string | null }[], treeRoot?: string | null }} VfsListing */
+  /** @type {VfsListing | null | undefined} */
   let tree;
   if (typeof session.query === 'function') {
     // Direct worker query hydrates cold prolly pages into the live engine cache without
     // copying a captured domain snapshot across readView.open / readView.release.
-    tree = await session.query(topic, { query: 'tree', arguments: {} });
+    tree = /** @type {VfsListing} */ (await session.query(topic, { query: 'tree', arguments: {} }));
   } else {
-    const view = await session.readView();
+    const view = await /** @type {NonNullable<typeof session.readView>} a session without query has views */ (session.readView)();
     try {
-      tree = await view.query(topic, { query: 'tree', arguments: {} });
+      tree = /** @type {VfsListing} */ (await view.query(topic, { query: 'tree', arguments: {} }));
     } finally { view.release?.(); }
   }
   if (!Array.isArray(tree?.entries) || (tree.entries.length && !tree.treeRoot) ||
@@ -128,6 +160,7 @@ export async function readWorkspaceTree(session, topic = 'vfs') {
 
 // Shared snapshots and replay tapes are split into immutable chunks. Only
 // suppress the exact staging convention, leaving other dotfiles accessible.
+/** @template {{ kind?: string, path: string }} E @param {E[]} entries */
 export function explorerEntries(entries, showChunks = false) {
   const chunk = /^\/shared\/\.gui-(?:sim-|tape-|rec-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[0-9]+$/u;
   return showChunks ? entries : entries.filter(e => e.kind !== 'file' || !chunk.test(e.path));
@@ -135,23 +168,65 @@ export function explorerEntries(entries, showChunks = false) {
 
 // A receipt names the signed fact. The file names its intent, which
 // can have a different ID. Only advance the editor to our own write.
-export async function savedFileRevision(session, file, done) {
+export async function savedFileRevision(/** @type {Pick<ExplorerSession, 'operations'>} */ session, /** @type {Pick<ExplorerFile, 'stat'>} */ file, /** @type {Written} */ done) {
   if (done?.local === true) {
     return { expectedVersion: done.version, expectedOpId: done.opId, expectedPageRoot: done.pageRoot };
   }
   const stat = await file.stat();
-  if (stat?.version !== done.version || !stat.opId || !done.opId) return null;
+  if (!stat || stat.version !== done.version || !stat.opId || !done.opId) return null;
   if (stat.opId !== done.opId) {
-    const own = await session.operations.get(stat.opId);
+    const own = await session.operations?.get(stat.opId);
     if (!own || (await own.inspect()).opId !== done.opId) return null;
   }
   return {expectedVersion:stat.version, expectedOpId:stat.opId, expectedPageRoot:stat.pageRoot};
 }
 
+/** The process trees `/proc` lists: every bound one. @param {Partial<Pick<ExplorerSession, 'session'>>} session @returns {string[]} */
+export function procMountTopics(session) {
+  const bindings = session.session?.authority?.latest().registers.bindings;
+  return bindings
+    ? [...bindings.keys()].filter(t => t === 'proc-tree' || t === 'procs' || t.startsWith('proc-tree/')).sort()
+    : ['proc-tree'];
+}
+
+/**
+ * The private drive as the explorer uses it. A new file never replaces one that
+ * exists: the private drive has no version check of its own.
+ * @param {ReturnType<typeof import('@tendriller/kit/helpers/local-sandbox').localVfsAdapter>} drive
+ * @returns {ExplorerOs}
+ */
+export function privateExplorerOs(drive) {
+  return {
+    vfsTopic: drive.vfsTopic,
+    blobUrl: path => drive.blobUrl(path),
+    file: path => {
+      const file = drive.file(path);
+      return {
+        stat: () => file.stat(),
+        readSnapshot: () => file.readSnapshot(),
+        async writeText(text, options) {
+          if (options.expectedVersion === 0 && await file.stat()) throw new Error(`${path} already exists.`);
+          return file.writeText(text, options);
+        },
+        remove: () => file.delete(),
+      };
+    },
+    tree: dir => ({ mkdir: () => drive.mkdir(dir), walk: () => drive.tree(dir).walk() }),
+    importFile: async (file, path) => drive.file(path).writeBytes(new Uint8Array(await file.arrayBuffer()), { mediaType: file.type }),
+  };
+}
+
 /**
  * Interactive VFS File Explorer with collapsible tree, drag-and-drop upload, CAS media preview, and CodeMirror 6 editing.
- * @param {any} container
- * @param {{ os?: any, session?: any, canWrite?: (...args: any[]) => any, whereFrom?: any, copyLink?: any, onPreview?: any, activity?: any }} [options]
+ * @param {HTMLElement} container
+ * @param {object} options
+ * @param {ExplorerOs} options.os
+ * @param {ExplorerSession} [options.session]
+ * @param {() => unknown} [options.canWrite]
+ * @param {((path: string) => unknown) | null} [options.whereFrom]
+ * @param {((path: string) => unknown) | null} [options.copyLink]
+ * @param {((path: string) => unknown) | null} [options.onPreview]
+ * @param {import('./page.mjs').DesktopContext['activity'] | null} [options.activity]
  */
 export function createFileExplorer(container, {
   os,
@@ -164,8 +239,8 @@ export function createFileExplorer(container, {
   // "Live Preview": open web app files right in the Live Preview window
   onPreview = null,
   activity = null,
-} = {}) {
-  const trackFiles = (detail, fn) => (activity ? activity.track('File Explorer', fn, { detail }) : fn(() => {}));
+}) {
+  const trackFiles = (/** @type {string} */ detail, /** @type {(report: (detail: string, progress?: { fraction: number }) => unknown) => Promise<unknown>} */ fn) => (activity ? activity.track('File Explorer', fn, { detail }) : fn(() => {}));
   const root = document.createElement('div');
   root.className = 'fe-wrap';
 
@@ -177,7 +252,7 @@ export function createFileExplorer(container, {
   const actionsEl = document.createElement('div');
   actionsEl.className = 'fe-actions';
 
-  const makeBtn = (label, title, action, cls = '') => {
+  const makeBtn = (/** @type {string} */ label, /** @type {string} */ title, /** @type {string} */ action, cls = '') => {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = label;
@@ -234,7 +309,10 @@ export function createFileExplorer(container, {
   let activeMount = 'mnt';
   let activeSrcTopic = 'source';
   const mountBtns = new Map();
-  let virtualFiles = new Map(); // path -> async () => string
+  /** @typedef {() => Promise<string>} Loader */
+  /** @type {Map<string, Loader>} */
+  let virtualFiles = new Map(); // by path
+  /** @type {HTMLFormElement | null} */
   let sqlBar = null;
   const updateMountButtons = () => {
     for (const [id, btn] of mountBtns) {
@@ -245,7 +323,7 @@ export function createFileExplorer(container, {
     }
     if (sqlBar) sqlBar.hidden = activeMount !== 'db';
   };
-  const switchMount = (mountId, { openTarget = null } = {}) => {
+  const switchMount = (/** @type {string} */ mountId, /** @type {{ openTarget?: string | null }} */ { openTarget = null } = {}) => {
     activeMount = mountId;
     selectedPath = null;
     selectedHash = null;
@@ -354,9 +432,12 @@ export function createFileExplorer(container, {
   const sqlRunBtn = makeBtn('Run SQL', 'Run query or commit SQL write to /db', 'run-sql', 'primary');
   sqlRunBtn.type = 'submit';
   sqlBar.append(sqlInput, sqlRunBtn);
-  const splitSql = text => {
+  const splitSql = (/** @type {string} */ text) => {
+    /** @type {string[]} */
     const out = [];
-    let cur = '', quote = null, lineComment = false, blockComment = false;
+    /** @type {string | null} */
+    let quote = null;
+    let cur = '', lineComment = false, blockComment = false;
     for (let i = 0; i < text.length; i++) {
       const ch = text[i], next = text[i + 1] ?? '';
       if (lineComment) { cur += ch; if (ch === '\n') lineComment = false; continue; }
@@ -382,6 +463,7 @@ export function createFileExplorer(container, {
       let outText = '';
       if (isMutating) {
         if (!canWrite()) throw new Error('Read-only session: cannot execute mutating SQL.');
+        if (!session.submit) throw new Error('This drive has no database to write.');
         const input = stmts.length > 1
           ? { statements: stmts.map(s => ({ sql: s, params: [] })) }
           : { sql: stmts[0] ?? sql, params: [] };
@@ -395,7 +477,7 @@ export function createFileExplorer(container, {
         outText = `-- Committed to /db (${op.id ?? 'ok'})\n${sql}\n`;
         await refreshTree({ keepSelection: false });
       } else {
-        const res = await session.query('db', { query: 'sql', arguments: { sql: stmts[0] ?? sql, params: [] } });
+        const res = /** @type {SqlAnswer} */ (await session.query('db', { query: 'sql', arguments: { sql: stmts[0] ?? sql, params: [] } }));
         const cols = res?.columns ?? [];
         const rows = res?.rows ?? [];
         outText = JSON.stringify({ columns: cols, rowCount: rows.length, rows: rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r[i] ?? null]))) }, null, 2) + '\n';
@@ -416,7 +498,7 @@ export function createFileExplorer(container, {
       viewerBody.replaceChildren(edHost);
       editor = editorModule.createCodeEditor(edHost, { value: outText, language: isMutating ? 'result.sql' : 'result.json', readOnly: true, lineWrapping: true, label: `View ${filePathEl.textContent}` });
     } catch (err) {
-      const msg = String(err?.message ?? err);
+      const msg = String(/** @type {Error | undefined} */ (err)?.message ?? err);
       fileSubEl.textContent = `SQL error: ${msg}`;
       disposeEditor();
       const box = document.createElement('pre');
@@ -437,26 +519,36 @@ export function createFileExplorer(container, {
   root.append(toolbar, createBar, split);
   container.replaceChildren(root);
 
+  /** @typedef {{ columns?: string[], rows?: unknown[][] } | null | undefined} SqlAnswer */
+  /** @type {TreeEntry[]} */
   let entries = [];
+  /** @type {string | null} */
   let selectedPath = null;
   let currentDir = '/shared';
   const expanded = new Set(['/', '/shared', '/shared/app', '/shared/assets']);
+  /** @type {import('@tendriller/kit/helpers/code-editor').CodeEditor | null} */
   let editor = null;
   let dirty = false;
   let svgSourceMode = false;
-  let createMode = null; // 'file' | 'folder' | null
+  /** @type {string | null} */
+  let createMode = null; // 'file' | 'folder'
   let pendingDelete = false;
   let disposed = false;
-  let observedTree, treeComparison;
+  /** @type {ObservedPaths | undefined} */
+  let observedTree;
+  /** @type {Comparison | undefined} */
+  let treeComparison;
   let refreshSequence = 0;
+  /** @type {string | null} */
   let lastVfsOpId = null;
+  /** @type {unknown} */
   let selectedHash = null;
 
   const disposeEditor = () => {
     if (editor) { editor.destroy(); editor = null; }
   };
 
-  const parentDirOf = path => {
+  const parentDirOf = (/** @type {string | null | undefined} */ path) => {
     if (!path || path === '/') return '/';
     const idx = path.lastIndexOf('/');
     return idx > 0 ? path.slice(0, idx) : '/';
@@ -513,15 +605,17 @@ export function createFileExplorer(container, {
   };
 
   // The tree is one Tab stop: the arrow keys move inside it, and open and close folders
+  /** @type {string | null} */
   let treePath = null;
   const treeRows = () => /** @type {HTMLElement[]} */ ([...treeEl.querySelectorAll('.fe-node')]);
-  const moveTreeStop = row => {
-    treePath = row.dataset.fePath;
+  const moveTreeStop = (/** @type {HTMLElement} */ row) => {
+    treePath = row.dataset.fePath ?? null;
     for (const other of treeRows()) other.tabIndex = other === row ? 0 : -1;
   };
   treeEl.addEventListener('focusin', event => {
     const row = /** @type {HTMLElement} */ (event.target).closest('.fe-node');
-    if (row) moveTreeStop(row);
+    // Only the rows carry the class
+    if (row) moveTreeStop(/** @type {HTMLElement} */ (row));
   });
   treeEl.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -529,7 +623,8 @@ export function createFileExplorer(container, {
     const at = rows.findIndex(row => row === document.activeElement);
     if (at < 0) return;
     const row = rows[at], open = row.getAttribute('aria-expanded');
-    let to = null;
+    /** @type {HTMLElement | undefined} */
+    let to;
     if (event.key === 'ArrowDown') to = rows[at + 1];
     else if (event.key === 'ArrowUp') to = rows[at - 1];
     else if (event.key === 'Home') to = rows[0];
@@ -553,19 +648,21 @@ export function createFileExplorer(container, {
     showChunks.hidden = !count;
     showChunks.textContent = (show ? 'Hide' : 'Show') + ' app data (' + count + ')';
     const listed = show ? entries : ordinary;
+    /** @type {(TreeEntry & { depth: number })[]} */
     const visible = [];
     if (q) {
       for (const e of listed) {
         if (e.path.toLowerCase().includes(q)) visible.push({ ...e, depth: 0 });
       }
     } else {
+      /** @type {Map<string, TreeEntry[]>} */
       const byParent = new Map();
       for (const e of listed) {
         const p = parentDirOf(e.path);
         if (!byParent.has(p)) byParent.set(p, []);
-        byParent.get(p).push(e);
+        byParent.get(p)?.push(e);
       }
-      const walk = (dir, depth) => {
+      const walk = (/** @type {string} */ dir, /** @type {number} */ depth) => {
         const list = byParent.get(dir) ?? [];
         for (const item of list) {
           visible.push({ ...item, depth });
@@ -601,7 +698,7 @@ export function createFileExplorer(container, {
 
       const name = document.createElement('span');
       name.className = 'fe-name';
-      name.textContent = q ? item.path : item.name;
+      name.textContent = q ? item.path : item.name ?? '';
       name.title = item.path;
 
       const size = document.createElement('span');
@@ -651,9 +748,12 @@ export function createFileExplorer(container, {
     treeFoot.textContent = `${fileCount} files · ${dirCount} folders · drop files to upload`;
   };
 
-  /** @type {{ editor: any, queued?: string } | null} */
+  /** @typedef {{ editor: import('@tendriller/kit/helpers/code-editor').CodeEditor, queued?: string }} Saving */
+  /** @type {Saving | null} */
   let savingFile = null;
-  let fileRevision, opening = 0;
+  /** @type {FileRevision | null | undefined} */
+  let fileRevision;
+  let opening = 0;
   const saveCurrent = async () => {
     if (!selectedPath || !editor || !dirty || !canWrite()) return;
     if (activeMount === 'src') {
@@ -662,27 +762,30 @@ export function createFileExplorer(container, {
       if (savingFile?.editor === active) return;
       const text = active.getValue();
       const relPath = selectedPath.replace(/^\/+/u, '');
-      const pending = savingFile = /** @type {{ editor: any, queued?: string }} */ ({ editor: active });
+      const pending = savingFile = /** @type {Saving} */ ({ editor: active });
       const saveHandle = activity?.start('File Explorer', { detail: `Committing /src/${relPath}…` }) ?? null;
       syncWriteButtons();
       try {
         fileSubEl.textContent = 'Committing to /src…';
         const { createSourceRepo } = await loadSourceRepo();
-        const repo = createSourceRepo(session, { topic: activeSrcTopic });
+        const repo = createSourceRepo(/** @type {Parameters<typeof createSourceRepo>[0]} src is editable only with a whole session */ (/** @type {unknown} */ (session)), { topic: activeSrcTopic });
         const committed = await repo.commit({
           message: `Edit ${relPath}`,
           patch: { [relPath]: text },
           operationId: `fe.src.${crypto.randomUUID()}`,
         });
+        // A branch that moved keeps the commit aside: not saved to /src
+        if (committed.outcome === 'conflict') throw new Error(`the branch changed first. Your commit is kept at ${committed.conflictRef}.`);
+        if (committed.outcome === 'rejected') throw new Error(committed.rejectionCode ?? 'rejected');
         if (disposed || editor !== active) return;
         dirty = text !== active.getValue();
-        const shortSha = String(committed?.commitSha ?? committed?.sha ?? '').slice(0, 8);
+        const shortSha = String(committed.commitSha ?? '').slice(0, 8);
         fileSubEl.textContent = dirty
           ? 'Newer edits unsaved'
           : `✓ Committed to /src${shortSha ? ` (${shortSha})` : ''} · ${formatBytes(text.length)}`;
         void refreshTree({ keepSelection: true });
       } catch (err) {
-        if (editor === active) fileSubEl.textContent = `Commit to /src failed: ${err?.message ?? err}`;
+        if (editor === active) fileSubEl.textContent = `Commit to /src failed: ${/** @type {Error | undefined} */ (err)?.message ?? err}`;
       } finally {
         saveHandle?.done();
         if (savingFile === pending) savingFile = null;
@@ -699,7 +802,7 @@ export function createFileExplorer(container, {
       fileSubEl.textContent = 'Save queued…';
       return;
     }
-    const pending = savingFile = /** @type {{ editor: any, queued?: string }} */ ({ editor: active });
+    const pending = savingFile = /** @type {Saving} */ ({ editor: active });
     const file = os.file(selectedPath);
     const saveHandle = activity?.start('File Explorer', { detail: `Saving ${selectedPath.split('/').pop() || selectedPath}…` }) ?? null;
     syncWriteButtons();
@@ -708,12 +811,13 @@ export function createFileExplorer(container, {
         fileSubEl.textContent = 'Saving…';
         const done = await file.writeText(text, { ...fileRevision, mediaType: mediaTypeFor(selectedPath) });
         if (disposed || editor !== active) return;
+        /** @type {FileRevision | null} */
         let next;
-        try { next = await savedFileRevision(session, file, done); }
+        try { next = await savedFileRevision(/** @type {ExplorerSession} the private drive's answers need none */ (session), file, done); }
         catch (error) {
           if (!disposed && editor === active) {
             fileRevision = null;
-            fileSubEl.textContent = 'Save accepted. Could not confirm the revision. Copy newer edits before reopening. ' + (error?.message ?? error);
+            fileSubEl.textContent = 'Save accepted. Could not confirm the revision. Copy newer edits before reopening. ' + (/** @type {Error | undefined} */ (error)?.message ?? error);
           }
           return;
         }
@@ -724,7 +828,7 @@ export function createFileExplorer(container, {
           return;
         }
         fileRevision = next;
-        dirty = text !== editor.getValue();
+        dirty = text !== active.getValue();
         if (pending.queued === undefined || pending.queued === text || !canWrite()) break;
         text = pending.queued;
         delete pending.queued;
@@ -732,7 +836,7 @@ export function createFileExplorer(container, {
       fileSubEl.textContent = dirty ? 'Newer edits unsaved' : `✓ Saved · ${formatBytes(text.length)}`;
       void refreshTree({ keepSelection: true });
     } catch (err) {
-      if (editor === active) fileSubEl.textContent = 'Save failed. Copy your draft before reloading. ' + err.message;
+      if (editor === active) fileSubEl.textContent = 'Save failed. Copy your draft before reloading. ' + /** @type {Error} */ (err).message;
     } finally {
       saveHandle?.done();
       if (savingFile === pending) savingFile = null;
@@ -740,19 +844,22 @@ export function createFileExplorer(container, {
     }
   };
 
-  const openFile = async path => {
+  /** @returns {Promise<void>} */
+  const openFile = async (/** @type {string} */ path) => {
     const seq = ++opening;
     const before = editor?.getValue();
     if (activeMount !== 'mnt') {
       const loader = virtualFiles.get(path);
       if (!loader) return;
       const openHandle = activity?.start('File Explorer', { detail: `Reading /${activeMount}${path}…` }) ?? null;
-      let text = '';
+      /** @type {string} */
+      let text;
+      /** @type {Awaited<ReturnType<typeof loadCodeEditor>>} */
       let editorModule;
       try {
         [text, editorModule] = await Promise.all([loader(), loadCodeEditor()]);
       } catch (e) {
-        if (!disposed && seq === opening) fileSubEl.textContent = 'Open failed. ' + e.message;
+        if (!disposed && seq === opening) fileSubEl.textContent = 'Open failed. ' + /** @type {Error} */ (e).message;
         return;
       } finally {
         openHandle?.done();
@@ -803,7 +910,12 @@ export function createFileExplorer(container, {
     const isSvg = /\.svg$/iu.test(path);
     const isImg = isImagePath(path);
     const isBin = isBinaryPath(path) && !isSvg;
-    let stat, snap, editorModule;
+    /** @type {FileStat | null | undefined} */
+    let stat;
+    /** @type {Awaited<ReturnType<ExplorerFile['readSnapshot']>> | undefined} */
+    let snap;
+    /** @type {Awaited<ReturnType<typeof loadCodeEditor>> | undefined} */
+    let editorModule;
     const openHandle = activity?.start('File Explorer', { detail: `Opening ${path.split('/').pop() || path}…` }) ?? null;
     try {
       const file = os.file(path);
@@ -814,7 +926,7 @@ export function createFileExplorer(container, {
         [snap, editorModule] = await Promise.all([file.readSnapshot(), loadCodeEditor()]);
       }
     } catch (e) {
-      if (!disposed && seq === opening) fileSubEl.textContent = 'Open failed. ' + e.message;
+      if (!disposed && seq === opening) fileSubEl.textContent = 'Open failed. ' + /** @type {Error} */ (e).message;
       return;
     } finally {
       openHandle?.done();
@@ -847,7 +959,7 @@ export function createFileExplorer(container, {
       const mediaBox = document.createElement('div');
       mediaBox.className = 'fe-media';
       const url = await os.blobUrl(path).catch(error => {
-        if (!disposed && seq === opening) fileSubEl.textContent = 'File content unavailable. ' + (error?.message ?? error);
+        if (!disposed && seq === opening) fileSubEl.textContent = 'File content unavailable. ' + (/** @type {Error | undefined} */ (error)?.message ?? error);
         return null;
       });
       if (disposed || seq !== opening) return;
@@ -876,7 +988,7 @@ export function createFileExplorer(container, {
       dl.textContent = `Download ${path.split('/').pop()}`;
       dl.download = path.split('/').pop() || 'file';
       const url = await os.blobUrl(path).catch(error => {
-        if (!disposed && seq === opening) fileSubEl.textContent = 'File content unavailable. ' + (error?.message ?? error);
+        if (!disposed && seq === opening) fileSubEl.textContent = 'File content unavailable. ' + (/** @type {Error | undefined} */ (error)?.message ?? error);
         return null;
       });
       if (disposed || seq !== opening) return;
@@ -887,14 +999,15 @@ export function createFileExplorer(container, {
       return;
     }
 
-    const text = snap.text;
+    // Text files were read above, with the editor
+    const text = /** @type {NonNullable<typeof snap>} */ (snap).text;
     if (disposed || selectedPath !== path) return;
     saveBtn.hidden = false;
     fileSubEl.textContent = `${formatBytes(text?.length ?? 0)} · ${mediaTypeFor(path)}`;
     const edHost = document.createElement('div');
     edHost.className = 'fe-editor-host';
     viewerBody.replaceChildren(edHost);
-    const { createCodeEditor } = editorModule;
+    const { createCodeEditor } = /** @type {NonNullable<typeof editorModule>} */ (editorModule);
     editor = createCodeEditor(edHost, {
       value: text ?? '',
       language: path,
@@ -913,18 +1026,21 @@ export function createFileExplorer(container, {
     syncWriteButtons();
   };
 
-  const readVirtualMount = async (mountId) => {
+  const readVirtualMount = async (/** @type {string} */ mountId) => {
+    /** @type {Map<string, Loader>} */
     const nextVirtual = new Map();
+    /** @type {TreeEntry[]} */
     const out = [];
     const seenDirs = new Set();
-    const addDir = (p) => {
+    /** @returns {void} */
+    const addDir = (/** @type {string} */ p) => {
       if (!p || p === '/' || seenDirs.has(p)) return;
       const parent = parentDirOf(p);
       if (parent !== '/') addDir(parent);
       seenDirs.add(p);
       out.push({ path: p, kind: 'dir', size: 0 });
     };
-    const addFile = (p, size, loader) => {
+    const addFile = (/** @type {string} */ p, /** @type {number | null | undefined} */ size, /** @type {Loader} */ loader) => {
       addDir(parentDirOf(p));
       nextVirtual.set(p, loader);
       out.push({ path: p, kind: 'file', size: size ?? 0 });
@@ -933,9 +1049,10 @@ export function createFileExplorer(container, {
     if (!session) return { entries: out, virtualFiles: nextVirtual };
     if (mountId === 'src') {
       let topic = 'source';
-      let summary = await session.query('source', { kind: 'summary' }).catch(() => null);
+      /** @typedef {{ head?: string | null } | null | undefined} SourceSummary */
+      let summary = /** @type {SourceSummary} */ (await session.query('source', { kind: 'summary' }).catch(() => null));
       if (!summary?.head) {
-        const legacy = await session.query('source/desktop', { kind: 'summary' }).catch(() => null);
+        const legacy = /** @type {SourceSummary} */ (await session.query('source/desktop', { kind: 'summary' }).catch(() => null));
         if (legacy?.head) {
           topic = 'source/desktop';
           summary = legacy;
@@ -944,22 +1061,25 @@ export function createFileExplorer(container, {
       activeSrcTopic = topic;
       addFile('/.meta.json', 0, async () => JSON.stringify({ topic, ...(summary ?? {}) }, null, 2) + '\n');
       if (summary?.head) {
-        const cRes = await session.query(topic, { kind: 'commits', shas: [summary.head] }).catch(() => null);
+        const cRes = /** @type {{ commits?: { treeRef?: { hash?: string }, treeHash?: string }[] } | null} */ (await session.query(topic, { kind: 'commits', shas: [summary.head] }).catch(() => null));
         const treeHash = cRes?.commits?.[0]?.treeRef?.hash ?? cRes?.commits?.[0]?.treeHash;
-        const walk = async (hash, prefix) => {
-          if (!hash || !session.content?.get) return;
-          const bytes = await session.content.get(hash).catch(() => null);
+        const content = session.content;
+        /** @returns {Promise<void>} */
+        const walk = async (/** @type {string} */ hash, /** @type {string} */ prefix) => {
+          if (!hash || !content?.get) return;
+          const bytes = await content.get(hash).catch(() => null);
           if (!bytes) return;
           let parsed = null;
           try { parsed = JSON.parse(dec.decode(bytes)); } catch { return; }
           if (!Array.isArray(parsed?.entries)) return;
+          /** @type {[string, string][]} */
           const subdirs = [];
           for (const [name, mode, _sha, ref] of parsed.entries) {
             const p = `${prefix}/${name}`;
             if (mode === '40000' || mode === '040000') {
               if (ref?.hash) subdirs.push([ref.hash, p]);
             } else if (ref?.hash) {
-              addFile(p, ref.bytes ?? 0, async () => dec.decode(await session.content.get(ref.hash)));
+              addFile(p, ref.bytes ?? 0, async () => dec.decode((await content.get(ref.hash)) ?? undefined));
             }
           }
           if (subdirs.length > 0) await Promise.all(subdirs.map(([h, p]) => walk(h, p)));
@@ -969,18 +1089,18 @@ export function createFileExplorer(container, {
       return { entries: out, virtualFiles: nextVirtual };
     }
     if (mountId === 'db') {
-      const schema = await session.query('db', { query: 'schema', arguments: {} }).catch(() => null);
+      const schema = /** @type {{ objects?: ({ sql?: unknown, name?: unknown } | null)[], tables?: ({ name?: string } | null)[] } | null} */ (await session.query('db', { query: 'schema', arguments: {} }).catch(() => null));
       if (schema) {
         addFile('/schema.json', 0, async () => JSON.stringify(schema, null, 2) + '\n');
         const ddl = (schema.objects ?? [])
-          .filter(o => o && typeof o.sql === 'string' && !String(o.name ?? '').startsWith('_rls_'))
-          .map(o => { const s = o.sql.trim(); return s.endsWith(';') ? s : `${s};`; }).join('\n\n');
+          .flatMap(o => o && typeof o.sql === 'string' && !String(o.name ?? '').startsWith('_rls_') ? [o.sql] : [])
+          .map(sql => { const s = sql.trim(); return s.endsWith(';') ? s : `${s};`; }).join('\n\n');
         addFile('/schema.sql', ddl.length, async () => (ddl ? ddl + '\n' : '-- empty database\n'));
         for (const t of schema.tables ?? []) {
           if (!t?.name) continue;
           const q = '"' + String(t.name).replaceAll('"', '""') + '"';
           addFile(`/tables/${t.name}.jsonl`, 0, async () => {
-            const r = await session.query('db', { query: 'sql', arguments: { sql: `SELECT * FROM ${q} LIMIT 1000`, params: [] } });
+            const r = /** @type {SqlAnswer} */ (await session.query('db', { query: 'sql', arguments: { sql: `SELECT * FROM ${q} LIMIT 1000`, params: [] } }));
             const cols = r?.columns ?? [];
             return (r?.rows ?? []).map(row => JSON.stringify(Object.fromEntries(cols.map((c, i) => [c, row[i] ?? null])))).join('\n') + '\n';
           });
@@ -989,7 +1109,7 @@ export function createFileExplorer(container, {
       return { entries: out, virtualFiles: nextVirtual };
     }
     if (mountId === 'www') {
-      const pub = await session.query('$publications', { kind: 'branches' }).catch(() => null);
+      const pub = /** @type {{ defaultBranch?: string, branches?: { name?: string, current?: { files?: ({ path?: string, size?: number } | null)[] } | null }[] } | null} */ (await session.query('$publications', { kind: 'branches' }).catch(() => null));
       addFile('/.meta.json', 0, async () => JSON.stringify(pub ?? {}, null, 2) + '\n');
       const cur = (pub?.branches ?? []).find(b => b.name === (pub?.defaultBranch ?? 'main'))?.current;
       for (const f of cur?.files ?? []) {
@@ -1005,13 +1125,10 @@ export function createFileExplorer(container, {
       return { entries: out, virtualFiles: nextVirtual };
     }
     if (mountId === 'proc') {
-      const bindings = session.authority?.latest?.()?.registers?.bindings;
-      const procTopics = bindings
-        ? [...bindings.keys()].filter(t => t === 'proc-tree' || t === 'procs' || t.startsWith('proc-tree/')).sort()
-        : ['proc-tree'];
+      const procTopics = procMountTopics(session);
       const states = await Promise.all(procTopics.map(pt => session.query(pt, null).catch(() => null)));
       procTopics.forEach((pt, idx) => {
-        const state = states[idx];
+        const state = /** @type {{ procs?: import('@chronolog/wasm-os/shapes').ProcMap } | null | undefined} */ (states[idx]);
         const procs = state?.procs && typeof state.procs === 'object' ? state.procs : {};
         for (const [pid, proc] of Object.entries(procs)) {
           if (!proc || typeof proc !== 'object') continue;
@@ -1025,8 +1142,9 @@ export function createFileExplorer(container, {
             exitCode: proc.exitCode ?? null,
           };
           addFile(`/${pid}/status.json`, 0, async () => JSON.stringify(summary, null, 2) + '\n');
-          if (typeof proc.stdout === 'string') {
-            addFile(`/${pid}/stdout.txt`, proc.stdout.length, async () => proc.stdout);
+          const { stdout } = proc;
+          if (typeof stdout === 'string') {
+            addFile(`/${pid}/stdout.txt`, stdout.length, async () => stdout);
           }
         }
       });
@@ -1050,8 +1168,9 @@ export function createFileExplorer(container, {
     const targetMount = activeMount;
     refreshBtn.disabled = true;
     try {
+      /** @type {{ entries: TreeEntry[], virtualFiles?: Map<string, Loader>, observed?: ObservedPaths }} */
       const read = targetMount === 'mnt'
-        ? (session ? await readWorkspaceTree(session, os.vfsTopic) : { entries: await os.tree('/').walk(5) })
+        ? (session ? await readWorkspaceTree(session, os.vfsTopic) : { entries: await os.tree('/').walk(5), virtualFiles: undefined, observed: undefined })
         : await readVirtualMount(targetMount);
       if (disposed || sequence !== refreshSequence || activeMount !== targetMount) return;
       if (read.virtualFiles) virtualFiles = read.virtualFiles;
@@ -1088,7 +1207,7 @@ export function createFileExplorer(container, {
         }
       }
     } catch (error) {
-      if (!disposed && sequence === refreshSequence) overview.render(null, `File tree refresh failed. ${error.message}`);
+      if (!disposed && sequence === refreshSequence) overview.render(null, `File tree refresh failed. ${/** @type {Error} */ (error).message}`);
     } finally {
       if (!disposed && sequence === refreshSequence) {
         refreshBtn.disabled = false;
@@ -1097,7 +1216,7 @@ export function createFileExplorer(container, {
     }
   };
 
-  const openCreateBar = mode => {
+  const openCreateBar = (/** @type {string} */ mode) => {
     createMode = mode;
     createBar.hidden = false;
     createLabel.textContent = mode === 'folder' ? `New folder in ${currentDir}:` : `New file in ${currentDir}:`;
@@ -1136,7 +1255,7 @@ export function createFileExplorer(container, {
         await openFile(target);
       }
     } catch (err) {
-      fileSubEl.textContent = `Create failed: ${err?.message ?? err}`;
+      fileSubEl.textContent = `Create failed: ${/** @type {Error | undefined} */ (err)?.message ?? err}`;
     } finally {
       createSubmit.disabled = false;
     }
@@ -1172,13 +1291,13 @@ export function createFileExplorer(container, {
       if (target !== selectedPath || revision !== fileRevision) return;
       pendingDelete = false;
       delBtn.textContent = 'Delete';
-      fileSubEl.textContent = `Delete failed: ${err?.message ?? err}`;
+      fileSubEl.textContent = `Delete failed: ${/** @type {Error | undefined} */ (err)?.message ?? err}`;
     } finally {
       syncWriteButtons();
     }
   };
 
-  const uploadFiles = async files => {
+  const uploadFiles = async (/** @type {File[]} */ files) => {
     if (!files?.length || !canWrite()) return;
     const base = currentDir === '/' ? '' : currentDir;
     fileSubEl.textContent = `Uploading ${files.length} file${files.length === 1 ? '' : 's'}…`;
@@ -1195,7 +1314,7 @@ export function createFileExplorer(container, {
       expanded.add(currentDir);
       await refreshTree({ keepSelection: true });
       if (lastPath) await openFile(lastPath);
-    });
+    }).catch(error => { fileSubEl.textContent = `Upload failed: ${error?.message ?? error}`; });
   };
 
   uploadBtn.onclick = () => fileInput.click();
@@ -1224,7 +1343,7 @@ export function createFileExplorer(container, {
   syncWriteButtons();
   // Keep a file opened by the caller before the first tree read lands.
   void refreshTree({ keepSelection: true });
-  const openMountAwarePath = async rawPath => {
+  const openMountAwarePath = async (/** @type {unknown} */ rawPath) => {
     const clean = String(rawPath ?? '').trim();
     const mountMatch = /^\/(src|db|www|proc|sys)(\/.*)?$/u.exec(clean);
     if (mountMatch) {
@@ -1247,7 +1366,7 @@ export function createFileExplorer(container, {
   return {
     refresh: () => refreshTree({ keepSelection: true }),
     openPath: openMountAwarePath,
-    update(_win, meta) {
+    update(/** @type {unknown} */ _win, /** @type {{ vfsLastOpId?: string | null } | undefined} */ meta) {
       syncWriteButtons();
       const nextOpId = meta?.vfsLastOpId ?? null;
       if (nextOpId && nextOpId !== lastVfsOpId) {

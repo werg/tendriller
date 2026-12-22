@@ -173,16 +173,46 @@ const pipe = agentPipe();
 const NOTES_PAGE = 200;
 
 /**
+ * One note as the `notes` query answers it.
+ * @typedef {object} Note
+ * @property {string} id
+ * @property {string} text
+ * @property {string} author The signer's key.
+ * @property {string} opId
+ * @property {string} operationId
+ * @property {string} authorTimestampMs
+ * @property {import('./evidence.mjs').PhotoSource} [source] The reviewed photo, on a photo note.
+ * @property {string} [capturedRevision]
+ * @property {string} [authorName] The name a signed-in guest wrote under.
+ */
+/**
+ * What the readers here use of a captured view (or the session); the roots let `createNotesReader` answer from its cache.
+ * @typedef {object} NotesView
+ * @property {(topic: string, input?: unknown) => Promise<unknown>} query
+ * @property {unknown} [stateRoot]
+ * @property {unknown} [authorityRoot]
+ * @property {unknown} [bindingsRoot]
+ * @property {(topic: string) => unknown} [topicLastOpId]
+ * @property {(topic: string) => unknown} [topicStateRoot]
+ */
+
+/**
  * The newest `limit` notes (in author-time order) and the total, read page by page from one
  * coherent view: no single query result grows with the collection.
  */
+/**
+ * @param {NotesView} view
+ * @param {number} limit
+ * @returns {Promise<Note[]>}
+ */
 async function latestNotes(view, limit) {
+  /** @type {Note[][]} */
   const pages = [];
-  let before = null;
+  let /** @type {{ authorTimestampMs: string, id: string } | null} */ before = null;
   let remaining = limit;
   while (remaining > 0) {
     const size = Math.min(NOTES_PAGE, remaining);
-    const page = await view.query('notes', { query: 'notes', arguments: before ? { limit: size, before } : { limit: size } });
+    const page = /** @type {Note[]} */ (await view.query('notes', { query: 'notes', arguments: before ? { limit: size, before } : { limit: size } }));
     pages.push(page);
     if (page.length < size) break;
     remaining -= page.length;
@@ -191,19 +221,23 @@ async function latestNotes(view, limit) {
   return pages.length === 1 ? pages[0] : pages.reverse().flat();
 }
 
+/** @param {NotesView} view @param {{ limit?: number }} [options] */
 export async function readNotes(view, { limit = NOTES_PAGE } = {}) {
   const notes = await latestNotes(view, limit);
   return { notes, total: await view.query('notes', { query: 'notes', arguments: { count: true } }) };
 }
 
+/** @param {NotesView} view @param {{ limit?: number }} [options] */
 export function deriveNotes(view, options) {
   return latestNotes(view, options?.limit ?? NOTES_PAGE);
 }
 
 /** Keyset pages depend on the notes topic state root (which changes on late earlier ops too) and local limit. */
 export function createNotesReader() {
-  let previous, generation = 0;
-  return async (view, limit = NOTES_PAGE) => {
+  /** @type {{ limit: number, head: unknown, topicRoot: unknown, authorityRoot: unknown, bindingsRoot: unknown, notes: Note[] } | undefined} */
+  let previous;
+  let generation = 0;
+  return async (/** @type {NotesView} */ view, limit = NOTES_PAGE) => {
     const current = ++generation;
     if (!view.stateRoot || typeof view.topicLastOpId !== 'function') return latestNotes(view, limit);
     const head = view.topicLastOpId('notes');

@@ -17,10 +17,11 @@ import {
 
 export const KIT_CONTENT_FORMAT = 'tendriller-kit-content/v1';
 const REF = /^cas:sha256-([0-9a-f]{64})$/u;
-const hashOf = ref => REF.exec(ref)?.[1] ?? null;
+/** @typedef {import('@chronolog/peer-session/kernel').ContentAddressedStore} Cas */
+const hashOf = (/** @type {string} */ ref) => REF.exec(ref)?.[1] ?? null;
 
 /** The files of a tool's `lib.zip` (headers and libraries a tool reads), by path. */
-export function extractLibZip(zipBytes) {
+export function extractLibZip(/** @type {Uint8Array} */ zipBytes) {
   const buf = Buffer.from(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
@@ -29,7 +30,7 @@ export function extractLibZip(zipBytes) {
   if (eocd < 0) throw new Error('Invalid tool lib.zip archive (missing EOCD)');
   const cdCount = buf.readUInt16LE(eocd + 10);
   let pos = buf.readUInt32LE(eocd + 16);
-  const files = Object.create(null);
+  const files = /** @type {Record<string, Uint8Array>} */ (Object.create(null));
   for (let i = 0; i < cdCount; i++) {
     if (buf.readUInt32LE(pos) !== 0x02014b50) break;
     const method = buf.readUInt16LE(pos + 10);
@@ -55,6 +56,11 @@ export function extractLibZip(zipBytes) {
  * A tool's install input, with the image's interactive build of the same command. An installed
  * package stands in for the image's command whole: installed without that build, `sqlite3` in a
  * terminal would run once on no input and end, instead of opening its prompt.
+ *
+ * @template {{ name: string }} Input
+ * @param {Input} input
+ * @param {{ jobs?: Readonly<Record<string, string | { descriptor?: string }>> } | null | undefined} osConfig
+ * @returns {Input & { job?: string }}
  */
 export function withImageJob(input, osConfig) {
   const jobs = osConfig?.jobs;
@@ -64,11 +70,13 @@ export function withImageJob(input, osConfig) {
 }
 
 // Each part as a setup stores it: a tool's module and its lib tree, an app's continuation program
-export const putToolWasm = async (cas, bytes) => (await putBlobDag(cas, bytes, 'public')).hash;
-export const putToolLib = async (cas, zipBytes) => hashOf((await putTreeDag(cas, extractLibZip(zipBytes), 'public')).ref);
-export const putAppProgram = async (cas, program) => hashOf(await putWasmContinuationProgram(cas, program, 'public'));
+export const putToolWasm = async (/** @type {Cas} */ cas, /** @type {Uint8Array} */ bytes) => (await putBlobDag(cas, bytes, 'public')).hash;
+export const putToolLib = async (/** @type {Cas} */ cas, /** @type {Uint8Array} */ zipBytes) => hashOf((await putTreeDag(cas, extractLibZip(zipBytes), 'public')).ref);
+export const putAppProgram = async (/** @type {Cas} */ cas, /** @type {Parameters<typeof putWasmContinuationProgram>[1]} */ program) => hashOf(await putWasmContinuationProgram(cas, program, 'public'));
 
-/** A pre-instrumented Asyncify continuation (`<name>.continuation.{wasm,json}`) in `dir`, or null. */
+/** A pre-instrumented Asyncify continuation (`<name>.continuation.{wasm,json}`) in `dir`, or null. * @param {string} dir
+ * @param {string} name
+ */
 export function readContinuation(dir, name) {
   const wasmPath = join(dir, `${name}.continuation.wasm`), jsonPath = join(dir, `${name}.continuation.json`);
   if (!existsSync(wasmPath) || !existsSync(jsonPath)) return null;
@@ -79,23 +87,25 @@ export function readContinuation(dir, name) {
  * The kit's content root over the tools and apps installed beside `wasmOsDir` (the
  * `@chronolog/wasm-os-tools` and `@chronolog/wasm-os-apps` artifacts), stored in `cas`: one node
  * naming every part, as a setup stores each. Null when neither package is installed.
+ * @param {Cas} cas
+ * @param {{ wasmOsDir: string }} options
  */
 export async function kitContentRoot(cas, { wasmOsDir }) {
-  const parts = {};
+  const parts = /** @type {Record<string, string>} */ ({});
   const tools = join(dirname(wasmOsDir), 'wasm-os-tools', 'artifacts');
   const apps = join(dirname(wasmOsDir), 'wasm-os-apps', 'artifacts');
-  const files = dir => existsSync(dir) ? readdirSync(dir).sort() : [];
+  const files = (/** @type {string} */ dir) => existsSync(dir) ? readdirSync(dir).sort() : [];
   for (const file of files(tools)) {
     const bytes = () => new Uint8Array(readFileSync(join(tools, file)));
     if (file.endsWith('.continuation.wasm')) continue;
     if (file.endsWith('.wasm')) parts[`tools/${file}`] = await putToolWasm(cas, bytes());
-    else if (file.endsWith('.lib.zip')) parts[`tools/${file}`] = await putToolLib(cas, bytes());
+    else if (file.endsWith('.lib.zip')) parts[`tools/${file}`] = /** @type {string} a tree the store just put */ (await putToolLib(cas, bytes()));
   }
   for (const file of files(apps)) {
     if (!file.endsWith('.continuation.wasm')) continue;
     const name = file.slice(0, -'.continuation.wasm'.length);
     const program = readContinuation(apps, name);
-    if (program !== null) parts[`apps/${name}`] = await putAppProgram(cas, program);
+    if (program !== null) parts[`apps/${name}`] = /** @type {string} a program the store just put */ (await putAppProgram(cas, program));
   }
   if (Object.keys(parts).length === 0) return null;
   const links = [...new Set(Object.values(parts))].sort();
@@ -104,10 +114,17 @@ export async function kitContentRoot(cas, { wasmOsDir }) {
   return { ref: casRef(hash), parts };
 }
 
+/** What `putAllUnlessHostHolds` reads of a page's app. @typedef {{ cas: Cas, session?: Partial<Pick<import('@chronolog/peer-session').LogSession, 'host' | 'logId'>> }} HeldContentApp */
+
 /**
  * Store a part with `put(cas)` (which returns its hash), and in `app`'s store only if the page's
  * host does not hold it whole: a host that holds it (the kit's root it shares with its other pages)
  * serves it to every device, so storing it here would only send it again. Returns the hash.
+ *
+ * @template {string | null} Hash
+ * @param {HeldContentApp} app
+ * @param {(cas: Cas) => Promise<Hash>} put
+ * @returns {Promise<Hash>}
  */
 export async function putUnlessHostHolds(app, put) {
   return (await putAllUnlessHostHolds(app, [put]))[0];
@@ -120,24 +137,29 @@ const HOLDS_CONTENT_HASHES = 256;
  * `putUnlessHostHolds` for several parts: their hashes found apart from the page's store, the host
  * asked about all of them in one `holdsContent` request (one per 256), and those it does not hold
  * stored in `app`'s store. Returns the hashes, in order.
+ *
+ * @template {string | null} Hash
+ * @param {HeldContentApp} app
+ * @param {((cas: Cas) => Promise<Hash>)[]} puts
+ * @returns {Promise<Hash[]>}
  */
 export async function putAllUnlessHostHolds(app, puts) {
   const host = app.session?.host, logId = app.session?.logId;
   if (!host || typeof host.holdsContent !== 'function' || typeof logId !== 'string') {
-    const out = [];
+    const out = /** @type {Hash[]} */ ([]);
     for (const put of puts) out.push(await put(app.cas));
     return out;
   }
   const hashes = await Promise.all(puts.map(put => put(new ContentAddressedStore({ store: new MemoryBytesStore() }))));
   const unique = [...new Set(hashes)];
-  const held = new Set();
+  const held = /** @type {Set<string | null>} */ (new Set());
   for (let i = 0; i < unique.length; i += HOLDS_CONTENT_HASHES) {
     // A host that cannot say holds nothing: the page stores the parts as before
-    const answer = await host.holdsContent(logId, unique.slice(i, i + HOLDS_CONTENT_HASHES)).then(a => a?.held ?? [], () => []);
+    const answer = await host.holdsContent(logId, /** @type {string[]} */ (unique.slice(i, i + HOLDS_CONTENT_HASHES))).then(a => a?.held ?? [], () => []);
     for (const hash of answer) held.add(hash);
   }
   // Write sequentially into `app.cas` so parallel multi-chunk DAGs do not contend on CAS retention revision.
-  const out = [];
+  const out = /** @type {Hash[]} */ ([]);
   for (let i = 0; i < puts.length; i++) {
     out.push(held.has(hashes[i]) ? hashes[i] : await puts[i](app.cas));
   }

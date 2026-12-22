@@ -29,6 +29,23 @@ import { connectProvider, listConnections, listProviders, pullAgentConnections, 
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
 import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
 
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** @typedef {import('./args.mjs').Flags} Flags */
+/** @typedef {import('./args.mjs').ValueFlag} ValueFlag */
+/**
+ * A page this command or its MCP server holds open: the daemon's attachment, or a public URL opened here.
+ * Both serve the application session; its methods are typed as loosely as the daemon's.
+ * @typedef {{ session: import('./agent.mjs').AttachedSession, detach(): Promise<unknown>, page?: unknown,
+ *   roster?: (options?: { signal?: AbortSignal }) => Promise<unknown>, notify?: (payload: unknown, options?: import('@tendriller/core').RequestOptions) => Promise<unknown> }} CliEntry
+ * @typedef {{ atMs?: unknown, operationId?: unknown, author?: unknown, inReplyTo?: { author?: unknown, operationId?: unknown } | null } & Record<string, unknown>} ChatMessage
+ */
+
+/**
+ * The session as the sandbox tools and presence read it: every session held here is a log application session.
+ * @param {{ session: unknown }} entry
+ */
+const toolSession = entry => /** @type {import('../../../contract/sandbox-tools.mjs').SandboxSession & import('@tendriller/core/presence').PresenceSession} */ (entry.session);
+
 export const usage = `Usage: tendril <command> [options]
 
 Start with a service origin or room URL (no workspace required):
@@ -225,9 +242,9 @@ Chronolog OS (shared Desktop, same --workspace and --page as other commands, or 
 
 Page application session (attaches to tendril agent run; --page <slug|id>):
   self | endpoints | doctor | describe | status --page P | query <name> [json]
-  command <name> <json> --operation ID [--author-time MS] [--wait materialized|retained|finalized]
-  command-batch <json-array> [--wait materialized|retained|finalized]
-  operation <id> | retry <id> [--wait materialized|retained|finalized]
+  command <name> <json> --operation ID [--author-time MS] [--wait materialized|finalized]
+  command-batch <json-array> [--wait materialized|finalized]
+  operation <id> | retry <id> [--wait materialized|finalized]
   events [--cursor CURSOR] [--topics JSON] [--limit N]
   watch [--events [--cursor CURSOR] [--topics JSON] [--limit N]]   Without --page: every running page, cursors per page
   logs [--topics JSON] [--latest]
@@ -267,6 +284,7 @@ const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', '
   'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'admission', 'groups', 'simulate', 'blueprint', 'forks', 'content',
   'definition', 'publication']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
+/** @type {Record<string, string[]>} */
 const flagsByCommand = {
   bench:['transport','scenario','peers','workers','runs','out','json','budget'], up:['port','json'], down:['json'], context:['workspace','url','page','project','use','force'],
   cp:['url','force','json'], inspect:['url','json','operation','wait'],
@@ -299,6 +317,7 @@ const flagsByCommand = {
     'handle', 'channel', 'room', 'phase', 'summary', 'text', 'limit', 'hold', 'after', 'replay-pending', 'reply-to', 'state'],
   activity: ['after'], remove: ['yes'],
 };
+/** @type {Record<string, [number, number]>} */
 const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], simulate: [1, 2],
@@ -312,7 +331,7 @@ const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'servic
  * Update the standalone binary from its pinned channel (`tendril upgrade`, and the first step of
  * `tendril workspace upgrade` in the binary). The service is --server / TENDRIL_SERVER, else the workspace's, else the default.
  */
-async function upgradeStandaloneBinary(flags, signal, /** @type {{ workspaceRoot?: string, check?: boolean }} */ { workspaceRoot, check = false } = {}) {
+async function upgradeStandaloneBinary(/** @type {Flags} */ flags, /** @type {AbortSignal} */ signal, /** @type {{ workspaceRoot?: string, check?: boolean }} */ { workspaceRoot, check = false } = {}) {
   const { runningAsBinary, upgradeBinary } = await import('./binary-upgrade.mjs');
   if (!runningAsBinary()) throw Object.assign(Error('This tendril is the npm kit\'s CLI: `tendril workspace upgrade` updates it with the kit (npm, Node 24+). ' +
     'To use the standalone binary instead, run the install command in https://tendriller.dev/docs/tools/CLI.md#install.'), { code: 'not_the_binary', exit: 64 });
@@ -329,9 +348,12 @@ async function upgradeStandaloneBinary(flags, signal, /** @type {{ workspaceRoot
     signal,
   });
 }
+/** @param {string} message */
 const invalid = message => Object.assign(Error(message), { exit: 64 });
+/** @param {string | undefined} value */
 const checkedName = value => { if (!value) throw invalid('Supply an identity'); return encodeURIComponent(value); };
 
+/** @param {string} command @param {string[]} args @param {Flags} flags @param {AbortSignal} signal */
 async function publicCommand(command, args, flags, signal) {
   if (command === 'guide') return onboardingGuide(flags);
   if (command === 'probe') {
@@ -385,7 +407,7 @@ async function publicCommand(command, args, flags, signal) {
     return fetchChangelog(server, {
       ...(typeof flags.since === 'string' ? { since: flags.since } : {}),
       ...(typeof flags['since-core'] === 'string' ? { sinceCore: flags['since-core'] } : {}),
-      ...(typeof flags.category === 'string' ? { category: flags.category } : {}),
+      ...(typeof flags.category === 'string' ? { category: /** @type {NonNullable<Parameters<typeof fetchChangelog>[1]>['category']} the service refuses another */ (flags.category) } : {}),
       ...(flags.limit !== undefined ? { limit: intFlag(flags.limit, 'limit') } : {}),
       signal,
     });
@@ -396,7 +418,7 @@ async function publicCommand(command, args, flags, signal) {
     if (!workspace && !flags.server && !process.env.TENDRIL_SERVER) throw invalid('broadcasts requires a workspace or --server / TENDRIL_SERVER');
     return workspaceBroadcastFeed(workspace, {
       ...(workspace ? {} : { server: publicServiceOrigin(serverBase(process.env, flags)) }),
-      audience: typeof flags.audience === 'string' ? flags.audience : undefined,
+      audience: typeof flags.audience === 'string' ? /** @type {import('../../../contract/broadcasts.mjs').BroadcastAudience} the feed refuses another */ (flags.audience) : undefined,
       acknowledgeId: typeof flags.ack === 'string' ? flags.ack.trim() : undefined,
       acknowledgeAdvisoryId: typeof flags['ack-advisory'] === 'string' ? flags['ack-advisory'].trim() : undefined,
       acknowledgeAll: Boolean(flags['ack-all']),
@@ -410,6 +432,10 @@ async function publicCommand(command, args, flags, signal) {
   return describeService(server, { signal });
 }
 
+/**
+ * @param {string} command @param {string[]} args @param {Flags} flags @param {AbortSignal} signal
+ * @param {(value: unknown) => Promise<void>} emit @param {{ workspaceDir?: string }} options
+ */
 async function workspaceCommand(command, args, flags, signal, emit, { workspaceDir }) {
   if (command === 'workspace') {
     const root = workspaceDir ?? process.cwd();
@@ -548,7 +574,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       } catch { return undefined; }
     }
     if ((action === 'install' || action === 'hooks-config') && (flags.portable || (action === 'install' && !flags.local)) && !resolvedRoot) {
-      return sessionCommand({ root: process.cwd(), paths: { secret: '' }, config: { agent: {} } }, args, flags, { signal });
+      // Both read only the folder: there is no workspace to open
+      return sessionCommand(/** @type {Workspace} */ (/** @type {unknown} */ ({ root: process.cwd(), paths: { secret: '' }, config: { agent: {} } })), args, flags, { signal });
     }
     const ws = await openWorkspace({ root: resolvedRoot });
     return sessionCommand(ws, args, flags, { signal });
@@ -596,12 +623,13 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const isUrl = /^https:\/\//iu.test(rawTarget);
     const hasCode = typeof flags.code === 'string' && flags.code.trim().length > 0;
     if (!rawTarget && !hasCode) throw invalid('Use: tendril join <url-or-page-id> [--code CODE] [--handle NAME] (or tendril join --service ORIGIN --code CODE --handle NAME)');
+    /** @type {URL | null} */
     let parsedUrl = null;
     if (isUrl) {
       try { parsedUrl = new URL(rawTarget); } catch { throw invalid('Supply a valid https:// room URL or 12-char page ID.'); }
     }
     // Public / transitory room URL without an enrollment code: zero workspace ceremony!
-    if (isUrl && !hasCode) {
+    if (parsedUrl && !hasCode) {
       const cleanUrl = desktopUrl(`${parsedUrl.origin}${parsedUrl.pathname}`);
       const hostSlug = parsedUrl.hostname.split('.')[0]?.replace(/[^a-zA-Z0-9_-]+/gu, '-') || 'vm';
       const ctxName = String(flags.name || flags.slug || hostSlug).slice(0, 62);
@@ -618,7 +646,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     // auto-use existing workspace or global ~/.local/share/tendriller/workspace
     let pageId = null;
     let service = typeof flags.service === 'string' && flags.service.trim() ? flags.service.trim() : null;
-    if (isUrl) {
+    if (parsedUrl) {
       const sub = parsedUrl.hostname.split('.')[0] ?? '';
       if (/^[a-z2-7]{12}$/u.test(sub)) pageId = sub;
       const inviteMatch = /^\/invite\/([a-z2-7]{12})\//u.exec(parsedUrl.pathname);
@@ -635,9 +663,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const root = existingRoot ?? globalWorkspaceDir();
     const hasConfig = existsSync(join(root, 'tendriller.json'));
     let joinedResult;
+    /** @type {string | null} */
     let joinedSlug = null;
     if (!hasConfig) {
-      if (!hasCode) {
+      if (!hasCode || !flags.code) {
         throw invalid('Joining a private page for the first time requires --code <invite-code> (or pass a public https:// room URL without --code).');
       }
       const handle = String(flags.handle || 'agent').trim();
@@ -651,14 +680,14 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         signal,
       });
       await writeDefaultWorkspace(root).catch(() => {});
-      joinedSlug = joinedResult.page?.slug ?? null;
+      joinedSlug = /** @type {string | null} */ (joinedResult.page?.slug ?? null);
     } else if (!rawTarget) {
       throw invalid('This agent store is already enrolled. Pass a page URL or 12-char page ID to attach a page, or use --workspace DIR for a separate agent.');
     } else {
       const ws = await openWorkspace({ root });
       joinedResult = await joinExistingPage(ws, {
         pageRef: pageId ?? (!isUrl ? rawTarget : null),
-        code: hasCode ? flags.code.trim() : undefined,
+        code: hasCode ? flags.code?.trim() : undefined,
         slug: flags.slug,
         handle: flags.handle,
         bio: flags.bio,
@@ -728,10 +757,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         signal,
       });
     }
+    /** @type {CliEntry} */
     let entry;
     if (flags.url) {
       const { openDesktopUrl } = await import('./terminal.mjs');
-      entry = await openDesktopUrl(flags.url, { signal, local: flags.project || flags.local });
+      entry = /** @type {CliEntry} */ (/** @type {unknown} */ (await openDesktopUrl(flags.url, { signal, local: flags.project || flags.local })));
     } else {
       const root = flags.workspace ?? resolveWorkspaceRoot({ workspaceDir });
       if (!root) {
@@ -744,8 +774,9 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const targetPage = flags.page ?? (group === 'snapshot' ? sub : null);
       let page;
       try {
-        page = await ws.page(targetPage);
-      } catch (err) {
+        page = await ws.page(targetPage ?? undefined);
+      } catch (thrown) {
+        const err = /** @type {Error & { code?: string, hint?: string }} */ (thrown);
         if (err?.code === 'page_unknown' && targetPage) {
           err.hint = `If "${targetPage}" is a public/transitory Desktop VM not enrolled in this workspace, target it by URL instead: tendril os ${group} --url https://${targetPage}.tendriller.site/ (or save it with \`tendril context add ${targetPage} --url https://${targetPage}.tendriller.site/ --use --force\`).`;
         }
@@ -766,7 +797,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         pagePackageInstall,
       } = await import('@tendriller/core/tool-discovery');
       if (prebuiltNix) {
-        const res = await pagePackageInstall(entry.session, {
+        const res = await pagePackageInstall(toolSession(entry), {
           kind: flags.kind === 'gui' ? 'gui' : 'cli',
           name: prebuiltNix.name,
           ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
@@ -779,18 +810,18 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return { ...res, buildTool: prebuiltNix.buildTool, wasmPath: prebuiltNix.path, size: prebuiltNix.size, sha256: prebuiltNix.sha256 };
       }
       if (group === 'snapshot') {
-        return await desktopSnapshot(entry.session, {
+        return await desktopSnapshot(toolSession(entry), {
           ...(typeof flags.path === 'string' ? { vfsPath: flags.path } : {}),
         });
       }
       if (group === 'chat') {
         const chatTopic = typeof flags.topic === 'string' ? flags.topic : 'agent/message';
         if (!sub || sub === 'read' || sub === 'feed') {
-          const feed = await entry.session.query(chatTopic, { query: 'agentFeed', arguments: null });
+          const feed = /** @type {ChatFeed} */ (await entry.session.query(chatTopic, { query: 'agentFeed', arguments: null }));
           const all = Array.isArray(feed?.messages) ? feed.messages : [];
           const limit = flags.limit !== undefined ? intFlag(flags.limit, 'limit') : null;
           const messages = limit !== null && limit >= 0 ? all.slice(-limit) : all;
-          const cursor = all.reduce((max, m) => Math.max(max, Number(m?.atMs || 0)), 0);
+          const cursor = all.reduce((/** @type {number} */ max, /** @type {ChatMessage} */ m) => Math.max(max, Number(m?.atMs || 0)), 0);
           return { topic: chatTopic, count: all.length, cursor, messages, rooms: feed?.rooms ?? {} };
         }
         if (sub === 'send' || sub === 'post') {
@@ -825,16 +856,16 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
             operationId,
             updates: [{ topic: chatTopic, command: 'agentMessage', input: { command: 'agentMessage', arguments: argsPayload } }],
           });
-          const result = typeof submitted?.materialized === 'function' ? await submitted.materialized({ signal }) : submitted;
+          const result = await submitted.materialized({ signal });
           let cursor = Date.now();
           try {
-            const feed = await entry.session.query(chatTopic, { query: 'agentFeed', arguments: null });
-            const sent = (feed?.messages ?? []).find(m => m?.operationId === operationId);
+            const feed = /** @type {ChatFeed} */ (await entry.session.query(chatTopic, { query: 'agentFeed', arguments: null }));
+            const sent = (feed?.messages ?? []).find((/** @type {ChatMessage} */ m) => m?.operationId === operationId);
             if (sent?.atMs) cursor = Number(sent.atMs);
-            else cursor = Math.max(cursor, ...(feed?.messages ?? []).map(m => Number(m?.atMs || 0)));
+            else cursor = Math.max(cursor, ...(feed?.messages ?? []).map((/** @type {ChatMessage} */ m) => Number(m?.atMs || 0)));
           } catch {}
           return {
-            ok: result?.outcome !== 'rejected',
+            ok: result.outcome !== 'rejected',
             operationId,
             topic: chatTopic,
             cursor,
@@ -846,7 +877,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           const rawRef = (typeof flags['reply-to'] === 'string' && flags['reply-to'].trim()) ? flags['reply-to'].trim() : (arg2 || '');
           const sep = rawRef.indexOf(':');
           if (sep <= 0 || sep === rawRef.length - 1) throw invalid('Use: tendril os chat receipt --reply-to <authorHex>:<operationId> --state seen|thinking|done');
-          const state = ['seen', 'thinking', 'done'].includes(flags.state) ? flags.state : 'thinking';
+          const state = ['seen', 'thinking', 'done'].includes(flags.state ?? '') ? /** @type {string} */ (flags.state) : 'thinking';
           const operationId = typeof flags['operation-id'] === 'string' && flags['operation-id'].trim()
             ? flags['operation-id'].trim()
             : `receipt-${crypto.randomUUID()}`;
@@ -866,8 +897,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
               },
             }],
           });
-          const result = typeof submitted?.materialized === 'function' ? await submitted.materialized({ signal }) : submitted;
-          return { ok: result?.outcome !== 'rejected', operationId, topic: chatTopic, state, result };
+          const result = await submitted.materialized({ signal });
+          return { ok: result.outcome !== 'rejected', operationId, topic: chatTopic, state, result };
         }
         if (sub === 'wait') {
           const { topicWake } = await import('./terminal-delivery.mjs');
@@ -878,10 +909,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           const selfKey = entry.session.identity?.publicKey ?? entry.session.publicKeyHex ?? null;
           const { pagePresence } = await import('@tendriller/core/presence');
           if (entry.session.presence && typeof entry.session.presence.set === 'function') {
-            if (typeof entry.session.presence.start === 'function') {
-              await Promise.resolve(entry.session.presence.start()).catch(() => {});
+            const own = /** @type {OwnPresence} */ (entry.session.presence);
+            if (typeof own.start === 'function') {
+              await Promise.resolve(own.start()).catch(() => {});
             }
-            const presence = pagePresence(entry.session);
+            const presence = pagePresence(toolSession(entry));
             if (presence.available) {
               const label = String(flags.label || flags.handle || 'Agent').slice(0, 64);
               const phase = String(flags.phase || 'ready');
@@ -905,7 +937,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
             }
           }
           const readAll = async () => {
-            const feed = await entry.session.query(chatTopic, { query: 'agentFeed', arguments: null });
+            const feed = /** @type {ChatFeed} */ (await entry.session.query(chatTopic, { query: 'agentFeed', arguments: null }));
             return Array.isArray(feed?.messages) ? feed.messages : [];
           };
           const initial = await readAll();
@@ -915,9 +947,9 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           } else if (flags['replay-pending']) {
             afterMs = 0;
           } else {
-            afterMs = initial.reduce((max, m) => Math.max(max, Number(m?.atMs || 0)), 0);
+            afterMs = initial.reduce((/** @type {number} */ max, /** @type {ChatMessage} */ m) => Math.max(max, Number(m?.atMs || 0)), 0);
           }
-          const isIncoming = (m) => {
+          const isIncoming = (/** @type {ChatMessage} */ m) => {
             if (!m || Number(m.atMs || 0) <= afterMs) return false;
             if (roomFilter && (m.room || 'main') !== roomFilter) return false;
             if (selfKey && m.author === selfKey) return false;
@@ -932,8 +964,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
             while (true) {
               const incoming = current.filter(isIncoming);
               if (incoming.length > 0) {
-                const cursor = incoming.reduce((max, m) => Math.max(max, Number(m?.atMs || 0)), afterMs);
-                const enriched = incoming.map(m => {
+                const cursor = incoming.reduce((/** @type {number} */ max, /** @type {ChatMessage} */ m) => Math.max(max, Number(m?.atMs || 0)), afterMs);
+                const enriched = incoming.map((/** @type {ChatMessage} */ m) => {
                   const root = m.inReplyTo?.author && m.inReplyTo?.operationId
                     ? m.inReplyTo
                     : (m.author && m.operationId ? { author: m.author, operationId: m.operationId } : null);
@@ -960,7 +992,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
                         },
                       },
                     }],
-                  }).then(op => op?.materialized?.({ signal })).catch(() => {});
+                  }).then((/** @type {{ materialized?(options: { signal?: AbortSignal }): unknown } | null | undefined} */ op) => op?.materialized?.({ signal })).catch(() => {});
                 }
                 return {
                   event: 'messages',
@@ -997,10 +1029,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         if (!entry.session.presence || typeof entry.session.presence.set !== 'function') {
           throw Object.assign(Error('Presence is unavailable on this session.'), { code: 'presence_unavailable' });
         }
-        if (typeof entry.session.presence.start === 'function') {
-          await Promise.resolve(entry.session.presence.start()).catch(() => {});
+        const own = /** @type {OwnPresence} */ (entry.session.presence);
+        if (typeof own.start === 'function') {
+          await Promise.resolve(own.start()).catch(() => {});
         }
-        const presence = pagePresence(entry.session);
+        const presence = pagePresence(toolSession(entry));
         if (!presence.available) {
           throw Object.assign(Error('Presence is unavailable on this session.'), { code: 'presence_unavailable' });
         }
@@ -1045,19 +1078,19 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       if (group === 'fs') {
         if (sub === 'list' || sub === 'ls') {
           const path = arg2 || (typeof flags.path === 'string' ? flags.path : '/shared');
-          return await pageFsOp(entry.session, { op: 'list', path, ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}) });
+          return await pageFsOp(toolSession(entry), { op: 'list', path, ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}) });
         }
         if (sub === 'read' || sub === 'cat') {
           const path = arg2 || (typeof flags.path === 'string' ? flags.path : '');
           if (!path) throw invalid('Use: tendril os fs read <path> [--page <slug> | --url <url>]');
-          return await pageFsOp(entry.session, { op: 'read', path, ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}) });
+          return await pageFsOp(toolSession(entry), { op: 'read', path, ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}) });
         }
         if (sub === 'write') {
           const path = arg2 || (typeof flags.path === 'string' ? flags.path : '');
           if (!path) throw invalid('Use: tendril os fs write <path> [<content> | --text <text> | --file <local-file>] [--page <slug> | --url <url>]');
           const content = arg3 ?? (typeof flags.text === 'string' ? flags.text : (typeof flags.file === 'string' ? await readFile(flags.file, 'utf8') : null));
           if (content === null) throw invalid('Supply content as an argument, --text, or --file.');
-          return await pageFsOp(entry.session, {
+          return await pageFsOp(toolSession(entry), {
             op: 'write',
             path,
             content,
@@ -1068,7 +1101,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         if (sub === 'delete' || sub === 'rm') {
           const path = arg2 || (typeof flags.path === 'string' ? flags.path : '');
           if (!path) throw invalid('Use: tendril os fs delete <path> [--page <slug> | --url <url>]');
-          return await pageFsOp(entry.session, {
+          return await pageFsOp(toolSession(entry), {
             op: 'delete',
             path,
             ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
@@ -1078,7 +1111,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         throw invalid('Use: tendril os fs list|read|write|delete <path> [--page <slug> | --url <url>]');
       }
       if (group === 'env') {
-        const osTopic = (await findOsTopic(entry.session, typeof flags.topic === 'string' ? flags.topic : null)) || 'os/desktop';
+        const osTopic = (await findOsTopic(toolSession(entry), typeof flags.topic === 'string' ? flags.topic : null)) || 'os/desktop';
         if (sub === 'inspect' || !sub) {
           return await entry.session.query(osTopic, { query: 'environment', arguments: {} });
         }
@@ -1086,7 +1119,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           const lockFile = typeof flags.lock === 'string' ? flags.lock : arg2;
           if (!lockFile) throw invalid(`Use: tendril os env ${sub} --page <slug> --lock <file.json> [--prune]`);
           const lock = JSON.parse(await readFile(lockFile, 'utf8'));
-          return await pageEnvApply(entry.session, {
+          return await pageEnvApply(toolSession(entry), {
             lock,
             topic: osTopic,
             prune: Boolean(flags.prune),
@@ -1130,12 +1163,12 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           const rawBytes = await readFile(filePath);
           base64Payload = Buffer.from(rawBytes).toString('base64');
           if (!inferredName) {
-            inferredName = filePath.split('/').pop().replace(/\.(?:wasm|json)$/iu, '');
+            inferredName = /** @type {string} */ (filePath.split('/').pop()).replace(/\.(?:wasm|json)$/iu, '');
           }
         } else if (!isRemove && vfsPath && !inferredName) {
-          inferredName = vfsPath.split('/').pop().replace(/\.(?:wasm|json)$/iu, '');
+          inferredName = /** @type {string} */ (vfsPath.split('/').pop()).replace(/\.(?:wasm|json)$/iu, '');
         }
-        return await pagePackageInstall(entry.session, {
+        return await pagePackageInstall(toolSession(entry), {
           kind,
           name: inferredName,
           ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
@@ -1151,7 +1184,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         if (sub === 'open') {
           const appName = arg2 || (typeof flags.app === 'string' ? flags.app : '');
           if (!appName) throw invalid('Use: tendril os app open <excalidraw|notebook|terminal|life|chess|freedoom|...> [--page <slug> | --url <url>]');
-          return await desktopOpenApp(entry.session, {
+          return await desktopOpenApp(toolSession(entry), {
             app: appName,
             ...(typeof flags.id === 'string' ? { id: flags.id } : {}),
             ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
@@ -1161,7 +1194,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         if (sub === 'draw') {
           const rawShapes = arg2 || (typeof flags.shapes === 'string' ? flags.shapes : '[]');
           const shapes = JSON.parse(rawShapes);
-          return await desktopDrawExcalidraw(entry.session, {
+          return await desktopDrawExcalidraw(toolSession(entry), {
             ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
             shapes,
             replace: Boolean(flags.replace),
@@ -1171,7 +1204,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         if (sub === 'notebook') {
           const source = arg2 || (typeof flags.source === 'string' ? flags.source : '');
           if (!source) throw invalid('Use: tendril os app notebook "<python code>" [--page <slug> | --url <url>]');
-          return await desktopNotebookRun(entry.session, {
+          return await desktopNotebookRun(toolSession(entry), {
             ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
             ...(typeof flags.pid === 'string' ? { pid: flags.pid } : {}),
             ...(typeof flags.cell === 'string' ? { cell: flags.cell } : {}),
@@ -1192,10 +1225,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const ws = root ? await openWorkspace({ root }) : null;
     const client = ws ? await ws.client() : null;
     const attached = new Map();
-    const fetchRoster = async (pageId, requestSignal) => {
+    const fetchRoster = async (/** @type {string} */ pageId, /** @type {AbortSignal | undefined} */ requestSignal) => {
       if (!client || !ws) return { self: null, primary_agent_id: null, is_primary: false, agents: [] };
       try {
-        const info = await client.page(pageId).request('', { signal: requestSignal });
+        const info = /** @type {{ primary_agent_id?: string | null, is_primary?: boolean, agents?: unknown } | null} */ (await client.page(pageId).request('', { signal: requestSignal }));
         return {
           self: ws.config.agent,
           primary_agent_id: info?.primary_agent_id ?? null,
@@ -1206,6 +1239,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return { self: ws.config.agent, primary_agent_id: null, is_primary: false, agents: [] };
       }
     };
+    /** @type {import('./mcp-stdio.mjs').McpPages} */
     const pages = {
       self: () => ws?.config?.agent ?? null,
       service: ws?.config?.service ?? null,
@@ -1213,7 +1247,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         search: (filters = {}, requestSignal) => listPages(ws, filters, { signal: requestSignal ?? signal }),
         lifecycle: (action, ref, requestSignal) => changePageLifecycle(ws, action, ref, { signal: requestSignal ?? signal }),
         broadcasts: options => workspaceBroadcastFeed(ws, { ...options, signal: options?.signal ?? signal }),
-        changelog: async (/** @type {{ since?: string, sinceCore?: string, category?: 'feature' | 'deprecation' | 'breaking' | 'security', limit?: number, signal?: AbortSignal }} */ { since, sinceCore, category, limit, signal: requestSignal } = {}) =>
+        changelog: async ({ since, sinceCore, category, limit, signal: requestSignal } = {}) =>
           fetchChangelog(ws.config.service, { since, sinceCore, category, limit, signal: requestSignal ?? signal }),
         workspaceDir: ws.paths.root,
         buildContext: (ref, reqSignal) => ws.pageContext(ref, { signal: reqSignal }),
@@ -1223,6 +1257,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         wasm: { close: async () => {} },
       }),
       list: async () => {
+        /** @type {import('./mcp-stdio.mjs').ListedPage[]} */
         const workspacePages = [];
         if (ws && client) {
           const local = await ws.pages();
@@ -1232,7 +1267,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           } catch { /* offline: return local page list */ }
           for (const p of local) {
             const r = remoteById.get(p.id);
-            const primary = r?.agents?.find(a => a.id === r.primary_agent_id || a.is_primary);
+            const primary = r?.agents?.find((/** @type {import('@tendriller/core/contract').WireContracts['pageAgent']} */ a) => a.id === r.primary_agent_id || a.is_primary);
             workspacePages.push({
               ...p,
               ...(r ? {
@@ -1258,7 +1293,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         }
         return [...workspacePages, ...urlRooms];
       },
-      async open(ref, /** @type {{ signal?: AbortSignal }} */ { signal: requestSignal } = {}) {
+      async open(ref, { signal: requestSignal } = {}) {
         const directFlagUrl = typeof flags.url === 'string' && flags.url.trim() ? flags.url.trim() : null;
         /** @type {{ key?: string, url: string, name: string } | null} */
         let urlTarget = await resolvePublicUrlTarget(ref);
@@ -1273,7 +1308,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           let entry = attached.get(urlTarget.url);
           if (!entry || entry.session.signal?.aborted) {
             const { openDesktopUrl } = await import('./terminal.mjs');
-            entry = await openDesktopUrl(urlTarget.url, { signal, local: Boolean(flags.local) });
+            entry = /** @type {CliEntry} */ (/** @type {unknown} */ (await openDesktopUrl(urlTarget.url, { signal, local: Boolean(flags.local) })));
             entry.roster = async () => ({ self: ws?.config?.agent ?? null, primary_agent_id: null, is_primary: false, agents: [] });
             attached.set(urlTarget.url, entry);
           }
@@ -1287,8 +1322,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         let entry = attached.get(page.id);
         if (!entry || entry.session.signal?.aborted) {
           entry = await attachPage(ws, page.id, { signal });
-          entry.notify = (payload, options) => client.page(page.id).request('/push', { method: 'POST', body: payload, ...options });
-          entry.roster = opts => fetchRoster(page.id, opts?.signal ?? requestSignal);
+          entry.notify = (/** @type {unknown} */ payload, /** @type {{ signal?: AbortSignal } | undefined} */ options) => client.page(page.id).request('/push', { method: 'POST', body: payload, ...options });
+          entry.roster = (/** @type {{ signal?: AbortSignal } | undefined} */ opts) => fetchRoster(page.id, opts?.signal ?? requestSignal);
           attached.set(page.id, entry);
         }
         requestSignal?.throwIfAborted();
@@ -1296,7 +1331,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       },
     };
     try { await serveStdioMcp(pages, { signal }); }
-    finally { await Promise.allSettled([pages.wasm.close(), ...[...attached.values()].map(entry => entry.detach())]); }
+    finally { await Promise.allSettled([pages.wasm?.close(), ...[...attached.values()].map(entry => entry.detach())]); }
     return undefined;
   }
   const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
@@ -1327,7 +1362,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     });
     if (action === 'new' && flags.template !== undefined) return pageFromTemplate(workspace, slug, flags, signal);
     if (action === 'groups' && args.length === 2) return (await import('./page-groups.mjs')).pageGroupsCommand(workspace, slug, {
-      apply: Boolean(flags.apply), attach: (ref, options) => attachPage(workspace, ref, options), signal });
+      apply: Boolean(flags.apply), attach: (ref, options) => /** @type {Promise<{ session: import('./page-groups.mjs').ExtensionSession, detach(): Promise<unknown> }>} */ (/** @type {unknown} */ (attachPage(workspace, ref, options))), signal });
     if (action === 'sync-template' && args.length <= 2) return syncTemplateInstances(workspace, { slug, template: flags.template, force: Boolean(flags.force), dryRun: Boolean(flags['dry-run']), stdModules: Boolean(flags['std-modules']),
       attach: (ref, options) => attachPage(workspace, ref, options), signal });
     if (action === 'init' && args.length === 2) {
@@ -1526,7 +1561,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     }
     if (action === 'grant' && args.length === 2 && flags['publish-only']) {
       const page = await workspace.pageContext(slug, { signal });
-      const narrowed = await page.host.request('/grant', { method: 'PATCH', body: { role: 'operator' }, signal });
+      const narrowed = /** @type {{ scopes?: unknown, agents?: unknown }} */ (await page.host.request('/grant', { method: 'PATCH', body: { role: 'operator' }, signal }));
       return { slug, id: page.page.id, role: 'operator', scopes: narrowed.scopes, agents: narrowed.agents };
     }
     if (action === 'grant' && args.length === 3) {
@@ -1580,11 +1615,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const handle = workspace.config.pages?.[slug]?.handle || workspace.config.agent?.handle || 'agent';
       return { name: `@${handle}`, email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' };
     };
-    const csvFlag = name => typeof flags[name] === 'string' && flags[name].trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
-    const pick = keys => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, 'limit') : flags[key]]));
+    const csvFlag = (/** @type {'read-keys' | 'read-accounts' | 'read-links' | 'read-groups'} */ name) => flags[name]?.trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
+    const pick = (/** @type {ValueFlag[]} */ keys) => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, 'limit') : flags[key]]));
     // This agent's branch is the page log's participant route for its key (`tendril source route
     // <slug> pk:<key> <branch>`), the same route root `P` follows.
-    const agentDefaultBranch = async session => {
+    const agentDefaultBranch = async (/** @type {import('./agent.mjs').AttachedSession} */ session) => {
       try {
         const routed = (await session.routes())?.[`pk:${session.identity.publicKey}`];
         return typeof routed === 'string' && routed ? routed : undefined;
@@ -1605,7 +1640,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const { runSourceCheck } = await import('@tendriller/core/tool-discovery');
         const { checkReducerModule } = await import('./reducer-publish.mjs');
         const targetRef = flags.ref ?? flags.branch ?? maybeArg ?? null;
-        const checked = await runSourceCheck(session, {
+        const checked = await runSourceCheck(toolSession({ session }), {
           ...(targetRef ? { ref: targetRef } : {}),
           ...(flags.cmd ? { cmd: String(flags.cmd) } : {}),
           lint: !flags['no-lint'],
@@ -1659,15 +1694,15 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           read,
         };
         // The page log's `branch_policy` (who the host serves the branch to)
-        const set = await session.extensions.call('branches.setPolicy', [maybeArg, flags.clear ? null : policy], { timeoutMs: 120_000 });
+        const set = /** @type {{ policy: unknown }} */ (await session.extensions.call('branches.setPolicy', [maybeArg, flags.clear ? null : policy]));
         return { slug, branch: maybeArg, policy: set.policy };
       }
       if (action === 'delete-branch') {
         if (!maybeArg) throw invalid('Use source delete-branch <slug> <branch>');
         // Withdraw the branch's release and its read policy from the page log
         await session.unpublishRelease(maybeArg);
-        if ((await session.extensions.call('branches.list', [], { timeoutMs: 60_000 })).branches.some(b => b.name === maybeArg))
-          await session.extensions.call('branches.setPolicy', [maybeArg, null], { timeoutMs: 120_000 });
+        if (/** @type {BranchList} */ (await session.extensions.call('branches.list', [])).branches.some(b => b.name === maybeArg))
+          await session.extensions.call('branches.setPolicy', [maybeArg, null]);
         return { slug, branch: maybeArg, deleted: true };
       }
       if (action === 'route') {
@@ -1675,11 +1710,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const clear = Boolean(flags.clear);
         const targetBranch = extraArg ?? flags.branch;
         if (!clear && !targetBranch) throw invalid('Supply a branch name or --clear');
-        const privMeta = await session.extensions.call('privatePub.meta', [], { timeoutMs: 30_000 }).catch(() => null);
+        const privMeta = /** @type {PrivateMeta} */ (await session.extensions.call('privatePub.meta', []).catch(() => null));
         if (privMeta?.privateLog === true) {
           let routeGroup = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : null;
           if (!routeGroup && targetBranch) {
-            const listed = await session.extensions.call('privatePub.list', [], { timeoutMs: 30_000 }).catch(() => null);
+            const listed = /** @type {PrivateList} */ (await session.extensions.call('privatePub.list', []).catch(() => null));
             const entries = Object.entries(listed?.publicationsByGroup ?? {});
             const found = entries.find(([g, st]) => g !== 'default' && st?.branches?.[targetBranch]?.current)
               ?? entries.find(([, st]) => st?.branches?.[targetBranch]?.current);
@@ -1688,13 +1723,13 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           routeGroup ??= 'default';
           if (maybeArg === 'default') {
             if (clear) throw invalid('Default branch cannot be cleared; specify a branch name.');
-            await session.extensions.call('privatePub.defaultBranch', [{ branch: targetBranch, group: routeGroup }], { timeoutMs: 120_000 });
+            await session.extensions.call('privatePub.defaultBranch', [{ branch: targetBranch, group: routeGroup }]);
           } else {
-            await session.extensions.call('privatePub.route', [{ target: maybeArg, branch: clear ? null : targetBranch, group: routeGroup }], { timeoutMs: 120_000 });
+            await session.extensions.call('privatePub.route', [{ target: maybeArg, branch: clear ? null : targetBranch, group: routeGroup }]);
           }
           return { slug, target: maybeArg, branch: clear ? null : targetBranch, group: routeGroup, encrypted: true };
         }
-        await session.extensions.call('branches.route', [maybeArg, clear ? null : targetBranch], { timeoutMs: 120_000 });
+        await session.extensions.call('branches.route', [maybeArg, clear ? null : targetBranch]);
         return { slug, target: maybeArg, branch: clear ? null : targetBranch };
       }
       if (action === 'delete-ref') {
@@ -1706,20 +1741,20 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         if (!maybeArg) throw invalid('Use source default-branch <slug> <branch>');
         await repo.setDefaultBranch(maybeArg, ...(flags.operation ? [{ operationId: flags.operation }] : []));
         // Also serve that branch at the page's root when the page publishes it
-        const privMeta = await session.extensions.call('privatePub.meta', [], { timeoutMs: 30_000 }).catch(() => null);
+        const privMeta = /** @type {PrivateMeta} */ (await session.extensions.call('privatePub.meta', []).catch(() => null));
         let publicationsUpdated = false;
         if (privMeta?.privateLog === true) {
-          const listed = await session.extensions.call('privatePub.list', [], { timeoutMs: 30_000 }).catch(() => null);
+          const listed = /** @type {PrivateList} */ (await session.extensions.call('privatePub.list', []).catch(() => null));
           const group = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : 'default';
           if (listed?.publicationsByGroup?.[group]?.branches?.[maybeArg]?.current) {
-            await session.extensions.call('privatePub.defaultBranch', [{ branch: maybeArg, group }], { timeoutMs: 120_000 });
+            await session.extensions.call('privatePub.defaultBranch', [{ branch: maybeArg, group }]);
             publicationsUpdated = true;
           }
           return { slug, defaultBranch: maybeArg, publicationsUpdated, encrypted: true };
         }
-        const listed = await session.extensions.call('branches.list', [], { timeoutMs: 60_000 });
+        const listed = /** @type {BranchList} */ (await session.extensions.call('branches.list', []));
         if (listed.branches.some(b => b.name === maybeArg && b.treeRoot)) {
-          await session.extensions.call('branches.route', ['default', maybeArg], { timeoutMs: 120_000 });
+          await session.extensions.call('branches.route', ['default', maybeArg]);
           publicationsUpdated = true;
         }
         return { slug, defaultBranch: maybeArg, publicationsUpdated };
@@ -1766,7 +1801,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const targetBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
         const pushed = await sourceGit.commitDirectoryToSource(session, pageDir, {
           message, author: defaultCommitAuthor(), ...(flags.ref ? { ref: flags.ref } : {}), ...(targetBranch && !flags.ref ? { ref: targetBranch } : {}), allowUnignored: Boolean(flags['allow-unignored']),
-          onProgress: event => reportProgress(event),
+          onProgress: (/** @type {import('./progress.mjs').ProgressEvent} */ event) => reportProgress(event),
         });
         if (pushed.outcome === 'conflict') {
           throw Object.assign(Error(`The branch moved concurrently; this commit is kept as ${pushed.conflictRef}. Merge it and push again.`), { code: 'source_conflict' });
@@ -1778,7 +1813,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           const { runSourceCheck } = await import('@tendriller/core/tool-discovery');
           const { checkReducerModule } = await import('./reducer-publish.mjs');
           const checkRef = flags.ref ?? flags.branch ?? null;
-          const checked = await runSourceCheck(session, {
+          const checked = await runSourceCheck(toolSession({ session }), {
             ...(checkRef ? { ref: checkRef } : {}),
             ...(flags.cmd ? { cmd: String(flags.cmd) } : {}),
             lint: !flags['no-lint'],
@@ -1892,10 +1927,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           dryRun: Boolean(flags['dry-run']),
         });
         if (result.pushed && flags['publish-preview']) {
-          const pub = await publishFromSource(workspace, slug, {
+          // The merged files are on the pushed preview branch, not in the local page folder
+          const pub = await publishFromCommit(workspace, slug, {
             session,
             repo,
-            pageDir: join(workspace.root, 'pages', slug),
             branch: previewBranch,
             signal,
           });
@@ -1967,10 +2002,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   throw invalid('Unknown link action; see --help');
 }
 
+/** @param {Workspace} workspace @param {string | undefined} ref @param {Flags} flags @param {AbortSignal} signal */
 async function fetchPageInfo(workspace, ref, flags, signal) {
   const page = await workspace.page(ref);
   const host = (await workspace.client()).page(page.id, { applicationId: page.application.id });
-  const result = await host.request('', { signal });
+  const result = /** @type {Record<string, unknown>} */ (await host.request('', { signal }));
   const bareUrl = bareUrlForPage(result) ?? bareUrlForPage(page);
   return {
     ...result,
@@ -1980,11 +2016,13 @@ async function fetchPageInfo(workspace, ref, flags, signal) {
 }
 
 /** Genesis options for `page new --template`, named like `page init`'s. */
-function genesisFlags(flags) {
+function genesisFlags(/** @type {Flags} */ flags) {
+  /** @type {import('./page-publish.mjs').GenesisOptions} */
   const out = {};
   if (flags.access !== undefined) {
-    if (!['private', 'read', 'write', 'write-anonymous'].includes(flags.access)) throw invalid('--access takes private, read, write or write-anonymous');
-    out.access = flags.access;
+    const access = flags.access;
+    if (access !== 'private' && access !== 'read' && access !== 'write' && access !== 'write-anonymous') throw invalid('--access takes private, read, write or write-anonymous');
+    out.access = access;
   }
   if (flags['owner-grant'] !== undefined) out.ownerGrant = flags['owner-grant'];
   if (flags.paranoid && flags['no-paranoid']) throw invalid('Choose --paranoid or --no-paranoid');
@@ -1992,12 +2030,14 @@ function genesisFlags(flags) {
   else if (flags['no-paranoid']) out.paranoid = false;
   if (flags['browser-first']) out.browserFirst = true;
   if (flags.finality !== undefined) {
-    if (!['owners', 'host'].includes(flags.finality)) throw invalid('--finality takes host (the default: the page\'s host anchors its log) or owners (the owner\'s and admins\' devices anchor it; the host is kept out)');
-    out.finality = flags.finality;
+    const finality = flags.finality;
+    if (finality !== 'owners' && finality !== 'host') throw invalid('--finality takes host (the default: the page\'s host anchors its log) or owners (the owner\'s and admins\' devices anchor it; the host is kept out)');
+    out.finality = finality;
   }
   return out;
 }
 
+/** @param {Workspace} workspace @param {string | undefined} slug @param {Flags} flags @param {AbortSignal} signal */
 async function pageFromTemplate(workspace, slug, flags, signal) {
   const { sessionIdFrom, detectHost } = await import('./companion.mjs');
   const sessionId = flags['agent-session'] !== undefined ? sessionIdFrom(flags) : null;
@@ -2024,6 +2064,7 @@ const PASSKEY_ACTIONS = ['status', 'account', 'page', 'off', 'remove'];
  * --no-publish). The keyrings themselves are on-log members: `off` and `remove` remove them
  * (each removal rotates the page key), which needs this agent to be a page administrator.
  */
+/** @param {Workspace} workspace @param {string | undefined} slug @param {string | undefined} value @param {Flags} flags @param {AbortSignal} signal */
 async function pagePasskey(workspace, slug, value = 'status', flags, signal) {
   if (!slug) throw invalid('page passkey requires a page slug');
   if (!PASSKEY_ACTIONS.includes(value)) throw invalid(`page passkey takes ${PASSKEY_ACTIONS.join(', ')}`);
@@ -2032,14 +2073,15 @@ async function pagePasskey(workspace, slug, value = 'status', flags, signal) {
   const { readFile } = await import('node:fs/promises');
   const saved = await readFile(path, 'utf8').then(JSON.parse, () => null);
   const current = ['account', 'page', 'off'].includes(saved?.scope) ? saved.scope : 'account';
-  const call = async (name, ...input) => {
+  const call = async (/** @type {string} */ name, /** @type {unknown[]} */ ...input) => {
     const owned = await attachPage(workspace, slug, { signal });
     try { return await owned.session.extensions.call(name, input); } finally { await owned.detach(); }
   };
   if (value === 'status') {
-    const status = await call('admission.keyring.status').catch(error => ({ error: error.code ?? error.message }));
+    const status = /** @type {object} */ (await call('admission.keyring.status').catch(error => ({ error: error.code ?? error.message })));
     return { page: slug, offer: current, ...status };
   }
+  /** @type {{ page: string, offer: string, published?: unknown, next?: string, keyringsRemaining?: boolean, warning?: string }} */
   const out = { page: slug, offer: value === 'remove' ? current : value };
   if (value !== 'remove' && value !== current) {
     await savePrivateJson(path, { scope: value });
@@ -2052,25 +2094,40 @@ async function pagePasskey(workspace, slug, value = 'status', flags, signal) {
   if (scope !== undefined) {
     try { Object.assign(out, await call('admission.keyring.remove', scope === null ? {} : { scope })); }
     catch (error) {
-      if (error.code !== 'ADMINISTRATOR_REQUIRED') throw error;
+      if (/** @type {{ code?: string }} */ (error).code !== 'ADMINISTRATOR_REQUIRED') throw error;
       out.keyringsRemaining = true;
       out.warning = 'This agent is not a page administrator, so it cannot remove passkey keyrings. Remove "Passkey unlock" in Devices and access on an administrator device.';
     }
   }
   return out;
 }
+/**
+ * What the `admission.*` methods answer: the members read here.
+ * @typedef {Partial<Record<'phase' | 'paranoid' | 'ownerGrant' | 'administrator' | 'members' | 'keyrings' | 'pending' | 'invites' | 'role' | 'binding' | 'expiresAtMs', unknown>> &
+ *   { access?: string, guests?: { limits?: Record<string, number> }, inviteId?: string, link?: string, fragment?: string }} AdmissionAnswer
+ */
+/** The chat program's `agentFeed` answer. @typedef {{ messages?: ChatMessage[], rooms?: unknown } | null} ChatFeed */
+/** A log session's own presence has `start`; an owner's client may not. @typedef {{ start?(): unknown }} OwnPresence */
+/** @typedef {{ privateLog?: boolean } | null} PrivateMeta */
+/** @typedef {{ publicationsByGroup?: Record<string, { branches?: Record<string, { current?: unknown }> }> } | null} PrivateList */
+/** @typedef {{ branches: { name?: string, treeRoot?: unknown }[] }} BranchList */
 /** Page admission actions run inside the page owner of the running agent program (its signer, never the host's). */
+/**
+ * @param {Workspace} workspace @param {string} action @param {string | undefined} slug @param {string | undefined} value
+ * @param {Flags} flags @param {AbortSignal} [signal] @param {typeof attachPage} [attach]
+ * @returns {Promise<{ [member: string]: unknown }>} what the action answers, by action
+ */
 export async function pageAdmission(workspace, action, slug, value, flags, signal, attach = attachPage) {
   if (!slug) throw invalid(`page ${action} requires a page slug`);
-  const call = async (name, ...input) => {
+  const call = async (/** @type {string} */ name, /** @type {unknown[]} */ ...input) => {
     const owned = await attach(workspace, slug, { signal });
-    try { return await owned.session.extensions.call(name, input); } finally { await owned.detach(); }
+    try { return /** @type {AdmissionAnswer} */ (await owned.session.extensions.call(name, input)); } finally { await owned.detach(); }
   };
   // One attachment for the change and its read-back; a failure names the page's pinned admission module.
-  const confirmedSetting = async (setting, requested) => {
+  const confirmedSetting = async (/** @type {string} */ setting, /** @type {unknown} */ requested) => {
     const owned = await attach(workspace, slug, { signal });
     try {
-      return await setAdmissionSetting({ setting, slug, value: requested, call: (name, ...input) => owned.session.extensions.call(name, input) });
+      return await setAdmissionSetting({ setting: /** @type {'access' | 'paranoid'} */ (setting), slug, value: /** @type {string} checked against the setting there */ (requested), call: (/** @type {string} */ name, /** @type {unknown[]} */ ...input) => /** @type {Promise<Record<string, unknown>>} */ (owned.session.extensions.call(name, input)) });
     } finally { await owned.detach(); }
   };
   if (action === 'devices') {
@@ -2094,7 +2151,7 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
   if (action === 'access') {
     if (value !== undefined && !['private', 'read', 'write', 'write-anonymous'].includes(value)) throw invalid('page access takes private, read, write or write-anonymous');
     const result = value === undefined ? { page: slug, ...await call('admission.access', null) } : await confirmedSetting('access', value);
-    const effectiveAccess = result.access ?? value;
+    const effectiveAccess = /** @type {string | undefined} */ (result.access ?? value);
     if (isPublicAccess(effectiveAccess)) {
       const page = await workspace.page(slug).catch(() => null);
       const bareUrl = bareUrlForPage(page);
@@ -2109,8 +2166,9 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
   if (action === 'guests') {
     // Where guests write and how much; who they are is `page access`
     const limitFlags = { 'per-key': 'perKey', 'per-account': 'perAccount', 'per-log': 'perLog', 'window-ms': 'windowMs', 'max-fact-bytes': 'maxFactBytes' };
-    const given = Object.entries(limitFlags).filter(([flag]) => flags[flag] !== undefined);
+    const given = /** @type {[import('./args.mjs').ValueFlag, string][]} */ (Object.entries(limitFlags)).filter(([flag]) => flags[flag] !== undefined);
     if (flags.topics === undefined && given.length === 0) return { page: slug, ...await call('admission.guests', null) };
+    /** @type {{ topics?: string[] | null, limits?: Record<string, number> }} */
     const input = {};
     if (flags.topics !== undefined) {
       const topics = String(flags.topics).split(',').map(t => t.trim()).filter(Boolean);
@@ -2123,7 +2181,7 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
       for (const [flag, key] of given) {
         const n = Number(flags[flag]);
         if (!Number.isSafeInteger(n) || n < 0) throw invalid(`page guests --${flag} takes a whole number`);
-        input.limits[key] = n;
+        /** @type {Record<string, number>} */ (input.limits)[key] = n;
       }
     }
     return { page: slug, ...await call('admission.guests', input) };
@@ -2131,7 +2189,7 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
   if (action === 'retention') {
     if (value === undefined) return { page: slug, ...await call('admission.history', null) };
     if (value !== 'all' && value !== 'auto') throw invalid('page retention takes all or auto');
-    const number = name => { if (flags[name] === undefined) return undefined; const n = Number(flags[name]); if (!Number.isInteger(n)) throw invalid(`--${name} takes a whole number`); return n; };
+    const number = (/** @type {'min-age-days' | 'min-entries'} */ name) => { if (flags[name] === undefined) return undefined; const n = Number(flags[name]); if (!Number.isInteger(n)) throw invalid(`--${name} takes a whole number`); return n; };
     const minAgeDays = number('min-age-days'), minEntries = number('min-entries');
     return { page: slug, ...await call('admission.history', { keep: value, ...(minAgeDays !== undefined ? { minAgeDays } : {}), ...(minEntries !== undefined ? { minEntries } : {}) }) };
   }
@@ -2145,9 +2203,9 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
     if (ids.length === 0 || !ids.every(id => /^[0-9a-f]{64}$/u.test(id))) throw invalid('page withdraw takes fact ids (64 hex, comma-separated) or --by <key>|account:<id>');
     return { page: slug, ...await call('admission.withdraw', ids) };
   }
-  if (action === 'owner-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page owner-grant takes admin, writer or reader'); return call('admission.ownerGrant', value); }
+  if (action === 'owner-grant') { if (!['admin', 'writer', 'reader'].includes(value ?? '')) throw invalid('page owner-grant takes admin, writer or reader'); return call('admission.ownerGrant', value); }
   if (action === 'revoke-invite') { if (!/^[0-9a-f]{32}$/u.test(value ?? '')) throw invalid('page revoke-invite requires the invite id'); return call('admission.revokeInvite', value); }
-  const kinds = ['email', 'open', 'public'].filter(name => flags[name] !== undefined && flags[name] !== false);
+  const kinds = /** @type {const} */ (['email', 'open', 'public']).filter(name => flags[name] !== undefined && flags[name] !== false);
   if (kinds.length !== 1 || value !== undefined) throw invalid('page invite takes exactly one of --email ADDRESS, --open or --public');
   if (kinds[0] === 'email' && typeof flags.email !== 'string') throw invalid('--email requires the invitee address');
   const branch = flags.branch === undefined ? null : String(flags.branch).trim();
@@ -2165,23 +2223,23 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
   if (branch) {
     const owned = await attachPage(workspace, slug, { signal });
     try {
-      const privMeta = await owned.session.extensions.call('privatePub.meta', [], { timeoutMs: 30_000 }).catch(() => null);
+      const privMeta = /** @type {PrivateMeta} */ (await owned.session.extensions.call('privatePub.meta', []).catch(() => null));
       if (privMeta?.privateLog === true) {
         // Private page: keep the prepared branch route encrypted inside `tendriller.releases`
         // so the branch name never leaks to the host.
         let routeGroup = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : null;
         if (!routeGroup) {
-          const listed = await owned.session.extensions.call('privatePub.list', [], { timeoutMs: 30_000 }).catch(() => null);
+          const listed = /** @type {PrivateList} */ (await owned.session.extensions.call('privatePub.list', []).catch(() => null));
           const entries = Object.entries(listed?.publicationsByGroup ?? {});
           const found = entries.find(([g, st]) => g !== 'default' && st?.branches?.[branch]?.current)
             ?? entries.find(([, st]) => st?.branches?.[branch]?.current);
           routeGroup = found?.[0] ?? 'default';
         }
-        await owned.session.extensions.call('privatePub.route', [{ target: readLinkToken, branch, group: routeGroup }], { timeoutMs: 120_000 });
+        await owned.session.extensions.call('privatePub.route', [{ target: readLinkToken, branch, group: routeGroup }]);
         encryptedRouteGroup = routeGroup;
       } else {
         // Public page: route the invite to the branch (and restrict the branch's reads to it) in one page log fact.
-        await owned.session.extensions.call('branches.inviteRoute', [{ branch, inviteId: created.inviteId, restricted: restrictBranch, hidden: Boolean(flags.hidden) }], { timeoutMs: 120_000 });
+        await owned.session.extensions.call('branches.inviteRoute', [{ branch, inviteId: created.inviteId, restricted: restrictBranch, hidden: Boolean(flags.hidden) }]);
       }
     } finally {
       await owned.detach();
@@ -2212,13 +2270,14 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
 
 /** JSON output for every command. Chronolog author times and admission records carry BigInt values,
  * which JSON cannot represent; emit them as decimal strings, as the wire contracts do. */
+/** @param {unknown} value @param {boolean} [pretty] */
 export function jsonText(value, pretty) {
   // Every result is JSON on stdout: a command that answers nothing prints `null`, never `undefined`.
   return JSON.stringify(value ?? null, (_key, item) => typeof item === 'bigint' ? item.toString() : item, pretty ? 2 : undefined);
 }
 
 /** Parse, validate and run one invocation. `attach` replaces the agent attachment in tests only. */
-export async function main(argv, /** @type {{ attach?: (options: any) => Promise<any> }} */ { attach } = {}) {
+export async function main(/** @type {string[]} */ argv, /** @type {{ attach?: (options: Record<string, unknown>) => Promise<CliEntry> }} */ { attach } = {}) {
   if (argv.length === 1 && (argv[0] === '--version' || argv[0] === '-v')) {
     const { CORE_RELEASE, CONTRACT_VERSION } = await import('@tendriller/core/contract');
     process.stdout.write(jsonText({ tendril: CORE_RELEASE, contract: CONTRACT_VERSION }) + '\n');
@@ -2251,10 +2310,10 @@ export async function main(argv, /** @type {{ attach?: (options: any) => Promise
     return;
   }
   const { cmd, args, flags } = parseArgs(argv);
-  const management = ['up','down','context','bench'].includes(cmd);
-  const recovery = ['retry','operation'].includes(cmd);
+  const management = ['up','down','context','bench'].includes(cmd ?? '');
+  const recovery = ['retry','operation'].includes(cmd ?? '');
   const jobLogs = cmd === 'logs' && args.length === 1;
-  const desktop = jobLogs || ['shell','exec','ps','cp','inspect'].includes(cmd);
+  const desktop = jobLogs || ['shell','exec','ps','cp','inspect'].includes(cmd ?? '');
   if ((desktop || management) && flags.help) {
     const { terminalHelp: usage } = await import('./terminal-help.mjs');
     console.log(usage);
@@ -2298,7 +2357,10 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   }
   const [min, max] = jobLogs ? [1,1] : arity[cmd];
   if (args.length < min || args.length > max) throw invalid(`Invalid arguments for ${cmd}; see --help`);
-  if (cmd === 'watch' && !flags.events && ['cursor', 'topics', 'limit'].some(name => flags[name] !== undefined))
+  // Refused before anything is submitted
+  if (['command','command-batch','retry'].includes(cmd ?? '') && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
+    throw invalid('Use --wait materialized or finalized.');
+  if (cmd === 'watch' && !flags.events && /** @type {const} */ (['cursor', 'topics', 'limit']).some(name => flags[name] !== undefined))
     throw invalid('watch --cursor, --topics and --limit require --events');
   const osUsesDesktopTarget = cmd === 'os' && (
     flags.context !== undefined || flags.project !== undefined || flags.url !== undefined ||
@@ -2312,7 +2374,6 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   if ((cmd === 'os' || sessionUsesDesktopTarget) && flags.url !== undefined && (flags.page !== undefined || flags.workspace !== undefined))
     throw invalid('Use either --url or a workspace page.');
   if (recovery && flags.url) throw invalid('Operation recovery needs the original workspace. Select a workspace or project context.');
-  if (cmd==='exec' && flags.wait==='retained') throw invalid('Desktop logs have no retention receipts. Use --wait accepted, finalized or observed.');
   if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
     throw invalid('Use --wait local, synced, accepted, finalized or observed.');
   if (cmd==='shell' && flags.wait!==undefined && flags.wait!=='observed')
@@ -2339,7 +2400,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     ...(flags.cursor === undefined ? {} : { cursor: combined ? jsonInput(flags.cursor, 'per-page cursor JSON object') : flags.cursor }),
     ...(flags.topics === undefined ? {} : { topics: jsonInput(flags.topics, 'topic array JSON') }),
     ...(flags.limit === undefined ? {} : { limit: intFlag(flags.limit, 'limit') }) } : undefined;
-  if (combined && watchOptions.cursor !== undefined && (!watchOptions.cursor || typeof watchOptions.cursor !== 'object' || Array.isArray(watchOptions.cursor)))
+  if (combined && watchOptions?.cursor !== undefined && (!watchOptions.cursor || typeof watchOptions.cursor !== 'object' || Array.isArray(watchOptions.cursor)))
     throw invalid('watch without --page takes --cursor as a JSON object of page id to cursor');
   if (watchOptions?.topics !== undefined && (!Array.isArray(watchOptions.topics) || watchOptions.topics.length > 128 ||
       watchOptions.topics.some(topic => typeof topic !== 'string' || topic.length > 128))) throw invalid('Use --topics with an array of at most 128 bounded topic names');
@@ -2357,7 +2418,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     || (cmd === 'source' && ['push', 'publish', 'checkout', 'export', 'mirror'].includes(args[0]))
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
     || (cmd === 'hub' && args[0] === 'tool' && ['sync', 'run'].includes(args[1]));
-  const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : builds ? 300 : ['accepted','finalized'].includes(flags.wait) ? 360 : 30);
+  const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : builds ? 300 : ['accepted','finalized'].includes(flags.wait ?? '') ? 360 : 30);
   if (seconds < 0 || seconds > 3600) throw invalid('--timeout must be between 0 and 3600 seconds');
   const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || undefined);
   const lifetime = new AbortController();
@@ -2366,28 +2427,28 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   // A build or publication times out on silence, not on duration: each progress report (a module
   // the bundler resolved or loaded) restarts --timeout, and the invocation is capped at an hour.
   const limited = seconds && !(cmd === 'session' && args[0] === 'wait');
-  const onExpire = error => lifetime.abort(error);
+  const onExpire = (/** @type {unknown} */ error) => lifetime.abort(error);
   const stopLimit = !limited ? () => {}
     : builds ? limitBySilence({ silenceMs: seconds * 1000, capMs: Math.max(BUILD_CAP_SECONDS, seconds) * 1000, onExpire, onEvent: progressPrinter(text => { process.stderr.write(text); }) })
       : createInvocationWatchdog({ silenceMs: seconds * 1000, onExpire }).stop;
-  const emit = async value => {
+  const emit = async (/** @type {unknown} */ value) => {
     if (!process.stdout.write(jsonText(value, flags.pretty) + '\n')) await once(process.stdout, 'drain', { signal: lifetime.signal });
   };
-  const openPage = ref => attach ? options => attach({ page: ref, ...options })
-    : async options => {
+  const openPage = (/** @type {string | undefined} */ ref) => attach ? (/** @type {{ signal?: AbortSignal }} */ options) => attach({ page: ref, ...options })
+    : async (/** @type {{ signal?: AbortSignal }} */ options) => {
       if (flags.url !== undefined) {
         const { openDesktopUrl } = await import('./terminal.mjs');
         const opened = await openDesktopUrl(flags.url, { ...options, local: flags.project || flags.local });
-        return { ...opened, page: flags.context ?? flags.url };
+        return /** @type {CliEntry} a page opened by URL */ (/** @type {unknown} */ ({ ...opened, page: flags.context ?? flags.url }));
       }
       const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
       return {
         // Publish-only templates have no participant process to answer reads.
-        ...await (cmd === 'publication' && ref
+        .../** @type {CliEntry} */ (/** @type {unknown} */ (await (cmd === 'publication' && ref
           ? attachOrOpenPageSession(workspace, ref, await workspace.pageContext(ref, options), options)
-          : attachPage(workspace, ref, options)),
+          : attachPage(workspace, ref, options)))),
         page: ref ?? null,
-        inspectConversationDelivery: async declared => {
+        inspectConversationDelivery: async (/** @type {boolean | null} */ declared) => {
           const page = await workspace.page(ref);
           return readConversationReport(workspace.root, page.slug, { declared, pageId: page.id });
         },
@@ -2400,23 +2461,23 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
       const {contextCommand,lifecycle} = await import('./desktop-project.mjs');
       const result = cmd==='context' ? await contextCommand(args,flags) :
         await lifecycle(cmd,args[0] ?? 'local',flags,lifetime.signal);
-      if (cmd==='up' && !flags.json) console.error('tendril shell --project '+result.project);
+      if (cmd==='up' && !flags.json) console.error('tendril shell --project '+/** @type {{ project?: string }} `up` answers with its project */ (result).project);
       await emit(result);
       return;
     }
     if (desktop) {
       const { terminalCommand, openDesktopUrl } = await import('./terminal.mjs');
       const connecting=performance.now();
-      const guest = (url,readOnly=false) => options => openDesktopUrl(url,{...options,readOnly,local:flags.project || flags.local});
+      const guest = (/** @type {string} */ url,readOnly=false) => (/** @type {{ signal?: AbortSignal }} */ options) => /** @type {Promise<CliEntry>} a page opened by URL */ (/** @type {unknown} */ (openDesktopUrl(url,{...options,readOnly,local:flags.project || flags.local})));
       const open = flags.url !== undefined ? guest(flags.url) : openPage(flags.page);
       const signal = lifetime.signal;
       const status = await withSession(open, async ({session}) => {
         const attachMs=Math.round(performance.now()-connecting);
-        const run = reader => terminalCommand(session,cmd,args,flags,{signal,reader,attachMs,
+        const run = (/** @type {import('./agent.mjs').AttachedSession | undefined} */ reader = undefined) => terminalCommand(session,cmd,args,flags,{signal,reader:/** @type {import('./terminal.mjs').TerminalSession | undefined} */ (/** @type {unknown} */ (reader)),attachMs,
           readerSetupMs:reader ? Math.round(performance.now()-connecting)-attachMs : undefined});
         if (flags.wait !== 'observed') return run();
         const url = flags.url ?? (await (await openWorkspace({root:workspaceDir ?? findWorkspace()})).page(flags.page)).page_url;
-        return withSession(guest(url,true), ({session:reader})=>run(reader), {signal});
+        return withSession(guest(url,true), ({session:reader})=>run(/** @type {import('./agent.mjs').AttachedSession} */ (/** @type {unknown} */ (reader))), {signal});
       }, {signal});
       if (status) process.exitCode = status;
       return;
@@ -2429,15 +2490,17 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
         try { return new URL(targetUrl).hostname.split('.')[0] || 'page'; }
         catch { return 'page'; }
       })();
+      /** @type {CliEntry | null} */
       let entry = null;
+      /** @type {import('./mcp-stdio.mjs').McpPages} */
       const pages = {
         list: async () => [{ slug, id: slug, url: targetUrl, anonymous: true }],
-        async open(ref, /** @type {{ signal?: AbortSignal }} */ { signal: requestSignal } = {}) {
+        async open(ref, { signal: requestSignal } = {}) {
           if (ref && ref !== slug && ref !== targetUrl) {
             throw Object.assign(new Error(`Unknown page "${ref}". Connected anonymous page is "${slug}" (${targetUrl}).`), { code: 'page_not_found' });
           }
           if (!entry || entry.session.signal?.aborted) {
-            entry = await openDesktopUrl(targetUrl, { signal: lifetime.signal, local: flags.local });
+            entry = /** @type {CliEntry} */ (/** @type {unknown} */ (await openDesktopUrl(targetUrl, { signal: lifetime.signal, local: flags.local })));
             entry.roster = async () => ({ self: null, primary_agent_id: null, is_primary: true, agents: [] });
           }
           requestSignal?.throwIfAborted();
@@ -2445,7 +2508,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
         },
       };
       try { await serveStdioMcp(pages, { signal: lifetime.signal }); }
-      finally { await entry?.detach().catch(() => {}); }
+      finally { await /** @type {CliEntry | null} */ (entry)?.detach().catch(() => {}); }
       return;
     }
     if (cmd === 'os' && flags.url !== undefined) {
@@ -2456,15 +2519,15 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
         const { desktopDrawExcalidraw, desktopNotebookRun, desktopOpenApp, desktopSnapshot, findOsTopic } = await import('@tendriller/core/tool-discovery');
         let result;
         if (group === 'snapshot') {
-          result = await desktopSnapshot(entry.session, { ...(typeof flags.path === 'string' ? { vfsPath: flags.path } : {}) });
+          result = await desktopSnapshot(toolSession(entry), { ...(typeof flags.path === 'string' ? { vfsPath: flags.path } : {}) });
         } else if (group === 'env' && (sub === 'inspect' || !sub)) {
-          const osTopic = (await findOsTopic(entry.session, typeof flags.topic === 'string' ? flags.topic : null)) || 'os/desktop';
+          const osTopic = (await findOsTopic(toolSession(entry), typeof flags.topic === 'string' ? flags.topic : null)) || 'os/desktop';
           result = await entry.session.query(osTopic, { query: 'environment', arguments: {} });
         } else if (group === 'app') {
           if (sub === 'open') {
             const appName = arg2 || (typeof flags.app === 'string' ? flags.app : '');
             if (!appName) throw invalid('Use: tendril os app open <app> --url <page-url>');
-            result = await desktopOpenApp(entry.session, {
+            result = await desktopOpenApp(toolSession(entry), {
               app: appName,
               ...(typeof flags.id === 'string' ? { id: flags.id } : {}),
               ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
@@ -2472,7 +2535,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
             });
           } else if (sub === 'draw') {
             const rawShapes = arg2 || (typeof flags.shapes === 'string' ? flags.shapes : '[]');
-            result = await desktopDrawExcalidraw(entry.session, {
+            result = await desktopDrawExcalidraw(toolSession(entry), {
               ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
               shapes: JSON.parse(rawShapes),
               replace: Boolean(flags.replace),
@@ -2481,7 +2544,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
           } else if (sub === 'notebook') {
             const source = arg2 || (typeof flags.source === 'string' ? flags.source : '');
             if (!source) throw invalid('Use: tendril os app notebook "<python code>" --url <page-url>');
-            result = await desktopNotebookRun(entry.session, {
+            result = await desktopNotebookRun(toolSession(entry), {
               ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
               ...(typeof flags.pid === 'string' ? { pid: flags.pid } : {}),
               ...(typeof flags.cell === 'string' ? { cell: flags.cell } : {}),
@@ -2500,7 +2563,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     if (session) {
       if (combined) {
         const workspace = attach ? null : await openWorkspace({ root: workspaceDir ?? findWorkspace() });
-        const refs = attach ? [undefined] : (await workspace.pages()).filter(page => page.initialized).map(page => page.id);
+        const refs = !workspace ? [undefined] : (await workspace.pages()).filter(page => page.initialized).map(page => page.id);
         if (!refs.length) throw Object.assign(Error('No initialized pages to watch. Initialize a page and keep tendril agent run running.'), { code: 'OWNER_UNREACHABLE' });
         completedResult = await watchPages(refs.map(ref => ({ page: ref ?? null, open: openPage(ref) })), emit, { ...watchOptions, signal: lifetime.signal });
         console.error(jsonText({ watch: completedResult }));
@@ -2526,7 +2589,8 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   } catch (error) {
     if (cmd === 'watch') {
       if (!(error instanceof Error) || !Object.isExtensible(error)) error = new Error('Session watch failed', { cause: error });
-      error.watch ??= completedResult ?? { mode: watchOptions.events ? 'events' : 'changes', cursor: watchOptions.cursor ?? null, revision: null };
+      const failed = /** @type {Error & { watch?: unknown }} */ (error);
+      failed.watch ??= completedResult ?? { mode: watchOptions?.events ? 'events' : 'changes', cursor: watchOptions?.cursor ?? null, revision: null };
     }
     throw error;
   } finally {
@@ -2537,11 +2601,12 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
 // Only the executable owns process lifetime. Session libraries finish their
 // cleanup before lingering transport handles are disposed; watch does not settle
 // main() until its awaited change loop has stopped.
+/** @param {NodeJS.WriteStream} stream @returns {Promise<boolean>} */
 function flushOutput(stream) {
   if (stream.destroyed) return Promise.resolve(false);
   return new Promise(resolve => {
     let settled = false;
-    const finish = error => {
+    const finish = (/** @type {Error | null | undefined} */ error) => {
       if (settled) return;
       settled = true; clearTimeout(timer); stream.removeListener('error', finish); resolve(!error);
     };
@@ -2549,10 +2614,11 @@ function flushOutput(stream) {
     stream.once('error', finish);
     // A queued callback follows all prior writes, including console.error's
     // asynchronous pipe writes. Do not end shared stdio or wait without a bound.
-    try { stream.write('', finish); } catch (error) { finish(error); }
+    try { stream.write('', finish); } catch (error) { finish(/** @type {Error} */ (error)); }
   });
 }
 
+/** @param {string[]} argv */
 function parseArgsSafeCommand(argv) {
   try { return parseArgs(argv).cmd; } catch { return undefined; }
 }
@@ -2564,8 +2630,8 @@ export function runExecutable(argv = process.argv.slice(2), options = {}) {
     const exit = error?.exit;
     process.exitCode = Number.isInteger(exit) && exit >= 1 && exit <= 255 ? exit : 1;
     if (process.stderr.isTTY && !argv.includes('--json') && !argv.includes('--pretty') &&
-        ['shell','exec','up','down','context','cp','inspect','retry','operation','ps'].includes(parseArgsSafeCommand(argv))) {
-      const plain = value => String(value).replace(/[\x00-\x1f\x7f-\x9f]/gu,' ');
+        ['shell','exec','up','down','context','cp','inspect','retry','operation','ps'].includes(parseArgsSafeCommand(argv) ?? '')) {
+      const plain = (/** @type {unknown} */ value) => String(value).replace(/[\x00-\x1f\x7f-\x9f]/gu,' ');
       console.error('tendril · '+plain(error.message));
       if (error.hint) console.error(plain(error.hint));
       if (error.operation?.operationId) console.error('Inspect the original operation in this workspace with tendril inspect --operation '+plain(error.operation.operationId));

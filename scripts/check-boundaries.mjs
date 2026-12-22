@@ -21,22 +21,22 @@ const authorityImports = new Set([
   'server/src/shared-content.ts',
 ]);
 // Pure wire, Git and key codecs live in `contract/` so the host and the participant owners
-// share one implementation. They may use only these portable Chronolog entry points; the
-// `.d.mts` declarations may also name the types of those entry points.
+// share one implementation. They may use only these portable Chronolog entry points; JSDoc and the
+// `-types.d.mts` files may also name the types of those entry points.
 const contractCodecImports = new Map([
   // Broadcast signatures: Chronolog's one ML-DSA-65 (the browser runtime loads it as a separate asset)
   ['contract/signatures.mjs', new Set(['@chronolog/peer-session/signing'])],
   ['contract/keyring.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
-  ['contract/keyring.d.mts', new Set(['@chronolog/peer-session'])],
   ['contract/source.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
-  ['contract/source.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
+  ['contract/source-types.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   ['contract/private-publication.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
-  ['contract/private-publication.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
   // Reducer dry runs load a module as the page log runs programs
-  ['contract/source-tools.mjs', new Set(['@chronolog/peer-session/log-service'])],
-  ['contract/source-tools.d.mts', new Set(['@chronolog/peer-session/log-service'])],
+  ['contract/source-tools.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   // CAS-backed VFS write planner loads putBlobDag/readBlobDag lazily from the portable kernel codec
   ['contract/vfs-write-tree.mjs', new Set(['@chronolog/peer-session/kernel'])],
+  // Types only
+  ['contract/content-batch.mjs', new Set(['@chronolog/peer-session/log-service'])],
+  ['contract/sandbox-tools-types.d.mts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
 ]);
 // Layering: `contract/` is the lowest layer, then the host (`server/`), and `session/` (participant
 // owners) sits above both. A lower layer never imports a higher one; code both need moves down

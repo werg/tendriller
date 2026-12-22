@@ -4,10 +4,16 @@ import { describeTransportPeer, type AdmissionMembers, type PeerDirectory } from
 
 type AgentRoster = () => PeerDirectory['agents'];
 const rosters = new WeakMap<RuntimeTransport, (roster: AgentRoster | null) => void>();
+const accessReaders = new WeakMap<RuntimeTransport, () => string | undefined>();
 const memberReaders = new WeakMap<RuntimeTransport, (publicKey: string) => AdmissionMembers['members'][number] | null>();
 /** The page's signed admission member for a key (read locally; null when unknown), for the runtime's own views. */
 export function admissionMember(api: RuntimeTransport | null | undefined, publicKey: string): AdmissionMembers['members'][number] | null {
   return (api && memberReaders.get(api)?.(publicKey)) ?? null;
+}
+/** Whether anyone with the link reads the page, by its signed access level (read locally; false while unknown). */
+export function openToRead(api: RuntimeTransport | null | undefined): boolean {
+  const access = api ? accessReaders.get(api)?.() : undefined;
+  return access !== undefined && access !== 'private';
 }
 const ADMISSION_READ_MS = 5000;
 
@@ -70,6 +76,7 @@ export function createTransportBinding({ onInstall }: { onInstall?: (session: Tr
   });
   // A roster change renames cached links without another local read.
   rosters.set(api, next => { roster = next; emit(inspector.status()); });
+  accessReaders.set(api, () => admission?.access);
   memberReaders.set(api, publicKey => {
     const key = publicKey.toLowerCase();
     return admission?.members.find(item => item.publicKey.toLowerCase() === key) ?? null;

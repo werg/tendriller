@@ -57,7 +57,7 @@ export function resolveWasmOsDir(options = {}) {
   );
 }
 
-export function resolveWasmArtifact(name, options = {}) {
+export function resolveWasmArtifact(/** @type {string} */ name, options = {}) {
   const explicit = process.env.TENDRIL_SANDBOX_WASM_DIR;
   const companions = name.includes('.continuation.')
     ? ['wasm-os-apps', 'wasm-os-tools']
@@ -79,7 +79,7 @@ export function resolveWasmArtifact(name, options = {}) {
   );
 }
 
-export function importWasmOsModule(file, options = {}) {
+export function importWasmOsModule(/** @type {string} */ file, options = {}) {
   for (const dir of candidateWasmOsDirs(options)) {
     const full = join(dir, 'src', file);
     if (existsSync(full)) return import(pathToFileURL(full).href);

@@ -9,18 +9,19 @@ import { EXTERNAL_DESKTOP_ASSETS } from './desktop-assets.mjs';
  */
 export const AUTO_OPEN_MAX_BYTES = 512 * 1024;
 
-function assetBytesFor(id, explicitFile = null) {
+function assetBytesFor(/** @type {string} */ id, /** @type {string | null} */ explicitFile = null) {
   const names = explicitFile
     ? [explicitFile]
     : [`${id}.json`, ...Object.keys(EXTERNAL_DESKTOP_ASSETS).filter(name => name.startsWith(`${id}-`) && /^\d+\.json$/u.test(name.slice(id.length + 1)))];
   let total = 0;
   for (const name of names) {
-    const meta = EXTERNAL_DESKTOP_ASSETS[name];
-    if (Number.isFinite(meta?.size)) total += meta.size;
+    const meta = /** @type {Readonly<Record<string, { size?: number }>>} */ (EXTERNAL_DESKTOP_ASSETS)[name];
+    if (Number.isFinite(meta?.size)) total += /** @type {number} */ (meta.size);
   }
   return total || null;
 }
 
+/** @param {string} id @param {{ explicitFile?: string | null, fallback?: string }} [options] */
 function bundleCostFor(id, { explicitFile = null, fallback = 'heavy-external' } = {}) {
   const bytes = assetBytesFor(id, explicitFile);
   if (bytes === null) return { bundleCost: fallback, assetBytes: null };

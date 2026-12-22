@@ -3,9 +3,88 @@
 import { SANDBOX_BUILD_PROTOCOL } from './sandbox-tools.mjs';
 import { buildSdkImportmap } from './sdk-importmap.mjs';
 
+/** @import { SandboxFile } from './sandbox-tools-types.mjs' */
+/** @typedef {{ name: string, description: string, replace?: boolean }} SandboxTool */
+/** @typedef {{ path: string, bytes: Uint8Array, type?: string }} PackagedFile */
+/** @typedef {{ baseUrl?: string, extraImports?: Record<string, string>, integrity?: Record<string, string> | null, sdkTreeRoot?: string | null }} RuntimeImportmapOptions */
+/** @typedef {{ imports: Record<string, string>, integrity?: Record<string, string>, sdkTreeRoot?: string }} RuntimeImportmap */
+/** @typedef {{ title?: string, themeColor?: string, icon?: string, appleTouchIcon?: string }} PublicBranding what an encrypted page's public shell shows */
+/**
+ * @typedef {object} EncryptedShellOptions
+ * @property {Record<string, unknown>} [configuration]
+ * @property {string} [baseUrl]
+ * @property {boolean | PublicBranding} [publicBranding]
+ * @property {boolean} [paranoid]
+ * @property {Record<string, string>} [extraImports]
+ * @property {readonly PackagedFile[]} [publicAssets]
+ */
+/**
+ * The build an attestation or a package is made from (`runSandboxPageBuild`).
+ * @typedef {object} PackagedBuild
+ * @property {boolean} [ok]
+ * @property {string} [protocol]
+ * @property {string | null} [topic]
+ * @property {string | null} [treeRoot]
+ * @property {string | null} [compilerRef]
+ * @property {readonly { path: string, hash?: string }[]} [files]
+ * @property {readonly (Omit<SandboxFile, 'type'> & { readonly type?: string })[]} [entries]
+ */
+/**
+ * @typedef {object} BuildAttestation
+ * @property {'tendriller-build-attestation/v1'} format
+ * @property {string} protocol
+ * @property {'tendril-build.wasm'} engine
+ * @property {string} branch
+ * @property {string | null} treeRoot
+ * @property {string | null} compilerRef
+ * @property {string | null} osTopic
+ * @property {string | null} sourceCommit
+ * @property {string | null} sourceTreeHash
+ * @property {string | null} builderKey
+ * @property {number} builtAtMs
+ * @property {Record<string, string>} files each file's SHA-256
+ */
+/** @typedef {{ branch?: string, sourceCommit?: string | null, sourceTreeHash?: string | null, compilerRef?: string | null, osTopic?: string | null, builderKey?: string | null, builtAtMs?: number }} BuildAttestationOptions */
+/**
+ * @typedef {object} PackageSandboxBuildOptions
+ * @property {Record<string, unknown>} [configuration]
+ * @property {Record<string, unknown> | null} [params]
+ * @property {string} [pageName]
+ * @property {{ publicAssets?: readonly string[], publicBranding?: boolean | PublicBranding } | null} [publication]
+ * @property {boolean} [paranoid]
+ * @property {string} [baseUrl]
+ * @property {string | null} [sourceDerivation]
+ * @property {BuildAttestation | null} [buildAttestation]
+ * @property {string | null} [rawHtml]
+ * @property {string} [entry]
+ * @property {readonly PackagedFile[]} [extraEncryptedFiles]
+ * @property {PackagedFile[]} [externalBlobs]
+ */
+/**
+ * @typedef {object} BundleReceipt
+ * @property {'tendriller/bundle-receipt/v1'} format
+ * @property {'release-publisher'} authority
+ * @property {'tendril-build.wasm'} engine
+ * @property {string} protocol
+ * @property {string | null} source
+ * @property {BuildAttestation} [buildAttestation]
+ * @property {{ path: string, size: number, sha256: string }[]} outputs
+ */
+/**
+ * @typedef {object} EncryptedSandboxPackage
+ * @property {BundleReceipt} receipt
+ * @property {BuildAttestation} [buildAttestation]
+ * @property {Map<string, Uint8Array>} publicFiles
+ * @property {PackagedFile[]} encryptedFiles
+ * @property {PackagedFile[]} externalBlobs
+ * @property {string} entry
+ * @property {string[]} css
+ * @property {Record<string, unknown>} encryptedParams
+ */
+
 const encoder = new TextEncoder();
 
-/** Full starter WASI toolset shared by Desktop and every standard Tendril sandbox (0 bytes uploaded when host holds kit-content). */
+/** Full starter WASI toolset shared by Desktop and every standard Tendril sandbox (0 bytes uploaded when host holds kit-content). @type {readonly SandboxTool[]} */
 export const STANDARD_SANDBOX_TOOLS = Object.freeze([
   { name: 'js', description: 'JavaScript (QuickJS)' },
   { name: 'jq', description: 'jaq JSON processor (wasm32-wasip1)' },
@@ -37,8 +116,11 @@ export const STANDARD_SANDBOX_SPEC = Object.freeze({
 /**
  * Default shared runtime importmap pointing bare Tendriller/Chronolog specifiers at Tendriller's
  * pre-bundled `/_tendril/sdk/*` runtime chunks so page builds only compile user code (~1–50 KB).
+ * @param {RuntimeImportmapOptions} [options]
+ * @returns {RuntimeImportmap}
  */
 export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImports = {}, integrity = null, sdkTreeRoot = null } = {}) {
+  /** @type {RuntimeImportmap} */
   const map = {
     imports: {
       ...buildSdkImportmap(baseUrl),
@@ -54,10 +136,12 @@ export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImport
   return map;
 }
 
+/** @param {unknown} value */
 function escapeHtmlText(value) {
-  return String(value ?? '').replace(/[&<>"']/gu, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  return String(value ?? '').replace(/[&<>"']/gu, ch => /** @type {Record<string, string>} */ ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 }
 
+/** Fill an HTML file's `{{name}}` places, escaped. @param {string | null | undefined} text @param {Record<string, unknown>} [params] @param {string} [pageName] */
 export function interpolateHtml(text, params = {}, pageName = '') {
   return String(text ?? '').replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/gu, (_match, key) => {
     const value = key === 'pageName' ? pageName : params[key];
@@ -66,15 +150,18 @@ export function interpolateHtml(text, params = {}, pageName = '') {
   });
 }
 
+/** A JSON value with its objects' keys sorted. @template T @param {T} value @returns {T} */
 function sortJsonKeys(value) {
-  if (Array.isArray(value)) return value.map(sortJsonKeys);
+  if (Array.isArray(value)) return /** @type {T} */ (value.map(sortJsonKeys));
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.keys(value).sort().map(k => [k, sortJsonKeys(value[k])]));
+  const fields = /** @type {Record<string, unknown>} */ (value);
+  return /** @type {T} */ (Object.fromEntries(Object.keys(fields).sort().map(k => [k, sortJsonKeys(fields[k])])));
 }
 
+/** @param {Uint8Array} bytes */
 async function sha256HexBytes(bytes) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', view));
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', /** @type {Uint8Array<ArrayBuffer>} */ (view)));
   let hex = '';
   for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
   return hex;
@@ -88,8 +175,10 @@ bootPrivateShell({ baseUrl: import.meta.url });
  * Generate the zero-esbuild static public boot shell for an encrypted private page.
  * Contains ZERO app code, ZERO domain schemas, and ZERO private params — only the generic
  * 2-line shell + generic Worker pointing at `/_tendril/sdk/*`.
+ * @param {EncryptedShellOptions} [options]
+ * @returns {Map<string, Uint8Array>}
  */
-export function generateEncryptedPublicShell(/** @type {{ configuration?: any, baseUrl?: string, publicBranding?: any, paranoid?: boolean, extraImports?: any, publicAssets?: any }} */ {
+export function generateEncryptedPublicShell({
   configuration = {},
   baseUrl = '/_tendril/sdk',
   publicBranding = false,
@@ -99,6 +188,7 @@ export function generateEncryptedPublicShell(/** @type {{ configuration?: any, b
 } = {}) {
   const b = String(baseUrl).replace(/\/+$/u, '');
   const importMap = defaultRuntimeImportmap({ baseUrl: b, extraImports: paranoid ? {} : extraImports }).imports;
+  /** @type {PublicBranding} */
   const branding = !paranoid && publicBranding && typeof publicBranding === 'object' ? publicBranding : {};
   const title = typeof branding.title === 'string' && branding.title.trim() ? escapeHtmlText(branding.title.trim()) : 'Encrypted page';
   const themeTag = typeof branding.themeColor === 'string' && branding.themeColor.trim()
@@ -130,9 +220,11 @@ ${themeTag}${iconTag}${appleIconTag}<script type="importmap">${JSON.stringify({ 
 </body>
 </html>
 `;
+  /** @type {Record<string, unknown>} */
   const publicConfig = { ...configuration, privateApp: true };
   delete publicConfig.params;
   if (paranoid) delete publicConfig.starter;
+  /** @type {Map<string, Uint8Array>} */
   const publicFiles = new Map();
   publicFiles.set('configuration.json', encoder.encode(JSON.stringify(sortJsonKeys(publicConfig), null, 2) + '\n'));
   publicFiles.set('index.html', encoder.encode(html));
@@ -156,18 +248,15 @@ ${themeTag}${iconTag}${appleIconTag}<script type="importmap">${JSON.stringify({ 
   return new Map([...publicFiles].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)));
 }
 
-/**
- * Package an in-log `buildPageOnSandbox` result into a two-layer encrypted release:
- * - `publicFiles`: tiny static zero-esbuild boot shell pointing at `/_tendril/sdk/*`
- * - `encryptedFiles`: compiled ESM modules, interpolated `app.html`, `app.mjs` wrapper
- *   (auto-registering `domain.definition` + `domain.observations`), CSS, assets, and receipt.
- */
 export const BUILD_ATTESTATION_FORMAT = 'tendriller-build-attestation/v1';
 
 /**
  * Create a deterministic build attestation binding a compiled sandbox build (`treeRoot` + per-file
  * SHA-256s) to its signed `chronolog/source` commit and `tendril-build.wasm` compiler reference so
  * any participant or Paranoid verifier can independently reproduce and verify the exact UI bytes.
+ * @param {PackagedBuild | null | undefined} built
+ * @param {BuildAttestationOptions} [options]
+ * @returns {BuildAttestation}
  */
 export function createBuildAttestation(built, {
   branch = 'main',
@@ -178,6 +267,7 @@ export function createBuildAttestation(built, {
   builderKey = null,
   builtAtMs = Date.now(),
 } = {}) {
+  /** @type {Record<string, string>} */
   const fileHashes = {};
   for (const file of [...(Array.isArray(built?.files) ? built.files : [])].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
     if (typeof file?.path === 'string' && typeof file?.hash === 'string') {
@@ -210,7 +300,16 @@ export function createBuildAttestation(built, {
   });
 }
 
-export async function packageEncryptedSandboxBuild(built, /** @type {{ configuration?: any, params?: any, pageName?: string, publication?: any, paranoid?: boolean, baseUrl?: string, sourceDerivation?: any, buildAttestation?: any, rawHtml?: any, entry?: string, extraEncryptedFiles?: any[], externalBlobs?: any[] }} */ {
+/**
+ * Package an in-log `buildPageOnSandbox` result into a two-layer encrypted release:
+ * - `publicFiles`: tiny static zero-esbuild boot shell pointing at `/_tendril/sdk/*`
+ * - `encryptedFiles`: compiled ESM modules, interpolated `app.html`, `app.mjs` wrapper
+ *   (auto-registering `domain.definition` + `domain.observations`), CSS, assets, and receipt.
+ * @param {PackagedBuild} built
+ * @param {PackageSandboxBuildOptions} [options]
+ * @returns {Promise<EncryptedSandboxPackage>}
+ */
+export async function packageEncryptedSandboxBuild(built, {
   configuration = {},
   params = {},
   pageName = '',
@@ -229,10 +328,15 @@ export async function packageEncryptedSandboxBuild(built, /** @type {{ configura
   }
   const dec = new TextDecoder();
   const publicAssetSet = new Set(Array.isArray(publication?.publicAssets) ? publication.publicAssets : []);
+  /** @type {PackagedFile[]} */
   const publicAssetEntries = [];
+  /** @type {PackagedFile[]} */
   const encryptedFiles = [];
+  /** @type {Set<string>} */
   const seenEncrypted = new Set();
+  /** @type {string[]} */
   const css = [];
+  /** @param {string} path @param {Uint8Array} bytes @param {string} [type] */
   const addEncrypted = (path, bytes, type) => {
     if (seenEncrypted.has(path)) return;
     seenEncrypted.add(path);
@@ -303,6 +407,7 @@ export async function packageEncryptedSandboxBuild(built, /** @type {{ configura
       .map(async f => ({ path: f.path, size: f.bytes.byteLength, sha256: await sha256HexBytes(f.bytes) })),
   );
   outputs.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  /** @type {BundleReceipt} */
   const receipt = {
     format: 'tendriller/bundle-receipt/v1',
     authority: 'release-publisher',

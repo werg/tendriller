@@ -9,22 +9,21 @@ import { accountSubject, addOwnerAccount, ownerGrantOf, registersOf } from '../.
 import { openLogPage as openPageLog } from '../../session/log-page.mjs';
 // Each open keeps the page's central access and Home link in step once the device is open: wait for it
 const openLogPage = async options => { const opened = await openPageLog(options); await opened.background; return opened; };
-import { admissionExtensions as logAdmissionExtensions } from '../../session/log-admission.mjs';
+import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const PAGE = 'https://notes.test/', HOME = 'https://home.test/';
 const PAGE_ID = 'abcdefghijkl';
 
-// The extension's methods answer `unknown`; these tests read their answers.
-const admissionExtensions = /** @type {(...args: Parameters<typeof logAdmissionExtensions>) => { methods: Record<string, (...args: any[]) => any> }} */ (logAdmissionExtensions);
 
 /** A page host: the log service under `_tendril/log/*`, the host's page routes, and Home's route to the page. */
 function pageHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null, homeInbox = null, central = null, centralOff = false;
   const homeSeal = homeSealSlot();
   const emailBindings = new Map();
@@ -101,7 +100,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
     definition: home.definition, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: homeHost.fetchAs('acct:owner') });
   const host = pageHost();
   let published = null;
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}),
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: fake(async () => ({})),
     inbox: async input => { if (input) published = input.wrapKeyHex; return { wrapKeyHex: published }; },
     pages: homePageRoutes(HOME, host.homeFetch) }).methods;
   host.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);
@@ -111,7 +110,8 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { text: 'private' } })).finalized();
   assert.equal(laptop.app.members().find(m => m.keyringScope === 'home')?.role, 'owner');
   // A partner's account writes on the page and on Home (each of its devices has its own key per log)
-  /** @type {any[]} */
+  
+  /** @type {import('@chronolog/peer-session/log-service').AuthorityAssertion[]} */
   const partnerWrites = [{ relation: 'grant', subject: accountSubject('acct:partner'), role: 'writer', target: 'page' }];
   assert.equal((await laptop.app.session.submitAuthority(partnerWrites)).ok, true);
   assert.equal((await homeDevice.app.session.submitAuthority(partnerWrites)).ok, true);
@@ -127,17 +127,19 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   const access = await homeMethods['homePages.access'](PAGE_ID);
   assert.equal(access.managedByHome, true);
   const invite = await homeMethods['homePages.invite'](PAGE_ID, { role: 'reader' });
+  assert.ok('fragment' in invite, 'an owner invites at once, with no proposal');
   assert.equal(invite.carriesKeys, true);
   assert.match(invite.fragment, /^invite=[0-9a-f]{64}$/u);
   const bound = await homeMethods['homePages.invite'](PAGE_ID, { role: 'writer', email: 'friend@example.test' });
+  assert.ok('fragment' in bound, 'and binds the email invite');
   assert.equal(host.emailBindings.get(bound.inviteId), 'friend@example.test');
   assert.match(bound.link, new RegExp(`/invite/${PAGE_ID}/${bound.inviteId}#invite=[0-9a-f]{64}$`, 'u'));
 
   // The invitee's device opens the page with nobody else online
   const visitor = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs(null) });
-  const redeemed = /** @type {any} */ (await admissionExtensions(visitor.app, { onJoined: visitor.bindTopics }).methods['admission.redeem'](invite.fragment));
+  const redeemed = (await admissionExtensions(visitor.app, { onJoined: visitor.bindTopics }).methods['admission.redeem'](invite.fragment));
   assert.equal(redeemed.waitingForKeys, false);
-  assert.deepEqual(/** @type {any[]} */ (visitor.app.topic('notes')).map(n => n.text), ['private']);
+  assert.deepEqual(/** @type {{ text: string }[]} */ (visitor.app.topic('notes')).map(n => n.text), ['private']);
 
   // Home removes the device; the page keys rotate past it
   await homeMethods['homePages.remove'](PAGE_ID, visitor.app.publicKeyHex);
@@ -204,7 +206,7 @@ test('governance by roles, or by an M-of-N quorum: a gated change becomes a prop
   await addOwnerAccount(owner.app, 'acct:partner');
   const partner = await open('acct:partner');
   assert.equal(partner.app.isAdministrator(), true);
-  const mine = /** @type {any} */ (pageOwnerExtensions(owner.app).methods), theirs = /** @type {any} */ (pageOwnerExtensions(partner.app).methods);
+  const mine = (pageOwnerExtensions(owner.app).methods), theirs = (pageOwnerExtensions(partner.app).methods);
   // Roles by default: an owner's device changes the owner grant alone
   assert.equal((await mine['governance.state']()).quorum, null);
   assert.equal((await mine['admission.ownerGrant']('writer')).proposed, undefined);

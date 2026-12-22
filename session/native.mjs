@@ -11,27 +11,78 @@ import { transportCauseSummary } from './transport-causes.mjs';
 import { connectLocalIpc, ensurePrivateDirectory, isWindows, listenLocalIpc, readPrivateJson, writePrivateJsonAtomic } from './ipc.mjs';
 import { retainPublicationBlobs } from './publication-blobs.mjs';
 
+/** @typedef {import('./native-types.mjs').NativeCapability} NativeCapability */
+/** @typedef {import('./native-types.mjs').NativeAttachmentPolicy} NativeAttachmentPolicy */
+/** @typedef {import('./native-types.mjs').NativeEndpoint} NativeEndpoint */
+/** @typedef {import('./native-types.mjs').NativeControlProxy} NativeControlProxy */
+/** @typedef {import('./native-types.mjs').NativeSessionOwner} NativeSessionOwner */
+/** @typedef {import('./native-types.mjs').NativeBinding} NativeBinding */
+/** @typedef {import('./native-types.mjs').NativeBindingRecord} NativeBindingRecord */
+/** @typedef {import('./native-types.mjs').NativeProfile} NativeProfile */
+/** @typedef {import('./native-types.mjs').NativeSessionSupervisor} NativeSessionSupervisor */
+/** @typedef {import('./native-types.mjs').NativeWorkspaceSupervisor} NativeWorkspaceSupervisor */
+/** @typedef {import('./native-types.mjs').NativeSessionSupervisorOptions} NativeSessionSupervisorOptions */
+/** @typedef {import('./native-types.mjs').NativeWorkspaceSupervisorOptions} NativeWorkspaceSupervisorOptions */
+/** @typedef {import('./native-types.mjs').NativeAttachedSession} NativeAttachedSession */
+/** @typedef {import('./native-types.mjs').NativeOperationScope} NativeOperationScope */
+/** @typedef {import('./native-types.mjs').ConnectOwnerOptions} ConnectOwnerOptions */
+/** @typedef {import('./native-types.mjs').SupervisorFrame} SupervisorFrame */
+/** @typedef {import('./native-types.mjs').ControlFrame} ControlFrame */
+/** @typedef {import('./native-types.mjs').OwnerFrame} OwnerFrame */
+/** @typedef {import('./native-types.mjs').ControlError} ControlError */
+/** @typedef {import('./native-types.mjs').SupervisorReply} SupervisorReply */
+/** @typedef {import('./publication.mjs').PublicationAsset} PublicationAsset */
+/** @typedef {import('./log-primitives.mjs').Caught} Caught */
+/** @template Session @typedef {import('./native-types.mjs').NativeAttachOptions<Session>} NativeAttachOptions */
+/** @template Session @typedef {import('./native-types.mjs').NativeAttachment<Session>} NativeAttachment */
+/** @template Session @typedef {import('./native-types.mjs').NativeConnectOptions<Session>} NativeConnectOptions */
+/** @template Session @typedef {import('./native-types.mjs').NativeConnection<Session>} NativeConnection */
+/** @template Session @typedef {import('./native-types.mjs').ConnectNativeOwner<Session>} ConnectNativeOwner */
+/** The session `connectPageOwner` opens. @typedef {Awaited<ReturnType<typeof connectPageOwner>>} PageOwnerSession */
+/** A page the supervisor serves: `key` is its id in a workspace, null for a single profile. @typedef {{ readonly key: string | null, readonly owner: NativeSessionOwner, readonly profile: Readonly<NativeProfile>, readonly aborted: () => void }} OwnerEntry */
+/** A release being sent in slices (`publishStage`): its assets by hash, and the characters staged. @typedef {{ readonly assets: Map<string, { readonly parts: string[], done: boolean }>, bytes: number }} PublicationStage */
+/**
+ * A connected client: before it authenticates it has no binding and no page.
+ * @typedef {{
+ *   readonly socket: import('node:net').Socket,
+ *   bindingId: string | null,
+ *   revision: number | null,
+ *   entry?: OwnerEntry,
+ *   detach?: () => void,
+ *   endpoint?: EventTarget,
+ *   pendingFrames: number,
+ *   failed: boolean,
+ *   readonly stagedAssets: Map<string, PublicationStage>,
+ *   stagedBytes: number,
+ *   controlRequests: number,
+ * }} SupervisedClient
+ */
+
 const PROTOCOL = 'tendriller.native-owner.v1';
 const KEY = /^td_n_[a-f0-9]{64}$/u;
 const PUBLICATION_SLICE = 512 * 1024;
 // A whole release staged in the owner process (the contract's publish then pages it to the host).
 const PUBLICATION_STAGE_BYTES = RESOURCE_LIMITS.page_bytes;
 const CONTROL_TIMEOUT_MS = 30_000;
-const publicationAsset = (hash, bytes) => typeof hash === 'string' && /^[a-f0-9]{64}$/u.test(hash) &&
+const publicationAsset = (/** @type {unknown} */ hash, /** @type {unknown} */ bytes) => typeof hash === 'string' && /^[a-f0-9]{64}$/u.test(hash) &&
   typeof bytes === 'string' && bytes.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/u.test(bytes);
-const failure = (code, message = code) => Object.assign(new Error(message), { code });
-const digest = token => createHash('sha256').update(token).digest('hex');
-const bounded = (value, fallback, maximum) => {
+const failure = (/** @type {string} */ code, message = code) => Object.assign(new Error(message), { code });
+/** Whether `assets` is a release's files, each its hash and base64 bytes. @param {unknown} assets @returns {assets is PublicationAsset[]} */
+const publicationAssets = assets => Array.isArray(assets) && assets.length <= MAX_PUBLICATION_FILES &&
+  assets.every(asset => publicationAsset(asset?.hash, asset?.bytes));
+const digest = (/** @type {string} */ token) => createHash('sha256').update(token).digest('hex');
+const bounded = (/** @type {number | undefined} */ value, /** @type {number} */ fallback, /** @type {number} */ maximum) => {
   const result = value ?? fallback;
   if (!Number.isSafeInteger(result) || result < 1 || result > maximum) throw failure('SUPERVISOR_LIMIT_INVALID');
   return result;
 };
-const identity = value => {
+const identity = (/** @type {unknown} */ value) => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(value)) throw failure('SUPERVISOR_ID_INVALID');
   return value;
 };
 export const createNativeAttachmentKey = () => 'td_n_' + randomBytes(32).toString('hex');
 
+/** @param {string} path @param {'directory' | 'socket' | 'file'} kind @param {number} mode */
 async function privatePath(path, kind, mode) {
   const stat = await lstat(path);
   if (stat.isSymbolicLink() || (kind === 'directory' ? !stat.isDirectory() : kind === 'socket' ? !stat.isSocket() : !stat.isFile()) ||
@@ -39,35 +90,39 @@ async function privatePath(path, kind, mode) {
     throw failure('SUPERVISOR_PRIVATE_PATH_REQUIRED', `Use an owned ${kind} with mode ${mode.toString(8)}: ${path}`);
   return stat;
 }
-async function directory(path, create = false) {
+async function directory(/** @type {string} */ path, create = false) {
   return ensurePrivateDirectory(path, create);
 }
+/** @param {string} root @param {string} name @returns {Promise<unknown>} */
 async function retainedJSON(root, name, maximum = 131072) {
   const path = join(root, name);
   try {
     const info = await privatePath(path, 'file', 0o600);
     if (info.size > maximum) throw failure('SUPERVISOR_METADATA_LIMIT');
     return JSON.parse(await readFile(path, 'utf8'));
-  } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  } catch (error) { if (/** @type {Caught} */ (error)?.code === 'ENOENT') return null; throw error; }
 }
 
 /** The single owner fence: Chronolog's OS-level exclusive SQLite lock on `owner.sqlite`. The kernel
  * releases it when the process dies, so there is no lockfile, stale-lock recovery or PID-reuse hazard. */
-async function ownerFence(root) {
+async function ownerFence(/** @type {string} */ root) {
   const path = join(root, 'owner.sqlite');
   try { const file = await open(path, 'wx', 0o600); await file.close(); }
-  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  catch (error) { if (/** @type {Caught} */ (error)?.code !== 'EEXIST') throw error; }
   await privatePath(path, 'file', 0o600);
   const { openExclusiveSqliteFence } = await import('@chronolog/peer-session/native');
   try { return openExclusiveSqliteFence(path); }
   catch (error) {
-    if (error?.code === 'OWNER_BUSY' || /locked|busy/iu.test(error?.message ?? '')) throw failure('OWNER_BUSY', 'This retained profile already has a live supervisor. Attach to it.');
+    const { code, message } = /** @type {NonNullable<Caught>} */ (error ?? {});
+    if (code === 'OWNER_BUSY' || /locked|busy/iu.test(message ?? '')) throw failure('OWNER_BUSY', 'This retained profile already has a live supervisor. Attach to it.');
     throw error;
   }
 }
 
-function checkedPolicy(/** @type {any} */ value = {}) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw failure('SUPERVISOR_POLICY_INVALID');
+/** @param {unknown} [given] @returns {NativeAttachmentPolicy} */
+function checkedPolicy(given = {}) {
+  if (!given || typeof given !== 'object' || Array.isArray(given)) throw failure('SUPERVISOR_POLICY_INVALID');
+  const value = /** @type {NativeAttachmentPolicy} */ (given); // Every field is checked below
   if (Object.keys(value).some(key => !['capabilities', 'commands', 'queries', 'context', 'contextEvidence', 'identity', 'maxRequests', 'maxViews', 'rawSubmit', 'rawSql', 'preserveOperationId'].includes(key)))
     throw failure('SUPERVISOR_POLICY_INVALID');
   if (serialize(value).length > 16384) throw failure('SUPERVISOR_POLICY_LIMIT');
@@ -79,7 +134,7 @@ function checkedPolicy(/** @type {any} */ value = {}) {
       value.preserveOperationId !== undefined && typeof value.preserveOperationId !== 'boolean' ||
       [value.rawSubmit, value.rawSql].some(flag => flag !== undefined && typeof flag !== 'boolean'))
     throw failure('SUPERVISOR_POLICY_INVALID');
-  for (const [field, keys] of /** @type {[string, string[]][]} */ ([['context', ['viewId', 'documentPath', 'publicationId', 'runId']], ['identity', ['principalId', 'agentBindingId', 'deviceProfileId']]])) {
+  for (const [field, keys] of /** @type {['context' | 'identity', string[]][]} */ ([['context', ['viewId', 'documentPath', 'publicationId', 'runId']], ['identity', ['principalId', 'agentBindingId', 'deviceProfileId']]])) {
     const fields = value[field];
     if (fields !== undefined && (!fields || typeof fields !== 'object' || Array.isArray(fields) || Object.entries(fields).some(([key, item]) =>
       !keys.includes(key) || typeof item !== 'string' || !item.length || item.length > (key === 'documentPath' ? 1024 : 128) || /[\u0000-\u001f]/u.test(item))))
@@ -89,6 +144,7 @@ function checkedPolicy(/** @type {any} */ value = {}) {
   return structuredClone(value);
 }
 
+/** @param {string} applicationId @param {string} bindingId @param {unknown} value */
 function scopedOperationId(applicationId, bindingId, value, publication = false) {
   // Operation identities have a 128-character wire limit: a binding's scope is 32 hex digits of
   // its digest, publications get a distinct deterministic scope.
@@ -106,47 +162,66 @@ function scopedOperationId(applicationId, bindingId, value, publication = false)
 // the owner stores the binding-scoped one, and `operation.*` (get, retry, inspect) through the same
 // binding finds it; another binding's ID is refused (OPERATION_BINDING_MISMATCH). Any other
 // method's `operationId` option (an owner extension's) is scoped too, wherever it appears.
+/** @type {Readonly<Record<string, number>>} */
 export const OWNER_OPERATION_OPTIONS = Object.freeze({ submit: 0 });
-async function scopedOperations(frame, applicationId, bindingId, ownerSession, policy) {
+/**
+ * @param {unknown} request @param {string} applicationId @param {string} bindingId
+ * @param {NativeSessionOwner['session']} ownerSession @param {NativeAttachmentPolicy} policy
+ */
+async function scopedOperations(request, applicationId, bindingId, ownerSession, policy) {
+  const frame = /** @type {OwnerFrame | null | undefined} */ (request); // Checked here
   if (!frame || frame.protocol !== OWNER_PROTOCOL || !Number.isSafeInteger(frame.id) || frame.id < 1) throw failure('SUPERVISOR_PROTOCOL_INVALID');
   if (!Array.isArray(frame.args) || typeof frame.method !== 'string') throw failure('SUPERVISOR_PROTOCOL_INVALID');
   if (policy.preserveOperationId === true) return frame;
-  const operation = value => scopedOperationId(applicationId, bindingId, value ?? randomUUID());
+  const operation = (/** @type {unknown} */ value) => scopedOperationId(applicationId, bindingId, value ?? randomUUID());
   const args = [...frame.args];
   if (Object.hasOwn(OWNER_OPERATION_OPTIONS, frame.method)) {
     const index = OWNER_OPERATION_OPTIONS[frame.method];
-    args[index] = { ...args[index], operationId: operation(args[index]?.operationId) };
+    const options = /** @type {{ readonly operationId?: unknown } | null | undefined} */ (args[index]);
+    args[index] = { ...options, operationId: operation(options?.operationId) };
   }
   else if (frame.method.startsWith('operation.')) {
     if (typeof args[0] !== 'string') throw failure('OPERATION_ID_INVALID');
     if (/^[a-f0-9]{64}$/u.test(args[0])) {
-      const retained = await ownerSession.operations.get(args[0]);
+      const retained = await ownerSession.operations?.get?.(args[0]);
       if (!retained || operation(retained.operationId) !== retained.operationId) throw failure('OPERATION_BINDING_MISMATCH');
     } else args[0] = operation(args[0]);
   }
   // Default: an operationId any other method is given is scoped the same way.
   else for (const [index, arg] of args.entries())
-    if (arg && typeof arg === 'object' && !Array.isArray(arg) && Object.hasOwn(arg, 'operationId') && typeof arg.operationId === 'string')
+    if (arg && typeof arg === 'object' && !Array.isArray(arg) && 'operationId' in arg && Object.hasOwn(arg, 'operationId') && typeof arg.operationId === 'string')
       args[index] = { ...arg, operationId: operation(arg.operationId) };
   return { ...frame, args };
 }
 
 /** One process owns the signer; independently authenticated clients only attach.
  * openOwner runs AFTER the exclusive profile fence has been acquired.
- * Supports Unix sockets (Linux/macOS), Windows named pipes, and loopback TCP fallback. */
-export async function createNativeSessionSupervisor(options = {}) {
-  if (typeof options.openOwner !== 'function') throw failure('SUPERVISOR_OWNER_FACTORY_REQUIRED');
-  return supervise(options, false);
+ * Supports Unix sockets (Linux/macOS), Windows named pipes, and loopback TCP fallback.
+ * @param {NativeSessionSupervisorOptions} options
+ * @returns {Promise<NativeSessionSupervisor>}
+ */
+export async function createNativeSessionSupervisor(options) {
+  if (typeof options?.openOwner !== 'function') throw failure('SUPERVISOR_OWNER_FACTORY_REQUIRED');
+  return /** @type {NativeSessionSupervisor} */ (await supervise(options, false));
 }
 
 /** One local attach socket for every page an agent workspace owns. Clients name a
- * page in their handshake; each page keeps its own owner, device store and profile. */
-export async function createNativeWorkspaceSupervisor(/** @type {{ directory?: string, workspaceId?: string, [key: string]: any }} */ { directory, workspaceId, ...options } = {}) {
-  return supervise({ ...options, directory, profileId: workspaceId }, true);
+ * page in their handshake; each page keeps its own owner, device store and profile.
+ * @param {NativeWorkspaceSupervisorOptions} options
+ * @returns {Promise<NativeWorkspaceSupervisor>}
+ */
+export async function createNativeWorkspaceSupervisor({ directory, workspaceId, ...options }) {
+  return /** @type {NativeWorkspaceSupervisor} */ (await supervise({ ...options, directory, profileId: workspaceId }, true));
 }
 
-async function supervise(/** @type {{ directory?: string, profileId?: string, openOwner?: any, bindings?: any, maxClients?: number, maxClientsPerBinding?: number, maxBindings?: number, handshakeTimeoutMs?: number, preferredTransport?: 'auto' | 'loopback-tcp', signal?: AbortSignal }} */ { directory: path, profileId, openOwner, bindings = [], maxClients = 64,
-  maxClientsPerBinding = 32, maxBindings = 64, handshakeTimeoutMs = 3000, preferredTransport = 'auto', signal } = {}, multi) {
+/**
+ * @param {Omit<NativeSessionSupervisorOptions, 'openOwner'> & Partial<Pick<NativeSessionSupervisorOptions, 'openOwner'>>} options
+ *   `openOwner` for a single profile.
+ * @param {boolean} multi Serve a workspace's pages.
+ * @returns {Promise<NativeSessionSupervisor | NativeWorkspaceSupervisor>}
+ */
+async function supervise({ directory: path, profileId, openOwner, bindings = [], maxClients = 64,
+  maxClientsPerBinding = 32, maxBindings = 64, handshakeTimeoutMs = 3000, preferredTransport = 'auto', signal }, multi) {
   signal?.throwIfAborted(); identity(profileId);
   // One workspace serves many concurrent coding sessions through its one `local-terminal` binding
   // (each `session wait`, hub waiter, MCP stdio server and CLI command holds an attachment), so a binding
@@ -155,11 +230,12 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
   maxClientsPerBinding = bounded(maxClientsPerBinding, 32, 128);
   handshakeTimeoutMs = bounded(handshakeTimeoutMs, 3000, 30000);
   const root = await directory(path, true), fence = await ownerFence(root);
-  const clients = new Set();
+  const clients = /** @type {Set<SupervisedClient>} */ (new Set());
   let closeWhenIdle = false;
-  const entries = new Map(), admissions = new Set();
-  let listener, records = new Map(), stopped = false, closing, changes = Promise.resolve();
-  const terminateClient = client => { client.detach?.(); client.detach = undefined; client.socket.destroy(); };
+  const entries = /** @type {Map<string | null, OwnerEntry>} */ (new Map()), admissions = /** @type {Set<string>} */ (new Set());
+  let /** @type {Awaited<ReturnType<typeof listenLocalIpc>> | undefined} */ listener, records = /** @type {Map<string, NativeBindingRecord>} */ (new Map()), stopped = false,
+    /** @type {Promise<void> | undefined} */ closing, /** @type {Promise<unknown>} */ changes = Promise.resolve();
+  const terminateClient = (/** @type {SupervisedClient} */ client) => { client.detach?.(); client.detach = undefined; client.socket.destroy(); };
   const close = () => closing ??= (async () => {
     stopped = true; signal?.removeEventListener('abort', abort);
     for (const entry of entries.values()) entry.owner.session?.signal?.removeEventListener('abort', entry.aborted);
@@ -175,14 +251,15 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
     finally { fence.close(); }
   })();
   const abort = () => { void close().catch(() => {}); };
-  const persist = next => writePrivateJsonAtomic(root, 'bindings.json', { version: 1, profileId, bindings: [...next.values()] });
+  const persist = (/** @type {Map<string, NativeBindingRecord>} */ next) => writePrivateJsonAtomic(root, 'bindings.json', { version: 1, profileId, bindings: [...next.values()] });
+  /** @template T @param {(next: Map<string, NativeBindingRecord>) => T} work @returns {Promise<T>} */
   const mutate = work => {
     const pending = changes.then(async () => {
       if (stopped) throw failure('OWNER_UNREACHABLE');
       const next = new Map([...records].map(([id, row]) => [id, structuredClone(row)]));
       const result = work(next); await persist(next); records = next;
       for (const client of clients) {
-        const row = client.bindingId && records.get(client.bindingId);
+        const row = client.bindingId ? records.get(client.bindingId) : undefined;
         if (client.bindingId && (!row?.active || row.revision !== client.revision)) terminateClient(client);
       }
       return result;
@@ -190,7 +267,7 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
     changes = pending.catch(() => {}); return pending;
   };
   try {
-    const retained = await retainedJSON(root, 'bindings.json');
+    const retained = /** @type {{ readonly version?: number, readonly profileId?: string, readonly bindings: readonly NativeBindingRecord[] } | null} */ (await retainedJSON(root, 'bindings.json')); // Checked below
     if (retained && (retained.version !== 1 || retained.profileId !== profileId || !Array.isArray(retained.bindings) || retained.bindings.length > maxBindings))
       throw failure('SUPERVISOR_BINDINGS_INVALID');
     for (const row of retained?.bindings ?? []) {
@@ -210,10 +287,10 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
     if (records.size > maxBindings) throw failure('SUPERVISOR_BINDING_LIMIT');
     await persist(records);
     // A page profile pins its signer and application, not application schema or API version.
-    const admit = async (key, owner, aborted) => {
+    const admit = async (/** @type {string | null} */ key, /** @type {NativeSessionOwner} */ owner, /** @type {() => void} */ aborted) => {
       if (!owner?.session || typeof owner.attach !== 'function' || typeof owner.close !== 'function') throw failure('SUPERVISOR_OWNER_INVALID');
       owner.session.signal?.throwIfAborted();
-      const profile = { version: 1, profileId: multi ? key : profileId, applicationId: owner.session.applicationId, publicKey: owner.session.identity.publicKey };
+      const profile = { version: /** @type {const} */ (1), profileId: key ?? profileId, applicationId: owner.session.applicationId, publicKey: owner.session.identity.publicKey };
       const file = multi ? `profile-${key}.json` : 'profile.json';
       const previous = await retainedJSON(root, file, 4096);
       if (previous && JSON.stringify(previous) !== JSON.stringify(profile)) throw failure('SUPERVISOR_PROFILE_CHANGED', 'Resume the original signing profile; enroll another device explicitly.');
@@ -226,7 +303,7 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
       entries.set(key, entry);
       return entry;
     };
-    const removeEntry = async key => {
+    const removeEntry = async (/** @type {string} */ key) => {
       const entry = entries.get(key);
       if (!entry) return false;
       entries.delete(key);
@@ -235,24 +312,25 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
       await entry.owner.close();
       return true;
     };
-    if (!multi) {
+    if (!multi && openOwner) {
       const owner = await openOwner({ signal, profileId });
       try { await admit(null, owner, abort); }
       catch (error) { try { await owner?.close?.(); } catch {} throw error; }
     }
-    const onConnection = socket => {
+    const onConnection = (/** @type {import('node:net').Socket} */ socket) => {
       if (stopped || clients.size >= maxClients) { socket.destroy(); return; }
+      /** @type {SupervisedClient} */
       const client = { socket, bindingId: null, revision: null, detach: undefined, endpoint: undefined, pendingFrames: 0, failed: false, stagedAssets: new Map(), stagedBytes: 0, controlRequests: 0 };
       clients.add(client);
       const timer = setTimeout(() => terminateClient(client), handshakeTimeoutMs);
-      const controlAllowed = binding => binding.policy.capabilities?.includes('publish');
-      const discardStage = stageId => {
-        const stage = client.stagedAssets.get(stageId);
+      const controlAllowed = (/** @type {NativeBindingRecord} */ binding) => binding.policy.capabilities?.includes('publish');
+      const discardStage = (/** @type {unknown} */ id) => {
+        const stageId = /** @type {string} */ (id), stage = client.stagedAssets.get(stageId);
         if (stage) { client.stagedBytes -= stage.bytes; client.stagedAssets.delete(stageId); }
         return stage;
       };
-      const handleControl = async (frame, binding) => {
-        const sendReply = reply => {
+      const handleControl = async (/** @type {ControlFrame} */ frame, /** @type {NativeBindingRecord} */ binding, /** @type {OwnerEntry} */ entry) => {
+        const sendReply = (/** @type {{ readonly value?: unknown, readonly error?: object }} */ reply) => {
           if (!client.failed && !socket.destroyed) {
             try { transport.send({ type: 'control-reply', id: frame.id, ...reply }); }
             catch { terminateClient(client); }
@@ -266,32 +344,30 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
         try {
           if (!controlAllowed(binding)) throw failure('APPLICATION_ATTACHMENT_CAPABILITY_REQUIRED',
             'This native binding needs explicit publish capability. The owner can create a scoped publication binding; retained bindings are never silently elevated.');
-          const { owner, profile } = client.entry;
+          const { owner, profile } = entry;
           const control = owner.control;
           const { method, args = [] } = frame;
           if (!control || typeof control.publish !== 'function')
             throw failure('CONTROL_PARTICIPANT_UNAVAILABLE', 'This running owner did not expose a control participant for attached publishing.');
-          const operation = value => binding.policy.preserveOperationId === true ? value :
+          const operation = (/** @type {unknown} */ value) => binding.policy.preserveOperationId === true ? value :
             scopedOperationId(profile.applicationId, binding.id, value, true);
           // A prepared release carries the operation id this binding scoped (`preparePublication`)
-          const checkedPublication = async publication => {
-            const operationId = publication?.payload?.operationId;
+          const checkedPublication = async (/** @type {unknown} */ publication) => {
+            const operationId = /** @type {{ readonly payload?: { readonly operationId?: unknown } } | null | undefined} */ (publication)?.payload?.operationId;
             if (operation(operationId) !== operationId) throw failure('OPERATION_BINDING_MISMATCH');
             return publication;
           };
-          let value;
+          let /** @type {unknown} */ value;
           if (method === 'definition') value = await control.definition();
           else if (method === 'publication') value = await control.publication();
-          else if (method === 'preparePublication') value = await control.preparePublication({ ...args[0], operationId: operation(args[0]?.operationId) });
+          else if (method === 'preparePublication') value = await control.preparePublication({ .../** @type {object | undefined} */ (args[0]), operationId: operation(/** @type {{ readonly operationId?: unknown } | null | undefined} */ (args[0])?.operationId) });
           else if (method === 'publish') {
             const publication = await checkedPublication(args[0]), assets = args[1];
-            if (!Array.isArray(assets) || assets.length > MAX_PUBLICATION_FILES ||
-                assets.some(asset => !publicationAsset(asset?.hash, asset?.bytes)))
-              throw failure('SUPERVISOR_PROTOCOL_INVALID');
+            if (!publicationAssets(assets)) throw failure('SUPERVISOR_PROTOCOL_INVALID');
             value = await control.publish(publication, assets);
             void retainPublicationBlobs(owner.session, assets).catch(() => {});
           } else if (method === 'publishStage') {
-            const [stageId, hash, slice, done] = args;
+            const [stageId, hash, slice, done] = /** @type {readonly [string, string, string, boolean]} */ (args); // Checked here
             if (typeof stageId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(stageId) ||
                 !publicationAsset(hash, slice) || typeof done !== 'boolean' ||
                 slice.length > PUBLICATION_SLICE || (!done && (slice.length !== PUBLICATION_SLICE || slice.includes('='))))
@@ -319,17 +395,19 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
             discardStage(args[0]); value = { aborted: true };
           } else throw failure('SUPERVISOR_CONTROL_METHOD_UNKNOWN');
           sendReply({ value });
-        } catch (error) {
+        } catch (caught) {
+          const error = /** @type {ControlError | null | undefined} */ (caught);
           if (frame.method === 'publishStage' || frame.method === 'publishCommit') discardStage(frame.args[0]);
           sendReply({ error: {
-            name: error?.name ?? 'Error', message: error?.message ?? String(error),
+            name: error?.name ?? 'Error', message: error?.message ?? String(caught),
             code: error?.code, status: error?.status, outcome: error?.outcome, phase: error?.phase, receipt: error?.receipt,
             operationId: error?.operationId, publicationId: error?.publicationId,
             transportCauses: transportCauseSummary(error),
           } });
         } finally { --client.controlRequests; }
       };
-      const transport = frames(socket, frame => {
+      const transport = frames(socket, message => {
+        const frame = /** @type {SupervisorFrame} */ (message);
         if (!frame || typeof frame !== 'object') throw failure('SUPERVISOR_PROTOCOL_INVALID');
         if (!client.bindingId) {
           if (frame.type !== 'attach' || frame.protocol !== PROTOCOL || typeof frame.token !== 'string' || !KEY.test(frame.token) ||
@@ -341,44 +419,45 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
           const binding = [...records.values()].find(row => row.active && timingSafeEqual(Buffer.from(row.hash, 'hex'), hash));
           if (!binding) throw failure('SUPERVISOR_BINDING_REVOKED');
           if ([...clients].filter(value => value.bindingId === binding.id).length >= maxClientsPerBinding) throw failure('SUPERVISOR_BINDING_CAPACITY');
-          const entry = entries.get(multi ? frame.page : null);
+          const entry = entries.get(typeof frame.page === 'string' ? frame.page : null);
           if (!entry) throw failure('SUPERVISOR_PAGE_UNAVAILABLE', 'The agent program is not running this page.');
           client.entry = entry;
           client.bindingId = binding.id; client.revision = binding.revision; clearTimeout(timer);
           if (frame.applicationId !== entry.profile.applicationId) throw failure('SUPERVISOR_PROTOCOL_INVALID');
-          const endpoint = Object.assign(new EventTarget(), { postMessage(value) {
+          const endpoint = Object.assign(new EventTarget(), { postMessage(/** @type {unknown} */ value) {
             if (!client.failed) try { transport.send({ type: 'frame', value }); } catch { terminateClient(client); }
           } });
           client.endpoint = endpoint;
           // Host-derived binding identity is independent of caller-asserted view context.
           const applicationPolicy = { ...binding.policy,
             ...(binding.policy.capabilities ? { capabilities: binding.policy.capabilities.filter(value => value !== 'publish') } : {}) };
-          client.detach = entry.owner.attach(endpoint, { ...applicationPolicy, identity: {
+          client.detach = entry.owner.attach(/** @type {NativeEndpoint} */ (/** @type {unknown} */ (endpoint)), { ...applicationPolicy, identity: {
             ...binding.policy.identity, deviceProfileId: entry.profile.profileId, agentBindingId: binding.id,
           } });
           transport.send({ type: 'attached', bindingId: binding.id, profileId: entry.profile.profileId });
         } else {
-          const current = records.get(client.bindingId);
-          if (!current?.active || current.revision !== client.revision) throw failure('SUPERVISOR_BINDING_REVOKED');
+          const current = records.get(client.bindingId), { entry, endpoint } = client;
+          if (!entry || !endpoint || !current?.active || current.revision !== client.revision) throw failure('SUPERVISOR_BINDING_REVOKED');
           if (frame.type === 'control') {
-            if (!Number.isSafeInteger(frame.id) || frame.id < 1 || typeof frame.method !== 'string' || !Array.isArray(frame.args)) throw failure('SUPERVISOR_PROTOCOL_INVALID');
-            void handleControl(frame, current); return;
+            const { id, method, args } = frame;
+            if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || typeof method !== 'string' || !Array.isArray(args)) throw failure('SUPERVISOR_PROTOCOL_INVALID');
+            void handleControl({ id, method, args }, current, entry); return;
           }
           if (frame.type !== 'frame') throw failure('SUPERVISOR_PROTOCOL_INVALID');
           if (client.pendingFrames >= 64) throw failure('SUPERVISOR_REQUEST_LIMIT');
           client.pendingFrames++;
-          void scopedOperations(frame.value, client.entry.profile.applicationId, current.id, client.entry.owner.session, current.policy).then(scoped => {
-            const latest = records.get(client.bindingId);
-            if (!client.failed && latest?.active && latest.revision === client.revision) client.endpoint.dispatchEvent(new MessageEvent('message', { data: scoped }));
+          void scopedOperations(frame.value, entry.profile.applicationId, current.id, entry.owner.session, current.policy).then(scoped => {
+            const latest = records.get(current.id);
+            if (!client.failed && latest?.active && latest.revision === client.revision) endpoint.dispatchEvent(new MessageEvent('message', { data: scoped }));
           }, error => {
-            const value = frame.value;
-            if (Number.isSafeInteger(value?.id) && value.id > 0) transport.send({ type: 'frame', value: { protocol: OWNER_PROTOCOL, id: value.id, ok: false, code: error.code ?? 'SUPERVISOR_PROTOCOL_INVALID', message: error.message ?? 'Refused' } });
+            const value = /** @type {{ readonly id?: unknown } | null | undefined} */ (frame.value);
+            if (typeof value?.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0) transport.send({ type: 'frame', value: { protocol: OWNER_PROTOCOL, id: value.id, ok: false, code: error.code ?? 'SUPERVISOR_PROTOCOL_INVALID', message: error.message ?? 'Refused' } });
             else terminateClient(client);
           }).catch(() => terminateClient(client)).finally(() => { client.pendingFrames--; });
         }
       }, error => {
         client.failed = true; clearTimeout(timer); client.detach?.(); client.detach = undefined;
-        return { type: 'error', code: error.code ?? 'SUPERVISOR_PROTOCOL_INVALID' };
+        return { type: 'error', code: /** @type {Caught} */ (error)?.code ?? 'SUPERVISOR_PROTOCOL_INVALID' };
       });
       socket.on('close', () => { clearTimeout(timer); transport.close(); client.stagedAssets.clear(); client.stagedBytes = 0; client.detach?.(); clients.delete(client); if (closeWhenIdle && clients.size === 0) void close(); });
     };
@@ -392,7 +471,7 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
       markCloseWhenIdle() { closeWhenIdle = true; if (clients.size === 0) return close(); },
       close,
       bindings: () => [...records.values()].map(({ hash, ...value }) => structuredClone(value)),
-      async createBinding({ id = randomUUID(), policy = {} } = {}) {
+      async createBinding(/** @type {{ readonly id?: string, readonly policy?: NativeAttachmentPolicy }} */ { id = randomUUID(), policy = {} } = {}) {
         identity(id); const token = createNativeAttachmentKey(), approved = checkedPolicy(policy);
         await mutate(next => {
           if (next.has(id)) throw failure('SUPERVISOR_BINDING_EXISTS');
@@ -401,7 +480,7 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
         });
         return { id, token, revision: 1 };
       },
-      async rotateBinding(id, token = createNativeAttachmentKey()) {
+      async rotateBinding(/** @type {string} */ id, token = createNativeAttachmentKey()) {
         identity(id); if (!KEY.test(token)) throw failure('SUPERVISOR_CREDENTIAL_INVALID');
         const revision = await mutate(next => {
           const row = next.get(id); if (!row?.active) throw failure('SUPERVISOR_BINDING_REVOKED');
@@ -409,16 +488,16 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
         });
         return { id, token, revision };
       },
-      revokeBinding: id => mutate(next => { const row = next.get(identity(id)); if (!row) throw failure('SUPERVISOR_BINDING_UNKNOWN'); row.active = false; row.revision++; }),
+      revokeBinding: (/** @type {string} */ id) => mutate(next => { const row = next.get(identity(id)); if (!row) throw failure('SUPERVISOR_BINDING_UNKNOWN'); row.active = false; row.revision++; }),
     };
     if (!multi) {
-      const { owner, profile } = entries.get(null);
-      return Object.assign(shared, { profile, ownerInstanceId: owner.ownerInstanceId, endpoints: () => owner.endpoints() });
+      const { profile } = /** @type {OwnerEntry} */ (entries.get(null)); // Admitted above
+      return Object.assign(shared, { profile });
     }
     return Object.assign(shared, {
       workspaceId: profileId,
       /** Admit an opened page owner. The supervisor closes it on removePage or close. */
-      async addPage(pageId, owner) {
+      async addPage(/** @type {string} */ pageId, /** @type {NativeSessionOwner} */ owner) {
         identity(pageId);
         if (stopped) throw failure('OWNER_UNREACHABLE');
         if (entries.has(pageId) || admissions.has(pageId)) throw failure('SUPERVISOR_PAGE_EXISTS');
@@ -428,9 +507,8 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
           return entry.profile;
         } finally { admissions.delete(pageId); }
       },
-      removePage: pageId => removeEntry(identity(pageId)),
-      pages: () => [...entries.values()].map(entry => ({ page: entry.key, profile: entry.profile, ownerInstanceId: entry.owner.ownerInstanceId })),
-      endpoints: pageId => entries.get(identity(pageId))?.owner.endpoints() ?? [],
+      removePage: (/** @type {string} */ pageId) => removeEntry(identity(pageId)),
+      pages: () => [...entries.values()].map(entry => ({ page: /** @type {string} */ (entry.key), profile: entry.profile })),
     });
   } catch (error) { await close(); throw error; }
 }
@@ -438,32 +516,41 @@ async function supervise(/** @type {{ directory?: string, profileId?: string, op
 /** Attach to the running owner's page session over the cross-platform local IPC endpoint: the
  * log owner protocol, opened with `connect(port, { applicationId, context })` (default
  * `connectPageOwner`: the page's session with its definition bound). No signing store is opened
- * and close/detach never shuts down the supervisor. */
-export async function attachNativeSession(/** @type {{ directory?: string, token?: string, connect?: any, applicationId?: string, page?: any, context?: any, preserveOperationId?: boolean, timeoutMs?: number, signal?: AbortSignal }} */ { directory: path, token, connect = connectPageOwner, applicationId,
-  page, context, preserveOperationId = false, timeoutMs = 5000, signal } = {}) {
+ * and close/detach never shuts down the supervisor.
+ * @template {NativeAttachedSession} [Session=PageOwnerSession]
+ * @param {NativeAttachOptions<Session>} options
+ * @returns {Promise<NativeAttachment<Session>>}
+ */
+export async function attachNativeSession({ directory: path, token, connect = /** @type {ConnectNativeOwner<Session>} */ (/** @type {unknown} */ (connectPageOwner)), applicationId,
+  page, context, preserveOperationId = false, timeoutMs = 5000, signal }) {
   if (!KEY.test(token)) throw failure('SUPERVISOR_CREDENTIAL_INVALID');
   signal?.throwIfAborted();
   const { socket, descriptor } = await connectLocalIpc(path), lifetime = new AbortController();
-  let endpoint, session, helloTimer, closed = false, controlSeq = 0, bindingId, attachedResolve;
-  const attachedReply = new Promise(done => { attachedResolve = done; });
+  let /** @type {(EventTarget & { postMessage(frame: unknown): void }) | undefined} */ endpoint, /** @type {Session | undefined} */ session,
+    /** @type {ReturnType<typeof setTimeout> | undefined} */ helloTimer, closed = false, controlSeq = 0, /** @type {string | undefined} */ bindingId;
+  let attachedResolve = (/** @type {SupervisorReply | null} */ _reply) => {};
+  const attachedReply = /** @type {Promise<SupervisorReply | null>} */ (new Promise(done => { attachedResolve = done; }));
+  /** @type {Map<number, { resolve(value: unknown): void, reject(error: unknown): void, readonly timer: ReturnType<typeof setTimeout> }>} */
   const controlWaiters = new Map();
-  const end = cause => {
+  const end = (/** @type {unknown} */ cause = undefined) => {
     if (closed) return; closed = true;
     const reason = cause ?? failure('OWNER_UNREACHABLE');
     lifetime.abort(reason);
     for (const waiter of controlWaiters.values()) { clearTimeout(waiter.timer); waiter.reject(reason); }
     controlWaiters.clear();
-    attachedResolve?.(null);
+    attachedResolve(null);
     socket.destroy();
-    if (session && !session.signal.aborted) void Promise.resolve().then(() => session.close()).catch(() => {});
+    const open = session;
+    if (open && !open.signal.aborted) void Promise.resolve().then(() => open.close()).catch(() => {});
   };
-  const transport = frames(socket, frame => {
-    if (frame?.type === 'error') { end(failure(frame.code)); return; }
+  const transport = frames(socket, message => {
+    const frame = /** @type {SupervisorReply | null | undefined} */ (message);
+    if (frame?.type === 'error') { end(failure(frame.code ?? 'SUPERVISOR_PROTOCOL_INVALID')); return; }
     if (frame?.type === 'attached') { bindingId = frame.bindingId; attachedResolve(frame); return; }
     if (frame?.type === 'control-reply') {
-      const waiter = controlWaiters.get(frame.id);
+      const id = frame.id ?? 0, waiter = controlWaiters.get(id);
       if (!waiter) return;
-      controlWaiters.delete(frame.id); clearTimeout(waiter.timer);
+      controlWaiters.delete(id); clearTimeout(waiter.timer);
       if (frame.error) {
         const transportCauses = transportCauseSummary(frame.error);
         const err = Object.assign(new Error(frame.error.message ?? 'Control request failed'), {
@@ -484,6 +571,7 @@ export async function attachNativeSession(/** @type {{ directory?: string, token
     if (frame?.type !== 'frame' || !endpoint) throw failure('SUPERVISOR_PROTOCOL_INVALID');
     endpoint.dispatchEvent(new MessageEvent('message', { data: frame.value }));
   }, end);
+  /** @param {string} method @param {readonly unknown[]} [args] @returns {Promise<unknown>} */
   const callControl = (method, args = [], timeoutMs = CONTROL_TIMEOUT_MS) => new Promise((resolve, reject) => {
     if (closed) { reject(failure('OWNER_UNREACHABLE')); return; }
     if (controlWaiters.size >= 64) { reject(failure('APPLICATION_ATTACHMENT_REQUEST_LIMIT')); return; }
@@ -499,10 +587,9 @@ export async function attachNativeSession(/** @type {{ directory?: string, token
   const control = Object.freeze({
     definition: () => callControl('definition'),
     publication: () => callControl('publication'),
-    preparePublication: input => callControl('preparePublication', [input]),
-    async publish(publication, assets) {
-      if (!Array.isArray(assets) || assets.length > MAX_PUBLICATION_FILES ||
-          assets.some(asset => !publicationAsset(asset?.hash, asset?.bytes))) throw failure('SUPERVISOR_PROTOCOL_INVALID');
+    preparePublication: (/** @type {unknown} */ input) => callControl('preparePublication', [input]),
+    async publish(/** @type {unknown} */ publication, /** @type {readonly PublicationAsset[]} */ assets) {
+      if (!publicationAssets(assets)) throw failure('SUPERVISOR_PROTOCOL_INVALID');
       const payloadBytes = assets.reduce((sum, item) => sum + item.bytes.length, 0);
       if (payloadBytes > PUBLICATION_STAGE_BYTES) throw failure('PEER_PUBLICATION_TOO_LARGE');
       if (payloadBytes <= 650_000) return callControl('publish', [publication, assets]);
@@ -523,17 +610,17 @@ export async function attachNativeSession(/** @type {{ directory?: string, token
     },
   });
   socket.once('close', () => end());
-  const abort = () => end(signal.reason);
+  const abort = () => end(signal?.reason);
   signal?.addEventListener('abort', abort, { once: true });
   try {
-    await new Promise((/** @type {(value?: any) => void} */ resolve, reject) => {
+    await new Promise((/** @type {(value: void) => void} */ resolve, reject) => {
       const timer = setTimeout(() => { end(failure('OWNER_UNREACHABLE')); reject(failure('OWNER_UNREACHABLE')); }, timeoutMs);
       socket.once('connect', () => { clearTimeout(timer); resolve(); });
       socket.once('error', error => { clearTimeout(timer); reject(error); });
       socket.once('close', () => { clearTimeout(timer); reject(failure('OWNER_UNREACHABLE')); });
     });
     endpoint = Object.assign(new EventTarget(), {
-      postMessage(frame) {
+      postMessage(/** @type {unknown} */ frame) {
         if (closed) throw failure('OWNER_UNREACHABLE');
         transport.send({ type: 'frame', value: frame });
       },
@@ -543,24 +630,25 @@ export async function attachNativeSession(/** @type {{ directory?: string, token
       ...(page === undefined ? {} : { page }),
       ...(descriptor.token ? { loopbackToken: descriptor.token } : {}) });
     if (!await attachedReply) throw lifetime.signal.reason ?? failure('OWNER_UNREACHABLE');
-    session = await connect(endpoint, { applicationId, ...(context === undefined ? {} : { context }) });
+    const opened = session = await connect(/** @type {NativeEndpoint} */ (/** @type {unknown} */ (endpoint)), { applicationId, ...(context === undefined ? {} : { context }) });
     clearTimeout(helloTimer); helloTimer = undefined;
     if (session.applicationId !== applicationId || typeof bindingId !== 'string' || !bindingId)
       throw failure('SUPERVISOR_BINDING_REQUIRED', 'The authenticated attachment must identify its approved operation namespace.');
     // Page and application proxies bind methods. An immutable data property
     // would require both proxies to return the original, unbound function.
-    const scopeOperationId = Object.freeze(value => preserveOperationId ? value : scopedOperationId(applicationId, bindingId, value));
+    const boundTo = bindingId;
+    const scopeOperationId = Object.freeze((/** @type {string} */ value) => preserveOperationId ? value : scopedOperationId(applicationId, boundTo, value));
     Object.defineProperty(session, 'scopeOperationId', { get: () => scopeOperationId, configurable: false });
     const detach = async () => {
-      try { await session.close(); } finally { signal?.removeEventListener('abort', abort); transport.close(); socket.end(); }
+      try { await opened.close(); } finally { signal?.removeEventListener('abort', abort); transport.close(); socket.end(); }
     };
     session.signal.addEventListener('abort', () => { signal?.removeEventListener('abort', abort); transport.close(); socket.end(); }, { once: true });
-    return { session, control, mode: 'attach', transport: descriptor.transport, detach };
+    return { session: /** @type {Session & NativeOperationScope} */ (session), control, mode: 'attach', transport: descriptor.transport, detach };
   } catch (error) { clearTimeout(helloTimer); signal?.removeEventListener('abort', abort); end(error); throw lifetime.signal.reason ?? error; }
 }
 
 const TRUSTED_LOCAL_BINDING_FILE = 'local-caller.json';
-const sleep = (ms, signal) => new Promise((resolvePromise, reject) => {
+const sleep = (/** @type {number} */ ms, /** @type {AbortSignal | undefined} */ signal) => new Promise((/** @type {(value: void) => void} */ resolvePromise, reject) => {
   const timer = setTimeout(resolvePromise, ms);
   signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
 });
@@ -571,8 +659,11 @@ const sleep = (ms, signal) => new Promise((resolvePromise, reject) => {
  * - Default shared mode: attaches automatically to an active local instance or starts one with
  *   a trusted-local binding (preserving operationId verbatim), resolving concurrent startup races
  *   with bounded jitter backoff (50ms -> 500ms, max 5s). Never silently mints a new device identity.
+ * @template {NativeAttachedSession} [Session=PageOwnerSession]
+ * @param {NativeConnectOptions<Session>} options
+ * @returns {Promise<NativeConnection<Session>>}
  */
-export async function connectOrStartNativeSession(/** @type {{ directory?: string, profileId?: string, openOwner?: any, connect?: any, applicationId?: string, bounded?: boolean, preferredTransport?: 'auto' | 'loopback-tcp', context?: any, timeoutMs?: number, signal?: AbortSignal }} */ {
+export async function connectOrStartNativeSession({
   directory: path,
   profileId,
   openOwner,
@@ -583,21 +674,22 @@ export async function connectOrStartNativeSession(/** @type {{ directory?: strin
   context,
   timeoutMs = 5000,
   signal,
-} = {}) {
+}) {
   signal?.throwIfAborted();
   const root = await ensurePrivateDirectory(path, true);
   if (boundedMode) {
     const fence = await ownerFence(root);
-    let owner;
+    let /** @type {NativeSessionOwner | undefined} */ owner;
     try {
-      owner = await openOwner({ signal, profileId });
-      if (!owner?.session) throw failure('SUPERVISOR_OWNER_INVALID');
+      const opened = owner = await openOwner({ signal, profileId });
+      if (!opened?.session) throw failure('SUPERVISOR_OWNER_INVALID');
       signal?.throwIfAborted();
-      let closing;
+      let /** @type {Promise<void> | undefined} */ closing;
       const close = () => closing ??= (async () => {
-        try { await owner.close(); } finally { fence.close(); }
+        try { await opened.close(); } finally { fence.close(); }
       })();
-      return { session: owner.session, mode: 'bounded', owner, close, detach: close };
+      // The caller's owner serves its own session here, with no port between them
+      return { session: /** @type {Session} */ (/** @type {unknown} */ (opened.session)), mode: 'bounded', owner: opened, close, detach: close };
     } catch (error) {
       try { await owner?.close(); } catch {}
       fence.close();
@@ -606,8 +698,10 @@ export async function connectOrStartNativeSession(/** @type {{ directory?: strin
   }
 
   // Ensure a stable private trusted-local binding credential for automatic local attachment.
-  let localBinding = await readPrivateJson(root, TRUSTED_LOCAL_BINDING_FILE);
+  const readBinding = async () => /** @type {import('./native-types.mjs').NativeBindingInput | null} */ (await readPrivateJson(root, TRUSTED_LOCAL_BINDING_FILE));
+  let localBinding = await readBinding();
   if (!localBinding || !KEY.test(localBinding.token)) {
+    /** @type {import('./native-types.mjs').NativeBindingInput} */
     const candidate = {
       id: 'trusted-local',
       token: createNativeAttachmentKey(),
@@ -621,11 +715,12 @@ export async function connectOrStartNativeSession(/** @type {{ directory?: strin
       try { await fd.writeFile(JSON.stringify(candidate)); await fd.sync(); } finally { await fd.close(); }
       localBinding = candidate;
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      localBinding = await readPrivateJson(root, TRUSTED_LOCAL_BINDING_FILE);
+      if (/** @type {Caught} */ (error)?.code !== 'EEXIST') throw error;
+      localBinding = await readBinding();
     }
   }
 
+  if (!localBinding) throw failure('SUPERVISOR_CREDENTIAL_INVALID');
   const deadline = Date.now() + Math.max(5000, timeoutMs);
   let delayMs = 50;
   for (;;) {
@@ -645,7 +740,7 @@ export async function connectOrStartNativeSession(/** @type {{ directory?: strin
       return { ...attached, startedSupervisor: false, close: attached.detach };
     } catch (attachError) {
       signal?.throwIfAborted();
-      if (!['ENOENT', 'ECONNREFUSED', 'OWNER_UNREACHABLE'].includes(attachError?.code)) throw attachError;
+      if (!['ENOENT', 'ECONNREFUSED', 'OWNER_UNREACHABLE'].includes(/** @type {Caught} */ (attachError)?.code ?? '')) throw attachError;
     }
 
     // 2. No live instance answered; try starting the shared supervisor atomically.
@@ -687,12 +782,12 @@ export async function connectOrStartNativeSession(/** @type {{ directory?: strin
       }
     } catch (startError) {
       // OWNER_BUSY: another process holds the fence (it is starting or serving); retry attaching.
-      if (startError?.code !== 'OWNER_BUSY' || Date.now() >= deadline) throw startError;
+      if (/** @type {Caught} */ (startError)?.code !== 'OWNER_BUSY' || Date.now() >= deadline) throw startError;
       const jitter = Math.floor(Math.random() * 40);
       await sleep(Math.min(500, delayMs) + jitter, signal);
       delayMs = Math.min(500, delayMs * 2);
       // Re-read winning caller's local-caller.json if another concurrent process wrote it first.
-      const refreshed = await readPrivateJson(root, TRUSTED_LOCAL_BINDING_FILE).catch(() => null);
+      const refreshed = await readBinding().catch(() => null);
       if (refreshed && KEY.test(refreshed.token)) localBinding = refreshed;
     }
   }
@@ -702,12 +797,13 @@ export async function connectOrStartNativeSession(/** @type {{ directory?: strin
  * The page session an attached terminal (or any other owner-port client) uses: the log owner
  * client, as the page's session (`pageSession`), with the definition the owner serves bound so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
+ * @param {NativeEndpoint} port @param {ConnectOwnerOptions} [options]
  */
-export async function connectPageOwner(port, /** @type {{ applicationId?: string, timeoutMs?: number }} */ { applicationId, timeoutMs } = {}) {
+export async function connectPageOwner(port, { applicationId, timeoutMs } = {}) {
   const [{ connectLogApplication }, { bindApplicationSession }, { pageSession }] = await Promise.all([
     import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session/browser'), import('./page-session.mjs')]);
   const remote = await connectLogApplication(port, timeoutMs === undefined ? {} : { timeoutMs });
-  const definition = /** @type {any} */ (await remote.extensions?.call?.('app.definition').catch(() => null));
+  const definition = /** @type {import('@chronolog/peer-session').ApplicationDefinition | null} */ (await remote.extensions?.call?.('app.definition').catch(() => null));
   const session = pageSession(remote, { ...(applicationId ? { applicationId } : {}), definition });
   return definition ? bindApplicationSession(session, definition) : session;
 }

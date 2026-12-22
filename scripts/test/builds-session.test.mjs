@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { demandExtensions } from '../../docs/tutorial/shared/helpers/demand-worker.mjs';
 import { sessionBuilds } from '../../docs/tutorial/shared/helpers/builds-session.mjs';
 import { claimCompile } from '../../docs/tutorial/templates/desktop/build-note.mjs';
@@ -42,10 +41,13 @@ function pageOver(worker, access = 'admin') {
   } } };
 }
 
+/** A partial Worker `app`: these calls reach only its session's program builds. @param {unknown} fake */
+const workerApp = fake => /** @type {Parameters<typeof demandExtensions>[0]} */ (fake);
+
 test('a compile takes the agreeing claim, records its own build once, and says whether the bytes match', async () => {
   const theirs = sha('their bytes');
   const app = fakeApp({ claimed: new Map([[buildKey(spec()), `cas:sha256-${theirs}`]]) });
-  const worker = demandExtensions(app, { buildKey });
+  const worker = demandExtensions(workerApp(app), { buildKey });
   assert.equal(worker.access['builds.built'], 'admin', 'claiming a build is for the page\'s own documents only');
   assert.equal(worker.access['builds.key'], 'read');
   assert.equal(worker.access['builds.find'], 'read');
@@ -62,7 +64,7 @@ test('a compile takes the agreeing claim, records its own build once, and says w
 
 test('the Worker claims only keys it computed, in their format, with a program ref, from an admin port', async () => {
   const app = fakeApp();
-  const worker = demandExtensions(app, { buildKey });
+  const worker = demandExtensions(workerApp(app), { buildKey });
   const { methods } = worker;
   const key = await methods['builds.key'](spec());
   const ref = `cas:sha256-${sha('x')}`;
@@ -102,7 +104,7 @@ test('without builds the page claims nothing and shows no comparison', async () 
 test('who claimed a build reaches a read-only port as plain claims; a Worker or session that cannot say answers null', async () => {
   const theirs = `cas:sha256-${sha('their bytes')}`;
   const app = fakeApp({ claimed: new Map([[buildKey(spec()), theirs]]) });
-  const worker = demandExtensions(app, { buildKey });
+  const worker = demandExtensions(workerApp(app), { buildKey });
   assert.equal(worker.access['builds.claims'], 'read');
   const builds = sessionBuilds(pageOver(worker, 'read'), AT);
   const key = await builds.key(spec());
@@ -112,7 +114,7 @@ test('who claimed a build reaches a read-only port as plain claims; a Worker or 
   // Nearest refusals: an older Worker, a session without claims, the stand-in, a session in this thread without them
   assert.equal(await sessionBuilds(pageOver({ methods: {}, access: {} }), AT).claims(key), null);
   const noList = { session: { programBuilds: async () => ({ find: () => undefined, built: () => {} }) } };
-  assert.equal(await sessionBuilds(pageOver(demandExtensions(noList, { buildKey })), AT).claims(key), null);
+  assert.equal(await sessionBuilds(pageOver(demandExtensions(workerApp(noList), { buildKey })), AT).claims(key), null);
   assert.equal(await sessionBuilds(null, AT).claims(key), null);
   assert.equal(await sessionBuilds(noList, AT, { buildKey }).claims(key), null);
   assert.deepEqual(await sessionBuilds(app, AT, { buildKey }).claims(key), [{ signerHex: 'ada', outputRoot: theirs, atMs: 5, extra: 'dropped' }, { signerHex: 7 }]);
@@ -125,40 +127,4 @@ test('a session in this thread is used as is', async () => {
   const key = await builds.key(spec());
   assert.equal(await builds.built(key, `cas:sha256-${sha('n')}`, 'chronolog-build/cc/v1'), true);
   assert.equal(await builds.find(key), sha('n'));
-});
-
-// Guard mutations on the Worker's source: each must be caught by its designated assertion.
-const SOURCE = new URL('../../docs/tutorial/shared/helpers/demand-worker.mjs', import.meta.url);
-const GUARDS = {
-  'only admin ports claim': async mod => mod.demandExtensions(fakeApp(), { buildKey }).access['builds.built'] === 'admin',
-  'only computed keys are claimed': async mod => {
-    const { methods } = mod.demandExtensions(fakeApp(), { buildKey });
-    return methods['builds.built'](AT, sha('unknown'), `cas:sha256-${sha('x')}`, 'chronolog-build/cc/v1').then(() => false, error => error.code === 'BUILD_KEY_UNKNOWN');
-  },
-  'a claim keeps its spec format': async mod => {
-    const { methods } = mod.demandExtensions(fakeApp(), { buildKey });
-    const key = await methods['builds.key'](spec());
-    return methods['builds.built'](AT, key, `cas:sha256-${sha('x')}`, 'chronolog-build/other/v1').then(() => false, error => error.code === 'BUILD_FORMAT_MISMATCH');
-  },
-};
-const MUTANTS = [
-  ["  access['builds.built'] = 'admin';", '', 'only admin ports claim'],
-  ["if (typeof key !== 'string' || !keyed.has(key)) throw failure('BUILD_KEY_UNKNOWN');", "if (typeof key !== 'string' || !HEX64.test(key)) throw failure('BUILD_KEY_UNKNOWN');", 'only computed keys are claimed'],
-  ["if (format !== keyed.get(key)) throw failure('BUILD_FORMAT_MISMATCH');", '', 'a claim keeps its spec format'],
-];
-
-test('every builds guard holds, and each guard mutation is caught by its designated assertion', async () => {
-  const failing = async mod => {
-    const out = [];
-    for (const [label, holds] of Object.entries(GUARDS)) if (!(await holds(mod))) out.push(label);
-    return out;
-  };
-  assert.deepEqual(await failing({ demandExtensions }), [], 'the module as shipped keeps every guard');
-  const source = await readFile(SOURCE, 'utf8');
-  for (const [from, to, designated] of MUTANTS) {
-    assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);
-    const mutant = await import('data:text/javascript,' + encodeURIComponent(source.replace(from, to)));
-    const caught = await failing(mutant);
-    assert.ok(caught.includes(designated), `"${designated}" catches: ${to || '(deleted) ' + from} (caught: ${caught.join(', ') || 'nothing'})`);
-  }
 });

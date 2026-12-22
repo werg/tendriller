@@ -19,22 +19,41 @@ import { DEFAULT_RECOVERY_DELAY_MS } from '@chronolog/peer-session/log-service';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { confirmMemberKeys } from './log-member-keys.mjs';
 
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').AuthorityRegisters} AuthorityRegisters */
+/** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
+/** @typedef {NonNullable<NonNullable<Parameters<LogApplicationSession['requestRecovery']>[0]>['attestation']>} JoinAttestation */
+/** @typedef {{ readonly publicKey?: string, readonly publicKeyHex?: string, readonly wrapKey?: string, readonly wrapKeyHex?: string, readonly label?: string }} GuardianInput A guardian as callers name it. */
+/**
+ * @typedef {object} GuardiansInput
+ * @property {readonly GuardianInput[]} [guardians] At least one.
+ * @property {number} [threshold] How many of them must answer (two, or the only one).
+ * @property {number} [delayMs]
+ * @property {number} [expiresAtMs]
+ */
+
 const SIGNING_KEY = /^[0-9a-f]{3904}$/u;
 const WRAP_KEY = /^[0-9a-f]{2368}$/u;
-const refused = (code, message) => Object.assign(Error(message), { code });
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 
-/** A guardian as callers name it: `{ publicKey | publicKeyHex, wrapKey | wrapKeyHex, label? }`. */
+/**
+ * A guardian as callers name it: `{ publicKey | publicKeyHex, wrapKey | wrapKeyHex, label? }`.
+ * @param {GuardianInput | null | undefined} raw
+ */
 function guardianSpec(raw) {
-  const publicKeyHex = raw?.publicKeyHex ?? raw?.publicKey;
-  const wrapKeyHex = raw?.wrapKeyHex ?? raw?.wrapKey;
-  if (!SIGNING_KEY.test(publicKeyHex ?? '') || !WRAP_KEY.test(wrapKeyHex ?? '')) {
+  const publicKeyHex = raw?.publicKeyHex ?? raw?.publicKey ?? '';
+  const wrapKeyHex = raw?.wrapKeyHex ?? raw?.wrapKey ?? '';
+  if (!SIGNING_KEY.test(publicKeyHex) || !WRAP_KEY.test(wrapKeyHex)) {
     throw refused('RECOVERY_GUARDIAN_INVALID', 'Each trusted contact needs its ML-DSA-65 key (publicKey, 3904 hex) and ML-KEM-768 key (wrapKey, 2368 hex).');
   }
-  const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 64) : '';
+  const label = typeof raw?.label === 'string' ? raw.label.trim().slice(0, 64) : '';
   return { publicKeyHex, wrapPublicKey: wrapKeyHex, ...(label ? { label } : {}) };
 }
 
-/** What `recovery.status` answers: the guardians (no sealed shares), pending requests, and this device's own. */
+/**
+ * What `recovery.status` answers: the guardians (no sealed shares), pending requests, and this device's own.
+ * @param {LogApplicationSession} app
+ */
 export function recoveryStatus(app) {
   const g = app.guardians;
   const requests = app.recoveryRequests().map(r => ({ ...r, self: r.principalHex === app.publicKeyHex }));
@@ -57,8 +76,8 @@ export function recoveryStatus(app) {
 /**
  * Name (or replace) the log's guardians; under a quorum the change is proposed. A recovered device
  * holds what the setter's account holds (its grants), so there is no role to choose.
- * @param {any} app
- * @param {{ guardians?: any, threshold?: any, delayMs?: any, expiresAtMs?: any }} [options]
+ * @param {LogApplicationSession} app
+ * @param {GuardiansInput} [options]
  */
 export async function setGuardians(app, { guardians, threshold, delayMs, expiresAtMs } = {}) {
   if (!Array.isArray(guardians) || guardians.length === 0) throw refused('RECOVERY_GUARDIANS_REQUIRED', 'Choose at least one trusted contact.');
@@ -80,12 +99,15 @@ export async function setGuardians(app, { guardians, threshold, delayMs, expires
  * `reader` on the page, and a key group cut from the page (a declared group: Home's owner-only
  * `access`) admits only who it names: so each such group this device holds names the keyring too
  * (`reader` on `keys:<group>`), the replaced keyring's grants go, and the keyring is sealed the keys.
+ * @param {LogApplicationSession} app
+ * @param {string | null} replaced
  */
 async function keyringReadsGroups(app, replaced) {
   const regs = app.session.authority?.latest().registers;
   const keyring = regs?.guardians?.keyringHex;
   if (!keyring) return;
   const subject = deviceSubjectOf(keyring), old = replaced && replaced !== keyring ? deviceSubjectOf(replaced) : null;
+  /** @type {AuthorityAssertion[]} */
   const assertions = [];
   for (const group of regs.groups.keys()) {
     if (!app.holdsGroup(group) || app.holdsGroup(group, keyring)) continue;
@@ -96,7 +118,7 @@ async function keyringReadsGroups(app, replaced) {
   }
   if (assertions.length === 0) return;
   const res = await app.session.submitAuthority(assertions);
-  if (!res.ok) throw refused(res.code, `The trusted contacts' keyring was not given the page's key groups: ${res.code}`);
+  if (res.ok !== true) throw refused(res.code, `The trusted contacts' keyring was not given the page's key groups: ${res.code}`);
   await confirmMemberKeys(app, keyring);
 }
 
@@ -104,8 +126,8 @@ async function keyringReadsGroups(app, replaced) {
  * Ask the guardians to recover this device. When they recover an account (Tendriller's Home
  * always names its owner's), only a device signed in as it may ask: one the log knows as that
  * account, or one carrying the host's fresh sign-in `attestation` for this device.
- * @param {any} app
- * @param {{ label?: any, attestation?: any }} [options]
+ * @param {LogApplicationSession} app
+ * @param {{ label?: string, attestation?: JoinAttestation }} [options]
  */
 export function requestRecovery(app, { label, attestation } = {}) {
   const text = typeof label === 'string' ? label.trim().slice(0, 64) : '';
@@ -122,34 +144,36 @@ export function requestRecovery(app, { label, attestation } = {}) {
  *   Worker has one) and `recovery.complete()` on the device that lost access;
  * - `recovery.approve(device)` as a guardian whose key is this device's own;
  * - `recovery.cancel(device?)` (an admitter, a device of the recovered account, or the requester).
+ * @param {LogApplicationSession} app
+ * @param {{ signIn?: (() => Promise<JoinAttestation | undefined>) | null }} [options]
  */
 export function recoveryExtensions(app, { signIn = null } = {}) {
   return {
     methods: {
       'recovery.status': async () => recoveryStatus(app),
-      'recovery.setup': input => setGuardians(app, input),
+      'recovery.setup': (/** @type {GuardiansInput} */ input) => setGuardians(app, input),
       'recovery.clear': async () => {
         const proposal = await app.setGuardians(null);
         return proposal ? { proposed: proposal } : recoveryStatus(app);
       },
       /**
-       * @param {{ label?: any, attestation?: any }} [options]
+       * @param {{ label?: string, attestation?: JoinAttestation }} [options]
        */
       'recovery.request': async ({ label, attestation } = {}) => requestRecovery(app, { label, attestation: attestation ?? (signIn && app.guardians?.accountId !== undefined ? await signIn() : undefined) }),
-      'recovery.approve': async device => {
+      'recovery.approve': async (/** @type {string} */ device) => {
         if (!SIGNING_KEY.test(device ?? '')) throw refused('RECOVERY_DEVICE_INVALID', 'Name the requesting device by its public key.');
         await app.approveRecovery(device, app.identity);
         return recoveryStatus(app);
       },
-      'recovery.cancel': async device => {
+      'recovery.cancel': async (/** @type {string | null | undefined} */ device) => {
         await app.cancelRecovery(device ?? app.publicKeyHex);
         return recoveryStatus(app);
       },
       'recovery.complete': () => app.completeRecovery(),
     },
-    access: {
+    access: /** @type {import('./log-primitives.mjs').OwnerAccess} */ ({
       'recovery.status': 'read', 'recovery.setup': 'write', 'recovery.clear': 'write', 'recovery.request': 'write',
       'recovery.approve': 'write', 'recovery.cancel': 'write', 'recovery.complete': 'write',
-    },
+    }),
   };
 }

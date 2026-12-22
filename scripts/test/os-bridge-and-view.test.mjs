@@ -9,6 +9,15 @@ import {
 } from '../../contract/view-protocol.mjs';
 import { createOsBridge, previewSandbox, withPreviewBaseHref } from '../../session/os-bridge.mjs';
 
+/** @typedef {import('../../session/os-bridge-types.mjs').OsSession} OsSession */
+/** The wm topic's view, with the fields a compiled app's install reads. @typedef {Omit<import('../../docs/tutorial/templates/desktop/desktop-store.mjs').WmState, 'packages' | 'builds'> & { packages: Record<string, { build?: string, derivation: { intent: string } }>, builds: Record<string, import('../../docs/tutorial/shared/helpers/wasm-builder.mjs').RetainedBuild & { intent: string }> }} WmView */
+import { fake } from './helpers/fake.mjs';
+
+/** The per-op replay only a refused shared draft reaches: these controllers never get there. */
+const noReplay = async () => assert.fail('no per-op replay expected');
+/** A preview that accepts every batch it is asked about. */
+const acceptAll = async (/** @type {{ batches: readonly { batchId: string }[] }} */ { batches }) => ({ batchResults: batches.map(({ batchId }) => ({ batchId, accepted: true })) });
+
 test('chronolog-view/v1 protocol validation and parsing', () => {
   const doc = {
     format: VIEW_PROTOCOL_FORMAT,
@@ -100,20 +109,20 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
   assert.equal(listed.length, 2);
 
   // Auto-ephemeral read-only run -> 0 shared submits!
-  const /** @type {any} */ ro = await os.run('ls /mnt/shared', { mode: 'auto' });
+  const ro = await os.run('ls /mnt/shared', { mode: 'auto' });
   assert.equal(ro.ok, true);
   assert.equal(ro.ephemeral, true);
   assert.equal(sharedSubmits, 0);
   assert.equal(branchSubmits, 1);
 
   // Mutating run -> commits once to shared log!
-  const /** @type {any} */ rw = await os.run('echo hi > /mnt/shared/x.txt', { mode: 'auto' });
+  const rw = await os.run('echo hi > /mnt/shared/x.txt', { mode: 'auto' });
   assert.equal(rw.ok, true);
   assert.equal(rw.ephemeral, false);
   assert.equal(sharedSubmits, 1);
 
   // Structured execBin escapes arguments safely
-  const /** @type {any} */ q = await os.execBin('jq', ['-n', '{ok: true}'], { mode: 'ephemeral' });
+  const q = await os.execBin('jq', ['-n', '{ok: true}'], { mode: 'ephemeral' });
   assert.equal(q.ephemeral, true);
   assert.match(q.stdout, /jq '-n'/u);
 
@@ -169,7 +178,7 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
         },
       };
     },
-    async submit({ attest, ...submission }) {
+    async submit(/** @type {import('@chronolog/peer-session').LogSubmission} */ { attest, ...submission }) {
       assert.deepEqual(submission, simulated, 'the owner must receive the exact simulation intent to reuse its claim');
       assert.equal(attest, true);
       sharedSubmits += 1;
@@ -177,8 +186,8 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
     },
   };
 
-  const os = createOsBridge(mockSession, { topic: 'os/desktop' });
-  const /** @type {any} */ ro = await os.run('ls /mnt/shared', { mode: 'auto' });
+  const os = createOsBridge(/** @type {typeof fake<OsSession>} */ (fake)(mockSession), { topic: 'os/desktop' });
+  const ro = await os.run('ls /mnt/shared', { mode: 'auto' });
   assert.equal(ro.ok, true);
   assert.equal(ro.ephemeral, true);
   assert.equal(ro.stdout, 'sim:ls /mnt/shared\n');
@@ -187,7 +196,7 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
   assert.equal(branchesOpened, 0);
   assert.equal(sharedSubmits, 0);
 
-  const /** @type {any} */ rw = await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto' });
+  const rw = await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto' });
   assert.equal(rw.ok, true);
   assert.equal(rw.ephemeral, false);
   assert.deepEqual(rw.reads, keptReads, 'a committed run says what the kept run read');
@@ -215,7 +224,7 @@ test('mountPreviewIframe runs a staged build in an opaque-origin sandbox, never 
 
   // An iframe with no sandbox attribute still gets allow-scripts + allow-forms
   const bare = { attrs: new Map(), getAttribute(n) { return this.attrs.get(n) ?? null; }, setAttribute(n, v) { this.attrs.set(n, v); }, srcdoc: '' };
-  os.mountPreviewIframe(bare, { srcdoc: '<!doctype html><html><head></head><body><p>x</p></body></html>' }, { origin: 'https://page.example' });
+  os.mountPreviewIframe(fake(bare), { srcdoc: '<!doctype html><html><head></head><body><p>x</p></body></html>' }, { origin: 'https://page.example' });
   assert.equal(bare.attrs.get('sandbox'), 'allow-scripts allow-forms');
   assert.match(bare.srcdoc, /<base href="https:\/\/page\.example\/">/);
   // Existing <base> tags are preserved unchanged
@@ -226,7 +235,7 @@ test('mountPreviewIframe runs a staged build in an opaque-origin sandbox, never 
   assert.equal(os.mountPreviewIframe(frame, {}), false);
 });
 
-for (const writeTarget of ['log', 'family']) {
+for (const writeTarget of /** @type {const} */ (['log', 'family'])) {
   test(`createOsBridge auto mode runs real Wasm once and attests a ${writeTarget}-targeted mutation`, async t => {
     const { createLog, createLogIdentity, LogApplicationSession, LogService } = await import('@chronolog/peer-session/log-service');
     const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
@@ -236,8 +245,8 @@ for (const writeTarget of ['log', 'family']) {
     const genesis = await createLog(host, { creator: identity, domains: [
       { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'mail', 'sudo'] },
     ] });
-    const /** @type {any} */ app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(),
-      syncIntervalMs: 0, writeTarget: /** @type {any} */ (writeTarget), derive: { policy: { mode: 'execute' } } });
+    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(),
+      syncIntervalMs: 0, writeTarget, derive: { policy: { mode: 'execute' } } });
     t.after(() => app.close());
     await app.sync();
     await createOs(app, { name: 'desktop' });
@@ -255,7 +264,7 @@ for (const writeTarget of ['log', 'family']) {
       async submit(submission) { return operation = await app.submit(submission); },
     };
     const os = createOsBridge(bridgeSession);
-    const /** @type {any} */ run = await os.run('echo once > /mnt/once', { cwd: '/mnt' });
+    const run = await os.run('echo once > /mnt/once', { cwd: '/mnt' });
     assert.equal(run.ok, true, run.reason ?? run.stderr);
     assert.equal(run.ephemeral, false);
     assert.equal(executions, 1);
@@ -280,12 +289,12 @@ for (const writeTarget of ['log', 'family']) {
     }
 
     const signed = createOsBridge(bridgeSession, { writeTopics: ['mail', 'sudo'] });
-    const /** @type {any} */ staged = await signed.run('chronolog mail send admin hello && chronolog sudo touch /mnt/must-not-run', { cwd: '/mnt' });
+    const staged = await signed.run('chronolog mail send admin hello && chronolog sudo touch /mnt/must-not-run', { cwd: '/mnt' });
     assert.equal(staged.ok, true, staged.reason ?? staged.stderr);
     assert.equal(staged.ephemeral, false);
     assert.equal(executions, 2, 'the signed topic mutation also shares one Wasm execution');
-    assert.equal((await app.query('mail', null)).messages[0].from.user, 'ada');
-    const [request] = Object.values((await app.query('sudo', null)).requests);
+    assert.equal(/** @type {{ messages: { from: { user: string } }[] }} the mail topic's state */ (await app.query('mail', null)).messages[0].from.user, 'ada');
+    const [request] = Object.values(/** @type {{ requests: Record<string, { argv: string[], status: string }> }} the sudo topic's state */ (await app.query('sudo', null)).requests);
     assert.deepEqual(request.argv, ['touch', '/mnt/must-not-run']);
     assert.equal(request.status, 'approved', 'alone, your own vote approves; staging still runs nothing');
     assert.equal(await signed.file('/must-not-run').stat(), null);
@@ -319,7 +328,7 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
     },
   };
   const os = createOsBridge(mockSession, { topic: 'os/desktop', writeTopics: ['mail', 'sudo'], domain: 'os' });
-  const /** @type {any} */ first = await os.run('chronolog mail list', { mode: 'auto' });
+  const first = await os.run('chronolog mail list', { mode: 'auto' });
   assert.equal(first.ok, true);
   assert.equal(first.stdout, 'hello\n');
   assert.deepEqual(seen, [
@@ -328,7 +337,7 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
     ['os/desktop', 'vfs'],
   ]);
   // Subsequent runs remember the compatible writeTopics and never hit CROSS_DOMAIN_WRITE again.
-  const /** @type {any} */ second = await os.run('chronolog mail list', { mode: 'auto' });
+  const second = await os.run('chronolog mail list', { mode: 'auto' });
   assert.equal(second.ok, true);
   assert.equal(seen.length, 4);
   assert.deepEqual(seen[3], ['os/desktop', 'vfs']);
@@ -358,7 +367,7 @@ test('a run or process write given an AbortSignal hands it to the preview and th
   assert.deepEqual(seen, [['simulate', stop.signal], ['submit', stop.signal], ['submit', stop.signal]], 'the signal reaches every preview and write');
   stop.abort();
   seen.length = 0;
-  await assert.rejects(os.run('echo hi > /mnt/shared/out.txt', { mode: 'commit', signal: stop.signal }), (/** @type {any} */ error) => error.name === 'AbortError',
+  await assert.rejects(os.run('echo hi > /mnt/shared/out.txt', { mode: 'commit', signal: stop.signal }), (/** @type {Error} */ error) => error.name === 'AbortError',
     'an aborted run rejects with the abort, not as an unknown status');
   await os.run('ls', { mode: 'auto' });
   assert.equal(seen.at(-1)[1], undefined, 'a run without a signal passes none');
@@ -384,13 +393,13 @@ test('os.run forwards AbortSignal to branch.submit and aborts promptly while wai
   const branchAbort = new AbortController();
   const branchRun = os.run('sleep 30', { mode: 'ephemeral', branch: mockBranch, signal: branchAbort.signal });
   setTimeout(() => branchAbort.abort(), 5);
-  await assert.rejects(branchRun, (/** @type {any} */ error) => error.name === 'AbortError', 'private branch run aborts promptly');
+  await assert.rejects(branchRun, (/** @type {Error} */ error) => error.name === 'AbortError', 'private branch run aborts promptly');
   assert.equal(branchSeen[0], branchAbort.signal, 'signal is forwarded to branch.submit');
 
   const commitAbort = new AbortController();
   const commitRun = os.run('sleep 30', { mode: 'commit', signal: commitAbort.signal });
   setTimeout(() => commitAbort.abort(), 5);
-  await assert.rejects(commitRun, (/** @type {any} */ error) => error.name === 'AbortError', 'shared commit run aborts promptly during materialized()');
+  await assert.rejects(commitRun, (/** @type {Error} */ error) => error.name === 'AbortError', 'shared commit run aborts promptly during materialized()');
 });
 
 test('os.job.deliver defaults to attest: true for instant local provisional fold and supports explicit override', async () => {
@@ -408,7 +417,7 @@ test('os.job.deliver defaults to attest: true for instant local provisional fold
   };
   const os = createOsBridge(mockSession);
   await os.job.deliver('kilo-1', { kind: 'stdin', data: 'hi', step: true });
-  await os.job.deliver('kilo-1', { kind: 'stdin', data: 'bg', step: true, attest: /** @type {any} */ ('deferred') });
+  await os.job.deliver('kilo-1', { kind: 'stdin', data: 'bg', step: true, attest: fake('deferred') });
   await os.tree('/shared/demo-folder').mkdir();
   assert.equal(submissions[0].attest, true);
   assert.equal(submissions[1].attest, 'deferred');
@@ -845,7 +854,7 @@ test('a provisional deadline during a slow commit still drains the next draft', 
   const {createProvisionalProcController} = await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
   const gate = Promise.withResolvers();
   const calls = [];
-  const ctrl = createProvisionalProcController({
+  const ctrl = createProvisionalProcController({resolveConflict:noReplay,
     pid:'slow', authorId:'alice', debounceMs:5, maxWaitMs:10,
     getCommittedProc:()=>({step:0}),
     previewProvisional: async()=>({batchResults:[]}),
@@ -866,13 +875,13 @@ test('a provisional deadline during a slow commit still drains the next draft', 
 test('late provisional signals cannot resurrect a committed or dropped batch', async t => {
   const {createProvisionalProcController,PROVISIONAL_SIGNAL_FORMAT} = await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
   const msg = {format:PROVISIONAL_SIGNAL_FORMAT,pid:'a',authorId:'other',baseStep:1};
-  const signals = {available:true,async *subscribe() {
+  const signals = {available:true,async send() {},async *subscribe() {
     for (const status of ['committed','dropped']) {
       yield {payload:{...msg,batchId:status,rev:3,status,committedStep:2,ops:[]}};
       yield {payload:{...msg,batchId:status,rev:2,status:'provisional',ops:[{opKind:'stdin',data:'duplicate'}]}};
     }
   }};
-  const ctrl=createProvisionalProcController({signals,pid:'a',authorId:'self',
+  const ctrl=createProvisionalProcController({resolveConflict:noReplay,signals,pid:'a',authorId:'self',
     getCommittedProc:()=>({step:2}),previewProvisional:async()=>({batchResults:[]})});
   t.after(()=>ctrl.destroy());
   await new Promise(resolve=>setImmediate(resolve));
@@ -882,21 +891,23 @@ test('late provisional signals cannot resurrect a committed or dropped batch', a
 test('releasing a draft overlay broadcasts its removal even before a commit exists',async t=>{
   const {createProvisionalProcController}=await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
   const sent=[];
-  const ctrl=createProvisionalProcController({pid:'a',authorId:'self',signalThrottleMs:0,
+  const ctrl=createProvisionalProcController({resolveConflict:noReplay,pid:'a',authorId:'self',signalThrottleMs:0,
+    getCommittedProc:()=>null,previewProvisional:async()=>null,
     signals:{available:true,async send(_topic,payload){sent.push(payload.draftOverlay)},async *subscribe(){}}});
   t.after(()=>ctrl.destroy());
-  ctrl.setDraftOverlay({x:1});
+  const ghost=/** @type {const} */ ({type:'circle',x:1,y:2,r:3});
+  ctrl.setDraftOverlay(ghost);
   ctrl.setDraftOverlay(null);
-  assert.deepEqual(sent,[{x:1},null]);
+  assert.deepEqual(sent,[ghost,null]);
 });
 
 test('a lost process receipt cannot replay Enter under a fresh cascade identity',async t=>{
   const {createProvisionalProcController}=await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
   const ids=[],errors=[];
-  const ctrl=createProvisionalProcController({
+  const ctrl=createProvisionalProcController({resolveConflict:noReplay,
     pid:'shell',authorId:'alice',makeId:()=> 'stable',
     getCommittedProc:()=>({step:1}),
-    previewProvisional: async()=>({batchResults:[{accepted:true}]}),
+    previewProvisional: acceptAll,
     commitUpdates:async({operationId})=>{
       ids.push(operationId);
       if (ids.length===1) throw Error('reply lost');
@@ -913,10 +924,10 @@ test('a lost process receipt cannot replay Enter under a fresh cascade identity'
 test('a definite process rejection permits a rebase',async t=>{
   const {createProvisionalProcController}=await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
   const ids=[];
-  const ctrl=createProvisionalProcController({
+  const ctrl=createProvisionalProcController({resolveConflict:noReplay,
     pid:'shell',authorId:'alice',makeId:()=> 'stable',
     getCommittedProc:()=>({step:1}),
-    previewProvisional: async()=>({batchResults:[{accepted:true}]}),
+    previewProvisional: acceptAll,
     commitUpdates:async({operationId})=>{
       ids.push(operationId);
       if (ids.length===1) throw Object.assign(Error('assumption_failed'),{outcome:'rejected'});
@@ -933,7 +944,7 @@ test('a GUI preview for a superseded checkpoint at the same step never paints',a
   const gate=Promise.withResolvers();
   let proc={step:3,checkpointRoot:'old'};
   const paints=[];
-  const ctrl=createProvisionalProcController({
+  const ctrl=createProvisionalProcController({resolveConflict:noReplay,
     pid:'gui',authorId:'alice',getCommittedProc:()=>proc,
     previewProvisional:async()=>{
       const base=proc;
@@ -957,7 +968,7 @@ test('partial fallback cannot execute the tail of a rejected terminal interactio
   const sent=[];
   const ctrl=createProvisionalProcController({
     pid:'tty',authorId:'alice',getCommittedProc:()=>({step}),
-    previewProvisional:async()=>({batchResults:[{accepted:false,reason:'invalid'}]}),
+    previewProvisional:async({batches})=>({batchResults:batches.map(({batchId})=>({batchId,accepted:false,reason:'invalid'}))}),
     resolveConflict:async()=>({acceptedIndices:[1,2],rejected:[{index:0,reason:'invalid'}]}),
     commitUpdates:async({updates})=>sent.push(...updates),
   });
@@ -1006,27 +1017,30 @@ test('pkg-registry cargo FOD vendorer verifies SHA-256 checksums, unpacks transi
   const mainSha = createHash('sha256').update(mainGz).digest('hex');
 
   const vfs = new Map();
-  const fakeOs = {
+  // A deliberately partial OS handle: an install here only reads text and writes files
+  const fakeOs = /** @type {typeof fake<import('../../docs/tutorial/shared/helpers/pkg-registry.mjs').InstallOs>} */ (fake)({
     file: path => ({
       async readText() { return vfs.get(path) ?? null; },
       async readSnapshot() { return {text:vfs.get(path) ?? null,expectedVersion:vfs.has(path)?1:0}; },
     }),
     async writeFiles(writes) {
       for (const w of writes) vfs.set(w.path, w.text ?? w.bytes);
+      return { outcome: 'accepted' };
     },
-  };
+  });
+
 
   const okFetch = async url => {
     const s = String(url);
     if (s.endsWith('/de/mo/demo')) {
-      return { ok: true, text: async () => JSON.stringify({ name: 'demo', vers: '1.2.3', cksum: mainSha, yanked: false, deps: [{ name: 'dep', kind: 'normal', optional: false, target: null }] }) };
+      return new Response(JSON.stringify({ name: 'demo', vers: '1.2.3', cksum: mainSha, yanked: false, deps: [{ name: 'dep', kind: 'normal', optional: false, target: null }] }));
     }
     if (s.endsWith('/3/d/dep')) {
-      return { ok: true, text: async () => JSON.stringify({ name: 'dep', vers: '0.1.0', cksum: depSha, yanked: false, deps: [] }) };
+      return new Response(JSON.stringify({ name: 'dep', vers: '0.1.0', cksum: depSha, yanked: false, deps: [] }));
     }
-    if (s.endsWith('demo-1.2.3.crate')) return { ok: true, arrayBuffer: async () => mainGz };
-    if (s.endsWith('dep-0.1.0.crate')) return { ok: true, arrayBuffer: async () => depGz };
-    return { ok: false, status: 404 };
+    if (s.endsWith('demo-1.2.3.crate')) return new Response(mainGz);
+    if (s.endsWith('dep-0.1.0.crate')) return new Response(depGz);
+    return new Response(null, { status: 404 });
   };
 
   const res = await installCargoCrate(fakeOs, 'demo', { fetchImpl: okFetch });
@@ -1041,7 +1055,7 @@ test('pkg-registry cargo FOD vendorer verifies SHA-256 checksums, unpacks transi
 
   // Tampered crate tarball must be rejected by FOD SHA-256 check
   const badFetch = async url => String(url).endsWith('.crate')
-    ? { ok: true, arrayBuffer: async () => Buffer.from('tampered') }
+    ? new Response('tampered')
     : okFetch(url);
   await assert.rejects(installCargoCrate(fakeOs, 'demo', { fetchImpl: badFetch }), /SHA-256 mismatch/);
 });
@@ -1117,7 +1131,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     });
     assert.match(compiled.drvHash, /^[0-9a-f]{64}$/);
     assert.match(compiled.outputSha256, /^[0-9a-f]{64}$/);
-    const /** @type {any} */ wm=await app.query('wm',{query:'wm',arguments:{}});
+    const wm=/** @type {WmView} */ (await app.query('wm',{query:'wm',arguments:{}}));
     const receipt=wm.builds[compiled.drvHash];
     assert.equal(receipt.rawDigest,compiled.receipt.rawDigest);
     assert.deepEqual(receipt.usage,compiled.receipt.usage);
@@ -1125,32 +1139,32 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     assert.equal(receipt.operationId,compiled.receipt.operationId);
     const {publishCompiledRoomApp}=await import('../../docs/tutorial/shared/helpers/wasm-builder.mjs');
     const wmCommand=async(command,args)=>{
-      const op=await app.submit(/** @type {any} */ ({domain:'os',updates:[{topic:'wm',command,input:{command,arguments:args}}]}));
+      const op=await app.submit({updates:[{topic:'wm',command,input:{command,arguments:args}}]});
       const result=await op.materialized();
       if(result.outcome!=='accepted')throw Error(result.rejectionCode);
     };
     await publishCompiledRoomApp({os,compiled,wmCommand,prefix:'/shared/packages'});
-    const /** @type {any} */ after=await app.query('wm',{query:'wm',arguments:{}});
+    const after=/** @type {WmView} */ (await app.query('wm',{query:'wm',arguments:{}}));
     assert.equal(after.packages['pkg-'+starter.name].derivation.intent,receipt.intent);
     const {buildPackage}=await import('../../docs/tutorial/shared/helpers/build-plan.mjs');
-    const fake=buildPackage(receipt.drv,receipt.drvHash,'AAAA');
+    const fake=buildPackage(/** @type {import('../../docs/tutorial/shared/helpers/build-plan.mjs').BuildRecipe} the recorded recipe */ (receipt.drv),receipt.drvHash,'AAAA');
     const {sha256Hex}=await import('../../docs/tutorial/shared/helpers/wasm-builder.mjs');
     const forged={name:'pkg-'+starter.name,title:starter.title,bytes:fake.length,build:await sha256Hex(fake),
       base:compiled.packageBuild,prefix:'/shared/packages',recipe:receipt.drvHash,artifact:'AAAA'};
     await assert.rejects(wmCommand('installPackage',forged),/wm:artifact_mismatch/);
-    const /** @type {any} */ cold=await LogApplicationSession.open({
+    const cold=await LogApplicationSession.open({
       genesis, host, identity, store:new MemoryBytesStore(), syncIntervalMs:0,
       derive:{policy:{mode:'execute'},attest:false},
     });
     t.after(()=>cold.close());
     await cold.sync();
-    const cache=(await cold.query('wm',{query:'wm',arguments:{}})).builds;
+    const cache=(/** @type {WmView} */ (await cold.query('wm',{query:'wm',arguments:{}}))).builds;
     const cachedOs=createOsBridge(cold,{topic:'os/desktop'});
     const again=await compileAppInSandbox({...cachedOs,run:()=>assert.fail('recompiled'),writeFiles:()=>assert.fail('rewrote unchanged files')},{...starter,builds:cache});
     assert.equal(again.reused,true);
     assert.deepEqual(again.receipt,compiled.receipt);
     // A competing file write can land between staging and the signed install.
-    const tamper={...os,run:async(...args)=>{
+    const tamper={...os,run:async(/** @type {Parameters<typeof os.run>} */ ...args)=>{
       await os.writeFiles([{path:'/shared/packages/pkg-'+compiled.packageBuild+'-0',bytes:new Uint8Array([0])}],{push:true});
       await new Promise(resolve=>setTimeout(resolve,2));
       return os.run(...args);
@@ -1172,14 +1186,15 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     // Actually instantiate and step the compiled Wasm module!
     const mem = new WebAssembly.Memory({ initial: 1 });
     const inst = await WebAssembly.instantiate(await WebAssembly.compile(inspected.module), { env: { memory: mem } });
-    /** @type {any} */ (inst.exports).step(0, 0, 0);
+    /** @type {(a: number, b: number, c: number) => unknown} the compiled module's export */ (inst.exports.step)(0, 0, 0);
     const pixels = new Uint8Array(mem.buffer, starter.stateBytes, starter.width * starter.height * 4);
     assert.equal(pixels[3], 255, `${starter.name} rendered opaque RGBA pixels`);
     const { linkStep } = await import('../../docs/tutorial/shared/helpers/step-link.mjs');
     const { executeWasiProcV3 } = await import('@chronolog/peer-session/kernel');
     const program='cas:sha256-'+await app.cas.put(linkStep(inspected.module, inspected.length), [], 'public');
-    const /** @type {any} */ { output }=await executeWasiProcV3({cas:app.cas,partition:'public',context:null,inputs:{stdinBase64:'AAAA'},
+    const { output: result }=await executeWasiProcV3({cas:app.cas,partition:'public',context:null,inputs:{stdinBase64:'AAAA'},
       descriptor:{format:'chronolog-wasi-process-descriptor/v2',profile:'wasi-proc-v3',maxMemoryBytes:196608,maxFuel:100000000,program}});
+    const output=/** @type {{ exitCode: number, rejected?: string, stdout: string }} */ (result);
     assert.equal(output.exitCode,0,output.rejected);
     assert.deepEqual(Buffer.from(output.stdout,'base64'),Buffer.from(mem.buffer,0,inspected.length));
   }
@@ -1236,15 +1251,15 @@ test('interrupted reads, missing receipts and stale editors never report success
   const os=createOsBridge({
     readView:async()=>({query:async(_,q)=>{
       if(interrupted)throw Error('FOLD_INTERRUPTED');
-      if(q.query==='readRange')return {text:'',version:7,pageRoot:'root'};
+      if(/** @type {{ query: string, arguments: { path: string } }} */ (q).query==='readRange')return {text:'',version:7,pageRoot:'root'};
       return null;
     }}),
     submit:async()=>{submissions++;return {materialized:async()=>({outcome:'accepted'})}},
-    write:async(_,_cmd,input)=>{captured=input.arguments;return {materialized:async()=>({outcome:'rejected',rejectionCode:'vfs:version_conflict'})}},
+    write:async(_,_cmd,input)=>{captured=/** @type {{ arguments: unknown }} */ (input).arguments;return {materialized:async()=>({outcome:'rejected',rejectionCode:'vfs:version_conflict'})}},
   });
   const file=os.file('/test');
   for(const read of [file.stat,file.readText,file.readBytes,os.tree('/').list])await assert.rejects(read,/FOLD_INTERRUPTED/);
-  await assert.rejects(os.run('ls',{mode:'commit',operationId:'first'}),(/** @type {any} */ e)=>e.operationId==='first'&&e.accepted&&e.cause.message==='FOLD_INTERRUPTED');
+  await assert.rejects(os.run('ls',{mode:'commit',operationId:'first'}),(/** @type {Error & { operationId?: string, accepted?: boolean, cause: Error }} */ e)=>e.operationId==='first'&&e.accepted&&e.cause.message==='FOLD_INTERRUPTED');
   interrupted=false;
   await assert.rejects(os.run('ls',{mode:'commit',operationId:'second'}),/no longer retained/);
   assert.equal(submissions,2);
@@ -1264,8 +1279,8 @@ test('batch stats share one view, cap concurrency and drain in-flight reads befo
       return {
         async query(topic,q){
           assert.equal(topic,'vfs');
-          assert.equal(q.query,'stat');
-          if (fail && q.arguments.path==='/shared/item-1') throw Error('read interrupted');
+          assert.equal(/** @type {{ query: string, arguments: { path: string } }} */ (q).query,'stat');
+          if (fail && /** @type {{ query: string, arguments: { path: string } }} */ (q).arguments.path==='/shared/item-1') throw Error('read interrupted');
           peak=Math.max(peak,++active);
           await new Promise(resolve=>setImmediate(resolve));
           active--;
@@ -1304,7 +1319,7 @@ test('file writes and removes resolve on the local fold and never wait for final
   assert.equal(finalizedCalls, 0);
   // There is no settle option (writeFiles takes push): a caller that needs finality holds the
   // session write's own op.finalized()
-  assert.equal((await file.writeText('again', { settle: true })).version, 4);
+  assert.equal((await file.writeText('again', /** @type {object} deliberately invalid: no such option */ ({ settle: true }))).version, 4);
   assert.equal(finalizedCalls, 0);
 });
 
@@ -1312,7 +1327,7 @@ test('shared shell reads its materialized result in one topic query and rejects 
   const calls = [];
   const session = {
     async readView() { assert.fail('a result lookup should not copy every topic to the tab'); },
-    async submit({ operationId }) {
+    async submit(/** @type {{ operationId?: string }} */ { operationId }) {
       calls.push(operationId);
       return { async materialized() { calls.push('ready'); return { outcome: 'accepted' }; } };
     },
@@ -1321,23 +1336,23 @@ test('shared shell reads its materialized result in one topic query and rejects 
       return { operationId: 'one', result: { exitCode: 0, stdout: 'one.txt\n', cwd: '/mnt' } };
     },
   };
-  const os = createOsBridge(session, { topic: 'os/desktop' });
+  const os = createOsBridge(/** @type {typeof fake<OsSession>} */ (fake)(session), { topic: 'os/desktop' });
   const run = operationId => os.run('ls', { mode: 'commit', operationId, journal: { topic: 'os/journals', stream: 'terminal' } });
-  assert.equal(/** @type {any} */ (await run('one')).stdout, 'one.txt\n');
-  await assert.rejects(run('two'), (/** @type {any} */ err) => err.operationId === 'two' && err.accepted && /no longer retained/.test(err.message));
+  assert.equal((await run('one')).stdout, 'one.txt\n');
+  await assert.rejects(run('two'), (/** @type {Error & { operationId?: string, accepted?: boolean }} */ err) => err.operationId === 'two' && err.accepted && /no longer retained/.test(err.message));
   assert.deepEqual(calls, ['one', 'ready', ['os/desktop', { query: 'result', operationId: 'one' }],
     'two', 'ready', ['os/desktop', { query: 'result', operationId: 'two' }]]);
 });
 
 test('a bound query named like the OS topic cannot redirect a command receipt', async () => {
-  const /** @type {any} */ os = createOsBridge({
+  const os = createOsBridge({
     definition: { queries: { 'os/desktop': { topic: 'other' } } },
     async query() { assert.fail('named application route shadows direct topic queries'); },
     async submit() { return { async materialized() { return { outcome: 'accepted' }; } }; },
     async readView() {
       return { async query(topic, input) {
         assert.equal(topic, 'os/desktop');
-        return { operationId: input.operationId, result: { exitCode: 0, stdout: 'pinned' } };
+        return { operationId: /** @type {{ operationId: string }} */ (input).operationId, result: { exitCode: 0, stdout: 'pinned' } };
       } };
     },
   });
@@ -1348,7 +1363,7 @@ test('native shell submits the caller ID and validates the scoped receipt withou
   let receipt = 'scoped.shell';
   const session = {
     scopeOperationId: id => 'scoped.' + id,
-    async submit({ operationId }) {
+    async submit(/** @type {{ operationId?: string }} */ { operationId }) {
       assert.equal(operationId, 'shell');
       return { async materialized() { return { outcome: 'accepted' }; } };
     },
@@ -1358,13 +1373,13 @@ test('native shell submits the caller ID and validates the scoped receipt withou
       return { operationId: receipt, result: { exitCode: 0, stdout: 'sales.csv\n' } };
     },
   };
-  const os = createOsBridge(session, { topic: 'os/desktop' });
+  const os = createOsBridge(/** @type {typeof fake<OsSession>} */ (fake)(session), { topic: 'os/desktop' });
   const run = () => os.run('ls', { mode: 'commit', operationId: 'shell' });
-  const /** @type {any} */ result = await run();
+  const result = await run();
   assert.equal(result.operationId, 'shell');
   assert.equal(result.stdout, 'sales.csv\n');
   receipt = 'shell';
-  await assert.rejects(run(), (/** @type {any} */ err) => err.operationId === 'shell' && err.accepted && /no longer retained/.test(err.message));
+  await assert.rejects(run(), (/** @type {Error & { operationId?: string, accepted?: boolean }} */ err) => err.operationId === 'shell' && err.accepted && /no longer retained/.test(err.message));
 });
 
 test('file delete checks the revision opened by the editor and refuses a replacement', async () => {
@@ -1372,10 +1387,10 @@ test('file delete checks the revision opened by the editor and refuses a replace
   const original = {version:1, pageRoot:'bytes', opId:'one'};
   let current = original;
   const os = createOsBridge({
-    readView: async () => ({ query: async (_,q) => q.query === 'stat' ? current : {text:'hello', version:1, pageRoot:'bytes'} }),
+    readView: async () => ({ query: async (_,q) => /** @type {{ query: string, arguments: { path: string } }} */ (q).query === 'stat' ? current : {text:'hello', version:1, pageRoot:'bytes'} }),
     write: async (_, command, input) => {
       assert.equal(command,'delete');
-      assert.deepEqual(input.arguments.basedOnReads,{[path]:original});
+      assert.deepEqual(/** @type {{ arguments: { basedOnReads: unknown } }} */ (input).arguments.basedOnReads,{[path]:original});
       return {materialized:async () => current.opId === 'one' ? {outcome:'accepted'} :
         {outcome:'rejected',rejectionCode:'vfs:stale_read'}};
     },
@@ -1420,7 +1435,7 @@ test('process refusals expose the failed update and operation id to agent caller
     },
   }, { topic: 'os/desktop' });
   await assert.rejects(os.job.submitBatch([{ topic: 'procs' }, { topic: 'procs' }], { operationId: 'retry' }),
-    (/** @type {any} */ error) => error.outcome === 'rejected' && error.code === 'proc:input_moved' && error.operationId === 'retry');
+    (/** @type {Error & { code?: string, operationId?: string, outcome?: string }} */ error) => error.outcome === 'rejected' && error.code === 'proc:input_moved' && error.operationId === 'retry');
 });
 
 test('bridge retains caller identity on lost write and process acknowledgements', async () => {
@@ -1442,14 +1457,14 @@ test('bridge retains caller identity on lost write and process acknowledgements'
 test('a lost batch response exposes the parent ID and retries the same chunks', async () => {
   const ids = [];
   const os = createOsBridge({
-    async submit({ operationId }) {
+    async submit(/** @type {{ operationId?: string }} */ { operationId }) {
       ids.push(operationId);
       if (ids.length === 2) throw Error('reply lost');
       return { async materialized() { return { outcome: 'accepted' }; } };
     },
   });
   const entries = Array.from({ length: 17 }, (_, i) => ({ path: '/f' + i, expectedVersion: 0, text: 'a' }));
-  await assert.rejects(os.writeFiles(entries, { operationId: 'batch' }), (/** @type {any} */ err) =>
+  await assert.rejects(os.writeFiles(entries, { operationId: 'batch' }), (/** @type {Error & { operationId?: string, phase?: string, batchOperationId?: string }} */ err) =>
     err.batchOperationId === 'batch' && err.operationId === 'batch.2' && err.phase === 'submit');
   await os.writeFiles(entries, { operationId: 'batch' });
   assert.deepEqual(ids, ['batch', 'batch.2', 'batch', 'batch.2']);
@@ -1461,6 +1476,7 @@ test('batch metadata uses bounded worker messages and refuses partial results', 
   const os = createOsBridge({
     async readView() {
       return {
+        async query() { return null; },
         async queryMany(items) {
           calls.push(items.length);
           return truncate ? [] : items.map(() => ({ ok: true, value: null }));
@@ -1487,7 +1503,7 @@ test('VFS watch coalesces changes while reading and reports a failed scan', asyn
   const failure = Error('drive offline');
   const errors = [];
   const os = createOsBridge({
-    onChange(fn) { notify = fn; },
+    onChange(fn) { notify = fn; return () => {}; },
     async readView() {
       if (++reads === 1) return new Promise((_, reject) => { release = () => reject(failure); });
       return { query: async () => null };
@@ -1513,12 +1529,12 @@ test('mkdir drops directory hints after the view changes', async () => {
       const revision = this.revision;
       return { revision, async query() { reads++; return revision.stateRoot === 'before' ? { kind: 'dir' } : null; } };
     },
-    async submit({ operationId }) {
+    async submit(/** @type {{ operationId?: string }} */ { operationId }) {
       ids.push(operationId);
       return { materialized: async () => ({ outcome: 'accepted' }) };
     },
   };
-  const dir = createOsBridge(session).tree('/example');
+  const dir = createOsBridge(/** @type {typeof fake<OsSession>} */ (fake)(session)).tree('/example');
   await dir.mkdir();
   await dir.mkdir();
   assert.equal(reads, 1);

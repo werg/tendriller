@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SOURCE_TOOLS, runSourceTool, sourceToolDescriptors } from '../source-tools.mjs';
 
-const repo = calls => new Proxy({}, { get: (_, method) => async (...args) => {
+const repo = calls => new Proxy(/** @type {import('../source-tools.mjs').SourceRepoLike} */ ({}), { get: (_, method) => async (...args) => {
   calls.push([method, ...args]);
   return method === 'read' ? { path: args[1], commitSha: 'c'.repeat(40), mode: '100644', sha: 'b'.repeat(40), bytes: new TextEncoder().encode('hi') } : { ok: true };
 } });

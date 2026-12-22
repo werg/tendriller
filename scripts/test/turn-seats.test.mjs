@@ -27,19 +27,23 @@ test('either holder asks the engine, changes the settings or starts a new game; 
     assert.equal(turnSeatRule(seated, point(step), cy), 'wm:not_seated', step + ' by a watcher');
   }
   // A save that is no app step (undo, a restored moment) needs a seat too
-  assert.equal(turnSeatRule(seated, { action: { summary: 'Undo' } }, ada), null);
-  assert.equal(turnSeatRule(seated, { action: { summary: 'Undo' } }, cy), 'wm:not_seated', 'a watcher cannot rewind the game');
+  const undo = /** @type {Parameters<typeof turnSeatRule>[1]} a step with no command */ ({ action: { summary: 'Undo' } });
+  assert.equal(turnSeatRule(seated, undo, ada), null);
+  assert.equal(turnSeatRule(seated, undo, cy), 'wm:not_seated', 'a watcher cannot rewind the game');
 });
 
 test('windows without turn seats are unchanged: a simulation, an app without seats, and the first save', () => {
   assert.equal(turnSeatRule({ ...seated, sim: {} }, point('m:e2e4:w'), cy), null);
-  assert.equal(turnSeatRule({ kind: 'gui', points: [{ id: 'p0' }] }, point('m:e2e4'), cy), null);
+  const unseated = { kind: 'gui', points: [{ id: 'p0' }] };
+  assert.equal(turnSeatRule(unseated, point('m:e2e4'), cy), null);
   assert.equal(turnSeatRule({ ...seated, points: [] }, point('g:two-knights'), cy), null, 'the window\'s first save sets up the game');
 });
 
 test('an app hears its seats as names and whether each is its own, never a key', () => {
   const name = key => /^[0-9a-f]{64}$/u.test(key) ? 'Guest ' + key.slice(0, 4) : key.replace(/^acct:/u, '');
-  const told = frameSeats([{ author: ada, who: 'acct:ada' }, null], ada, name);
+  // The holder's account id, which the app must not hear
+  const holders = [{ author: ada, who: 'acct:ada' }, null];
+  const told = frameSeats(holders, ada, name);
   assert.deepEqual(told, [{ held: true, mine: true, by: 'Guest a1b2' }, { held: false, mine: false, by: null }]);
   assert.ok(!JSON.stringify(told).includes('acct:'), 'no account id reaches the app');
   // The app learns when another holder's seat may be taken, never when its own may

@@ -44,16 +44,19 @@ export function closeTcpServer(server, sockets, { drainMs = 1000, timeoutMs = 50
   });
 }
 
-/** @param {{ faults?: any, openProbes?: any, echo?: any, server?: any, tcpShutdown?: any, saveReport?: (report: any) => any }} [options] */
+/** The report of the packet controls, as saved. @typedef {{ version: number, scope: string, startedAt: string, node: string, applicationRecoveryQualified: boolean,
+ *   unsupported: string[], checks: string[], success?: boolean, cleanup?: boolean, failure?: string, [detail: string]: unknown }} ProbeReport */
+/** @param {{ faults?: ReturnType<typeof createFaults>, openProbes?: typeof openUdpProbes,
+ *   echo?: typeof tcpEcho, server?: import('node:net').Server, tcpShutdown?: Parameters<typeof closeTcpServer>[2], saveReport?: (report: ProbeReport) => unknown }} [options] */
 export async function runControlProbe({
   faults = createFaults(), openProbes = openUdpProbes, echo = tcpEcho,
   server = createServer(socket => { socket.on('error', () => {}); socket.on('data', bytes => socket.write(bytes)); }),
   tcpShutdown,
   saveReport = report => writeFile('/evidence/control-probe.json', JSON.stringify(report, null, 2) + '\n'),
 } = {}) {
-  const report = { version: 1, scope: 'packet-controls-only', startedAt: new Date().toISOString(),
+  const report = /** @type {ProbeReport} */ ({ version: 1, scope: 'packet-controls-only', startedAt: new Date().toISOString(),
     node: process.version, applicationRecoveryQualified: false,
-    unsupported: ['physical-mobile-radio', 'carrier-nat', 'symmetric-nat', 'os-sleep', 'model-turn-observation'], checks: [] };
+    unsupported: ['physical-mobile-radio', 'carrier-nat', 'symmetric-nat', 'os-sleep', 'model-turn-observation'], checks: [] });
   const probes = [], sockets = new Set();
   let started = false;
   const accepted = socket => {

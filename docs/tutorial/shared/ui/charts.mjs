@@ -6,12 +6,28 @@
 // pointer-reachable value readout, and an optional table view.
 import { useStyle } from './foundation.mjs';
 
+/** @typedef {readonly [x: number, y: number]} ChartPoint */
+/** @typedef {{ readonly name: string, readonly points: readonly ChartPoint[] }} ChartSeries */
+
 const SVG = 'http://www.w3.org/2000/svg';
+/**
+ * @template {keyof SVGElementTagNameMap} K
+ * @param {K} tag
+ * @param {Record<string, unknown>} [attrs]
+ * @returns {SVGElementTagNameMap[K]}
+ */
 const svg = (tag, attrs = {}) => {
   const node = document.createElementNS(SVG, tag);
   for (const [key, value] of Object.entries(attrs)) if (value !== undefined && value !== null) node.setAttribute(key, String(value));
   return node;
 };
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string} [text]
+ * @param {string} [className]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 const el = (tag, text, className) => {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -24,18 +40,22 @@ export const SERIES_COLORS = Object.freeze(['var(--ds-series-1)', 'var(--ds-seri
 const compact = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, notation: 'compact' });
 const plain = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 /** Plain digits below 100,000 (2,450 MB), compact above (1.2M). */
-export const formatValue = (value, unit = '') => `${(Math.abs(value) >= 100_000 ? compact : plain).format(value)}${unit ? (unit === '%' ? '%' : ` ${unit}`) : ''}`;
+export const formatValue = (/** @type {number} */ value, unit = '') => `${(Math.abs(value) >= 100_000 ? compact : plain).format(value)}${unit ? (unit === '%' ? '%' : ` ${unit}`) : ''}`;
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 /** Treat x as epoch milliseconds when it looks like one (after 2001). */
-export const isTime = values => values.length > 0 && values.every(x => x > 1e12);
-const formatX = (x, time, span) => time ? (span > 36 * 3_600_000 ? dayFormat : timeFormat).format(new Date(x)) : compact.format(x);
+export const isTime = (/** @type {readonly number[]} */ values) => values.length > 0 && values.every(x => x > 1e12);
+const formatX = (/** @type {number} */ x, /** @type {boolean} */ time, /** @type {number} */ span) => time ? (span > 36 * 3_600_000 ? dayFormat : timeFormat).format(new Date(x)) : compact.format(x);
 
+/**
+ * @param {number} min
+ * @param {number} max
+ */
 function ticks(min, max, count = 4) {
   if (!(max > min)) return [min];
   const step = 10 ** Math.floor(Math.log10((max - min) / count));
   const nice = [1, 2, 2.5, 5, 10].map(f => f * step).find(s => (max - min) / s <= count) ?? step * 10;
-  const out = [];
+  /** @type {number[]} */ const out = [];
   for (let v = Math.ceil(min / nice) * nice; v <= max + nice * 1e-9; v += nice) out.push(Math.round(v / nice) * nice);
   return out;
 }
@@ -43,7 +63,8 @@ function ticks(min, max, count = 4) {
 /**
  * Render `series` ([{ name, points: [[x, y], ...] }]) as one chart. `kind` is line, area,
  * step (a burn-down) or bar. Returns a <figure> element.
- * @param {{ title?: any, series?: any, kind?: string, unit?: string, width?: number, height?: number, yMin?: any, summary?: any, colors?: any, table?: boolean, dashed?: any[] }} options
+ * @param {{ title?: string, series: readonly ChartSeries[], kind?: string, unit?: string, width?: number, height?: number, yMin?: number, summary?: string, colors?: readonly string[], table?: boolean, dashed?: readonly string[] }} options
+ * @returns {HTMLElement}
  */
 export function renderChart({ title, series, kind = 'line', unit = '', width: requestedWidth = 640, height = 180, yMin, summary, colors = SERIES_COLORS, table = true, dashed = [] }) {
   ensureStyle();
@@ -61,10 +82,10 @@ export function renderChart({ title, series, kind = 'line', unit = '', width: re
   let lo = yMin ?? Math.min(0, ...ys), hi = Math.max(...ys);
   if (lo === hi) hi = lo + 1;
   const yTicks = ticks(lo, hi);
-  hi = Math.max(hi, yTicks.at(-1)); lo = Math.min(lo, yTicks[0]);
+  hi = Math.max(hi, /** @type {number} */ (yTicks.at(-1))); // `ticks` gives at least one lo = Math.min(lo, yTicks[0]);
   const plotW = width - pad.left - pad.right, plotH = height - pad.top - pad.bottom;
-  const sx = x => pad.left + ((x - xMin) / (xMax - xMin)) * plotW;
-  const sy = y => pad.top + plotH - ((y - lo) / (hi - lo)) * plotH;
+  const sx = (/** @type {number} */ x) => pad.left + ((x - xMin) / (xMax - xMin)) * plotW;
+  const sy = (/** @type {number} */ y) => pad.top + plotH - ((y - lo) / (hi - lo)) * plotH;
   const label = summary ?? `${title ?? 'Chart'}: ${series.map(item => `${item.name} latest ${formatValue(item.points.at(-1)?.[1] ?? 0, unit)}`).join(', ')}`;
   const root = svg('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label , width, height, class: 'viz-svg' });
   const grid = svg('g', { class: 'viz-grid' });
@@ -96,9 +117,10 @@ export function renderChart({ title, series, kind = 'line', unit = '', width: re
       else if (kind === 'step') d += `H${x}V${y}`;
       else d += `L${x},${y}`;
     });
-    if (kind === 'area' && points.length > 1) root.append(svg('path', { d: `${d}L${sx(points.at(-1)[0])},${sy(Math.max(lo, 0))}L${sx(points[0][0])},${sy(Math.max(lo, 0))}Z`, fill: color, 'fill-opacity': 0.15, stroke: 'none' }));
+    if (kind === 'area' && points.length > 1) root.append(svg('path', { d: `${d}L${sx(/** @type {ChartPoint} */ (points.at(-1))[0])},${sy(Math.max(lo, 0))}L${sx(points[0][0])},${sy(Math.max(lo, 0))}Z`, fill: color, 'fill-opacity': 0.15, stroke: 'none' }));
     root.append(svg('path', { d, fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke', ...(dashed.includes(item.name) ? { 'stroke-dasharray': '6 4' } : {}) }));
     const last = points.at(-1);
+    if (!last) return; // a series with no points yet
     root.append(svg('circle', { cx: sx(last[0]), cy: sy(last[1]), r: 4, fill: color, stroke: 'var(--ds-surface)', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }));
   });
   // Hover / focus readout: the nearest x across all series.
@@ -106,9 +128,9 @@ export function renderChart({ title, series, kind = 'line', unit = '', width: re
   root.append(cross);
   const readout = el('div', '', 'viz-readout'); readout.setAttribute('aria-live', 'polite'); readout.hidden = true;
   const xsSorted = [...new Set(xs)].sort((a, b) => a - b);
-  const show = x => {
+  const show = (/** @type {number} */ x) => {
     const nearest = xsSorted.reduce((best, value) => Math.abs(value - x) < Math.abs(best - x) ? value : best, xsSorted[0]);
-    cross.setAttribute('x1', sx(nearest)); cross.setAttribute('x2', sx(nearest)); cross.setAttribute('visibility', 'visible');
+    cross.setAttribute('x1', String(sx(nearest))); cross.setAttribute('x2', String(sx(nearest))); cross.setAttribute('visibility', 'visible');
     const values = series.map(item => {
       const sorted = [...item.points].sort((a, b) => a[0] - b[0]);
       const at = kind === 'step' ? sorted.filter(point => point[0] <= nearest).at(-1) : sorted.find(point => point[0] === nearest);
@@ -171,22 +193,26 @@ export function renderChart({ title, series, kind = 'line', unit = '', width: re
 
 /**
  * Remaining work as a step line against total scope (dashed).
- * @param {any} points
- * @param {{ width?: any, height?: number }} [options]
+ * @param {readonly { readonly at: number, readonly remaining: number, readonly scope: number }[]} points
+ * @param {{ width?: number, height?: number }} [options]
  */
 export function renderBurndown(points, { width, height = 170 } = {}) {
   ensureStyle();
   if (!points.length) return renderChart({ title: 'Burn-down', series: [] });
-  const last = points.at(-1);
+  const last = /** @type {(typeof points)[number]} */ (points.at(-1));
   const series = [
-    { name: 'Remaining', points: points.map(point => [point.at, point.remaining]) },
-    { name: 'Scope', points: points.map(point => [point.at, point.scope]) },
+    { name: 'Remaining', points: points.map(/** @returns {ChartPoint} */ point => [point.at, point.remaining]) },
+    { name: 'Scope', points: points.map(/** @returns {ChartPoint} */ point => [point.at, point.scope]) },
   ];
   return renderChart({ title: 'Burn-down', series, kind: 'step', width, height, yMin: 0, dashed: ['Scope'],
     summary: `Burn-down: ${formatValue(last.remaining)} of ${formatValue(last.scope)} planned units remain` });
 }
 
-/** A tiny trend line for a metric tile (decorative; the tile states the value in text). */
+/**
+ * A tiny trend line for a metric tile (decorative; the tile states the value in text).
+ * @param {readonly ChartPoint[]} points
+ * @param {{ color?: string }} [options]
+ */
 export function renderSparkline(points, { color = 'var(--ds-series-1)' } = {}) {
   ensureStyle();
   const root = svg('svg', { viewBox: '0 0 120 32', 'aria-hidden': 'true', class: 'viz-spark', preserveAspectRatio: 'none' });

@@ -12,7 +12,7 @@ export async function cliNano({s,win,run,measure,scope,timeoutMs}) {
   const { commandJob } = await import('../../tools/cli/lib/terminal-job.mjs');
   const file = 'cli-' + crypto.randomUUID().slice(0,8) + '.txt', path = '/shared/' + file;
   const marker = 'sample' + run, text = marker + '\n';
-  const input = Object.assign(new PassThrough(), {isTTY:true,setRawMode(mode){/** @type {any} */ (this).isRaw=mode;}});
+  const input = Object.assign(new PassThrough(), {isTTY:true,setRawMode(mode){Object.assign(this,{isRaw:mode});}});
   let screen = '';
   const out = Object.assign(new EventEmitter(), {isTTY:true,columns:100,rows:24,write(bytes){screen+=bytes;return true;}});
   const controller = new AbortController();
@@ -28,6 +28,7 @@ export async function cliNano({s,win,run,measure,scope,timeoutMs}) {
   }
   const identity = spec => ({callerId:spec.operationId,operationId:scope(spec.operationId),
     commands:spec.updates.map(u=>u.topic+'.'+u.command)});
+  // a partial session: the members a command job reads
   const session = {
     extensions:s.extensions,
     interests:s.interests,
@@ -59,7 +60,9 @@ export async function cliNano({s,win,run,measure,scope,timeoutMs}) {
     request.done.catch(()=>{});
     return true;
   }
-  const job=commandJob({session,win,onPending,argv:['nano',file],cwd:'/mnt/shared',input,out,
+  const job=commandJob({session:/** @type {import('../../tools/cli/lib/terminal-job.mjs').JobOptions['session']} */(/** @type {unknown} */(session)),win,onPending,argv:['nano',file],cwd:'/mnt/shared',
+    // a stand-in terminal: the streams' members the job reads
+    input:/** @type {NodeJS.ReadStream} */(/** @type {unknown} */(input)),out:/** @type {NodeJS.WriteStream} */(/** @type {unknown} */(out)),
     signal:controller.signal,onReady:ready.resolve});
   try {
     await Promise.race([ready.promise,job.then(()=>{throw Error('CLI exited before Nano was ready');})]);

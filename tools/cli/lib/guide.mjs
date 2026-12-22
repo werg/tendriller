@@ -1,15 +1,16 @@
 import { onboardingDescriptor } from '@tendriller/core/onboarding';
 
 export const DEFAULT_SERVER = 'https://tendriller.dev';
+/** @param {Record<string, string | undefined>} [env] @param {{ server?: string }} [flags] */
 export function serverBase(env = process.env, flags = {}) {
   return String(flags.server || env.TENDRIL_SERVER || DEFAULT_SERVER).replace(/\/+$/, '');
 }
 
 /** Public navigation only: generating a guide creates no page, identity or session. */
-export function onboardingGuide(flags = {}, env = process.env) {
+export function onboardingGuide(/** @type {{ server?: string }} */ flags = {}, env = process.env) {
   const service = publicServiceOrigin(serverBase(env, flags));
   const shared = onboardingDescriptor(service);
-  const url = path => service + path;
+  const url = (/** @type {string} */ path) => service + path;
   return {
     service,
     network_checked: false,
@@ -52,7 +53,7 @@ export function onboardingGuide(flags = {}, env = process.env) {
 }
 
 /** Discovery needs a service origin, never an API credential or page URL. */
-export function publicServiceOrigin(value) {
+export function publicServiceOrigin(/** @type {string} */ value) {
   let url;
   try { url = new URL(value); }
   catch { throw Object.assign(Error('--server requires a Tendriller service origin, such as https://tendriller.dev'), { exit: 64 }); }

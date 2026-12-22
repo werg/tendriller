@@ -23,9 +23,10 @@ export const NO_COMPILER_SOURCE = [
 ].join('\n');
 
 /** Whether an import is Chronolog's dynamic `import('binaryen')`. */
-export const isCompilerImport = args => args.kind === 'dynamic-import' && args.path === 'binaryen';
+export const isCompilerImport = (/** @type {{ kind: string, path: string }} */ args) => args.kind === 'dynamic-import' && args.path === 'binaryen';
 
 /** esbuild plugin: `import('binaryen')` loads a module that throws WASM_COMPILER_UNAVAILABLE. */
+/** @type {import('esbuild-wasm').Plugin} */
 export const noContinuationCompiler = { name: 'no-continuation-compiler', setup(builder) {
   builder.onResolve({ filter: /^binaryen$/ }, args => isCompilerImport(args) ? { path: args.path, namespace: 'no-compiler' } : undefined);
   builder.onLoad({ filter: /.*/, namespace: 'no-compiler' }, () => ({ contents: NO_COMPILER_SOURCE, loader: 'js' }));

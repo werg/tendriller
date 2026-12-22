@@ -19,6 +19,8 @@ import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 
+/** The parts of an ESTree node read while walking for imports. @typedef {{ type?: string, source?: AstNode, value?: unknown, [field: string]: unknown }} AstNode */
+
 const ROOT = resolve(import.meta.dirname, '../..');
 const DESKTOP_DIR = join(ROOT, 'docs/tutorial/templates/desktop');
 
@@ -257,8 +259,7 @@ async function createBenchSession() {
     ...Object.entries(MULTI_FILE_C_PKG).map(([path, text]) => ({ path, text })),
   ];
   const dirs = new Set(['/shared', '/shared/app', '/shared/apps', '/shared/apps/wordstats-c', '/shared/builds', '/shared/src', '/shared/src/cstats']);
-  const op = await session.submit(/** @type {any} */ ({
-    domain: 'os',
+  const op = await session.submit(({
     operationId: `bench-seed.${crypto.randomUUID()}`,
     attest: true,
     updates: [
@@ -530,10 +531,10 @@ try {
         if (!rel.endsWith('.mjs') || rel === 'life-engine.mjs' || rel === 'doom-engine.mjs') continue;
         const { content } = await pageFsOp(session, { op: 'read', path: `/shared/desktop-dist/${rel}` });
         const dir = posix.dirname(rel);
-        const stack = [parse(content, { ecmaVersion: 'latest', sourceType: 'module' })];
+        const stack = /** @type {unknown[]} */ ([parse(content, { ecmaVersion: 'latest', sourceType: 'module' })]);
         checkedModules++;
         while (stack.length) {
-          const n = /** @type {any} */ (stack.pop());
+          const n = /** @type {AstNode | undefined} */ (stack.pop());
           if (!n || typeof n !== 'object') continue;
           if ((n.type === 'ImportDeclaration' || n.type === 'ExportAllDeclaration' ||
                (n.type === 'ExportNamedDeclaration' && n.source) || n.type === 'ImportExpression') &&

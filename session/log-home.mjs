@@ -23,12 +23,94 @@ export { homeGuardianRoutes } from './log-home-guardians.mjs';
 import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
+/** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
+/** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
+/** @typedef {import('./log-central-access.mjs').CentralAccessRoute} CentralAccessRoute */
+/** @typedef {import('./log-home-delegation.mjs').LogServiceApi} LogServiceApi */
+/** @typedef {import('./log-home-keyring.mjs').HomeSeal} HomeSeal */
+/** @typedef {import('./log-home-guardians.mjs').HomeGuardianRoutes} HomeGuardianRoutes */
+/** @typedef {import('./log-governance.mjs').LogProposalResult} LogProposalResult */
+/** @typedef {ReturnType<LogApplicationSession['members']>[number]} LogMember */
+/** @typedef {{ readonly origin: string, readonly pageId: string, readonly secret: string, readonly linkedAtMs: number }} HomeAccessEntry A page Home links (the `homeAccess` topic of the Home template). */
+/** @typedef {Readonly<Record<string, HomeAccessEntry>>} HomeLinks Home's access directory, by page log id. */
+/**
+ * @typedef {object} HomeRosterAccount
+ * @property {string | null} accountId Null for a device without an account.
+ * @property {string} homeRole
+ * @property {'home' | 'roster'} source Where its role comes from (`homeRoster`).
+ * @property {string[]} devices
+ * @property {string | null} pageRole The role it holds on the pages Home links.
+ * @property {string} [rosterRole]
+ */
+/** @typedef {{ readonly sourceLogId: string, readonly maxRole: string, readonly cutTimeMs: number, readonly grants: number }} DelegationSummary */
+/**
+ * Who holds access to a page, as the host reads its log (server/src/log-service.ts
+ * `pageAccessSummary`). A page without a log names only `logId` (null) and `central`.
+ * @typedef {object} PageAccessSummary
+ * @property {string | null} logId
+ * @property {unknown} central
+ * @property {boolean} [private]
+ * @property {string} [admissionMode]
+ * @property {string} [approvalScope]
+ * @property {string | null} [ownerGrant]
+ * @property {string | null} [defaultJoinRole]
+ * @property {unknown} [openRoles]
+ * @property {readonly { readonly publicKey: string, readonly role: string | null, readonly accountId: string | null, readonly keyring: string | null, readonly keyReady: boolean, readonly creator?: true }[]} [members]
+ * @property {readonly { readonly publicKey: string, readonly accountId: string | null, readonly requestedAtMs: number, readonly accountRole?: string, readonly throughHome?: true, readonly role: string | null }[]} [requests]
+ * @property {readonly { readonly inviteId: string, readonly role: string, readonly maxUses: number, readonly uses: number, readonly expiresAtMs: number, readonly revoked: boolean, readonly email: string | null }[]} [invites]
+ * @property {boolean} [homeLinked]
+ * @property {DelegationSummary | null} [homeDelegation]
+ * @property {DelegationSummary | null} [rosterDelegation]
+ */
+/** @typedef {import('./log-home-types.mjs').HomePageAnswers} HomePageAnswers */
+/**
+ * Home's route to the account's pages' logs (`homePageRoutes`).
+ * @typedef {object} HomePageRoutes
+ * @property {(pageId: string, sub: string) => string} url
+ * @property {(pageId: string) => string} logUrl
+ * @property {(input: string, init?: RequestInit) => Promise<Response>} fetch
+ * @property {() => Promise<string[]>} [list] The account's pages that have a log.
+ * @property {<K extends keyof HomePageAnswers>(pageId: string, sub: K, body?: unknown) => Promise<HomePageAnswers[K]>} json
+ */
+/** @typedef {(input?: { readonly wrapKeyHex: string }) => Promise<{ readonly wrapKeyHex?: string | null, readonly ok?: true }>} HomeInboxRoute */
+/**
+ * Which recovery copies the account keeps for Home.
+ * @typedef {object} RecoveryMethods
+ * @property {boolean} accountStorage
+ * @property {boolean} passkeyStorage
+ * @property {string | null} enrollment
+ * @property {boolean} hosted
+ * @property {boolean} passkey
+ */
+/**
+ * The account's recovery copies (server/src/home-recovery.ts): read without an input, changed with one.
+ * @typedef {{
+ *   (): Promise<RecoveryMethods>,
+ *   (input: { readonly action: 'open-hosted', readonly enrollment: string, readonly publicKey: string }): Promise<{ readonly box: import('../contract/key-envelope.mjs').KeyEnvelope }>,
+ *   (input: { readonly action: 'open-passkey', readonly enrollment: string }): Promise<{ readonly sealed?: string }>,
+ *   (input: { readonly action: 'save-hosted' | 'save-passkey' | 'remove-hosted' | 'forget', readonly enrollment: string, readonly seed?: string, readonly sealed?: string }): Promise<unknown>,
+ * }} RecoveryBackup
+ */
+/** @typedef {{ readonly hosted?: boolean, readonly passkey?: string | null }} RecoveryCopies Where to keep the code: with the account, or under a passkey (its PRF output, hex). */
+/**
+ * @typedef {object} HomeExtensionsOptions
+ * @property {LogPrincipalIdentity} identity
+ * @property {RecoveryBackup} backup
+ * @property {HomeInboxRoute | null} [inbox]
+ * @property {HomePageRoutes | null} [pages]
+ * @property {CentralAccessRoute | null} [central]
+ * @property {LogServiceApi | null} [roster]
+ * @property {HomeGuardianRoutes | null} [guardians]
+ */
+
 /** The scope Home's recovery keyring is admitted under (`keyring:recovery`). */
 const RECOVERY_SCOPE = 'recovery';
 
 /**
  * The role a member holds on Home through Home's own log: what its delegations (the team's roster)
  * do not give it. A delegation-free view of the registers, so `pageRoleOf` reads the same rules.
+ * @param {LogApplicationSession} app
+ * @returns {(principalHex: string) => string | null}
  */
 function ownRoles(app) {
   const regs = registersOf(app);
@@ -56,15 +138,17 @@ function ownRoles(app) {
  *   server/src/team-roster.ts, as Home's log imported it) names it, device or not, with the role
  *   the roster gives on Home and on pages (`rosterRole`). Pages follow the roster themselves, so
  *   Home's view does not repeat it.
+ * @param {LogApplicationSession} app @param {HomeLinks} [links]
  */
 export function homeRoster(app, links = {}) {
-  const people = m => m.role && m.keyringScope === undefined && (m.accountId === undefined || m.accountId === null || PERSON_ACCOUNT(m.accountId));
+  const people = (/** @type {LogMember} */ m) => m.role && m.keyringScope === undefined && (m.accountId === undefined || m.accountId === null || PERSON_ACCOUNT(m.accountId));
+  /** @type {Map<string, Omit<HomeRosterAccount, 'pageRole' | 'rosterRole'>>} */
   const byAccount = new Map();
   const ownRole = ownRoles(app);
   for (const m of app.members().filter(people)) {
     const key = m.accountId ?? `pk:${m.principalHex}`;
     const own = ownRole(m.principalHex);
-    const entry = byAccount.get(key) ?? { accountId: m.accountId ?? null, homeRole: own ?? m.role, source: own ? 'home' : 'roster', devices: [] };
+    const entry = byAccount.get(key) ?? { accountId: m.accountId ?? null, homeRole: own ?? m.role ?? '', source: own ? 'home' : 'roster', devices: [] };
     if (own && entry.source !== 'home') Object.assign(entry, { homeRole: own, source: 'home' });
     entry.devices.push(m.principalHex);
     byAccount.set(key, entry);
@@ -74,14 +158,15 @@ export function homeRoster(app, links = {}) {
   }
   // The team's roster, as Home's log imported it: its members are on the list with no Home device too
   const roster = rosterDelegationOf(app);
-  const rosterRole = new Map((roster?.grants ?? []).filter(g => PERSON_ACCOUNT(g.accountId)).map(g => [g.accountId, g.role]));
+  const rosterRole = new Map((roster?.grants ?? []).filter(g => PERSON_ACCOUNT(g.accountId)).map(g => /** @type {[string, string]} */ ([g.accountId, g.role])));
   for (const [accountId, role] of rosterRole) if (!byAccount.has(accountId)) byAccount.set(accountId, { accountId, homeRole: role, source: 'roster', devices: [] });
+  /** @type {HomeRosterAccount[]} */
   const accounts = [...byAccount.values()].map(e => ({
     ...e,
     // A roster member holds the roster's role on pages (they follow the roster directly); Home's own
     // people the role theirs maps to
-    pageRole: e.source === 'roster' ? (rosterRole.get(e.accountId) ?? null) : (PAGE_ROLE_OF[e.homeRole] ?? null),
-    ...(rosterRole.has(e.accountId) ? { rosterRole: rosterRole.get(e.accountId) } : {}),
+    pageRole: e.source === 'roster' ? (rosterRole.get(e.accountId ?? '') ?? null) : (PAGE_ROLE_OF[e.homeRole] ?? null),
+    ...(rosterRole.has(e.accountId ?? '') ? { rosterRole: rosterRole.get(e.accountId ?? '') } : {}),
     devices: e.devices.sort(),
   })).sort((a, b) => (String(a.accountId ?? a.devices[0]) < String(b.accountId ?? b.devices[0]) ? -1 : 1));
   const pages = Object.entries(links).filter(([logId, e]) => !RESERVED_ENTRIES.has(logId) && e?.pageId)
@@ -97,7 +182,10 @@ export const HOME_INBOX_ENTRY = '9fcf7afba0ae29a3735ac9174a11e58eced830845a2d4fc
 export const HOME_INBOX_PAGE = 'home-inbox';
 /** Access-directory entries that are Home's own keys, not pages: the inbox seed and the trusted-contact (guardian) secret. */
 const RESERVED_ENTRIES = new Set([HOME_INBOX_ENTRY, HOME_GUARDIAN_ENTRY]);
-/** The inbox key pair a 32-byte inbox seed derives; the caller zeroes `privateKey`. */
+/**
+ * The inbox key pair a 32-byte inbox seed derives; the caller zeroes `privateKey`.
+ * @param {string} seedHex
+ */
 async function inboxKeyPair(seedHex) {
   const material = await crypto.subtle.importKey('raw', keyBytes(seedHex), 'HKDF', false, ['deriveBits']);
   const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0),
@@ -106,22 +194,27 @@ async function inboxKeyPair(seedHex) {
 }
 const HEX64 = /^[0-9a-f]{64}$/u;
 /** `hexToBytes` as the fresh, exactly sized buffer Web Crypto takes. */
-const keyBytes = hex => /** @type {Uint8Array<ArrayBuffer>} */ (hexToBytes(hex));
-const refused = (code, message) => Object.assign(new Error(message), { code });
+const keyBytes = (/** @type {string} */ hex) => /** @type {Uint8Array<ArrayBuffer>} */ (hexToBytes(hex));
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(new Error(message), { code });
 
-/** The 32 bytes of a recovery code given as bytes or 64 hex (dashes and spaces ignored); the caller zeroes them. */
+/**
+ * The 32 bytes of a recovery code given as bytes or 64 hex (dashes and spaces ignored); the caller zeroes them.
+ * @param {unknown} seed
+ * @returns {Uint8Array<ArrayBuffer>}
+ */
 function seedBytes(seed) {
   if (seed instanceof Uint8Array && seed.length === 32) return Uint8Array.from(seed);
   const hex = typeof seed === 'string' ? seed.replace(/[-\s]/gu, '').toLowerCase() : '';
   if (!HEX64.test(hex)) throw refused('HOME_RECOVERY_CODE_INVALID', 'Enter the 64 characters of your Home recovery code.');
-  return hexToBytes(hex);
+  return keyBytes(hex);
 }
 
-const recoveryKeyring = async (logId, bytes) => keyringIdentity(bytes, logId);
-const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
+const recoveryKeyring = async (/** @type {string} */ logId, /** @type {Uint8Array} */ bytes) => keyringIdentity(bytes, logId);
+const wipe = (/** @type {LogPrincipalIdentity} */ keyring) => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
 
+/** @param {string | null | undefined} prf The passkey's PRF output, hex. @param {string} logId @param {string} enrollment */
 async function passkeyCipher(prf, logId, enrollment) {
-  if (!HEX64.test(prf ?? '')) throw refused('HOME_RECOVERY_PASSKEY_INVALID', 'The passkey could not unlock its recovery copy.');
+  if (!prf || !HEX64.test(prf)) throw refused('HOME_RECOVERY_PASSKEY_INVALID', 'The passkey could not unlock its recovery copy.');
   const raw = keyBytes(prf);
   try {
     const material = await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey']);
@@ -140,6 +233,7 @@ async function passkeyCipher(prf, logId, enrollment) {
  * `roster` (`rosterDelegationSource(base)`) reaches the team's roster log on an organization's Home
  * (Home's own log follows it, set up as Home opens, session/log-page.mjs), so Home's sheet turns
  * following it on for a page along with Home's list.
+ * @param {LogApplicationSession} app @param {HomeExtensionsOptions} options
  */
 export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, roster: rosterSource = null, guardians: guardianRoute = null }) {
   /** The active recovery keyring on the log, if any: its key and enrollment id. */
@@ -155,7 +249,11 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   const manager = () => {
     if (!app.can('admin')) throw refused('HOME_RECOVERY_MANAGER', 'Use a Personal Home device that can manage access.');
   };
-  /** Run `work(bytes, keyring)` with a recovery code's keyring, zeroing both after. */
+  /**
+   * Run `work(bytes, keyring)` with a recovery code's keyring, zeroing both after.
+   * @template T
+   * @param {unknown} seed @param {(bytes: Uint8Array<ArrayBuffer>, keyring: LogPrincipalIdentity) => Promise<T>} work
+   */
   const withCode = async (seed, work) => {
     const bytes = seedBytes(seed);
     try {
@@ -163,7 +261,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       try { return await work(bytes, keyring); } finally { wipe(keyring); }
     } finally { bytes.fill(0); }
   };
-  async function saveCopies(bytes, enrollment, { hosted = false, passkey = null } = {}) {
+  async function saveCopies(/** @type {Uint8Array<ArrayBuffer>} */ bytes, /** @type {string} */ enrollment, /** @type {RecoveryCopies} */ { hosted = false, passkey = null } = {}) {
     // An approval-required Home's code approves new devices: nobody but the owner keeps it
     if ((hosted === true || passkey) && app.admissionMode === 'approval') {
       throw refused('HOME_RECOVERY_PRIVATE_ONLY', 'This Home requires approval for new devices, so its recovery code stays with you only.');
@@ -183,15 +281,15 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     return openKeyBytes(identity.wrapSecretKey, bytesToHex(identity.wrapPublicKey), box, 'tendriller/home-recovery/v1',
       JSON.stringify([app.logId, enrollment, app.publicKeyHex]));
   }
-  async function passkeySeed(prf) {
+  async function passkeySeed(/** @type {string} */ prf) {
     const { enrollment } = await requireActive();
     const { sealed } = await backup({ action: 'open-passkey', enrollment });
-    if (!/^[0-9a-f]{120}$/u.test(sealed ?? '')) throw refused('HOME_RECOVERY_COPY_INVALID', 'The passkey recovery copy is invalid.');
+    if (!sealed || !/^[0-9a-f]{120}$/u.test(sealed)) throw refused('HOME_RECOVERY_COPY_INVALID', 'The passkey recovery copy is invalid.');
     const key = await passkeyCipher(prf, app.logId, enrollment);
     return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: keyBytes(sealed.slice(0, 24)) }, key, keyBytes(sealed.slice(24))));
   }
   /** Open Home on this device with a recovery code: take the keys sealed to its keyring. */
-  async function open(seed) {
+  async function open(/** @type {unknown} */ seed) {
     return withCode(seed, async (_bytes, keyring) => {
       const kit = await requireActive();
       if (kit.publicKey !== keyring.publicKeyHex) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
@@ -204,6 +302,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
    * An approval-required Home: the device waits as a join request, and the recovery code (the
    * owner's alone there: the host keeps no copy) approves it. Its keyring is an owner on such a
    * Home and admits the device with its account's role.
+   * @param {LogPrincipalIdentity} keyring
    */
   async function approveWithCode(keyring) {
     const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.publicKeyHex);
@@ -214,11 +313,11 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     }
     // Approved with no role of its own: the device holds its account's grant
     const res = await app.session.submitAuthorityAs(keyring, [{ relation: 'approve_join', principalHex: app.publicKeyHex }]);
-    if (!res.ok) throw refused('HOME_RECOVERY_APPROVAL', `Your recovery code could not approve this device (${res.code}).`);
+    if (res.ok !== true) throw refused('HOME_RECOVERY_APPROVAL', `Your recovery code could not approve this device (${res.code}).`);
     await app.sync();
   }
-  const links = () => app.topic('homeAccess') ?? {};
-  const roster = (l = {}) => homeRoster(app, l);
+  const links = () => /** @type {HomeLinks} */ (app.topic('homeAccess') ?? {});
+  const roster = (/** @type {HomeLinks} */ l = {}) => homeRoster(app, l);
   // Home's delegation view follows its own list: published whenever the people Home names change
   const delegation = watchHomeDelegation(app, () => homeDelegationGrants(roster()));
   const accessHolder = () => {
@@ -244,17 +343,20 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     return pair;
   }
   // --- The account's pages, managed from Home as each page's Home keyring (an owner of the page) ---
+  /** @typedef {{ page: LogApplicationSession, adm: ReturnType<typeof admissionExtensions>['methods'], route: CentralAccessRoute, close: () => Promise<void> }} PageAsHome */
+  /** @type {Map<string, Promise<PageAsHome>>} */
   const sessions = new Map();
   app.signal?.addEventListener('abort', () => { for (const open of sessions.values()) void open.then(p => p.close()).catch(() => {}); sessions.clear(); }, { once: true });
   const requirePages = () => {
     if (!pages) throw refused('HOME_PAGES_UNAVAILABLE', 'This Home cannot reach your pages.');
+    return pages;
   };
   /** The page's Home keyring secret: the one Home keeps, or the page's seal opened with Home's inbox key. The caller zeroes it. */
-  async function pageSecret(pageId, logId) {
+  async function pageSecret(/** @type {string} */ pageId, /** @type {string} */ logId) {
     accessHolder();
     const entry = links()[logId];
     if (entry?.secret) return hexToBytes(entry.secret);
-    const { seal } = await pages.json(pageId, 'home-seal');
+    const { seal } = await requirePages().json(pageId, 'home-seal');
     if (!seal) throw refused('HOME_PAGE_UNLINKED', 'This page is not linked to your Home yet. Open it once on a device that can manage it.');
     const pair = await inbox();
     try { return await openHomeSeal({ logId, seal, inbox: pair }); } finally { pair.privateKey.fill(0); }
@@ -262,18 +364,19 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   /**
    * The page's log, as its Home keyring (cached while Home runs). Home's keyring is an owner of a
    * linked private page; a paranoid page has no keyring, so Home cannot act there.
+   * @param {string} pageId
    */
   function pageSession(pageId) {
-    requirePages();
+    const routes = requirePages();
     let open = sessions.get(pageId);
     if (!open) {
       open = (async () => {
-        const summary = await pages.json(pageId, 'access');
+        const summary = await routes.json(pageId, 'access');
         if (!summary.logId) throw refused('HOME_PAGE_NO_LOG', 'This page has no log yet: open it once.');
         if (summary.admissionMode === 'approval') throw refused('HOME_PAGE_PARANOID', 'This page requires approval for every device (paranoid mode): manage it from one of its approved devices.');
-        const host = connectLogService(pages.logUrl(pageId), { fetch: pages.fetch, signals: false });
+        const host = connectLogService(routes.logUrl(pageId), { fetch: routes.fetch, signals: false });
         const secret = await pageSecret(pageId, summary.logId);
-        let identity;
+        let /** @type {LogPrincipalIdentity} */ identity;
         try { identity = await homeKeyringIdentity(secret, summary.logId); } finally { secret.fill(0); }
         const page = await LogApplicationSession.open({ genesis: await host.genesisOf(summary.logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
         const close = async () => { await page.close().catch(() => {}); identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
@@ -283,8 +386,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           if (!self) throw refused('HOME_PAGE_UNLINKED', 'This page is not linked to your Home yet. Open it once on a device that can manage it.');
           if (self.role !== HOME_KEYRING_ROLE) throw refused('HOME_PAGE_LINK_OUTDATED', 'Open this page once on a device that manages it to renew its link to Home.');
         } catch (error) { await close(); throw error; }
-        const route = centralAccessRoute(pages.url(pageId, 'central-access'), pages.fetch);
-        const adm = admissionExtensions(page, { inviteEmail: body => pages.json(pageId, 'invite-email', body) });
+        const route = centralAccessRoute(routes.url(pageId, 'central-access'), /** @type {typeof fetch} */ (routes.fetch));
+        const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body) });
         return { page, adm: adm.methods, route, close };
       })();
       open.catch(() => sessions.delete(pageId));
@@ -298,20 +401,27 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
    * change becomes a proposal (session/log-governance.mjs) that its approvers endorse; the admission
    * methods already propose, and the rest go through `governed` here.
    */
+  /**
+   * @template T
+   * @param {string} pageId
+   * @param {(on: Omit<PageAsHome, 'close'>) => T | Promise<T>} change
+   * @returns {Promise<T | { proposed: LogProposalResult }>}
+   */
   const actOn = async (pageId, change) => {
     const { page, adm, route } = await pageSession(pageId);
     await page.sync().catch(() => {});
     const outcome = await governed(page, () => change({ page, adm, route }));
-    return outcome.applied ? outcome.value : { proposed: outcome.proposed };
+    return outcome.applied === true ? outcome.value : { proposed: outcome.proposed };
   };
+  /** The proposal an access change became under the page's quorum, if it did. */
+  const proposedOf = (/** @type {object} */ r) => /** @type {{ readonly proposed?: LogProposalResult }} */ (r).proposed;
   const pageMethods = {
     /** Who holds access to an account's page (members, join requests, invites, central access), and whether Home manages it. */
-    'homePages.access': async pageId => {
-      requirePages();
-      const summary = await pages.json(pageId, 'access');
+    'homePages.access': async (/** @type {string} */ pageId) => {
+      const summary = await requirePages().json(pageId, 'access');
       // Whether the page follows Home's list, and how far behind Home's latest cut it is
       const d = summary.homeDelegation ?? null;
-      const latest = d?.sourceLogId === app.logId ? await homeDelegationCutTime(app.session.host, app.logId).catch(() => null) : null;
+      const latest = d?.sourceLogId === app.logId && app.session.host ? await homeDelegationCutTime(app.session.host, app.logId).catch(() => null) : null;
       const followsHome = d?.sourceLogId === app.logId ? { ...d, homeCutTimeMs: latest, current: latest !== null ? d.cutTimeMs >= latest : null } : null;
       // Whether it follows the team's roster too (an organization's Home and its pages)
       const r = summary.rosterDelegation ?? null;
@@ -319,28 +429,30 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       return { ...summary, managedByHome: Boolean(summary.homeLinked && summary.admissionMode !== 'approval'), followsHome, followsRoster };
     },
     /** Let a device that asked to join in (with its account's role, or `role`). */
-    'homePages.approve': (pageId, publicKey, role) => actOn(pageId, ({ adm }) => adm['admission.approve'](publicKey, role)).then(r => (r?.proposed ? { proposed: r.proposed } : true)),
-    'homePages.decline': (pageId, publicKey) => actOn(pageId, ({ page }) => page.declineJoin(publicKey)).then(() => true),
+    'homePages.approve': (/** @type {string} */ pageId, /** @type {string} */ publicKey, /** @type {import('./log-admission.mjs').RoleInput | undefined} */ role = undefined) =>
+      actOn(pageId, ({ adm }) => adm['admission.approve'](publicKey, role)).then(r => (proposedOf(r) ? { proposed: proposedOf(r) } : true)),
+    'homePages.decline': (/** @type {string} */ pageId, /** @type {string} */ publicKey) => actOn(pageId, ({ page }) => page.declineJoin(publicKey)).then(() => true),
     /** Remove a device (or decline its request); the page's keys rotate. */
-    'homePages.remove': (pageId, publicKey) => actOn(pageId, ({ adm }) => adm['admission.remove'](publicKey)).then(r => (r?.proposed ? { proposed: r.proposed } : true)),
+    'homePages.remove': (/** @type {string} */ pageId, /** @type {string} */ publicKey) =>
+      actOn(pageId, ({ adm }) => adm['admission.remove'](publicKey)).then(r => (proposedOf(r) ? { proposed: proposedOf(r) } : true)),
     /**
      * An invite on the page's log that carries its keys (email-bound when an address is given).
-     * @param {any} pageId
-     * @param {{ role?: string, email?: any, expiresInMs?: any }} [options]
+     * @param {string} pageId
+     * @param {{ role?: import('./log-admission.mjs').RoleInput, email?: string | null, expiresInMs?: number }} [options]
      */
     'homePages.invite': (pageId, { role = 'writer', email = null, expiresInMs } = {}) => actOn(pageId, async ({ adm }) => {
       const invite = await adm['admission.invite']({ role, ...(expiresInMs ? { expiresInMs } : {}), binding: email ? { kind: 'email', email } : { kind: 'open' } });
       return { inviteId: invite.inviteId, role: invite.role, expiresAtMs: invite.expiresAtMs, fragment: invite.fragment, carriesKeys: invite.carriesKeys, binding: invite.binding, ...(invite.link ? { link: invite.link } : {}) };
     }),
-    'homePages.revokeInvite': (pageId, inviteId) => actOn(pageId, ({ adm }) => adm['admission.revokeInvite'](inviteId)).then(() => true),
+    'homePages.revokeInvite': (/** @type {string} */ pageId, /** @type {string} */ inviteId) => actOn(pageId, ({ adm }) => adm['admission.revokeInvite'](inviteId)).then(() => true),
     /** Turn the page's central access on or off (removing it rotates the page keys). */
-    'homePages.central': (pageId, on) => actOn(pageId, ({ page, route }) => setCentralAccess(page, route, on === true)),
+    'homePages.central': (/** @type {string} */ pageId, /** @type {boolean} */ on) => actOn(pageId, ({ page, route }) => setCentralAccess(page, route, on === true)),
     /**
      * Let Home's list give roles on the page (up to `maxRole`, administrator by default), or stop:
      * the page then keeps only the access its own log grants.
-     * @param {any} pageId
-     * @param {any} on
-     * @param {{ maxRole?: any }} [options]
+     * @param {string} pageId
+     * @param {boolean} on
+     * @param {{ maxRole?: string }} [options]
      */
     'homePages.follow': (pageId, on, { maxRole } = {}) => actOn(pageId, async ({ page }) => {
       if (on !== true) return stopFollowingHome(page);
@@ -363,6 +475,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
    * across pages: an agent's or a native app's; a page's own removal always wins). A page Home
    * cannot act on (paranoid, not linked yet) or that must approve by quorum is listed in
    * `pendingAccess`; pages that follow Home are listed in `followingHome`.
+   * @param {string} publicKey
    */
   async function removeHomeDevice(publicKey) {
     if (!app.can('admit')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
@@ -376,6 +489,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       // team's roster names keeps what the roster gives (pages follow the roster themselves)
       && !roster().accounts.some(a => a.accountId === accountId && a.source === 'home');
     const pendingAccess = [];
+    /** @type {string[]} */
     const removedFrom = [];
     const followingHome = [];
     // Publish the list without the account now: following pages move to it right after
@@ -397,17 +511,17 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           let proposed = false;
           for (const key of targets) {
             const outcome = await actOn(pageId, ({ page }) => page.removeMember(key));
-            proposed ||= Boolean(outcome?.proposed);
+            proposed ||= Boolean(/** @type {{ readonly proposed?: unknown } | undefined} */ (outcome)?.proposed);
           }
           (proposed ? pendingAccess : removedFrom).push(pageId);
         } catch { pendingAccess.push(pageId); }
       }
     }
-    return { removed: home.applied, ...(home.applied ? {} : { proposed: home.proposed }), removedFrom, pendingAccess, followingHome };
+    return { removed: home.applied, ...(home.applied === true ? {} : { proposed: home.proposed }), removedFrom, pendingAccess, followingHome };
   }
   const contacts = homeGuardianExtensions(app, { links, accessHolder, route: guardianRoute });
   /** Remove every recovery keyring but `except`; returns how many left (each removal rotates the page keys). */
-  const removeRecoveryKeyrings = async (except = null) => {
+  const removeRecoveryKeyrings = async (/** @type {string | null} */ except = null) => {
     let removed = 0;
     for (const m of app.keyrings({ scope: RECOVERY_SCOPE })) if (m.principalHex !== except) { await app.removeMember(m.principalHex); removed += 1; }
     return removed;
@@ -422,10 +536,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       'homeDelegation.publish': async () => (await delegation.flush()) ?? { published: false },
       /** Home's latest published cut: its cutTimeMs, source time and grants (null before the first). */
       'homeDelegation.status': async () => {
-        const cut = await readHomeDelegation(app.session.host, app.logId);
+        const cut = app.session.host && await readHomeDelegation(app.session.host, app.logId);
         return cut ? { cutTimeMs: cut.cutTimeMs, grants: cut.grants } : null;
       },
-      'admission.removeHomeDevice': publicKey => removeHomeDevice(publicKey),
+      'admission.removeHomeDevice': (/** @type {string} */ publicKey) => removeHomeDevice(publicKey),
       /** Home's own central access: the host keeps Home's keys and opens Home on new devices of the account. */
       'homeCentral.status': async () => {
         if (!central) throw refused('HOME_CENTRAL_UNAVAILABLE', 'Central access is not available here.');
@@ -433,7 +547,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const settingUp = keyringsSettingUp(app);
         return { ...(await central()), centralOnLog: app.keyrings({ scope: 'central' }).some(m => !settingUp.has(m.principalHex)) };
       },
-      'homeCentral.set': async on => {
+      'homeCentral.set': async (/** @type {boolean} */ on) => {
         if (!central) throw refused('HOME_CENTRAL_UNAVAILABLE', 'Central access is not available here.');
         if (!app.can('admit')) throw refused('HOME_CENTRAL_MANAGER', 'Use a Personal Home device that can manage access.');
         return setCentralAccess(app, central, on === true);
@@ -441,8 +555,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       'homeRecovery.methods': () => backup(),
       /**
        * Turn on (or replace) recovery with a new code, and keep it with the account or a passkey too.
-       * @param {any} seed
-       * @param {{ hosted?: boolean, passkey?: any, expectedEnrollment?: any }} [options]
+       * @param {string | Uint8Array} seed
+       * @param {RecoveryCopies & { expectedEnrollment?: string | null }} [options]
        */
       'homeRecovery.enable': async (seed, { hosted = false, passkey = null, expectedEnrollment } = {}) => {
         manager();
@@ -470,10 +584,15 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           });
         });
       },
-      /** Keep the active code with the account or a passkey too (the code, or a copy, proves it). */
+      /**
+       * Keep the active code with the account or a passkey too (the code, or a copy, proves it).
+       * @param {string | Uint8Array | RecoveryCopies | null | undefined} credential
+       * @param {RecoveryCopies} [options]
+       */
       'homeRecovery.saveMethod': async (credential, options = {}) => {
         manager();
-        const seed = credential?.hosted ? await hostedSeed() : credential?.passkey ? await passkeySeed(credential.passkey) : credential;
+        const copy = typeof credential === 'object' && !(credential instanceof Uint8Array) ? credential : null;
+        const seed = copy?.hosted ? await hostedSeed() : copy?.passkey ? await passkeySeed(copy.passkey) : credential;
         try {
           return await withCode(seed, async (bytes, keyring) => {
             const kit = await requireActive();
@@ -483,15 +602,15 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           });
         } finally { if (seed instanceof Uint8Array) seed.fill(0); }
       },
-      'homeRecovery.open': seed => open(seed),
+      'homeRecovery.open': (/** @type {string | Uint8Array} */ seed) => open(seed),
       'homeRecovery.openHosted': async () => { const seed = await hostedSeed(); try { return await open(seed); } finally { seed.fill(0); } },
-      'homeRecovery.openPasskey': async prf => { const seed = await passkeySeed(prf); try { return await open(seed); } finally { seed.fill(0); } },
+      'homeRecovery.openPasskey': async (/** @type {string} */ prf) => { const seed = await passkeySeed(prf); try { return await open(seed); } finally { seed.fill(0); } },
       'homeRecovery.removeHosted': async () => { manager(); await backup({ action: 'remove-hosted', enrollment: (await requireActive()).enrollment }); },
       /**
        * Link a page to Home: a new secret for its log (or the one Home keeps for it at the same
        * origin), kept in Home's access group. The page's administrator enrolls the keyring it derives.
        */
-      'homeLink.prepare': async ({ logId, origin, pageId }) => {
+      'homeLink.prepare': async (/** @type {{ logId: string, origin: string, pageId: string }} */ { logId, origin, pageId }) => {
         accessHolder();
         const existing = links()[logId];
         const secret = existing?.origin === origin ? existing.secret : bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
@@ -505,7 +624,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
        * administrator linked while Home was closed has a `seal` (its secret sealed to Home's inbox
        * key, `_tendril/log/home-seal`): Home opens it and keeps the secret for later devices.
        */
-      'homeLink.secret': async ({ logId, origin, pageId = null, seal = null }) => {
+      'homeLink.secret': async (/** @type {{ logId: string, origin: string, pageId?: string | null, seal?: HomeSeal | null }} */ { logId, origin, pageId = null, seal = null }) => {
         accessHolder();
         if (RESERVED_ENTRIES.has(logId)) throw refused('HOME_LINK_UNKNOWN', 'This page is not linked to your Home.');
         const entry = links()[logId];
@@ -531,7 +650,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         pair.privateKey.fill(0);
         return { inbox: pair.publicKey };
       },
-      'homeLink.unlink': async logId => {
+      'homeLink.unlink': async (/** @type {string} */ logId) => {
         accessHolder();
         // The page stops following Home's list first (best effort: Home may not reach it)
         const pageId = links()[logId]?.pageId;
@@ -550,7 +669,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         return { pendingRotations: [] };
       },
     },
-    access: {
+    access: /** @type {OwnerAccess} */ ({
       ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, name === 'homePages.access' ? 'read' : 'write'])),
       ...contacts.access,
       'homeCentral.status': 'read', 'homeCentral.set': 'write',
@@ -559,7 +678,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       'homeRecovery.methods': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',
       'homeRecovery.enable': 'write', 'homeRecovery.saveMethod': 'write', 'homeRecovery.removeHosted': 'write', 'homeRecovery.disable': 'write',
       'homeLink.prepare': 'write', 'homeLink.secret': 'write', 'homeLink.unlink': 'write', 'homeInbox.ensure': 'write',
-    },
+    }),
   };
 }
 
@@ -567,13 +686,15 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
  * Home's route to the account's pages' logs (`_tendril/account/t/<page>/log/<sub>` on Home's origin):
  * `json(pageId, sub, body?)` reads (GET) or posts, `logUrl(pageId)` is the page's log service for
  * `connectLogService`.
+ * @param {string | URL} base
+ * @returns {HomePageRoutes & { list(): Promise<string[]> }}
  */
 export function homePageRoutes(base, fetcher = globalThis.fetch) {
-  const url = (pageId, sub) => {
+  const url = (/** @type {string} */ pageId, /** @type {string} */ sub) => {
     if (!/^[a-z2-7]{12}$/u.test(pageId ?? '')) throw refused('HOME_PAGE_INVALID', 'Unknown page.');
     return new URL(`_tendril/account/t/${pageId}/log/${sub}`, base).href;
   };
-  const doFetch = (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init });
+  const doFetch = (/** @type {string} */ input, /** @type {RequestInit} */ init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init });
   return {
     url,
     logUrl: pageId => url(pageId, '').replace(/\/$/u, ''),
@@ -603,7 +724,11 @@ export function homePageRoutes(base, fetcher = globalThis.fetch) {
   };
 }
 
-/** Home's inbox key at the account (`_tendril/account/home-inbox`): read it (no input) or publish `{ wrapKeyHex }`. */
+/**
+ * Home's inbox key at the account (`_tendril/account/home-inbox`): read it (no input) or publish `{ wrapKeyHex }`.
+ * @param {string | URL} base
+ * @returns {HomeInboxRoute}
+ */
 export function homeInboxRoute(base, fetcher = globalThis.fetch) {
   return async input => {
     const response = await fetcher(new URL('_tendril/account/home-inbox', base), input
@@ -615,9 +740,13 @@ export function homeInboxRoute(base, fetcher = globalThis.fetch) {
   };
 }
 
-/** The account recovery API of a Home page (`_tendril/account/recovery-backup`), as its Worker calls it. */
+/**
+ * The account recovery API of a Home page (`_tendril/account/recovery-backup`), as its Worker calls it.
+ * @param {string | URL} base
+ * @returns {RecoveryBackup}
+ */
 export function homeRecoveryBackup(base, fetcher = globalThis.fetch) {
-  return async input => {
+  return /** @param {object} [input] */ async input => {
     const response = await fetcher(new URL('_tendril/account/recovery-backup', base), input
       ? { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
       : { credentials: 'same-origin', cache: 'no-store' });

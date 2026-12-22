@@ -3,25 +3,26 @@
 // The frame's DOM is faked; the messages travel over a real MessageChannel.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { fake } from './helpers/fake.mjs';
 
 const listeners = [];
 const frames = [];
-/** @type {any} */ (globalThis).window = { addEventListener: (type, fn) => type === 'message' && listeners.push(fn), removeEventListener: (_type, fn) => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); } };
-/** @type {any} */ (globalThis).location ??= { origin: 'https://desktop.test' };
-/** @type {any} */ (globalThis).MutationObserver = class { observe() {} disconnect() {} };
-/** @type {any} */ (globalThis).document = {
+Object.assign(globalThis, { window: { addEventListener: (type, fn) => type === 'message' && listeners.push(fn), removeEventListener: (_type, fn) => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); } } });
+if (!globalThis.location) Object.assign(globalThis, { location: { origin: 'https://desktop.test' } });
+Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
+Object.assign(globalThis, { document: {
   documentElement: { dataset: {} },
   createElement() {
     const frame = { dataset: {}, style: {}, attributes: {}, contentWindow: {}, addEventListener() {}, setAttribute(k, v) { this.attributes[k] = v; }, remove() {} };
     frames.push(frame);
     return frame;
   },
-};
+} });
 const { createAppFrame, validPart } = await import('../../docs/tutorial/templates/desktop/app-frame.mjs');
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
 function open(t, callbacks = {}) {
-  const view = createAppFrame({ append() {} }, { title: 'Notebook', document: '<!doctype html>' }, 'b1', '/', { navigate() {}, ready() {}, changed() {}, focus() {}, ...callbacks });
+  const view = createAppFrame(/** @type {HTMLElement} */ (fake({ append() {} })), /* partial container */ { title: 'Notebook', document: '<!doctype html>' }, 'b1', '/', { navigate() {}, ready() {}, changed() {}, focus() {}, ...callbacks });
   const frame = frames.at(-1);
   const { protocol, token } = JSON.parse(frame.name);
   // The app's side: its document says hello with its port, as bridge.mjs does

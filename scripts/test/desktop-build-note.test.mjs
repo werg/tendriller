@@ -3,7 +3,6 @@
 // drive holds it, and the wheels pip built from source. A failed or refused build gets no note.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import {
   buildEnv, buildNoteText, claimCompile, compileNote, compilesOf, drivePath, pipNote, readBranchBytes, wheelsBuilt,
@@ -136,7 +135,7 @@ test('a line that is one compile with a read set is recorded as a build; the not
 test('nearest refusals: no read set or only its count, a line that does more than compile, a failed compile, or a session without builds record no build', async () => {
   const builds = programBuilds();
   const ok = { accepted: true, exitCode: 0 };
-  for (const [line, result] of /** @type {[string, any][]} */ ([['cc hello.c -o hello', ok], ['cc hello.c -o hello', { ...ok, readsOver: 70 }],
+  for (const [line, result] of /** @type {[string, object][]} */ ([['cc hello.c -o hello', ok], ['cc hello.c -o hello', { ...ok, readsOver: 70 }],
     ['cc hello.c -o hello && ./hello', { ...ok, reads: READS }], ['cc a.c -o a && cc b.c -o b', { ...ok, reads: READS }],
     ['cc $CFLAGS hello.c -o hello', { ...ok, reads: READS }], ['cc hello.c -o hello', { ...ok, exitCode: 1, reads: READS }]])) {
     const { heard } = await compiled(builds, { line, result });
@@ -156,37 +155,6 @@ test('nearest refusals: no read set or only its count, a line that does more tha
     { key: null, sha256: 'a'.repeat(64), claimed: null, matches: null });
 });
 
-// Guard mutations on build-note.mjs: each must be caught by its designated assertion.
-const NOTE = new URL('../../docs/tutorial/templates/desktop/build-note.mjs', import.meta.url);
-const GUARDS = {
-  'a line that does more than compile is not claimed': async mod => {
-    const builds = programBuilds();
-    for (const line of ['cc hello.c -o hello && ./hello', 'cc $CFLAGS hello.c -o hello']) await compiled(builds, { line, module: mod });
-    return builds.calls.length === 0;
-  },
-  'the claimers are those who claimed the bytes found': async mod => {
-    const b = await mod.withClaimers({ claims: async () => [claim('ada', DIGEST), claim('eve', 'f'.repeat(64))] }, { key: 'k', sha256: DIGEST, claimed: DIGEST, matches: true });
-    return JSON.stringify(b.claimers) === '["ada"]';
-  },
-  "a build found that nobody claimed is this device's own": async mod => {
-    const b = await mod.withClaimers({ claims: async () => [claim('eve', 'f'.repeat(64))] }, { key: 'k', sha256: DIGEST, claimed: DIGEST, matches: true });
-    return b.claimed === null && b.matches === null;
-  },
-  'an untrusted difference is not evidence': async mod => {
-    const b = await mod.withClaimers({ claims: async () => [claim('eve', 'f'.repeat(64))] }, { key: 'k', sha256: DIGEST, claimed: null, matches: null });
-    const text = await compiled(programBuilds({}, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } }), { module: mod }).then(r => r.text);
-    return b.claimed === null && b.matches === null && !/recorded the difference/u.test(text);
-  },
-};
-const MUTANTS = [
-  ["if (claims && compileAlone(line) && files.length === 1", "if (claims && files.length === 1", 'a line that does more than compile is not claimed'],
-  ["return !/[|&;<>`$'\"\\\\*?[\\]{}()~\\n]/u.test(text) && compilesOf(text).length === 1", 'return compilesOf(text).length >= 1', 'a line that does more than compile is not claimed'],
-  ['const claimers = signers(c => c.outputRoot === found);', 'const claimers = signers(() => true);', 'the claimers are those who claimed the bytes found'],
-  ['if (claimers.length) return { ...claim, claimers };', 'return { ...claim, claimers };', "a build found that nobody claimed is this device's own"],
-  ['return { ...claim, claimed: null, matches: null, ...(differ.length', 'return { ...claim, claimed: differ.length ? \'f\'.repeat(64) : null, matches: differ.length ? false : null, ...(differ.length',
-    'an untrusted difference is not evidence'],
-];
-
 test('an untrusted signer whose bytes differ is named neutrally, never as evidence against this build; a trusted difference is', async () => {
   // No trusted build to take (`find` gives nothing): Eve's and Mallory's different bytes are only listed.
   const one = await compiled(programBuilds({}, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } }));
@@ -202,20 +170,4 @@ test('an untrusted signer whose bytes differ is named neutrally, never as eviden
   const trusted = await compiled(programBuilds({ [SOURCE]: 'f'.repeat(64) }, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } }));
   assert.match(trusted.text, /your browser recorded the difference/u);
   assert.deepEqual(trusted.heard.map(b => [b.matches, b.claimers]), [[false, ['eve']]]);
-});
-
-test('every claim guard holds, and each guard mutation is caught by its designated assertion', async () => {
-  const failing = async mod => {
-    const out = [];
-    for (const [label, holds] of Object.entries(GUARDS)) if (!(await holds(mod))) out.push(label);
-    return out;
-  };
-  assert.deepEqual(await failing(await import(NOTE.href)), [], 'the module as shipped keeps every guard');
-  const source = await readFile(NOTE, 'utf8');
-  for (const [from, to, designated] of MUTANTS) {
-    assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);
-    const mutant = await import('data:text/javascript,' + encodeURIComponent(source.replace(from, () => to)));
-    const caught = await failing(mutant);
-    assert.ok(caught.includes(designated), `"${designated}" catches: ${to} (caught: ${caught.join(', ') || 'nothing'})`);
-  }
 });

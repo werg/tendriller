@@ -9,9 +9,23 @@ import {
   watchAgentStreams,
 } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { presenceNetwork } from './presence-fixture.mjs';
+import { present } from './helpers/present.mjs';
+import { fake } from './helpers/fake.mjs';
+
+/** @typedef {import('@chronolog/peer-session/log-service').LogApplicationSession['signals']} Signals */
+/** @typedef {NonNullable<Window['tendril']>} Runtime */
+/** @typedef {ReturnType<Runtime['errors']['list']>[number]} ErrorEntry */
+
+/** A partial fake of the page runtime: telemetry reads only its errors and identity.
+ * @param {{ errors: Pick<Runtime['errors'], 'list' | 'on'>, identity?: Partial<Runtime['identity']> }} standIn */
+const partialRuntime = standIn => /** @type {Runtime} */ (fake(standIn));
+
+/** A telemetry record's payload, as dev-telemetry sends it.
+ * @param {{ payload: unknown }} record */
+const payloadOf = record => /** @type {{ kind?: string, message?: string, entry?: { id?: string } }} */ (record.payload);
 
 /** One worker's status in the page's agent roster: available, busy, stale (device offline), stopped, or unknown. */
-const workerStatus = (roster, device, /** @type {{ consumerId?: string, requestTopic?: string }} */ { consumerId, requestTopic } = {}) => {
+const workerStatus = (/** @type {ReturnType<typeof watchAgentsPresence>} */ roster, /** @type {string} */ device, /** @type {{ consumerId?: string, requestTopic?: string }} */ { consumerId, requestTopic } = {}) => {
   const agent = roster.snapshot()[device];
   const worker = agent?.consumers?.find(c => (consumerId === undefined || c.consumerId === consumerId) && (requestTopic === undefined || c.topics.includes(requestTopic)));
   if (!worker) return 'unknown';
@@ -26,37 +40,44 @@ const workerStatus = (roster, device, /** @type {{ consumerId?: string, requestT
  * control outside the session (a network being connected or cut, devices leaving); they are not session APIs.
  */
 function createMockSignalPair() {
+  /** @typedef {ReturnType<Signals['subscribe']> extends AsyncIterable<infer F> ? F : never} Frame */
+  /** @type {{ topics: readonly string[], signal?: AbortSignal, push: (frame: Frame) => void }[]} */
   const subscribers = [];
   // The log service's relay: every signal of the last two minutes, replayed to a new subscriber
+  /** @type {Frame[]} */
   const ring = [];
   const RING_MS = 120_000;
+  /** @type {Map<string, { peers: string[], connectionRevision: number, listeners: Set<(status: object) => void> }>} */
   const state = new Map();
   const net = presenceNetwork();
 
-  const deliver = frame => {
+  const deliver = (/** @type {Frame} */ frame) => {
     ring.push(frame);
     for (const sub of [...subscribers]) {
       if (sub.topics.includes(frame.topic) && !sub.signal?.aborted) sub.push(frame);
     }
   };
 
-  const makeSession = (deviceId, peerId) => {
+  const makeSession = (/** @type {string} */ deviceId, /** @type {string} */ peerId) => {
     const controller = new AbortController();
     const listeners = new Set();
     state.set(deviceId, { peers: [peerId], connectionRevision: 1, listeners });
-    const status = () => { const current = state.get(deviceId); return { canAuthor: true, phase: 'ready', database: 'ready', pendingOperations: 0,
+    const status = () => { const current = present(state.get(deviceId)); return { canAuthor: true, phase: 'ready', database: 'ready', pendingOperations: 0,
       materializationError: null, connectedPeers: current.peers.length, connectionRevision: current.connectionRevision }; };
-    // Page-log signals: `{ topic, payload, authorId, sentAtMs }`, relayed to every subscriber of the topic
+    // Page-log signals: `{ topic, payload, authorId, sentAtMs, … }`, relayed to every subscriber of the topic
+    /** @type {Pick<Signals, 'send' | 'subscribe'>} */
     const signals = {
       async send(topic, payload) {
-        const frame = { topic, payload, authorId: deviceId, sentAtMs: Date.now() };
+        const frame = /** @type {Frame} */ ({ topic, payload, authorId: deviceId, session: peerId, sentAtMs: Date.now(), via: 'relay' });
         deliver(frame);
-        return frame;
+        return { seq: ring.length };
       },
       subscribe({ topics, signal }) {
+        /** @type {Frame[]} */
         const queue = [];
+        /** @type {(() => void) | null} */
         let wake = null;
-        const sub = { topics, signal, push(frame) { queue.push(frame); wake?.(); wake = null; } };
+        const sub = { topics, signal, push(/** @type {Frame} */ frame) { queue.push(frame); wake?.(); wake = null; } };
         for (const existing of ring) {
           if (topics.includes(existing.topic) && existing.sentAtMs >= Date.now() - RING_MS) sub.push(existing);
         }
@@ -66,9 +87,9 @@ function createMockSignalPair() {
           async *[Symbol.asyncIterator]() {
             try {
               while (!signal?.aborted) {
-                while (queue.length) yield queue.shift();
+                while (queue.length) yield present(queue.shift());
                 if (signal?.aborted) break;
-                await new Promise(resolve => { wake = resolve; });
+                await new Promise(resolve => { wake = () => resolve(undefined); });
               }
             } finally {
               const idx = subscribers.indexOf(sub);
@@ -82,13 +103,13 @@ function createMockSignalPair() {
     return { identity: { publicKey: deviceId }, signal: controller.signal, close: () => controller.abort(), signals,
       presence: net.presence(deviceId),
       get status() { return status(); },
-      onStatus(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+      onStatus(/** @type {(status: object) => void} */ fn) { listeners.add(fn); return () => { listeners.delete(fn); }; } };
   };
-  const publish = deviceId => { const current = state.get(deviceId);
+  const publish = (/** @type {string} */ deviceId) => { const current = present(state.get(deviceId));
     for (const fn of [...current.listeners]) fn({ canAuthor: true, phase: 'ready', database: 'ready', pendingOperations: 0, materializationError: null,
       connectedPeers: current.peers.length, connectionRevision: current.connectionRevision }); };
-  const link = deviceId => ({
-    setPeers(next) { const current = state.get(deviceId); current.peers = next; current.connectionRevision++; publish(deviceId); },
+  const link = (/** @type {string} */ deviceId) => ({
+    setPeers(/** @type {string[]} */ next) { const current = present(state.get(deviceId)); current.peers = next; current.connectionRevision++; publish(deviceId); },
     /** An unrelated status change (for example pending operations): the same links and revision. */
     notify() { publish(deviceId); },
   });
@@ -105,22 +126,24 @@ function createMockSignalPair() {
 test('offline runtime errors remain eligible for telemetry flush on reconnect', async t => {
   const { native, browser, link } = createMockSignalPair();
   link.browser.setPeers([]);
-  const listeners = new Set(), buffered = [];
-  const runtime = { errors: { list: () => buffered, on: fn => { listeners.add(fn); return () => listeners.delete(fn); } } };
+  const listeners = /** @type {Set<(entry: ErrorEntry) => void>} */ (new Set()), buffered = /** @type {ErrorEntry[]} */ ([]);
+  const runtime = partialRuntime({ errors: { list: () => buffered, on: fn => { listeners.add(fn); return () => listeners.delete(fn); } } });
   const collector = collectDevTelemetry(native);
   const telemetry = mountDevTelemetry({ session: browser, runtime, captureConsoleError: false });
   t.after(() => { telemetry.close(); collector.close(); native.close(); browser.close(); });
-  const error = { id: 'offline-error', message: 'Lost connection' };
+  const error = /** @type {ErrorEntry} */ ({ id: 'offline-error', message: 'Lost connection' }); // partial: no time or kind
   buffered.push(error);
   for (const fn of listeners) fn(error);
   await Promise.resolve();
   link.browser.setPeers([native.identity.publicKey]);
-  await waitUntil(() => collector.entries().some(item => item.payload?.entry?.id === error.id));
+  await waitUntil(() => collector.entries().some(item => payloadOf(item).entry?.id === error.id));
 });
 
 test('streaming preview truncation respects encoded frame bytes for Unicode and escaped text', async () => {
+  /** @type {{ text: string }[]} */
   const sent = [];
-  const session = { signals: { async send(_topic, payload) { sent.push(payload); } } };
+  const session = /** @type {import('../../docs/tutorial/shared/helpers/agent-requests.mjs').AgentPresenceSession} */ (fake(
+    { signals: { async send(/** @type {string} */ _topic, /** @type {unknown} */ payload) { sent.push(/** @type {{ text: string }} */ (payload)); return { seq: sent.length }; } } })); // partial fake: streaming only sends
   for (const text of ['😀'.repeat(8000), '"\\'.repeat(8000)]) {
     await streamAgentReply(session, { messageAuthor: 'a'.repeat(3904), messageOperationId: 'id', handle: 'atlas', text });
     const payload = sent.at(-1);
@@ -130,7 +153,7 @@ test('streaming preview truncation respects encoded frame bytes for Unicode and 
   }
 });
 
-const waitUntil = async (fn, timeoutMs = 1500) => {
+const waitUntil = async (/** @type {() => unknown} */ fn, timeoutMs = 1500) => {
   const start = Date.now();
   while (!fn()) {
     if (Date.now() - start > timeoutMs) throw Error('Timed out waiting for condition');
@@ -140,28 +163,28 @@ const waitUntil = async (fn, timeoutMs = 1500) => {
 
 test('mountDevTelemetry streams buffered and live runtime errors to collectDevTelemetry without durable writes', async t => {
   const { native, browser } = createMockSignalPair();
-  const listeners = new Set();
-  const buffered = [{ id: 'boot-1', at: 1000, kind: 'error', message: 'Boot failed' }];
-  const runtime = {
+  const listeners = /** @type {Set<(entry: ErrorEntry) => void>} */ (new Set());
+  const buffered = /** @type {ErrorEntry[]} */ ([{ id: 'boot-1', at: 1000, kind: 'error', message: 'Boot failed' }]);
+  const runtime = partialRuntime({
     identity: { page: 'dash', version: 3, publication: 'pub-3', documentPath: 'index.html' },
     errors: {
       list: () => buffered.slice(),
       on: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     },
-  };
+  });
 
   const collector = collectDevTelemetry(native);
   const telemetry = mountDevTelemetry({ session: browser, runtime, captureConsoleError: false });
   t.after(() => { telemetry.close(); collector.close(); native.close(); browser.close(); });
 
-  await waitUntil(() => collector.entries().some(e => e.payload?.kind === 'error' && e.payload.entry?.id === 'boot-1'));
+  await waitUntil(() => collector.entries().some(e => payloadOf(e).kind === 'error' && payloadOf(e).entry?.id === 'boot-1'));
   await waitUntil(() => Boolean(collector.health()[browserKey]));
 
   // Emit a live error after mount.
-  const liveErr = { id: 'live-2', at: 2000, kind: 'report', message: 'Chart error' };
+  const liveErr = /** @type {ErrorEntry} */ ({ id: 'live-2', at: 2000, kind: 'report', message: 'Chart error' });
   buffered.push(liveErr);
   for (const fn of listeners) fn(liveErr);
-  await waitUntil(() => collector.entries().some(e => e.payload?.entry?.id === 'live-2'));
+  await waitUntil(() => collector.entries().some(e => payloadOf(e).entry?.id === 'live-2'));
 });
 
 test('agent presence and streaming previews work with zero durable journal records', async t => {
@@ -192,11 +215,11 @@ test('untrusted console text is redacted and bounded before it leaves the page, 
   const stub = (...args) => { seen.push(args); };
   console.error = stub;
   const collector = collectDevTelemetry(native);
-  const telemetry = mountDevTelemetry({ session: browser, runtime: { errors: { list: () => [], on: () => () => {} } }, captureConsoleError: true });
+  const telemetry = mountDevTelemetry({ session: browser, runtime: partialRuntime({ errors: { list: () => [], on: () => () => false } }), captureConsoleError: true });
   t.after(() => { telemetry.close(); collector.close(); native.close(); browser.close(); console.error = original; });
   console.error('GET https://app.example/x?token=SECRET123&ok=1 failed', 'Authorization: Bearer abc.DEF-123', 'y'.repeat(2000));
-  await waitUntil(() => collector.entries().some(item => item.payload?.kind === 'console_error'));
-  const message = collector.entries().find(item => item.payload?.kind === 'console_error').payload.message;
+  await waitUntil(() => collector.entries().some(item => payloadOf(item).kind === 'console_error'));
+  const message = present(payloadOf(present(collector.entries().find(item => payloadOf(item).kind === 'console_error'))).message);
   assert.match(message, /token=\[redacted\]&ok=1/); assert.match(message, /Bearer \[redacted\]/);
   assert(!message.includes('SECRET123') && !message.includes('abc.DEF-123'));
   assert(message.length <= 600, 'the telemetry message is bounded');
@@ -207,20 +230,20 @@ test('untrusted console text is redacted and bounded before it leaves the page, 
 
 test('telemetry stays within its per-minute budget and reports health only when the link actually changes', async t => {
   const { native, browser, link } = createMockSignalPair();
-  const listeners = new Set(), buffered = [];
-  const runtime = { errors: { list: () => buffered, on: fn => { listeners.add(fn); return () => listeners.delete(fn); } } };
+  const listeners = /** @type {Set<(entry: ErrorEntry) => void>} */ (new Set()), buffered = /** @type {ErrorEntry[]} */ ([]);
+  const runtime = partialRuntime({ errors: { list: () => buffered, on: fn => { listeners.add(fn); return () => listeners.delete(fn); } } });
   const collector = collectDevTelemetry(native);
   const telemetry = mountDevTelemetry({ session: browser, runtime, captureConsoleError: false, maxPerMinute: 3 });
   t.after(() => { telemetry.close(); collector.close(); native.close(); browser.close(); });
-  await waitUntil(() => collector.entries().some(item => item.payload?.kind === 'health'));
-  for (let index = 0; index < 10; index++) { const entry = { id: 'burst-' + index, message: 'x' }; buffered.push(entry); for (const fn of listeners) fn(entry); }
+  await waitUntil(() => collector.entries().some(item => payloadOf(item).kind === 'health'));
+  for (let index = 0; index < 10; index++) { const entry = /** @type {ErrorEntry} */ ({ id: 'burst-' + index, message: 'x' }); buffered.push(entry); for (const fn of listeners) fn(entry); }
   await new Promise(resolve => setTimeout(resolve, 40));
   assert(collector.entries().length <= 3, 'the minute budget bounds what leaves the page');
   // A status notification with no new peers or connection revision is not a link change.
-  const before = collector.entries().filter(item => item.payload?.kind === 'health').length;
+  const before = collector.entries().filter(item => payloadOf(item).kind === 'health').length;
   link.browser.setPeers([native.identity.publicKey]);
   await new Promise(resolve => setTimeout(resolve, 40));
-  assert(collector.entries().filter(item => item.payload?.kind === 'health').length <= before + 1);
+  assert(collector.entries().filter(item => payloadOf(item).kind === 'health').length <= before + 1);
 });
 
 test('an agent is offline once its device leaves or its presence lapses, and nothing is sent to keep it alive', async t => {
@@ -296,14 +319,15 @@ test('an already stopped worker never publishes', async () => {
   await presence.done;
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(net.entry(native.identity.publicKey), undefined);
-  assert.throws(() => presence.setState('not-a-state'), /AGENT_PRESENCE_STATE_INVALID/);
+  assert.throws(() => presence.setState(/** @type {any} any: deliberately invalid, an unknown state */ ('not-a-state')), /AGENT_PRESENCE_STATE_INVALID/);
   native.close();
 });
 
 test('a card that would not fit the device\'s 1 KiB presence is refused up front', () => {
   const { native } = createMockSignalPair();
   assert.throws(() => announceAgentPresence(native, { bio: 'b'.repeat(160), capabilities: Array.from({ length: 16 }, (_, i) => `capability-${i}-${'x'.repeat(40)}`) }), /AGENT_PRESENCE_TOO_LARGE/);
-  assert.throws(() => announceAgentPresence({ identity: { publicKey: 'x' } }), /AGENT_PRESENCE_SESSION_REQUIRED/);
+  // Deliberately invalid: a session with no presence
+  assert.throws(() => announceAgentPresence(/** @type {any} any: deliberately invalid, not a session */ ({ identity: { publicKey: 'x' } })), /AGENT_PRESENCE_SESSION_REQUIRED/);
   native.close();
 });
 

@@ -6,11 +6,13 @@
 // methods read its private fields (`sync()` reads `#syncing`), which a Proxy receiver does not have.
 
 /**
- * @param {{ submit(request: any, ...rest: any[]): Promise<any>, readView?(): Promise<any> }} app
+ * @template {{ submit(request: import('@chronolog/wasm-os/shapes').OsSubmission, ...rest: unknown[]): Promise<unknown>, readView?(): Promise<Pick<import('@chronolog/peer-session').LogReadView, 'topics' | 'topicLastOpId' | 'release'>> }} App
+ * @param {App} app
  * @param {string} desktopDomain
+ * @returns {App}
  */
 export function vfsGuardedApp(app, desktopDomain) {
-  const guardedSubmit = async (request, ...rest) => {
+  const guardedSubmit = async (/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ request, /** @type {unknown[]} */ ...rest) => {
     if (request && !request.assumes && request.domain === desktopDomain && typeof app.readView === 'function') {
       const view = await app.readView().catch(() => null);
       try {

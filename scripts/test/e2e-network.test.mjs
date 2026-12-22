@@ -12,7 +12,7 @@ test('local Worker port is explicit, consistent and rejects invalid values', () 
   for (const [port, expected] of [[undefined, 8790], ['18891', 18891], ['0', null], ['65536', null], ['not-a-port', null]]) {
     const env = { ...process.env };
     if (port === undefined) delete env.TENDRILLER_E2E_PORT;
-    else env.TENDRILLER_E2E_PORT = /** @type {any} */ (port);
+    else env.TENDRILLER_E2E_PORT = /** @type {any} any: deliberately invalid, a port that is not a string */ (port);
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', `import {LOCAL_WORKER_PORT, LOCAL_WORKER_SERVICE} from ${JSON.stringify(moduleUrl)}; console.log(JSON.stringify({port:LOCAL_WORKER_PORT,service:LOCAL_WORKER_SERVICE}));`], { env, encoding: 'utf8' });
     if (expected === null) {
       assert.notEqual(result.status, 0);

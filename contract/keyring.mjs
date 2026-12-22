@@ -16,15 +16,21 @@
 // - `recovery`: a Home recovery code;
 // - `home`: a Personal Home's link to a page (its secret kept in Home's access group).
 import { deriveLogPrincipal } from '@chronolog/peer-session/log-service';
+/** @typedef {'account' | 'page' | 'recovery' | 'home'} KeyringScope */
+
+/** @param {Uint8Array} bytes */
 const bytesToHex = bytes => { let out = ''; for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0'); return out; };
+/** @param {string} hex */
 const hexToBytes = hex => { const out = new Uint8Array(hex.length / 2); for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16); return out; };
 
 export const KEYRING_SUBJECT = 'keyring';
+/** @type {readonly KeyringScope[]} */
 const KEYRING_SCOPES = Object.freeze(['account', 'page', 'recovery', 'home']);
 export const KEYRING_LABEL = 'Passkey unlock';
 /** The HKDF `info` every keyring derives under, salted with its log id. */
 export const KEYRING_INFO = 'tendriller/keyring/v1';
 const HEX32 = /^[0-9a-f]{64}$/u;
+/** @param {string} code @param {string} [message] */
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
 
 /**
@@ -32,6 +38,7 @@ const failure = (code, message = code) => Object.assign(new Error(message), { co
  * `deriveLogPrincipal(secret, 'tendriller/keyring/v1', { salt: logId })`. The same secret on
  * another log yields unrelated keys. The caller zeroes `secret` and wipes the identity's
  * `signingSeed` and `wrapSecretKey` after use.
+ * @param {Uint8Array} secret @param {string} logId
  */
 export function keyringIdentity(secret, logId) {
   if (!(secret instanceof Uint8Array) || secret.byteLength < 32) throw failure('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
@@ -39,8 +46,12 @@ export function keyringIdentity(secret, logId) {
   return deriveLogPrincipal(secret, KEYRING_INFO, { salt: hexToBytes(logId) });
 }
 
+/**
+ * A scope name (`account` by default); throws `KEYRING_SCOPE_INVALID` for any other.
+ * @param {unknown} [value]
+ */
 export function keyringScope(value) {
-  const scope = value ?? 'account';
+  const scope = /** @type {KeyringScope} */ (value ?? 'account');
   if (!KEYRING_SCOPES.includes(scope)) throw failure('KEYRING_SCOPE_INVALID', `Choose a passkey scope: ${KEYRING_SCOPES.join(' or ')}.`);
   return scope;
 }
@@ -49,6 +60,7 @@ export function keyringScope(value) {
  * A Home recovery enrollment's id: SHA-256 of the recovery keyring's public key. The page log
  * names the keyring (a member `keyring:recovery`); account and passkey copies of its secret are
  * kept under this id, so a new recovery code (a new keyring) leaves the old copies unusable.
+ * @param {string} publicKeyHex
  */
 export async function recoveryEnrollmentId(publicKeyHex) {
   if (typeof publicKeyHex !== 'string' || !/^[0-9a-f]+$/u.test(publicKeyHex) || publicKeyHex.length % 2) throw failure('KEYRING_PUBLIC_KEY_INVALID');

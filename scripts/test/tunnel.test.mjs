@@ -17,6 +17,7 @@ import {
   serveLocalTunnel,
   watchTunnels,
 } from '../../session/tunnel.mjs';
+import { fake } from './helpers/fake.mjs';
 
 async function until(predicate, message) {
   const deadline = Date.now() + 3000;
@@ -48,7 +49,7 @@ function createInMemorySignalBus(members) {
             }
           });
         },
-        subscribe(/** @type {any} */ { topics, signal } = {}) {
+        subscribe(/** @type {{ topics: readonly string[], signal?: AbortSignal }} */ { topics, signal }) {
           const queue = [];
           const wakes = [];
           const entry = {
@@ -115,7 +116,7 @@ class MockWebSocket extends EventTarget {
   close(code = 1000, reason = '') {
     if (this.readyState === 3) return;
     this.readyState = 3;
-    const /** @type {any} */ ev = new Event('close');
+    const ev = Object.assign(new Event('close'), { code: 1000, reason: '' });
     ev.code = code;
     ev.reason = reason;
     this.dispatchEvent(ev);
@@ -133,7 +134,7 @@ test('assertLoopbackTarget and sanitizeTunnelPath enforce strict loopback-only a
     assert.throws(() => assertLoopbackTarget({ host: badHost, port: 80 }), { code: 'TUNNEL_TARGET_NOT_LOOPBACK' });
   }
   for (const badPort of [0, -1, 65536, 3.14, 'abc', undefined]) {
-    assert.throws(() => assertLoopbackTarget({ host: '127.0.0.1', port: /** @type {any} */ (badPort) }), { code: 'TUNNEL_PORT_INVALID' });
+    assert.throws(() => assertLoopbackTarget({ host: '127.0.0.1', port: fake(badPort) }), { code: 'TUNNEL_PORT_INVALID' });
   }
   assert.equal(sanitizeTunnelPath('/api/v1?x=1'), '/api/v1?x=1');
   for (const badPath of ['//evil.com/x', 'http://evil.com/', '/a\r\nX-Injected: 1', '/a\0b']) {
@@ -211,7 +212,7 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
     handle: 'claude-ui',
     announceIntervalMs: 60_000,
     announceTtlMs: 300,
-    WebSocketImpl: /** @type {any} */ (MockWebSocket),
+    WebSocketImpl: /** @type {typeof WebSocket} a stand-in with the members the tunnel uses */ (MockWebSocket),
   });
   t.after(() => tunnel.close());
 
@@ -328,7 +329,7 @@ test('serveLocalTunnel authorHeader names the authenticated requester to the loc
     port: httpServer.address().port,
     authorHeader: 'x-tendril-author',
     announceIntervalMs: 60_000,
-    WebSocketImpl: /** @type {any} */ (RecordingWebSocket),
+    WebSocketImpl: /** @type {typeof WebSocket} a stand-in with the members the tunnel uses */ (RecordingWebSocket),
   });
   t.after(() => tunnel.close());
 

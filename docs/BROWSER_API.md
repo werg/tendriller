@@ -410,7 +410,7 @@ The page's Worker session (`openLogPage` under `servePageWorker`) owns its conne
 
 ## Materialized views and operation state
 
-Use the [application contract](APPLICATION_BACKENDS.md) or the session directly. Capture coherent read views and release them. Keep stored, materialized, retained and finalized progress distinct, and show excluded operations explicitly. A late earlier operation can revise outcomes, so rederive from a fresh snapshot on `changes()`. Let the user decide whether to submit new work with current arguments and guards. Never retimestamp the original.
+Use the [application contract](APPLICATION_BACKENDS.md) or the session directly. Capture coherent read views and release them. Keep stored, materialized and finalized progress distinct, and show excluded operations explicitly. A late earlier operation can revise outcomes, so rederive from a fresh snapshot on `changes()`. Let the user decide whether to submit new work with current arguments and guards. Never retimestamp the original.
 
 ## Sensors and voice
 

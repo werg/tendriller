@@ -6,7 +6,7 @@ import { createSourceRepo } from '../../contract/source.mjs';
 test('upstream() reads the remote a committed tendril.json names', async () => {
   const store = new Map();
   let committed = null;
-  /** @type {any} */
+  
   const session = {
     identity: { publicKey: 'test-pk' },
     content: { get: async ref => store.get(typeof ref === 'string' ? ref : ref.hash) ?? null },

@@ -6,18 +6,21 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   collectWaitMessages, detectHost, harnessHook, harnessHooksConfig, installSessionHooks,
-  messageInstructions, readSessionRecord, sessionIdFrom,
+  messageInstructions, readSessionRecord, sessionIdFrom, tellPeople,
 } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
 import { clearDefaultWorkspace, findSessionWorkspace, readDefaultWorkspace, writeDefaultWorkspace } from '../lib/workspace.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 import { copyStarterTemplates } from './support/starter-templates.mjs';
+import { carrying } from '../../../scripts/test/helpers/present.mjs';
 
-/** A workspace with the starter's templates, removed when the test `t` ends. */
+/** A workspace with the starter's templates, removed when the test `t` ends.
+ * @returns {Promise<import('../lib/workspace.mjs').Workspace>} a partial fake: its folders and the agent's handle */
 async function workspace(t) {
   const root = tempDir(t, 'companion-');
   await copyStarterTemplates(join(root, 'templates'));
-  return { root, paths: { secret: join(root, '.tendriller'), agent: join(root, '.tendriller', 'agent'), owner: join(root, '.tendriller', 'agent', 'owner') }, config: { agent: { handle: 'helper' } } };
+  return fake({ root, paths: { secret: join(root, '.tendriller'), agent: join(root, '.tendriller', 'agent'), owner: join(root, '.tendriller', 'agent', 'owner') }, config: { agent: { handle: 'helper' } } });
 }
 
 test('the session id comes from --agent-session, then harness variables (Claude, Codex, Antigravity), then TENDRIL_SESSION', () => {
@@ -36,9 +39,20 @@ test('the session id comes from --agent-session, then harness variables (Claude,
   assert.equal(detectHost({}), 'agent');
 });
 
+test('an ask notifies the page of a session ref, which names only the slug', async t => {
+  const calls = [];
+  /** @type {import('../lib/workspace.mjs').Workspace} */
+  const ws = fake({ ...await workspace(t), page: async ref => ({ id: 'id-of-' + ref }),
+    client: async () => ({ page: id => ({ request: async (path, options) => { calls.push([id, path, options.method]); return { notified: 2 }; } }) }) });
+  assert.deepEqual(await tellPeople(ws, { slug: 'notes' }), { notified: 2 });
+  assert.deepEqual(calls, [['id-of-notes', '/attention', 'POST']]);
+  assert.deepEqual(await tellPeople({ ...ws, page: async () => { throw Error('gone'); } }, { slug: 'notes' }), { notified: 0 });
+});
+
 test('a receiver can recover pending requests after waiter output is lost', async t => {
   const ws = await workspace(t);
-  const messages = [{ author: 'alice', operationId: 'message-1' }, { author: 'bob', operationId: 'message-1' }];
+  /** @type {import('../lib/companion.mjs').PageMessage[]} only the ids matter here */
+  const messages = fake([{ author: 'alice', operationId: 'message-1' }, { author: 'bob', operationId: 'message-1' }]);
   const id = 'session-proof';
   assert.deepEqual(await collectWaitMessages(ws, id, messages.slice(0, 1)), messages.slice(0, 1));
   assert.deepEqual(await collectWaitMessages(ws, id, messages, { replayPending: true }), messages);
@@ -123,7 +137,7 @@ test('Codex and Antigravity hooks format startup context natively and release le
 
 test('hooks-config generates local and portable configs for Claude, Codex, Antigravity, and all', async t => {
   const ws = await workspace(t);
-  const config = /** @type {any} */ (harnessHooksConfig(ws, { harness: 'claude', cli: '/opt/tendril.mjs', eager: true }));
+  const config = carrying(harnessHooksConfig(ws, { harness: 'claude', cli: '/opt/tendril.mjs', eager: true }), 'hooks', 'env');
   assert.deepEqual(Object.keys(config.hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'SessionEnd']);
   assert.equal(config.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
   assert.match(config.hooks.SessionStart[0].hooks[0].command, /^node "\/opt\/tendril\.mjs" --workspace ".+" session hook session-start --eager$/);
@@ -132,7 +146,7 @@ test('hooks-config generates local and portable configs for Claude, Codex, Antig
   assert.equal(config.env.TENDRIL_WORKSPACE, ws.root);
   assert.throws(() => harnessHooksConfig(ws, { harness: 'claude' }), { code: 'tendril_cli_missing' });
 
-  const allPortable = /** @type {any} */ (harnessHooksConfig(ws, { harness: 'all', portable: true }));
+  const allPortable = carrying(harnessHooksConfig(ws, { harness: 'all', portable: true }), 'claude', 'codex', 'antigravity');
   assert.equal(allPortable.claude.file, '.claude/settings.json');
   assert.equal(allPortable.codex.file, '.codex/hooks.json');
   assert.equal(allPortable.antigravity.file, '.agents/hooks.json');

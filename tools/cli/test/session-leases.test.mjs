@@ -8,14 +8,16 @@ import {
   acquireLease, ensureAgentRunning, inheritedNodeFlags, isAgentSocketReachable, readDaemonState, releaseLease, resolveTendrilSpawn, spawnLockPath, sweepLeases, takeOverOnDemandAgent, touchLease, writeDaemonState,
 } from '../lib/session-leases.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
-/** A workspace the test `t` removes when it ends. */
+/** A workspace the test `t` removes when it ends.
+ * @returns {Promise<import('../lib/workspace.mjs').Workspace>} a partial fake: what the agent program and leases read */
 async function fakeWorkspace(t) {
   const root = tempDir(t, 'leases-');
   const secret = join(root, '.tendriller');
   const agent = join(secret, 'agent');
   const owner = join(agent, 'owner');
-  return {
+  return fake({
     root,
     config: { agent: { id: 'ag_test1234', handle: 'tester', bio: '' }, service: 'https://service.test' },
     paths: { root, secret, agent, owner, attach: join(agent, 'attach.json'), broadcasts: join(agent, 'broadcasts.json'), pages: join(secret, 'pages') },
@@ -27,7 +29,7 @@ async function fakeWorkspace(t) {
     },
     async attachBinding() { return { id: 'local-terminal', token: 'tok' }; },
     async pages() { return []; },
-  };
+  });
 }
 
 test('a missing daemon executable rejects startup and releases the spawn lock', async t => {
@@ -42,9 +44,9 @@ test('a running agent program is found where it listens: a socket moved off a lo
   const deep = join(ws.root, 'w'.repeat(60), 'x'.repeat(40));
   Object.assign(ws, { root: deep }, { paths: { ...ws.paths, owner: join(deep, '.tendriller', 'agent', 'owner'), agent: join(deep, '.tendriller', 'agent') } });
   await mkdir(ws.paths.owner, { recursive: true, mode: 0o700 });
-  for (const preferredTransport of ['auto', 'loopback-tcp']) {
+  for (const preferredTransport of /** @type {const} */ (['auto', 'loopback-tcp'])) {
     assert.equal(await isAgentSocketReachable(ws), false, 'nothing listens yet');
-    const ipc = await listenLocalIpc(ws.paths.owner, socket => socket.destroy(), { preferredTransport: /** @type {any} */ (preferredTransport), fence: { held: true } });
+    const ipc = await listenLocalIpc(ws.paths.owner, socket => socket.destroy(), { preferredTransport: preferredTransport, fence: { held: true } });
     try {
       assert.equal(ipc.descriptor.transport, preferredTransport === 'auto' ? 'unix-socket' : 'loopback-tcp');
       if (preferredTransport === 'auto') assert.notEqual(ipc.descriptor.address, join(ws.paths.owner, 'owner.sock'));
@@ -100,7 +102,7 @@ test('runAgent --on-demand stays alive across concurrent sessions, cancels count
     onDemand: true,
     idleGraceMs: 300,
     leaseSweepMs: 100,
-    openOwnerSupervisor: async () => supervisor,
+    openOwnerSupervisor: async () => fake(supervisor),
     report: value => events.push(value),
   });
 

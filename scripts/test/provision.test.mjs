@@ -8,7 +8,7 @@ import { assetRouting, observability } from '../deployment-defaults.mjs';
 const current = { name:'tendriller-staging', vars:{PUBLIC_BASE:'https://staging.tendriller.dev',PAGE_BASE_DOMAIN:'tendriller.dev'},
   d1_databases:[{database_name:'tendriller-staging-accounts'}],r2_buckets:[{bucket_name:'tendriller-staging-files'}] };
 const environment = {STAGING_PUBLIC_BASE:'https://candidate.tendriller.dev',STAGING_PAGE_HOST_SUFFIX:'--p-aaaaaaaaaaaa'};
-const fresh = () => deploymentPlan('staging',/** @type {any} */ ({name:'tendriller-candidate',fresh:true}),environment,current);
+const fresh = () => deploymentPlan('staging',({name:'tendriller-candidate',fresh:true}),environment,current);
 
 test('public fixture and deployed Workers use the same traffic binding definitions', () => {
   const config = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8')).ratelimits;
@@ -44,12 +44,12 @@ test('fresh deployment uses distinct Worker, storage, service and page identitie
 });
 
 test('provisioning rejects suffixes the runtime cannot route', () => {
-  assert.throws(()=>deploymentPlan('staging',/** @type {any} */ ({name:'tendriller-candidate',fresh:true}),
+  assert.throws(()=>deploymentPlan('staging',({name:'tendriller-candidate',fresh:true}),
     {...environment,STAGING_PAGE_HOST_SUFFIX:'--candidate'},current),/twelve lowercase hexadecimal/);
 });
 
 test('a production candidate gets an explicit route in the service zone behind its wildcard', () => {
-  const plan = deploymentPlan('production', /** @type {any} */ ({ name: 'tendriller-candidate', fresh: true }), {
+  const plan = deploymentPlan('production', ({ name: 'tendriller-candidate', fresh: true }), {
     PRODUCTION_PUBLIC_BASE: 'https://candidate.tendriller.dev',
     PRODUCTION_PAGE_HOST_SUFFIX: '--p-aaaaaaaaaaaa',
   });
@@ -62,10 +62,10 @@ test('a production candidate gets an explicit route in the service zone behind i
 
 test('fresh provisioning refuses configured resources and either reused origin', () => {
   assert.throws(()=>deploymentPlan('staging',{fresh:true},environment,current),/new explicit/);
-  assert.throws(()=>deploymentPlan('staging',/** @type {any} */ ({name:current.name,fresh:true}),environment,current),/new explicit/);
-  assert.throws(()=>deploymentPlan('staging',/** @type {any} */ ({name:'tendriller-candidate',fresh:true}),{},current),/separate service and page origins/);
-  assert.throws(()=>deploymentPlan('staging',/** @type {any} */ ({name:'tendriller-candidate',fresh:true}),{STAGING_PUBLIC_BASE:environment.STAGING_PUBLIC_BASE},current),/separate service and page origins/);
-  assert.throws(()=>deploymentPlan('staging',/** @type {any} */ ({name:'tendriller-candidate',fresh:true}),environment,{...current,r2_buckets:[{bucket_name:'tendriller-candidate-files'}]}),/reuse configured storage/);
+  assert.throws(()=>deploymentPlan('staging',({name:current.name,fresh:true}),environment,current),/new explicit/);
+  assert.throws(()=>deploymentPlan('staging',({name:'tendriller-candidate',fresh:true}),{},current),/separate service and page origins/);
+  assert.throws(()=>deploymentPlan('staging',({name:'tendriller-candidate',fresh:true}),{STAGING_PUBLIC_BASE:environment.STAGING_PUBLIC_BASE},current),/separate service and page origins/);
+  assert.throws(()=>deploymentPlan('staging',({name:'tendriller-candidate',fresh:true}),environment,{...current,r2_buckets:[{bucket_name:'tendriller-candidate-files'}]}),/reuse configured storage/);
 });
 
 for(const existing of ['database','bucket','worker']) test(`fresh preflight rejects an existing ${existing} before any mutation`,()=>{

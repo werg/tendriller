@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { actionCommand, teamCommand } from '../lib/home.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 test('only team reads require Home and mutations use unified /api/agent/actions', async () => {
   const requests = [];
@@ -14,12 +15,13 @@ test('only team reads require Home and mutations use unified /api/agent/actions'
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
-    const workspace = {
+    /** @type {import('../lib/workspace.mjs').Workspace} */
+    const workspace = fake({
       config: { service: `http://127.0.0.1:${server.address().port}`, pages: {} },
       pages: async () => [],
       credential: async () => ({ token: 'test-retained-credential' }),
       client: async () => ({ home: { get: async () => ({ home: { account: { id: 'home-id' } } }) } }),
-    };
+    });
     await teamCommand(workspace, ['list'], {});
     workspace.client = async () => {
       throw Error('must not open Home');
@@ -69,15 +71,15 @@ test('only team reads require Home and mutations use unified /api/agent/actions'
 });
 
 test('team and action commands validate arguments before resolving credentials or doing network work', async () => {
-  for (const [args, flags] of [
+  for (const [args, flags] of /** @type {[string[], import('../lib/args.mjs').Flags][]} */ ([
     [['list', 'extra'], {}],
     [['create', 'research', 'extra'], {}],
     [['unknown'], {}],
     [['invite', 'research'], { role: 'admn' }],
     [['mount', 'research', 'notes', 'page'], { kind: 'unknown' }],
-  ]) {
-    await assert.rejects(teamCommand({}, args, flags), { code: 'invalid_arguments' });
+  ])) {
+    await assert.rejects(teamCommand(fake({}), args, flags), { code: 'invalid_arguments' });
   }
-  await assert.rejects(actionCommand({}, ['bogus'], {}), { code: 'invalid_arguments' });
-  await assert.rejects(actionCommand({}, ['run', 'page.delete'], { input: 'not-json' }), { code: 'invalid_arguments' });
+  await assert.rejects(actionCommand(fake({}), ['bogus'], {}), { code: 'invalid_arguments' });
+  await assert.rejects(actionCommand(fake({}), ['run', 'page.delete'], { input: 'not-json' }), { code: 'invalid_arguments' });
 });

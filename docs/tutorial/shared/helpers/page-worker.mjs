@@ -33,32 +33,74 @@ import { demandExtensions } from './demand-worker.mjs';
 import { savesData } from './demand.mjs';
 import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.mjs';
 
+/** @typedef {import('./boot-fetch.mjs').PageConfiguration} PageConfiguration */
+
 // A Worker the page runtime started from the document (runtime/src/prestart.ts) gets the WASM
 // compiled there, from the document's preloaded responses: first `wasm-plan` (the URLs it will
 // send), then one `wasm` message per URL with its module (null when the document failed).
 const PRESTART_NAME = 'tendriller-prestart', PRESTART_PROTOCOL = 'tendriller/prestart';
 /** How often an open copy that follows its parent takes the parent's later commands. */
 const FOLLOW_INTERVAL_MS = 60_000;
+
+/** @typedef {import('@tendriller/core/log-page').OpenLogPageOptions} OpenLogPageOptions */
+/** @typedef {import('@tendriller/core/log-page').OpenedLogPage} OpenedLogPage */
+/** @typedef {OpenedLogPage['app']} App */
+/** @typedef {NonNullable<Parameters<typeof pageOwnerExtensions>[1]>} PageOwnerOptions */
+/** @typedef {'read' | 'write' | 'admin'} Access what an attached tab needs to call a method */
+/** @typedef {(...args: never[]) => unknown} Method */
+/**
+ * Owner methods a page adds: what `servePageWorker`'s `extensions`, `localSandbox` and a
+ * `worker-extensions.mjs` module answer.
+ * @typedef {object} PageWorkerExtension
+ * @property {Record<string, Method>} [methods]
+ * @property {Record<string, Access>} [access]
+ * @property {(domain?: string | null, topic?: string) => Promise<unknown>} [exportTopicToApp]
+ * @property {() => unknown} [close]
+ */
+/**
+ * What those are built from.
+ * @typedef {object} PageWorkerContext
+ * @property {App} app
+ * @property {OpenedLogPage['identity']} identity
+ * @property {OpenedLogPage['names']} names
+ * @property {string} base
+ * @property {PageConfiguration} configuration
+ * @property {QuickJsSandbox} sandbox
+ * @property {ReturnType<typeof createBuiltinRuntime>} builtins
+ * @property {() => unknown} warmRunLane
+ */
+/** @typedef {{ osTopic?: string, vfsTopic?: string, driveDirs?: string[] }} OsToolsConfig */
+/** `configuration.worker` (`tendril.json`): the declarative options of `servePageWorker`.
+ * @typedef {{ derive?: OpenLogPageOptions['derive'], settlement?: OpenLogPageOptions['settlement'] | 'os', localSandbox?: true | null, osTools?: boolean | OsToolsConfig | null, home?: boolean,
+ *   extensions?: unknown, prefetch?: OpenLogPageOptions['prefetch'], idlePrefetch?: OpenLogPageOptions['idlePrefetch'], residentTopics?: OpenLogPageOptions['residentTopics'],
+ *   topicAffinity?: OpenLogPageOptions['topicAffinity'], processProofs?: OpenLogPageOptions['processProofs'] | true }} PageWorkerConfiguration */
 const documentWasm = (() => {
   if (self.name !== PRESTART_NAME) return null;
+  /** @type {Map<string, { promise: Promise<WebAssembly.Module | null>, resolve: (module: WebAssembly.Module | null) => void }>} */
   const modules = new Map();
-  const slot = href => {
+  const slot = (/** @type {string} */ href) => {
     let entry = modules.get(href);
-    if (!entry) { let resolve; const promise = new Promise(done => { resolve = done; }); modules.set(href, entry = { promise, resolve }); }
+    if (!entry) {
+      /** @type {(module: WebAssembly.Module | null) => void} */
+      let resolve = () => {};
+      const promise = new Promise(/** @param {(module: WebAssembly.Module | null) => void} done */ done => { resolve = done; });
+      modules.set(href, entry = { promise, resolve });
+    }
     return entry;
   };
-  let planned;
-  const plan = new Promise(resolve => { planned = resolve; });
+  /** @type {(urls: Set<unknown>) => void} */
+  let planned = () => {};
+  const plan = new Promise(/** @param {(urls: Set<unknown>) => void} resolve */ resolve => { planned = resolve; });
   self.addEventListener('message', ({ data }) => {
     // The plan is the first message; any other first message means there is none.
     if (data?.protocol !== PRESTART_PROTOCOL) { planned(new Set()); return; }
     if (data.type === 'wasm-plan') planned(new Set(Array.isArray(data.urls) ? data.urls : []));
     else if (data.type === 'wasm' && typeof data.url === 'string') slot(data.url).resolve(data.module instanceof WebAssembly.Module ? data.module : null);
   });
-  return async href => (await plan).has(href) ? slot(href).promise : null;
+  return async (/** @type {string} */ href) => (await plan).has(href) ? slot(href).promise : null;
 })();
 
-const downloadWasm = async href => {
+const downloadWasm = async (/** @type {string} */ href) => {
   // A 5xx or a dropped connection is a transient owner failure: the tab opens a new Worker on backoff.
   const response = await fetchBootResponse(href);
   try {
@@ -73,7 +115,7 @@ const downloadWasm = async href => {
   }
 };
 
-const compileWasm = async url => {
+const compileWasm = async (/** @type {string | URL} */ url) => {
   const href = new URL(url, self.location.href).href;
   const compiled = await documentWasm?.(href);
   if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
@@ -96,8 +138,9 @@ let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worke
  * compiled for this Worker if supplied by an earlier host, else fetched
  * here with byte progress (the tab shows it while a fold waits on it).
  */
+/** @param {Parameters<typeof fetchWasmModule>[1]} context */
 async function loadSqliteWasm(context) {
-  const href = new URL(/** @type {any} */ (sqliteWasmUrl), self.location.href).href;
+  const href = new URL(/** @type {string} */ (/** @type {unknown} */ (sqliteWasmUrl)), self.location.href).href;
   const compiled = await documentWasm?.(href);
   if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
   return span('worker:sqlite-fetch', () => fetchWasmModule(href, context));
@@ -108,6 +151,7 @@ async function loadSqliteWasm(context) {
  * load the first time a program needs them (or a hint asks), so every page can run SQL once a
  * binding needs it (the `source` topic binds on the first push) without opting in.
  */
+/** @type {ReturnType<typeof createBuiltinRuntime> | null} */
 let builtinRuntime = null;
 const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
   providers: [sqliteProvider({ load: loadSqliteWasm }), machineProvider()],
@@ -120,6 +164,7 @@ const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
  * prepares with an AbortSignal (Interrupt, closing a window) runs on a nested Worker of this script
  * (`chronolog-reducer:run`), which an abort terminates at once. It starts no Worker until such a run.
  */
+/** @type {ReturnType<typeof createBrowserWasiRunLane> | null} */
 let runLane = null;
 const workerRunLane = () => (runLane ??= createBrowserWasiRunLane());
 
@@ -133,20 +178,35 @@ const LAZY_SANDBOX_METHODS = Object.freeze([
 // `settlement: 'os'` never pulls in `/_tendril/sdk/kit-os-settlement.mjs` and its 50 shared SDK chunks.
 const OS_SETTLEMENT_WINDOW_MS = 120_000;
 const OS_OWNER_SETTLEMENT = Object.freeze({
-  signers: Object.freeze({ roles: Object.freeze(['owner', 'admin']) }),
-  quorum: 'majority',
+  signers: Object.freeze({ roles: Object.freeze(/** @type {const} */ (['owner', 'admin'])) }),
+  quorum: /** @type {const} */ ('majority'),
   slackMs: OS_SETTLEMENT_WINDOW_MS,
   intervalMs: 10_000,
 });
+/**
+ * @param {{ anchorKeyHex?: string | null } | null | undefined} info
+ * @param {Parameters<typeof notaryPolicy>[1]} [overrides]
+ * @returns {import('@chronolog/peer-session/log-service').SettlementPolicy}
+ */
 function defaultOsSettlement(info, overrides = {}) {
   const key = info?.anchorKeyHex;
   if (typeof key !== 'string' || !key) return Object.keys(overrides).length ? { ...OS_OWNER_SETTLEMENT, ...overrides } : OS_OWNER_SETTLEMENT;
   return notaryPolicy(key, { slackMs: OS_SETTLEMENT_WINDOW_MS, intervalMs: 10_000, ...overrides });
 }
 
+/** @typedef {import('@tendriller/core/log-forks').ForkConfiguration} ForkConfiguration */
+/** @typedef {{ path?: unknown, bytes?: unknown }} ReleaseFile */
+/** What `privatePub.open` answers, as far as a release's Worker extensions are read. @typedef {{ files?: unknown, treeRoot?: string }} OpenedRelease */
+/** @param {unknown} error */
+const codeOf = error => /** @type {{ code?: string } | null | undefined} */ (error)?.code;
+
 /**
  * Load an optional helper (`local-sandbox`, `wasm-os/browser`, `wasm-os/zk-verifier`)
  * lazily without forcing minimal consumers (such as isolated review bundles) to install or bundle Wasm OS.
+ * @template M The module's type.
+ * @param {string} sdkFile
+ * @param {string} fallbackSpec
+ * @returns {Promise<M>}
  */
 async function importOptionalHelper(sdkFile, fallbackSpec) {
   const sdkBase = import.meta.url.match(/^(https?:\/\/[^/]+\/_tendril\/(?:runtime\/[^/]+\/)?sdk\/)/u);
@@ -159,13 +219,19 @@ async function importOptionalHelper(sdkFile, fallbackSpec) {
   return import(fallbackSpec);
 }
 
-/** Lazy local-sandbox wrapper: loads `./local-sandbox.mjs` only when a `sandbox.*` method is called. */
+/**
+ * Lazy local-sandbox wrapper: loads `./local-sandbox.mjs` only when a `sandbox.*` method is called.
+ * @param {Pick<Parameters<typeof import('./local-sandbox.mjs').localSandboxExtensions>[0], 'app' | 'names'>} options
+ */
 function lazyLocalSandbox({ app, names }) {
+  /** @typedef {ReturnType<typeof import('./local-sandbox.mjs').localSandboxExtensions>} Sandbox */
+  /** @type {Sandbox | null} */
   let instance = null;
+  /** @type {Promise<Sandbox> | null} */
   let pending = null;
   const ensure = () => {
     if (instance) return Promise.resolve(instance);
-    pending ??= importOptionalHelper('kit-local-sandbox.mjs', './local-sandbox.mjs').then(({ localSandboxExtensions }) => {
+    pending ??= /** @type {Promise<typeof import('./local-sandbox.mjs')>} */ (importOptionalHelper('kit-local-sandbox.mjs', './local-sandbox.mjs')).then(({ localSandboxExtensions }) => {
       // Each private run on the session's timeline, with the work Chronolog did for it
       instance = localSandboxExtensions({ app, names, trace: { now, measure, counters: perfCounters } });
       return instance;
@@ -174,12 +240,14 @@ function lazyLocalSandbox({ app, names }) {
   };
   const methods = Object.fromEntries(LAZY_SANDBOX_METHODS.map(name => [
     name,
-    async (...args) => (await ensure()).methods[name](...args),
+    // Each method's own arguments, passed on to it
+    async (/** @type {unknown[]} */ ...args) => (/** @type {Record<string, (...args: unknown[]) => unknown>} */ (/** @type {unknown} */ ((await ensure()).methods))[name])(...args),
   ]));
-  const access = Object.fromEntries(LAZY_SANDBOX_METHODS.map(name => [name, 'read']));
+  const access = Object.fromEntries(LAZY_SANDBOX_METHODS.map(name => [name, /** @type {const} */ ('read')]));
   return {
     methods,
     access,
+    /** @param {string | null} [domain] @param {string} [topic] */
     async exportTopicToApp(domain = null, topic = 'vfs') {
       if (!instance) return null;
       return instance.exportTopicToApp(domain, topic);
@@ -190,10 +258,16 @@ function lazyLocalSandbox({ app, names }) {
   };
 }
 
-/** Always-available lazy `os.*` methods (zero bytes downloaded until first call). */
+/**
+ * Always-available lazy `os.*` methods (zero bytes downloaded until first call).
+ * @param {App} app
+ * @param {OsToolsConfig | null} [cfg]
+ */
 function lazyOsTools(app, cfg = null) {
+  /** @typedef {typeof import('@chronolog/wasm-os/browser')} OsBrowser */
+  /** @type {Promise<OsBrowser> | null} */
   let modPromise = null;
-  const loadOs = () => (modPromise ??= importOptionalHelper('wasm-os-browser.mjs', '@chronolog/wasm-os/browser'));
+  const loadOs = () => (modPromise ??= /** @type {Promise<OsBrowser>} */ (importOptionalHelper('wasm-os-browser.mjs', '@chronolog/wasm-os/browser')));
   const discoverOsTopic = () => {
     if (typeof cfg?.osTopic === 'string' && cfg.osTopic) return cfg.osTopic;
     const bindings = app.session?.authority?.latest?.()?.registers?.bindings;
@@ -206,9 +280,7 @@ function lazyOsTools(app, cfg = null) {
   };
   return {
     methods: {
-      /**
-       * @param {{ warmWorker?: boolean, osTopic?: any, vfsTopic?: any, driveDirs?: any }} [options]
-       */
+      /** @param {OsToolsConfig & { warmWorker?: boolean }} [options] */
       async 'os.prefetchShell'({ warmWorker = false, osTopic, vfsTopic, driveDirs } = {}) {
         const { prefetchOsShell } = await loadOs();
         return prefetchOsShell(app, {
@@ -218,21 +290,24 @@ function lazyOsTools(app, cfg = null) {
           warmCompute: warmWorker,
         });
       },
+      /** @param {Parameters<OsBrowser['prefetchOsProcess']>[1]} request */
       async 'os.prefetchProcess'(request) {
         const { prefetchOsProcess } = await loadOs();
         return prefetchOsProcess(app, request);
       },
+      /** @param {Partial<Parameters<OsBrowser['installWasiToolPackage']>[1]> & { osTopic?: string, domain?: string }} [request] */
       async 'os.installWasiTool'(request = {}) {
         const { installWasiToolPackage } = await loadOs();
         const osTopic = request.osTopic ?? discoverOsTopic();
         const domain = request.domain ?? app.session?.domainOfTopic?.(osTopic) ?? 'os';
-        return installWasiToolPackage(app, { ...request, osTopic, domain });
+        // The package refuses a request that names no tool
+        return installWasiToolPackage(app, /** @type {Parameters<OsBrowser['installWasiToolPackage']>[1]} */ ({ ...request, osTopic, domain }));
       },
     },
     access: {
-      'os.prefetchShell': 'read',
-      'os.prefetchProcess': 'read',
-      'os.installWasiTool': 'admin',
+      'os.prefetchShell': /** @type {const} */ ('read'),
+      'os.prefetchProcess': /** @type {const} */ ('read'),
+      'os.installWasiTool': /** @type {const} */ ('admin'),
     },
   };
 }
@@ -246,7 +321,26 @@ function lazyOsTools(app, cfg = null) {
  * `processProofs` (`true` or `{ loadVerifier }`), `prefetch`, `idlePrefetch`, `residentTopics`,
  * and `topicAffinity`. Encrypted releases can also ship a `worker-extensions.mjs` module that
  * registers custom Worker methods inside the Worker after decryption.
- * @param {{ definition?: any, imports?: any, topics?: any, groups?: any, observations?: any, extensions?: any, configUrl?: string, derive?: any, builders?: any, compute?: any, settlement?: any, localSandbox?: any, osTools?: any, home?: boolean, prefetch?: any, idlePrefetch?: any, residentTopics?: any, topicAffinity?: any, processProofs?: any }} [options]
+ * @param {object} [options]
+ * @param {(import('@chronolog/peer-session').ApplicationDefinition & Pick<OpenLogPageOptions, 'imports' | 'topics'>) | null} [options.definition]
+ * @param {OpenLogPageOptions['imports']} [options.imports]
+ * @param {OpenLogPageOptions['topics']} [options.topics]
+ * @param {PageOwnerOptions['groups']} [options.groups]
+ * @param {PageOwnerOptions['observations']} [options.observations]
+ * @param {((context: PageWorkerContext) => PageWorkerExtension | void | Promise<PageWorkerExtension | void>) | null} [options.extensions]
+ * @param {string} [options.configUrl]
+ * @param {OpenLogPageOptions['derive']} [options.derive]
+ * @param {OpenLogPageOptions['builders']} [options.builders]
+ * @param {OpenLogPageOptions['compute']} [options.compute]
+ * @param {OpenLogPageOptions['settlement'] | 'os'} [options.settlement] `'os'`: Chronolog OS's policy.
+ * @param {true | ((context: { app: App, names: OpenedLogPage['names'] }) => PageWorkerExtension) | null} [options.localSandbox]
+ * @param {boolean | OsToolsConfig | null} [options.osTools]
+ * @param {boolean} [options.home]
+ * @param {OpenLogPageOptions['prefetch']} [options.prefetch]
+ * @param {OpenLogPageOptions['idlePrefetch']} [options.idlePrefetch]
+ * @param {OpenLogPageOptions['residentTopics']} [options.residentTopics]
+ * @param {OpenLogPageOptions['topicAffinity']} [options.topicAffinity]
+ * @param {OpenLogPageOptions['processProofs'] | true | { loadVerifier: () => Promise<unknown> }} [options.processProofs]
  */
 export function servePageWorker({
   definition,
@@ -270,7 +364,7 @@ export function servePageWorker({
       if (!configuration || typeof configuration !== 'object' || !configuration.applicationId) {
         // Transient failures (5xx, network, truncated JSON) reject with a `host_*` code, which
         // `openBrowserOwner` retries with a new Worker; a 404 is final.
-        configuration = await span('worker:configuration-fetch', () => fetchBootJsonOnce(new URL(configUrl, self.location.href), { signal }));
+        configuration = /** @type {PageConfiguration} */ (await span('worker:configuration-fetch', () => fetchBootJsonOnce(new URL(configUrl, self.location.href), { signal })));
       }
       const cfgWorker = (configuration.worker && typeof configuration.worker === 'object' && !Array.isArray(configuration.worker))
         ? configuration.worker
@@ -310,7 +404,7 @@ export function servePageWorker({
             const builtins = workerBuiltins();
             const sandbox = new QuickJsSandbox({ wasmModule: quickJsWasm, builtins });
             // Counted, so `lazy.counters` can tell what this device fetched
-            const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
+            const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: /** @type {RequestCache} */ (pageRequestCache(base, url, init?.method)) }));
             const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
             const verifier = async () => new Uint8Array(await (await fetch(new URL('_tendril/sequence-verifier.wasm', base))).arrayBuffer());
             const resolvedProcessProofs = effProcessProofs === true
@@ -340,7 +434,7 @@ export function servePageWorker({
               ...(resolvedProcessProofs ? { processProofs: resolvedProcessProofs } : {}),
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
-              ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration, identity, signal: openSignal }) } : {}),
+              ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration: /** @type {ForkConfiguration} */ (configuration), identity, signal: openSignal }) } : {}),
               // The peer mesh: links signed and signalled here, connected by the tab (none when
               // the tab has no WebRTC: `rtc: false` in the configuration it hands over)
               peers: configuration.rtc === false ? false : { endpoint: rtcEndpoint },
@@ -364,7 +458,7 @@ export function servePageWorker({
             mark('worker:perf-counters', perfCounters());
             // The owner's device gives newly granted agents their role (and an agent that
             // prepared the page, the owner's account its own)
-            const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: (/** @type {{ code?: string }} */ error) => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
+            const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => { mark('worker:roles-failed', { error: codeOf(error) ?? 'roles_failed' }); } });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
             const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null });
@@ -376,15 +470,16 @@ export function servePageWorker({
             const osExt = lazyOsTools(opened.app, effOsTools && typeof effOsTools === 'object' ? effOsTools : null);
             const exportPrivateTopics = local?.exportTopicToApp
               ? async () => {
-                  const vfs = await local.exportTopicToApp(null, 'vfs').catch(() => null);
+                  const vfs = await /** @type {Required<PageWorkerExtension>} checked above */ (local).exportTopicToApp(null, 'vfs').catch(() => null);
                   return vfs ? { vfs } : null;
                 }
               : null;
-            const forks = forkExtensions(opened.app, { configuration, store, exportPrivateTopics }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app, { base });
+            const forks = forkExtensions(opened.app, { configuration: /** @type {ForkConfiguration} */ (configuration), store, exportPrivateTopics }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app, { base });
             // Which heavy builtin a fold waits on, for the tab's loading line
             const loading = builtinExtensions(opened.app);
-            if (forks.follower && opened.app.can('admin')) {
-              const follow = () => void forks.follower.follow().catch(error => mark('worker:follow-failed', { error: error?.code ?? 'follow_failed' }));
+            const { follower } = forks;
+            if (follower && opened.app.can('admin')) {
+              const follow = () => void follower.follow().catch(error => mark('worker:follow-failed', { error: error?.code ?? 'follow_failed' }));
               follow();
               const timer = setInterval(follow, FOLLOW_INTERVAL_MS);
               stopFollowing = () => clearInterval(timer);
@@ -396,11 +491,13 @@ export function servePageWorker({
             // Leases, Verify, attestation, costs, evidence and previews from Chronolog's session (`demand.*`, `previews.*`)
             const demand = demandExtensions(opened.app);
             const methods = { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...demand.methods, ...osExt.methods, ...(local?.methods ?? {}), 'worker.trimIdle': () => { runLane?.trimIdle?.(); return { ok: true }; } };
-            const access = { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...demand.access, ...osExt.access, ...(local?.access ?? {}), 'worker.trimIdle': 'read' };
+            const access = { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...demand.access, ...osExt.access, ...(local?.access ?? {}), 'worker.trimIdle': /** @type {const} */ ('read') };
+            /** @type {(() => unknown)[]} */
             const dynamicClosers = [];
+            /** @type {Set<unknown>} */
             const loadedPlugins = new Set();
             const extensionCtx = () => ({ app: opened.app, identity: opened.identity, names: opened.names, base, configuration, sandbox, builtins, warmRunLane: () => workerRunLane().warm?.() });
-            const attachRegistered = registered => {
+            const attachRegistered = (/** @type {PageWorkerExtension | null | undefined | void} */ registered) => {
               if (registered?.methods) Object.assign(methods, registered.methods);
               if (registered?.access) Object.assign(access, registered.access);
               if (typeof registered?.close === 'function') dynamicClosers.push(registered.close);
@@ -428,28 +525,28 @@ export function servePageWorker({
                 const register = typeof plugin?.default === 'function' ? plugin.default : typeof plugin?.register === 'function' ? plugin.register : null;
                 if (register) attachRegistered(await register(extensionCtx()));
               } catch (error) {
-                mark('worker:extensions-failed', { url: effExtensionsUrl, error: error?.code ?? String(error?.message ?? error) });
+                mark('worker:extensions-failed', { url: effExtensionsUrl, error: codeOf(error) ?? String(/** @type {{ message?: unknown } | null | undefined} */ (error)?.message ?? error) });
               }
             }
             // Post-decrypt Worker extension loading for encrypted releases: if the decrypted
             // release contains `worker-extensions.mjs`, load it inside the Worker so keys stay
             // strictly in Worker RAM while custom methods (e.g. `compute.*`) register seamlessly.
-            const origPrivateOpen = methods['privatePub.open'];
+            const origPrivateOpen = /** @type {((...args: unknown[]) => Promise<OpenedRelease | null | undefined>) | undefined} */ (/** @type {Record<string, unknown>} */ (methods)['privatePub.open']);
             if (typeof origPrivateOpen === 'function') {
-              methods['privatePub.open'] = async (...args) => {
+              /** @type {Record<string, Method>} */ (methods)['privatePub.open'] = async (/** @type {unknown[]} */ ...args) => {
                 const res = await origPrivateOpen(...args);
                 const extName = effExtensionsUrl ? effExtensionsUrl.replace(/^\.\//u, '') : 'worker-extensions.mjs';
                 let extEntry = null;
                 if (Array.isArray(res?.files)) {
-                  extEntry = res.files.find(f => f && typeof f.path === 'string' && f.path.replace(/^\.\//u, '') === extName) ?? null;
+                  extEntry = /** @type {ReleaseFile[]} */ (res.files).find(f => f && typeof f.path === 'string' && f.path.replace(/^\.\//u, '') === extName) ?? null;
                 } else if (res?.files && typeof res.files === 'object' && Object.hasOwn(res.files, extName)) {
-                  extEntry = res.files[extName];
+                  extEntry = /** @type {Record<string, ReleaseFile | Uint8Array>} */ (res.files)[extName];
                 }
-                if (extEntry && !loadedPlugins.has(res.treeRoot ?? extName)) {
+                if (res && extEntry && !loadedPlugins.has(res.treeRoot ?? extName)) {
                   loadedPlugins.add(res.treeRoot ?? extName);
-                  const bytes = extEntry instanceof Uint8Array ? extEntry : extEntry?.bytes instanceof Uint8Array ? extEntry.bytes : null;
+                  const bytes = extEntry instanceof Uint8Array ? extEntry : extEntry.bytes instanceof Uint8Array ? extEntry.bytes : null;
                   if (bytes) {
-                    const url = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript; charset=utf-8' }));
+                    const url = URL.createObjectURL(new Blob([/** @type {Uint8Array<ArrayBuffer>} */ (bytes)], { type: 'text/javascript; charset=utf-8' }));
                     try {
                       const plugin = await import(/* @vite-ignore */ url);
                       const register = typeof plugin?.default === 'function' ? plugin.default : typeof plugin?.register === 'function' ? plugin.register : null;
@@ -465,18 +562,18 @@ export function servePageWorker({
             const owned = {
               methods,
               access,
-              subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; },
+              subscribe: (/** @type {(message: unknown) => void} */ emit) => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; },
             };
             // A template's own owner methods (when passed directly to servePageWorker)
             if (extra) attachRegistered(await extra(extensionCtx()));
             return {
               session: opened.app,
               extensions: owned,
-              onWake() { void opened.app.sync().catch(() => {}); if (forks.follower && opened.app.can('admin')) void forks.follower.follow().catch(() => {}); },
+              onWake() { void opened.app.sync().catch(() => {}); if (follower && opened.app.can('admin')) void follower.follow().catch(() => {}); },
               async close() {
                 stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
                 for (const fn of dynamicClosers) await Promise.resolve().then(fn).catch(() => {});
-                await page.close?.().catch(() => {}); await local?.close?.().catch(() => {}); rtc.close(); await forks.follower?.close().catch(() => {}); store.close?.();
+                await page.close?.().catch(() => {}); await /** @type {Promise<unknown> | undefined} */ (local?.close?.())?.catch(() => {}); rtc.close(); await follower?.close().catch(() => {}); store.close?.();
               },
             };
           } catch (error) {

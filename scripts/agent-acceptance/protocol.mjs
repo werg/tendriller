@@ -1,6 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
+/** A JSON-RPC notification or reply of the app-server.
+ * @typedef {{ id?: number, method?: string, params?: { item?: { type?: string, id?: string, [field: string]: unknown } }, result?: unknown, error?: unknown }} Message */
+/** What `observable` keeps of a notification; the tracker times commands and tool calls.
+ * @typedef {{ event: string, type?: string, id?: string, status?: string, startedAt?: string | null, completedAt?: string, [detail: string]: unknown }} ObservedEvent */
+
 /** Only observable output is retained. Never persist whole notifications or turn objects. */
 export function observable(message) {
   const p = message.params ?? {};
@@ -19,7 +24,7 @@ export function observable(message) {
 
 export function observableTracker(clock = () => new Date().toISOString()) {
   const started = new Map(), timed = new Set(['commandExecution', 'mcpToolCall']);
-  return (/** @type {any} */ message) => {
+  return (/** @type {Message} */ message) => {
     const item = message.params?.item;
     if (message.method === 'item/started') {
       if (timed.has(item?.type) && typeof item.id === 'string' && item.id.length <= 256) {
@@ -31,7 +36,7 @@ export function observableTracker(clock = () => new Date().toISOString()) {
       }
       return null; // No start payload, reasoning, or raw notification is retained.
     }
-    const event = /** @type {any} */ (observable(message));
+    const event = /** @type {ObservedEvent | null} */ (observable(message));
     if (event?.event === 'item' && timed.has(event.type)) {
       const key = event.type + ':' + event.id;
       event.startedAt = started.get(key) ?? null; event.completedAt = clock(); started.delete(key);
@@ -42,7 +47,7 @@ export function observableTracker(clock = () => new Date().toISOString()) {
 }
 
 export class AppServer {
-  constructor({ cwd, env, config = [], onEvent = /** @type {(event: any) => void} */ (() => {}), spawnHost = spawn, deadlineMs = 60000, executable = 'codex' }) {
+  constructor({ cwd, env, config = [], onEvent = /** @type {(event: ObservedEvent) => void} */ (() => {}), spawnHost = spawn, deadlineMs = 60000, executable = 'codex' }) {
     this.pending = new Map(); this.sequence = 0; this.deadlineMs = deadlineMs;
     this.child = spawnHost(executable, [...config.flatMap(value => ['-c', value]), 'app-server', '--listen', 'stdio://'],
       { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { copyForkSource } from '../lib/page-forks.mjs';
 import { parseArgs } from '../lib/args.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 test('fork flags are boolean', () => {
   const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--clean', '--no-publish']);
@@ -24,13 +25,13 @@ test('source copying excludes private stores/builds, retries exact files and ref
     await writeFile(join(source, 'dist', 'old.js'), 'old build');
     await writeFile(join(source, '.tendriller', 'keys.json'), 'private key');
     const provenance = { parentLogId: 'a'.repeat(64), logId: 'b'.repeat(64), mode: 'closed' };
-    await copyForkSource({ root }, 'notes', 'experiment', provenance);
-    await copyForkSource({ root }, 'notes', 'experiment', provenance);
+    await copyForkSource(fake({ root }), 'notes', 'experiment', provenance);
+    await copyForkSource(fake({ root }), 'notes', 'experiment', provenance);
     assert.equal(await readFile(join(root, 'pages', 'experiment', 'agent.mjs'), 'utf8'), 'export const source = true;');
     for (const name of ['configuration.json', '.env', 'dist/old.js', '.tendriller/keys.json'])
       await assert.rejects(readFile(join(root, 'pages', 'experiment', name)), { code: 'ENOENT' });
     await writeFile(join(root, 'pages', 'experiment', 'agent.mjs'), 'edited fork');
-    await assert.rejects(copyForkSource({ root }, 'notes', 'experiment', provenance), { code: 'fork_source_changed' });
+    await assert.rejects(copyForkSource(fake({ root }), 'notes', 'experiment', provenance), { code: 'fork_source_changed' });
     assert.equal(await readFile(join(root, 'pages', 'experiment', 'agent.mjs'), 'utf8'), 'edited fork');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -41,7 +42,7 @@ test('source copying refuses symlinks instead of following them into another wor
     await mkdir(join(root, 'pages', 'notes'), { recursive: true });
     await writeFile(join(root, 'private.json'), 'secret');
     await symlink(join(root, 'private.json'), join(root, 'pages', 'notes', 'secrets.json'));
-    await assert.rejects(copyForkSource({ root }, 'notes', 'experiment', {}), { code: 'fork_source_symlink' });
+    await assert.rejects(copyForkSource(fake({ root }), 'notes', 'experiment', {}), { code: 'fork_source_symlink' });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -56,9 +57,9 @@ test('parent CAS traversal counts unique reachable nodes before following more l
   } };
   const options = { parentLogId: 'a'.repeat(64), parentUrl: 'https://parent.example/', roots: [root, root],
     fetch: async () => assert.fail('cached nodes must not be fetched') };
-  await pullPublicCasFromParent(/** @type {any} */ (app), options);
+  await pullPublicCasFromParent(fake(app), options);
   links.push(hashes[0]);
-  await assert.rejects(pullPublicCasFromParent(/** @type {any} */ (app), options), { code: 'PAGE_FORK_TOO_LARGE' });
+  await assert.rejects(pullPublicCasFromParent(fake(app), options), { code: 'PAGE_FORK_TOO_LARGE' });
 });
 
 test('parent CAS traversal enforces its combined cached and fetched byte budget before retaining an oversized response', async () => {
@@ -70,7 +71,7 @@ test('parent CAS traversal enforces its combined cached and fetched byte budget 
   const app = { cas: {
     getTransferBody: async hash => hash === root ? { plainByteLength: FORK_MAX_CAS_BYTES - 1, links: [remote] } : null,
     get: async hash => ({ links: hash === root ? [remote] : [] }),
-    putManyVerified: async nodes => { assert.equal(nodes.length, 1); ++imports; },
+    putManyVerified: async nodes => { assert.equal(nodes.length, 1); ++imports; return nodes.length; },
   } };
   const options = { parentLogId: 'a'.repeat(64), parentUrl: 'https://parent.example/', roots: [root],
     async fetch(input, init) {
@@ -85,9 +86,9 @@ test('parent CAS traversal enforces its combined cached and fetched byte budget 
       ] } }));
     },
   };
-  await pullPublicCasFromParent(/** @type {any} */ (app), options);
+  await pullPublicCasFromParent(fake(app), options);
   assert.equal(imports, 1);
   remoteSize = 2;
-  await assert.rejects(pullPublicCasFromParent(/** @type {any} */ (app), options), { code: 'PAGE_FORK_TOO_LARGE' });
+  await assert.rejects(pullPublicCasFromParent(fake(app), options), { code: 'PAGE_FORK_TOO_LARGE' });
   assert.equal(imports, 1);
 });

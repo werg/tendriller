@@ -55,6 +55,9 @@ export function parseArgs(argv) {
   return { command, flags };
 }
 
+/** What this script calls of the Worker's re-seal module (server/src/oauth-outbound/reseal.ts, a Worker source file).
+ * @typedef {Record<'checkSealingKey' | 'countPlaintextSecrets' | 'resealPlaintextSecrets' | 'restorePlaintextSecrets', (...args: unknown[]) => Promise<unknown>>} ResealModule */
+
 /** The Worker's re-seal module, bundled from source so it seals exactly as the Worker does. */
 export async function loadReseal() {
   const compiled = await build({ entryPoints: [new URL('../server/src/oauth-outbound/reseal.ts', import.meta.url).pathname],
@@ -108,7 +111,7 @@ async function readJournal(path) {
   return (await readFile(path, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 
-export async function main(argv, /** @type {{ env?: NodeJS.ProcessEnv, fetch?: typeof globalThis.fetch, log?: (line: string) => void, reseal?: any }} */ { env = process.env, fetch = globalThis.fetch, log = console.log, reseal } = {}) {
+export async function main(argv, /** @type {{ env?: NodeJS.ProcessEnv, fetch?: typeof globalThis.fetch, log?: (line: string) => void, reseal?: ResealModule }} */ { env = process.env, fetch = globalThis.fetch, log = console.log, reseal } = {}) {
   const { command, flags } = parseArgs(argv);
   const { config, database } = await readConfig(flags.config);
   const accountId = config.vars?.CLOUDFLARE_ACCOUNT_ID ?? env.CLOUDFLARE_ACCOUNT_ID;
@@ -146,5 +149,5 @@ export async function main(argv, /** @type {{ env?: NodeJS.ProcessEnv, fetch?: t
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try { process.exitCode = await main(process.argv.slice(2)); }
-  catch (error) { console.error(error.message); process.exitCode = 2; }
+  catch (error) { console.error(/** @type {Error} */ (error).message); process.exitCode = 2; }
 }

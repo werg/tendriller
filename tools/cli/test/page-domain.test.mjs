@@ -7,8 +7,9 @@ import { diagnosticFinding } from '@tendriller/core/diagnostics';
 import { assertPageDomain, PAGE_DOMAIN_DECLARATIONS } from '../lib/page-domain.mjs';
 
 const GENERIC = /Inspect the original error locally and reconnect the retained owner/u;
+/** The error the check refuses `domain` with. @returns {Error & { code?: string, exit?: number }} */
 const refused = (domain, slug = 'notes') => {
-  try { assertPageDomain(domain, { slug }); } catch (error) { return error; }
+  try { assertPageDomain(domain, { slug }); } catch (error) { return /** @type {Error} */ (error); }
   assert.fail('the domain was accepted');
 };
 

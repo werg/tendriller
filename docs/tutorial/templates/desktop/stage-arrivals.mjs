@@ -14,6 +14,7 @@ export const RECENT_FOCUS_MS = 2 * 60_000;
 export const RECENT_INPUT_MS = 30_000;
 
 /** Whether this person is using a window: playing in it, or focused or typed into it lately. */
+/** @param {{ now: number, playing?: boolean, focusedAt?: number, inputAt?: number }} use */
 export function windowInUse({ now, playing = false, focusedAt = -Infinity, inputAt = -Infinity }) {
   return Boolean(playing) || now - focusedAt < RECENT_FOCUS_MS || now - inputAt < RECENT_INPUT_MS;
 }
@@ -25,10 +26,10 @@ export function windowInUse({ now, playing = false, focusedAt = -Infinity, input
  * link to it. `caughtUp`: it was in the room before this person got in (admission). `stage`:
  * the windows on stage before it came, `places` how many fit (2, or 1 on a phone). `focused`: the
  * window in use now. `inUse(id)`: `windowInUse` for a window on stage.
- * @param {{ id?: any, own?: boolean, followed?: boolean, caughtUp?: boolean, stage?: any[], places?: number, focused?: any, inUse?: (...args: any[]) => any }} options
+ * @param {{ id: string, own?: boolean, followed?: boolean, caughtUp?: boolean, stage?: (string | null | undefined)[], places?: number, focused?: string | null, inUse?: (id: string) => unknown }} options
  */
 export function arrivalPlace({ id, own = false, followed = false, caughtUp = false, stage = [], places = 2, focused = null, inUse = () => false }) {
-  const shown = [...new Set(stage)].filter(x => x && x !== id).slice(0, places);
+  const shown = /** @type {string[]} */ ([...new Set(stage)].filter(x => x && x !== id)).slice(0, places);
   if (shown.length < places) return { stage: true, replaces: null };
   if (caughtUp && !own && !followed) return { stage: false, notice: false };
   if (own || followed || id === focused) return { stage: true, replaces: shown.find(x => x !== focused) ?? shown.at(-1) };
@@ -37,7 +38,7 @@ export function arrivalPlace({ id, own = false, followed = false, caughtUp = fal
 }
 
 /** The notice for windows that wait in the taskbar: "Ada opened Doom Clone" (and "and 2 more"). */
-export function arrivalNotice(who, title, count = 1) {
+export function arrivalNotice(/** @type {string | null | undefined} */ who, /** @type {string | null | undefined} */ title, count = 1) {
   const name = who ? who[0].toUpperCase() + who.slice(1) : 'Someone';
   return `${name} opened ${title || 'a window'}` + (count > 1 ? ` and ${count - 1} more` : '');
 }

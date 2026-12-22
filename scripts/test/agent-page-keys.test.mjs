@@ -11,6 +11,7 @@ import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chro
 import { pageStatus } from '../../session/page-session.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { BASE, handKeys, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const add = text => ({ command: 'add', arguments: { text } });
 
@@ -23,7 +24,7 @@ async function world() {
   const openOwner = (store = ownerStore) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const agentStore = new MemoryBytesStore();
   const agentIdentity = createLogIdentity();
-  const openAgent = () => openLogPage(/** @type {any} */ ({ base: BASE, store: agentStore, imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
+  const openAgent = () => openLogPage(({ base: BASE, store: agentStore, imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
     identity: agentIdentity, ...host.agentRoutes('a1') }));
   return { host, openOwner, openAgent };
 }
@@ -82,7 +83,7 @@ test('an agent the owner left before keying it says missing-keys while its write
   assert.equal(agent.app.status.missingKeys.length, 1);
   assert.equal(pageStatus(agent.app).keyState, 'missing-keys', 'the device needs a group key it does not hold');
   // A remote session (a tab, an attached terminal) sees only the status: the sync error says it too
-  assert.equal(pageStatus({ isMember: () => true }, agent.app.status).keyState, 'missing-keys');
+  assert.equal(pageStatus(fake({ isMember: () => true }), agent.app.status).keyState, 'missing-keys');
   // The owner's device comes back and seals the agent the key: the write goes out
   const back = await openOwner();
   await back.app.sync();
@@ -102,7 +103,7 @@ test('waiting for keys counts only the groups a device is entitled to: an agent 
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
   const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
   const open = (fetch, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch, ...extra });
-  const waiting = async page => /** @type {any} */ (await admissionExtensions(page.app).methods['admission.state']()).waitingForKeys;
+  const waiting = async page => (await admissionExtensions(page.app).methods['admission.state']()).waitingForKeys;
   host.agents.add('agent:a1');
   const owner = await open(host.fetchAs('acct:owner'));
   const agent = await open(host.fetchAs(null), { identity: createLogIdentity(), ...host.agentRoutes('a1') });

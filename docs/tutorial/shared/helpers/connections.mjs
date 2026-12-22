@@ -32,8 +32,20 @@ export const pageConnectionCommands = Object.freeze({
   }),
 });
 
+/** A pinned view of the page's log. @typedef {{ query: (topic: string, request: { query: string, arguments: unknown }) => unknown }} ConnectionView */
+/** A stored wrap key, as the reducer keeps it. @typedef {{ connectionId: string, provider: string, connectionKey: string | null, epoch: number, updatedBy?: string }} PageConnectionKey */
+/**
+ * @typedef {object} ConnectionSession
+ * @property {() => Promise<ConnectionView & { release: () => unknown }>} readView
+ * @property {(command: string, input: unknown) => Promise<{ materialized: () => Promise<unknown> }>} command
+ */
+
+/**
+ * @param {ConnectionView} view
+ * @returns {Promise<{ keys: PageConnectionKey[] }>}
+ */
 export async function readPageConnectionKeys(view) {
-  return view.query('connections/page-key', { query: 'pageConnectionKeys', arguments: null });
+  return /** @type {{ keys: PageConnectionKey[] }} */ (await view.query('connections/page-key', { query: 'pageConnectionKeys', arguments: null }));
 }
 
 export const pageConnectionQueries = Object.freeze({
@@ -77,6 +89,8 @@ export const pageConnectionBindings = Object.freeze({ 'connections/page-key': Ob
 /**
  * Rotate every `page`-custody Tier B `K_conn` key on the host and persist the fresh keys
  * in Chronolog under the new epoch (called automatically after device removal / org offboarding).
+ * @param {{ session: ConnectionSession, runtime: { identity: { base: string } }, epoch?: number, fetch?: typeof globalThis.fetch }} options
+ * @returns {Promise<string[]>} The connections rotated.
  */
 export async function rekeyAllPageConnections({ session, runtime, epoch = 0, fetch: fetcher = globalThis.fetch }) {
   const base = runtime.identity.base;
@@ -87,6 +101,7 @@ export async function rekeyAllPageConnections({ session, runtime, epoch = 0, fet
   } finally {
     await view.release();
   }
+  /** @type {string[]} */
   const rotated = [];
   for (const entry of keys) {
     const nextKey = randomConnectionKey();
@@ -112,6 +127,8 @@ export async function rekeyAllPageConnections({ session, runtime, epoch = 0, fet
 /**
  * Agent-side equivalent of `rekeyAllPageConnections`: rotates every `page`-custody Tier B `K_conn`
  * via `/api/agent/connections/:id/rekey` and persists fresh keys in Chronolog under the new epoch.
+ * @param {{ session: ConnectionSession, serviceOrigin: string, agentToken: string, epoch?: number, fetch?: typeof globalThis.fetch }} options
+ * @returns {Promise<string[]>} The connections rotated.
  */
 export async function rekeyPageConnectionsForAgent({ session, serviceOrigin, agentToken, epoch = 0, fetch: fetcher = globalThis.fetch }) {
   const base = serviceOrigin.replace(/\/+$/u, '');
@@ -122,6 +139,7 @@ export async function rekeyPageConnectionsForAgent({ session, serviceOrigin, age
   } finally {
     await view.release();
   }
+  /** @type {string[]} */
   const rotated = [];
   for (const entry of keys) {
     const nextKey = randomConnectionKey();

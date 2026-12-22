@@ -1,17 +1,41 @@
+/** @typedef {{ version: string, source: string, digest: string, revoked?: boolean }} Release */
+/**
+ * What the team release endpoint answers.
+ * @typedef {object} ReleaseState
+ * @property {boolean} [recoverable]
+ * @property {boolean} [enabled]
+ * @property {boolean} [policyChanged]
+ * @property {unknown} [pins]
+ * @property {unknown} [base]
+ * @property {number} [revision]
+ * @property {{ id: string, status: string }} [plan]
+ * @property {string} [live]
+ * @property {Record<string, Release | undefined>} [production]
+ * @property {Record<string, Release | undefined>} [staged]
+ * @property {{ message?: string } | string} [error]
+ */
+
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string} text
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 const el = (tag, text, cls = '') => Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const projects = [
   ['tendriller', 'Tendriller'],
   ['chronolog', 'Chronolog'],
   ['chronolog-os', 'Chronolog OS'],
 ];
-const phases = {
+const phases = /** @type {Record<string, string>} */ ({
   staged: 'Testing on staging',
   authorized: 'Approved for distribution',
   deploying: 'Verifying deployment',
   live: 'Live',
   abandoned: 'Stopped',
-};
+});
 
+/** @param {HTMLElement} root @param {string} team @param {string} endpoint */
 export function mountTeamReleases(root, team, endpoint) {
   const panel = el('section', '', 'ds-card');
   const content = el('div', '');
@@ -19,13 +43,14 @@ export function mountTeamReleases(root, team, endpoint) {
   feedback.role = 'status';
   panel.append(el('h2', '@' + team + ' releases'), content, feedback);
   root.replaceChildren(panel);
-  const button = (text, fn) => {
+  const button = (/** @type {string} */ text, /** @type {() => unknown} */ fn) => {
     const b = el('button', text, 'ds-btn secondary sm');
     b.type = 'button';
     b.onclick = fn;
     return b;
   };
   let busy = false;
+  /** @param {string} [action] @param {number} [revision] @param {string} [digest] */
   async function load(action, revision, digest) {
     if (busy) return;
     busy = true;
@@ -40,10 +65,10 @@ export function mountTeamReleases(root, team, endpoint) {
           body: JSON.stringify({ action, revision, digest }),
         }),
       });
-      const state = await response.json();
+      const state = /** @type {ReleaseState} */ (await response.json());
       if (!response.ok)
         throw Error(
-          state.error?.message ||
+          (typeof state.error === 'object' && state.error.message) ||
             (typeof state.error === 'string' && state.error) ||
             'Only the team owner linked to the GitHub repositories can manage releases.'
         );
@@ -51,13 +76,14 @@ export function mountTeamReleases(root, team, endpoint) {
       feedback.textContent = action ? 'Release settings saved.' : '';
     } catch (error) {
       feedback.replaceChildren(
-        document.createTextNode(error.message + ' '),
+        document.createTextNode(/** @type {Error} */ (error).message + ' '),
         button('Refresh', () => load())
       );
     } finally {
       busy = false;
     }
   }
+  /** @param {ReleaseState} s */
   function render(s) {
     content.replaceChildren();
     if (s.recoverable) {
@@ -147,7 +173,7 @@ export function mountTeamReleases(root, team, endpoint) {
         code,
         button('Copy public configuration', async () => {
           try {
-            await navigator.clipboard.writeText(code.textContent);
+            await navigator.clipboard.writeText(code.textContent ?? '');
             feedback.textContent = 'Copied public configuration.';
           } catch {
             feedback.textContent = 'Select and copy the configuration above.';

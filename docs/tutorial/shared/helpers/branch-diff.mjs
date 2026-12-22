@@ -4,25 +4,57 @@
 import { branchUrl } from './branch-view.mjs';
 import { promoteProposalBranch } from './customize-panel.mjs';
 
+/** @typedef {import('@tendriller/core/source').SourceSession & { query?: (topic: string, input: unknown) => Promise<unknown> }} DiffSession */
+/**
+ * Two branches compared: their `/src` commits and files, and the SQL schema.
+ * @typedef {object} BranchDiff
+ * @property {string} base
+ * @property {string} head
+ * @property {{ available: boolean, error?: string, baseSha: string | null, headSha: string | null, changes: readonly { path: string, status: string }[] }} source
+ * @property {{ topic: string | null, liveSchema: SqlSchema | null, diff: SqlSchemaDiff }} sql
+ * @property {{ sourceFilesChanged: number, sqlSchemaChanged: boolean, liveTableCount: number }} summary
+ */
+
+/**
+ * A table of a `schema` snapshot, its columns as `name:type!` (`!`: not null), sorted.
+ * @typedef {{ name: string, sql: string, columns: string[] }} TableShape
+ */
+/**
+ * What `chronolog/sql`'s `schema` query answers, as far as it is compared.
+ * @typedef {{ tables?: readonly { name?: unknown, sql?: unknown, columns?: readonly { name: string, type?: string | null, notnull?: unknown }[] }[], dbRoot?: unknown, schemaVersion?: unknown }} SqlSchema
+ */
+/** @typedef {{ name: string, addedColumns: string[], removedColumns: string[], baseSql: string, headSql: string }} ChangedTable */
+/** @typedef {{ addedTables: TableShape[], removedTables: TableShape[], changedTables: ChangedTable[], hasChanges: boolean }} SqlSchemaDiff */
+
+/** @param {SqlSchema | null | undefined} schema */
 function indexTables(schema) {
+  /** @type {Map<string, TableShape>} */
   const map = new Map();
   const tables = Array.isArray(schema?.tables) ? schema.tables : [];
   for (const t of tables) {
     if (!t || typeof t.name !== 'string') continue;
     const cols = Array.isArray(t.columns)
-      ? t.columns.map(c => `${c.name}:${c.type ?? ''}${c.notnull ? '!' : ''}`).sort()
+      ? /** @type {{ name: string, type?: string | null, notnull?: unknown }[]} */ (t.columns).map(c => `${c.name}:${c.type ?? ''}${c.notnull ? '!' : ''}`).sort()
       : [];
     map.set(t.name, { name: t.name, sql: typeof t.sql === 'string' ? t.sql : '', columns: cols });
   }
   return map;
 }
 
-/** Compute a deterministic structural diff between two `chronolog/sql` schema snapshots. */
+/**
+ * Compute a deterministic structural diff between two `chronolog/sql` schema snapshots.
+ * @param {SqlSchema | null | undefined} baseSchema
+ * @param {SqlSchema | null | undefined} headSchema
+ * @returns {SqlSchemaDiff}
+ */
 export function diffSqlSchemas(baseSchema, headSchema) {
   const baseMap = indexTables(baseSchema);
   const headMap = indexTables(headSchema);
+  /** @type {TableShape[]} */
   const addedTables = [];
+  /** @type {TableShape[]} */
   const removedTables = [];
+  /** @type {ChangedTable[]} */
   const changedTables = [];
 
   for (const [name, headTable] of headMap) {
@@ -53,8 +85,15 @@ export function diffSqlSchemas(baseSchema, headSchema) {
 /**
  * Inspect differences between two branches (`base` vs `head`) across BOTH `/src` (Git source repo)
  * and `/db` (SQLite-CAS schema snapshots).
- * @param {any} session
- * @param {{ base?: string, head?: any, dbTopic?: any, baseSqlSchema?: any, headSqlSchema?: any, createSourceRepo?: any }} [options]
+ * @param {DiffSession} session
+ * @param {object} options
+ * @param {string} [options.base]
+ * @param {string} options.head
+ * @param {string | null} [options.dbTopic] Tried before `db` and `sql`.
+ * @param {SqlSchema | null} [options.baseSqlSchema]
+ * @param {SqlSchema | null} [options.headSqlSchema]
+ * @param {typeof import('@tendriller/core/source').createSourceRepo | null} [options.createSourceRepo]
+ * @returns {Promise<BranchDiff>}
  */
 export async function diffPageBranches(session, {
   base = 'main',
@@ -63,11 +102,12 @@ export async function diffPageBranches(session, {
   baseSqlSchema = null,
   headSqlSchema = null,
   createSourceRepo: createRepo = null,
-} = {}) {
+} = /** @type {{ head: string }} */ ({})) {
   if (!head || typeof head !== 'string') {
     throw Object.assign(new Error('diffPageBranches requires a head branch name.'), { code: 'invalid_arguments' });
   }
 
+  /** @type {BranchDiff['source']} */
   let source = { available: false, baseSha: null, headSha: null, changes: [] };
   try {
     const repoFn = createRepo ?? (await import('@tendriller/core/source')).createSourceRepo;
@@ -77,16 +117,18 @@ export async function diffPageBranches(session, {
     const res = await repo.diff(baseRef, headRef, { limit: 256 });
     source = { available: true, baseSha: res.baseSha ?? null, headSha: res.headSha ?? null, changes: res.changes ?? [] };
   } catch (err) {
-    source = { available: false, error: err?.message ?? String(err), baseSha: null, headSha: null, changes: [] };
+    source = { available: false, error: /** @type {{ message?: string } | null | undefined} */ (err)?.message ?? String(err), baseSha: null, headSha: null, changes: [] };
   }
 
   let resolvedDbTopic = dbTopic;
+  /** @type {SqlSchema | null} */
   let liveSchema = null;
   if (typeof session?.query === 'function') {
-    for (const candidate of [dbTopic, 'db', 'sql'].filter(Boolean)) {
-      const q = await session.query(candidate, { query: 'schema', arguments: {} }).catch(() => null);
+    for (const candidate of [dbTopic, 'db', 'sql'].filter(value => typeof value === 'string' && value !== '')) {
+      const topic = /** @type {string} */ (candidate);
+      const q = /** @type {SqlSchema | null} */ (await session.query(topic, { query: 'schema', arguments: {} }).catch(() => null));
       if (q && typeof q === 'object' && ('tables' in q || 'dbRoot' in q || 'schemaVersion' in q)) {
-        resolvedDbTopic = candidate;
+        resolvedDbTopic = topic;
         liveSchema = q;
         break;
       }
@@ -114,6 +156,7 @@ export async function diffPageBranches(session, {
   };
 }
 
+/** @param {string} branch @param {{ runtime: Window['tendril'] | null, isPrivate: boolean }} options */
 function previewHrefForBranch(branch, { runtime, isPrivate }) {
   if (isPrivate) {
     const base = typeof location !== 'undefined' ? `${location.origin}${location.pathname}${location.search}` : './';
@@ -124,8 +167,18 @@ function previewHrefForBranch(branch, { runtime, isPrivate }) {
 
 /**
  * Mount an interactive Split UI + `/src` Diff + `/db` SQL Schema Diff component into `container`.
- * @param {any} container
- * @param {{ session?: any, runtime?: any, base?: string, head?: any, group?: string, baseSqlSchema?: any, headSqlSchema?: any, onMerge?: any, onClose?: any }} [options]
+ * @param {Element | null | undefined} container
+ * @param {object} [options]
+ * @param {(DiffSession & Parameters<typeof promoteProposalBranch>[0]) | null} [options.session]
+ * @param {Window['tendril'] | null} [options.runtime]
+ * @param {string} [options.base]
+ * @param {string} [options.head] Without it nothing is mounted.
+ * @param {string} [options.group]
+ * @param {SqlSchema | null} [options.baseSqlSchema]
+ * @param {SqlSchema | null} [options.headSqlSchema]
+ * @param {((merge: { base: string, head: string, group: string }) => unknown) | null} [options.onMerge] Default: promote the proposal branch.
+ * @param {(() => unknown) | null} [options.onClose] Adds a Close button.
+ * @returns {{ refresh: () => Promise<BranchDiff | null>, unmount: () => void }}
  */
 export function mountBranchDiff(container, {
   session = null,
@@ -185,7 +238,7 @@ export function mountBranchDiff(container, {
   const splitPane = document.createElement('div');
   splitPane.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1px;background:var(--ds-line,rgba(128,128,128,.2));min-height:420px';
 
-  const mkFrameCol = (labelText, branchName) => {
+  const mkFrameCol = (/** @type {string} */ labelText, /** @type {string} */ branchName) => {
     const col = document.createElement('div');
     col.style.cssText = 'display:flex;flex-direction:column;background:var(--ds-bg,Canvas)';
     const cap = document.createElement('div');
@@ -208,7 +261,7 @@ export function mountBranchDiff(container, {
   sqlPane.hidden = true;
   sqlPane.style.cssText = 'padding:12px;max-height:420px;overflow:auto';
 
-  const setActiveTab = (tab) => {
+  const setActiveTab = (/** @type {'split' | 'src' | 'sql'} */ tab) => {
     splitPane.hidden = tab !== 'split';
     srcPane.hidden = tab !== 'src';
     sqlPane.hidden = tab !== 'sql';
@@ -230,11 +283,11 @@ export function mountBranchDiff(container, {
       if (typeof onMerge === 'function') {
         await onMerge({ base, head, group });
       } else {
-        await promoteProposalBranch(session, { branch: head, targetBranch: base, group });
+        await promoteProposalBranch(/** @type {Parameters<typeof promoteProposalBranch>[0]} */ (session), { branch: head, targetBranch: base, group });
       }
       statusEl.textContent = `Promoted ${head} -> ${base}.`;
     } catch (err) {
-      statusEl.textContent = `Merge failed: ${err?.message ?? err}`;
+      statusEl.textContent = `Merge failed: ${/** @type {{ message?: unknown } | null | undefined} */ (err)?.message ?? err}`;
     } finally {
       mergeBtn.disabled = false;
     }
@@ -243,7 +296,7 @@ export function mountBranchDiff(container, {
   root.append(bar, splitPane, srcPane, sqlPane);
   container.appendChild(root);
 
-  const renderData = (diff) => {
+  const renderData = (/** @type {BranchDiff} */ diff) => {
     srcPane.innerHTML = '';
     if (!diff.source.available) {
       const p = document.createElement('p');
@@ -273,18 +326,18 @@ export function mountBranchDiff(container, {
       ? `SQLite topic "${diff.sql.topic}" · ${diff.summary.liveTableCount} table(s) · ${d.hasChanges ? 'schema changes detected' : 'schema unchanged'}`
       : 'No SQLite-CAS (/db) topic detected on this page.';
     sqlPane.appendChild(summaryP);
-    for (const [heading, items, fmt] of [
-      ['Added tables', d.addedTables, t => `+ ${t.name} (${t.columns.join(', ')})`],
-      ['Removed tables', d.removedTables, t => `- ${t.name}`],
-      ['Changed tables', d.changedTables, t => `~ ${t.name} (+${t.addedColumns.join(', ')} / -${t.removedColumns.join(', ')})`],
-    ]) {
-      if (!items.length) continue;
+    for (const [heading, lines] of /** @type {const} */ ([
+      ['Added tables', d.addedTables.map(t => `+ ${t.name} (${t.columns.join(', ')})`)],
+      ['Removed tables', d.removedTables.map(t => `- ${t.name}`)],
+      ['Changed tables', d.changedTables.map(t => `~ ${t.name} (+${t.addedColumns.join(', ')} / -${t.removedColumns.join(', ')})`)],
+    ])) {
+      if (!lines.length) continue;
       const h = document.createElement('strong');
       h.textContent = heading;
       sqlPane.appendChild(h);
       const pre = document.createElement('pre');
       pre.style.cssText = 'margin:4px 0 10px;padding:8px;border-radius:8px;background:rgba(128,128,128,.08);font-size:12px;overflow:auto';
-      pre.textContent = items.map(fmt).join('\n');
+      pre.textContent = lines.join('\n');
       sqlPane.appendChild(pre);
     }
   };

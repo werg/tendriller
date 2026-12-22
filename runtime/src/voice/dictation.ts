@@ -2,14 +2,16 @@
 // Shares the verified per-tab Cactus Whistle WASM worker so apps never double-load the model.
 import type { RuntimeApi } from "../../../contract/index.mjs";
 import { loadSpeechResources } from "./resources";
-import { decodeAudioToPcm16k, getSharedSpeechWorker, type SpeechStreamPartial } from "./shared-worker";
+import { decodeAudioToPcm16k, getSharedSpeechWorker } from "./shared-worker";
 import {
   isBrowserLocalAvailable,
   resolveSpeechLanguage,
   startBrowserLocalStream,
   type AsrEngineId,
 } from "./asr-engine";
-import { createVoice, type VoiceStatus } from "./index";
+import { createVoice } from "./index";
+import type { BindDictationOptions, DictationBinding } from "../../../contract/voice.mjs";
+export type { BindDictationOptions, DictationBinding } from "../../../contract/voice.mjs";
 
 export type TranscriptEvent =
   | {
@@ -302,32 +304,6 @@ export async function transcribeAudio(
   } finally {
     release();
   }
-}
-
-export interface BindDictationOptions {
-  /** Existing button to bind. If omitted, a button is not auto-inserted; caller can trigger via returned handle. */
-  button?: HTMLButtonElement;
-  /** How transcripts populate an input/textarea target (default "append"). */
-  mode?: "append" | "replace";
-  language?: string;
-  /** Support press-and-hold on the bound button in addition to tap-to-toggle (default true). */
-  holdToTalk?: boolean;
-  /** Optional live streaming partial callback while speaking. */
-  onPartial?: (partial: SpeechStreamPartial) => void;
-  onTranscript?: (text: string) => void;
-  onStatus?: (status: VoiceStatus) => void;
-  onLevel?: (level: number) => void;
-  onError?: (message: string) => void;
-}
-
-export interface DictationBinding {
-  readonly state: "idle" | "working" | "recording" | "error";
-  start(): Promise<void>;
-  stop(): void;
-  cancel(): void;
-  toggle(): void;
-  setLanguage(tag: string): void;
-  dispose(): void;
 }
 
 /**

@@ -5,12 +5,17 @@
 // A seat whose holder saved nothing for ten minutes is free to take (`turnSeatFreed`).
 // Self-contained: the window manager's reducer embeds these functions' source (domain.mjs).
 
+/** @typedef {{ author: string, activeMs?: number }} Seat who holds a side, and when they last joined or saved */
+
 /** How long a holder may save nothing before another player may take the seat. */
 export const TURN_SEAT_IDLE_MS = 10 * 60 * 1000;
 
 /**
  * The refusal for saving `point` to window `w` as `author`, or null when it may. A hand move
  * names its side (`m:<uci>:w|b`, chess-game.mjs); replaying the step checks that side is to move.
+ * @param {{ seats?: (Seat | null)[], sim?: unknown, points?: unknown[] } | null | undefined} w
+ * @param {{ action?: { command?: unknown } | null } | null | undefined} point
+ * @param {string} author
  */
 export function turnSeatRule(w, point, author) {
   if (!Array.isArray(w?.seats) || w.sim) return null;
@@ -34,6 +39,11 @@ export function turnSeatRule(w, point, author) {
  * `w` with seat `slot` freed when its holder is idle at time `at` (it last joined or saved more
  * than ten minutes before), so a join may take it; else `w` itself. Not for a simulation, whose
  * seats go stale by sealed ticks instead.
+ * @template {{ seats?: (Seat | null)[], sim?: unknown } | null | undefined} W
+ * @param {W} w
+ * @param {number} slot
+ * @param {number} at
+ * @returns {W}
  */
 export function turnSeatFreed(w, slot, at) {
   const idleMs = 10 * 60 * 1000;
@@ -45,7 +55,14 @@ export function turnSeatFreed(w, slot, at) {
   return { ...w, seats };
 }
 
-/** `seats` with `author`'s seat marked active at `at` (it joined, or saved a step). */
+/**
+ * `seats` with `author`'s seat marked active at `at` (it joined, or saved a step).
+ * @template {(Seat | null)[] | null | undefined} S
+ * @param {S} seats
+ * @param {string} author
+ * @param {number} at
+ * @returns {S | (Seat | null)[]}
+ */
 export function turnSeatActive(seats, author, at) {
   return Array.isArray(seats) ? seats.map(s => s && s.author === author ? { ...s, activeMs: at } : s) : seats;
 }
@@ -55,6 +72,9 @@ export function turnSeatActive(seats, author, at) {
  * browser, the holder's name from its device key (never the key or an account id), and for
  * another browser's seat `idleAt`, the time from which a join may take it (`turnSeatFreed`).
  * `name(key)` is trust-ui.mjs keyName.
+ * @param {readonly (Seat | null)[] | null | undefined} seats
+ * @param {string | null | undefined} me
+ * @param {(author: string) => unknown} name
  */
 export function frameSeats(seats, me, name) {
   if (!Array.isArray(seats)) return null;

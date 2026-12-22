@@ -4,19 +4,24 @@ import { previewOfWrite, showPreview } from '@tendriller/kit/helpers/previews';
 // only by choosing to (Open, a tab, a link). The app loads at once for whoever is part of the
 // window: the device that opened it, a seated player, or a visitor who already opened it here.
 
-const shortId = who => (typeof who === 'string' && who.length > 16 ? who.slice(0, 8) + '…' : String(who ?? 'someone'));
+/** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
+/** A window's saved step, with who signed it and the fact that saved it. @typedef {import('./shared-points.mjs').SharedPoint & { author?: string, factId?: unknown }} ShownPoint */
+/** A mounted window, with what a terminal adds. @typedef {import('./page.mjs').WindowController & { machinePoint?: () => unknown, runCommand?: (command: string) => unknown, note?: (text: string) => unknown }} Pane */
+/** @typedef {(author: string | undefined) => string} Who names a key for a person */
+
+const shortId = (/** @type {unknown} */ who) => (typeof who === 'string' && who.length > 16 ? who.slice(0, 8) + '…' : String(who ?? 'someone'));
 
 /**
  * Whether this visitor is part of `win`: it opened it, holds a seat in it, chose to open it here, or it is a lightweight inline app.
- * @param {any} win
- * @param {{ me?: any[], opened?: { has(id: any): boolean }, inlineApps?: any }} [options]
+ * @param {DesktopWindow | null | undefined} win
+ * @param {{ me?: readonly (string | null | undefined)[], opened?: { has(id: string): boolean }, inlineApps?: { has(name: string): boolean } | null }} [options]
  */
 export function partOfWindow(win, { me = [], opened = new Set(), inlineApps = null } = {}) {
   if (!win || win.isLocal || win.kind !== 'gui' || win.pkg) return true;
-  if (inlineApps?.has?.(win.appName)) return true;
+  if (inlineApps?.has?.(win.appName ?? '')) return true;
   if (opened.has(win.id)) return true;
   const mine = new Set(me.filter(Boolean));
-  if (mine.has(win.owner)) return true;
+  if (win.owner && mine.has(win.owner)) return true;
   return Array.isArray(win.seats) && win.seats.some(seat => seat && mine.has(seat.author));
 }
 
@@ -25,40 +30,44 @@ export function partOfWindow(win, { me = [], opened = new Set(), inlineApps = nu
  * page's own storage (page-storage.mjs) under that viewer, so a reload never asks again. `viewer()`
  * names who views (null before the session opens: remembered for this page view only), `storage()`
  * is the page's storage (null until it opens). At most `limit` per viewer; the oldest go first.
+ * @param {{ storage: () => Pick<Storage, 'getItem' | 'setItem'> | null | undefined, viewer: () => string | null | undefined, limit?: number }} options
  */
 export function rememberedOpens({ storage, viewer, limit = 64 }) {
+  /** @type {Map<string | null, Set<string>>} */
   const views = new Map();
+  /** @type {{ key: string | null, raw: string | null, ids: string[] }} */
   let cached = { key: null, raw: null, ids: [] };
-  const keyOf = who => 'observed-opened:' + who;
-  const stored = who => {
+  const keyOf = (/** @type {string} */ who) => 'observed-opened:' + who;
+  const stored = (/** @type {string | null} */ who) => {
     const store = who ? storage() : null;
-    if (!store) return [];
+    if (!who || !store) return [];
     const raw = store.getItem(keyOf(who));
     if (cached.key === who && cached.raw === raw) return cached.ids;
+    /** @type {string[]} */
     let ids = [];
-    try { const list = JSON.parse(raw ?? '[]'); if (Array.isArray(list)) ids = list.filter(id => typeof id === 'string'); } catch { /* A damaged entry opens nothing. */ }
+    try { const list = JSON.parse(raw ?? '[]'); if (Array.isArray(list)) ids = /** @type {unknown[]} */ (list).filter(id => typeof id === 'string'); } catch { /* A damaged entry opens nothing. */ }
     cached = { key: who, raw, ids };
     return ids;
   };
   return {
-    has(id) {
+    has(/** @type {string} */ id) {
       const who = viewer() ?? null;
       return Boolean(views.get(who)?.has(id)) || stored(who).includes(id);
     },
-    add(id) {
+    add(/** @type {string} */ id) {
       const who = viewer() ?? null;
       if (!views.has(who)) views.set(who, new Set());
-      views.get(who).add(id);
+      /** @type {Set<string>} */ (views.get(who)).add(id);
       const store = who ? storage() : null;
-      if (!store) return;
+      if (!who || !store) return;
       const ids = [...stored(who).filter(item => item !== id), id].slice(-limit);
       try { store.setItem(keyOf(who), JSON.stringify(ids)); } catch { /* Storage full: this view still remembers. */ }
     },
   };
 }
 
-function formatBundleSize(bytes) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+function formatBundleSize(/** @type {number | null} */ bytes) {
+  if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes >= 1024 * 1024) return `~${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
   return `~${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
@@ -67,10 +76,12 @@ function formatBundleSize(bytes) {
  * Who plays a game window (a shared simulation, Chess), by name, and whether there is room:
  * "Ada is playing · room for 3 more", "Ada and Bob are playing · full: you can watch". People
  * never see the places underneath. Null for a window that is not a game.
+ * @param {DesktopWindow['seats']} seats
+ * @param {{ who?: Who }} [options]
  */
 export function playersLine(seats, { who = shortId } = {}) {
   if (!Array.isArray(seats)) return null;
-  const names = [...new Set(seats.filter(Boolean).map(s => s.author))].map(author => who(author));
+  const names = [...new Set(seats.flatMap(s => s ? [s.author] : []))].map(author => who(author));
   const free = seats.filter(s => !s).length;
   const playing = !names.length ? 'Nobody is playing yet'
     : names.length === 1 ? `${names[0]} is playing`
@@ -78,9 +89,13 @@ export function playersLine(seats, { who = shortId } = {}) {
   return playing + (!free ? ' · full: you can watch' : names.length ? ` · room for ${free} more` : ` · room for ${free}`);
 }
 
-/** What the window shows before its app loads: plain text from the window record alone. */
+/**
+ * What the window shows before its app loads: plain text from the window record alone.
+ * @param {DesktopWindow | null | undefined} win
+ * @param {{ who?: Who, sizeBytes?: number | null }} [options]
+ */
 export function observedSummary(win, { who = shortId, sizeBytes = null } = {}) {
-  const point = win?.points?.at?.(-1) ?? null;
+  const point = /** @type {ShownPoint | null} */ (win?.points?.at?.(-1) ?? null);
   const seats = Array.isArray(win?.seats) ? win.seats : null;
   const lines = [];
   // A game says who plays; who opened it says less, so it shows only for other apps
@@ -103,9 +118,21 @@ export function observedSummary(win, { who = shortId, sizeBytes = null } = {}) {
  * `previews` (previews.mjs: `{ list, read }`) shows the picture its author signed into the write
  * of the latest point, labelled as theirs. It is read (one node, at most 16 KiB) only while the
  * summary is on screen in a shown tab; a hidden summary reads nothing.
+ * @param {HTMLElement} body
+ * @param {DesktopWindow} win
+ * @param {object} options
+ * @param {() => unknown} [options.open]
+ * @param {() => Pane} options.live
+ * @param {(win: DesktopWindow) => unknown} options.isPart
+ * @param {Who} [options.who]
+ * @param {number | null} [options.sizeBytes]
+ * @param {import('@tendriller/kit/helpers/previews').SessionPreviews | null} [options.previews]
+ * @param {string} [options.topic]
  */
 export function mountObservedWindow(body, win, { open, live, isPart, who = shortId, sizeBytes = null, previews = null, topic = 'wm' }) {
-  let current = win, app = null, shown = true;
+  /** @type {Pane | null} */
+  let app = null;
+  let current = win, shown = true;
   const pad = document.createElement('div');
   pad.className = 'pane-pad observed-window';
   const card = document.createElement('div');
@@ -133,18 +160,19 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
   pad.append(card);
   body.replaceChildren(pad);
   const onScreen = () => shown && !app && !globalThis.document?.hidden;
-  const picture = previews ? showPreview(img, null, { read: p => previews.read(p), shown: onScreen, onShown: p => {
+  const picture = previews ? showPreview(img, null, { read: p => /** @type {NonNullable<typeof previews>} */ (previews).read(p), shown: onScreen, onShown: p => {
     figure.hidden = false;
     caption.textContent = `Picture signed by ${who(p.authorHex)} with this step · not replayed here`;
     img.alt = `What ${who(p.authorHex)} saw: ${current.title || current.appName || 'the app'}`;
   } }) : null;
   // The latest point's picture, once per point, by the fact that saved it; listing reads nothing
+  /** @type {unknown} */
   let lookedUp;
   const findPicture = () => {
-    const point = current.points?.at?.(-1)?.factId ?? null;
+    const point = /** @type {ShownPoint | undefined} */ (current.points?.at?.(-1))?.factId ?? null;
     if (!picture || point === lookedUp) return picture?.refresh();
     lookedUp = point;
-    void previewOfWrite(previews, topic, point).then(found => {
+    void previewOfWrite(/** @type {NonNullable<typeof previews>} a picture has them */ (previews), topic, point).then(found => {
       if (lookedUp !== point) return;
       if (!found) figure.hidden = true;
       picture.set(found);
@@ -174,19 +202,19 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
   return {
     get live() { return Boolean(app); },
     start,
-    update(next) {
+    update(/** @type {DesktopWindow} */ next) {
       current = next;
       if (!app && isPart(next)) start();
       if (app) app.update?.(next); else render();
     },
-    visibility(value) { shown = value; app?.visibility?.(value); picture?.refresh(); },
+    visibility(/** @type {boolean} */ value) { shown = value; app?.visibility?.(value); picture?.refresh(); },
     fit() { app?.fit?.(); },
-    focus(...args) { return app?.focus?.(...args); },
-    openPath(...args) { return app?.openPath?.(...args); },
+    focus() { return app?.focus?.(); },
+    openPath(/** @type {string} */ path) { return app?.openPath?.(path); },
     // A cell link reaches the app once it is open (`start`); a picture has no cells
-    reveal(cell) { return app?.reveal?.(cell) ?? Promise.resolve(false); },
+    reveal(/** @type {number | string} */ cell) { return app?.reveal?.(cell) ?? Promise.resolve(false); },
     machinePoint() { return app?.machinePoint?.(); },
-    flush(...args) { return app?.flush?.(...args) ?? Promise.resolve(); },
+    flush(/** @type {Parameters<NonNullable<Pane['flush']>>[0]} */ options) { return app?.flush?.(options) ?? Promise.resolve(); },
     destroy() { stopPicture(); app?.destroy?.(); pad.remove(); },
   };
 }
@@ -196,26 +224,30 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
  * to open a path. Until then it renders nothing and keeps only the latest update, which it
  * passes on at mount. A window nobody shows costs nothing.
  */
-export function mountWhenShown(mount) {
-  let inner = null, destroyed = false, last = [];
+export function mountWhenShown(/** @type {() => Pane | null | undefined} */ mount) {
+  /** @type {Pane | null | undefined} */
+  let inner = null;
+  let destroyed = false;
+  /** @type {Parameters<NonNullable<Pane['update']>>} */
+  let last = [];
   const ensure = () => {
     if (!inner && !destroyed) { inner = mount(); inner?.update?.(...last); }
     return inner;
   };
   return {
     get mounted() { return Boolean(inner); },
-    visibility(shown) {
+    visibility(/** @type {boolean} */ shown) {
       if (shown) ensure();
       inner?.visibility?.(shown);
     },
-    update(...args) { last = args; inner?.update?.(...args); },
+    update(/** @type {Parameters<NonNullable<Pane['update']>>[0]} */ win, /** @type {Parameters<NonNullable<Pane['update']>>[1]} */ extra = undefined) { last = [win, extra]; inner?.update?.(win, extra); },
     fit() { inner?.fit?.(); },
-    focus(...args) { return ensure()?.focus?.(...args); },
-    openPath(...args) { return ensure()?.openPath?.(...args); },
+    focus() { return ensure()?.focus?.(); },
+    openPath(/** @type {string} */ path) { return ensure()?.openPath?.(path); },
     // A terminal's scene hint and commands (the fork scene, the tour) mount it
-    note(...args) { return ensure()?.note?.(...args); },
-    runCommand(...args) { return ensure()?.runCommand?.(...args); },
-    flush(...args) { return inner?.flush?.(...args) ?? Promise.resolve(); },
+    note(/** @type {string} */ text) { return ensure()?.note?.(text); },
+    runCommand(/** @type {string} */ command) { return ensure()?.runCommand?.(command); },
+    flush(/** @type {Parameters<NonNullable<Pane['flush']>>[0]} */ options) { return inner?.flush?.(options) ?? Promise.resolve(); },
     destroy() { destroyed = true; inner?.destroy?.(); },
   };
 }

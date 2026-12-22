@@ -62,7 +62,7 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
       response.setHeader('Content-Type', 'text/javascript');
       response.end(await readFile(file));
     } catch (error) {
-      response.writeHead(500); response.end(String(error?.message ?? error));
+      response.writeHead(500); response.end(String(/** @type {Error | undefined} */ (error)?.message ?? error));
     }
   });
   const pagePort = await listen(page);

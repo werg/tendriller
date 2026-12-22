@@ -1,17 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { diagnosePageSession, diagnosticFinding } from '../../session/diagnostics.mjs';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 
 // A page session: `pageStatus` over the page log's `LogApplicationStatus`
-/** @type {(status?: any) => any} */
-const session = status => ({ applicationId:'a'.repeat(64),identity:{publicKey:'b'.repeat(64)},
+/** @typedef {import('../../session/diagnostics.mjs').DiagnosableSession} DiagnosableSession */
+/** Status members a case overrides. @typedef {{ phase?: string, canAuthor?: boolean } & Record<string, unknown>} State */
+const session = (/** @type {State} */ status = {}) => {
+  const members = { applicationId:'a'.repeat(64),identity:{publicKey:'b'.repeat(64)},
   status:{phase:'ready',database:'ready',online:true,pendingOperations:0,lastSyncAtMs:1,syncError:null,canAuthor:true,
-    awaitingKeys:false,diverged:false,hostMissing:false,canRestoreHost:false,connectedPeers:1,extensions:{history:'complete'},...status},
+    awaitingKeys:false,interruptedFolds:[],hostMissing:false,canRestoreHost:false,connectedPeers:1,extensions:{history:'complete'},...status},
   describe:()=>({id:'definition',version:'1',commands:[{name:'submit',input:{privateExample:'never-report'}}],queries:[{name:'state'}]}),
   query(){throw Error('Diagnostics must not activate data');},
   get authority(){throw Error('Diagnostics must not open another authority reader');},
   get operations(){throw Error('Diagnostics must not read application operations');},
-});
+  };
+  return /** @type {DiagnosableSession & { endpoint?: unknown, endpoints?: () => Promise<unknown[]> }} */ (fake(members));
+};
 test('doctor stays protocol-only and redacts unknown endpoint, state and definition payloads',async()=>{
   const value=session({secret:'never-report'});
   value.endpoint={ownerInstanceId:'owner',endpointId:'endpoint',endpointIncarnation:'incarnation',token:'never-report',
@@ -24,14 +29,16 @@ test('doctor stays protocol-only and redacts unknown endpoint, state and definit
   assert.doesNotMatch(JSON.stringify(report),/never-report|privateExample|credential|token/);
   assert.notEqual(report.endpoints[0],value.endpoint);
 });
-test('missing keys, a diverged log, a lost host copy and owner loss have distinct actions without inventing a coordinator',async()=>{
-  for(const [state,code] of /** @type {[any,string][]} */ ([[{awaitingKeys:true},'KEYS_UNAVAILABLE'],[{diverged:true},'LOG_DIVERGED'],[{hostMissing:true,online:false},'HOST_LOG_MISSING'],[{phase:'closed',canAuthor:false},'OWNER_UNREACHABLE']])){
+test('missing keys, a page that stopped reading, a lost host copy and owner loss have distinct actions without inventing a coordinator',async()=>{
+  for(const [state,code] of /** @type {[State,string][]} */ ([[{awaitingKeys:true},'KEYS_UNAVAILABLE'],[{interruptedFolds:[{domain:'app',reason:'missing-content',missing:['c'.repeat(64)],message:'x'}]},'READING_WAITS_FOR_CONTENT'],[{interruptedFolds:[{domain:'app',reason:'host-fault',missing:[],message:'x'}]},'READING_FAILED'],[{hostMissing:true,online:false},'HOST_LOG_MISSING'],[{phase:'closed',canAuthor:false},'OWNER_UNREACHABLE']])){
     const report=await diagnosePageSession(session(state)),finding=report.findings.find(item=>item.code===code);
     assert.ok(finding);assert.equal(finding.scope.applicationId,'a'.repeat(64));assert.equal(finding.scope.publicKey,'b'.repeat(64));
     assert.equal(finding.retrySafe,false);assert.ok(finding.nextAction.length>40);
     assert.equal(report.assessment,state.phase==='closed'?'unavailable':'attention-required');
     assert.equal(report.status.canAuthor,state.canAuthor??true,'a failed read does not revoke local authoring');
   }
+  const pending=await diagnosePageSession(session({interruptedFolds:[{domain:'app',reason:'derivation-pending',missing:[],message:'x'}]}));
+  assert.deepEqual(pending.findings,[],'a step another device is computing is no fault');
   const report=await diagnosePageSession(session());
   assert.equal(report.assessment,'ready');assert.equal(report.status.canAuthor,true);assert.equal(report.status.online,true);
   assert.doesNotMatch(JSON.stringify(report),/coordinator|generation|recovery/);
@@ -52,7 +59,7 @@ test('diagnostic error mapping preserves exact codes without exposing arbitrary 
 });
 test('cancelled diagnostics do not observe a session or convert cancellation into a healthy report',async()=>{
   const signal=AbortSignal.abort(Error('cancelled'));
-  await assert.rejects(diagnosePageSession(/** @type {any} */ (new Proxy({}, {get(){throw Error('must not observe');}})),{signal}),/cancelled/);
+  await assert.rejects(diagnosePageSession(fake(new Proxy({}, {get(){throw Error('must not observe');}})),{signal}),/cancelled/);
   const controller=new AbortController(),value=session();
   value.endpoints=async()=>{controller.abort(Error('cancelled while observing'));return[];};
   await assert.rejects(diagnosePageSession(value,{signal:controller.signal}),/cancelled while observing/);

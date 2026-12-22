@@ -53,7 +53,8 @@ const SCRIPTS = {
     await accepted(await actor.command('setProject', { name: 'Parser' }));
     await accepted(await actor.command('upsertWidget', { id: 'w1', title: 'Coverage', kind: 'gallery',
       specJson: JSON.stringify({ images: [{ ref, mime: 'image/png', caption: 'coverage map' }] }) }));
-    const view = async client => { const v = await client.readView(); try { return await deriveHubView(v); } finally { v.release?.(); } };
+    /** @typedef {{ project?: { name?: string }, widgets?: { id: string, spec?: { images?: { ref?: { id?: string } }[] } }[] }} Hub */
+    const view = async client => { const v = await client.readView(); try { return /** @type {Hub} */ (await deriveHubView(v)); } finally { v.release?.(); } };
     const widget = hub => (hub.widgets ?? []).find(w => w.id === 'w1');
     return {
       state: async client => { const hub = await view(client); return [hub.project?.name ?? null, widget(hub)?.spec?.images?.[0]?.ref?.id ?? null]; },

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWatchConsumerView } from '../first-app-publication.mjs';
 import { watchSession } from '../../tools/cli/lib/session.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const command = (opId, text) => ({ opId, parts: [{ topic: 'notes', command: 'add', input: { command: 'add', arguments: { text } } }] });
 const snapshot = (events, cursor) => ({ kind: 'snapshot', revision: { digest: 'a'.repeat(64) }, events, cursor, hasMore: false });
@@ -30,9 +31,9 @@ test('the consumer accepts the real watch stream as the settled history grows', 
   const settled = [command('one', 'browser note')];
   const grew = Promise.withResolvers(), stop = new AbortController();
   const session = { signal: new AbortController().signal, status: { canAuthor: true }, revision: { digest: 'a'.repeat(64) },
-    async *changes({ signal }) {
+    async *changes(/** @type {{ signal?: AbortSignal }} */ { signal }) {
       await Promise.race([grew.promise, new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))]);
-      if (!signal.aborted) yield { kind: 'materialized' };
+      if (!signal.aborted) yield { kind: /** @type {const} */ ('materialized') };
       await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
     },
     async history(/** @type {{ cursor?: any }} */ { cursor } = {}) {
@@ -40,8 +41,9 @@ test('the consumer accepts the real watch stream as the settled history grows', 
       return { commands: settled.slice(from), next: String(settled.length), more: false };
     } };
   const view = createWatchConsumerView(), kinds = [];
-  const running = watchSession({ session }, value => {
-    kinds.push(value.kind); view.accept(value);
+  const running = watchSession(/** @type {Parameters<typeof watchSession>[0]} a partial attachment */ (fake({ session })), value => {
+    const row = /** @type {{ kind: string }} */ (value);
+    kinds.push(row.kind); view.accept(value);
     if (view.observed('browser note') && !view.observed('native note')) { settled.push(command('two', 'native note')); grew.resolve(); }
   }, { signal: stop.signal, events: true, topics: ['notes'] });
   for (let i = 0; i < 200 && !view.observed('native note'); i++) await new Promise(resolve => setTimeout(resolve, 5));

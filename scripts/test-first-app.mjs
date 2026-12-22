@@ -37,7 +37,7 @@ function captureSession() {
       const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
       descriptor = { ...descriptor, value: Object.freeze(copy) };
     }
-    return define.call(Object, target, key, descriptor);
+    return /** @type {typeof target} */ (define.call(Object, target, key, descriptor));
   };
 }
 
@@ -45,8 +45,8 @@ function captureSession() {
 function settleDiagnostics(target, operationId) {
   return target.evaluate(async id => {
     const call = name => window.__firstAppSession?.extensions?.call?.(name, []).catch(error => ({ error: String(error?.message ?? error) })) ?? null;
-    const operation = await /** @type {any} */ (window.tendril.application.backend.operations.get(id)).catch(error => ({ error: String(error?.message ?? error) }));
-    const inspected = operation && typeof operation.inspect === 'function' ? await operation.inspect().catch(error => ({ error: String(error?.message ?? error) })) : operation;
+    const operation = await Promise.resolve(window.tendril.application.backend.operations.get(id)).catch(error => /** @type {{ error: string, inspect?: never }} */ ({ error: String(error?.message ?? error) }));
+    const inspected = operation && typeof operation.inspect === 'function' ? await Promise.resolve(operation.inspect()).catch(error => ({ error: String(error?.message ?? error) })) : operation;
     const plain = value => JSON.parse(JSON.stringify(value ?? null, (_, v) => typeof v === 'bigint' ? String(v) : v));
     return { operation: plain(inspected), checkpoints: plain(await call('log.checkpointStatus')),
       viewError: document.querySelector('#view-error')?.textContent?.trim().slice(0, 300) || null, now: Date.now() };
@@ -426,7 +426,7 @@ try {
     const selectedCaret=values['ux-second-pass']?await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]):null;
     // How long after its author time the late note reached the log: the host's window must outlast it
     report.late_earlier_note = { submittedAfterMs: await page.evaluate(async authorTimeMs => {
-      const operation = await window.tendril.application.backend.submit(/** @type {any} */ ({ operationId: 'late-earlier-note', authorTimeMs,
+      const operation = await window.tendril.application.backend.submit(/** @type {Parameters<typeof window.tendril.application.backend.submit>[0] & { authorTimeMs: number }} */ ({ operationId: 'late-earlier-note', authorTimeMs,
         updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'earlier-stable-id', text: 'late earlier note'  } } }] }));
       await operation.materialized();
       return Date.now() - authorTimeMs;
@@ -573,15 +573,14 @@ try {
     }
     const operationId=sqlBrowser?await second.page.locator('#op-id').inputValue():await noteOperation(second.page,'Long allowed note');
     if(!sqlBrowser){await second.page.locator('#notes a.ds-item').filter({hasText:'Long allowed note'}).first().click();await expect(second.page.locator('#receipt')).toHaveAttribute('data-operation-id',operationId);}
-    await expect.poll(()=>second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()).retained.length,operationId),{timeout:30000}).toBeGreaterThan(0);
     const actual=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),operationId),visible=await second.page.locator(sqlBrowser?'#result':'#receipt').innerText();
-    report.ux_second_pass.selected_operation={operationId,actual:{authorTimestampMs:actual.authorTimestampMs,opId:actual.opId,stored:actual.stored,materialized:actual.materialized?.outcome,retained:actual.retained.length,finalized:actual.finalized,excluded:actual.excluded},visible};
+    report.ux_second_pass.selected_operation={operationId,actual:{authorTimestampMs:actual.authorTimestampMs,opId:actual.opId,stored:actual.stored,materialized:actual.materialized?.outcome,finalized:actual.finalized,excluded:actual.excluded},visible};
     if(sqlBrowser){report.ux_second_pass.sql_new_transfer={operationId:actual.operationId,opId:actual.opId,authorTimestampMs:actual.authorTimestampMs,outcome:actual.materialized?.outcome};assert(BigInt(actual.authorTimestampMs)>=BigInt(report.ux_second_pass.sql_grant.authorTimestampMs),'The genuinely new transfer is authored after the actual grant; the original retry keeps its earlier time');}
     await screenshot(second.page,'ux-phone-facts-before');
-    if(sqlBrowser){for(const evidence of actual.retained.filter(row=>row.signer!==secondKey))await expect(second.page.locator('#result')).toContainText(evidence.signer,{timeout:3000});await expect(second.page.locator('#result')).toContainText(actual.materialized.outcome);}
-    else{const others=actual.retained.filter(row=>row.signer!==secondKey).length;await expect(second.page.locator('#receipt [data-step="shared"]')).toHaveAttribute('data-done',String(others>0||actual.finalized===true),{timeout:3000});if(others)await expect(second.page.locator('#receipt [data-step="shared"]')).toContainText(`Reached ${others} other`);await expect(second.page.locator('#receipt')).toHaveAttribute('data-outcome',actual.materialized.outcome);}
+    if(sqlBrowser)await expect(second.page.locator('#result')).toContainText(actual.materialized.outcome);
+    else{await expect(second.page.locator('#receipt [data-step="shared"]')).toHaveAttribute('data-done',String(actual.finalized===true||['accepted','final'].includes(actual.status)),{timeout:3000});await expect(second.page.locator('#receipt')).toHaveAttribute('data-outcome',actual.materialized.outcome);}
     assert.equal(await second.page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Phone long content must not horizontally overflow');
-    uxPassed('selected operation visible independent facts agree with its actual authenticated peer retention without pressing Inspect');
+    uxPassed('selected operation visible independent facts agree with its authenticated inspection without pressing Inspect');
     await screenshot(second.page,'ux-phone-after');
   }
   // Page data syncs through the page's log service (no browser-to-browser data path): both
@@ -599,7 +598,7 @@ try {
   });
   passed('the second browser holds the first browser\'s write, which the page log service settled');
   const selectedOperation = await page.evaluate(async id => { const operation = await window.tendril.application.backend.operations.get(id); return operation ? operation.inspect() : null; }, originalOperation);
-  assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, retained: selectedOperation.retained.length, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
+  assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
   // The page's log service settles every write: the final wait resolves with the settled outcome
   const settled = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).finalized()).outcome, originalOperation);
   assert.equal(settled, 'accepted'); passed('the page log settles the browser\'s write: its final wait resolves with the settled outcome');
@@ -620,7 +619,7 @@ try {
   report.native_checks = nativeWorkspace?'passed':'not-required'; report.browser_checks = 'passed'; report.status = values.diagnostic ? 'diagnostic-passed' : 'passed'; report.qualified = !values.diagnostic;
   console.log(nativeWorkspace?'Browser-first baseline plus explicitly requested optional workspace qualification completed. Exact evidence and process lifetimes are recorded.':'Browser-first journey completed without a native data process. Exact evidence and explicit limits are in the report.');
 } catch (error) {
-  report.status = 'failed'; report.failed_stage = stage; report.error = error.message;
+  report.status = 'failed'; report.failed_stage = stage; report.error = /** @type {Error} */ (error).message;
   if (report.browser_checks === 'running') report.browser_checks = 'failed';
   report.browser_network=browserNetwork;
   report.host_transport=await transportCounters().catch(error=>({error:error.message}));
@@ -629,8 +628,8 @@ try {
     if(profile.page.isClosed())continue;
     const details=await Promise.race([profile.page.evaluate(async()=>{
       const text=Object.fromEntries(['connection-status','session-status','submission-status','result','operation-status','view-error','provision-status'].map(id=>[id,document.getElementById(id)?.textContent??null]));
-      let owner,transport;try{const backend=window.tendril.application.backend;owner={applicationId:backend.applicationId,status:backend.status};const id=document.getElementById('op-id')?.value??document.getElementById('operation-id')?.value;if(id){const op=await backend.operations.get(id);if(op)owner.selectedOperation=await op.inspect();}}catch(error){owner={error:error.message};}
-      try{transport=await window.tendril.transport.refresh();}catch(error){transport={error:error.message};}
+      let owner,transport;try{const backend=window.tendril.application.backend;owner={applicationId:backend.applicationId,status:backend.status};const id=document.getElementById('op-id')?.value??document.getElementById('operation-id')?.value;if(id){const op=await backend.operations.get(id);if(op)owner.selectedOperation=await op.inspect();}}catch(error){owner={error:/** @type {Error} */ (error).message};}
+      try{transport=await window.tendril.transport.refresh();}catch(error){transport={error:/** @type {Error} */ (error).message};}
       return{text,owner,transport};
     }).catch(error=>({error:error.message})),new Promise(resolve=>setTimeout(()=>resolve({error:'DIAGNOSTICS_DEADLINE'}),6000))]);
     report.browser_profiles.push({profile:profile.label,...details});
@@ -640,7 +639,7 @@ try {
     report.browser_diagnostics = await page.evaluate(() => Object.fromEntries(['connection-status','session-status','submission-status','result','operation-status','view-error'].map(id => [id,document.getElementById(id)?.textContent ?? null]))).catch(() => null);
     try { await page.screenshot({ path: join(dirname(reportPath), 'first-app-failure.png'), fullPage: true, timeout: 10_000 }); report.screenshots ??= {}; report.screenshots.failure = 'first-app-failure.png'; } catch {}
   }
-  if (error.stdout) process.stderr.write(error.stdout); if (error.stderr) process.stderr.write(error.stderr); throw error;
+  if (/** @type {import('node:child_process').ExecException} */ (error).stdout) process.stderr.write(/** @type {import('node:child_process').ExecException} */ (error).stdout); if (/** @type {import('node:child_process').ExecException} */ (error).stderr) process.stderr.write(/** @type {import('node:child_process').ExecException} */ (error).stderr); throw error;
 } finally {
   await (labBrowser?labBrowser.close():browser?.close())?.catch(() => {}); await host?.dispose().catch(() => {}); await dispatcher.close().catch(() => {});
   await mkdir(dirname(reportPath), { recursive: true }); await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n');

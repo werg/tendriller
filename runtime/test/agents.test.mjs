@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { present } from '../../scripts/test/helpers/present.mjs';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.mjs';
@@ -12,7 +13,7 @@ const built = await build({
   write: false,
 });
 
-function setup(/** @type {any} */ { cached = null, fetchImpl } = {}) {
+function setup(/** @type {{ cached?: unknown, fetchImpl?: (url: string, init: { method?: string, body?: string }) => Promise<unknown> }} */ { cached = null, fetchImpl } = {}) {
   const storage = new Map();
   if (cached) storage.set('tendril:agents:pg1234567890', JSON.stringify(cached));
   const calls = [];
@@ -24,7 +25,7 @@ function setup(/** @type {any} */ { cached = null, fetchImpl } = {}) {
       setItem: (k, v) => storage.set(k, v),
     },
     fetch: async (url, init = {}) => {
-      calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null });
+      calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(present(init.body)) : null });
       if (fetchImpl) return fetchImpl(String(url), init);
       return { ok: true, status: 200, json: async () => ({ primary_agent_id: null, agents: [], can_manage: true }) };
     },
@@ -43,7 +44,7 @@ function setup(/** @type {any} */ { cached = null, fetchImpl } = {}) {
 
 test('createAgentsStore caches roster per page, resolves @handles and public keys, and merges live status', async () => {
   const aKey = 'a'.repeat(64), bKey = 'b'.repeat(64);
-  const { controller, api, calls } = setup(/** @type {any} */ ({
+  const { controller, api, calls } = setup(({
     cached: {
       primary_agent_id: 'ag_1',
       agents: [
@@ -53,7 +54,7 @@ test('createAgentsStore caches roster per page, resolves @handles and public key
     },
     fetchImpl: async (url, init) => {
       if (url.endsWith('_tendril/agents/primary') && init.method === 'PUT') {
-        const body = JSON.parse(init.body);
+        const body = JSON.parse(present(init.body));
         return {
           ok: true,
           status: 200,

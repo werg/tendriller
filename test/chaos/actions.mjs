@@ -744,19 +744,25 @@ export function undeliveredWithoutTab(model) {
   return out;
 }
 
-export function eligibleActions(model, /** @type {Record<string, any>} */ registry = ACTIONS, { exclude = [] } = {}) {
+/** @typedef {ReturnType<typeof import('./model.mjs').createModel>} Model */
+/** One action of a registry. Its parameters are its own: `plan` draws them and `effect` reads them.
+ * @typedef {{ weight: number, pre(model: Model): unknown, plan(rng: ReturnType<typeof import('./prng.mjs').createRng>, model: Model, context?: { runId?: unknown }): object,
+ *   effect(model: Model, params: object, result?: unknown): unknown }} ChaosAction */
+/** @typedef {Readonly<Record<string, ChaosAction>>} Registry */
+
+export function eligibleActions(model, /** @type {Registry} */ registry = ACTIONS, { exclude = [] } = {}) {
   return Object.entries(registry).filter(([name, action]) => !exclude.includes(name) && action.weight > 0 && action.pre(model))
     .map(([name, action]) => ({ name, action, weight: action.weight }));
 }
 
 /** Draw the next action for this model. Throws if nothing is eligible (wait always is). */
-export function chooseAction(rng, model, context, /** @type {Record<string, any>} */ registry = ACTIONS, options = {}) {
+export function chooseAction(rng, model, context, /** @type {Registry} */ registry = ACTIONS, options = {}) {
   const choice = rng.weighted(eligibleActions(model, registry, options));
   return { name: choice.name, params: choice.action.plan(rng, model, context) };
 }
 
 /** Apply an entry's effect. Returns false (and leaves the model unchanged) if its precondition fails. */
-export function applyEntry(model, entry, /** @type {any} */ result = undefined, /** @type {Record<string, any>} */ registry = ACTIONS) {
+export function applyEntry(model, entry, /** @type {unknown} */ result = undefined, /** @type {Registry} */ registry = ACTIONS) {
   const action = registry[entry.name];
   if (!action) throw Error(`Unknown chaos action: ${entry.name}`);
   if (!action.pre(model) || !paramsStillValid(model, entry)) return false;

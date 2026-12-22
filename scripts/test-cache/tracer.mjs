@@ -68,7 +68,7 @@ function activate() {
   const once = (key, record) => { if (seen.has(key)) return; seen.add(key); write(record); };
   write({ t: 'start', v: TRACER_VERSION, owner, pid: process.pid, ppid: process.ppid, thread: workerThreads.threadId, spawn: spawnId, argv: process.argv.slice(1, 3) });
   const uncacheable = reason => once('u:' + reason, { t: 'u', reason });
-  const guard = fn => { try { fn(); } catch (error) { uncacheable(`tracer error: ${error?.message ?? error}`); } };
+  const guard = fn => { try { fn(); } catch (error) { uncacheable(`tracer error: ${/** @type {Error} */ (error)?.message ?? error}`); } };
 
   const toPath = value => {
     if (typeof value === 'string') return resolve(value);
@@ -109,7 +109,7 @@ function activate() {
   const wrap = (object, name, before) => {
     const fn = object[name];
     if (typeof fn !== 'function' || fn.__tendrillerTrace) return;
-    const wrapped = function (...args) { before(...args); return fn.apply(this, args); };
+    const wrapped = /** @this {unknown} */ function (...args) { before(...args); return fn.apply(this, args); };
     Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(fn));
     wrapped.__tendrillerTrace = true;
     object[name] = wrapped;
@@ -263,7 +263,7 @@ function activate() {
     write({ t: 's', id, cmd: [file, ...(args ?? []).slice(0, 8)].join(' ').slice(0, 200) });
     return id;
   };
-  const ChildProcess = /** @type {any} */ (childProcess.ChildProcess);
+  const ChildProcess = /** @type {{ prototype: { spawn(options: import('node:child_process').SpawnOptions & { envPairs?: string[], file: string, args: string[] }): unknown } }} Node's own `spawn` under every launch, which its types leave out */ (/** @type {object} */ (childProcess.ChildProcess));
   const spawnMethod = ChildProcess.prototype.spawn;
   ChildProcess.prototype.spawn = function (options) {
     guard(() => {
@@ -316,7 +316,7 @@ function activate() {
       if (typeof options !== 'object' || options === null) options = typeof args[0] === 'number' || /^\d+$/.test(String(args[0])) ? { port: args[0], host: typeof args[1] === 'string' ? args[1] : undefined } : { path: args[0] };
       if (!options.path && !loopback(options.host)) uncacheable(`connects to ${options.host}:${options.port}`);
     });
-    return connectMethod.apply(this, args);
+    return Reflect.apply(connectMethod, this, args);
   };
   for (const name of ['send', 'connect']) {
     const method = dgram.Socket.prototype[name];

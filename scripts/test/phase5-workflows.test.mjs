@@ -64,7 +64,7 @@ test('Human + Agent Data PRs (proposals.mjs) and the conflict inbox (ui/finality
       branch.exec('INSERT INTO inventory (id, name, qty) VALUES (?, ?, ?)', ['sku-2', 'Oat Milk', 12]);
     },
   });
-  assert.equal(pr.empty, false);
+  assert.ok(pr.empty === false);
   assert.equal(pr.outcome, 'accepted');
 
   await sync();
@@ -91,6 +91,7 @@ test('Human + Agent Data PRs (proposals.mjs) and the conflict inbox (ui/finality
     params: [50, 'sku-1'],
   })).materialized();
   await sync();
+  assert.ok(pr2.empty === false);
   const conflicted = await approveSqlProposal(sAdmin, { id: pr2.id, workflowTopic: 'proposals', recordConflictOnRace: true });
   assert.equal(conflicted.approved, true);
   assert.equal(conflicted.applied, false);
@@ -98,7 +99,7 @@ test('Human + Agent Data PRs (proposals.mjs) and the conflict inbox (ui/finality
 
   const conflicts = await listUnresolvedConflicts(sAdmin, 'db');
   assert.equal(conflicts.length, 1);
-  const resolved = await resolveConflictEntry(sAdmin, { sqlTopic: 'db', opId: conflicts[0].opId, resolution: 'kept-50' });
+  const resolved = await resolveConflictEntry(sAdmin, { sqlTopic: 'db', opId: /** @type {{ opId: string }} */ (conflicts[0]).opId, resolution: 'kept-50' });
   assert.equal(resolved.ok, true);
   assert.equal((await listUnresolvedConflicts(sAdmin, 'db')).length, 0);
 });
@@ -107,7 +108,8 @@ test('confirmTransaction shows the local outcome at once and resolves with the f
   const op = outcome => {
     let release;
     const final = new Promise(resolve => { release = resolve; });
-    return { op: { materialized: async () => ({ outcome: 'accepted' }), finalized: () => final }, release: () => release({ outcome }) };
+    // A deliberately partial operation: confirming reads the two outcomes
+    return { op: /** @type {import('@chronolog/peer-session').LogOperation} */ ({ materialized: async () => ({ outcome: 'accepted' }), finalized: () => final }), release: () => release({ outcome }) };
   };
   // Won: pending shown before anything is final, then confirmed
   const won = op('accepted');

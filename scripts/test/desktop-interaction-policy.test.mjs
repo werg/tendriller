@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  draftPaths, canvasInputPolicy, terminalInputPolicy as terminalInputPolicyImpl, terminalPreviewBarrier, viewInputPolicy,
+  draftPaths, canvasInputPolicy, terminalInputPolicy, terminalPreviewBarrier, viewInputPolicy,
 } from '../../docs/tutorial/templates/desktop/interaction-policy.mjs';
-// The policy reads only what each case gives it.
-const terminalInputPolicy = /** @type {(...args: any[]) => ReturnType<typeof terminalInputPolicyImpl>} */ (terminalInputPolicyImpl);
+import { fake } from './helpers/fake.mjs';
 
 const draft = { barrier: false, flushVfs: false };
 const commit = { barrier: true, flushVfs: false };
@@ -61,7 +60,7 @@ test('Nano dependencies follow the working directory inside the mounted drive', 
 });
 
 test('Nano offers a local exit choice only in a modified editing buffer', async () => {
-  const {nanoEditor} = /** @type {any} */ (await import('../../docs/tutorial/templates/desktop/interaction-policy.mjs'));
+  const {nanoEditor} = (await import('../../docs/tutorial/templates/desktop/interaction-policy.mjs'));
   const editor = {header:' GNU nano 9.3   notes.txt  Modified ', prompt:'', footer:'^X Exit  ^R Read File', cursor:2,rows:24};
   assert.equal(nanoEditor(editor),true);
   assert.equal(nanoEditor({...editor,header:' GNU nano 9.3   notes.txt'}),false);
@@ -71,7 +70,7 @@ test('Nano offers a local exit choice only in a modified editing buffer', async 
 });
 
 test('only echo-enabled canonical editing can postpone running a terminal preview', () => {
-  const input = (data, /** @type {any} */ tty = {echo:true}, appName = 'python') => terminalInputPolicy({appName, data, tty});
+  const input = (data, /** @type {Partial<NonNullable<Parameters<typeof terminalInputPolicy>[0]['tty']>>} */ tty = {echo:true}, appName = 'python') => terminalInputPolicy({appName, data, tty: fake(tty)});
   for (const appName of ['python','bc','/bin/python3','cat','custom-repl']) {
     for (const data of ['4',' + 2','\x7f','4+3\x7f2']) assert.deepEqual(input(data,{echo:true},appName),{...draft,deferPreview:true});
   }
@@ -86,27 +85,27 @@ test('both terminal front ends predict only on a recognized editor screen',async
   const {editorGrid}=await import('../../docs/tutorial/templates/desktop/interaction-policy.mjs');
   const lines=[' GNU nano 9.3   notes.txt','','','','^G Help','^X Exit'];
   const term={rows:6,buffer:{active:{baseY:2,cursorY:1,getLine:i=>({translateToString:()=>lines[i-2]})}}};
-  assert.equal(editorGrid('/pkg/nano',term),true);
-  assert.equal(editorGrid('private-input',term),false);
+  assert.equal(editorGrid('/pkg/nano',fake(term)),true);
+  assert.equal(editorGrid('private-input',fake(term)),false);
   lines[3]='Search:';
-  assert.equal(editorGrid('nano',term),false);
+  assert.equal(editorGrid('nano',fake(term)),false);
   lines[3]='Save modified buffer?';
-  assert.equal(editorGrid('rnano',term),false);
+  assert.equal(editorGrid('rnano',fake(term)),false);
 });
 
 test('coalesced save keys use the same guarded interaction as individual keys',async()=>{
-  const {nanoExitController}=/** @type {any} */ (await import('../../docs/tutorial/templates/desktop/nano-exit.mjs'));
+  const {nanoExitController}=(await import('../../docs/tutorial/templates/desktop/nano-exit.mjs'));
   const lines=[' GNU nano 9.3   notes.txt  Modified','','','','^G Help','^X Exit'];
   const term={rows:6,buffer:{active:{baseY:0,cursorY:1,getLine:i=>({translateToString:()=>lines[i]})}}};
   for (const chunks of [['\x18','y','\r'],['\x18y','\r'],['\x18','Y\r'],['\x18y\r']]) {
     const saves=[];
-    const exit=nanoExitController(term,()=>assert.fail('unexpected guest round trip'),{
+    const exit=nanoExitController(fake(term),()=>assert.fail('unexpected guest round trip'),fake({
       show(){},hide(){},transact:(action,name)=>saves.push([action,name]),
-    });
+    }));
     for(const chunk of chunks) assert.equal(exit.input(chunk),true);
     assert.deepEqual(saves,[['save','notes.txt']]);
   }
-  const exit=nanoExitController(term,()=>assert.fail(),{show(){},hide(){},transact:()=>assert.fail()});
+  const exit=nanoExitController(fake(term),()=>assert.fail(),fake({show(){},hide(){},transact:()=>assert.fail()}));
   assert.equal(exit.input('paste\x18y\r'),false);
   assert.equal(exit.input('\x18y\rmore'),false);
 });

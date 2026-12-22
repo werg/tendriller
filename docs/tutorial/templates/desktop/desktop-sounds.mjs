@@ -17,15 +17,16 @@ export const SCHEME = Object.freeze({
 /**
  * The player. `storage` remembers the choice; `audio()` makes the AudioContext (only when a
  * sound is first played with sounds on). Returns `{ enabled, setEnabled(on), play(name) }`.
- * @param {{ storage?: any, audio?: (...args: any[]) => any }} [options]
+ * @param {{ storage?: Pick<Storage, 'getItem' | 'setItem'> | null, audio?: () => AudioContext }} [options]
  */
 export function createSounds({ storage = globalThis.localStorage, audio = () => new globalThis.AudioContext() } = {}) {
   let enabled = false;
   try { enabled = storage?.getItem(KEY) === 'on'; } catch {}
+  /** @type {AudioContext | null} */
   let context = null;
   let lastAt = -Infinity;
-  function play(name, { force = false } = {}) {
-    const sound = SCHEME[name];
+  function play(/** @type {string} */ name, { force = false } = {}) {
+    const sound = /** @type {Partial<Record<string, { wave: string, gain: number, notes: readonly number[][] }>>} */ (SCHEME)[name];
     if (!sound || (!enabled && !force)) return false;
     try {
       context ??= audio();
@@ -38,7 +39,7 @@ export function createSounds({ storage = globalThis.localStorage, audio = () => 
       for (const [frequency, start, length] of sound.notes) {
         const osc = context.createOscillator();
         const gain = context.createGain();
-        osc.type = sound.wave;
+        osc.type = /** @type {OscillatorType} */ (sound.wave);
         osc.frequency.value = frequency;
         gain.gain.setValueAtTime(0, now + start);
         gain.gain.linearRampToValueAtTime(sound.gain, now + start + .012);
@@ -52,7 +53,7 @@ export function createSounds({ storage = globalThis.localStorage, audio = () => 
   }
   return {
     get enabled() { return enabled; },
-    setEnabled(on) {
+    setEnabled(/** @type {unknown} */ on) {
       enabled = Boolean(on);
       try { storage?.setItem(KEY, enabled ? 'on' : 'off'); } catch {}
       // Turning sounds on is a click: play a sample so the visitor hears the level.
@@ -62,11 +63,12 @@ export function createSounds({ storage = globalThis.localStorage, audio = () => 
   };
 }
 
+/** @type {ReturnType<typeof createSounds> | null} */
 let shared = null;
 /** The page's player, registered as the design system's `sound()`. */
 export function desktopSounds() {
   if (shared) return shared;
-  shared = createSounds();
-  setSoundPlayer(name => shared.play(name));
+  const sounds = shared = createSounds();
+  setSoundPlayer(name => sounds.play(name));
   return shared;
 }

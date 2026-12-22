@@ -14,14 +14,20 @@ import { SHELL_BUILTINS, friendlyTerminal, jobFailure } from './friendly-failure
 import { keyName } from './trust-ui.mjs';
 import { procWindowKind, unlistedNote, unlistedRunning, windowlessRow, windowlessRunning } from './window-close.mjs';
 
+/** @typedef {import('./page.mjs').DesktopContext} DesktopContext */
+/** @typedef {import('./page.mjs').DesktopWindow} DesktopWindow */
+/** @typedef {import('@chronolog/wasm-os/shapes').ProcRecord} ProcRecord */
+/** @typedef {import('./page.mjs').DesktopOs} DesktopOs */
+/** Who is asking: this device's keys, and how a key is named. @typedef {{ pid?: string, me?: readonly (string | null | undefined)[], who?: (key: unknown) => string }} Asker */
+
 /**
  * Human-readable status line for a foreground job running in a terminal window.
  * Surfaces HTTP egress waits (with origin and whether another peer owns the prompt)
  * and cooperative multi-quantum compute progress across all effectful WASI tools.
  */
-export function describeRunningJob(proc, { pid = '', me = [], who = keyName } = {}) {
+export function describeRunningJob(/** @type {ProcRecord | null | undefined} */ proc, /** @type {Asker} */ { pid = '', me = [], who = keyName } = {}) {
   const rawProg = Array.isArray(proc?.argv) && proc.argv[0]
-    ? String(proc.argv[0]).split('/').pop()
+    ? /** @type {string} split answers at least one */ (String(proc.argv[0]).split('/').pop())
     : String(pid || 'program').split('-')[0] || 'program';
   const prog = rawProg.slice(0, 32);
   const live = processLiveStatus(proc);
@@ -50,10 +56,13 @@ const NON_INTERACTIVE_JOB_PROGS = new Set(['npm', 'pip', 'pip3', 'curl', 'wget',
 /**
  * `sqlite3` and `sqlite3 <file>` open its prompt. With SQL or options it answers once, through the
  * command that also writes `/db`, so it runs as an ordinary command.
+ * @template {{ program?: string | null, argv?: readonly string[] | null, mode: string, effects: readonly string[] }} E
+ * @param {E} effect
+ * @returns {E}
  */
 export function sqliteOnce(effect) {
   const args = effect.program === 'sqlite3' ? effect.argv?.slice(1) ?? [] : [];
-  return args.length > 1 || args[0]?.startsWith('-') ? { ...effect, mode: 'oneshot', effects: [] } : effect;
+  return args.length > 1 || args[0]?.startsWith('-') ? /** @type {E} */ ({ ...effect, mode: 'oneshot', effects: [] }) : effect;
 }
 
 /**
@@ -61,10 +70,10 @@ export function sqliteOnce(effect) {
  * Returns `null` for healthy or interactive-stdin processes, or an actionable plain-English
  * notice `{ message, action }` so stalled network/compute jobs never leave a blank silent terminal.
  */
-export function diagnoseStalledJob(proc, { pid = '', elapsedMs = 0, me = [], who = keyName } = {}) {
+export function diagnoseStalledJob(/** @type {ProcRecord | null | undefined} */ proc, /** @type {Asker & { elapsedMs?: number }} */ { pid = '', elapsedMs = 0, me = [], who = keyName } = {}) {
   const live = processLiveStatus(proc);
   const rawProg = Array.isArray(proc?.argv) && proc.argv[0]
-    ? String(proc.argv[0]).split('/').pop()
+    ? /** @type {string} split answers at least one */ (String(proc.argv[0]).split('/').pop())
     : String(pid || 'program').split('-')[0] || 'program';
   const prog = rawProg.slice(0, 32);
   const sec = Math.max(1, Math.round(elapsedMs / 1000));
@@ -90,9 +99,10 @@ export function diagnoseStalledJob(proc, { pid = '', elapsedMs = 0, me = [], who
  * Create the Desktop shell terminal window body mounter (`mountShellBody`).
  * Handles shared journal synchronization, local private sandbox branches, foreground TTY jobs,
  * npm/cargo registry helpers, touch keybar integration, and compile provenance notes.
+ * @param {Pick<DesktopContext, 'OS_TOPIC' | 'activity' | 'admissionCache' | 'allWindows' | 'backgroundError' | 'buildClaims' | 'bytesToBase64' | 'canWrite' | 'classifyEffectCommand' | 'command' | 'configuration' | 'createTerminalWidget' | 'desktopTrust' | 'ensureLocalSandboxBranch' | 'focusAnyWindow' | 'foregroundArgv' | 'getLive' | 'getMember' | 'getOs' | 'getPrefetchProcess' | 'getSession' | 'getShellWarmer' | 'getSnapshot' | 'loadPkgRegistry' | 'localJob' | 'localWindows' | 'mountTuiBody' | 'normalizeMountPath' | 'nudgeEgress' | 'openFileInWorkspace' | 'procOf' | 'processTreeTopic' | 'progress' | 'reportError' | 'roomProcessPermissions' | 'scheduleShellWarm' | 'scheduleWarmTemplatePrefetch' | 'startProcApp' | 'submitLocalProcBatch' | 'submitShared' | 'syncWindows' | 'templateForkUpdates' | 'terminalJobUpdates' | 'wheelNames'>} ctx
  */
 export function createShellWindowMounter(ctx) {
-  return function mountShellBody(win, body, onSyncStatus) {
+  return function mountShellBody(/** @type {DesktopWindow} */ win, /** @type {HTMLElement} */ body, /** @type {(status: unknown) => unknown} */ onSyncStatus) {
     const {
       OS_TOPIC,
       activity,
@@ -142,6 +152,8 @@ export function createShellWindowMounter(ctx) {
 
     let cwd = '/mnt/shared';
     const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
+    // The bridge types its branch by the log's submit; the private one takes less
+    const osBranch = /** @type {NonNullable<Parameters<DesktopOs['run']>[1]>['branch']} */ (/** @type {unknown} */ (branch));
     // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
     scheduleShellWarm(branch);
     scheduleWarmTemplatePrefetch('high');
@@ -149,9 +161,11 @@ export function createShellWindowMounter(ctx) {
     // OS fold. Scope that stream to this window incarnation. Never execute
     // incoming commands, copy drafts into the log or echo our own result twice.
     const stream = `sh:${win.order}:${win.id}:`;
+    /** @type {string | null} */
     let pending = null;
+    /** @type {Set<string>} */
     let displayed = new Set();
-    const plain = value => String(value ?? '')
+    const plain = (/** @type {unknown} */ value) => String(value ?? '')
       .replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, '')
       .replace(/\r\n/gu, '\n')
       .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, '');
@@ -159,7 +173,7 @@ export function createShellWindowMounter(ctx) {
     function receive() {
       if (win.isLocal) return;
       const rows = getSnapshot().journals?.find(s => s.id === stream)?.rows ?? [];
-      if (rows.length) cwd = rows.at(-1).result.cwd;
+      if (rows.length) cwd = rows[rows.length - 1].result.cwd;
       const retained = new Set();
       for (const { operationId, command: rowCmd, user, result } of rows) {
         retained.add(operationId);
@@ -172,10 +186,10 @@ export function createShellWindowMounter(ctx) {
       trustStrip?.update();
     }
 
-    async function runShell(cmd, options) {
+    async function runShell(/** @type {string} */ cmd, /** @type {NonNullable<Parameters<DesktopOs['run']>[1]>} */ options) {
       getShellWarmer()?.abort?.();
       const os = getOs();
-      if (win.isLocal) return os.run(cmd, { ...options, mode: 'ephemeral', branch });
+      if (win.isLocal) return os.run(cmd, { ...options, mode: 'ephemeral', branch: osBranch });
       const operationId = stream + crypto.randomUUID();
       pending = operationId;
       desktopTrust.submitted(operationId);
@@ -185,7 +199,7 @@ export function createShellWindowMounter(ctx) {
           displayed.add(operationId);
           cwd = res.cwd;
         } else if (res.reason === 'journal:directory_changed') {
-          res.reason = 'Someone changed directories. Check the prompt and run the command again.';
+          /** @type {{ reason?: string | null }} */ (res).reason = 'Someone changed directories. Check the prompt and run the command again.';
         }
         void getLive().refresh().catch(reportError);
         return res;
@@ -215,15 +229,15 @@ export function createShellWindowMounter(ctx) {
     });
     // Ctrl-C while a command runs aborts it: a one-shot run stops at once on the Worker's run lane,
     // and nothing is signed or recorded.
+    /** @type {AbortController | null} */
     let running = null;
     const term = createTerminalWidget(termHost, {
       mode: 'shell',
       onInterrupt: () => running?.abort(),
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
-      placeholder: win.isLocal ? 'Type a command (private to this browser)…' : 'Type a command (everyone here sees it)…',
       prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
-      onOpenPath: path => void openFileInWorkspace(path),
-      onDropFiles: files => activity.track('Upload', async report => {
+      onOpenPath: (/** @type {string} */ path) => void openFileInWorkspace(path),
+      onDropFiles: (/** @type {File[]} */ files) => activity.track('Upload', async report => {
         const os = getOs();
         for (let i = 0; i < files.length; i++) {
           const f = files[i];
@@ -239,7 +253,7 @@ export function createShellWindowMounter(ctx) {
         }
         await getLive().refresh();
       }, { detail: `Uploading ${files.length} file${files.length === 1 ? '' : 's'}…` }),
-      onComplete: async prefix => {
+      onComplete: async (/** @type {string} */ prefix) => {
         const snapshot = getSnapshot();
         const os = getOs();
         const lastSpace = prefix.lastIndexOf(' ');
@@ -249,12 +263,13 @@ export function createShellWindowMounter(ctx) {
         for (const name of snapshot.jobs ?? []) candidates.add(name);
         try {
           const vfsPath = cwd.startsWith('/mnt') ? (cwd.slice(4) || '/') : '/';
-          const entries = branch ? await branch.query('vfs', { query: 'readdir', arguments: { path: vfsPath } }) : await os.tree(vfsPath).list();
-          for (const entry of entries) candidates.add(entry.name ?? entry.path.split('/').pop());
+          /** @type {{ name?: string, path: string }[]} */
+          const entries = branch ? /** @type {{ path: string }[]} */ (await branch.query('vfs', { query: 'readdir', arguments: { path: vfsPath } })) : await os.tree(vfsPath).list();
+          for (const entry of entries) candidates.add(entry.name ?? /** @type {string} */ (entry.path.split('/').pop()));
         } catch (error) { backgroundError(error, 'Reading terminal completions'); }
         return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 12);
       },
-      onSubmit: raw => progress('Terminal', async report => {
+      onSubmit: (/** @type {string} */ raw) => progress('Terminal', async report => {
         const snapshot = getSnapshot();
         const os = getOs();
         const live = getLive();
@@ -262,16 +277,17 @@ export function createShellWindowMounter(ctx) {
         const prog = cmd.split(/\s+/u)[0] || 'command';
         report(win.isLocal ? `Running ${prog}…` : `Running ${prog} in the shared shell…`);
         const beforePrompt = `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
-        const say = text => term.appendBlock({ command: raw, text, promptLabel: beforePrompt });
+        const say = (/** @type {string} */ text) => term.appendBlock({ command: raw, text, promptLabel: beforePrompt });
         const stop = running = new AbortController();
         try {
           const availableJobs = snapshot.jobs ?? [];
+          /** @type {Pick<ReturnType<DesktopContext['classifyEffectCommand']>, 'mode' | 'program' | 'argv'> & { effects: readonly string[] }} */
           const effect = classifyEffectCommand
             ? sqliteOnce(classifyEffectCommand(cmd, availableJobs))
             : (() => {
                 const a = foregroundArgv(cmd);
                 const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;
-                return a && availableJobs.includes(p) ? { mode: 'job', effects: ['tty'], program: p, argv: a } : { mode: 'oneshot', effects: [], program: p, argv: a };
+                return a && availableJobs.includes(/** @type {string} */ (p)) ? { mode: 'job', effects: ['tty'], program: p, argv: a } : { mode: 'oneshot', effects: [], program: p, argv: a };
               })();
           if (/^help(?:\s+--?\w+)?$/u.test(cmd)) {
             const pkgs = Object.keys(snapshot.os?.packages ?? {}).sort();
@@ -314,7 +330,7 @@ export function createShellWindowMounter(ctx) {
               await live.refresh();
               term.appendBlock({ command: cmd, text, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
             } catch (err) {
-              term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
+              term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${/** @type {Error | undefined} */ (err)?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
             }
             return;
           }
@@ -387,7 +403,7 @@ export function createShellWindowMounter(ctx) {
                 lines.push(`  Try: node -e "import * as m from '${info.name}'; console.log(Object.keys(m))"`);
               } catch (err) {
                 failed = true;
-                lines.push(`\x1b[31mnpm ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+                lines.push(`\x1b[31mnpm ERR!\x1b[0m ${spec}: ${/** @type {Error | undefined} */ (err)?.message ?? err}`);
               }
             }
             await live.refresh();
@@ -395,7 +411,7 @@ export function createShellWindowMounter(ctx) {
             return;
           }
           if (effect.mode === 'job' && effect.argv) {
-            const program = effect.program || effect.argv[0].split('/').pop();
+            const program = effect.program || /** @type {string} */ (effect.argv[0].split('/').pop());
             const needsHttp = effect.effects?.includes('http');
             // Pure network commands (`curl`, `wget`, `git-https`, `pip`, `npm`) require a Shared terminal
             // so network approvals and receipts are recorded in the log; interactive interpreters (`python`)
@@ -415,7 +431,7 @@ export function createShellWindowMounter(ctx) {
               : (win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`));
             return await startJob(effect.argv, raw, beforePrompt, { signal: stop.signal });
           }
-          if (Object.hasOwn(snapshot.wm?.apps ?? {}, cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
+          if (Object.hasOwn(snapshot.wm?.apps ?? {}, cmd) && /** @type {{ kind?: string }} */ (snapshot.wm.apps[cmd]).kind === 'tui') {
             const existing = allWindows().find(w => w.isLocal === win.isLocal && w.appName === cmd && w.kind === 'tui');
             if (existing) return focusAnyWindow(existing);
             // A failure is told once (a refusal of the log by its tray, anything else here)
@@ -442,7 +458,7 @@ export function createShellWindowMounter(ctx) {
               await live.refresh();
               term.appendBlock({ command: cmd, text, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
             } catch (err) {
-              term.appendBlock({ command: cmd, text: `\x1b[31mcargo ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'cargo', promptLabel: beforePrompt });
+              term.appendBlock({ command: cmd, text: `\x1b[31mcargo ERR!\x1b[0m ${/** @type {Error | undefined} */ (err)?.message ?? err}`, error: true, meta: 'cargo', promptLabel: beforePrompt });
             }
             return;
           }
@@ -467,7 +483,7 @@ export function createShellWindowMounter(ctx) {
                 lines.push(...cargoAddLines(info));
               } catch (err) {
                 failed = true;
-                lines.push(`\x1b[31mcargo ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+                lines.push(`\x1b[31mcargo ERR!\x1b[0m ${spec}: ${/** @type {Error | undefined} */ (err)?.message ?? err}`);
               }
             }
             await live.refresh();
@@ -489,14 +505,14 @@ export function createShellWindowMounter(ctx) {
           const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
           // A compile's note: how long it took in this browser and the sha256 of what it made (build-note.mjs).
           const runCwd = cwd, started = performance.now();
-          const noteBuild = res => void compileNote({
+          const noteBuild = (/** @type {Parameters<typeof compileNote>[0]['result']} */ res) => void compileNote({
             line: cmd, cwd: runCwd, ms: performance.now() - started, result: res,
-            readBytes: win.isLocal ? path => readBranchBytes(branch, path) : path => os.file(path).readBytes(),
+            readBytes: win.isLocal ? path => readBranchBytes(/** @type {Parameters<typeof readBranchBytes>[0]} a private window has one */ (/** @type {unknown} */ (branch)), path) : path => os.file(path).readBytes(),
             claims: buildClaims, onBuild: build => desktopTrust.onBuild(build),
           }).then(text => text && term.appendBlock({ text, meta: 'build' })).catch(reportError);
 
           const res = win.isLocal
-            ? await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch, signal: stop.signal })
+            ? await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch: osBranch, signal: stop.signal })
             : await runShell(execCmd, { cwd, env: envOpt, signal: stop.signal });
           if (win.isLocal) {
             if (res.cwd) cwd = res.cwd;
@@ -531,16 +547,18 @@ export function createShellWindowMounter(ctx) {
     registerTerminal(term); // the touch key bar (key-bar.mjs)
     // Failures in plain words, with real suggestions (friendly-failures.mjs).
     const appendPlain = term.appendBlock;
-    term.appendBlock = block => friendlyTerminal(block, appendPlain, {
+    term.appendBlock = (/** @type {Parameters<typeof appendPlain>[0]} */ block) => friendlyTerminal(/** @type {NonNullable<typeof block>} every caller passes one */ (block), appendPlain, {
       commands: () => {
         const snapshot = getSnapshot();
         return [...new Set([...SHELL_BUILTINS, ...Object.keys(snapshot.os?.packages ?? {}), ...(snapshot.jobs ?? [])])];
       },
       wheels: wheelNames, canInstall: () => canWrite(),
     });
-    const starterCmds = win.title.includes('QuickJS')
+    // Every window is opened with a title
+    const title = /** @type {string} */ (win.title);
+    const starterCmds = title.includes('QuickJS')
       ? ['js -e "console.log(6 * 7)"', 'npm install marked', 'node -e "import { marked } from \'marked\'; console.log(marked(\'# Hi\'))"']
-      : win.title.includes('Python')
+      : title.includes('Python')
         ? ['py -c "print([x*x for x in range(6)])"', 'pip install asciichartpy', 'py -c "import asciichartpy as a; print(a.plot([1,4,2,7,5,9], {\'height\':4}))"']
         : win.isLocal
           ? ['ls /mnt/shared', 'python3 -c "print(2**100)"', 'nano /mnt/shared/notes.txt', 'sqlite3 --version', 'rg Wasm /mnt/shared', 'help']
@@ -562,16 +580,21 @@ export function createShellWindowMounter(ctx) {
 
     // The window's foreground job is its `pid`: a shared window records it, so every peer sees the
     // same screen, and either kind of window can fork it while it waits.
+    /** The foreground job on screen. @typedef {{ pid: string, view: ReturnType<DesktopContext['mountTuiBody']>, updateJobLabel: (proc: ProcRecord | null | undefined) => void, stallTimer: ReturnType<typeof setInterval> }} Job */
+    /** @type {Job | null} */
     let job = null;
+    /** @type {string | null} */
     let jobPidHere = win.pid ?? null;
     let procTopic = win.procTopic;
     // A peer can start a job in this same window. Only transfer the keyboard
     // for a local launch while the initiating shell still owns it.
+    /** @type {string | null} */
     let focusJobPid = null;
+    /** @type {Set<string>} */
     const detached = new Set();
     const jobPid = () => jobPidHere;
-    const jobProc = pid => pid ? procOf({ isLocal: win.isLocal, pid, procTopic }) : null;
-    const jobRunning = pid => { const p = jobProc(pid); return Boolean(p && p.status !== 'exited' && p.status !== 'killed'); };
+    const jobProc = (/** @type {string | null | undefined} */ pid) => pid ? procOf({ isLocal: win.isLocal, pid, procTopic }) : null;
+    const jobRunning = (/** @type {string} */ pid) => { const p = jobProc(pid); return Boolean(p && p.status !== 'exited' && p.status !== 'killed'); };
     const reportedExited = new Set(jobPidHere && jobProc(jobPidHere) && !jobRunning(jobPidHere) ? [jobPidHere] : []);
     const startedLocally = new Set();
 
@@ -589,7 +612,7 @@ export function createShellWindowMounter(ctx) {
       if (returnFocus) term.focus();
     }
 
-    function openJobView(pid) {
+    function openJobView(/** @type {string} */ pid) {
       closeJobView();
       if (!win.isLocal) {
         const curProc = jobProc(pid);
@@ -617,10 +640,11 @@ export function createShellWindowMounter(ctx) {
       let lastProgressAt = Date.now();
       const myIds = () => {
         const activeSession = getSession?.();
-        return [activeSession?.publicKeyHex, activeSession?.identity?.publicKey].filter(Boolean);
+        // Both are hex; an identity's key may be typed as bytes elsewhere
+        return /** @type {string[]} */ ([activeSession?.publicKeyHex, activeSession?.identity?.publicKey].filter(Boolean));
       };
-      const progressSigOf = proc => `${proc?.step ?? -1}:${proc?.status ?? ''}:${proc?.waitReason ?? ''}:${proc?.stdout?.length ?? 0}:${proc?.httpRequest?.id ?? ''}`;
-      const checkJobHealth = proc => {
+      const progressSigOf = (/** @type {ProcRecord | null | undefined} */ proc) => `${proc?.step ?? -1}:${proc?.status ?? ''}:${proc?.waitReason ?? ''}:${proc?.stdout?.length ?? 0}:${proc?.httpRequest?.id ?? ''}`;
+      const checkJobHealth = (/** @type {ProcRecord | null | undefined} */ proc) => {
         const sig = progressSigOf(proc);
         if (sig !== lastProgressSig) {
           lastProgressSig = sig;
@@ -639,7 +663,7 @@ export function createShellWindowMounter(ctx) {
         retryNetBtn.hidden = diag.action !== 'retry-network';
         stallBanner.hidden = false;
       };
-      const updateJobLabel = proc => {
+      const updateJobLabel = (/** @type {ProcRecord | null | undefined} */ proc) => {
         label.textContent = describeRunningJob(proc, { pid, me: myIds() });
         checkJobHealth(proc);
       };
@@ -665,12 +689,13 @@ export function createShellWindowMounter(ctx) {
           if (job?.pid !== pid) return;
           if (win.isLocal) await localJob.kill(pid, procTopic);
           else {
+            const tree = /** @type {string} a running job has its tree */ (procTopic);
             try {
-              await submitShared([command(procTopic, 'signal', { pid, signal: 'SIGKILL' })]);
+              await submitShared([command(tree, 'signal', { pid, signal: 'SIGKILL' })]);
             } catch (err) {
-              if (!/kill_denied/iu.test(String(err?.message ?? err))) throw err;
+              if (!/kill_denied/iu.test(String(/** @type {Error | undefined} */ (err)?.message ?? err))) throw err;
               // Another peer started this job: send cooperative Ctrl+C (`SIGINT`) and inform the user.
-              await submitShared([command(procTopic, 'stdin', { pid, data: '\x03' })]).catch(() => {});
+              await submitShared([command(tree, 'stdin', { pid, data: '\x03' })]).catch(() => {});
               toast('Sent Ctrl+C to this shared program (only its starter or an admin can force-stop it). Click Back to shell to return to your prompt.');
             }
           }
@@ -687,7 +712,7 @@ export function createShellWindowMounter(ctx) {
       jobHost.hidden = false;
       const proc = jobProc(pid);
       const view = mountTuiBody({
-        id: win.id, isLocal: win.isLocal, pid, procTopic, kind: 'tui', job: true,
+        id: win.id, isLocal: win.isLocal, pid, procTopic: /** @type {string} a running job has its tree */ (procTopic), kind: 'tui', job: true,
         appName: proc?.argv?.[0] ?? null, title: win.title,
       }, inner, { onSyncStatus });
       const stallTimer = setInterval(() => {
@@ -700,8 +725,9 @@ export function createShellWindowMounter(ctx) {
     }
 
     // The first output of a job this window started: `desktop.job.output` on the Performance timeline
+    /** @type {Set<string>} */
     const outputSeen = new Set();
-    function markFirstOutput(pid) {
+    function markFirstOutput(/** @type {string | null} */ pid) {
       if (!pid || outputSeen.has(pid) || !startedLocally.has(pid)) return;
       const proc = jobProc(pid);
       if (typeof proc?.stdout !== 'string' || !proc.stdout) return;
@@ -714,8 +740,9 @@ export function createShellWindowMounter(ctx) {
       markFirstOutput(pid);
       if (pid && jobRunning(pid) && !detached.has(pid)) {
         if (job?.pid !== pid) openJobView(pid);
-        job.updateJobLabel?.(jobProc(pid));
-        job.view.update();
+        const shown = /** @type {Job} openJobView sets it */ (job);
+        shown.updateJobLabel(jobProc(pid));
+        shown.view.update?.();
         return;
       }
       if (job) {
@@ -759,9 +786,9 @@ export function createShellWindowMounter(ctx) {
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
     // in the same operation; a shared window also records the job so peers attach to it.
     /**
-     * @param {any} argv
-     * @param {any} raw
-     * @param {any} promptLabel
+     * @param {string[]} argv
+     * @param {string} raw
+     * @param {string} promptLabel
      * @param {{ signal?: AbortSignal }} [options]
      */
     async function startJob(argv, raw, promptLabel, { signal } = {}) {
@@ -771,7 +798,7 @@ export function createShellWindowMounter(ctx) {
         followJob();
         return;
       }
-      const pid = `${argv[0].split('/').pop().replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
+      const pid = `${/** @type {string} */ (argv[0].split('/').pop()).replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
       const size = term.getSize();
       const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
       // `pip` is a job too: it waits for the owner's approval of each origin it fetches from.
@@ -788,11 +815,13 @@ export function createShellWindowMounter(ctx) {
         const profile = describeOsProgram(program);
         if (argv.length === 1 && profile.warmTemplate && cwd === '/mnt/shared') {
           const snapshot = getSnapshot();
-          const jobEntry = snapshot?.jobs?.find(j => j?.name === program || j === program)
-            ?? snapshot?.jobs?.find(j => j?.name === profile.warmTemplate || j === profile.warmTemplate);
+          /** @type {readonly (string | { name?: string, descriptor?: unknown })[] | undefined} names now; entries before */
+          const listed = snapshot?.jobs;
+          const named = (/** @type {string | null | undefined} */ name) => listed?.find(j => typeof j === 'string' ? j === name : j.name === name);
+          const jobEntry = named(program) ?? named(profile.warmTemplate);
           const descriptorRef = snapshot?.jobDescriptors?.[program]
-            ?? snapshot?.jobDescriptors?.[profile.warmTemplate]
-            ?? jobEntry?.descriptor
+            ?? snapshot?.jobDescriptors?.[String(profile.warmTemplate)]
+            ?? (typeof jobEntry === 'object' ? jobEntry.descriptor : undefined)
             ?? snapshot?.os?.packages?.[program]?.job
             ?? null;
           if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
@@ -806,12 +835,12 @@ export function createShellWindowMounter(ctx) {
                 session: branch,
               });
               signal?.throwIfAborted();
-              if (found?.proc && Number.isSafeInteger(found.proc.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(found.proc.checkpointRoot)) {
+              if (found?.proc && Number.isSafeInteger(found.proc.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(String(found.proc.checkpointRoot))) {
                 const forkUpdates = buildProcTemplateForkUpdates({
                   topic: found.topic,
                   templatePid: found.pid,
                   fromStep: found.proc.step,
-                  fromCheckpointRoot: found.proc.checkpointRoot,
+                  fromCheckpointRoot: /** @type {string} tested above */ (found.proc.checkpointRoot),
                   childPid: pid,
                   permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
                   tty: tty && (tty.cols !== found.proc.tty?.cols || tty.rows !== found.proc.tty?.rows) ? tty : null,
@@ -827,7 +856,8 @@ export function createShellWindowMounter(ctx) {
         if (!forkedTopic) {
           try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }); }
           catch (error) {
-            if (error?.outcome === 'rejected') throw jobFailure(error.message);
+            const failed = /** @type {Error & { outcome?: string }} */ (error);
+            if (failed?.outcome === 'rejected') throw jobFailure(failed.message);
             throw error;
           }
         }
@@ -849,7 +879,8 @@ export function createShellWindowMounter(ctx) {
           tty,
           expectedPid: jobPidHere ?? null,
           member: getMember(),
-          getGuests: () => admissionCache.guests(),
+          // Set with the session, before any shared window mounts
+          getGuests: () => /** @type {NonNullable<typeof admissionCache>} */ (admissionCache).guests(),
           roomProcessPermissions,
           terminalJobUpdates,
           templateForkUpdates,
@@ -858,7 +889,7 @@ export function createShellWindowMounter(ctx) {
         });
         if (result.status === 'started') {
           startedLocally.add(result.pid);
-          jobPidHere = result.pid;
+          jobPidHere = result.pid ?? null;
           procTopic = result.procTopic;
         }
         await getLive().refresh();
@@ -871,9 +902,9 @@ export function createShellWindowMounter(ctx) {
 
     return {
       focus: () => (job ? null : term.focus()),
-      runCommand: cmd => void term.runCommand(cmd),
-      note: text => term.appendBlock({ text: `\x1b[36m${text}\x1b[0m` }),
-      update(next) {
+      runCommand: (/** @type {string} */ cmd) => void term.runCommand(cmd),
+      note: (/** @type {string} */ text) => term.appendBlock({ text: `\x1b[36m${text}\x1b[0m` }),
+      update(/** @type {DesktopWindow | undefined} */ next) {
         if (next && (next.pid !== jobPidHere || next.procTopic !== procTopic)) {
           const hadLive = Boolean(job && jobPidHere && jobRunning(jobPidHere));
           closeJobView();
@@ -887,7 +918,7 @@ export function createShellWindowMounter(ctx) {
         followJob();
       },
       fit: () => job?.view.fit?.(),
-      flush: options => job?.view.flush(options),
+      flush: (/** @type {Parameters<NonNullable<import('./page.mjs').WindowController['flush']>>[0]} */ options) => job?.view.flush(options) ?? Promise.resolve(),
       destroy() {
         job?.view.destroy();
         term.destroy();
@@ -899,8 +930,8 @@ export function createShellWindowMounter(ctx) {
 /**
  * Create the Desktop Processes table window body mounter (`mountProcsBody`).
  */
-export function createProcsWindowMounter(ctx) {
-  return function mountProcsBody(body) {
+export function createProcsWindowMounter(/** @type {Pick<DesktopContext, 'allWindows' | 'command' | 'forkProcWindow' | 'getLive' | 'localJob' | 'localProcesses' | 'openRunningWindow' | 'procRunning' | 'reportError' | 'runningIndex' | 'setShowAll' | 'sharedProcesses' | 'showingAll' | 'submitShared' | 'unlistedCount'>} */ ctx) {
+  return function mountProcsBody(/** @type {HTMLElement} */ body) {
     const {
       allWindows,
       command,
@@ -921,13 +952,13 @@ export function createProcsWindowMounter(ctx) {
     // End a process no window shows: the signal closeWindowAndProcess sends, and the index forgets
     // it in the same fact. A denial is told as any refusal. One that ended unseen has nothing to
     // signal: then the index forgets it alone.
-    const denied = code => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');
-    async function endWindowless(entry) {
+    const denied = (/** @type {string | null | undefined} */ code) => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');
+    async function endWindowless(/** @type {import('./window-close.mjs').RunningEntry} */ entry) {
       const forget = command('wm', 'processEnded', { pid: entry.pid, procTopic: entry.procTopic });
       try {
         await submitShared([command(entry.procTopic, 'signal', { pid: entry.pid, signal: 'SIGKILL' }), forget], { expected: code => !denied(code) });
       } catch (error) {
-        if (denied(error.message)) throw error;
+        if (denied(/** @type {Error} */ (error).message)) throw error;
         await submitShared([forget]);
       }
       await getLive().refresh();
@@ -950,7 +981,7 @@ export function createProcsWindowMounter(ctx) {
     const table = document.createElement('table');
     table.className = 'proc-table';
     table.innerHTML = '<thead><tr><th>Process</th><th>Where</th><th>Status</th><th>Step</th><th>Waiting for</th><th>Window</th><th>Actions</th></tr></thead><tbody></tbody>';
-    const tbody = table.querySelector('tbody');
+    const tbody = /** @type {HTMLTableSectionElement} in the markup above */ (table.querySelector('tbody'));
     const ended = document.createElement('p');
     ended.className = 'cterm-meta';
     // The processes the full running index dropped: Show all reads every tree to list them
@@ -982,7 +1013,7 @@ export function createProcsWindowMounter(ctx) {
         unlistedText.textContent = note;
         unlisted.hidden = !note;
         const windows = allWindows();
-        const indexed = runningIndex();
+        const indexed = /** @type {import('./window-close.mjs').RunningEntry[]} */ (runningIndex());
         const rows = procs.map(p => {
           const tr = document.createElement('tr');
           const shown = windows.find(w => w.pid === p.pid && w.procTopic === p.procTopic && w.isLocal === p.isLocal);
@@ -996,7 +1027,7 @@ export function createProcsWindowMounter(ctx) {
           }
           const cell = document.createElement('td');
           tr.appendChild(cell);
-          if (p.status === 'waiting' || p.status === 'suspended' || p.status === 'running') {
+          if (['waiting', 'suspended', 'running'].includes(String(p.status))) {
             const forkBtn = document.createElement('button');
             forkBtn.type = 'button'; forkBtn.textContent = 'Fork';
             const kind = procWindowKind(p);

@@ -12,13 +12,14 @@ import {packTarGz,unpackTarGz} from '../../contract/archive.mjs';
 import {extractVerifiedTarGz} from '../../contract/release-verify.mjs';
 import {createHash} from 'node:crypto';
 import { ownedTempDir, tempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 for(const preferredTransport of ['auto','loopback-tcp'])test(`real ${preferredTransport} IPC connects, authenticates fallback and closes`,async t=>{
   const directory=await realpath(ownedTempDir('portable-ipc-'));
   let fence;
   t.after(async()=>{try{fence?.close();}finally{await rm(directory,{recursive:true,force:true});}});
   fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));
-  const listener=await listenLocalIpc(directory,socket=>{socket.on('error',()=>{});socket.end('ready');},{preferredTransport: /** @type {any} */ (preferredTransport),fence});
+  const listener=await listenLocalIpc(directory,socket=>{socket.on('error',()=>{});socket.end('ready');},{preferredTransport: /** @type {'auto' | 'loopback-tcp'} */ (preferredTransport),fence});
   const {socket,descriptor}=await connectLocalIpc(directory);
   try {
     const chunks=[];socket.on('data',chunk=>chunks.push(chunk));
@@ -68,9 +69,10 @@ test('failed IPC descriptor publication closes the listening socket',async t=>{
 test('the transport probe opens no WebSocket',async()=>{
   const {probeTransports}=await import('../../contract/transport-probe.mjs');
   const original=globalThis.WebSocket;let sockets=0;
-  globalThis.WebSocket=/** @type {any} */ (class{constructor(){sockets++;throw Error('must not probe HTTP-only route');}});
+  globalThis.WebSocket=fake(class{constructor(){sockets++;throw Error('must not probe HTTP-only route');}});
   try {
-    const /** @type {any} */ report=await probeTransports({serviceOrigin:'https://service.test',fetcher:async()=>new Response('{}')});
+    const report=await probeTransports({serviceOrigin:'https://service.test',fetcher:async()=>new Response('{}')});
+    assert.ok(typeof report.https443==='object'&&'reachable' in report.https443);
     assert.equal(report.https443.reachable,true);
     assert.equal('wssRelay443' in report,false);
     assert.equal(sockets,0);

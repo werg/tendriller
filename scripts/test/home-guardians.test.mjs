@@ -11,14 +11,11 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
-import { admissionExtensions as admissionExtensionsImpl, pageOwnerExtensions as pageOwnerExtensionsImpl } from '../../session/log-admission.mjs';
+import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homeGuardianRoutes } from '../../session/log-home.mjs';
 import { HOME_GUARDIAN_ENTRY, guardianIdentity } from '../../session/log-home-guardians.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
-// The extension's methods answer `unknown`; these tests read their answers.
-const pageOwnerExtensions = /** @type {(...args: any[]) => { methods: Record<string, (...args: any[]) => any> }} */ (pageOwnerExtensionsImpl);
-// The extension's methods answer `unknown`; these tests read their answers.
-const admissionExtensions = /** @type {(...args: any[]) => { methods: Record<string, (...args: any[]) => any> }} */ (admissionExtensionsImpl);
+import { fake } from './helpers/fake.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 const PAGE = 'https://notes.test/';
@@ -28,7 +25,7 @@ const LOG_METHODS = new Set(['info', 'genesisOf', 'boot', 'pullAfter', 'getLates
 function pageHost(clock, { owner }) {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore(), now: () => clock.now });
-  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null, homeInbox = null;
   const homeSeal = homeSealSlot();
   const fetchAs = account => async (input, init = {}) => {
@@ -156,7 +153,7 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
     let published = null;
     const methods = {
       ...pageOwnerExtensions(opened.app, { definition: home.definition, onJoined: opened.bindTopics, signIn: opened.signIn }).methods,
-      ...homeExtensions(opened.app, { identity: opened.identity, backup: async () => ({}),
+      ...homeExtensions(opened.app, { identity: opened.identity, backup: fake(async () => ({})),
         inbox: async input => { if (input) published = input.wrapKeyHex; return { wrapKeyHex: published }; },
         guardians: homeGuardianRoutes(base, directory.fetchAs(account)) }).methods,
     };
@@ -250,8 +247,10 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   // The contacts see the request with its code, on the Home's log
   const view = (await ana.methods['homeGuardians.status']()).guarding;
   assert.deepEqual(view.map(h => [h.homeId, h.listed, h.threshold, h.requests.length]), [['homeownerabc', true, 2, 1]]);
-  assert.deepEqual([view[0].requests[0].label, view[0].requests[0].matchCode], ['tablet', asked2.matchCode]);
-  assert.equal(view[0].requests[0].readyAtMs - view[0].requests[0].requestedAtMs, DAY);
+  const [guarded] = view;
+  assert.ok('requests' in guarded);
+  assert.deepEqual([guarded.requests[0].label, guarded.requests[0].matchCode], ['tablet', asked2.matchCode]);
+  assert.equal(guarded.requests[0].readyAtMs - guarded.requests[0].requestedAtMs, DAY);
   // Before the day has passed a contact cannot approve
   await assert.rejects(ana.methods['homeGuardian.approve']('homeownerabc', tablet.app.publicKeyHex), /AUTHORITY_RECOVERY_DELAY/u);
 
@@ -278,7 +277,7 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   const pagePhone = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: pageHostA.fetchAs('acct:owner'), now: () => clock.now });
   const unlocked = await admissionExtensions(pagePhone.app).methods['admission.keyring.unlock'](secret);
   assert.equal(unlocked.state.waitingForKeys, false);
-  assert.deepEqual(/** @type {any[]} */ (pagePhone.app.topic('notes')).map(n => n.text), ['private']);
+  assert.deepEqual(/** @type {{ text: string }[]} */ (pagePhone.app.topic('notes')).map(n => n.text), ['private']);
 
   for (const s of [pagePhone, tablet, ana, ben]) await s.app.close();
   chris.signingSeed.fill(0); chris.wrapSecretKey.fill(0);

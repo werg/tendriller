@@ -15,6 +15,7 @@ import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSessi
 import { MemoryBytesStore, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 const typed = (pid, text) => update('procs', 'deliver', { pid, kind: 'stdin', data: `${text}\r`, step: true });
@@ -26,7 +27,7 @@ async function room(t) {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
-    domains: /** @type {any} */ (pageLogDomains(/** @type {any} */ ({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }))) });
+    domains: fake(pageLogDomains(fake({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }))) });
   const open = async (identity = createLogIdentity(), store = new MemoryBytesStore()) => {
     const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });

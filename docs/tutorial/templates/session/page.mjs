@@ -20,7 +20,7 @@ import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 // Tokens first, so nothing paints unstyled; the configured accent replaces theme-color below.
 const design = adoptTokens(document);
 
-const $ = selector => pageElement(selector);
+const $ = (/** @type {string} */ selector) => pageElement(selector);
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 // Removed from this device while the configuration loaded: start nothing more.
 await untilLocalOpen();
@@ -32,24 +32,43 @@ const { storage } = openPageStorage({ profileId });
 const viewKey = liveViewKey('session');
 
 // The tab each component lives on at phone width.
-const TAB_OF = { now: 'now', data: 'now', controls: 'now', decisions: 'now', points: 'now', artifacts: 'now', todos: 'tasks', burndown: 'tasks', timeline: 'activity', metrics: 'activity', charts: 'activity', chat: 'chat' };
+const TAB_OF = /** @type {Record<string, string>} */ ({ now: 'now', data: 'now', controls: 'now', decisions: 'now', points: 'now', artifacts: 'now', todos: 'tasks', burndown: 'tasks', timeline: 'activity', metrics: 'activity', charts: 'activity', chat: 'chat' });
 const layout = (Array.isArray(params.layout) && params.layout.length ? params.layout : COMPONENTS).filter(name => COMPONENTS.includes(name) && (name !== 'chat' || params.chat !== false));
 if (params.title) { $('#page-title').textContent = params.title; document.title = params.title; }
 $('#page-goal').textContent = params.goal ?? ''; $('#page-goal').hidden = !params.goal;
 if (!layout.includes('chat')) $('#chat-tab').hidden = true;
 
-let session, attachment, live, reads, devices, pageForks, chat, presence, closeTicker;
-let current = null, sending = Promise.resolve();
+/** @typedef {import('@tendriller/kit/helpers/session-companion').SessionView} SessionView */
+/** @typedef {Awaited<ReturnType<typeof openBrowserOwner>>} Attachment */
+/** @typedef {import('@tendriller/core/page-session').PageStatus} PageStatus */
+/** The conversation shown in the chat column: the runtime's, or the fallback below. @typedef {{ focus?(): void, close?(): void }} Chat */
+
+let session = /** @type {Attachment['session'] | undefined} */ (undefined);
+let attachment = /** @type {Attachment | undefined} */ (undefined);
+let live = /** @type {import('@chronolog/peer-session').LiveView<SessionView, import('@chronolog/peer-session').LogRevision, import('@chronolog/peer-session').ReactiveStatus> | undefined} */ (undefined);
+let reads = /** @type {ReturnType<typeof currentSnapshotReads> | undefined} */ (undefined);
+let devices = /** @type {ReturnType<typeof mountDevices> | undefined} */ (undefined);
+let pageForks = /** @type {ReturnType<typeof mountPageForks> | undefined} */ (undefined);
+let chat = /** @type {Chat | undefined} */ (undefined);
+let presence = /** @type {ReturnType<typeof watchAgentsPresence> | undefined} */ (undefined);
+let closeTicker = /** @type {ReturnType<typeof tickRelativeTimes> | undefined} */ (undefined);
+let current = /** @type {SessionView | null} */ (null);
+let sending = /** @type {Promise<unknown>} */ (Promise.resolve());
 // The latest session status and live snapshot: the first result renders at once (on a first visit,
 // the adopted snapshot), marked "Syncing…" and with no empty claims until this device is current.
-let syncStatus = null, shown = null, viewProblem = false;
+let syncStatus = /** @type {PageStatus | null} */ (null);
+let shown = /** @type {{ value: SessionView, stale?: boolean } | null} */ (null);
+let viewProblem = false;
+/** @type {(import('@tendriller/kit/ui/session-components').SessionComponent & { element: HTMLElement, stale: boolean })[]} */
 const components = [];
-const command = (name, input) => {
-  if (!session) return Promise.reject(Error('This device is still opening its local copy.'));
-  const run = sending.then(() => session.command(name, input, { operationId: `${name}-${crypto.randomUUID()}` }));
+const command = (/** @type {string} */ name, /** @type {unknown} */ input) => {
+  const opened = session;
+  if (!opened) return Promise.reject(Error('This device is still opening its local copy.'));
+  const run = sending.then(() => opened.command(name, input, { operationId: `${name}-${crypto.randomUUID()}` }));
   sending = run.catch(() => {});
   return run;
 };
+/** @type {Record<string, (column: Element) => import('@tendriller/kit/ui/session-components').SessionComponent>} */
 const handlers = {
   now: column => mountNow(column),
   data: column => mountData(column),
@@ -78,15 +97,17 @@ function renderSync() {
   $('#open-status').dataset.sync = sync.kind;
   markZeroRecords($('#main-column'), zeroRecordState(reads?.historyFor(shown) ?? null));
 }
+/** @param {NonNullable<typeof shown>} snapshot */
 function render(snapshot) {
-  current = snapshot.value; shown = snapshot; viewProblem = false;
+  const view = snapshot.value;
+  current = view; shown = snapshot; viewProblem = false;
   updatePanels();
   renderSync();
-  const waiting = current.decisions.filter(item => item.decision === null).length;
+  const waiting = view.decisions.filter(item => item.decision === null).length;
   $('#needs-count').hidden = waiting === 0; $('#needs-count').textContent = String(waiting);
   $('#needs-count').setAttribute('aria-label', `${waiting} waiting for you`);
-  if (current.session?.title && !params.title) { $('#page-title').textContent = current.session.title; document.title = current.session.title; }
-  if (current.session?.goal && !params.goal) { $('#page-goal').textContent = current.session.goal; $('#page-goal').hidden = false; }
+  if (view.session?.title && !params.title) { $('#page-title').textContent = view.session.title; document.title = view.session.title; }
+  if (view.session?.goal && !params.goal) { $('#page-goal').textContent = view.session.goal; $('#page-goal').hidden = false; }
 }
 
 // Views: the hash names a tab (#now, #tasks, #activity, #chat) or an item (#todo-ID, #decision-ID).
@@ -105,9 +126,9 @@ const TABS = ['now', 'tasks', 'activity', 'chat'];
 function route({ focus = false } = {}) {
   const hash = decodeURIComponent(location.hash.slice(1));
   const target = hash && !TABS.includes(hash) ? document.getElementById(hash) : null;
-  const tab = TABS.includes(hash) ? hash : target?.closest('[data-tab]')?.dataset.tab ?? 'now';
+  const tab = TABS.includes(hash) ? hash : /** @type {HTMLElement | null | undefined} */ (target?.closest('[data-tab]'))?.dataset.tab ?? 'now';
   document.body.dataset.view = tab;
-  for (const link of document.querySelectorAll('.tabs a')) link.setAttribute('aria-current', link.dataset.view === tab ? 'page' : 'false');
+  for (const link of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.tabs a'))) link.setAttribute('aria-current', link.dataset.view === tab ? 'page' : 'false');
   const scrollTarget = target ?? (matchMedia('(max-width: 860px)').matches ? null : document.querySelector(`[data-tab="${tab}"]`));
   if (scrollTarget && hash) scrollTarget.scrollIntoView({ block: 'start' });
   if (focus && tab === 'chat') chat?.focus?.();
@@ -130,51 +151,58 @@ async function mountChat() {
     chip.addEventListener('click', () => { chip.disabled = true; void command('agentMessage', { channel: 'chat', to: [], text }).catch(() => {}).finally(() => { chip.disabled = false; }); });
     starters.append(chip);
   }
-  card.querySelector('.sc-card-body').prepend(starters);
+  /** @type {HTMLElement} */ (card.querySelector('.sc-card-body')).prepend(starters);
   try {
-    chat = window.tendril.chat.mount($('#chat-mount'), { title: params.title || 'Session chat' });
+    // Where the runtime's chat is not loaded this throws, and the text chat below takes over
+    chat = /** @type {NonNullable<typeof window.tendril.chat>} */ (window.tendril.chat).mount($('#chat-mount'), { title: params.title || 'Session chat' });
   } catch (error) {
     chat = mountFallbackChat($('#chat-mount'), error);
   }
 }
 
 /** Text chat over the same conversation when the runtime's chat UI is not loaded on this page. */
+/** @param {Element} container @param {unknown} cause @returns {Chat} */
 function mountFallbackChat(container, cause) {
   const wrap = document.createElement('div'); wrap.className = 'fallback-chat';
   wrap.innerHTML = '<p class="status-line" role="status"></p><ol aria-live="polite" aria-label="Messages"></ol><form><label class="skip" for="fallback-text">Message</label><textarea id="fallback-text" rows="1" maxlength="8000" placeholder="Message the agent"></textarea><button class="sc-button sc-primary" type="submit">Send</button></form>';
   container.append(wrap);
-  wrap.querySelector('[role=status]').textContent = `The page chat is not loaded (${cause?.message ?? 'unavailable'}); this text chat still reaches the agent.`;
-  const list = wrap.querySelector('ol'), text = wrap.querySelector('textarea');
+  // The elements written just above
+  const part = (/** @type {string} */ selector) => /** @type {HTMLElement} */ (wrap.querySelector(selector));
+  const status = part('[role=status]'), list = /** @type {HTMLOListElement} */ (part('ol'));
+  const text = /** @type {HTMLTextAreaElement} */ (part('textarea')), form = /** @type {HTMLFormElement} */ (part('form'));
+  status.textContent = `The page chat is not loaded (${/** @type {{ message?: string } | null | undefined} */ (cause)?.message ?? 'unavailable'}); this text chat still reaches the agent.`;
   const draftKey = 'chat-draft';
   try { text.value = storage.getItem(draftKey) ?? ''; } catch { /* drafts are optional */ }
   text.addEventListener('input', () => { try { storage.setItem(draftKey, text.value); } catch { /* optional */ } });
-  wrap.querySelector('form').addEventListener('submit', event => {
+  form.addEventListener('submit', event => {
     event.preventDefault();
     const value = text.value.trim(); if (!value) return;
     void command('agentMessage', { channel: 'chat', to: [], text: value }).then(() => { text.value = ''; try { storage.removeItem(draftKey); } catch { /* optional */ } void refresh(); })
-      .catch(error => { wrap.querySelector('[role=status]').textContent = `Not sent: ${error.message}`; });
+      .catch(error => { status.textContent = `Not sent: ${error.message}`; });
   });
-  text.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); wrap.querySelector('form').requestSubmit(); } });
+  text.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
   const refresh = async () => {
-    const feed = (await session.query('agentFeed', null)).value;
+    if (!session) return;
+    const feed = /** @type {{ value: import('@tendriller/kit/helpers/agent-requests').AgentFeed }} */ (await session.query('agentFeed', null)).value;
     const mine = session.identity.publicKey;
     list.replaceChildren(...feed.messages.slice(-200).map(message => {
       const li = document.createElement('li'); li.dataset.role = message.author === mine ? 'user' : 'agent';
       li.textContent = message.text;
       const meta = document.createElement('small');
-      meta.textContent = message.author === mine ? ({ delivered: 'Delivered', seen: 'Seen', thinking: 'Working on it', answered: 'Answered' }[messageDelivery(message, feed)] ?? '') : 'Agent';
+      meta.textContent = message.author === mine ? (/** @type {Record<string, string>} */ ({ delivered: 'Delivered', seen: 'Seen', thinking: 'Working on it', answered: 'Answered' })[messageDelivery(message, feed)] ?? '') : 'Agent';
       li.append(meta);
       return li;
     }));
     list.scrollTop = list.scrollHeight;
   };
   const stop = new AbortController();
-  void (async () => { try { await refresh(); for await (const _ of session.changes({ signal: stop.signal })) await refresh(); } catch { /* closed */ } })();
+  void (async () => { try { await refresh(); for await (const _ of session?.changes?.({ signal: stop.signal }) ?? []) await refresh(); } catch { /* closed */ } })();
   return { focus: () => text.focus(), close: () => stop.abort() };
 }
 
-const PRESENCE_TEXT = { online: 'Agent live', busy: 'Agent working', offline: 'Agent offline', stopped: 'Agent paused', unknown: 'Standby' };
-function watchPresence() {
+const PRESENCE_TEXT = /** @type {Record<string, string>} */ ({ online: 'Agent live', busy: 'Agent working', offline: 'Agent offline', stopped: 'Agent paused', unknown: 'Standby' });
+/** @param {Attachment['session']} session */
+function watchPresence(session) {
   presence = watchAgentsPresence(session, { onChange(map) {
     // The runtime chat shows each agent's live state and delivery promise from this map
     window.tendril?.agents?.reportLiveStatus?.(map);
@@ -188,17 +216,20 @@ async function connect() {
   try {
     attachment = await openBrowserOwner({ workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, configuration, timeoutMs: 30_000,
       onRetry: ({ delayMs }) => { $('#connection').textContent = `Retrying in ${Math.ceil(delayMs / 1000)} s`; } });
-    session = attachment.session;
-    reads = currentSnapshotReads(session);
+    const opened = attachment.session;
+    session = opened;
+    const current = currentSnapshotReads(opened);
+    reads = current;
     syncStatus = session.status ?? null;
-    window.tendril.application.install(createApplicationBackend(session));
-    window.tendril.signals.install(session.signals);
+    // The casts: the page session's types are wider than the runtime's (a description's id may be null, delivery 'none')
+    window.tendril.application.install(/** @type {Parameters<typeof window.tendril.application.install>[0]} */ (/** @type {unknown} */ (createApplicationBackend(/** @type {Parameters<typeof createApplicationBackend>[0]} */ (/** @type {unknown} */ (session))))));
+    window.tendril.signals.install(/** @type {Parameters<typeof window.tendril.signals.install>[0]} */ (/** @type {unknown} */ (session.signals)));
     window.tendril.transport.install(session);
     session.onStatus(status => {
       const syncChanged = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
       syncStatus = status;
-      const historyChanged = reads.updateHistory(status.extensions?.history ?? null);
-      if (historyChanged && status.extensions?.history === 'current' && live) void reads.refresh(live).then(renderSync).catch(() => {});
+      const historyChanged = current.updateHistory(status.extensions?.history ?? null);
+      if (historyChanged && status.extensions?.history === 'current' && live) void current.refresh(live).then(renderSync).catch(() => {});
       if (syncChanged || historyChanged) renderSync();
       // Reached: the host (`online`) or a device linked directly (`connectedPeers`)
       const reached = status.online === true || status.connectedPeers > 0;
@@ -208,23 +239,24 @@ async function connect() {
       $('#connection').title = `${status.online ? 'Host reached' : 'Host not reached'} · ${status.connectedPeers} direct link${status.connectedPeers === 1 ? '' : 's'}. Saving never waits for the network.`;
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
-    pageForks = mountPageForks({ root: $('#forks'), session, configuration });
-    live = createLiveView(reads, createSessionReader(), { persistKey: viewKey, storage: liveViewStorage(profileId), pauseWhenHidden: true, onError: (/** @type {Error} */ error) => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
+    pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
+    // The cast: these reads announce a change with no arguments, which the live view does not read
+    live = createLiveView(/** @type {Parameters<typeof createLiveView<SessionView>>[0]} */ (/** @type {unknown} */ (current)), createSessionReader(), { persistKey: viewKey, storage: liveViewStorage(profileId), pauseWhenHidden: true, onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${/** @type {Error} */ (error).message}. The last snapshot stays on screen.`; } });
     live.subscribe(render);
-    watchPresence();
+    watchPresence(session);
     await mountChat();
     route();
     try { await live.ready({ timeoutMs: 30_000 }); } catch { /* onError explains */ }
     window.tendril.ready();
   } catch (error) {
     viewProblem = true; $('#open-status').hidden = false;
-    $('#open-status').textContent = `This device could not open its local copy: ${error.message}. Reload to retry; nothing you wrote is lost.`;
+    $('#open-status').textContent = `This device could not open its local copy: ${/** @type {Error} */ (error).message}. Reload to retry; nothing you wrote is lost.`;
   }
 }
 
 route();
 closeTicker = tickRelativeTimes();
-void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) render(saved); });
+void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) render(/** @type {NonNullable<typeof shown>} */ (saved)); });
 let shutDown = false;
 function shutdown() { if (shutDown) return; shutDown = true; closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });

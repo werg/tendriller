@@ -14,12 +14,13 @@ function split(items, n) {
 }
 
 /**
- * @param {any[]} items Ordered entries (kept in original relative order).
- * @param {(subset: any[]) => Promise<boolean>} test
- * @param {{ budget?: number, key?: (item: any) => string, normalize?: (subset: any[]) => any[], onTrial?: Function }} options
+ * @template T
+ * @param {T[]} items Ordered entries (kept in original relative order).
+ * @param {(subset: T[]) => unknown} test
+ * @param {{ budget?: number, key?: (item: T) => string, normalize?: (subset: T[]) => T[], onTrial?: Function }} [options]
  * `normalize` maps a candidate to what would actually run (for chaos: drop entries whose
  * preconditions fail in a dry model run), so equivalent candidates share one trial.
- * @returns {Promise<{ minimal: any[], trials: number, exhausted: boolean, history: object[] }>}
+ * @returns {Promise<{ minimal: T[], trials: number, exhausted: boolean, history: object[] }>}
  */
 export async function ddmin(items, test, { budget = Infinity, key = item => JSON.stringify(item), normalize = subset => subset, onTrial } = {}) {
   const cache = new Map();

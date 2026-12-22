@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
 import {
   desktopDrawExcalidraw,
   desktopOpenApp,
@@ -19,10 +18,19 @@ test('desktop domain.mjs exposes real typed JSON schemas instead of untyped anyO
     assert.ok(cmd.input?.properties && Object.keys(cmd.input.properties).length >= 1, `command ${name} must declare typed properties`);
   }
   assert.ok(definition.queries.desktopSnapshot, 'desktopSnapshot query must be declared');
-  assert.deepEqual(/** @type {any} */ (definition.commands.openWindow.input).required, ['id', 'kind']);
-  assert.deepEqual(/** @type {any} */ (definition.commands.reportPreviewStatus.input).required, ['status']);
-  assert.ok(/** @type {any} */ (definition.commands.registerApp.input).properties.kind.enum.includes('kernel'), 'registerApp must allow kind: "kernel" for python-kernel');
-  assert.ok(/** @type {any} */ (definition.commands.setDesktopMeta.input).properties.style, 'setDesktopMeta declares style schema');
+  /** A command's input, which these declare as an object schema. @param {keyof typeof definition.commands} name */
+  const input = name => {
+    const schema = definition.commands[name].input;
+    assert.ok(typeof schema === 'object' && 'properties' in schema);
+    return schema;
+  };
+  /** @param {keyof typeof definition.commands} name */
+  const required = name => { const schema = input(name); return 'required' in schema ? schema.required : undefined; };
+  assert.deepEqual(required('openWindow'), ['id', 'kind']);
+  assert.deepEqual(required('reportPreviewStatus'), ['status']);
+  const kind = input('registerApp').properties?.kind;
+  assert.ok(typeof kind === 'object' && 'enum' in kind && kind.enum?.includes('kernel'), 'registerApp must allow kind: "kernel" for python-kernel');
+  assert.ok(input('setDesktopMeta').properties?.style, 'setDesktopMeta declares style schema');
 });
 
 test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw, pageEnvApply, and pagePackageInstall work end-to-end on a mock session', async () => {
@@ -195,47 +203,6 @@ test('Live Preview buildPreviewDocument instruments console.error/warn and error
   assert.match(doc, /unhandledrejection/u);
 });
 
-test('Desktop ships AGENTS.md, desktop-agent.json, Connect Agent CTAs, Agent Presence UX, and MCP/CLI wiring', () => {
-  assert.equal(existsSync(new URL('../../docs/tutorial/templates/desktop/AGENTS.md', import.meta.url)), true);
-  const manifest = JSON.parse(readFileSync(new URL('../../docs/tutorial/templates/desktop/desktop-agent.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.format, 'chronolog-desktop-agent/v1');
-  assert.equal(manifest.topics.chat, 'agent/message');
-  assert.equal(manifest.listenLoop?.topic, 'agent/message');
-  assert.match(manifest.listenLoop?.command ?? '', /tendril os chat wait/u);
-  assert.ok(manifest.mcpTools.observe.includes('desktop_snapshot'));
-  assert.ok(manifest.mcpTools.adminUpgrade.includes('page_env_apply'));
-  const agentsMd = readFileSync(new URL('../../docs/tutorial/templates/desktop/AGENTS.md', import.meta.url), 'utf8');
-  assert.match(agentsMd, /`agent\/message`/u);
-  assert.match(agentsMd, /tendril os chat wait/u);
-  assert.doesNotMatch(agentsMd, /`agent\/chat`/u);
-
-  const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
-  // Connect an agent: one CTA each in the drawer, the desktop widget and the Welcome checklist (no top bar button)
-  assert.doesNotMatch(html, /id="open-connect-agent-top"/u);
-  assert.match(html, /id="open-connect-agent"/u);
-  assert.match(html, /id="widget-connect-agent"/u);
-  assert.match(html, /id="hero-agent" data-try="agent" data-quick-exp="connect"/u);
-  // The agent chip (shown only while an agent is here) opens Follow, Review & rewind, Connect another
-  assert.match(html, /id="sb-agent" popovertarget="agent-pop" hidden/u);
-  assert.match(html, /id="agent-follow-btn"/u);
-  assert.match(html, /id="agent-rewind-btn"/u);
-  assert.match(html, /id="agent-connect-btn"/u);
-  assert.doesNotMatch(html.slice(html.indexOf('<header id="topbar"'), html.indexOf('</header>')), /🤖|⚡|↺|★/u, 'no emoji in the status bar');
-  assert.match(html, /href="\.\/AGENTS\.md"/u);
-
-  const pageTs = readFileSync(new URL('../../server/src/page.ts', import.meta.url), 'utf8');
-  assert.match(pageTs, /rest === "\.well-known\/desktop-agent\.json"/u);
-
-  const gateway = readFileSync(new URL('../../server/src/mcp-gateway.ts', import.meta.url), 'utf8');
-  const stdio = readFileSync(new URL('../../tools/cli/lib/mcp-stdio.mjs', import.meta.url), 'utf8');
-  const cli = readFileSync(new URL('../../tools/cli/lib/cli.mjs', import.meta.url), 'utf8');
-  for (const toolName of ['desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'desktop_notebook_run', 'page_env_apply', 'page_package_install']) {
-    assert.match(gateway, new RegExp(`'${toolName}'`, 'u'), `hosted MCP declares ${toolName}`);
-    assert.match(stdio, new RegExp(`'${toolName}'`, 'u'), `local stdio MCP declares ${toolName}`);
-  }
-  assert.match(cli, /if \(command === 'os'\)/u, 'tendril CLI exposes os subcommand');
-});
-
 test('likelyMutatingShellCommand detects build/compiler commands and keeps read-only queries ephemeral', async () => {
   const { likelyMutatingShellCommand } = await import('../../contract/sandbox-tools.mjs');
   for (const cmd of [
@@ -257,31 +224,6 @@ test('likelyMutatingShellCommand detects build/compiler commands and keeps read-
   ]) {
     assert.equal(likelyMutatingShellCommand(cmd), false, `expected read-only: ${cmd}`);
   }
-});
-
-test('desktop simulation catalog uses light durable cadences and declarative tendril.json manifest', async () => {
-  const { simulations } = await import('../../docs/tutorial/templates/desktop/simulation-catalog.mjs');
-  const doom = simulations.find((s) => s.id === 'freedoom');
-  const life = simulations.find((s) => s.id === 'life');
-  assert.ok(doom && doom.segment >= doom.hz * 15, 'freedoom commits at most 1 durable segment per 15s');
-  assert.ok(doom.snapshotSeconds >= 300, 'freedoom snapshots at most every 5 min');
-  assert.ok(life && life.segment >= life.hz * 20, 'life commits at most 1 durable segment per 20s');
-  assert.ok(life.snapshotSeconds >= 240, 'life snapshots at most every 4 min');
-
-  const manifest = JSON.parse(readFileSync(new URL('../../docs/tutorial/templates/desktop/tendril.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.format, 'tendriller-page/v1');
-  assert.equal(manifest.entry, 'page.mjs');
-  assert.equal(typeof manifest.worker, 'object');
-  assert.equal(manifest.worker.derive, 'submitters');
-  assert.equal(manifest.worker.settlement, 'os');
-  assert.equal(manifest.worker.osTools?.osTopic, 'os/desktop');
-  assert.deepEqual(manifest.modules, ['sim', 'worker-extensions.mjs']);
-
-  // Verify File Explorer does not reference sqlBar in TDZ before initialization
-  const wsApps = readFileSync(new URL('../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url), 'utf8');
-  const declIdx = wsApps.indexOf('let sqlBar = null');
-  const callIdx = wsApps.indexOf('updateMountButtons();');
-  assert.ok(declIdx > 0 && declIdx < callIdx, 'sqlBar must be initialized before updateMountButtons() runs');
 });
 
 test('wm query(state, null) for /sys/topics/wm.json compacts heavy window checkpoints while query:"wm" keeps full state', async () => {

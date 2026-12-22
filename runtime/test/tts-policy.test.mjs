@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from '../../scripts/lib/esbuild.mjs';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 
 const compiled = await build({ stdin: { contents: 'export { createSpeechOutput } from "./voice/output"; export { createPreferences } from "./voice/preferences";', resolveDir: new URL('../src/', import.meta.url).pathname, loader: 'ts' }, bundle: true, format: 'esm', platform: 'node', write: false });
 const { createSpeechOutput, createPreferences } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
@@ -8,14 +9,14 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function environment() {
   const spoken = [], state = new Map();
-  globalThis.window = /** @type {any} */ (Object.assign(new EventTarget(), { speechSynthesis: { speak: utterance => spoken.push(utterance.text), cancel() {} } }));
-  globalThis.document = /** @type {any} */ (new EventTarget());
-  globalThis.location = /** @type {any} */ ({ href: 'https://example.test/page/' });
+  Object.assign(globalThis, { window: Object.assign(new EventTarget(), { speechSynthesis: { speak: utterance => spoken.push(utterance.text), cancel() {} } }) });
+  globalThis.document = fake(new EventTarget());
+  globalThis.location = fake({ href: 'https://example.test/page/' });
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'en-US' } });
-  globalThis.localStorage = /** @type {any} */ ({ getItem: key => state.get(key), setItem: (key, value) => state.set(key, value) });
-  globalThis.SpeechSynthesisUtterance = /** @type {any} */ (class { constructor(text) { this.text = text; } });
-  globalThis.Worker = /** @type {any} */ (class {});
-  globalThis.AudioContext = /** @type {any} */ (class { state = 'running'; async resume() {} async close() {} });
+  globalThis.localStorage = fake({ getItem: key => state.get(key), setItem: (key, value) => state.set(key, value) });
+  globalThis.SpeechSynthesisUtterance = fake(class { constructor(text) { this.text = text; } });
+  globalThis.Worker = fake(class {});
+  Object.assign(globalThis, { AudioContext: class { state = 'running'; async resume() {} async close() {} } });
   const events = [];
   const bus = { on: () => () => {}, emit: (type, data) => events.push({ type, data }) };
   return { spoken, state, events, bus, preferences: (() => { const preferences = createPreferences('fixture'); preferences.update({ audio: true }); return preferences; })() };

@@ -12,11 +12,47 @@ export const applySqlProposalContract = {
   },
 };
 
+/** @type {(value: any) => string} `any`: any JSON value */
 const canonical = value => value === null || typeof value !== 'object'
   ? JSON.stringify(value)
   : Array.isArray(value) ? '[' + value.map(canonical).join(',') + ']'
     : '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
 
+/** The topic state these programs share: the database root beside whatever else a program keeps. @typedef {{ dbRoot?: string | null, [field: string]: unknown }} ProgramState */
+/** @typedef {{ topic: string, input?: { command?: string, arguments?: { id?: string, transition?: string } } }} TxUpdate */
+/** @typedef {{ opId: string, operationId?: string, author: string, updates?: TxUpdate[], payload?: { command?: string } }} Tx */
+/** @typedef {{ kind?: string, sqlTopic?: string, statements?: unknown, preconditions?: unknown }} ProposalPayload */
+/** @typedef {{ id?: string, state?: string, payload?: ProposalPayload, approvals?: { approve?: string[] }, history?: { opId?: string }[] }} WorkflowItem */
+/**
+ * @typedef {object} ReducerContext
+ * @property {{ sqlProposals?: ProposalRoute }} [config]
+ * @property {(code: string) => never} reject
+ * @property {(topic: string, request: { query: string, arguments: { id?: string } }) => WorkflowItem | null | undefined} query
+ */
+/** @typedef {{ sqlTopic?: string, workflowTopic?: string }} ProposalRoute */
+/** @typedef {{ ok?: boolean, state?: ProgramState, events?: unknown[] }} Reduced */
+/**
+ * @typedef {object} ReducerProgram
+ * @property {(state: ProgramState | null, tx: Tx, ctx: ReducerContext) => Reduced} reduce
+ * @property {(state: ProgramState | null, request: { query?: string, arguments?: unknown } | null | undefined, ctx: ReducerContext) => any} query `any`: each query answers its own shape
+ * @property {() => { commands: { name: string }[], queries: { name: string }[] }} describe
+ */
+/**
+ * @typedef {object} ProgramDb
+ * @property {(sql: string, params: unknown[], options: { mode: 'admin' }) => unknown} exec
+ * @property {(sql: string, params?: unknown[]) => { rows: string[][] }} query
+ * @property {() => string} commit
+ * @property {() => void} close
+ */
+/**
+ * @param {ReducerProgram} program
+ * @param {ReducerProgram} sqlProgram
+ * @param {{ reduce(state: ProgramState | null, tx: unknown, ctx: ReducerContext): Reduced }} sqlComponent
+ * @param {(definition: object) => ReducerProgram} defineReducer
+ * @param {(root: string | null) => ProgramDb} openDb
+ * @param {ProposalRoute | null | undefined} options
+ * @returns {ReducerProgram}
+ */
 export function withSqlProposals(program, sqlProgram, sqlComponent, defineReducer, openDb, options) {
   const description = program.describe();
   if (description.commands.some(entry => entry.name === 'applyProposal')) throw Error('SQL_PROPOSAL_ROUTE_COLLISION');
@@ -27,7 +63,7 @@ export function withSqlProposals(program, sqlProgram, sqlComponent, defineReduce
     && !description.queries.some(existing => existing.name === entry.name));
   // An approval's outcome, kept by the request that made it (`tx.operationId`, the id its author
   // chose) and naming the write as programs see it (`opId`), as workflow history and conflicts do
-  const recordOutcome = (state, tx, decided, events = []) => {
+  const recordOutcome = (/** @type {ProgramState | null} */ state, /** @type {Tx} */ tx, /** @type {{ id?: string, [field: string]: unknown }} */ decided, /** @type {unknown[]} */ events = []) => {
     const result = { ...decided, opId: tx.opId };
     const db = openDb(state?.dbRoot ?? null);
     try {
@@ -42,7 +78,7 @@ export function withSqlProposals(program, sqlProgram, sqlComponent, defineReduce
     commands: {
       applyProposal: {
         ...applySqlProposalContract,
-        run(state, input, tx, ctx) {
+        run(/** @type {ProgramState | null} */ state, /** @type {{ id?: string, reviewedPayload?: unknown, recordConflictOnRace?: boolean }} */ input, /** @type {Tx} */ tx, /** @type {ReducerContext} */ ctx) {
           const config = options ?? ctx.config?.sqlProposals;
           if (!config || typeof config.sqlTopic !== 'string' || typeof config.workflowTopic !== 'string')
             ctx.reject('proposal:unconfigured');
@@ -87,7 +123,7 @@ export function withSqlProposals(program, sqlProgram, sqlComponent, defineReduce
       proposalOutcome: {
         description: 'Read the pinned outcome of one atomic SQL proposal approval.',
         input: { type: 'object', properties: { operationId: { type: 'string', minLength: 1, maxLength: 128 } }, required: ['operationId'] },
-        run(state, input) {
+        run(/** @type {ProgramState | null} */ state, /** @type {{ operationId?: string }} */ input) {
           if (!state?.dbRoot) return null;
           const db = openDb(state.dbRoot);
           try {
@@ -101,7 +137,7 @@ export function withSqlProposals(program, sqlProgram, sqlComponent, defineReduce
   });
   return {
     ...program,
-    reduce(state, tx, ctx) {
+    reduce(/** @type {ProgramState | null} */ state, /** @type {Tx} */ tx, /** @type {ReducerContext} */ ctx) {
       if (tx.payload?.command === 'applyProposal') return extension.reduce(state, tx, ctx);
       if (extraCommands.some(entry => entry.name === tx.payload?.command)) {
         const result = sqlProgram.reduce(state, tx, ctx);
@@ -109,7 +145,7 @@ export function withSqlProposals(program, sqlProgram, sqlComponent, defineReduce
       }
       return program.reduce(state, tx, ctx);
     },
-    query(state, request, ctx) {
+    query(/** @type {ProgramState | null} */ state, /** @type {{ query?: string } | null | undefined} */ request, /** @type {ReducerContext} */ ctx) {
       if (request?.query === 'proposalOutcome') return extension.query(state, request, ctx);
       return extraQueries.some(entry => entry.name === request?.query)
         ? sqlProgram.query(state, request, ctx) : program.query(state, request, ctx);

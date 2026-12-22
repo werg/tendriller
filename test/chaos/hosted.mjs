@@ -113,7 +113,8 @@ export const HOSTED_EXECUTORS = {
     const at = Date.now();
     const write = mcpCall(world, mcp.token, 'call_application_command', { applicationId: mcp.applicationId, command: 'putNote',
       input: { noteId: params.operation, text: params.text }, operationId: params.operation });
-    const visitor = params.visitorNote ? EXECUTORS['browser.addNote'](world, runtime, { ...params.visitorNote, waitMs: 10_000 }).catch(error => ({ error: String(error.message).slice(0, 300) })) : null;
+    const visitor = params.visitorNote ? EXECUTORS['browser.addNote'](world, runtime, { ...params.visitorNote, waitMs: 10_000 })
+      .catch(/** @returns {import('./driver.mjs').TabResult} */ error => ({ error: String(error.message).slice(0, 300) })) : null;
     const [written, visited] = await Promise.all([write, visitor]);
     const violations = checkCpuBudgetReply(written.reply);
     sample(runtime, 'mcp.write', Date.now() - at);
@@ -150,7 +151,7 @@ export const HOSTED_EXECUTORS = {
       const reply = await world.tendril(['--page', params.slug, 'command-batch', JSON.stringify(batch), '--wait', 'materialized'], { timeoutMs: 180_000 });
       const results = (reply.results ?? []).map(item => ({ operationId: item.observation?.operationId ?? item.operationId, outcome: item.observation?.materialized?.outcome ?? null }));
       return { at, results, accepted: results.filter(item => item.outcome === 'accepted').length };
-    } catch (error) { return { at, uncertain: true, error: String(error.stderr || error.message).slice(-600) }; }
+    } catch (error) { return { at, uncertain: true, error: String(/** @type {import('node:child_process').ExecException} */ (error).stderr || /** @type {Error} */ (error).message).slice(-600) }; }
   },
 };
 Object.assign(EXECUTORS, HOSTED_EXECUTORS);

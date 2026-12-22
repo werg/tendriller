@@ -5,7 +5,7 @@
 import { ACTIONS, chooseAction } from './actions.mjs';
 import { createRng } from './prng.mjs';
 
-/** @param {{ seed: any, runId?: any, healEvery?: number, registry?: Record<string, any> }} options */
+/** @param {{ seed: number, runId?: string, healEvery?: number, registry?: import('./actions.mjs').Registry }} options */
 export function createPlanner({ seed, runId, healEvery = 15, registry = ACTIONS }) {
   const rng = createRng(seed);
   const context = { runId };

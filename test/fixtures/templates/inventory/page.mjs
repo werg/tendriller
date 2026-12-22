@@ -65,7 +65,8 @@ const rejection = code => ({
   missing_bin: 'That bin doesn’t exist any more (missing_bin).', bin_exists: 'A bin with that name already exists (bin_exists).',
   STALE: 'Someone else’s change landed first (STALE).',
 })[code] ?? `It didn’t go through${code ? ` (${code})` : ''}. Nothing was lost.`;
-const binName = bin => (bin.label ? bin.label : bin.id);
+/** @typedef {{ id: string, units: number, label?: string }} Bin */
+const binName = (/** @type {Bin} */ bin) => (bin.label ? bin.label : bin.id);
 const stock = () => snapshot?.value.stock ?? [];
 const findBin = id => stock().find(row => row.id === id) ?? null;
 
@@ -139,7 +140,7 @@ const outboxList = el('ul');
 const outbox = el('section.outbox.ds-card', { id: 'outbox', hidden: true, 'aria-labelledby': 'outbox-title' }, el('h2', { id: 'outbox-title' }, icon('alert'), 'Needs attention'), outboxList);
 
 const collection = mountCollection(main, {
-  items: null, label: 'Bins', noun: ['bin', 'bins'],
+  items: /** @type {Bin[] | null} */ (null), label: 'Bins', noun: ['bin', 'bins'],
   search: { placeholder: 'Find a bin' },
   href: row => bin.href(row.id),
   toCard: row => ({ icon: row.units === 0 ? '🪫' : '📦', title: binName(row), subtitle: `${row.units.toLocaleString()} ${plural(row.units)}${row.label ? ` · ${row.id}` : ''}`,
@@ -349,9 +350,9 @@ function renderConnection() {
     needsAccess = true; tone = 'warn';
     text = admissionState?.phase === 'removed' ? 'This browser was removed from the inventory.'
       : admissionState?.phase === 'waiting-approval' ? 'Waiting for an owner to approve this browser.'
-      : admissionState?.phase === 'waiting-keys' ? 'Approved. Waiting for this inventory’s key…'
       : sub().readOnly ? 'You can see this inventory, but not change it.' : 'This browser isn’t part of the inventory yet.';
   }
+  else if (lastStatus?.awaitingKeys) { needsAccess = true; tone = 'warn'; text = 'Waiting for this inventory’s key. Changes you save stay on this device and are sent once it arrives.'; }
   connectionStatus.textContent = text;
   // Machine-readable for test and chaos harnesses: who may write, peers, database phase.
   Object.assign(connectionStatus.dataset, { ready: openError || !lastStatus ? '' : lastStatus.canAuthor ? 'author' : sub().readOnly ? 'read' : '',
@@ -380,8 +381,7 @@ function forget(id) { delete attention[id]; save('attention', attention); render
 // ───────────────────────────────────────── commands
 function show(inspection) {
   submission.update({ observed: inspection });
-  const peerRetention = inspection.retained.filter(item => item.signer !== session.identity.publicKey);
-  const exact = `Operation ${inspection.operationId}\nOp ID ${inspection.opId ?? ''}\nStored locally: ${inspection.stored}\nMaterialized locally: ${inspection.materialized ? inspection.materialized.outcome + (inspection.materialized.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : '') + ' — revisable' : inspection.excluded ? 'not executed — excluded by verified author-time evidence' : 'pending'}\nRetained by peers: ${peerRetention.length ? peerRetention.map(row => row.signer).join(', ') : 'no evidence'}\nFinalized: ${inspection.finalized}\nExcluded: ${inspection.excluded}\n${inspection.pending ? `Waiting for ${inspection.pending}` : ''}`;
+  const exact = `Operation ${inspection.operationId}\nOp ID ${inspection.opId ?? ''}\nStored locally: ${inspection.stored}\nMaterialized locally: ${inspection.materialized ? inspection.materialized.outcome + (inspection.materialized.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : '') + ' — revisable' : inspection.excluded ? 'not executed — excluded by verified author-time evidence' : 'pending'}\nFinalized: ${inspection.finalized}\nExcluded: ${inspection.excluded}\n${inspection.pending ? `Waiting for ${inspection.pending}` : ''}`;
   const m = inspection.materialized;
   const step = (state, title, note) => el('li', { dataset: { state } }, el('span.mark', state === 'done' ? '✓' : state === 'bad' ? '✕' : '…'), el('span', el('b', title), note ? el('small', note) : null));
   $('#result').replaceChildren(el('ol.op-steps', { 'aria-label': 'Where this change is' },
@@ -389,7 +389,6 @@ function show(inspection) {
     step(m ? (m.outcome === 'accepted' ? 'done' : 'bad') : inspection.excluded ? 'bad' : 'wait',
       m ? (m.outcome === 'accepted' ? 'Applied here' : 'Turned down here') : inspection.excluded ? 'Left out: it arrived after those edits were made final' : 'Waiting to apply',
       m ? (m.outcome === 'accepted' ? 'Can still change if an earlier edit arrives later.' : rejection(m.rejectionCode)) : null),
-    step(peerRetention.length ? 'done' : 'wait', peerRetention.length ? `Kept by ${peerRetention.length} other ${peerRetention.length === 1 ? 'device' : 'devices'}` : 'No other device has confirmed it yet', peerRetention.length ? null : 'That happens when one comes online.'),
     step(inspection.finalized ? 'done' : 'wait', inspection.finalized ? 'Final' : 'Not final', inspection.finalized ? 'It can no longer be revised.' : 'Most pages never need this; see History checks.')),
     ...(inspection.pending ? [el('p.status-line', `Waiting for ${inspection.pending}.`)] : []),
     el('details', el('summary', 'Exact record'), el('pre.dev-pre', exact)));
@@ -441,7 +440,7 @@ async function command(name, input, intent = undefined) {
   } catch (error) {
     $('#result').textContent = submission.failure(error, intent);
     lastFailure = 'unsent';
-    if (intent) flag(intent.operationId, 'unsent', `Not saved yet: ${error.message ?? error}. Your change is kept here.`);
+    if (intent) flag(intent.operationId, 'unsent', `Not saved yet: ${/** @type {Error} */ (error).message ?? error}. Your change is kept here.`);
     return false;
   } finally { done(); }
 }
@@ -468,7 +467,7 @@ async function refreshReviewPanels() {
       dismiss.addEventListener('click', async () => {
         dismiss.disabled = true;
         try { const result = await resolveConflictEntry(session, { sqlTopic: 'inventory', opId: entry.opId, resolution: 'dismissed' }); if (!result.ok) throw Error(result.reason ?? 'The dismissal was refused'); await refreshReviewPanels(); }
-        catch (error) { toast(error.message ?? String(error), { tone: 'danger' }); dismiss.disabled = false; }
+        catch (error) { toast(/** @type {Error} */ (error).message ?? String(error), { tone: 'danger' }); dismiss.disabled = false; }
       });
       return el('div.banner', icon('alert'), el('p', `Two edits crossed: ${entry.code || 'changed at the same time'}.`), dismiss);
     }));
@@ -482,7 +481,7 @@ async function refreshReviewPanels() {
 }
 async function saveOffline() {
   try { const value = await window.tendril.publication.saveOffline(); toast('Ready offline: this inventory now opens without a connection.'); $('#offline-status') && ($('#offline-status').textContent = `Offline ready: publication ${value.id}.`); }
-  catch (error) { toast(`Couldn’t save for offline use. ${error.message}`, { tone: 'danger' }); }
+  catch (error) { toast(`Couldn’t save for offline use. ${/** @type {Error} */ (error).message}`, { tone: 'danger' }); }
 }
 $('#inspect').addEventListener('click', () => void inspect().catch(report));
 $('#retry').addEventListener('click', () => void (async () => {
@@ -538,7 +537,7 @@ try {
   unregisterFlush = registerLifecycleFlush(() => telemetry.sendSnapshot());
   devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
     onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
-  pageForks = mountPageForks({ root: $('#forks'), session, configuration });
+  pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
   const onViewError = error => {
     stale = true; viewError.hidden = false;
     viewError.replaceChildren(icon('alert'), el('p', 'Couldn’t refresh the inventory. What you see may be out of date; you can keep making changes.', el('small', error.message ?? String(error))),
@@ -557,7 +556,7 @@ try {
   }
   if ($('#op-id').value) void inspect().catch(report);
 } catch (error) {
-  openError = error.message ?? String(error); renderConnection();
+  openError = /** @type {Error} */ (error).message ?? String(error); renderConnection();
   collection.setError({ title: 'Couldn’t open your inventory', detail: 'Nothing is lost. This is usually a hiccup; try again.', retry: () => location.reload() });
 }
 let shutDown = false;

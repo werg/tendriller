@@ -5,19 +5,20 @@ import test from 'node:test';
 import { SCHEME, createSounds } from '../../docs/tutorial/templates/desktop/desktop-sounds.mjs';
 import { resolveTheme } from '../../docs/tutorial/templates/desktop/appearance.mjs';
 import { setSoundPlayer, sound } from '../../docs/tutorial/templates/desktop/desktop-design.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const memory = (init = {}) => { const m = new Map(Object.entries(init)); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), m }; };
-function fakeAudio(state = 'running') {
+function fakeAudio(/** @type {AudioContextState} */ state = 'running') {
   const ctx = { state, currentTime: 0, started: [], resumed: 0, destination: {},
     resume() { this.resumed++; return Promise.resolve(); },
-    createGain: () => ({ gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: d => d }),
+    createGain: () => ({ gain: { setValueAtTime() { return {}; }, linearRampToValueAtTime() { return {}; }, exponentialRampToValueAtTime() { return {}; } }, connect: d => d }),
     createOscillator: () => ({ frequency: {}, connect: g => g, start(t) { ctx.started.push([this.type, this.frequency.value, t]); }, stop() {} }) };
   return ctx;
 }
 
 test('off by default: nothing plays and no audio context is made', () => {
   let made = 0;
-  const sounds = createSounds({ storage: memory(), audio: () => { made++; return fakeAudio(); } });
+  const sounds = createSounds({ storage: memory(), audio: () => { made++; return fake(fakeAudio()); } });
   assert.equal(sounds.enabled, false);
   assert.equal(sounds.play('open'), false);
   assert.equal(made, 0);
@@ -26,7 +27,7 @@ test('off by default: nothing plays and no audio context is made', () => {
 test('turning sounds on plays a sample, remembers the choice, and each sound plays its notes', () => {
   const storage = memory();
   const ctx = fakeAudio();
-  const sounds = createSounds({ storage, audio: () => ctx });
+  const sounds = createSounds({ storage, audio: () => fake(ctx) });
   sounds.setEnabled(true);
   assert.equal(storage.m.get('chronolog.desktop.sounds'), 'on');
   assert.deepEqual(ctx.started, [['triangle', 880, 0], ['triangle', 1318.5, .07]]);
@@ -37,7 +38,7 @@ test('turning sounds on plays a sample, remembers the choice, and each sound pla
   assert.equal(sounds.play('open'), false);
   assert.equal(sounds.play('nonsense'), false);
   // The next visit starts with sounds on; turning them off is remembered too.
-  assert.equal(createSounds({ storage, audio: () => ctx }).enabled, true);
+  assert.equal(createSounds({ storage, audio: () => fake(ctx) }).enabled, true);
   sounds.setEnabled(false);
   assert.equal(storage.m.get('chronolog.desktop.sounds'), 'off');
   ctx.currentTime = 2;
@@ -46,7 +47,7 @@ test('turning sounds on plays a sample, remembers the choice, and each sound pla
 
 test('while the browser keeps audio suspended, a sound is skipped, not queued', () => {
   const ctx = fakeAudio('suspended');
-  const sounds = createSounds({ storage: memory({ 'chronolog.desktop.sounds': 'on' }), audio: () => ctx });
+  const sounds = createSounds({ storage: memory({ 'chronolog.desktop.sounds': 'on' }), audio: () => fake(ctx) });
   assert.equal(sounds.play('notify'), false);
   assert.deepEqual(ctx.started, []);
   assert.equal(ctx.resumed, 1);

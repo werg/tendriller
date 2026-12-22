@@ -12,13 +12,13 @@ import { BROWSER_TOPIC } from './shared-browser-domain.mjs';
 
 /**
  * @param {HTMLElement} container
- * @param {{ session: any, links: any, canWrite: () => boolean, label?: string, nameOf?: (device: string) => string | null | undefined }} options
+ * @param {{ session: object, links: object | null, canWrite: () => boolean, label?: string, nameOf?: (device: string) => string | null | undefined }} options
  * @returns {{ update(): void, fit(): void, focus(): void, destroy(): void }}
  */
 export function createSharedBrowser(container, { session, links, canWrite, label = '', nameOf }) {
   // What stands there until now stays if this fails: it then says why
   const before = [...container.childNodes];
-  const view = mountSharedBrowser(container, /** @type {any} */ ({
+  const view = mountSharedBrowser(container, /** @type {Parameters<typeof mountSharedBrowser>[1]} the generated view's own options */ ({
     session, links, topic: BROWSER_TOPIC, canWrite, label, nameOf,
     command: 'chronolog-browser share https://example.com',
   }));

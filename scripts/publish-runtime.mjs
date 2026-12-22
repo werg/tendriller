@@ -11,7 +11,7 @@ import { declaredRuntimeResources, installRuntimeResources, uploadRuntimeFile } 
 
 const root = resolve(import.meta.dirname, '..');
 
-export async function publishRuntime(/** @type {{ configPath: string, directory?: string, registry?: any, fetcher?: typeof fetch, upload?: typeof uploadRuntimeFile, list?: typeof listRetainedObjects }} */ { configPath, directory = join(root, 'dist/runtime/assets'),
+export async function publishRuntime(/** @type {{ configPath: string, directory?: string, registry?: typeof import('../runtime/resources.mjs').RUNTIME_RESOURCES, fetcher?: typeof fetch, upload?: typeof uploadRuntimeFile, list?: typeof listRetainedObjects }} */ { configPath, directory = join(root, 'dist/runtime/assets'),
   registry, fetcher, upload = uploadRuntimeFile, list = listRetainedObjects }) {
   configPath = resolve(configPath);
   directory = resolve(directory);

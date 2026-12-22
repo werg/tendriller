@@ -12,17 +12,34 @@
 // page log's topic names are); contents are not. The log's creator governs it, so it reads and
 // keys every group.
 
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').AuthorityRegisters} AuthorityRegisters */
+/** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
+/** @typedef {{ readonly subject: string, readonly role: string }} KeyGroupGrant A grant on a key group. */
+/** @typedef {readonly KeyGroupGrant[] | null} KeyGroupPolicy Who holds a group's keys; null: every member that reads the page. */
+/**
+ * A declared key group, checked.
+ * @typedef {object} GroupDeclaration
+ * @property {string} label
+ * @property {string[]} members Selectors (`normalizeSelector`), sorted.
+ * @property {false} [agents] Set when the group keeps agents out.
+ * @property {string[]} topics
+ */
+
+/** @param {string} code @param {string} message */
 const failure = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const LABEL = /^[a-z][a-z0-9-]{0,63}$/u;
 const SELECTOR = /^(?:owner|agents|home-recovery|role:(?:admin|writer|reader)|account:[A-Za-z0-9._:@+-]{1,128}|pk:[0-9a-f]{64})$/u;
 const FINGERPRINT = /^[0-9a-f]{64}$/u;
 const SIGNING = /^[0-9a-f]{3904}$/u;
+/** @type {Readonly<Record<string, string>>} */
 const ROLE_ALIASES = Object.freeze({ admin: 'role:admin', writer: 'role:writer', reader: 'role:reader', administrator: 'role:admin' });
 
 /**
  * A device key's principal id, as a `pk:` selector names the device: Chronolog's `pid:` subject of
  * the key (SHA-256 over its bytes with the principal domain tag, 64 hex; a whole ML-DSA-65 key is
  * 3,904 hex).
+ * @param {unknown} publicKeyHex
  */
 export async function keyFingerprint(publicKeyHex) {
   if (typeof publicKeyHex !== 'string' || !SIGNING.test(publicKeyHex)) throw failure('group_member_invalid', 'A device key is 3,904 lowercase hex.');
@@ -33,6 +50,8 @@ export async function keyFingerprint(publicKeyHex) {
 /**
  * One member selector: `owner`, `agents`, `role:admin|writer|reader` (or `admin`...),
  * `account:<id>`, `pk:<principal id>` (or a bare one; `keyFingerprint` of the device key).
+ * @param {unknown} value
+ * @returns {string}
  */
 export function normalizeSelector(value) {
   const raw = typeof value === 'string' ? value.trim() : '';
@@ -46,8 +65,12 @@ export function normalizeSelector(value) {
  * A group declaration as written in `tendril.json` (`groups.<label>`): members, topics, whether
  * agents are included (default true: agents see what their person sees). A page log's key groups
  * take no envelope policy, so a `policy` is refused rather than accepted and ignored.
+ * @param {string} label
+ * @param {unknown} declaration
+ * @returns {GroupDeclaration}
  */
-export function normalizeGroupDeclaration(label, raw) {
+export function normalizeGroupDeclaration(label, declaration) {
+  const raw = /** @type {Partial<Record<'members' | 'topics' | 'agents' | 'policy', unknown>> | null | undefined} */ (declaration);
   if (!LABEL.test(label ?? '')) throw failure('group_label_invalid', `Group label "${label}" must be lowercase letters, digits and dashes.`);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw failure('group_declaration_invalid', `groups.${label} must be an object with members and topics.`);
   if (!Array.isArray(raw.members) || raw.members.length === 0) throw failure('group_declaration_invalid', `groups.${label}.members lists who reads it (owner, account:<id>, role:reader, ...).`);
@@ -65,9 +88,15 @@ export function normalizeGroupDeclaration(label, raw) {
   };
 }
 
-/** The genesis domain of a declared group. */
+/**
+ * The genesis domain of a declared group.
+ * @param {string} label
+ */
 export const groupDomainName = label => `g-${label}`;
-/** The label of a declared group's domain (null for the page's own domain). */
+/**
+ * The label of a declared group's domain (null for the page's own domain).
+ * @param {unknown} domain
+ */
 export const groupLabelOfDomain = domain => (typeof domain === 'string' && domain.startsWith('g-') ? domain.slice(2) : null);
 
 // The owner's accounts (`grp:owners`, whatever the owner grant), and the passkey keyrings and
@@ -75,7 +104,10 @@ export const groupLabelOfDomain = domain => (typeof domain === 'string' && domai
 // central access keyring delivers the group's keys too (`courier`).
 const OWNER_KEYRINGS = Object.freeze([['grp:owners', 'reader'], ['keyring:account', 'reader'], ['keyring:page', 'reader'], ['keyring:home', 'reader'], ['keyring:central', 'courier']]);
 
-/** The target of a key group's authority: who reads it (`read` on `keys:<group>`). */
+/**
+ * The target of a key group's authority: who reads it (`read` on `keys:<group>`).
+ * @param {string} group
+ */
 export const keysTarget = group => `keys:${group}`;
 
 /**
@@ -94,11 +126,15 @@ export const keysTarget = group => `keys:${group}`;
  * - `account:<id>`: that account (`acct:<id>`); `pk:<principal id>`: that device (`pid:<id>`).
  * `agents: false` grants no agent subject (an agent that governs the page still reads it).
  * Returns the grants sorted, each `{ subject, role }`.
+ * @param {GroupDeclaration} decl
+ * @param {{ readonly pageGrants?: readonly { readonly subject: string, readonly role: string, readonly target: string }[] }} [options]
+ * @returns {KeyGroupPolicy}
  */
 export function logGroupPolicy(decl, { pageGrants = [] } = {}) {
   if (decl.members.includes('role:reader')) return null;
+  /** @type {Map<string, string>} */
   const grants = new Map();
-  const add = (subject, role) => { if (!grants.has(subject) || role === 'courier') grants.set(subject, role); };
+  const add = (/** @type {string} */ subject, /** @type {string} */ role) => { if (!grants.has(subject) || role === 'courier') grants.set(subject, role); };
   for (const selector of decl.members) {
     if (selector === 'owner') for (const [subject, role] of OWNER_KEYRINGS) add(subject, role);
     else if (selector === 'home-recovery') add('keyring:recovery', 'reader');
@@ -113,14 +149,22 @@ export function logGroupPolicy(decl, { pageGrants = [] } = {}) {
   return [...grants].map(([subject, role]) => ({ subject, role })).sort((x, y) => (x.subject < y.subject ? -1 : x.subject > y.subject ? 1 : 0));
 }
 
-/** The authority assertions that write `policy` (`logGroupPolicy`) for key group `group` on a new log. */
+/**
+ * The authority assertions that write `policy` (`logGroupPolicy`) for key group `group` on a new log.
+ * @param {string} group @param {KeyGroupPolicy} policy
+ * @returns {AuthorityAssertion[]}
+ */
 export function groupPolicyAssertions(group, policy) {
   if (policy === null) return [];
   const target = keysTarget(group);
-  return [{ relation: 'target_policy', target, inherit: false }, ...policy.map(g => ({ relation: 'grant', subject: g.subject, role: g.role, target }))];
+  return [{ relation: 'target_policy', target, inherit: false }, ...policy.map(g => ({ relation: /** @type {const} */ ('grant'), subject: g.subject, role: g.role, target }))];
 }
 
-/** Key group `group`'s policy as the log holds it (`registers`: the authority registers), `logGroupPolicy`'s form. */
+/**
+ * Key group `group`'s policy as the log holds it (`registers`: the authority registers), `logGroupPolicy`'s form.
+ * @param {AuthorityRegisters | null | undefined} registers @param {string} group
+ * @returns {KeyGroupPolicy}
+ */
 export function groupPolicyOf(registers, group) {
   const target = keysTarget(group);
   if (!registers?.cuts?.has(target)) return null;
@@ -132,12 +176,15 @@ export function groupPolicyOf(registers, group) {
  * Move key group `group`'s policy on the log to `policy` (`logGroupPolicy`'s form, or null: every
  * member reads it): grants first, then the cut, so the group never stands without its readers.
  * A narrower policy rotates the group's key (Chronolog rotates on a grant that narrows a reader set).
+ * @param {LogApplicationSession} app
+ * @param {string} group
+ * @param {KeyGroupPolicy} policy
  */
 export async function setGroupPolicy(app, group, policy) {
   const registers = app.session.authority?.latest().registers;
   const current = groupPolicyOf(registers, group) ?? [];
   const target = keysTarget(group);
-  const key = g => `${g.subject} ${g.role}`;
+  const key = (/** @type {KeyGroupGrant} */ g) => `${g.subject} ${g.role}`;
   const wanted = new Set((policy ?? []).map(key));
   for (const g of policy ?? []) if (!current.some(c => key(c) === key(g))) await app.grant({ subject: g.subject, role: g.role, target });
   for (const g of current) if (!wanted.has(key(g))) await app.revokeGrant({ subject: g.subject, role: g.role, target });
@@ -145,11 +192,15 @@ export async function setGroupPolicy(app, group, policy) {
   if (cut !== (policy !== null)) await app.setTargetPolicy(target, { inherit: policy === null });
 }
 
-/** Every declared group of a manifest (`{ [label]: declaration }`), validated, with no topic in two groups. */
+/**
+ * Every declared group of a manifest (`{ [label]: declaration }`), validated, with no topic in two groups.
+ * @param {{ readonly groups?: unknown } | null | undefined} manifest
+ * @returns {Record<string, GroupDeclaration>}
+ */
 export function declaredGroups(manifest) {
   const raw = manifest?.groups ?? {};
   if (typeof raw !== 'object' || Array.isArray(raw)) throw failure('group_declaration_invalid', '"groups" maps labels to { members, topics }.');
-  const out = {}, owner = new Map();
+  const /** @type {Record<string, GroupDeclaration>} */ out = {}, /** @type {Map<string, string>} */ owner = new Map();
   for (const [label, decl] of Object.entries(raw)) {
     out[label] = normalizeGroupDeclaration(label, decl);
     for (const topic of out[label].topics) {
@@ -161,4 +212,4 @@ export function declaredGroups(manifest) {
 }
 
 /** Topic names any declared group owns (they stay out of the page's default partition). */
-export const groupedTopics = groups => new Set(Object.values(groups ?? {}).flatMap(group => group.topics));
+export const groupedTopics = (/** @type {Readonly<Record<string, Pick<GroupDeclaration, 'topics'>>> | null | undefined} */ groups) => new Set(Object.values(groups ?? {}).flatMap(group => group.topics));

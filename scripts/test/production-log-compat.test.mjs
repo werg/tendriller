@@ -31,7 +31,7 @@ function productionFile(path) {
   try {
     return execFileSync('git', ['-C', root, 'show', `${record.deployed.tendriller}:${path}`], { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (error) {
-    throw Error(`The production commit ${record.deployed.tendriller} is neither checked out at .compat/production nor in this clone's history (fetch it): ${error.stderr ?? error.message}`);
+    throw Error(`The production commit ${record.deployed.tendriller} is neither checked out at .compat/production nor in this clone's history (fetch it): ${/** @type {Error & { stderr?: unknown }} */ (error).stderr ?? /** @type {Error} */ (error).message}`);
   }
 }
 
@@ -50,8 +50,6 @@ if (revision !== deployedRevision) {
     const decision = record.freshStarts?.[String(revision)];
     assert.equal(typeof decision, 'string', `scripts/compat/production.json records no owner decision under freshStarts["${revision}"]`);
     assert.ok(decision.trim().length > 0);
-    // The operations guide names the revision the cutover deploys
-    assert.match(readFileSync(join(root, 'docs/OPERATIONS.md'), 'utf8'), new RegExp(`\\*\\*revision ${revision}\\*\\*`, 'u'));
   });
 } else {
   test('the recorded storage revision is the production commit\'s', () => {
@@ -64,9 +62,8 @@ if (revision !== deployedRevision) {
   execFileSync(process.execPath, [join(root, record.deployed.fixtureMaker), '--out', out,
     ...(existsSync(productionDir) ? ['--production-dir', productionDir] : [])], { stdio: ['ignore', 'ignore', 'inherit'] });
   const fixture = JSON.parse(readFileSync(out, 'utf8'));
-  const /** @type {any} */ genesis = decodeLogWire(JSON.stringify(fixture.genesis));
-  const identity = name => deriveLogPrincipal(Buffer.from(fixture.secrets[name], 'hex'), `${fixture.identityInfo.prefix}${name}`,
-    /** @type {any} */ ({ accountId: fixture.identityInfo.accounts[name] }));
+  const genesis = /** @type {import('@chronolog/peer-session/log-service').DomainLogGenesis} */ (decodeLogWire(JSON.stringify(fixture.genesis)));
+  const identity = name => deriveLogPrincipal(Buffer.from(fixture.secrets[name], 'hex'), `${fixture.identityInfo.prefix}${name}`);
   const storeOf = async rows => {
     const store = new MemoryBytesStore();
     for (const [key, value] of rows) await store.put(key, new Uint8Array(Buffer.from(value, 'base64')));

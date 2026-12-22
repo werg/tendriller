@@ -9,11 +9,12 @@ import { openLogPage } from '../../session/log-page.mjs';
 import * as poll from '../../docs/tutorial/templates/verified-poll/domain.mjs';
 import { readBallotCount, readPoll, readVoterCount, tallyLine, verifiedCounts } from '../../docs/tutorial/templates/verified-poll/view.mjs';
 import { observationStatusLabel } from '../../docs/tutorial/shared/helpers/verified-observations.mjs';
+import { fake } from './helpers/fake.mjs';
 
 test('the verified-poll page reads the asked question and the ballot count through its definition session', { timeout: 120_000 }, async () => {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null;
   const fetch = async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
@@ -52,7 +53,7 @@ test('a device votes once it can author and fold the ballots: before that, and w
 });
 
 test('the page says by which evidence this device verified the tally, or what it waits for', () => {
-  const state = (evidence, extra = {}) => ({ status: 'verified', evidence, result: { present: true, value: { Pizza: 2, Soup: 1 } }, coverage: { count: 3 }, consent: { quorum: 2 }, ...extra });
+  const state = (/** @type {any} `any`: any evidence name */ evidence, extra = {}) => /** @type {typeof fake<NonNullable<Parameters<typeof tallyLine>[0]> & NonNullable<Parameters<typeof observationStatusLabel>[0]>>} */ (fake)({ status: 'verified', evidence, result: { present: true, value: { Pizza: 2, Soup: 1 } }, coverage: { count: 3 }, consent: { quorum: 2 }, ...extra });
   assert.equal(tallyLine(null, 2), 'No verified tally yet: 2 members attest it once they hold the same ballots, or the owner\'s agent proves it (page_observation_prove).');
   assert.equal(tallyLine({ status: 'pending', result: null }, 2), tallyLine(null, 2));
   assert.equal(tallyLine(state('attested'), 5), 'Attested by 2 members: 3 ballots counted (3 signed ballots covered)', 'the quorum the log declares, not the template\'s');
@@ -65,7 +66,7 @@ test('the page says by which evidence this device verified the tally, or what it
 });
 
 test('a tally is shown as verified only from a verified state, by the evidence it names, and an attested one is never called verified by replay', () => {
-  const state = (status, evidence, extra = {}) => ({ status, evidence, result: { present: true, value: { Pizza: 2, Soup: 1 } }, coverage: { count: 3 }, consent: { quorum: 2 }, ...extra });
+  const state = (/** @type {any} `any`: any status */ status, /** @type {any} `any`: also names the page does not know */ evidence, extra = {}) => /** @type {typeof fake<NonNullable<Parameters<typeof tallyLine>[0]> & NonNullable<Parameters<typeof observationStatusLabel>[0]>>} */ (fake)({ status, evidence, result: { present: true, value: { Pizza: 2, Soup: 1 } }, coverage: { count: 3 }, consent: { quorum: 2 }, ...extra });
   const none = tallyLine(null, 2);
   assert.equal(tallyLine(state('conflict', 'attested'), 2), 'Conflicting tallies: do not rely on any of them.', 'a conflicting result is no tally');
   assert.equal(verifiedCounts(state('conflict', 'attested')), null, 'a conflicting result is no tally to show');

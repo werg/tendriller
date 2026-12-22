@@ -7,37 +7,86 @@
 // Every view calls the Home Worker's owner methods through `session.extensions.call`.
 import { accessFeedback } from './access-feedback.mjs';
 
+/** @import { PageSession } from '@tendriller/core/page-session' */
+/** @typedef {ReturnType<typeof import('@tendriller/core/log-home').homeExtensions>['methods']} HomeMethods The Home Worker's owner methods. */
+/** @typedef {Awaited<ReturnType<HomeMethods['homePages.access']>>} PageAccess */
+/** @typedef {Awaited<ReturnType<HomeMethods['homeDevices.roster']>>} HomeRoster */
+/** @typedef {NonNullable<PageAccess['members']>[number]} PageMember */
+/** @typedef {NonNullable<PageAccess['requests']>[number]} JoinRequest */
+/**
+ * Central access as `homeCentral.status` and a page's `central` state it (server/src/central-access.ts).
+ * @typedef {object} CentralState
+ * @property {'on' | 'off' | 'unavailable'} state
+ * @property {'no_log' | 'public' | 'paranoid'} [reason]
+ * @property {boolean} [onLog]
+ * @property {boolean} [centralOnLog] Home's own: the keyring is on its log and the host holds its keys.
+ */
+/**
+ * What `governance.state` answers (session/log-governance.mjs).
+ * @typedef {object} GovernanceState
+ * @property {{ readonly threshold: number } | null} quorum
+ * @property {readonly string[]} approvers
+ * @property {boolean} approver
+ * @property {boolean} canManage
+ * @property {readonly { readonly proposalId: string, readonly endorsements: number, readonly threshold: number, readonly mine: boolean, readonly endorsed: boolean, readonly summary: readonly string[], readonly assertions: unknown }[]} proposals
+ */
+
+/** @type {Readonly<Record<string, string>>} */
 const ROLE_WORDS = { owner: 'Owner', admin: 'Administrator', 'courier': 'Key courier', writer: 'Can edit', reader: 'Can read' };
+/** @type {Readonly<Record<string, string>>} */
 const KEYRING_WORDS = { home: 'Your Home', central: 'Central access (host)', invite: 'Invite link', recovery: 'Home recovery code', account: 'Passkey', page: 'Passkey' };
 
+/** @typedef {ReturnType<typeof dom>} Hyperscript */
+
+/** @param {Document} doc */
 function dom(doc) {
-  return (tag, props = {}, ...children) => {
+  /**
+   * @template {string} S
+   * @param {S} tag
+   * @param {unknown} [props] The element's properties, or its first child when it takes none.
+   * @param {...unknown} children Nodes, strings, arrays of them; null or false for nothing.
+   * @returns {import('../ui/foundation.mjs').ElementFor<S>}
+   */
+  const create = (tag, props = {}, ...children) => {
     // `h(tag, child, …)`: no props
     if (props === null || typeof props !== 'object' || Array.isArray(props) || typeof /** @type {Node} */ (props).nodeType === 'number') { children.unshift(props); props = {}; }
     const [name, ...classes] = tag.split('.');
     const node = doc.createElement(name);
     if (classes.length) node.className = classes.join(' ');
-    for (const [key, value] of Object.entries(props ?? {})) {
+    for (const [key, value] of Object.entries(/** @type {Record<string, unknown>} */ (props ?? {}))) {
       if (value === undefined || value === null || value === false) continue;
-      if (key === 'onclick') node.addEventListener('click', value);
+      if (key === 'onclick') node.addEventListener('click', /** @type {EventListener} */ (value));
       else if (key === 'dataset') Object.assign(node.dataset, value);
-      else if (key === 'style') node.style.cssText = value;
-      else if (key in node && key !== 'role') node[key] = value;
-      else node.setAttribute(key, value === true ? '' : value);
+      else if (key === 'style') node.style.cssText = String(value);
+      else if (key in node && key !== 'role') /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (node))[key] = value;
+      else node.setAttribute(key, value === true ? '' : String(value));
     }
-    for (const child of children.flat()) if (child !== null && child !== undefined && child !== false) node.append(child);
-    return node;
+    for (const child of children.flat()) if (child !== null && child !== undefined && child !== false) node.append(/** @type {Node | string} */ (child));
+    return /** @type {import('../ui/foundation.mjs').ElementFor<S>} */ (node);
   };
+  return create;
 }
+/**
+ * @param {Hyperscript} h
+ * @param {string} label
+ * @param {() => unknown} onclick
+ */
 const button = (h, label, onclick, extra = '') => h(`button.ds-btn.sm${extra}`, { type: 'button', onclick }, label);
-const short = key => `${String(key).slice(0, 4).toUpperCase()}…${String(key).slice(-4).toUpperCase()}`;
+const short = (/** @type {string} */ key) => `${String(key).slice(0, 4).toUpperCase()}…${String(key).slice(-4).toUpperCase()}`;
 
-/** Ask once, in place: resolves whether the person confirmed. */
+/**
+ * Ask once, in place: resolves whether the person confirmed.
+ * @param {Hyperscript} h
+ * @param {Element} host
+ * @param {string} message
+ * @param {string} confirmLabel
+ * @returns {Promise<boolean>}
+ */
 function confirmHere(h, host, message, confirmLabel) {
   return new Promise(resolve => {
     const box = h('div.home-confirm', { role: 'alertdialog', style: 'display:grid;gap:.45rem;padding:.6rem;border:1px solid var(--ds-line);border-radius:10px;margin:.4rem 0' },
       h('p', { style: 'margin:0' }, message));
-    const done = value => { box.remove(); resolve(value); };
+    const done = (/** @type {boolean} */ value) => { box.remove(); resolve(value); };
     box.append(h('div', { style: 'display:flex;gap:.45rem;flex-wrap:wrap' }, button(h, confirmLabel, () => done(true), '.danger'), button(h, 'Cancel', () => done(false), '.secondary')));
     host.append(box);
     box.querySelector('button')?.focus?.();
@@ -56,10 +105,11 @@ export const CENTRAL_ACCESS_COPY = Object.freeze({
 
 /**
  * Home's own central access: status and the on/off switch (`homeCentral.status|set`).
- * @param {any} session
- * @param {{ root?: any, document?: Document }} [options]
+ * @param {PageSession} session
+ * @param {{ root: Element, document?: Document }} options
+ * @returns {{ refresh: (failure?: string | null) => Promise<void>, close: () => void }}
  */
-export function mountCentralAccess(session, { root, document: doc = globalThis.document } = {}) {
+export function mountCentralAccess(session, { root, document: doc = globalThis.document } = /** @type {{ root: Element }} */ ({})) {
   const h = dom(doc);
   const section = h('section.ds-card', { 'aria-label': 'Central access', dataset: { panel: 'central-access' } });
   const status = h('p.ds-muted', { role: 'status', style: 'margin:0' }, 'Checking central access…');
@@ -69,9 +119,9 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
   root.append(section);
   let closed = false;
   /** `failure`: what went wrong with the last change, kept on screen after the refresh. */
-  async function render(failure = null) {
+  async function render(/** @type {string | null} */ failure = null) {
     let state;
-    try { state = await session.extensions.call('homeCentral.status', []); } catch (error) { status.textContent = accessFeedback(error); return; }
+    try { state = /** @type {CentralState} */ (await session.extensions.call('homeCentral.status', [])); } catch (error) { status.textContent = accessFeedback(error); return; }
     if (closed) return;
     section.dataset.failed = failure ? 'true' : 'false';
     actions.replaceChildren();
@@ -106,10 +156,21 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
  * `{ id, title, url }`; a page Home manages (linked, not paranoid) can be changed here: approve or
  * decline join requests, remove devices, invite, turn central access on or off. Changes on a page
  * under a quorum become proposals.
- * @param {any} session
- * @param {{ root?: any, pages?: any, document?: Document, onApprove?: any }} [options]
+ * @typedef {{ id?: string, title?: string, url?: string }} ConnectedPage
+ * @typedef {JoinRequest & { pageId: string, pageTitle: string | undefined }} PageJoinRequest
  */
-export function mountConnectedPageAccess(session, { root, pages, document: doc = globalThis.document, onApprove } = {}) {
+/**
+ * @param {PageSession} session
+ * @param {{
+ *   root: Element,
+ *   pages?: () => readonly (ConnectedPage | null | undefined)[],
+ *   document?: Document,
+ *   onApprove?: (request: PageJoinRequest) => unknown,
+ * }} options `onApprove` reviews a join request (else it is approved at once); it answers
+ *   `false` when nothing was done, `{ proposed }` under a quorum.
+ * @returns {{ refresh: () => void, close: () => void }}
+ */
+export function mountConnectedPageAccess(session, { root, pages, document: doc = globalThis.document, onApprove } = /** @type {{ root: Element }} */ ({})) {
   const h = dom(doc);
   const section = h('section.ds-card', { 'aria-label': 'Connected page access', style: 'display:grid;gap:.75rem;overflow-wrap:anywhere' });
   const list = h('div', { style: 'display:grid;gap:.6rem' });
@@ -119,12 +180,12 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
     list,
   );
   root.append(section);
-  const call = (name, ...args) => session.extensions.call(name, args);
-  const outcome = (body, result, done) => {
-    body.textContent = result?.proposed ? 'Proposed. Other approvers can endorse it in Home settings.' : done;
+  const call = (/** @type {string} */ name, /** @type {unknown[]} */ ...args) => session.extensions.call(name, args);
+  const outcome = (/** @type {Element} */ body, /** @type {unknown} */ result, /** @type {string} */ done) => {
+    body.textContent = /** @type {{ proposed?: unknown } | null | undefined} */ (result)?.proposed ? 'Proposed. Other approvers can endorse it in Home settings.' : done;
   };
 
-  function pageRow(page) {
+  function pageRow(/** @type {ConnectedPage & { id: string }} */ page) {
     const details = h('details', { dataset: { page: page.id } }, h('summary', h('strong', page.title || page.id)));
     const body = h('div', { style: 'display:grid;gap:.5rem;margin-top:.5rem' });
     const feedback = h('p', { role: 'status', style: 'margin:0;font-size:.88rem' });
@@ -134,9 +195,9 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
       body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'Loading…'));
       let access;
       // Accounts on Home are managed in Home (Devices & access): Home's list is their source of truth
-      const roster = await call('homeDevices.roster').catch(() => null);
+      const roster = /** @type {HomeRoster | null} */ (await call('homeDevices.roster').catch(() => null));
       const throughHome = new Set((roster?.accounts ?? []).map(a => a.accountId).filter(Boolean));
-      try { access = await call('homePages.access', page.id); } catch (error) { body.replaceChildren(h('p', { style: 'margin:0' }, accessFeedback(error))); return; }
+      try { access = /** @type {PageAccess} */ (await call('homePages.access', page.id)); } catch (error) { body.replaceChildren(h('p', { style: 'margin:0' }, accessFeedback(error))); return; }
       const managed = access.managedByHome;
       const paranoid = access.admissionMode === 'approval';
       const nodes = [];
@@ -144,11 +205,11 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
       if (!managed) {
         nodes.push(h('p.ds-muted', { style: 'margin:0' }, paranoid
           ? 'This page requires approval for every device (paranoid mode). Approve and remove devices from one of its approved devices.'
-          : 'This page is not linked to your Home yet. Open it once on a device that manages it; it links itself.'),
-        page.url ? h('a.ds-btn.secondary.sm', { href: page.url, target: '_blank', rel: 'noopener' }, 'Open the page') : null);
+          : 'This page is not linked to your Home yet. Open it once on a device that manages it; it links itself.'));
+        if (page.url) nodes.push(h('a.ds-btn.secondary.sm', { href: page.url, target: '_blank', rel: 'noopener' }, 'Open the page'));
       }
       // Central access
-      const central = access.central ?? { state: 'unavailable' };
+      const central = /** @type {CentralState} */ (access.central ?? { state: 'unavailable' });
       const centralOn = central.state === 'on';
       const centralLine = h('div', { dataset: { section: 'central' }, style: 'display:grid;gap:.35rem' },
         h('strong', `${CENTRAL_ACCESS_COPY.title}: ${central.state === 'unavailable' ? 'not available' : centralOn ? (central.onLog ? 'on' : 'on (waiting for a device of yours to admit it)') : 'off'}`),
@@ -196,8 +257,8 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
           if (managed) {
             row.append(button(h, 'Review', async () => {
               try {
-                const approved = await (onApprove ?? (request => call('homePages.approve', page.id, request.publicKey)))({ ...r, pageId: page.id, pageTitle: page.title });
-                if (approved !== false) feedback.textContent = approved?.proposed ? 'Proposed. Other approvers can endorse it in Home settings.' : 'Let in.';
+                const approved = await (onApprove ?? ((/** @type {PageJoinRequest} */ request) => call('homePages.approve', page.id, request.publicKey)))({ ...r, pageId: page.id, pageTitle: page.title });
+                if (approved !== false) feedback.textContent = /** @type {{ proposed?: unknown } | null | undefined} */ (approved)?.proposed ? 'Proposed. Other approvers can endorse it in Home settings.' : 'Let in.';
               } catch (error) { feedback.textContent = accessFeedback(error); }
               await load();
             }), button(h, 'Decline', async () => {
@@ -209,18 +270,19 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
         }
       }
       // Who holds access, by account
+      /** @type {Map<string, PageMember[]>} */
       const byAccount = new Map();
       for (const m of access.members ?? []) {
         const key = m.keyring ? `keyring:${m.keyring}` : m.accountId ?? `device:${m.publicKey}`;
         if (!byAccount.has(key)) byAccount.set(key, []);
-        byAccount.get(key).push(m);
+        /** @type {PageMember[]} */ (byAccount.get(key)).push(m);
       }
       nodes.push(h('strong', 'Who can open it'));
       for (const [key, members] of byAccount) {
         const first = members[0];
         const label = first.keyring ? KEYRING_WORDS[first.keyring] ?? 'Keyring' : first.accountId ?? 'Device without an account';
         const group = h('div', { dataset: { account: key }, style: 'padding:.5rem;border:1px solid var(--ds-line);border-radius:10px;display:grid;gap:.3rem' },
-          h('span', h('strong', label), ` · ${ROLE_WORDS[first.role] ?? first.role}`));
+          h('span', h('strong', label), ` · ${ROLE_WORDS[first.role ?? ''] ?? first.role}`));
         for (const m of members) {
           const line = h('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;font-size:.86rem' },
             h('span.ds-muted', `Device ${short(m.publicKey)}${m.creator ? ' · created the page' : ''}${m.keyReady ? '' : ' · no key yet'}${throughHome.has(m.accountId) ? ' · managed in Home' : ''}`));
@@ -246,7 +308,7 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
     return details;
   }
   function render() {
-    const rows = (pages?.() ?? []).filter(p => p?.id);
+    const rows = /** @type {(ConnectedPage & { id: string })[]} */ ((pages?.() ?? []).filter(p => p?.id));
     list.replaceChildren(...(rows.length ? rows.map(pageRow) : [h('p.ds-muted', { style: 'margin:0' }, 'No pages yet.')]));
   }
   render();
@@ -256,10 +318,11 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
 /**
  * Governance of Home (and of any page log whose owner extensions it calls): roles by default, or
  * "require N of M approvers", and the proposals waiting for endorsement.
- * @param {any} session
- * @param {{ root?: any, organization?: boolean, document?: Document }} [options]
+ * @param {PageSession} session
+ * @param {{ root: Element, organization?: boolean, document?: Document }} options
+ * @returns {{ refresh: () => Promise<void>, close: () => void }}
  */
-export function mountGovernance(session, { root, organization = false, document: doc = globalThis.document } = {}) {
+export function mountGovernance(session, { root, organization = false, document: doc = globalThis.document } = /** @type {{ root: Element }} */ ({})) {
   const h = dom(doc);
   const section = h('section.ds-card', { 'aria-label': 'Approvals for access changes', dataset: { panel: 'governance' }, style: 'display:grid;gap:.6rem' });
   const status = h('p', { role: 'status', style: 'margin:0' }, 'Checking…');
@@ -268,11 +331,13 @@ export function mountGovernance(session, { root, organization = false, document:
   const feedback = h('p', { role: 'alert', style: 'margin:0;font-size:.88rem' });
   section.append(h('strong', 'Approvals for access changes'), status, proposals, form, feedback);
   root.append(section);
-  const call = (name, ...args) => session.extensions.call(name, args);
+  const call = (/** @type {string} */ name, /** @type {unknown[]} */ ...args) => session.extensions.call(name, args);
   let closed = false;
   async function render() {
     let state, admission;
-    try { [state, admission] = await Promise.all([call('governance.state'), call('admission.state')]); } catch (error) { status.textContent = accessFeedback(error); return; }
+    try {
+      [state, admission] = /** @type {[GovernanceState, import('@tendriller/core/log-admission').AdmissionState]} */ (await Promise.all([call('governance.state'), call('admission.state')]));
+    } catch (error) { status.textContent = accessFeedback(error); return; }
     if (closed) return;
     status.textContent = state.quorum
       ? `${state.quorum.threshold} of ${state.approvers.length} approvers must agree to change owners, administrators, approval rules and other access settings.${state.approver ? ' You are an approver.' : ''}`
@@ -290,7 +355,7 @@ export function mountGovernance(session, { root, organization = false, document:
       return row;
     }));
     // The form: N of the chosen accounts (people, not keyrings or agents)
-    const accounts = [...new Set((admission.members ?? []).filter(m => m.accountId && m.subject === 'device' && m.administrator).map(m => m.accountId))].sort();
+    const accounts = /** @type {string[]} */ ([...new Set((admission.members ?? []).filter(m => m.accountId && m.subject === 'device' && m.administrator).map(m => m.accountId))].sort());
     const picks = accounts.map(id => {
       const box = h('input', { type: 'checkbox', value: id, checked: state.quorum ? state.approvers.includes(`account:${id}`) : true });
       return { id, box, label: h('label', { style: 'display:block' }, box, ` ${id}`) };
@@ -299,19 +364,19 @@ export function mountGovernance(session, { root, organization = false, document:
     const apply = button(h, 'Require these approvals', async () => {
       const chosen = picks.filter(p => p.box.checked).map(p => p.id);
       try {
-        const result = await call('governance.setQuorum', { threshold: Number(count.value), roles: [], accounts: chosen });
+        const result = /** @type {{ proposed: unknown }} */ (await call('governance.setQuorum', { threshold: Number(count.value), roles: [], accounts: chosen }));
         feedback.textContent = result.proposed ? 'Proposed: other approvers can endorse the change here.' : 'Saved.';
       } catch (error) { feedback.textContent = accessFeedback(error); }
       await render();
     });
     const lift = state.quorum ? button(h, 'Let each manager act alone', async () => {
       try {
-        const result = await call('governance.setQuorum', null);
+        const result = /** @type {{ proposed: unknown }} */ (await call('governance.setQuorum', null));
         feedback.textContent = result.proposed ? 'Proposed: other approvers can endorse the change here.' : 'Saved.';
       } catch (error) { feedback.textContent = accessFeedback(error); }
       await render();
     }, '.secondary') : null;
-    form.replaceChildren(form.firstChild,
+    form.replaceChildren(/** @type {ChildNode} */ (form.firstChild),
       h('p.ds-muted', { style: 'margin:.4rem 0' }, 'Approvers are accounts. A change waits until enough of them approve it here; reading pages is not affected.'),
       accounts.length ? h('fieldset', {}, h('legend', 'Approvers'), ...picks.map(p => p.label)) : h('p.ds-muted', 'Add your managers to Home first: each signs in on Home once.'),
       h('label', { style: 'display:grid;gap:.3rem;margin:.4rem 0' }, 'Approvals needed', count),

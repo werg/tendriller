@@ -11,6 +11,25 @@ import { resolveEncryptedBranch } from '@tendriller/core/private-publication';
 import { browserProfileId } from './browser-profile.mjs';
 import { openPageStorage } from './page-storage.mjs';
 
+/** @typedef {import('@tendriller/core/page-session').PageSession} PageSession */
+/** @typedef {import('@tendriller/core/private-publication').PrivateRelease} PrivateRelease */
+/** @typedef {import('@tendriller/core/private-publication').PrivateReleasesState} PrivateReleasesState */
+/** Releases states by key group (`default` for the page's own). @typedef {Readonly<Record<string, PrivateReleasesState>>} Publications */
+/** @typedef {ReturnType<typeof import('@tendriller/core/private-publication').selfAdmissionContext> & { readonly selfLinkId?: string }} IdentityContext Who this device is, as release routes name it. */
+/** @typedef {import('@tendriller/core/browser-owner').BrowserOwnerAttachment} BrowserOwnerAttachment */
+/** A file of an opened release. @typedef {{ readonly bytes: Uint8Array<ArrayBuffer>, readonly type: string }} ReleaseFile */
+/**
+ * A release's files as far as they are on this device, and how to fetch the rest.
+ * @typedef {object} LoadedRelease
+ * @property {Map<string, ReleaseFile>} files
+ * @property {readonly { readonly path: string }[]} [lazy] Files the release has and has not fetched.
+ * @property {(path: string) => Promise<ReleaseFile | null | undefined>} readFile
+ */
+/**
+ * `privatePub.open`'s answer as the loader serves it.
+ * @typedef {Omit<import('@tendriller/core/private-publication').OpenedPrivateRelease, 'files' | 'readFile'> & LoadedRelease & { files: Map<string, ReleaseFile>, lazy: import('@tendriller/core/private-publication').OpenedPrivateRelease['lazy'], rootHash: string }} SessionRelease
+ */
+
 function parseFragmentBranch() {
   if (typeof location === 'undefined') return null;
   const hash = location.hash || '';
@@ -21,9 +40,9 @@ function parseFragmentBranch() {
 async function ensureServiceWorkerController(timeoutMs = 350) {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller;
-  return new Promise(resolve => {
+  return /** @type {Promise<ServiceWorker | null>} */ (new Promise(resolve => {
     let done = false;
-    const finish = sw => {
+    const finish = (/** @type {ServiceWorker | null} */ sw) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -38,9 +57,17 @@ async function ensureServiceWorkerController(timeoutMs = 350) {
     navigator.serviceWorker.ready.then(() => {
       if (navigator.serviceWorker.controller) finish(navigator.serviceWorker.controller);
     }).catch(() => {});
-  });
+  }));
 }
 
+/**
+ * Hand a release's files to the Service Worker; false when this tab has none or it does not answer.
+ * @param {string} releaseId
+ * @param {Map<string, ReleaseFile>} filesMap
+ * @param {Promise<ServiceWorker | null>} controller
+ * @param {(path: string, text: string) => string} patch
+ * @returns {Promise<boolean>}
+ */
 async function mountInServiceWorker(releaseId, filesMap, controller, patch) {
   // Content can take longer than the bounded claim wait. Prefer a controller
   // that arrived meanwhile instead of needlessly choosing the Blob fallback.
@@ -51,7 +78,7 @@ async function mountInServiceWorker(releaseId, filesMap, controller, patch) {
     bytes: /\.m?js$/u.test(path) ? new TextEncoder().encode(patch(path, new TextDecoder().decode(entry.bytes))) : entry.bytes,
     type: entry.type,
   }));
-  return new Promise(resolve => {
+  return /** @type {Promise<boolean>} */ (new Promise(resolve => {
     const channel = new MessageChannel();
     const timer = setTimeout(() => resolve(false), 1000);
     channel.port1.onmessage = ev => {
@@ -64,7 +91,7 @@ async function mountInServiceWorker(releaseId, filesMap, controller, patch) {
       clearTimeout(timer);
       resolve(false);
     }
-  });
+  }));
 }
 
 const STATIC_IMPORT = /(\b(?:from|import)\s*['"])((?:\.\.?\/|\/)[^'"]+)(['"])/gu;
@@ -72,7 +99,7 @@ const STATIC_IMPORT = /(\b(?:from|import)\s*['"])((?:\.\.?\/|\/)[^'"]+)(['"])/gu
 const DYNAMIC_IMPORT = /(\bimport\s*\(\s*['"`])((?:\.\.?\/|\/)[^'"`$]+)(['"`]\s*\))/gu;
 const CSS_URL = /\burl\(\s*(['"]?)((?!\/|#|[a-z][a-z\d+.-]*:)[^'"()?#\s]+)\1\s*\)/giu;
 
-function resolveRelativePath(fromFile, spec) {
+function resolveRelativePath(/** @type {string} */ fromFile, /** @type {string} */ spec) {
   const baseParts = fromFile.split('/').slice(0, -1);
   for (const seg of spec.split('/')) {
     if (!seg || seg === '.') continue;
@@ -87,21 +114,23 @@ function resolveRelativePath(fromFile, spec) {
  * `openPrivateRelease`), while a module runs only once everything it imports is there: `read(path)`
  * fetches what `path` still lacks, and a dynamic import of a module that is not here yet is
  * rewritten to ask for it (`importModule`) at the time.
+ * @param {LoadedRelease} opened
  */
 export function releaseModules(opened) {
   const { files } = opened;
   const lazy = new Set((opened.lazy ?? []).map(f => f.path));
+  /** @type {Map<string, string[]>} */
   const imports = new Map();
-  const importsOf = (path, dynamic = false) => {
+  const importsOf = (/** @type {string} */ path, dynamic = false) => {
     const key = `${path}${dynamic ? ' dynamic' : ''}`;
     let found = imports.get(key);
     if (!found) {
-      const text = /\.m?js$/u.test(path) ? new TextDecoder().decode(files.get(path).bytes) : '';
+      const text = /\.m?js$/u.test(path) ? new TextDecoder().decode(/** @type {ReleaseFile} */ (files.get(path)).bytes) : ''; // only files that are here are asked for
       imports.set(key, found = [...text.matchAll(STATIC_IMPORT), ...(dynamic ? text.matchAll(DYNAMIC_IMPORT) : [])].filter(m => !m[2].startsWith('/')).map(m => resolveRelativePath(path, m[2])));
     }
     return found;
   };
-  const complete = path => {
+  const complete = (/** @type {string} */ path) => {
     const seen = new Set([path]);
     for (const p of seen) {
       if (!files.has(p)) { if (lazy.has(p)) return false; continue; }
@@ -110,10 +139,11 @@ export function releaseModules(opened) {
     return true;
   };
   return {
-    has: path => files.has(path) || lazy.has(path),
+    has: (/** @type {string} */ path) => files.has(path) || lazy.has(path),
     /** Whether anything had to be fetched. `dynamic`: also what it may import later. */
-    async read(path, { dynamic = false } = {}) {
+    async read(/** @type {string} */ path, { dynamic = false } = {}) {
       let fetched = false;
+      /** @type {Set<string>} */
       const seen = new Set();
       for (let level = [path]; level.length;) {
         for (const p of level) seen.add(p);
@@ -128,17 +158,19 @@ export function releaseModules(opened) {
       return fetched;
     },
     /** `text` of module `path`, where dynamic imports wait for what is not here yet. */
-    patch: (path, text) => text.replace(DYNAMIC_IMPORT, (whole, _, spec) => {
+    patch: (/** @type {string} */ path, /** @type {string} */ text) => text.replace(DYNAMIC_IMPORT, (whole, _, spec) => {
       const target = resolveRelativePath(path, spec);
       return spec.startsWith('/') || complete(target) ? whole : `window.__TENDRIL_PRIVATE__.importModule(${JSON.stringify(target)})`;
     }),
   };
 }
 
+/** @type {WeakMap<Publications, IdentityContext>} */
 const LIST_CONTEXT = new WeakMap();
 
+/** @param {PageSession} session */
 async function readPrivateList(session) {
-  const listed = await session.extensions.call('privatePub.list', []);
+  const listed = /** @type {(IdentityContext & { publicationsByGroup?: Publications }) | null | undefined} */ (await session.extensions.call('privatePub.list', []));
   const publicationsByGroup = listed && typeof listed.publicationsByGroup === 'object' ? listed.publicationsByGroup : {};
   const ctx = {
     selfPublicKey: typeof listed?.selfPublicKey === 'string' ? listed.selfPublicKey : undefined,
@@ -152,6 +184,11 @@ async function readPrivateList(session) {
   return { publicationsByGroup, ...ctx };
 }
 
+/**
+ * @param {PageSession} session
+ * @param {IdentityContext} [ctx] What the Worker said.
+ * @param {IdentityContext} [explicit] What the caller said, which wins.
+ */
 function resolveIdentityContext(session, ctx = {}, explicit = {}) {
   const selfPublicKey = explicit.selfPublicKey ?? ctx.selfPublicKey
     ?? (typeof session?.identity?.publicKey === 'string' ? session.identity.publicKey : undefined);
@@ -173,7 +210,7 @@ function resolveIdentityContext(session, ctx = {}, explicit = {}) {
   };
 }
 
-function hasAnyRoutes(publicationsByGroup) {
+function hasAnyRoutes(/** @type {Publications | null | undefined} */ publicationsByGroup) {
   for (const state of Object.values(publicationsByGroup ?? {})) {
     if (state?.routes && typeof state.routes === 'object' && Object.keys(state.routes).length > 0) return true;
   }
@@ -183,6 +220,8 @@ function hasAnyRoutes(publicationsByGroup) {
 /**
  * Every private releases state this session's Worker can read, by key group (`default` plus any
  * declared group it holds).
+ * @param {PageSession} session
+ * @returns {Promise<Publications>}
  */
 export async function readDecryptedPublications(session) {
   return (await readPrivateList(session)).publicationsByGroup;
@@ -191,15 +230,17 @@ export async function readDecryptedPublications(session) {
 /**
  * Wait until at least one decrypted publication is available in the group's `tendriller.releases` topic
  * (or until `timeoutMs` elapses). Emits status hints via `onStatus` while waiting for admission/sync.
- * @param {any} session
- * @param {{ timeoutMs?: number, onStatus?: any }} [options]
+ * @param {PageSession} session
+ * @param {{ timeoutMs?: number, onStatus?: (hint: string) => void }} [options]
+ * @returns {Promise<Publications | null>}
  */
 export async function waitForEncryptedPublication(session, { timeoutMs = 60_000, onStatus } = {}) {
   return new Promise(resolve => {
     let settled = false, checking = false, dirty = false;
+    /** @type {Function[]} */
     const stops = [];
-    const submit = stop => { if (typeof stop === 'function') stops.push(stop); };
-    const finish = value => {
+    const submit = (/** @type {unknown} */ stop) => { if (typeof stop === 'function') stops.push(stop); };
+    const finish = (/** @type {Publications | null} */ value) => {
       if (settled) return;
       settled = true;
       for (const stop of stops) stop();
@@ -227,16 +268,17 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
     // decrypts them), a status change or an admission step; each one probes again.
     submit(session.onChange?.(probe));
     submit(session.onStatus?.(probe));
-    submit(session.extensions?.subscribe?.(message => {
+    submit(session.extensions?.subscribe?.(value => {
+      const message = /** @type {{ topic?: unknown, state?: { phase?: string, waitingForKeys?: boolean } } | null | undefined} */ (value);
       if (message?.topic !== 'admission') return;
       const st = message.state;
       const key = st?.phase === 'admitted' && st?.waitingForKeys ? 'waiting-keys' : st?.phase;
-      const hint = {
+      const hint = /** @type {Record<string, string>} */ ({
         'waiting-approval': 'Approve this browser on one of your devices to open this encrypted page.',
         'waiting-keys': 'Browser admitted. Retrieving the encrypted page keys…',
         'waiting-admission': 'Waiting for one of your devices or your agent to let this browser in.',
         removed: 'This browser was removed from the page.',
-      }[key];
+      })[key ?? ''];
       if (hint) onStatus?.(hint);
       void probe();
     }));
@@ -248,18 +290,22 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
   });
 }
 
-const rootHashOf = treeRoot => String(treeRoot).replace(/^tree:sha256-/u, '');
+const rootHashOf = (/** @type {string} */ treeRoot) => String(treeRoot).replace(/^tree:sha256-/u, '');
 
+/**
+ * @param {{ session: PageSession, release: PrivateRelease }} input
+ * @returns {Promise<SessionRelease>}
+ */
 async function openReleaseViaSession({ session, release }) {
-  const toBytes = value => (value instanceof Uint8Array ? value : new Uint8Array(value));
-  const listed = await session.extensions.call('privatePub.open', [{ release }]);
+  const toBytes = (/** @type {Uint8Array | ArrayBuffer} */ value) => /** @type {Uint8Array<ArrayBuffer>} */ (value instanceof Uint8Array ? value : new Uint8Array(value));
+  const listed = /** @type {Omit<import('@tendriller/core/private-publication').OpenedPrivateRelease, 'readFile'>} */ (await session.extensions.call('privatePub.open', [{ release }]));
   const files = new Map(listed.files.map(item => [item.path, { bytes: toBytes(item.bytes), type: item.type }]));
   const opened = {
     ...listed,
     files,
-    async readFile(path) {
+    async readFile(/** @type {string} */ path) {
       if (files.has(path)) return files.get(path);
-      const res = await session.extensions.call('privatePub.readFile', [{ release, path }]);
+      const res = /** @type {import('@tendriller/core/private-publication').OpenedFile | null} */ (await session.extensions.call('privatePub.readFile', [{ release, path }]));
       return res ? { bytes: toBytes(res.bytes), type: res.type } : null;
     },
   };
@@ -267,7 +313,11 @@ async function openReleaseViaSession({ session, release }) {
 }
 
 /** A release whose files this device has not fetched yet (`private_content_missing`). */
-const contentMissing = error => error?.code === 'private_content_missing' || /private_content_missing|is not available yet/u.test(String(error?.message ?? error));
+const contentMissing = (/** @type {unknown} */ error) => thrown(error)?.code === 'private_content_missing' || /private_content_missing|is not available yet/u.test(String(thrown(error)?.message ?? error));
+/** What a failed call threw, as far as it is read here. */
+const thrown = (/** @type {unknown} */ error) => /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (error);
+/** A device's sealed reference to a release (`privatePub.remember`). @typedef {object} ReleaseRef */
+/** The part of a page's storage the remembered releases use. @typedef {Pick<Storage, 'getItem' | 'setItem'>} ReleaseStorage */
 
 /**
  * The private releases this device opened, newest first (at most `REMEMBERED_RELEASES` per group
@@ -278,29 +328,51 @@ const contentMissing = error => error?.code === 'private_content_missing' || /pr
  * local data) keeps only the sealed references, so it tells no more than the log at rest.
  */
 export const REMEMBERED_RELEASES = 2;
-const rememberedKey = (group, branch) => `private-releases:${group}:${branch}`;
-const sameRef = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const rememberedKey = (/** @type {string} */ group, /** @type {string} */ branch) => `private-releases:${group}:${branch}`;
+const sameRef = (/** @type {ReleaseRef} */ a, /** @type {ReleaseRef} */ b) => JSON.stringify(a) === JSON.stringify(b);
+/**
+ * @param {ReleaseStorage | null | undefined} storage
+ * @param {string} group
+ * @param {string} branch
+ * @returns {ReleaseRef[]}
+ */
 function rememberedRefs(storage, group, branch) {
   try {
     const list = JSON.parse(storage?.getItem(rememberedKey(group, branch)) ?? '[]');
     return Array.isArray(list) ? list.filter(ref => ref && typeof ref === 'object') : [];
   } catch { return []; }
 }
-/** The releases this device remembers for `group` and `branch`, newest first (those it can still open). */
+/**
+ * The releases this device remembers for `group` and `branch`, newest first (those it can still open).
+ * @param {PageSession} session
+ * @param {ReleaseStorage | null | undefined} storage
+ * @param {string} group
+ * @param {string} branch
+ * @returns {Promise<PrivateRelease[]>}
+ */
 export async function rememberedReleases(session, storage, group, branch) {
+  /** @type {PrivateRelease[]} */
   const out = [];
   for (const ref of rememberedRefs(storage, group, branch)) {
-    const release = await session.extensions.call('privatePub.recall', [{ ref }]).catch(() => null);
+    const release = /** @type {PrivateRelease | null} */ (await session.extensions.call('privatePub.recall', [{ ref }]).catch(() => null));
     if (release && typeof release.treeRoot === 'string' && Array.isArray(release.files)) out.push(release);
   }
   return out;
 }
-/** Remember `release` as opened on this device (sealed; see `rememberedReleases`). */
+/**
+ * Remember `release` as opened on this device (sealed; see `rememberedReleases`).
+ * @param {PageSession} session
+ * @param {ReleaseStorage | null | undefined} storage
+ * @param {string} group
+ * @param {string} branch
+ * @param {PrivateRelease | null | undefined} release
+ * @returns {Promise<void>}
+ */
 export async function rememberRelease(session, storage, group, branch, release) {
   if (!storage || !release || typeof release.treeRoot !== 'string') return;
   let ref;
-  try { ref = await session.extensions.call('privatePub.remember', [{ release, group }]); }
-  catch (error) { if (typeof window !== 'undefined' && window.__TENDRIL_PRIVATE_BOOT__) window.__TENDRIL_PRIVATE_BOOT__.rememberError = String(error?.code ?? error?.message ?? error).slice(0, 200); return; }
+  try { ref = /** @type {ReleaseRef | null | undefined} */ (await session.extensions.call('privatePub.remember', [{ release, group }])); }
+  catch (error) { if (typeof window !== 'undefined' && window.__TENDRIL_PRIVATE_BOOT__) window.__TENDRIL_PRIVATE_BOOT__.rememberError = String(thrown(error)?.code ?? thrown(error)?.message ?? error).slice(0, 200); return; }
   if (!ref) return;
   // Sealing is convergent: the same release has the same reference
   const list = [ref, ...rememberedRefs(storage, group, branch).filter(other => !sameRef(other, ref))];
@@ -309,7 +381,7 @@ export async function rememberRelease(session, storage, group, branch, release) 
 }
 
 /** This page's storage for the remembered releases, or null without a page configuration or storage. */
-function releaseStorage(configuration) {
+function releaseStorage(/** @type {{ readonly applicationId?: string } | null | undefined} */ configuration) {
   try { return configuration?.applicationId ? openPageStorage({ profileId: browserProfileId(configuration.applicationId) }).storage : null; }
   catch { return null; }
 }
@@ -319,19 +391,31 @@ function releaseStorage(configuration) {
  * was offline, or the device has not fetched it), the newest earlier release of its branch whose
  * files are: a page that opens offline right after a publish runs the release it already had, never
  * an error. The newer release opens on a later load; meanwhile it is fetched once the device is online.
+ * @template [T=SessionRelease]
+ * @param {{
+ *   session: PageSession,
+ *   release: PrivateRelease,
+ *   group?: string,
+ *   branch?: string,
+ *   open?: (input: { session: PageSession, release: PrivateRelease }) => Promise<T>,
+ *   storage?: ReleaseStorage | null,
+ * }} input
+ * @returns {Promise<{ opened: T, release: PrivateRelease, newer: PrivateRelease | null }>} `newer`: the
+ *   newest release, when an earlier one was opened in its place.
  */
-export async function openReadableRelease({ session, release, group = 'default', branch = 'main', open = openReleaseViaSession, storage = null }) {
+export async function openReadableRelease({ session, release, group = 'default', branch = 'main', open = /** @type {(input: { session: PageSession, release: PrivateRelease }) => Promise<T>} */ (openReleaseViaSession), storage = null }) {
   // What this boot tried, for diagnosis (`window.__TENDRIL_PRIVATE_BOOT__`)
+  /** @type {{ newest: string, tried: { treeRoot: string, opened?: true, error?: string }[], history: unknown, remembered?: string[], storage?: number | null }} */
   const record = { newest: release.treeRoot, tried: [], history: null };
   if (typeof window !== 'undefined') window.__TENDRIL_PRIVATE_BOOT__ = record;
-  const attempt = async candidate => {
+  const attempt = async (/** @type {PrivateRelease} */ candidate) => {
     try {
       const opened = await open({ session, release: candidate });
       record.tried.push({ treeRoot: candidate.treeRoot, opened: true });
       void rememberRelease(session, storage, group, branch, candidate);
       return opened;
     }
-    catch (error) { record.tried.push({ treeRoot: candidate.treeRoot, error: String(error?.code ?? error?.message ?? error).slice(0, 200) }); throw error; }
+    catch (error) { record.tried.push({ treeRoot: candidate.treeRoot, error: String(thrown(error)?.code ?? thrown(error)?.message ?? error).slice(0, 200) }); throw error; }
   };
   try { return { opened: await attempt(release), release, newer: null }; }
   catch (error) {
@@ -340,9 +424,10 @@ export async function openReadableRelease({ session, release, group = 'default',
     const remembered = await rememberedReleases(session, storage, group, branch);
     record.remembered = remembered.map(r => r.treeRoot);
     record.storage = storage ? rememberedRefs(storage, group, branch).length : null;
+    /** @type {PrivateRelease[]} */
     let history = [];
-    try { history = await session.extensions.call('privatePub.history', [{ group, branch }]); }
-    catch (failure) { record.history = String(failure?.code ?? failure?.message ?? failure).slice(0, 200); }
+    try { history = /** @type {PrivateRelease[]} */ (await session.extensions.call('privatePub.history', [{ group, branch }])); }
+    catch (failure) { record.history = String(thrown(failure)?.code ?? thrown(failure)?.message ?? failure).slice(0, 200); }
     if (Array.isArray(history)) record.history = history.map(h => h?.treeRoot);
     const seen = new Set([release.treeRoot]);
     for (const earlier of [...remembered, ...[...(Array.isArray(history) ? history : [])].reverse()]) {
@@ -365,7 +450,21 @@ export const PRIVATE_RELEASE_PENDING = 'Waiting to fetch the new private release
  * fetched (its eager files, as a boot reads them; lazy files stay lazy); while it is not on the
  * device the switch is held, and the fetch is retried when the device is back online or the log
  * changes. Returns a stop function.
- * @param {{ session?: any, publication?: any, group?: any, branch?: any, running?: any, newest?: (...args: any[]) => any, fetchRelease?: (...args: any[]) => any, target?: any }} options
+ * @typedef {object} HeldPublication The page runtime's publication updates, as far as a switch is held.
+ * @property {(hook: () => Promise<boolean | void>) => (() => void) | void} onBeforeReload
+ * @property {(reason: string) => () => void} hold
+ */
+/**
+ * @param {object} options
+ * @param {PageSession} options.session
+ * @param {Partial<HeldPublication> | null | undefined} options.publication
+ * @param {string} options.group
+ * @param {string} options.branch
+ * @param {string} options.running The tree root of the release this page runs.
+ * @param {() => Promise<PrivateRelease | null>} [options.newest]
+ * @param {(release: PrivateRelease) => Promise<unknown>} [options.fetchRelease]
+ * @param {Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | null} [options.target]
+ * @returns {() => void}
  */
 export function guardPrivateSwitch({ session, publication, group, branch, running, newest = async () => {
   const resolved = resolveEncryptedBranch({ publicationsByGroup: await readDecryptedPublications(session), fragmentBranch: branch });
@@ -373,7 +472,11 @@ export function guardPrivateSwitch({ session, publication, group, branch, runnin
 }, fetchRelease = release => openReleaseViaSession({ session, release }), target = typeof window !== 'undefined' ? window : null }) {
   if (!publication || typeof publication.onBeforeReload !== 'function' || typeof publication.hold !== 'function') return () => {};
   const local = new Set([running]);
-  let release = null, fetching = null, stopped = false;
+  /** @type {(() => void) | null} */
+  let release = null;
+  /** @type {Promise<void> | null} */
+  let fetching = null;
+  let stopped = false;
   const fetchNewest = async () => {
     const record = await newest().catch(() => null);
     if (!record || local.has(record.treeRoot)) return true;
@@ -389,7 +492,7 @@ export function guardPrivateSwitch({ session, publication, group, branch, runnin
     const record = await newest().catch(() => null);
     if (!record || local.has(record.treeRoot)) return;
     // Held until the newest release is fetched; its release lets the switch go ahead
-    release ??= publication.hold(PRIVATE_RELEASE_PENDING);
+    release ??= /** @type {HeldPublication} */ (publication).hold(PRIVATE_RELEASE_PENDING);
     retry();
     return false;
   });
@@ -407,16 +510,29 @@ export function guardPrivateSwitch({ session, publication, group, branch, runnin
  * Put `css` into `style`, with the images it names (relative to `cssPath`) from the release. The
  * page does not wait for images it did not open with: they follow.
  */
+/**
+ * @typedef {object} ReleaseAssets
+ * @property {Map<string, ReleaseFile>} files
+ * @property {(path: string) => boolean} has
+ * @property {(path: string) => Promise<string | null>} assetUrl
+ */
+/**
+ * @param {HTMLStyleElement} style
+ * @param {string} css
+ * @param {string} cssPath
+ * @param {ReleaseAssets} assets
+ */
 async function fillStyle(style, css, cssPath, { files, has, assetUrl }) {
+  /** @type {Map<string, string>} */
   const urls = new Map();
-  const targetOf = spec => resolveRelativePath(cssPath, spec);
+  const targetOf = (/** @type {string} */ spec) => resolveRelativePath(cssPath, spec);
   const write = () => {
     style.textContent = css.replace(CSS_URL, (whole, _, spec) => {
       const target = targetOf(spec);
       return has(target) ? `url("${urls.get(target) ?? 'data:,'}")` : whole;
     });
   };
-  const read = async path => { const url = await assetUrl(path).catch(() => null); if (url) urls.set(path, url); };
+  const read = async (/** @type {string} */ path) => { const url = await assetUrl(path).catch(() => null); if (url) urls.set(path, url); };
   const named = [...new Set([...css.matchAll(CSS_URL)].map(m => targetOf(m[2])))].filter(has);
   await Promise.all(named.filter(p => files.has(p)).map(read));
   write();
@@ -424,6 +540,10 @@ async function fillStyle(style, css, cssPath, { files, has, assetUrl }) {
   if (later.length) void Promise.all(later.map(read)).then(write);
 }
 
+/**
+ * @param {string} htmlText
+ * @param {ReleaseAssets & { styleNodes: Element[] }} assets
+ */
 async function hydrateEncryptedHtml(htmlText, { files, has, assetUrl, styleNodes }) {
   const parser = new DOMParser();
   const parsed = parser.parseFromString(htmlText, 'text/html');
@@ -438,14 +558,14 @@ async function hydrateEncryptedHtml(htmlText, { files, has, assetUrl, styleNodes
     if (node.tagName === 'STYLE') {
       const style = document.createElement('style');
       style.dataset.tendrilPrivateHtmlStyle = '1';
-      await fillStyle(style, node.textContent, 'index.html', { files, has, assetUrl });
+      await fillStyle(style, node.textContent ?? '', 'index.html', { files, has, assetUrl });
       document.head.appendChild(style);
       styleNodes.push(style);
     } else if (node.tagName === 'LINK') {
       const rawHref = node.getAttribute('href') || '';
       const cleanPath = rawHref.replace(/^\.\//u, '');
       if (files.has(cleanPath)) {
-        const entry = files.get(cleanPath);
+        const entry = /** @type {ReleaseFile} */ (files.get(cleanPath));
         const style = document.createElement('style');
         style.dataset.tendrilPrivateCss = cleanPath;
         await fillStyle(style, new TextDecoder().decode(entry.bytes), cleanPath, { files, has, assetUrl });
@@ -480,14 +600,14 @@ async function hydrateEncryptedHtml(htmlText, { files, has, assetUrl, styleNodes
     img.dataset.tendrilPrivateSrc = cleanPath;
   }
   document.body.innerHTML = parsed.body.innerHTML;
-  const show = async img => {
-    const path = img.dataset.tendrilPrivateSrc;
+  const show = async (/** @type {HTMLImageElement} */ img) => {
+    const path = /** @type {string} */ (img.dataset.tendrilPrivateSrc); // only images marked above
     delete img.dataset.tendrilPrivateSrc;
     const url = await assetUrl(path).catch(() => null);
     if (url) img.setAttribute('src', url);
   };
-  const images = [...document.body.querySelectorAll('img[data-tendril-private-src]')];
-  const later = images.filter(img => !files.has(img.dataset.tendrilPrivateSrc));
+  const images = [...document.body.querySelectorAll(/** @type {'img'} */ ('img[data-tendril-private-src]'))];
+  const later = images.filter(img => !files.has(img.dataset.tendrilPrivateSrc ?? ''));
   await Promise.all(images.filter(img => !later.includes(img)).map(show));
   for (const img of later) void show(img);
 }
@@ -501,7 +621,7 @@ async function hydrateEncryptedHtml(htmlText, { files, has, assetUrl, styleNodes
  *    Worker attachment is handed directly to `openBrowserOwner` via `takeOwner`).
  * 2. Modern `export function mount(root, { session, privateApp })` modules.
  */
-function resolveAbsoluteBase(rawBase) {
+function resolveAbsoluteBase(/** @type {string | undefined} */ rawBase) {
   if (typeof location === 'undefined') return rawBase || './';
   try {
     return new URL(rawBase || './', location.href).href;
@@ -511,7 +631,48 @@ function resolveAbsoluteBase(rawBase) {
 }
 
 /**
- * @param {{ session?: any, attachment?: any, configuration?: any, root?: any, baseUrl?: any, sharedModules?: Record<string, any>, context?: Record<string, any>, publicationsByGroup?: any, selfPublicKey?: any, selfAccountId?: any, selfInviteId?: any, selfInviteIds?: any, selfLinkId?: any }} [options]
+ * What `bootPrivateApp` needs: the page's session, and what the shell already read.
+ * @typedef {object} BootPrivateAppOptions
+ * @property {PageSession} session
+ * @property {BrowserOwnerAttachment | null} [attachment] The shell's Worker attachment, handed to the app.
+ * @property {import('./boot-fetch.mjs').PageConfiguration | null} [configuration]
+ * @property {Element | null} [root] Where a `mount()` app renders.
+ * @property {string} [baseUrl]
+ * @property {Record<string, unknown>} [sharedModules]
+ * @property {Record<string, unknown>} [context] Passed to `mount()` beside `session` and `privateApp`.
+ * @property {Publications | null} [publicationsByGroup]
+ * @property {string | null} [selfPublicKey]
+ * @property {string | null} [selfAccountId]
+ * @property {string | null} [selfInviteId]
+ * @property {readonly string[] | null} [selfInviteIds]
+ * @property {string | null} [selfLinkId]
+ */
+/**
+ * @typedef {object} PrivateAppApi What the private app is given (`window.tendril.privateApp`).
+ * @property {string} branch
+ * @property {string} group
+ * @property {string} treeRoot
+ * @property {string} moduleBaseUrl
+ * @property {Readonly<Record<string, unknown>>} params
+ * @property {import('./boot-fetch.mjs').PageConfiguration | null} configuration
+ * @property {readonly { readonly group: string, readonly branch: string }[]} available
+ * @property {string[]} files
+ * @property {string[]} lazy
+ * @property {Record<string, unknown>} sharedModules
+ * @property {(path: string) => Promise<Uint8Array | null>} readAsset
+ * @property {(path: string) => Promise<string | null>} assetUrl
+ * @property {(path: string) => Promise<string | null>} moduleUrl
+ * @property {(path: string) => Promise<any>} importModule `any`: the module's own exports.
+ * @property {(path: string) => Promise<string | null>} workerUrl
+ * @property {(branch: string) => void} switchBranch
+ * @property {unknown} definition
+ * @property {(definition: unknown) => void} registerDefinition
+ * @property {(observations: unknown) => void} registerObservations
+ * @property {(options?: { applicationId?: string }) => BrowserOwnerAttachment | null} takeOwner
+ */
+/**
+ * @param {BootPrivateAppOptions} options
+ * @returns {Promise<(PrivateAppApi & { unmount: () => void }) | null>} Null when no release is readable here.
  */
 export async function bootPrivateApp({
   session,
@@ -527,7 +688,7 @@ export async function bootPrivateApp({
   selfInviteId: providedInviteId = null,
   selfInviteIds: providedInviteIds = null,
   selfLinkId: providedLinkId = null,
-} = {}) {
+} = /** @type {BootPrivateAppOptions} */ ({})) {
   const absBaseUrl = resolveAbsoluteBase(baseUrl);
   // A cold service worker can claim this tab while publication selection and
   // verified content reads run, rather than adding a fresh wait after them.
@@ -539,7 +700,7 @@ export async function bootPrivateApp({
     publicationsByGroup = listed.publicationsByGroup;
     listCtx = listed;
   } else if (!listCtx && hasAnyRoutes(publicationsByGroup) && typeof session?.extensions?.call === 'function') {
-    listCtx = await readPrivateList(session).catch(() => ({}));
+    listCtx = await readPrivateList(session).catch(() => /** @type {IdentityContext} */ ({}));
   }
   const idCtx = resolveIdentityContext(session, listCtx ?? {}, {
     ...(providedPublicKey ? { selfPublicKey: providedPublicKey } : {}),
@@ -567,15 +728,18 @@ export async function bootPrivateApp({
   const modules = releaseModules(opened);
   await modules.read(opened.entry);
   const swMounted = await mountInServiceWorker(opened.rootHash, opened.files, controller, modules.patch);
+  /** @type {Map<string, string>} */
   const blobUrls = new Map();
+  /** @type {Element[]} */
   const styleNodes = [];
 
-  const assetUrl = async path => {
+  /** @returns {Promise<string | null>} */
+  const assetUrl = async (/** @type {string} */ path) => {
     const clean = String(path).replace(/^\.\//u, '');
     if (swMounted && opened.files.has(clean)) {
       return new URL(`_tendril/private/${opened.rootHash}/${clean}`, absBaseUrl).href;
     }
-    if (blobUrls.has(clean)) return blobUrls.get(clean);
+    if (blobUrls.has(clean)) return /** @type {string} */ (blobUrls.get(clean));
     const entry = await opened.readFile(clean);
     if (!entry) return null;
     const url = URL.createObjectURL(new Blob([entry.bytes], { type: entry.type }));
@@ -583,7 +747,7 @@ export async function bootPrivateApp({
     return url;
   };
 
-  const readAsset = async path => {
+  const readAsset = async (/** @type {string} */ path) => {
     const clean = String(path).replace(/^\.\//u, '');
     const entry = await opened.readFile(clean);
     return entry ? entry.bytes : null;
@@ -593,15 +757,17 @@ export async function bootPrivateApp({
   // visits before the Service Worker has claimed: recursively rewrite relative module imports
   // inside `opened.files` to Blob URLs.
   const moduleBaseUrl = typeof document !== 'undefined' ? document.baseURI : absBaseUrl;
+  /** @type {Map<string, string>} */
   const moduleUrls = new Map();
-  const buildBlobModule = (filePath, visiting = new Set(), built = moduleUrls) => {
-    if (built.has(filePath)) return built.get(filePath);
+  /** @returns {string | null} */
+  const buildBlobModule = (/** @type {string} */ filePath, /** @type {Set<string>} */ visiting = new Set(), built = moduleUrls) => {
+    if (built.has(filePath)) return /** @type {string} */ (built.get(filePath));
     const file = opened.files.get(filePath);
     if (!file) return null;
     if (visiting.has(filePath)) return null;
     visiting.add(filePath);
     const raw = new TextDecoder().decode(file.bytes);
-    const rewriteSpec = spec => {
+    const rewriteSpec = (/** @type {string} */ spec) => {
       if (spec.startsWith('/')) {
         try { return new URL(spec, absBaseUrl).href; } catch { return spec; }
       }
@@ -623,7 +789,7 @@ export async function bootPrivateApp({
     return url;
   };
   /** Where a module of the release can be imported from. */
-  const moduleUrl = async path => {
+  const moduleUrl = async (/** @type {string} */ path) => {
     const clean = String(path).replace(/^\.\//u, '');
     if (!modules.has(clean)) return null;
     // The Service Worker serves what it was given: a module read since then has to go there too
@@ -634,14 +800,15 @@ export async function bootPrivateApp({
    * Where a worker of the release can be started from. A worker cannot ask this page for modules, so
    * everything it may import is read first; it needs no Service Worker.
    */
-  const workerUrl = async path => {
+  const workerUrl = async (/** @type {string} */ path) => {
     const clean = String(path).replace(/^\.\//u, '');
     if (!modules.has(clean)) return null;
     await modules.read(clean, { dynamic: true });
     // Built apart from the page's modules: those may ask the page for what was not here then
     return buildBlobModule(clean, new Set(), new Map());
   };
-  const importModule = async path => import(/* @vite-ignore */ await moduleUrl(path));
+  // A module that is not in the release fails the import itself
+  const importModule = async (/** @type {string} */ path) => import(/* @vite-ignore */ /** @type {string} */ (await moduleUrl(path)));
 
   const mergedConfiguration = configuration && typeof configuration === 'object'
     ? {
@@ -650,16 +817,18 @@ export async function bootPrivateApp({
       }
     : null;
 
+  /** @type {unknown} */
   let registeredDefinition = null;
   let ownerHandedOff = false;
 
-  const switchBranch = targetBranch => {
+  const switchBranch = (/** @type {string} */ targetBranch) => {
     if (typeof location !== 'undefined') {
       location.hash = `#~${targetBranch}`;
       location.reload();
     }
   };
 
+  /** @type {PrivateAppApi} */
   const api = {
     branch,
     group,
@@ -678,13 +847,13 @@ export async function bootPrivateApp({
     workerUrl,
     switchBranch,
     get definition() { return registeredDefinition; },
-    registerDefinition(def) { registeredDefinition = def; },
-    registerObservations(obs) {
+    registerDefinition(/** @type {unknown} */ def) { registeredDefinition = def; },
+    registerObservations(/** @type {unknown} */ obs) {
       if (obs && typeof obs === 'object') {
         void session.extensions?.call?.('observations.configure', [obs]).catch(() => {});
       }
     },
-    takeOwner(opts) {
+    takeOwner(/** @type {{ applicationId?: string } | undefined} */ opts) {
       if (!attachment || ownerHandedOff) return null;
       if (opts?.applicationId && session.applicationId && opts.applicationId !== session.applicationId) return null;
       ownerHandedOff = true;
@@ -692,12 +861,12 @@ export async function bootPrivateApp({
     },
   };
 
-  guardPrivateSwitch({ session, publication: globalThis.tendril?.publication, group, branch, running: opened.treeRoot });
+  guardPrivateSwitch({ session, publication: /** @type {{ tendril?: { publication?: Partial<HeldPublication> } }} */ (/** @type {unknown} */ (globalThis)).tendril?.publication, group, branch, running: opened.treeRoot });
 
   if (typeof window !== 'undefined') {
-    window.__TENDRIL_PRIVATE__ = api;
+    window.__TENDRIL_PRIVATE__ = /** @type {Window['__TENDRIL_PRIVATE__']} */ (/** @type {unknown} */ (api));
     if (window.tendril && typeof window.tendril === 'object' && Object.isExtensible(window.tendril)) {
-      window.tendril.privateApp = api;
+      /** @type {{ privateApp?: PrivateAppApi }} */ (window.tendril).privateApp = api;
     }
     const defaultBranchTarget = resolveEncryptedBranch({ publicationsByGroup, ...idCtx })?.branch ?? null;
     window.addEventListener('hashchange', () => {
@@ -732,6 +901,7 @@ export async function bootPrivateApp({
     }
   }
 
+  /** @type {string | null} */
   let entryUrl;
   if (swMounted) {
     entryUrl = new URL(`_tendril/private/${opened.rootHash}/${opened.entry}`, absBaseUrl).href;
@@ -751,6 +921,7 @@ export async function bootPrivateApp({
     teardown = await mod.default(mountRoot, { session, privateApp: api, ...context });
   }
 
+  // `teardown` is whatever the app's mount answered
   const unmount = () => {
     try { if (typeof teardown === 'function') teardown(); } catch { /* ignore */ }
     for (const style of styleNodes) style.remove();

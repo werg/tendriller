@@ -7,27 +7,53 @@
  * and lets admins triage/resolve reports inline via `PATCH /api/admin/feedback/:id`.
  */
 
-const SEVERITY_RANK = Object.freeze({ blocker: 4, high: 3, medium: 2, low: 1 });
+/**
+ * A `chronolog-feedback/v1` report, as `/api/admin/feedback` lists it.
+ * @typedef {object} FeedbackReport
+ * @property {string} [id]
+ * @property {string} [status]
+ * @property {string} [severity]
+ * @property {string} [kind]
+ * @property {string} [title]
+ * @property {string} [description]
+ * @property {string} [errorCode]
+ * @property {string} [tool]
+ * @property {string} [surface]
+ * @property {string} [page]
+ * @property {string} [command]
+ * @property {string} [repro]
+ * @property {string[]} [tags]
+ * @property {{ osImage?: string, image?: string }} [context]
+ * @property {number} [createdAt]
+ * @property {string} [createdAtIso]
+ * @property {number} [resolvedAt]
+ * @property {string | null} [resolutionNote]
+ */
+/** @typedef {{ key: string, label: string, reports: FeedbackReport[], openCount: number, maxSeverity: string, latestAt: number }} FeedbackCluster */
+
+const SEVERITY_RANK = /** @type {Readonly<Record<string, number>>} */ (Object.freeze({ blocker: 4, high: 3, medium: 2, low: 1 }));
 const STATUS_ORDER = Object.freeze(['open', 'triaged', 'resolved', 'wontfix']);
 
+/** @param {unknown} sev */
 export function severityRank(sev) {
   return SEVERITY_RANK[String(sev ?? '').toLowerCase()] ?? 0;
 }
 
 /**
  * Compute aggregate counts and top error/tool buckets over a list of `chronolog-feedback/v1` reports.
+ * @param {FeedbackReport[]} [reports]
  */
 export function summarizeFeedback(reports = []) {
   const list = Array.isArray(reports) ? reports : [];
   const byStatus = { open: 0, triaged: 0, resolved: 0, wontfix: 0 };
-  const byErrorCode = new Map();
-  const byTool = new Map();
-  const bySurface = new Map();
+  const byErrorCode = /** @type {Map<string, number>} */ (new Map());
+  const byTool = /** @type {Map<string, number>} */ (new Map());
+  const bySurface = /** @type {Map<string, number>} */ (new Map());
   let blockers = 0;
   let high = 0;
   for (const r of list) {
     const st = String(r?.status ?? 'open').toLowerCase();
-    if (Object.hasOwn(byStatus, st)) byStatus[st] += 1;
+    if (Object.hasOwn(byStatus, st)) byStatus[/** @type {keyof typeof byStatus} */ (st)] += 1;
     if (st === 'open' || st === 'triaged') {
       if (r?.severity === 'blocker') blockers += 1;
       else if (r?.severity === 'high') high += 1;
@@ -36,7 +62,7 @@ export function summarizeFeedback(reports = []) {
     if (r?.tool) byTool.set(r.tool, (byTool.get(r.tool) ?? 0) + 1);
     if (r?.surface) bySurface.set(r.surface, (bySurface.get(r.surface) ?? 0) + 1);
   }
-  const top = map => [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([key, count]) => ({ key, count }));
+  const top = (/** @type {Map<string, number>} */ map) => [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([key, count]) => ({ key, count }));
   return {
     total: list.length,
     ...byStatus,
@@ -51,9 +77,10 @@ export function summarizeFeedback(reports = []) {
 /**
  * Group reports into prioritized triage clusters by `(errorCode || tool || kind)`.
  * Sorted by open/triaged urgency (max severity), then open count, then newest report.
+ * @param {FeedbackReport[]} [reports]
  */
 export function groupFeedbackReports(reports = []) {
-  const clusters = new Map();
+  const clusters = /** @type {Map<string, FeedbackCluster>} */ (new Map());
   for (const r of Array.isArray(reports) ? reports : []) {
     const key = r?.errorCode
       ? `code:${r.errorCode}`
@@ -74,7 +101,7 @@ export function groupFeedbackReports(reports = []) {
     const active = r?.status === 'open' || r?.status === 'triaged';
     if (active) {
       cluster.openCount += 1;
-      if (severityRank(r?.severity) > severityRank(cluster.maxSeverity)) cluster.maxSeverity = r.severity;
+      if (severityRank(r?.severity) > severityRank(cluster.maxSeverity)) cluster.maxSeverity = /** @type {string} */ (r.severity);
     }
     const at = Number(r?.createdAt ?? 0);
     if (at > cluster.latestAt) cluster.latestAt = at;
@@ -90,6 +117,7 @@ export function groupFeedbackReports(reports = []) {
 
 /**
  * Build a copyable reproduction & regression-test note from a feedback report.
+ * @param {FeedbackReport | null | undefined} report
  */
 export function formatReproSnippet(report) {
   if (!report || typeof report !== 'object') return '';
@@ -108,21 +136,22 @@ export function formatReproSnippet(report) {
   return lines.join('\n');
 }
 
+/** @param {unknown} text */
 function escapeHtml(text) {
   return String(text ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
 /**
  * Mount the interactive Agent Feedback Triage panel into a Home admin tab or standalone page.
- * @param {{ fetchJson?: any, patchJson?: any, toast?: (...args: any[]) => any, basePath?: string }} [options]
+ * @param {{ fetchJson: (url: string) => Promise<unknown>, patchJson: (url: string, body: unknown) => Promise<unknown>, toast?: (message: string, options?: { tone?: 'danger' }) => unknown, basePath?: string }} options
  */
 export function createFeedbackTriagePanel({
   fetchJson,
   patchJson,
   toast = () => {},
   basePath = '/api/admin/feedback',
-} = {}) {
-  let reports = [];
+}) {
+  let reports = /** @type {FeedbackReport[]} */ ([]);
   let filterStatus = 'open';
   let filterSeverity = 'all';
   let filterQuery = '';
@@ -148,7 +177,7 @@ export function createFeedbackTriagePanel({
 
   const controls = document.createElement('div');
   controls.style.cssText = 'display:flex;flex-wrap:wrap;gap:.5rem;align-items:center';
-  const mkSel = (label, opts, value, onChange) => {
+  const mkSel = (/** @type {string} */ label, /** @type {[string, string][]} */ opts, /** @type {string} */ value, /** @type {(value: string) => void} */ onChange) => {
     const sel = document.createElement('select');
     sel.className = 'ds-input';
     sel.setAttribute('aria-label', label);
@@ -202,17 +231,19 @@ export function createFeedbackTriagePanel({
     });
   }
 
+  /** @param {string} id @param {string} nextStatus @param {string | null} resolutionNote */
   async function updateReport(id, nextStatus, resolutionNote) {
     try {
-      const updated = await patchJson(`${basePath}/${encodeURIComponent(id)}`, { status: nextStatus, resolutionNote });
+      const updated = /** @type {Partial<FeedbackReport>} */ (await patchJson(`${basePath}/${encodeURIComponent(id)}`, { status: nextStatus, resolutionNote }));
       reports = reports.map(r => r.id === id ? { ...r, status: updated.status ?? nextStatus, resolutionNote: updated.resolutionNote ?? resolutionNote, resolvedAt: updated.resolvedAt ?? r.resolvedAt } : r);
       toast(`Marked ${id} as ${nextStatus}`);
       render();
     } catch (err) {
-      toast(err?.message || 'Could not update feedback status', { tone: 'danger' });
+      toast(/** @type {{ message?: string } | null | undefined} */ (err)?.message || 'Could not update feedback status', { tone: 'danger' });
     }
   }
 
+  /** @param {FeedbackReport} r */
   function renderReportCard(r) {
     const card = document.createElement('article');
     card.style.cssText = 'border:1px solid var(--ds-line,#d8e0dc);border-radius:.75rem;padding:.7rem .85rem;display:grid;gap:.45rem;background:var(--ds-surface-2,transparent)';
@@ -232,7 +263,7 @@ export function createFeedbackTriagePanel({
 
     const desc = document.createElement('p');
     desc.style.cssText = 'margin:0;font-size:.86rem;white-space:pre-wrap';
-    desc.textContent = r.description;
+    desc.textContent = r.description ?? null;
 
     card.append(header, desc);
 
@@ -255,13 +286,13 @@ export function createFeedbackTriagePanel({
     noteIn.placeholder = 'Resolution note or PR/commit…';
     noteIn.style.cssText = 'flex:1 1 180px;min-height:1.9rem;font-size:.8rem';
 
-    const mkAction = (label, nextSt) => {
+    const mkAction = (/** @type {string} */ label, /** @type {string} */ nextSt) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'ds-btn secondary sm';
       b.textContent = label;
       b.disabled = r.status === nextSt;
-      b.onclick = () => void updateReport(r.id, nextSt, noteIn.value.trim() || null);
+      b.onclick = () => void updateReport(/** @type {string} */ (r.id), nextSt, noteIn.value.trim() || null);
       return b;
     };
     const copyBtn = document.createElement('button');
@@ -320,12 +351,12 @@ export function createFeedbackTriagePanel({
     refreshBtn.disabled = true;
     statusNote.textContent = 'Loading agent feedback…';
     try {
-      const data = await fetchJson(`${basePath}?limit=200`);
+      const data = /** @type {{ reports?: FeedbackReport[] } | null} */ (await fetchJson(`${basePath}?limit=200`));
       reports = Array.isArray(data?.reports) ? data.reports : [];
       render();
       return true;
     } catch (err) {
-      statusNote.textContent = err?.message || 'Could not load agent feedback.';
+      statusNote.textContent = /** @type {{ message?: string } | null | undefined} */ (err)?.message || 'Could not load agent feedback.';
       return false;
     } finally {
       busy = false;

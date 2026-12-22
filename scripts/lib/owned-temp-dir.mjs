@@ -20,7 +20,7 @@ const owned = new Set();
 let removing = false;
 
 const alive = pid => {
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+  try { process.kill(pid, 0); return true; } catch (error) { return /** @type {NodeJS.ErrnoException} */ (error).code === 'EPERM'; }
 };
 
 /** Removes the `<prefix><pid>-*` directories under `base` whose process has ended; returns their names. */

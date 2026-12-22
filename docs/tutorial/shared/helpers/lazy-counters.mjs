@@ -12,34 +12,49 @@ function countGuests() {
   if (installed) return;
   installed = true;
   const W = globalThis.WebAssembly;
-  const note = instance => { if (typeof instance?.exports?._start === 'function') counts.guests++; return instance; };
+  const note = /** @template {WebAssembly.Instance} I @param {I} instance @returns {I} */ instance => { if (typeof instance?.exports?._start === 'function') counts.guests++; return instance; };
   const Instance = W.Instance;
   W.Instance = new Proxy(Instance, { construct: (target, args, newTarget) => note(Reflect.construct(target, args, newTarget)) });
   const instantiate = W.instantiate.bind(W);
-  W.instantiate = async (...args) => {
-    const made = await instantiate(...args);
-    note(made instanceof Instance ? made : made.instance);
+  W.instantiate = /** @type {typeof WebAssembly.instantiate} */ (async (/** @type {any[]} the overloads' union, passed on unread */ ...args) => {
+    const made = await instantiate(.../** @type {Parameters<typeof instantiate>} */ (/** @type {unknown} */ (args)));
+    const source = /** @type {WebAssembly.Instance | WebAssembly.WebAssemblyInstantiatedSource} */ (made);
+    note(source instanceof Instance ? source : source.instance);
     return made;
-  };
+  });
 }
 
-/** Content received per store: what arrived from peers and the log service. */
+/** @typedef {import('@chronolog/peer-session/kernel').ContentAddressedStore} Cas */
+/** @typedef {{ nodes: number, bytes: number }} Received */
+/**
+ * What `countingFetch` counted, by kind of payload.
+ * @typedef {{ content: { calls: number, bytes: number }, checkpoint: { calls: number, bytes: number } }} FetchTally
+ */
+/** @typedef {typeof fetch & { tally: FetchTally, settled: () => Promise<unknown> }} CountedFetch */
+
+/** Content received per store: what arrived from peers and the log service. @type {WeakMap<Cas, Received>} */
 const received = new WeakMap();
 // Content arrives from peers and the log service through these three verified writes.
+/** @param {Cas | null | undefined} cas @returns {Received} */
 function countReceived(cas) {
   if (!cas) return { nodes: 0, bytes: 0 };
-  if (received.has(cas)) return received.get(cas);
+  const known = received.get(cas);
+  if (known) return known;
   const tally = { nodes: 0, bytes: 0 };
   received.set(cas, tally);
-  for (const [name, size] of /** @type {Array<[string, (args: any[]) => number]>} */ ([
-    ['putRaw', args => args[1]?.byteLength ?? 0],
-    ['putVerified', args => args[1]?.byteLength ?? 0],
-    ['putManyVerified', args => (args[0] ?? []).reduce((n, item) => n + (item?.bytes?.byteLength ?? 0), 0)],
+  /** @typedef {[hash: string, bytes?: Uint8Array]} PutArgs */
+  /** @typedef {[nodes?: readonly { bytes?: Uint8Array }[]]} PutManyArgs */
+  // The three writes differ in their arguments; each size reads its own
+  const writes = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (cas));
+  for (const [name, size] of /** @type {Array<[string, (args: unknown[]) => number]>} */ ([
+    ['putRaw', args => /** @type {PutArgs} */ (args)[1]?.byteLength ?? 0],
+    ['putVerified', args => /** @type {PutArgs} */ (args)[1]?.byteLength ?? 0],
+    ['putManyVerified', args => (/** @type {PutManyArgs} */ (args)[0] ?? []).reduce((n, item) => n + (item?.bytes?.byteLength ?? 0), 0)],
   ])) {
-    const put = cas[name];
+    const put = writes[name];
     if (typeof put !== 'function') continue;
-    cas[name] = function (...args) {
-      tally.nodes += name === 'putManyVerified' ? (args[0]?.length ?? 0) : 1;
+    writes[name] = /** @this {unknown} @param {...unknown} args */ function (...args) {
+      tally.nodes += name === 'putManyVerified' ? (/** @type {PutManyArgs} */ (args)[0]?.length ?? 0) : 1;
       tally.bytes += size(args);
       return put.apply(this, args);
     };
@@ -56,16 +71,19 @@ const PAYLOAD_METHODS = new Map([['getContent', 'content'], ['getLatestCheckpoin
  * Wrap the `fetch` a page log uses so `lazyCounters` can tell what it fetched from the log service:
  * `{ content: { calls, bytes }, checkpoint: { calls, bytes } }`. Sizes come from `Content-Length`,
  * else from a copy of the answer read beside it.
+ * @param {(input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<Response>} fetch
+ * @returns {CountedFetch}
  */
 export function countingFetch(fetch) {
   const tally = { content: { calls: 0, bytes: 0 }, checkpoint: { calls: 0, bytes: 0 } };
+  /** @type {Set<Promise<void>>} */
   const pending = new Set();
-  const counted = async (input, init) => {
+  const counted = async (/** @type {Parameters<typeof globalThis.fetch>[0]} */ input, /** @type {RequestInit | undefined} */ init) => {
     const response = await fetch(input, init);
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url;
-    const kind = PAYLOAD_METHODS.get(String(url ?? '').split(/[?#]/u)[0].split('/').at(-1));
+    const kind = PAYLOAD_METHODS.get(String(url ?? '').split(/[?#]/u)[0].split('/').at(-1) ?? '');
     if (kind && response?.ok) {
-      const entry = tally[kind];
+      const entry = tally[/** @type {keyof FetchTally} */ (kind)];
       entry.calls++;
       const length = Number(response.headers?.get?.('content-length'));
       if (Number.isSafeInteger(length) && length > 0) entry.bytes += length;
@@ -83,7 +101,7 @@ export function countingFetch(fetch) {
   return counted;
 }
 
-/** Whether this device stores `hash`, read from its own store only: no retention, no read-ahead. */
+/** Whether this device stores `hash`, read from its own store only: no retention, no read-ahead. @param {Cas} cas @param {string} hash */
 async function holds(cas, hash) {
   if (cas.hasSync?.(hash)) return true;
   return (await cas.get(hash).catch(() => null)) !== null;
@@ -100,6 +118,8 @@ async function holds(cas, hash) {
  *   checkpointBytes  checkpoint bundles fetched (a cold open's start)
  *   executedSteps    derivations this device ran itself; null until Chronolog counts them
  *   trustedSteps     derivations it took from a signed claim; null until Chronolog counts them
+ * @param {{ cas: Cas }} app
+ * @param {{ fetch?: Partial<CountedFetch> | null }} [options]
  */
 export function lazyCounters(app, { fetch = null } = {}) {
   countGuests();
@@ -121,8 +141,9 @@ export function lazyCounters(app, { fetch = null } = {}) {
     measure: async () => { await fetch?.settled?.(); return count(); },
     methods: {
       /** `count()` and `held`: which of `refs` this device stores (a probe that fetches nothing). */
-      'lazy.counters': async (refs = []) => {
+      'lazy.counters': async (/** @type {unknown} */ refs = []) => {
         await fetch?.settled?.();
+        /** @type {unknown[]} */
         const held = [];
         for (const ref of Array.isArray(refs) ? refs.slice(0, 256) : []) {
           const hash = HASH.exec(String(ref))?.[1];
@@ -131,6 +152,6 @@ export function lazyCounters(app, { fetch = null } = {}) {
         return { ...count(), held };
       },
     },
-    access: { 'lazy.counters': 'read' },
+    access: { 'lazy.counters': /** @type {const} */ ('read') },
   };
 }

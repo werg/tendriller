@@ -27,8 +27,10 @@ export const NOTES_SHOWN = 200;
 
 export const MILESTONES = ['runtimeDefined', 'applicationReady', 'sessionStatus', 'canAuthor', 'tendrilReady', 'firstItem', 'dataRendered', 'usable'];
 
+/** What the instrumentation keeps on the page's window.
+ * @typedef {{ marks: Record<string, number>, expected: number, waiters: { text: string, resolve(value?: unknown): void, timer: ReturnType<typeof setTimeout> | null }[], waitForText?: (text: string, timeoutMs?: number) => Promise<unknown> }} PageBench */
 export function instrument({ expected }) {
-  const bench = window.__bench = /** @type {any} */ ({ marks: {}, expected, waiters: [] });
+  const bench = window.__bench = /** @type {PageBench} */ ({ marks: {}, expected, waiters: [] });
   const mark = name => {
     if (!(name in bench.marks)) bench.marks[name] = performance.now();
     if (!('usable' in bench.marks) && ['canAuthor','tendrilReady','dataRendered'].every(key => key in bench.marks)) bench.marks.usable = performance.now();
@@ -36,7 +38,7 @@ export function instrument({ expected }) {
   try { performance.setResourceTimingBufferSize(10000); } catch {}
   const define = Object.defineProperty;
   Object.defineProperty = function (target, key, descriptor) {
-    const result = define.call(Object, target, key, descriptor);
+    const result = /** @type {typeof target} */ (define.call(Object, target, key, descriptor));
     if (target === window && key === 'tendril' && descriptor && descriptor.value) {
       Object.defineProperty = define;
       mark('runtimeDefined');
@@ -66,7 +68,7 @@ export function instrument({ expected }) {
   new MutationObserver(check).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   /** Benchmark notes have unique single-line titles; exclude card icons, authors and dates. */
   bench.waitForText = (text, timeoutMs = 60_000) => new Promise((resolve, reject) => {
-    const waiter = { text, resolve, timer: null };
+    const waiter = { text, resolve, timer: /** @type {ReturnType<typeof setTimeout> | null} */ (null) };
     waiter.timer = setTimeout(() => {
       bench.waiters = bench.waiters.filter(item => item !== waiter);
       reject(new Error(`Note title did not render within ${timeoutMs} ms: ${text}`));
@@ -126,7 +128,7 @@ export async function launchBrowser(/** @type {{ certificatePin?: string, port?:
     await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 10_000))]);
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
   };
-  /** @type {any} */ (browser).serverPid = started.pid;
+  Object.assign(browser, { serverPid: started.pid });
   return browser;
 }
 
@@ -136,7 +138,7 @@ export async function launchBrowser(/** @type {{ certificatePin?: string, port?:
  * keeps every request of the profile, its body included, in this process until the page closes,
  * so a profile whose requests no measurement reads (the owner's, which seeds the pages) leaves it off.
  */
-export async function newProfile(browser, { expected = 0, viewport = { width: 1280, height: 900 }, label = 'profile', storageState, recordRequests = true } = /** @type {any} */ ({})) {
+export async function newProfile(browser, /** @type {{ expected?: number, viewport?: { width: number, height: number }, label?: string, storageState?: Parameters<import('playwright-core').Browser['newContext']>[0] extends infer O ? O extends { storageState?: infer S } ? S : never : never, recordRequests?: boolean }} */ { expected = 0, viewport = { width: 1280, height: 900 }, label = 'profile', storageState, recordRequests = true } = {}) {
   // `storageState` (e.g. a captured staging sign-in) replaces the loopback owner cookie.
   const context = await browser.newContext({ viewport, ignoreHTTPSErrors: false, ...(storageState ? { storageState } : {}) });
   if (!storageState) await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/',
@@ -225,8 +227,11 @@ export async function hostMemory({ heapSnapshot = null } = {}) {
   return metrics;
 }
 
-/** @returns {Promise<any>} */
-export async function measureLoad(/** @type {any} */ { profile, page, url, reload = false, until = 'usable', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null, profileUntil = null, heapSnapshot = null }) {
+/** What a caller adds to a load's record afterwards.
+ * @typedef {{ errors?: unknown[], diagnostics?: unknown, ownerEntries?: { t: number, name: string, ms?: number }[], agentActivity?: unknown[], deviceKey?: string, agentTimeline?: unknown[], frames?: unknown[], agentLines?: unknown[] }} LoadExtras */
+/** @param {{ profile: Awaited<ReturnType<typeof newProfile>>, page: import('playwright-core').Page, url?: string, reload?: boolean, until?: string, timeoutMs?: number,
+ *   hostLog?: ReturnType<typeof import('./host.mjs').hostLog>, settleMs?: number, cpuProfile?: string | null, profileUntil?: string | null, heapSnapshot?: string | null }} options */
+export async function measureLoad({ profile, page, url, reload = false, until = 'usable', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null, profileUntil = null, heapSnapshot = null }) {
   const profiler = cpuProfile ? await startCpuProfiles(page) : null;
   const fromRequest = profile.requests.length;
   const hostSeq = hostLog ? await hostLog.seq() : 0;
@@ -235,7 +240,7 @@ export async function measureLoad(/** @type {any} */ { profile, page, url, reloa
   else await page.goto(url, { waitUntil: 'commit', timeout: timeoutMs });
   let timedOut = null;
   try { await waitForMark(page, until, timeoutMs); }
-  catch (error) { timedOut = String(error.message).split('\n')[0]; }
+  catch (error) { timedOut = String(/** @type {Error} */ (error).message).split('\n')[0]; }
   // A persisted first paint can render before the session opens. Still record
   // when the live view first becomes available.
   if (!timedOut && until !== 'tendrilReady') await waitForMark(page, 'tendrilReady', timeoutMs).catch(error => { timedOut = String(error.message).split('\n')[0]; });
@@ -245,7 +250,7 @@ export async function measureLoad(/** @type {any} */ { profile, page, url, reloa
   await page.waitForTimeout(settleMs);
   const snapshot = await page.evaluate(() => {
     const navigation = performance.getEntriesByType('navigation')[0]?.toJSON() ?? null;
-    const resources = performance.getEntriesByType('resource').map((/** @type {any} */ entry) => ({ name: entry.name, initiatorType: entry.initiatorType,
+    const resources = /** @type {PerformanceResourceTiming[]} */ (performance.getEntriesByType('resource')).map(entry => ({ name: entry.name, initiatorType: entry.initiatorType,
       startTime: entry.startTime, responseStart: entry.responseStart, responseEnd: entry.responseEnd, duration: entry.duration,
       transferSize: entry.transferSize, encodedBodySize: entry.encodedBodySize, decodedBodySize: entry.decodedBodySize,
       nextHopProtocol: entry.nextHopProtocol, serverTiming: entry.serverTiming?.map(item => ({ name: item.name, duration: item.duration })) ?? [] }));
@@ -256,7 +261,7 @@ export async function measureLoad(/** @type {any} */ { profile, page, url, reloa
   });
   const { timeOrigin, marks, navigation, resources } = snapshot;
   const doneAt = marks[until] ?? null;
-  const metrics = /** @type {any} */ ({
+  const metrics = /** @type {Record<string, number | null>} */ ({
     ttfb: navigation?.responseStart ?? null,
     htmlDone: navigation?.responseEnd ?? null,
     domContentLoaded: navigation?.domContentLoadedEventEnd || null,
@@ -298,8 +303,9 @@ export async function measureLoad(/** @type {any} */ { profile, page, url, reloa
   // The bench process (Miniflare's Node side, the HTTP/2 front, Playwright, the bench's records):
   // what it retains after a full collection is budgeted, its RSS is reported
   Object.assign(metrics, await hostMemory({ heapSnapshot }));
-  return { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin,
+  const load = { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin,
     ...(profiles ? { cpuProfiles: profiles } : {}) };
+  return /** @type {typeof load & LoadExtras} */ (load);
 }
 
 const shortUrl = url => {

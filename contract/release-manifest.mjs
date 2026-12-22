@@ -1,6 +1,26 @@
 // Shared by the hosted authority, CI and independent release verification.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
+/**
+ * One line of the release log: what it names, its source commit, and its bytes (`sha256` and
+ * `urls`) or, for the Home template, its tree.
+ * @typedef {{ key: string, version: string, commitSha: string, sha256?: string, treeRoot?: string, manifestHash?: string, urls?: string[] }} ReleaseEntry
+ */
+/** @typedef {{ name: string, version: string, integrity: string }} OsArchive */
+/** @typedef {ReturnType<typeof osCatalog>} OsCatalog */
+/** @typedef {{ readonly source_commit: string, readonly archives: readonly OsArchive[] }} OsManifest */
+/** @typedef {{ readonly source_commit: string, readonly version: string, readonly artifacts: readonly { readonly name: string, readonly sha256: string }[] }} NpmManifest */
+/**
+ * @typedef {{
+ *   readonly format: 'tendriller-core-release',
+ *   readonly source_commit: string,
+ *   readonly version: string,
+ *   readonly artifacts: readonly { readonly role: string, readonly sha256: string, readonly file: string, readonly url: string }[],
+ *   readonly home?: { readonly treeRoot: string, readonly manifestHash: string },
+ * }} CoreManifest
+ */
+
+/** SHA-256 (hex) of bytes or UTF-8 text. @param {string | Uint8Array} value */
 export const digest = (value) =>
   bytesToHex(sha256(typeof value === 'string' ? new TextEncoder().encode(value) : value));
 
@@ -12,11 +32,13 @@ const prefix = 'shell/chronolog-os/';
 const origin = 'https://github.com/werg/chronolog-os/releases/download/';
 const format = 'chronolog-os-release/v1';
 
+/** @param {readonly OsArchive[]} archives @param {string} source */
 export function osCatalog(archives, source) {
   if (typeof source !== 'string' || !/^[a-f0-9]{40}$/u.test(source)) throw Error('Invalid OS source commit');
   return { format, source_commit: source, archives: normalize(archives) };
 }
 
+/** The complete OS package set in its fixed order, each pin checked. @param {readonly OsArchive[]} archives @returns {OsArchive[]} */
 export function normalize(archives) {
   if (!Array.isArray(archives) || archives.length !== osNames.length)
     throw Error('Expected the complete OS package set and source commit');
@@ -34,9 +56,12 @@ export function normalize(archives) {
   });
 }
 
+/** @param {OsCatalog} catalog */
 export const osBytes = (catalog) => JSON.stringify(catalog) + '\n';
+/** @param {readonly OsArchive[]} archives */
 export const setId = (archives) => digest(JSON.stringify(archives));
 
+/** @param {OsManifest} manifest @returns {ReleaseEntry} */
 export function osEntry(manifest) {
   const catalog = osCatalog(manifest.archives, manifest.source_commit);
   const id = setId(catalog.archives);
@@ -62,8 +87,10 @@ export const packages = [
   'materializer',
   'derivations',
 ];
+/** @param {string} id */
 export const nameOf = (id) => (id === 'chronolog-db' ? id : '@chronolog/' + id);
 
+/** @param {NpmManifest} manifest @returns {ReleaseEntry[]} */
 export function npmEntries({ source_commit: commitSha, version, artifacts }) {
   if (
     typeof commitSha !== 'string' ||
@@ -75,7 +102,7 @@ export function npmEntries({ source_commit: commitSha, version, artifacts }) {
   )
     throw Error('Invalid Chronolog package set');
   return packages.map((id, i) => {
-    const { name, sha256 } = artifacts[i] ?? {};
+    const { name, sha256 } = artifacts[i] ?? /** @type {Partial<NpmManifest['artifacts'][number]>} */ ({});
     if (name !== nameOf(id) || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(sha256))
       throw Error('Invalid Chronolog package ' + id);
     return {
@@ -92,6 +119,7 @@ const HOST = 'shell/tendriller-host/manifest';
 const KIT = 'shell/tendriller-kit/universal';
 const SESSION = 'shell/chronolog-peer-session/universal';
 
+/** A manifest's entries, each field checked. @param {string | Uint8Array} bytes @returns {ReleaseEntry[]} */
 export function releaseEntries(bytes) {
   const text =
     typeof bytes === 'string' ? bytes : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -102,7 +130,7 @@ export function releaseEntries(bytes) {
     return [osEntry(catalog)];
   }
   if (manifest.format === 'chronolog-npm-release/v1') return npmEntries(manifest);
-  const { format, source_commit: commitSha, version, artifacts, home } = manifest;
+  const { format, source_commit: commitSha, version, artifacts, home } = /** @type {CoreManifest} */ (manifest); // Checked below
   if (
     format !== 'tendriller-core-release' ||
     !/^[a-f0-9]{40}$/u.test(commitSha) ||
@@ -112,7 +140,7 @@ export function releaseEntries(bytes) {
   )
     throw Error('Invalid release manifest');
   const root = `https://github.com/werg/tendriller/releases/download/source-${commitSha}/`;
-  /** @type {any[]} */
+  /** @type {ReleaseEntry[]} */
   const entries = [{ key: HOST, commitSha, version, sha256: digest(bytes), urls: [root + 'manifest.json'] }];
   for (const { role, sha256: hash, file, url } of artifacts) {
     const key =
@@ -130,7 +158,7 @@ export function releaseEntries(bytes) {
     entries.push({ key, version, commitSha, sha256: hash, urls: [url] });
   }
   for (const key of [KIT, SESSION]) if (!entries.some((item) => item.key === key)) throw Error('Missing ' + key);
-  if (!/^cas:sha256-[a-f0-9]{64}$/u.test(home?.treeRoot) || !/^[a-f0-9]{64}$/u.test(home?.manifestHash))
+  if (!home || !/^cas:sha256-[a-f0-9]{64}$/u.test(home.treeRoot) || !/^[a-f0-9]{64}$/u.test(home.manifestHash))
     throw Error('Missing Home template tree or manifest hash');
   entries.push({ key: 'template/home', commitSha, version, treeRoot: home.treeRoot, manifestHash: home.manifestHash });
   return entries;

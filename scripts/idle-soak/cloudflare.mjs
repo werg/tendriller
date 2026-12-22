@@ -61,10 +61,16 @@ export function planQueries(types, c, start, end) {
   }
   return result;
 }
-export async function measure(c, start, end, /** @type {{ headers?: any, schema?: any, fetcher?: any }} */ { headers, schema, fetcher } = {}) {
+/** One dataset's window as `measure` reports it: `values` and `overruns` only where it answered with rows.
+ * @typedef {{ start: number, end: number, status: string, reason?: string, dataset?: string, scope?: string, missingFields?: string[],
+ *   fields?: { group: string, name: string, description?: string }[], values?: Record<string, number | null>,
+ *   overruns?: { counter: string, actual: number, budget: number }[], [key: string]: unknown }} Measured */
+/** @returns {Promise<Measured[]>} */
+export async function measure(c, start, end, /** @type {{ headers?: Readonly<Record<string, string | undefined>>, schema?: Awaited<ReturnType<typeof discover>>, fetcher?: typeof fetch }} */ { headers, schema, fetcher } = {}) {
   try { headers ??= wranglerHeaders(c.wrangler); } catch { return [{ start, end, status: 'unavailable', reason: 'WRANGLER_AUTH_UNAVAILABLE' }]; }
   schema ??= await discover(headers, fetcher);
   if (schema.status !== 'available') return [{ start, end, ...schema }];
+  /** @type {Measured[]} */
   const output = [];
   // 1h windows satisfy narrow plan limits and avoid a 48h dataset query limit. No target Worker requests.
   for (let from = start; from < end; from = Math.min(from + 3600000, end)) {

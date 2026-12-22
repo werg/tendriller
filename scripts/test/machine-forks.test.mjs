@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createForkShelf, diffSections, diffSummary } from '../../docs/tutorial/templates/desktop/machine-forks.mjs';
 
 const handle = name => {
+  /** @type {{ id?: string, name: string, discarded: number, query(): Promise<null>, discard(): Promise<void> }} */
   const h = { name, discarded: 0, query: async () => null, discard: async () => { h.discarded += 1; } };
   return h;
 };
@@ -75,7 +76,7 @@ test('two machines differ in sections a person reads, each item opening on the s
 
 test('a fork takes its record\'s name, and a known fork opens once however often it is asked for', async () => {
   let opened = 0;
-  const shelf = createForkShelf({ fork: async () => Object.assign(handle('new'), { id: 'fork-abc' }) });
+  const shelf = createForkShelf({ fork: async () => /** @type {ReturnType<typeof handle>} */ (Object.assign(handle('new'), { id: 'fork-abc' })) });
   const made = await shelf.make({ label: 'Mine' });
   assert.deepEqual([made.id, made.label], ['fork-abc', 'Mine'], 'a new fork is known by its record');
   const open = async () => { opened += 1; await Promise.resolve(); return handle('joined'); };

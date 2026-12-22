@@ -3,6 +3,7 @@ import test from 'node:test';
 import { join } from 'node:path';
 import { attachPageErrorCollector, clearPageErrors, PAGE_ERROR_SIGNAL_TOPIC, readPageErrors } from '../lib/agent.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 test('attachPageErrorCollector verifies admitted senders, persists bounded page-errors.jsonl, and supports read/clear', async t => {
   const dir = tempDir(t, 'tendril-page-errors-');
@@ -15,9 +16,9 @@ test('attachPageErrorCollector verifies admitted senders, persists bounded page-
   const push = item => { queue.push(item); wakes.splice(0).forEach(fn => fn()); };
   const session = {
     identity: { publicKey: 'c'.repeat(3904) },
-    async can(_cap, actor) { return actor === admittedKey; },
+    can(_cap, actor) { return actor === admittedKey; },
     signals: {
-      subscribe({ signal }) {
+      subscribe(/** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
         return {
           async *[Symbol.asyncIterator]() {
             while (!signal?.aborted) {
@@ -35,7 +36,7 @@ test('attachPageErrorCollector verifies admitted senders, persists bounded page-
   };
 
   const reports = [];
-  const collector = attachPageErrorCollector(session, {
+  const collector = attachPageErrorCollector(fake(session), {
     directory: pageDir,
     pageId: 'p123',
     slug: 'tendriller-hub',
@@ -69,11 +70,11 @@ test('attachPageErrorCollector verifies admitted senders, persists bounded page-
     paths: { pages: join(dir, 'pages') },
     async pages() { return [{ id: 'p123', slug: 'tendriller-hub' }]; },
   };
-  const listed = await readPageErrors(workspace, 'tendriller-hub');
+  const listed = await readPageErrors(fake(workspace), 'tendriller-hub');
   assert.equal(listed.count, 1);
   assert.equal(listed.errors[0].route, '#/tools/copy-editor');
 
-  const cleared = await clearPageErrors(workspace, 'tendriller-hub');
+  const cleared = await clearPageErrors(fake(workspace), 'tendriller-hub');
   assert.deepEqual(cleared.cleared, ['tendriller-hub']);
-  assert.equal((await readPageErrors(workspace, 'tendriller-hub')).count, 0);
+  assert.equal((await readPageErrors(fake(workspace), 'tendriller-hub')).count, 0);
 });

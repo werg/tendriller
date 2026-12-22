@@ -99,7 +99,7 @@ let status = 1;
 try {
   const health = () => new Promise(done => request({ host: '127.0.0.1', port, path: '/health', ca: readFileSync(cert), servername: 'service.localhost',
     headers: { host: `service.localhost:${port}` }, timeout: 3000 }, response => { response.resume(); done(response.statusCode === 200); })
-    .once('error', () => done(false)).once('timeout', function () { this.destroy(); }).end());
+    .once('error', () => done(false)).once('timeout', /** @this {import('node:http').ClientRequest} */ function () { this.destroy(); }).end());
   for (const deadline = Date.now() + 120_000; !(await health());) {
     assert(!exited && Date.now() < deadline, 'The local Worker did not become healthy');
     await new Promise(done => setTimeout(done, 500));

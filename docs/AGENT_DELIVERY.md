@@ -67,7 +67,7 @@ Provide the ready page link (`open_url`, else `page_url`) and concise evidence:
 - A real command acknowledged **stored locally**, then its coherent **materialized locally** result (revisable).
 - Offline graph acknowledgment, disconnect, offline CRUD and reload retaining identity/drafts/operations.
 - A second genuinely separate profile/device shown waiting, then admitted with a **New device signed in** notice on the first; both replicas converge from authenticated operations. Remove device stops it receiving new changes under the rotated key.
-- Authenticated peer retention evidence, separately from execution. Report a write as final only once `finalized()` says so; never report fake finality.
+- Report a write as final only once `finalized()` says so; never report fake finality.
 - Late earlier state/schema/outcome revisions and preserved draft/focus/deep links.
 - Actual browser and agent-program/provider lifetimes, private-state resume path and explicit untested boundaries.
 - Agent receipt for the in-scope events: actual destination, live/scheduled/on-demand coverage, and a real event observed there (including the handled receipt or reply where supported). Say what remains pending, unavailable or opted out and how to finish or resume. An owner process, browser admission, and sync are not this evidence.
@@ -94,7 +94,7 @@ After the first working version, use this dedicated prompt:
 | CRUD/list/detail | Stable entities update/move/disappear; derived counts/detail recompute; selection and local editor remain distinct |
 | Concurrent/late earlier work | Current success/rejection/events revise; original intent remains inspectable; no silent retimestamp/new ID |
 | SQL DDL/permissions | Ordinary authorized CREATE/ALTER/DROP and grants; schema-only invalidation; missing query labels last snapshot not current; unrelated authoring survives |
-| Operation inspector | Stored/materialized/retained/finalized/excluded separate; exact original retry; no ambiguous success label |
+| Operation inspector | Stored/materialized/finalized/excluded separate; exact original retry; no ambiguous success label |
 | Optional features | Agent-only tools/analysis unavailable locally without disabling edits; explicit media consent/cancellation |
 | Optional finality | None/pending/certified/excluded honest; browser provider tested without native; closure warning and complete proof/dependency boundary |
 | Navigation/accessibility | Deep links, Back, keyboard, focus, scroll and long text at desktop/320px; no horizontal page overflow |

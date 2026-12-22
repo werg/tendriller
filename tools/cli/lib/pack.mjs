@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, lstatSync } from "node:fs";
 import { join, basename, extname, relative, sep } from "node:path";
 
+/** @type {Record<string, string>} */
 const TYPES = {
   ".html": "text/html", ".htm": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
   ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".txt": "text/plain",
@@ -15,18 +16,19 @@ const TYPES = {
   ".pdf": "application/pdf", ".csv": "text/csv", ".geojson": "application/geo+json",
 };
 
-export function guessType(path) {
+export function guessType(/** @type {string} */ path) {
   return TYPES[extname(path).toLowerCase()] || "application/octet-stream";
 }
 
-export function shouldSkip(relPath) {
+export function shouldSkip(/** @type {string} */ relPath) {
   const parts = relPath.split(/[\\/]/);
   return parts.some((p) => p.startsWith(".") || p === "node_modules") || ["_tendril", "_publications"].includes(parts[0]) || parts[0].startsWith("~");
 }
 
-export function listFiles(dir) {
+export function listFiles(/** @type {string} */ dir) {
+  /** @type {string[]} */
   const out = [];
-  const walk = (d) => {
+  const walk = (/** @type {string} */ d) => {
     for (const ent of readdirSync(d, { withFileTypes: true })) {
       const full = join(d, ent.name);
       const rel = relative(dir, full).split(sep).join("/");
@@ -41,7 +43,7 @@ export function listFiles(dir) {
   return out.sort();
 }
 
-function canonicalPath(path) {
+function canonicalPath(/** @type {string} */ path) {
   if (!path || path.normalize("NFC") !== path || path.length > 512 || path.startsWith("/") ||
       /[\\\x00-\x1f\x7f]/.test(path) || path.split("/").some(part => !part || part === "." || part === "..") ||
       /^(?:_tendril|_publications)(?:\/|$)/.test(path) || path.startsWith("~")) throw new Error(`Unsafe publication path: ${path}`);
@@ -49,12 +51,13 @@ function canonicalPath(path) {
 }
 
 /** A publication names the complete immutable graph; there is no merge overlay. */
-export function pack(target, /** @type {{ as?: string, entry?: string, maxBytes?: number }} */ { as, entry, maxBytes = 8 * 1024 * 1024 } = {}) {
+export function pack(/** @type {string} */ target, /** @type {{ as?: string, entry?: string, maxBytes?: number }} */ { as, entry, maxBytes = 8 * 1024 * 1024 } = {}) {
   const st = lstatSync(target);
   if (st.isSymbolicLink()) throw new Error("Refusing publication source symlink");
+  /** @type {{ path: string, type: string, size: number, sha256: string, bytes: Buffer }[]} */
   const files = [];
   let total = 0;
-  const add = (path, source) => {
+  const add = (/** @type {string} */ path, /** @type {string} */ source) => {
     path = canonicalPath(path);
     const info = lstatSync(source);
     if (!info.isFile() || info.isSymbolicLink()) throw new Error(`Refusing non-file publication entry: ${path}`);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from '../../scripts/lib/esbuild.mjs';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 
 const load = async entry => {
   const bundled = await build({ entryPoints: [new URL(entry, import.meta.url).pathname], bundle: true, format: 'esm', write: false });
@@ -148,9 +149,9 @@ test('renderRoomText formats markdown (bold, italic, inline/fenced code, lists, 
     }
   }
   const prevDoc = globalThis.document;
-  globalThis.document = /** @type {any} */ ({
-    createElement: tag => /** @type {any} */ (new FakeEl(tag)),
-    createTextNode: text => /** @type {any} */ (String(text)),
+  globalThis.document = fake({
+    createElement: tag => (new FakeEl(tag)),
+    createTextNode: text => (String(text)),
   });
   try {
     const container = new FakeEl('div');

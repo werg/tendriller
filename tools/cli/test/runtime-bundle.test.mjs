@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { buildRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL, pageRuntimePlugin } from '../lib/runtime-bundle.mjs';
 import { runPageBuild, PAGE_BUILD_PROTOCOL, PAGE_LOCK_FORMAT } from '../lib/page-derivation.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const bytes = s => new TextEncoder().encode(s);
 const text = b => new TextDecoder().decode(b);
@@ -60,7 +61,7 @@ test('one default browser SDK covers the starter page and Worker imports without
     if (name === 'commons') paths.push('processes.mjs');
     if (name === 'notes') paths.push('evidence.mjs');
     if (name === 'verified-poll') paths.push('view.mjs');
-    const files = new Map(/** @type {any} */ (await Promise.all(paths.map(async path => ['page/' + path, await readFile(join(dir, path))]))));
+    const files = new Map(await Promise.all(paths.map(async path => /** @type {[string, Buffer]} */ (['page/' + path, await readFile(join(dir, path))]))));
     const built = await buildRuntimePage({ runtime: sdk, params: { ...params, workerEntry: null }, files, esbuild });
     for (const path of ['page.mjs', 'worker.mjs']) {
       const script = text(built.get(path));
@@ -72,7 +73,7 @@ test('one default browser SDK covers the starter page and Worker imports without
 
 test('parallel page and worker builds reuse the SDK and never resolve the Worker via an HTML map', async () => {
   const seen = [];
-  const esbuild = { async build({ plugins, entryPoints, splitting }) {
+  const esbuild = { async build(/** @type {import('esbuild').BuildOptions} */ { plugins, entryPoints, splitting }) {
     assert.equal(splitting, false);
     const { resolve, load } = hooks(plugins[0]);
     const [[name, path]] = Object.entries(entryPoints);
@@ -86,25 +87,25 @@ test('parallel page and worker builds reuse the SDK and never resolve the Worker
     assert.ok(mapped.external);
     return { outputFiles: [{ path: '/dist/' + name + '.mjs', contents: bytes(mapped.path) }] };
   } };
-  const output = await buildRuntimePage({ runtime, params, files, esbuild: /** @type {any} */ (esbuild) });
+  const output = await buildRuntimePage({ runtime, params, files, esbuild: fake(esbuild) });
   assert.equal(text(output.get('worker.mjs')), './runtime/sdk-2.mjs');
   const html = text(output.get('index.html'));
   assert.ok(html.indexOf('type="importmap"') < html.indexOf('type="module"'));
   assert.equal(output.get('runtime/sdk-1.mjs'), runtime.files.get('runtime/sdk-1.mjs'));
   assert.equal(text(output.get('configuration.json')), '{\n  "a": 2,\n  "b": 1\n}\n');
-  await assert.rejects(buildRuntimePage({ runtime, params: { ...params, protocol: PAGE_BUILD_PROTOCOL }, files, esbuild: /** @type {any} */ (esbuild) }),
+  await assert.rejects(buildRuntimePage({ runtime, params: { ...params, protocol: PAGE_BUILD_PROTOCOL }, files, esbuild: fake(esbuild) }),
     { code: 'page_build_protocol' });
 });
 
 test('the v2 protocol still builds with the closed lock and no import map', async () => {
-  const esbuild = { async build({ plugins, entryPoints, splitting }) {
+  const esbuild = { async build(/** @type {import('esbuild').BuildOptions} */ { plugins, entryPoints, splitting }) {
     assert.equal(splitting, true);
     const { resolve } = hooks(plugins[0]);
     assert.ok(resolve({ importer: 'page/page.mjs', path: 'no-resolution' }).errors);
     return { outputFiles: [{ path: '/dist/' + Object.keys(entryPoints)[0] + '.mjs', contents: bytes('') }] };
   } };
   const output = await runPageBuild({ params: { ...params, mode: 'bundle', protocol: PAGE_BUILD_PROTOCOL },
-    files, lock: { format: PAGE_LOCK_FORMAT, resolutions: {} } }, { esbuild });
+    files, lock: { format: PAGE_LOCK_FORMAT, resolutions: {} } }, { esbuild: fake(esbuild) });
   assert.ok(!text(output.get('index.html')).includes('importmap'));
 });
 
@@ -121,13 +122,13 @@ test('the eager Worker closure visits a chain of lazy SDK chunks in linear work'
       },
     };
   }
-  const esbuild = { async build({ entryPoints }) {
+  const esbuild = { async build(/** @type {import('esbuild').BuildOptions} */ { entryPoints }) {
     const name = Object.keys(entryPoints)[0];
     return { outputFiles: [{ path: '/dist/' + name + '.mjs', contents: bytes('') }],
       metafile: { outputs: name === 'worker' ? outputs : {} } };
   } };
   const output = await runPageBuild({ params: { ...params, mode: 'bundle', protocol: PAGE_BUILD_PROTOCOL },
-    files, lock: { format: PAGE_LOCK_FORMAT, resolutions: {} } }, { esbuild });
+    files, lock: { format: PAGE_LOCK_FORMAT, resolutions: {} } }, { esbuild: fake(esbuild) });
   assert.ok(text(output.get('worker.mjs')).includes('import"./500.mjs";'));
   assert.ok(reads <= 4 * (count + 1), 'excessive graph traversals ' + reads);
 });

@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
 
+/** The page runtime's stand-in: any member left out, each one given typed as the runtime's.
+ * @typedef {import('../helpers/fake.mjs').Fake<NonNullable<Window['tendril']>>} FakeRuntime */
+
 // Real browser E2E suite for the flagship Project Command Center template
 // (`docs/tutorial/templates/project-hub`) in headless Chromium at desktop (1360x900 light/dark)
 // and phone (390x844) widths:
@@ -253,11 +256,8 @@ p{margin:0;color:#4f5954;font-size:17px}
                   async send(topic, payload) {
                     for (const sub of signalQueues.get(topic) ?? []) sub.push({ authorId: meLaptop, topic, payload });
                   },
-                  subscribe(topicOrOpts, maybeOpts = {}) {
-                    const topics = typeof topicOrOpts === 'string'
-                      ? [topicOrOpts]
-                      : Array.isArray(topicOrOpts?.topics) ? topicOrOpts.topics : [];
-                    const signal = typeof topicOrOpts === 'string' ? maybeOpts?.signal : topicOrOpts?.signal;
+                  // As Chronolog's: one options argument, and no topics means every application topic
+                  subscribe({ topics = ['*'], signal } = {}) {
                     const q = [];
                     const wakes = [];
                     const entry = { push(val) { q.push(val); wakes.splice(0).forEach(fn => fn()); } };
@@ -418,8 +418,12 @@ p{margin:0;color:#4f5954;font-size:17px}
                   raw.activeSessions[0][18] = Date.now();
                   changed();
                 },
+                // As machines.stream sends it: the report names its own lifetime
                 emitMachineSignal(payload, ttlMs = 60000) {
-                  for (const sub of signalQueues.get('hub/machine') ?? []) sub.push({ payload, ttlMs });
+                  for (const key of ['hub/machine', '*']) for (const sub of signalQueues.get(key) ?? []) sub.push({ topic: 'hub/machine', payload: { ...payload, ttlMs } });
+                },
+                emitOtherSignal(payload) {
+                  for (const key of ['hub/other', '*']) for (const sub of signalQueues.get(key) ?? []) sub.push({ topic: 'hub/other', payload });
                 },
                 emitTunnelAnnounce(payload) {
                   serveLocalTunnel({
@@ -476,7 +480,7 @@ test.after(async () => {
 });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function openHub(t, /** @type {{ viewport?: { width: number, height: number }, colorScheme?: any, hash?: string }} */ { viewport = { width: 1360, height: 900 }, colorScheme = 'light', hash = '#/overview' } = {}) {
+async function openHub(t, /** @type {{ viewport?: { width: number, height: number }, colorScheme?: 'light' | 'dark', hash?: string }} */ { viewport = { width: 1360, height: 900 }, colorScheme = 'light', hash = '#/overview' } = {}) {
   const context = await browser.newContext({ viewport, colorScheme });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -484,7 +488,8 @@ async function openHub(t, /** @type {{ viewport?: { width: number, height: numbe
   page.setDefaultTimeout(8000);
   page.on('pageerror', err => errors.push(err.message));
   await page.addInitScript(() => {
-    window.tendril = /** @type {any} */ ({
+    /** @type {FakeRuntime} */
+    const runtime = {
       application: { install() {} },
       signals: { install() {} },
       transport: { install() {} },
@@ -492,7 +497,8 @@ async function openHub(t, /** @type {{ viewport?: { width: number, height: numbe
       privateApp: { available: [{ branch: 'review-42' }] },
       on: () => () => {},
       ready() { window.tendrilReady = true; },
-    });
+    };
+    window.tendril = /** @type {NonNullable<Window['tendril']>} */ (runtime);
   });
   await page.goto(url + hash);
   await page.waitForFunction(() => window.tendrilReady && document.querySelector('#view-root')?.children.length > 0);
@@ -551,6 +557,8 @@ test('phone 390px layout surfaces project title, sync indicator, branch switcher
   // Emitting a short-TTL live ephemeral hub/machine signal marks it online with 0 durable ops,
   // and once the signal expires it flips AUTOMATICALLY back to Offline (never falling back to saved flag!).
   const callsBefore = await page.evaluate(() => window.fixture.calls.length);
+  // Another topic's signal that happens to carry an `id` is no machine
+  await page.evaluate(() => window.fixture.emitOtherSignal({ id: 'not-a-machine' }));
   await page.evaluate(() => {
     window.fixture.emitMachineSignal({
       id: 'devbox-1', hostname: 'devbox-1', os: 'linux 6.8', arch: 'x64',
@@ -564,7 +572,7 @@ test('phone 390px layout surfaces project title, sync indicator, branch switcher
   assert.equal(await page.evaluate(() => window.fixture.calls.length), callsBefore, 'ephemeral machine telemetry writes zero durable ops');
 
   // After the 350ms TTL expires, presence must honestly flip back to Offline (0 runners online).
-  await page.waitForFunction(() => document.querySelector('#view-sub')?.textContent === '0 runners online' && document.querySelector('#view-root')?.textContent?.includes('Offline'), { timeout: 3000 });
+  await page.waitForFunction(() => document.querySelector('#view-sub')?.textContent === '0 runners online' && document.querySelector('#view-root')?.textContent?.includes('Offline'), undefined, { timeout: 3000 });
   assert.deepEqual(errors, []);
 });
 
@@ -660,11 +668,11 @@ test('interactive command flows: human decision approval, milestone toggle, orph
   // 1. A live update keeps the decision draft and leaves the cursor in place.
   const note = page.getByRole('textbox', { name: 'Note for Deploy Project Hub to production?' });
   await note.fill('Looks good to me');
-  await note.evaluate((/** @type {any} */ input) => input.setSelectionRange(5, 5));
+  await note.evaluate((/** @type {HTMLInputElement} */ input) => input.setSelectionRange(5, 5));
   await page.evaluate(() => window.fixture.burstUpdate('approval'));
   await page.waitForFunction(() => document.body.textContent.includes('Background tick #approval'));
   assert.equal(await note.inputValue(), 'Looks good to me');
-  assert.equal(await note.evaluate((/** @type {any} */ input) => document.activeElement === input && input.selectionStart === 5), true);
+  assert.equal(await note.evaluate((/** @type {HTMLInputElement} */ input) => document.activeElement === input && input.selectionStart === 5), true);
   await page.locator('button', { hasText: 'Approve' }).click();
   await page.waitForFunction(() => window.fixture.calls.some(c => c.name === 'agentDecide' && c.input.decision === 'approve' && c.input.messageOperationId === 'ask-d-deploy'));
 

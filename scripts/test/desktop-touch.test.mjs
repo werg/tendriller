@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { KEY_BAR_KEYS, ctrlChar, keySequence, modifyText } from '../../docs/tutorial/templates/desktop/key-bar.mjs';
 import { focusesInput, keyboardInset, swipeDirection } from '../../docs/tutorial/templates/desktop/touch-wm.mjs';
+import { fake } from './helpers/fake.mjs';
 
 test('the bar has the keys a phone keyboard lacks, Ctrl-C included', () => {
   assert.deepEqual(KEY_BAR_KEYS.map(k => k.id), ['esc', 'tab', 'ctrl', 'alt', 'left', 'up', 'down', 'right', 'ctrl-c', 'pipe', 'tilde', 'slash', 'dash']);
@@ -92,21 +93,21 @@ test('a phone swipe may start on a title-bar button: it switches windows and the
   // Regression: a phone's title bar is mostly buttons (Share, ⋯, maximise, close) and a swipe that
   // began on one was ignored
   const { mountTouchWm } = await import('../../docs/tutorial/templates/desktop/touch-wm.mjs');
-  const doc = /** @type {any} */ (new EventTarget());
-  const desktop = /** @type {any} */ (new EventTarget());
-  desktop.querySelectorAll = () => [];
+  const doc = new EventTarget();
+  const desktop = new EventTarget();
+  Object.assign(desktop, { querySelectorAll: () => [] });
   const pressed = [];
   const tab = (id, active) => ({ hidden: false, disabled: false, dataset: { tabWinId: id }, classList: { contains: c => c === 'active' && active },
     click() { const e = new Event('click', { cancelable: true }); doc.dispatchEvent(e); if (!e.defaultPrevented) pressed.push(id); } });
   const tabs = [tab('welcome', false), tab('terminal', true), tab('agent', false)];
-  doc.querySelectorAll = () => tabs;
-  /** @type {any} */
+  Object.assign(doc, { querySelectorAll: () => tabs });
+  
   const win = { matchMedia: () => ({ matches: true }) };
   const source = { dataset: { winId: 'terminal' }, classList: { add() {}, remove() {} }, style: { setProperty() {}, removeProperty() {} } };
   const bar = { closest: s => (s === '.wm-window' ? source : null), setPointerCapture() {} };
   const maximise = { closest: s => (s === '.wm-titlebar' ? bar : s.includes('button') ? maximise : null) };
   const focused = [];
-  mountTouchWm({ desktop, swap() {}, focus: id => focused.push(id), doc, win });
+  mountTouchWm({ desktop: fake(desktop), swap() {}, focus: id => focused.push(id), doc: fake(doc), win: fake(win) });
   const pointer = (type, x) => Object.defineProperties(Object.assign(new Event(type), { pointerType: 'touch', isPrimary: true, pointerId: 1, clientX: x, clientY: 100 }),
     { target: { value: maximise } });
   desktop.dispatchEvent(pointer('pointerdown', 300));

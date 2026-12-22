@@ -12,9 +12,16 @@ export const CLI_PLATFORMS = Object.freeze({
   'win32-x64': 'tendril-win32-x64.exe',
 });
 
+/** The release asset of one platform's binary. @param {string} version @param {string} platform */
 export const cliAssetFile = (version, platform) => `tendriller-sea-${platform}-${version}.tgz`;
 
-/** The binaries of one release: SHA256SUMS and each platform's asset URL. */
+/** @typedef {{ readonly releaseBase: string, readonly version: string }} CliReleaseOptions */
+
+/**
+ * The binaries of one release: SHA256SUMS and each platform's asset URL.
+ * @param {CliReleaseOptions} options
+ * @returns {{ version: string, checksums: string, assets: Record<string, string>, executables: Record<string, string> }}
+ */
 export function cliRelease({ releaseBase, version }) {
   const base = String(releaseBase).replace(/\/+$/u, '');
   return {
@@ -25,7 +32,7 @@ export function cliRelease({ releaseBase, version }) {
   };
 }
 
-/** The one copy-paste install command per OS, for the service at `origin`. */
+/** The one copy-paste install command per OS, for the service at `origin`. @param {string} origin */
 export function cliInstallCommands(origin) {
   const at = new URL(origin).origin;
   return {
@@ -35,10 +42,12 @@ export function cliInstallCommands(origin) {
   };
 }
 
+/** @param {string} value */
 const quote = value => `'${String(value).replaceAll("'", `'"'"'`)}'`;
+/** @param {string} value */
 const psQuote = value => `'${String(value).replaceAll("'", "''")}'`;
 
-/** POSIX sh installer (Linux and macOS): `curl -fsSL <origin>/install.sh | sh`. TENDRIL_INSTALL_DIR overrides ~/.local/bin. */
+/** POSIX sh installer (Linux and macOS): `curl -fsSL <origin>/install.sh | sh`. TENDRIL_INSTALL_DIR overrides ~/.local/bin. @param {CliReleaseOptions & { readonly origin: string }} options */
 export function cliInstallShell({ releaseBase, version, origin }) {
   const posix = Object.entries(CLI_PLATFORMS).filter(([platform]) => !platform.startsWith('win32')).map(([platform]) => platform);
   return `#!/bin/sh
@@ -98,7 +107,7 @@ esac
 `;
 }
 
-/** PowerShell installer (Windows x64): `powershell -ExecutionPolicy Bypass -c "irm <origin>/install.ps1 | iex"`. */
+/** PowerShell installer (Windows x64): `powershell -ExecutionPolicy Bypass -c "irm <origin>/install.ps1 | iex"`. @param {CliReleaseOptions & { readonly origin: string }} options */
 export function cliInstallPowerShell({ releaseBase, version, origin }) {
   const file = cliAssetFile(version, 'win32-x64'), executable = CLI_PLATFORMS['win32-x64'];
   return `# Install the standalone tendril CLI ${version} for this service (${new URL(origin).origin}), verified against the release's SHA256SUMS.

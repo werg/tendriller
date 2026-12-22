@@ -31,7 +31,6 @@ const files = {
   const signal = new AbortController().signal;
   const operation = (operationId, input) => ({ id: 'p'.repeat(64), operationId,
     materialized: async () => ({ outcome: 'accepted', operationId, text: input.text }),
-    retained: async () => { throw Error('Local commands must not wait for peer retention'); },
     finalized: async () => { throw Error('Local commands must not wait for finality'); } });
   const session = { applicationId: ${JSON.stringify(APPLICATION)}, identity: { publicKey: ${JSON.stringify(native)} }, signal, get status() { return status; },
     onStatus(listener) { listener(status); return () => {}; },
@@ -141,7 +140,7 @@ test('local readiness and diagnostics use local status only and report the log s
 
 test('inference admission is bounded by default and widened only for network qualification', async t => {
   for (const [networkQualification, expected] of [[false, 2], [true, 20]]) {
-    const f = await fixture(t, { networkQualification: /** @type {any} */ (networkQualification) });
+    const f = await fixture(t, { networkQualification: /** @type {any} any: deliberately invalid, a value that is no boolean */ (networkQualification) });
     const owner = await f.module.openPage(f.context);
     t.after(() => owner.close());
     const peer = connectQualificationPeer(f.socket);

@@ -21,7 +21,23 @@ const STYLE = `.tse-root{font-size:.9rem;line-height:1.45;display:grid;gap:12px}
 .tse-empty{margin:0;color:var(--ds-muted)}`;
 
 /**
- * @param {{ root?: any, session?: any, sqlTopics?: any }} [options]
+ * What a SQL topic answers to `{ query: 'schema' }`, as far as it is shown.
+ * @typedef {{
+ *   schemaVersion?: number, allowUserDdl?: boolean,
+ *   tables?: { name: string, type: string, owner?: string | null, columns?: string[], rls?: Record<string, string> | null }[],
+ * }} SqlSchema
+ */
+
+/**
+ * @param {{
+ *   root?: Element | DocumentFragment | null,
+ *   session?: {
+ *     readView?(): Promise<import('@tendriller/core/application').ApplicationReadView>,
+ *     onChange?(listener: () => void): () => unknown,
+ *   } | null,
+ *   sqlTopics?: readonly string[] | null,
+ * }} [options]
+ * @returns {{ element?: HTMLDivElement, refresh(): Promise<void>, destroy(): void }}
  */
 export function mountSchemaExplorer({ root, session, sqlTopics } = {}) {
   if (!root || !session) return { refresh: async () => {}, destroy() {} };
@@ -35,15 +51,15 @@ export function mountSchemaExplorer({ root, session, sqlTopics } = {}) {
 
   async function refresh() {
     if (destroyed) return;
-    const schemas = new Map();
-    let appTopics = [];
-    const view = await session.readView?.().catch(() => null);
+    /** @type {Map<string, SqlSchema | null>} */ const schemas = new Map();
+    /** @type {string[]} */ let appTopics = [];
+    const view = await session?.readView?.().catch(() => null);
     if (!view) return;
     try {
       appTopics = [...(view.topics ?? [])].sort();
       const candidates = Array.isArray(sqlTopics) && sqlTopics.length ? sqlTopics : appTopics;
       for (const name of candidates) {
-        let schema = null;
+        /** @type {SqlSchema | null} */ let schema = null;
         try { schema = await view.query(name, { query: 'schema', arguments: {} }); } catch { schema = null; }
         if (Array.isArray(schema?.tables)) schemas.set(name, schema);
         else if (Array.isArray(sqlTopics) && sqlTopics.includes(name)) schemas.set(name, null);

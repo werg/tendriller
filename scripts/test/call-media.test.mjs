@@ -6,19 +6,31 @@ import { followCall } from '../../docs/tutorial/shared/media/call-agent.mjs';
 import { adaptiveVideoConstraints, createMediaRoom } from '../../docs/tutorial/shared/media/call-room.mjs';
 import { pageSfuApi } from '../../docs/tutorial/shared/media/sfu-transport.mjs';
 import { presenceNetwork, sessionOf } from './presence-fixture.mjs';
+import { fake } from './helpers/fake.mjs';
+
+/** @typedef {import('../../docs/tutorial/shared/media/call-room.mjs').RoomSession} RoomSession */
+/** @typedef {NonNullable<RoomSession['signals']>} Signals */
+/** @typedef {ReturnType<Signals['subscribe']> extends AsyncIterable<infer F> ? F : never} Frame */
+/** A partial page runtime: a media room only subscribes to its events. */
+const fakeRuntime = () => /** @type {NonNullable<Window['tendril']>} */ (fake({ on: () => () => {} }));
+
+/** For sessions that only listen: following a call writes nothing until asked. */
+const command = async () => assert.fail('no write expected');
 
 /** Device `key` is in call 'main' (its `call` presence section), as a person or, with `handle`, an agent. */
-async function joinCall(net, key, call = {}, /** @type {{ agent?: string }} */ { agent } = {}) {
+async function joinCall(/** @type {ReturnType<typeof presenceNetwork>} */ net, /** @type {string} */ key, call = {}, /** @type {{ agent?: string }} */ { agent } = {}) {
   const presence = net.presence(key);
   if (agent) await presence.set('who', { label: `@${agent}`, kind: 'agent' });
   await presence.set('call', { id: 'main', mode: 'av', ...(agent ? { handle: agent } : {}), ...call });
 }
-const leaveCall = (net, key) => net.presence(key).set('call', null);
+const leaveCall = (/** @type {ReturnType<typeof presenceNetwork>} */ net, /** @type {string} */ key) => net.presence(key).set('call', null);
 
 function makeSignalBus() {
+  /** @type {Set<{ topics?: readonly string[], push(frame: Frame): void }>} */
   const subs = new Set();
   return {
-    createPort(authorId) {
+    /** @returns {Signals} */
+    createPort(/** @type {string} */ authorId) {
       const sessionId = `session-${authorId.slice(0, 4)}-${Math.random()}`;
       let sequence = 0;
       return {
@@ -28,13 +40,15 @@ function makeSignalBus() {
             if (!sub.topics || sub.topics.includes(topic)) sub.push(frame);
           }
         },
-        subscribe(/** @type {{ topics?: string[], signal?: AbortSignal }} */ { topics, signal } = {}) {
+        subscribe({ topics, signal } = {}) {
+          /** @type {Frame[]} */
           const queue = [];
+          /** @type {(() => void) | null} */
           let wake = null;
           let closed = false;
           const entry = {
             topics,
-            push(item) { if (!closed) { queue.push(item); wake?.(); wake = null; } },
+            push(/** @type {Frame} */ item) { if (!closed) { queue.push(item); wake?.(); wake = null; } },
           };
           subs.add(entry);
           const stop = () => { closed = true; subs.delete(entry); wake?.(); wake = null; };
@@ -43,9 +57,9 @@ function makeSignalBus() {
             async *[Symbol.asyncIterator]() {
               try {
                 while (true) {
-                  if (queue.length > 0) { yield queue.shift(); continue; }
+                  if (queue.length > 0) { yield /** @type {Frame} */ (queue.shift()); continue; }
                   if (closed || signal?.aborted) return;
-                  await new Promise(resolve => { wake = resolve; });
+                  await new Promise(resolve => { wake = () => resolve(undefined); });
                 }
               } finally { stop(); }
             },
@@ -72,7 +86,7 @@ test('call-domain merges durable and live utterances deterministically and dedup
     ['u2', true],
     ['u3', false],
   ]);
-  assert.equal(/** @type {any} */ (callCommands).callProfileSet, undefined, 'speakers are named by page members, not a call profile');
+  assert.equal(Reflect.get(callCommands, 'callProfileSet'), undefined, 'speakers are named by page members, not a call profile');
   assert.equal(callCommands.callTranscriptAppend.command, 'callTranscriptAppend');
   assert.equal(callCommands.callNoteAdd.topic, 'call');
   assert.equal(callQueries.callTranscript.query, 'callTranscript');
@@ -107,7 +121,8 @@ test('native-audio encodes WAV, resamples 48k->16k, decodes RTP to VAD utterance
   };
   for (let i = 0; i < 12; i++) emit(voicedBytes); // 240 ms voiced
   for (let i = 0; i < 12; i++) emit(silentBytes); // 240 ms silence -> closes turn
-  const turn = /** @type {any} */ ((await iter.next()).value);
+  const { value: turn } = await iter.next();
+  assert.ok(turn);
   assert.ok(turn.pcm.length > 1600);
   assert.equal(new TextDecoder().decode(turn.wav.subarray(0, 4)), 'RIFF');
   receiver.close();
@@ -133,6 +148,7 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   const stop = new AbortController();
 
   const agentSession = {
+    command,
     identity: { publicKey: agentKey },
     signal: stop.signal,
     status: { connectedPeers: 1 },
@@ -151,6 +167,7 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
     // Each link is to the participant's session in the call
     async connect(peerId, session) { assert.equal(session, sessionOf(peerId)); connects.push(peerId); },
     release(peerId, session) { assert.equal(session, sessionOf(peerId)); releases.push(peerId); },
+    peers: () => [],
     onPeer(fn) { peerListeners.add(fn); return () => { unsubscribed++; peerListeners.delete(fn); }; },
   };
   const alicePort = bus.createPort(aliceKey);
@@ -165,7 +182,7 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   const call = followCall(agentSession, {
     handle: 'scribe',
     mode: 'audio',
-    rtc,
+    rtc: /** @type {import('@tendriller/core/log-peers').NativePeerHandles} */ (fake(rtc)), // partial: the links a call opens
     roster,
     decodeOpus: payload => new Int16Array(payload.buffer, payload.byteOffset, payload.byteLength / 2),
     onUtterance: u => utterances.push(u),
@@ -239,7 +256,7 @@ test('followCall in transcript mode asks for no links and needs no direct peers'
   const bus = makeSignalBus(), net = presenceNetwork();
   const stop = new AbortController();
   const agentKey = '3'.repeat(3904), aliceKey = '1'.repeat(3904);
-  const call = followCall({ identity: { publicKey: agentKey }, signal: stop.signal, signals: bus.createPort(agentKey), presence: net.presence(agentKey) }, { handle: 'scribe' });
+  const call = followCall({ command, identity: { publicKey: agentKey }, signal: stop.signal, signals: bus.createPort(agentKey), presence: net.presence(agentKey) }, { handle: 'scribe' });
   await joinCall(net, aliceKey);
   await new Promise(r => setTimeout(r, 20));
   assert.deepEqual(call.participants().map(p => p.peerId), [aliceKey]);
@@ -272,13 +289,14 @@ test('createMediaRoom gates agent audio on explicit approval and fans out custom
       open(label, opts) {
         const ch = { label, opts, readyState: 'open', sent: [], send(d) { this.sent.push(d); }, messages: async function* () {}, close() {} };
         openedStreams.push(ch);
-        return ch;
+        return /** @type {import('@chronolog/peer-session/webrtc').PeerDataStream} */ (fake(ch)); // partial stream
       },
       onStream: () => () => {},
     },
   };
 
   const transport = {
+    kind: /** @type {const} */ ('direct'),
     peers: () => [agentPeer],
     getPeer: id => (id === agentKey ? agentPeer : undefined),
     onPeer: fn => { fn({ type: 'connected', peer: agentPeer }); return () => {}; },
@@ -302,7 +320,7 @@ test('createMediaRoom gates agent audio on explicit approval and fans out custom
   try {
     const audioRequests = [];
     const room = createMediaRoom({
-      runtime: { on: () => () => {} },
+      runtime: fakeRuntime(),
       session,
       direct: transport,
       transcription: 'off',
@@ -369,6 +387,7 @@ test('createMediaRoom: own presence never becomes a remote tile, Leave leaves th
   const peerListeners = new Set();
   let current = new Map();
   const transport = {
+    kind: /** @type {const} */ ('direct'),
     peers: () => [...current.values()],
     getPeer: id => current.get(id),
     onPeer(fn) { peerListeners.add(fn); for (const peer of current.values()) fn({ type: 'connected', peer }); return () => peerListeners.delete(fn); },
@@ -378,9 +397,9 @@ test('createMediaRoom: own presence never becomes a remote tile, Leave leaves th
   const audio = fakeTrack('audio'), video = fakeTrack('video');
   const localStream = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [video], getTracks: () => [audio, video] };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return localStream; } } } });
-  globalThis.MediaStream = /** @type {any} */ (class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } getVideoTracks() { return this.tracks.filter(t => t.kind === 'video'); } getAudioTracks() { return this.tracks.filter(t => t.kind === 'audio'); } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
+  globalThis.MediaStream = fake(class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } getVideoTracks() { return this.tracks.filter(t => t.kind === 'video'); } getAudioTracks() { return this.tracks.filter(t => t.kind === 'audio'); } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
   try {
-    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me), members: () => [{ principalHex: bob, displayName: 'Bob' }] },
+    const room = createMediaRoom({ runtime: fakeRuntime(), session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me), members: () => [{ principalHex: bob, displayName: 'Bob' }] },
       direct: transport, transcription: 'off', allowSyntheticGesture: true });
     await room.join({ isTrusted: true });
     await joinCall(net, bob);
@@ -461,7 +480,7 @@ test('createMediaRoom names speakers by the page members, and a member without a
   const local = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return local; } } } });
   try {
-    const room = createMediaRoom({ runtime: { on: () => () => {} }, session, direct: { peers: () => [], getPeer: () => undefined, onPeer: () => () => {} },
+    const room = createMediaRoom({ runtime: fakeRuntime(), session, direct: { kind: 'direct', peers: () => [], getPeer: () => undefined, onPeer: () => () => {} },
       transcription: 'off', allowSyntheticGesture: true });
     await new Promise(r => setTimeout(r, 10));
     assert.equal(room.snapshot().displayName, 'Avery', 'the lobby shows the name this member chose');
@@ -500,6 +519,21 @@ test('createMediaRoom names speakers by the page members, and a member without a
   }
 });
 
+test('an agent that joins late hears the utterances the page saved', async () => {
+  const agentKey = '3'.repeat(3904), alice = '1'.repeat(3904);
+  const stop = new AbortController(), net = presenceNetwork();
+  const heard = [];
+  const call = followCall({
+    command,
+    identity: { publicKey: agentKey }, signal: stop.signal, signals: makeSignalBus().createPort(agentKey), presence: net.presence(agentKey),
+    query: async () => ({ revision: 7, value: { notes: [], utterances: [{ utteranceId: 'u1', author: alice, text: 'We ship on Friday', startedAtMs: 1 }] } }),
+  }, { handle: 'scribe', onUtterance: u => heard.push(u) });
+  try {
+    await new Promise(r => setTimeout(r, 10));
+    assert.deepEqual(heard.map(u => [u.text, u.persisted, u.isFinal]), [['We ship on Friday', true, true]]);
+  } finally { stop.abort(); await call.close?.(); }
+});
+
 test('the meeting record (facets/notes.mjs) names authors by the page members', async () => {
   // Resolve `@tendriller/kit/*` to the shared sources when the kit is not linked (no `npm run build`).
   const { register } = await import('node:module');
@@ -513,7 +547,7 @@ export async function resolve(specifier, context, next) {
   const node = tag => ({ tag, children: [], textContent: '', append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; } });
   const text = item => (typeof item === 'string' ? item : `${item.textContent ?? ''}${item.children.map(text).join('')}`);
   const origDocument = globalThis.document;
-  globalThis.document = /** @type {any} */ ({ createElement: node });
+  globalThis.document = fake({ createElement: node });
   const avery = '1'.repeat(3904), bob = '2'.repeat(3904);
   try {
     const root = node('root');
@@ -521,10 +555,10 @@ export async function resolve(specifier, context, next) {
       signal: new AbortController().signal,
       app: { callId: 'main', session: {
         async query() {
-          return {
+          return { revision: 1, value: {
             notes: [{ id: 'n1', author: avery, kind: 'decision', text: 'Ship it', atMs: 1 }, { id: 'n2', author: bob, kind: 'action', text: 'Write docs', atMs: 2 }],
             utterances: [{ utteranceId: 'u1', author: bob, text: 'I will write them', startedAtMs: 3 }],
-          };
+          } };
         },
         members: () => [{ principalHex: avery, displayName: 'Avery' }, { principalHex: bob }],
       } },
@@ -550,9 +584,9 @@ test('createMediaRoom holds a direct link to each participant while joined, retr
   const localStream = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return localStream; } } } });
   try {
-    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me) },
+    const room = createMediaRoom({ runtime: fakeRuntime(), session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me) },
       // Every attempt fails here, even with TURN
-      direct: { peers: () => [], getPeer: () => undefined, onPeer: () => () => {}, release: peerId => releases.push(peerId),
+      direct: { kind: 'direct', peers: () => [], getPeer: () => undefined, onPeer: () => () => {}, release: peerId => releases.push(peerId),
         connect: async peerId => { connects.push(peerId); throw Object.assign(Error('timed out'), { code: 'LOG_RTC_TIMEOUT' }); } },
       transcription: 'off', allowSyntheticGesture: true, agentAudio: 'ask' });
     // Before joining, nobody is asked
@@ -586,15 +620,15 @@ test('createMediaRoom: a renegotiation Chronolog gave up on is counted, and a re
   const alice = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
-  globalThis.MediaStream = /** @type {any} */ (class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
+  globalThis.MediaStream = fake(class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
   try {
     const peer = fakePeer(bob, 'a-link'); peer.media.owner = peer;
     const failed = new Set();
     // Chronolog's PeerMediaController reports a stalled renegotiation (rolled back to stable).
     peer.media.onNegotiationFailed = fn => { failed.add(fn); return () => failed.delete(fn); };
     const fail = failures => { for (const fn of failed) fn({ reason: 'stalled', signalingState: 'have-local-offer', failures }); };
-    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: alice }, signal: stop.signal, signals: bus.createPort(alice), presence: net.presence(alice) },
-      direct: { peers: () => [peer], getPeer: id => (id === bob ? peer : undefined), onPeer: fn => { fn({ type: 'connected', peer }); return () => {}; } },
+    const room = createMediaRoom({ runtime: fakeRuntime(), session: { identity: { publicKey: alice }, signal: stop.signal, signals: bus.createPort(alice), presence: net.presence(alice) },
+      direct: { kind: 'direct', peers: () => [peer], getPeer: id => (id === bob ? peer : undefined), onPeer: fn => { fn({ type: 'connected', peer }); return () => {}; } },
       transcription: 'off', allowSyntheticGesture: true });
     const audio = fakeTrack('audio');
     const local = { id: 'a-local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
@@ -629,7 +663,7 @@ test('createMediaRoom asks a participant whose camera is on but whose video neve
   const me = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
-  globalThis.MediaStream = /** @type {any} */ (class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
+  globalThis.MediaStream = fake(class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
   const requests = [];
   void (async () => { for await (const frame of bus.createPort(bob).subscribe({ topics: [callSignalTopics.mediaResend], signal: stop.signal })) requests.push(frame); })();
   try {
@@ -637,8 +671,8 @@ test('createMediaRoom asks a participant whose camera is on but whose video neve
     const audio = fakeTrack('audio');
     const local = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return local; } } } });
-    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me) },
-      direct: { peers: () => [peer], getPeer: id => (id === bob ? peer : undefined), onPeer: fn => { fn({ type: 'connected', peer }); return () => {}; } },
+    const room = createMediaRoom({ runtime: fakeRuntime(), session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me) },
+      direct: { kind: 'direct', peers: () => [peer], getPeer: id => (id === bob ? peer : undefined), onPeer: fn => { fn({ type: 'connected', peer }); return () => {}; } },
       transcription: 'off', allowSyntheticGesture: true, resendAfterMs: 30 });
     await room.join({ isTrusted: true }, { video: false });
     // Bob's presence says his camera is on, but only his audio ever plays here.
@@ -659,14 +693,14 @@ test('createMediaRoom: a received track that never starts asks the sender to sen
   const alice = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
-  globalThis.MediaStream = /** @type {any} */ (class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
+  globalThis.MediaStream = fake(class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } });
   const rooms = [];
   try {
     const make = (me, other) => {
       const audio = fakeTrack('audio'), video = fakeTrack('video');
       const peer = fakePeer(other, `${me[0]}-link`); peer.media.owner = peer;
-      const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me) },
-        direct: { peers: () => [peer], getPeer: id => (id === other ? peer : undefined), onPeer: fn => { fn({ type: 'connected', peer }); return () => {}; } },
+      const room = createMediaRoom({ runtime: fakeRuntime(), session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me) },
+        direct: { kind: 'direct', peers: () => [peer], getPeer: id => (id === other ? peer : undefined), onPeer: fn => { fn({ type: 'connected', peer }); return () => {}; } },
         transcription: 'off', allowSyntheticGesture: true, resendAfterMs: 30 });
       rooms.push(room);
       return { room, peer, local: { id: `${me[0]}-local`, getAudioTracks: () => [audio], getVideoTracks: () => [video], getTracks: () => [audio, video] } };
@@ -749,13 +783,13 @@ function sfuCall({ sfuAvailable, failDirect = false, video = true }) {
     return { id: 'local', getAudioTracks: () => [mic], getVideoTracks: () => tracks.filter(t => t.kind === 'video'), getTracks: () => tracks };
   } } } });
   const room = createMediaRoom({
-    runtime: { on: () => () => {} },
+    runtime: fakeRuntime(),
     session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), presence: net.presence(me) },
-    direct: { peers: () => [], getPeer: () => undefined, onPeer: () => () => {}, release() {},
+    direct: { kind: 'direct', peers: () => [], getPeer: () => undefined, onPeer: () => () => {}, release() {},
       connect: async peerId => { connects.push(peerId); if (failDirect) throw Object.assign(Error('no route'), { code: 'LOG_RTC_TIMEOUT' }); } },
     createSfu: options => {
       const sfu = { options, followed: [], disposed: false, started: false,
-        kind: 'sfu', peers: () => [], getPeer: () => undefined, onPeer: () => () => {},
+        kind: /** @type {const} */ ('sfu'), peers: () => [], getPeer: () => undefined, onPeer: () => () => false,
         announcement: () => ({ session: 'sfu-session', tracks: [] }),
         async start() { this.started = true; options.onAnnounce?.(); },
         follow(list) { this.followed = list.map(info => info.peerId); },
@@ -904,14 +938,14 @@ test('the SFU control plane lives under the page base the runtime states, not th
   // Regression: the base was read from `tendril.base`, which the runtime never had, so every call
   // went to './_tendril/...' of whatever URL the page was open at
   const seen = [];
-  /** @type {any} */
+  
   const doFetch = async (url, init) => { seen.push({ url, method: init.method }); return { ok: true, status: 200, json: async () => ({ sessionId: 's1' }) }; };
   const origWindow = globalThis.window, origLocation = globalThis.location;
-  globalThis.window = /** @type {any} */ ({ tendril: { identity: { base: 'https://page.example/p/commons/' } } });
+  globalThis.window = fake({ tendril: { identity: { base: 'https://page.example/p/commons/' } } });
   Object.defineProperty(globalThis, 'location', { configurable: true, value: { href: 'https://page.example/p/commons/deeper/route' } });
   try {
-    assert.deepEqual(await pageSfuApi(undefined, doFetch)('join', { body: { callId: 'main' } }), { sessionId: 's1' });
-    assert.deepEqual(await pageSfuApi('https://other.example/p/x/', doFetch)('heartbeat'), { sessionId: 's1' });
+    assert.deepEqual(await pageSfuApi(undefined, fake(doFetch))('join', { body: { callId: 'main' } }), { sessionId: 's1' });
+    assert.deepEqual(await pageSfuApi('https://other.example/p/x/', fake(doFetch))('heartbeat'), { sessionId: 's1' });
     assert.deepEqual(seen, [
       { url: 'https://page.example/p/commons/_tendril/peers/sfu/join', method: 'POST' },
       { url: 'https://other.example/p/x/_tendril/peers/sfu/heartbeat', method: 'POST' },

@@ -1,8 +1,11 @@
 import test from 'node:test';
+import { fake } from '../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.mjs';
 import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from '../resources.mjs';
+
+/** The handlers the code under test sets on these fakes. @typedef {{ onmessage?: (event: { data: unknown }) => void, onstop?: () => void, ondataavailable?: (event: { data: Blob }) => void }} Handlers */
 
 const built = await build({
   stdin: {
@@ -33,7 +36,7 @@ const VERIFIED_RESOURCES_JSON = {
   },
 };
 
-function makeVoiceEnv(/** @type {any} */ { worklet = true, workletError = false, transcribeReply } = {}) {
+function makeVoiceEnv(/** @type {{ worklet?: boolean, workletError?: boolean, transcribeReply?: (message: unknown, worker: unknown) => string }} */ { worklet = true, workletError = false, transcribeReply } = {}) {
   const workers = [];
   const recordings = [];
   const tracks = [];
@@ -48,10 +51,10 @@ function makeVoiceEnv(/** @type {any} */ { worklet = true, workletError = false,
     postMessage(message) {
       this.messages.push(message);
       if (message.action === 'init') {
-        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, ok: true } }));
+        queueMicrotask(() => /** @type {Handlers} */ (this).onmessage?.({ data: { id: message.id, ok: true } }));
       } else if (message.action === 'transcribe') {
         const reply = transcribeReply ? transcribeReply(message, this) : 'hello from cactus';
-        queueMicrotask(() => /** @type {any} */ (this).onmessage?.({ data: { id: message.id, text: reply } }));
+        queueMicrotask(() => /** @type {Handlers} */ (this).onmessage?.({ data: { id: message.id, text: reply } }));
       }
     }
     terminate() { this.terminated = true; }
@@ -65,8 +68,8 @@ function makeVoiceEnv(/** @type {any} */ { worklet = true, workletError = false,
     stop() {
       this.state = 'inactive';
       queueMicrotask(() => {
-        /** @type {any} */ (this).ondataavailable?.({ data: new Blob(['fallback-audio']) });
-        /** @type {any} */ (this).onstop?.();
+        /** @type {Handlers} */ (this).ondataavailable?.({ data: new Blob(['fallback-audio']) });
+        /** @type {Handlers} */ (this).onstop?.();
       });
     }
   }
@@ -139,7 +142,7 @@ function makeVoiceEnv(/** @type {any} */ { worklet = true, workletError = false,
     win.AudioWorkletNode = AudioWorkletNode;
   }
 
-  const context = /** @type {any} */ ({
+  const context = ({
     Worker,
     MediaRecorder,
     OfflineAudioContext,
@@ -178,18 +181,16 @@ function makeVoiceEnv(/** @type {any} */ { worklet = true, workletError = false,
     },
   });
   runInNewContext(built.outputFiles[0].text, context);
+  const loaded = /** @type {typeof context & { VoiceDictation: typeof import('../src/voice/shared-worker.ts') & typeof import('../src/voice/capture.ts') & typeof import('../src/voice/dictation.ts') }} */ (context); // the bundle sets it
 
   const runtime = {
     identity: { page: 'demo', base: 'https://example.test/s/demo/' },
     assetUrl: path => `https://example.test/_tendril/runtime/r1/${path}`,
     on: () => () => {},
-    sensors: {
-      register: () => ({ update() {}, release() {} }),
-    },
   };
 
   return {
-    api: context.VoiceDictation,
+    api: loaded.VoiceDictation,
     runtime,
     workers,
     recordings,
@@ -219,6 +220,7 @@ test('resampleTo16kMono and decodeAudioToPcm16k downmix stereo 48kHz to clamped 
 test('getSharedSpeechWorker shares one Worker across callers and deduplicates initialization', async () => {
   const env = makeVoiceEnv();
   const speech = {
+    model: 'test-model',
     engine: { script: 'e.js', script_sha256: 'b'.repeat(64), script_size: 5, wasm: 'e.wasm', wasm_sha256: 'c'.repeat(64), wasm_size: 6 },
     url: 'model.bin',
     sha256: 'a'.repeat(64),
@@ -246,6 +248,7 @@ test('SpeechCapture uses direct AudioWorklet 16kHz PCM without MediaRecorder/dec
   const transcripts = [];
   const levels = [];
   const speech = {
+    model: 'test-model',
     engine: { script: 'e.js', script_sha256: 'b'.repeat(64), script_size: 5, wasm: 'e.wasm', wasm_sha256: 'c'.repeat(64), wasm_size: 6 },
     url: 'model.bin',
     sha256: 'a'.repeat(64),
@@ -314,12 +317,12 @@ test('SpeechCapture uses direct AudioWorklet 16kHz PCM without MediaRecorder/dec
 
 test('transcribeAudio chunks >28s recordings automatically without touching the microphone', async () => {
   let chunkIndex = 0;
-  const env = makeVoiceEnv(/** @type {any} */ ({
+  const env = makeVoiceEnv(({
     transcribeReply: () => `part-${++chunkIndex}`,
   }));
   // 35 seconds at 16 kHz -> 2 chunks (28s + 7s)
   const longPcm = new Float32Array(16_000 * 35).fill(0.1);
-  const result = await env.api.transcribeAudio(env.runtime, longPcm, { language: 'en-US' });
+  const result = await env.api.transcribeAudio(fake(env.runtime), longPcm, { language: 'en-US' });
   assert.equal(env.micPrompts, 0, 'transcribeAudio never prompts for microphone');
   assert.equal(result.text, 'part-1 part-2');
   assert.equal(result.language, 'en');
@@ -327,7 +330,7 @@ test('transcribeAudio chunks >28s recordings automatically without touching the 
 });
 
 test('bindDictation wires button state, appends/replaces into a textarea, and dispatches input events', async () => {
-  const env = makeVoiceEnv(/** @type {any} */ ({
+  const env = makeVoiceEnv(({
     worklet: true,
     transcribeReply: () => 'water the tomatoes',
   }));
@@ -347,7 +350,8 @@ test('bindDictation wires button state, appends/replaces into a textarea, and di
     setAttribute(k, v) { attrs.set(k, v); },
   });
 
-  const dictation = env.api.bindDictation(env.runtime, textarea, { button, mode: 'append' });
+  const dictation = env.api.bindDictation(fake(env.runtime), /** @type {HTMLTextAreaElement} */ (fake(textarea)),
+    { button: /** @type {HTMLButtonElement} */ (fake(button)), mode: 'append' });
   assert.equal(button.dataset.state, 'idle');
   assert.equal(attrs.get('aria-pressed'), 'false');
 

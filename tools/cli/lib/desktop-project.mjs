@@ -7,35 +7,40 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
 
+/** @typedef {import('./args.mjs').Flags} Flags */
+/** A saved Desktop: a page's URL, a local project, or a workspace's page. @typedef {{ url?: string, project?: string, workspace?: string, page?: string }} DesktopTarget */
+/** `contexts.json`. @typedef {{ current?: string | null, targets: Record<string, DesktopTarget> }} Contexts */
+
 export function desktopHome() {
   return resolve(process.env.TENDRIL_DESKTOP_HOME || join(homedir(),'.local','share','tendriller','desktop'));
 }
-function nameOf(name) {
+function nameOf(/** @type {string | undefined} */ name) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/u.test(name ?? '')) throw Error('Expected a Desktop name using letters, numbers, - or _.');
-  return name;
+  return /** @type {string} an absent one does not match */ (name);
 }
-async function read(path) {
+/** A JSON file, or undefined without one. @returns {Promise<unknown>} */
+async function read(/** @type {string} */ path) {
   try { return JSON.parse(await readFile(path,'utf8')); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error; }
 }
-async function save(path,data) {
+async function save(/** @type {string} */ path, /** @type {unknown} */ data) {
   await mkdir(dirname(path),{recursive:true,mode:0o700});
   const tmp = path+'.'+crypto.randomUUID();
   await writeFile(tmp,JSON.stringify(data)+'\n',{flag:'wx',mode:0o600});
   await rename(tmp,path);
 }
 const contextFile = () => join(desktopHome(),'contexts.json');
-const projectDir = name => join(desktopHome(),'projects',nameOf(name));
+const projectDir = (/** @type {string | undefined} */ name) => join(desktopHome(),'projects',nameOf(name));
 
-export function desktopUrl(value) {
+export function desktopUrl(/** @type {string} */ value) {
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
     throw Error('Use an HTTPS Desktop page without credentials, query or fragment.');
   return url.href;
 }
-export async function contextCommand(/** @type {string[]} */ [action='list',name],flags) {
+export async function contextCommand(/** @type {string[]} */ [action='list',name], /** @type {Flags} */ flags) {
   const file = contextFile();
-  const config = await read(file) ?? {current:null, targets:{}};
+  const config = /** @type {Contexts} */ (await read(file) ?? {current:null, targets:{}});
   const targets = new Map(Object.entries(config.targets));
   if (action === 'list') return {current:config.current, contexts:Array.from(targets,([name,t])=>({
     name, ...(t.url ? {origin:new URL(t.url).origin} : t),
@@ -45,8 +50,8 @@ export async function contextCommand(/** @type {string[]} */ [action='list',name
     if (targets.has(name) && !flags.force) throw Error('Context already exists. Pass --force to replace it.');
     if ([flags.url,flags.workspace,flags.project].filter(Boolean).length !== 1 ||
         (flags.page && !flags.workspace)) throw Error('Supply --url, --project or --workspace with optional --page.');
-    targets.set(name,flags.url ? {url:desktopUrl(flags.url)} : flags.project
-      ? {project:nameOf(flags.project)} : {workspace:resolve(flags.workspace),page:flags.page});
+    targets.set(/** @type {string} checked by nameOf */ (name),flags.url ? {url:desktopUrl(flags.url)} : flags.project
+      ? {project:nameOf(flags.project)} : {workspace:resolve(/** @type {string} exactly one of the three was given */ (flags.workspace)),page:flags.page});
     if (flags.use) config.current = name;
   } else if (action === 'clear') config.current=null;
   else if (!targets.has(name)) throw Error('Unknown Desktop context. Run tendril context list.');
@@ -60,7 +65,7 @@ export async function contextCommand(/** @type {string[]} */ [action='list',name
 }
 
 export async function listDesktopContexts() {
-  const config = await read(contextFile()) ?? { current: null, targets: {} };
+  const config = /** @type {Contexts} */ (await read(contextFile()) ?? { current: null, targets: {} });
   return {
     current: config.current ?? null,
     targets: Object.entries(config.targets ?? {}).map(([name, target]) => ({ name, ...target })),
@@ -68,7 +73,7 @@ export async function listDesktopContexts() {
 }
 
 /** Resolve either a direct HTTPS room URL or a saved URL-backed Desktop context name, or null. */
-export async function resolvePublicUrlTarget(ref) {
+export async function resolvePublicUrlTarget(/** @type {unknown} */ ref) {
   if (typeof ref !== 'string') return null;
   const trimmed = ref.trim();
   if (!trimmed) return null;
@@ -76,7 +81,7 @@ export async function resolvePublicUrlTarget(ref) {
     const url = desktopUrl(trimmed);
     return { key: url, name: new URL(url).hostname.split('.')[0] || url, url };
   }
-  const config = await read(contextFile());
+  const config = /** @type {Partial<Contexts> | undefined} */ (await read(contextFile()));
   if (config?.targets && Object.hasOwn(config.targets, trimmed) && typeof config.targets[trimmed]?.url === 'string') {
     const url = desktopUrl(config.targets[trimmed].url);
     return { key: trimmed, name: trimmed, url };
@@ -84,12 +89,12 @@ export async function resolvePublicUrlTarget(ref) {
   return null;
 }
 
-export async function desktopTarget(flags) {
+export async function desktopTarget(/** @type {Flags} */ flags) {
   const explicit = flags.url || flags.page || flags.workspace || flags.project;
   if (flags.context && explicit) throw Error('Choose a context or an explicit Desktop target.');
   if (flags.project && (flags.url || flags.page || flags.workspace)) throw Error('Use --project by itself.');
   if (!explicit) {
-    const config = await read(contextFile());
+    const config = /** @type {Contexts | undefined} */ (await read(contextFile()));
     const name = flags.context ?? process.env.TENDRIL_CONTEXT ?? (process.env.TENDRIL_WORKSPACE ? null : config?.current);
     if (name != null) {
       if (!config || !Object.hasOwn(config.targets,nameOf(name))) throw Error('Unknown Desktop context. Run tendril context list.');
@@ -99,25 +104,26 @@ export async function desktopTarget(flags) {
   if (flags.project) Object.assign(flags,{workspace:join(projectDir(flags.project),'application'),page:'desktop'});
 }
 
-export async function stopRequested(directory,pid) {
+export async function stopRequested(/** @type {string} */ directory, /** @type {number} */ pid) {
   return await read(join(directory,'stop')) === pid;
 }
 
-function alive(pid) {
+function alive(/** @type {unknown} */ value) {
+  const pid = /** @type {number} checked next */ (value);
   if (!Number.isSafeInteger(pid) || pid<=0) return false;
-  try { process.kill(pid,0); return true; } catch (e) { return e.code==='EPERM'; }
+  try { process.kill(pid,0); return true; } catch (e) { return /** @type {NodeJS.ErrnoException} */ (e).code==='EPERM'; }
 }
 
 // Stop requests go to a project-private file. Never signal an arbitrary PID
 // from stale metadata, or stop a standing agent attached to another workspace.
-export async function lifecycle(cmd,name,flags,signal) {
+export async function lifecycle(/** @type {string} */ cmd, /** @type {string | undefined} */ name, /** @type {Flags} */ flags, /** @type {AbortSignal | undefined} */ signal = undefined) {
   const dir=projectDir(name);
-  const path = file => join(dir,file);
+  const path = (/** @type {string} */ file) => join(dir,file);
   await mkdir(dir,{recursive:true,mode:0o700});
   const lock=path('command.lock');
   try { await writeFile(lock,String(process.pid),{flag:'wx',mode:0o600}); }
   catch(e) {
-    if (e.code!=='EEXIST') throw e;
+    if (/** @type {NodeJS.ErrnoException} */ (e).code!=='EEXIST') throw e;
     throw Error('Another lifecycle command holds '+lock+'. Check the owner before removing a stale lock.');
   }
   try {
@@ -129,7 +135,7 @@ export async function lifecycle(cmd,name,flags,signal) {
       }
       return {project:name,running:false,directory:dir};
     }
-    const saved=await read(path('desktop.json'));
+    const saved=/** @type {{ port?: number } | undefined} */ (await read(path('desktop.json')));
     const port=Number(flags.port ?? saved?.port ?? 8798);
     if (!Number.isInteger(port)||port<1||port>65535||saved && port!==saved.port) throw Error('Invalid port or different port from the saved Desktop.');
     const reused=alive(pid);
@@ -154,9 +160,10 @@ export async function lifecycle(cmd,name,flags,signal) {
       } finally { await log.close(); }
     }
     while (alive(pid)) {
-      const ready=await read(path('ready.json'));
+      const ready=/** @type {{ pid?: number, port?: number } | undefined} */ (await read(path('ready.json')));
       if (ready?.pid===pid) {
-        if (ready.port!==port) throw Error('Desktop is already running on port '+ready.port);
+        const {port: held} = /** @type {{ port?: number }} a live pid is a number, so something was read */ (ready);
+        if (held!==port) throw Error('Desktop is already running on port '+held);
         return {project:name,running:true,reused,...ready};
       }
       await sleep(250,undefined,{signal});
@@ -167,10 +174,10 @@ export async function lifecycle(cmd,name,flags,signal) {
 
 // A benchmark writes real commands and files. Only target an explicitly
 // named managed local project, never a URL or the user's default context.
-export async function desktopBench(name,flags,signal) {
+export async function desktopBench(/** @type {string | undefined} */ name, /** @type {Flags} */ flags, /** @type {AbortSignal | undefined} */ signal) {
   const dir=projectDir(name);
   if (flags.workspace) throw Error('Use bench NAME with a managed local project.');
-  const ready=await read(join(dir,'ready.json'));
+  const ready=/** @type {{ pid?: number } | undefined} */ (await read(join(dir,'ready.json')));
   if (!ready || !alive(ready.pid) || ready.pid!==await read(join(dir,'pid')))
     throw Error('Start the test project first with tendril up '+name);
   const script=fileURLToPath(new URL('../../../scripts/bench/desktop-native.mjs',import.meta.url));

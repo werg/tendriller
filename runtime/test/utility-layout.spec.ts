@@ -60,7 +60,6 @@ async function fixture(page: Page) {
       const stored = new Set<string>();
       const backend = {
         identity: { publicKey: self },
-        genesis: { privateLog: true },
         status: { phase: 'ready', keyState: 'ready', canAuthor: true, canAuthorData: true, connectedPeers: 1 },
         onStatus: () => () => {},
         describe: () => ({ commands: ['agentMessage', 'agentReceipt', 'agentReaction', 'agentDecide', 'agentRoom'], queries: ['agentFeed'] }),
@@ -875,7 +874,7 @@ test('voice review remains a draft after admission arrives, and a page notice ga
   }));
   await page.evaluate(() => {
     const w = window as any, listeners = new Set<(status: unknown) => void>();
-    const locked = { phase: 'awaiting-keys', canAuthor: false, canAuthorData: false, keyState: 'pending-unseal', connectedPeers: 1 };
+    const locked = { phase: 'ready', awaitingKeys: true, canAuthor: true, canAuthorData: true, keyState: 'missing-keys', connectedPeers: 1 };
     const backend = {
       status: locked,
       onStatus(fn: (status: unknown) => void) { listeners.add(fn); return () => listeners.delete(fn); },
@@ -887,7 +886,7 @@ test('voice review remains a draft after admission arrives, and a page notice ga
     };
     w.voiceSends = 0;
     w.setLocked = (isLocked: boolean) => {
-      backend.status = isLocked ? locked : { ...locked, phase: 'ready', canAuthor: true, canAuthorData: true, keyState: 'ready' };
+      backend.status = isLocked ? locked : { ...locked, awaitingKeys: false, keyState: 'ready' };
       for (const fn of listeners) fn(backend.status);
     };
     w.api.assetUrl = () => 'https://layout.test/voice-review-race.mjs';
@@ -1274,7 +1273,6 @@ test('Standard Page chat attaches, previews, removes, and sends images via Chron
         status: { canAuthor: true, phase: 'ready', connectedPeers: 0 },
         onStatus() { return () => {}; },
         identity: { publicKey: 'aa'.repeat(32) },
-        genesis: { privateLog: true },
         describe: () => ({ commands: ['agentMessage'], queries: ['agentFeed'] }),
         content: {
           async put(bytes: Uint8Array, opts: any) {

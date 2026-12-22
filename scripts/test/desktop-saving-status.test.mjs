@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SLOW_CONFIRM_MS, deliveryProblem, slowConfirmation } from '../../docs/tutorial/templates/desktop/saving-status.mjs';
+import { fake } from './helpers/fake.mjs';
 
 function fakeTimers() {
   let now = 0, next = 1;
@@ -19,7 +20,7 @@ function fakeTimers() {
 test('a window shows nothing while the shared log confirms quickly, and "Saving…" only once it is slow', () => {
   const clock = fakeTimers();
   const changes = [];
-  const saving = slowConfirmation(shown => changes.push(shown), /** @type {any} */ (clock));
+  const saving = slowConfirmation(shown => changes.push(shown), (fake(clock)));
 
   // Confirmed within the delay: nothing ever shows
   saving.update(true);

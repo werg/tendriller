@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { vfsGuardedApp } from '../../docs/tutorial/templates/desktop/vfs-guarded-app.mjs';
+import { fake } from './helpers/fake.mjs';
 
 // An app whose methods read private fields, as Chronolog's LogApplication does (`sync()` reads `#syncing`)
 class App {
@@ -19,7 +20,7 @@ class App {
 
 test('the prewarm app reaches the real app: methods and getters that read private fields work through it', async () => {
   const app = new App();
-  const /** @type {any} */ guarded = vfsGuardedApp(app, 'desktop');
+  const guarded = vfsGuardedApp(app, 'desktop');
   assert.equal(await guarded.sync(), 'synced', 'a method reading a private field throws through the wrapper');
   assert.equal(guarded.head, 'op-7');
   assert.equal(typeof guarded.readView, 'function');
@@ -27,7 +28,7 @@ test('the prewarm app reaches the real app: methods and getters that read privat
 
 test('a Desktop write without assumes assumes vfs as it stands; others pass through unchanged', async () => {
   const app = new App();
-  const guarded = vfsGuardedApp(app, 'desktop');
+  const guarded = vfsGuardedApp(/** @type {typeof fake<Parameters<typeof vfsGuardedApp>[0]>} */ (fake)(app), 'desktop');
   await guarded.submit({ domain: 'desktop', op: 'spawn' });
   assert.deepEqual(app.submitted.at(-1), { domain: 'desktop', op: 'spawn', assumes: [{ topic: 'vfs', lastOpId: 'op-7' }] });
   assert.equal(app.released, 1, 'the view read for the guard is released');

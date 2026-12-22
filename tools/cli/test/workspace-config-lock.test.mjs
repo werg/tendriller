@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { openWorkspace, withWorkspaceConfigLock, workspacePaths } from '../lib/workspace.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const run = promisify(execFile);
 const workspaceModule = fileURLToPath(new URL('../lib/workspace.mjs', import.meta.url));
@@ -79,11 +80,21 @@ test('a profile update keeps pages another handle registered after this one open
   await b.registerPage('later', pageRecord(pageId(7), 'later'));
   const { updateWorkspaceProfile } = await import('../lib/workspace.mjs');
   // The host round is faked: only the local write path is under test.
-  a.client = async () => ({ updateProfile: async body => ({ ...body }) });
-  a.credential = async () => ({ service: 'https://tendril.example', agent: { id: 'ag_lock' }, token: 'ta_' + 'a'.repeat(32) });
+  a.client = async () => fake({ updateProfile: async body => ({ ...body }) });
+  a.credential = async () => fake({ service: 'https://tendril.example', agent: { id: 'ag_lock' }, token: 'ta_' + 'a'.repeat(32) });
   await mkdir(join(root, '.tendriller', 'agent'), { recursive: true });
   await updateWorkspaceProfile(a, { handle: 'renamed-lock' });
   const saved = JSON.parse(await readFile(join(root, 'tendriller.json'), 'utf8'));
   assert.equal(saved.agent.handle, 'renamed-lock');
   assert.deepEqual(Object.keys(saved.pages), ['later'], 'the page registered by the other handle is not overwritten');
+});
+
+test('a page the host lists without its details is refused, and registers once they arrive', async t => {
+  const root = await emptyWorkspace(t);
+  const workspace = await openWorkspace({ root });
+  const id = pageId(9);
+  await assert.rejects(workspace.registerPage('bare', { ...pageRecord(id, 'bare'), application: null, page_url: null }), { code: 'page_unavailable' });
+  assert.deepEqual(await registered(root), []);
+  await workspace.registerPage('bare', pageRecord(id, 'bare'));
+  assert.deepEqual(await registered(root), ['bare']);
 });

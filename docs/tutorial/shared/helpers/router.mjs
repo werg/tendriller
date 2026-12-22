@@ -10,7 +10,17 @@
 
 const BRANCH_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
 
-/** Normalize a route path to a leading-slash clean path like `/overview` or `/plans/auth-rfc`. */
+/**
+ * A parsed location hash. `reserved` marks a hash that is not a route (an invite).
+ * @typedef {{ branch: string | null, path: string, segments: string[], query: Record<string, string>, reserved: 'invite' | null }} Route
+ */
+/** The page runtime, as far as routing reads it. @typedef {{ readonly privateApp?: { readonly branch?: string, readonly available?: readonly { readonly branch: string }[] }, readonly identity?: { readonly base?: string } }} RouterRuntime */
+/** @typedef {Record<string, unknown> | null} RouteQuery */
+
+/**
+ * Normalize a route path to a leading-slash clean path like `/overview` or `/plans/auth-rfc`.
+ * @param {unknown} input
+ */
 export function normalizeRoutePath(input, fallback = '/overview') {
   const raw = String(input ?? '').trim();
   if (!raw || raw === '/' || raw === '#') return fallback;
@@ -23,6 +33,7 @@ export function normalizeRoutePath(input, fallback = '/overview') {
 /**
  * Parse a location hash into `{ branch, path, segments, query, reserved }`.
  * Leaves `#invite=…` untouched (`reserved: 'invite'`).
+ * @returns {Route}
  */
 export function parseRouteHash(hash = typeof location !== 'undefined' ? location.hash : '', { defaultPath = '/overview' } = {}) {
   const raw = String(hash ?? '').replace(/^#/, '');
@@ -43,6 +54,7 @@ export function parseRouteHash(hash = typeof location !== 'undefined' ? location
   const rawPath = qIndex >= 0 ? rest.slice(0, qIndex) : rest;
   const rawQuery = qIndex >= 0 ? rest.slice(qIndex + 1) : '';
   const path = normalizeRoutePath(rawPath, defaultPath);
+  /** @type {Record<string, string>} */
   const query = {};
   if (rawQuery) {
     for (const [k, v] of new URLSearchParams(rawQuery)) query[k] = v;
@@ -53,11 +65,15 @@ export function parseRouteHash(hash = typeof location !== 'undefined' ? location
   return { branch, path, segments, query, reserved: null };
 }
 
-/** Build a branch-preserving hash string (`#/<path>` or `#~<branch>/<path>`). */
+/**
+ * Build a branch-preserving hash string (`#/<path>` or `#~<branch>/<path>`).
+ * @param {unknown} path
+ * @param {{ branch?: string | null, query?: Record<string, unknown> | null, defaultPath?: string }} [options]
+ */
 export function formatRouteHash(path, { branch = null, query = null, defaultPath = '/overview' } = {}) {
   const cleanPath = normalizeRoutePath(path, defaultPath);
   const qs = query && typeof query === 'object'
-    ? new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString()
+    ? new URLSearchParams(/** @type {Record<string, string>} */ (Object.fromEntries(Object.entries(query).filter(([, v]) => v !== undefined && v !== null && v !== '')))).toString()
     : '';
   const suffix = `${cleanPath}${qs ? `?${qs}` : ''}`;
   if (branch && BRANCH_NAME.test(branch)) {
@@ -66,9 +82,14 @@ export function formatRouteHash(path, { branch = null, query = null, defaultPath
   return `#${suffix}`;
 }
 
-/** Build a URL targeting a published UI branch (public `P~<branch>/` or confidential `#~<branch>/<path>`). */
+/**
+ * Build a URL targeting a published UI branch (public `P~<branch>/` or confidential `#~<branch>/<path>`).
+ * @param {unknown} branchId
+ * @param {unknown} [path]
+ * @param {{ runtime?: RouterRuntime | null, confidential?: boolean, query?: RouteQuery }} [options]
+ */
 export function branchRouteUrl(branchId, path = '/overview', {
-  runtime = typeof window !== 'undefined' ? window.tendril : null,
+  runtime = typeof window !== 'undefined' ? /** @type {RouterRuntime | undefined} */ (window.tendril) : null,
   confidential = false,
   query = null,
 } = {}) {
@@ -89,13 +110,14 @@ export function branchRouteUrl(branchId, path = '/overview', {
  * Create a lightweight, branch-safe SPA router.
  * Automatically preserves any active confidential branch (`#~<branch>/…`) on navigation so
  * intra-SPA route transitions never reload the page or drop the active confidential branch.
- * @param {{ defaultPath?: string, runtime?: any, onRoute?: any }} [options]
+ * @param {{ defaultPath?: string, runtime?: RouterRuntime | null, onRoute?: (route: Route) => unknown }} [options]
  */
 export function createPageRouter({
   defaultPath = '/overview',
-  runtime = typeof window !== 'undefined' ? window.tendril : null,
+  runtime = typeof window !== 'undefined' ? /** @type {RouterRuntime | undefined} */ (window.tendril) : null,
   onRoute,
 } = {}) {
+  /** @type {Set<(route: Route) => unknown>} */
   const listeners = new Set();
   if (typeof onRoute === 'function') listeners.add(onRoute);
 
@@ -119,8 +141,8 @@ export function createPageRouter({
   if (typeof window !== 'undefined') window.addEventListener('hashchange', onHashChange);
 
   /**
-   * @param {any} path
-   * @param {{ branch?: any, query?: any }} [options]
+   * @param {unknown} path
+   * @param {{ branch?: string | null, query?: RouteQuery }} [options]
    */
   const href = (path, { branch, query } = {}) => {
     const effectiveBranch = branch === undefined ? activePrivateBranch() : branch;
@@ -128,8 +150,8 @@ export function createPageRouter({
   };
 
   /**
-   * @param {any} path
-   * @param {{ branch?: any, query?: any, replace?: boolean }} [options]
+   * @param {unknown} path
+   * @param {{ branch?: string | null, query?: RouteQuery, replace?: boolean }} [options]
    */
   const navigate = (path, { branch, query, replace = false } = {}) => {
     const nextHash = href(path, { branch, query });
@@ -151,7 +173,7 @@ export function createPageRouter({
    * - `#~review/overview` -> jumps to confidential branch `review`
    * - `~review/#/overview` -> jumps to published branch `P~review/#/overview`
    */
-  const resolveLink = rawHref => {
+  const resolveLink = (/** @type {unknown} */ rawHref) => {
     const value = String(rawHref ?? '').trim();
     if (!value) return null;
     if (value.startsWith('#/')) {
@@ -183,8 +205,8 @@ export function createPageRouter({
     href,
     navigate,
     resolveLink,
-    branchUrl: (branchId, path = defaultPath, opts = {}) => branchRouteUrl(branchId, path, { runtime, ...opts }),
-    subscribe(fn) {
+    branchUrl: (/** @type {unknown} */ branchId, /** @type {unknown} */ path = defaultPath, /** @type {Parameters<typeof branchRouteUrl>[2]} */ opts = {}) => branchRouteUrl(branchId, path, { runtime, ...opts }),
+    subscribe(/** @type {(route: Route) => unknown} */ fn) {
       listeners.add(fn);
       fn(current);
       return () => listeners.delete(fn);

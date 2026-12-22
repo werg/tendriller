@@ -27,7 +27,7 @@ const run = (args, input) => {
 let record;
 try { record = JSON.parse(readFileSync(output, 'utf8')); }
 catch (error) {
-  if (error.code !== 'ENOENT' || values.revoke) throw error;
+  if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT' || values.revoke) throw error;
   const token = randomBytes(32).toString('base64url');
   record = { origin, accountId: 'test_' + randomBytes(16).toString('hex'),
     tokenSha256: createHash('sha256').update(token).digest('hex'), expiresAt: Date.now() + days * 86400000,
