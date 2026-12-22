@@ -2300,6 +2300,10 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   if (args.length < min || args.length > max) throw invalid(`Invalid arguments for ${cmd}; see --help`);
   if (cmd === 'watch' && !flags.events && ['cursor', 'topics', 'limit'].some(name => flags[name] !== undefined))
     throw invalid('watch --cursor, --topics and --limit require --events');
+  if (['command','command-batch','retry'].includes(cmd) && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
+    throw invalid('Use --wait materialized or finalized.');
+  if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
+    throw invalid('Use --wait local, synced, accepted, finalized or observed.');
   const osUsesDesktopTarget = cmd === 'os' && (
     flags.context !== undefined || flags.project !== undefined || flags.url !== undefined ||
     (!flags.page && !(args[0] === 'snapshot' && args[1]) && !flags.workspace && !(args[0] === 'pkg' && ['scaffold-nix', 'build-nix', 'add'].includes(args[1]) && !flags.install))
@@ -2312,10 +2316,6 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   if ((cmd === 'os' || sessionUsesDesktopTarget) && flags.url !== undefined && (flags.page !== undefined || flags.workspace !== undefined))
     throw invalid('Use either --url or a workspace page.');
   if (recovery && flags.url) throw invalid('Operation recovery needs the original workspace. Select a workspace or project context.');
-  if (['command','command-batch','retry'].includes(cmd) && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
-    throw invalid('Use --wait materialized or finalized.');
-  if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
-    throw invalid('Use --wait local, synced, accepted, finalized or observed.');
   if (cmd==='shell' && flags.wait!==undefined && flags.wait!=='observed')
     throw invalid('Use shell --wait observed to check each shell command against a second reader.');
   if (cmd==='shell' && flags.close && (flags.timings || flags.wait)) throw invalid('Use --close WINDOW by itself.');
