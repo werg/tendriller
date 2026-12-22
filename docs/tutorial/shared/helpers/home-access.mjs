@@ -5,6 +5,7 @@
 //   acting as each page's Home keyring (`homePages.*`);
 // - `mountGovernance`: roles by default, or "require N of M approvers", and the proposals waiting.
 // Every view calls the Home Worker's owner methods through `session.extensions.call`.
+import { branded } from './brand.mjs';
 import { accessFeedback } from './access-feedback.mjs';
 
 const ROLE_WORDS = { owner: 'Owner', admin: 'Administrator', 'courier': 'Key courier', writer: 'Can edit', reader: 'Can read' };
@@ -47,11 +48,11 @@ function confirmHere(h, host, message, confirmLabel) {
 /** The words for central access, the same on Home and on each page. */
 export const CENTRAL_ACCESS_COPY = Object.freeze({
   title: 'Central access',
-  on: 'Tendriller keeps a key to this, so any new device you sign in on opens it right away, with nothing else online. The trade-off: the host could read it.',
+  on: branded('Tendriller keeps a key to this, so any new device you sign in on opens it right away, with nothing else online. The trade-off: the host could read it.'),
   off: 'Only your own devices hold the keys. A new device opens it with another device of yours online, a passkey, your Home or a recovery code.',
   paranoid: 'This requires approval for every device (paranoid mode): the host keeps no key, and central access stays off.',
   confirmOff: 'Turn central access off? The keys are replaced and the host forgets its copy. New devices will need another device of yours, a passkey, your Home or a recovery code.',
-  confirmOn: 'Turn central access on? Tendriller will keep a key so new devices you sign in on open it automatically. The host could then read it.',
+  confirmOn: branded('Turn central access on? Tendriller will keep a key so new devices you sign in on open it automatically. The host could then read it.'),
 });
 
 /**

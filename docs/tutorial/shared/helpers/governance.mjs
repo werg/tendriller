@@ -3,6 +3,7 @@
 // and tells people plainly when the page deviates from the default: private, end-to-end
 // encrypted, members only.
 
+import { branded } from './brand.mjs';
 import { useStyle } from '../ui/foundation.mjs';
 const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:.85rem 1.05rem;margin:.75rem 0;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface);color:var(--ds-ink)}
 .tg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 8%,var(--ds-surface))}
@@ -41,7 +42,7 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
     deviatesFromDefaultPrivacy: true, tone: 'info',
     badge: `Hosted MCP active (${hostedMcpCount})`,
     title: 'Private page, with your hosted assistant switched on',
-    securityNote: 'Your data stays encrypted at rest. While your hosted assistant answers you, Tendriller’s servers unlock it in memory only (RAM during OAuth /mcp requests), so for that you trust Tendriller. Turn it off anytime in Page options → Agents & MCP → Hosted MCP.',
+    securityNote: branded('Your data stays encrypted at rest. While your hosted assistant answers you, Tendriller’s servers unlock it in memory only (RAM during OAuth /mcp requests), so for that you trust Tendriller. Turn it off anytime in Page options → Agents & MCP → Hosted MCP.'),
   });
   return Object.freeze({ ...base,
     deviatesFromDefaultPrivacy: !privateLog,
@@ -49,7 +50,7 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
     badge: privateLog ? (state.paranoid ? 'Private · Approval required' : 'Private · E2EE') : 'Unencrypted · Member-gated',
     title: privateLog ? 'Private page, end-to-end encrypted' : 'Members only, but not encrypted',
     securityNote: privateLog
-      ? (state.paranoid ? 'Only people you let in can read it, and every new device waits for an administrator’s approval; Tendriller can’t read it.' : 'Only people you let in can read it; Tendriller can’t.')
+      ? (state.paranoid ? branded('Only people you let in can read it, and every new device waits for an administrator’s approval; Tendriller can’t read it.') : branded('Only people you let in can read it; Tendriller can’t.'))
       : 'Only signed-in members can open this page, but its data isn’t end-to-end encrypted. Don’t put secrets here.',
   });
 }

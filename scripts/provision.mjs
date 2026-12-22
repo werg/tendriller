@@ -11,7 +11,7 @@ import { assetRouting, observability } from './deployment-defaults.mjs';
 import { DURABLE_OBJECT_CLASSES } from './storage-schema.mjs';
 
 /** Optional settings a deployment takes from the environment into its config (docs/NAMLU.md). */
-const SERVICE_VARS = ['BRAND_NAME', 'BRAND_ASSET_BASE', 'BRAND_SUPPORT_URL', 'BRAND_TERMS_URL', 'BRAND_PRIVACY_URL', 'NAMLU_ISSUER_URL', 'NAMLU_CLIENT_ID'];
+const SERVICE_VARS = ['BRAND_NAME', 'BRAND_PAGE_WORD', 'BRAND_ASSET_BASE', 'BRAND_SUPPORT_URL', 'BRAND_TERMS_URL', 'BRAND_PRIVACY_URL', 'NAMLU_ISSUER_URL', 'NAMLU_CLIENT_ID'];
 
 export function deploymentPlan(stage, /** @type {{ name?: string, fresh?: boolean }} */ { name, fresh = false } = {}, env = process.env, current = {}) {
   if (stage !== 'production' && stage !== 'staging') throw Error('Pass production or staging');

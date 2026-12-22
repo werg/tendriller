@@ -105,11 +105,12 @@ invitation restricted to one, needs a linked sign-in that has it.
 Set either group in the environment of `scripts/provision.mjs`
 ([self-hosting](SELF_HOSTING.md)) and it goes into the deployment's config.
 
-**Branding** of the service's own pages (defaults are Tendriller's):
+**Branding** of the service's own pages, and of the text the kit and Home write inside pages (defaults are Tendriller's):
 
 | Variable | Meaning |
 |---|---|
 | `BRAND_NAME` | The product name (letters, digits, spaces, `. _ -`). |
+| `BRAND_PAGE_WORD` | What people call a page, one word (`dub`). Unset: Tendril. |
 | `BRAND_ASSET_BASE` | An `https` folder with `icon-64.png`, `icon-180.png`, `icon-192.png`, `icon-512.png`, `logo.png` and `logo.webp`. |
 | `BRAND_SUPPORT_URL` | An `https:` or `mailto:` support link in the footer. |
 | `BRAND_TERMS_URL`, `BRAND_PRIVACY_URL` | Your own documents; `/terms` and `/privacy` redirect to them. |

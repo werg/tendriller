@@ -295,7 +295,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       const scopes = scopesForAgentRole(requestedRole);
       const role = roleForAgentGrant(scopes, 'owner');
       await commit(() => {});
-      const pageName = t.db.get('name', 'Tendril');
+      const pageName = t.db.get('name', brand().page);
       const pageUrl = t.barePageUrl();
       const created = await createJoinCode(t.env, principal.accountId!, {
         page: { id: t.tid, name: pageName, url: pageUrl, role, scopes, sponsored: false },
@@ -419,7 +419,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
   } else if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method_not_allowed');
 
   const current = pointers(t).current ?? 0;
-  const rawName = t.db.get('name', 'Tendril');
+  const rawName = t.db.get('name', brand().page);
   const roster = owner ? pageAgents(t) : { primary_agent_id: null, agents: [] };
   const rosterAgents = roster.agents.map(entry => {
     const grant = entry.kind === 'workspace' ? localAgentGrant(t, entry.id) : null;

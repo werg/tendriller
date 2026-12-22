@@ -1,3 +1,4 @@
+import { branded } from "./brand";
 import type { InstallationStatus, RuntimeLocalCopy, RuntimeInstallation } from "../../contract/index.mjs";
 import type { Bus, TendrilConfig } from "./types";
 import { runtimeMark } from "./perf";
@@ -206,7 +207,7 @@ export function createDevice(cfg: TendrilConfig, { bus, installation, hostUi = n
           const acctOut = document.createElement("a");
           acctOut.href = `${serviceOrigin}/auth/logout`;
           acctOut.className = "btn";
-          acctOut.textContent = "Sign out of Tendriller account too";
+          acctOut.textContent = branded("Sign out of Tendriller account too");
           actions.append(acctOut);
         }
       } catch { /* ignore */ }
