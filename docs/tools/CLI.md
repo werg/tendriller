@@ -226,8 +226,8 @@ this machine, start the agent program on demand and report `listening`. They sto
 `PAGE_LISTENER_UNAVAILABLE` before publishing where nobody here could hear the page.
 `--passive` declares a page that no agent answers, and `--no-auto-agent` (or
 `TENDRIL_NO_AUTO_AGENT=1`) leaves the agent program to your supervisor. Repeating `page init` on a
-page that is already open returns `resumed: true`; with new log settings it is refused as
-`page_already_initialized`, since those are fixed when the log is created. `tendril listen` waits
+page that is already open returns `resumed: true`; with other settings than the page has it is refused as
+`page_already_initialized`, and `page access`, `page paranoid` or `page owner-grant` change them. `tendril listen` waits
 up to `--timeout` seconds (0 to 3600, default 1800; 0 checks once) and keeps its place between
 calls; `--replay-pending` prints the last batch again. See
 [Conversation delivery](../CONVERSATION_DELIVERY.md#listening-starts-with-page-creation).
@@ -279,7 +279,7 @@ modules.
 ```sh
 tendril workspace default [DIR] [--clear]          # set/show/clear ~/.config/tendriller/workspace.json
 tendril agent run [--on-demand] [--idle-grace 60]  # serve pages with distinct per-page handles; --on-demand exits when all session leases end
-tendril session start --handle H [--bio B] [--template session] --title T [--goal G] [--idle-grace 60] [--no-auto-agent]
+tendril session start --handle H [--bio B] [--template session] --title T [--goal G] [--idle-grace 60] [--passive] [--no-auto-agent]
 tendril session status "Running tests" [--phase working|waiting|blocked|paused|done] [--progress 0.4]
 tendril session todo add|start|done|block|skip|remove|set|list … [--meta JSON]
 tendril session point "…" [--kind decision|finding|risk|question|note] [--severity P0|P1|P2] [--file path] [--meta JSON]
@@ -305,7 +305,7 @@ to the shared `tendril agent run` (reusing a standing daemon or auto-starting an
 ## Central Project Command Center (`tendril hub`)
 
 ```sh
-tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV] [--local] [--link-repos]
+tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV] [--local] [--link-repos] [--passive]
 tendril hub connect [PAGE_ID|SLUG] [--slug S] [--repos CSV] [--handle H] [--link-repos]
 tendril hub join --handle claude-auth [--title T] [--goal G] [--channel CH] [--ui-branch B]
 tendril hub status "…" [--handle H] [--phase P] [--progress 0..1] [--ui-branch B]

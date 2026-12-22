@@ -156,6 +156,8 @@ test('an agent hears its page from creation, through the service when its networ
   // A page that wants no agent says so, and nothing is started for it
   const quiet = await ok(['page', 'new', 'poster', '--template', 'notes', '--name', 'Poster', '--agent-handle', 'poster-maker', '--passive']);
   assert.deepEqual([quiet.listening.state, quiet.listening.reason, quiet.conversationDelivery.conversationWake], ['opted-out', 'passive', 'opted-out']);
+  const board = await ok(['session', 'start', '--agent-session', 'status-only', '--title', 'Status only', '--handle', 'status-writer', '--passive']);
+  assert.deepEqual([board.listening.state, board.listening.reason], ['opted-out', 'passive']);
 
   // The starter's `npm run` steps create a page the same way, and each may be repeated
   const starter = args => ok(args, {}, join(app, 'setup.mjs'));

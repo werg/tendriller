@@ -45,7 +45,7 @@ tendril listen notes            # wait for the next thing a person does on the p
 
 The page record exists at that point, so repeating the same command goes on with the same page.
 
-**A page that wants no agent says so once.** `--passive` on any of these commands writes `{"mode":"passive"}` to `pages/<slug>/conversation-delivery.json`. Later commands read it, start nothing for the page and report `opted-out`. Use it for posters, reports and other pages nobody answers.
+**A page that wants no agent says so once.** `--passive` on any of these commands writes `{"mode":"passive"}` to `pages/<slug>/conversation-delivery.json`. Later commands read it, start nothing for the page and report `opted-out`. A passive companion page or Hub (`session start`, `hub init`) still has its agent program running to write the status, but no agent answers there. Use it for posters, reports and other pages nobody answers.
 
 **A plain `tendril page publish` starts nothing.** An update may be published from a build machine while the agent program runs elsewhere, and a second one would take over its connection. When no agent program runs on the publishing machine, the command says so on stderr before it publishes and in `listening` afterwards.
 
