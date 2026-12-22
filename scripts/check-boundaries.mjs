@@ -34,6 +34,7 @@ const contractCodecImports = new Map([
   ['contract/source-tools.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   // Fetching a pinned upstream: its page log's host client, content store and (for updates) session
   ['contract/source-upstreams.mjs', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
+  ['contract/source-upstreams-types.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   // CAS-backed VFS write planner loads putBlobDag/readBlobDag lazily from the portable kernel codec
   ['contract/vfs-write-tree.mjs', new Set(['@chronolog/peer-session/kernel'])],
   // Types only
@@ -106,7 +107,8 @@ while (sharingHelpers.length) {
   const path = resolve(root, sharingHelpers.pop());
   if (inspectedSharing.has(path)) continue;
   inspectedSharing.add(path);
-  for (const match of readFileSync(path, 'utf8').matchAll(/(?:from\s*|import\s*\()\s*["']([^"']+)/g)) {
+  // A type named in a comment loads nothing
+  for (const match of readFileSync(path, 'utf8').replace(/\/\*\*[\s\S]*?\*\//gu, '').matchAll(/(?:from\s*|import\s*\(?)\s*["']([^"']+)/g)) {
     const spec = match[1];
     if (spec.startsWith('@chronolog/peer-session'))
       assert.equal(spec, '@chronolog/peer-session/browser', `${relative(root,path)} loads an owner implementation in a main-window helper`);

@@ -11,6 +11,7 @@
       "@tendriller/core/source": ["./contract/source.mjs"],
       "@tendriller/core/upstream": ["./session/upstream.mjs"],
       "@tendriller/core/source-tools": ["./contract/source-tools.mjs"],
+      "@tendriller/core/source-upstreams": ["./contract/source-upstreams.mjs"],
       "@tendriller/core/publication": ["./session/publication.mjs"],
       "@tendriller/core/release-url": ["./session/release-url.mjs"],
       "@tendriller/core/private-publication": ["./session/private-publication.mjs"],

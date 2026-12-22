@@ -11,25 +11,25 @@ const MAGIC = 0x3146494c
 /** @type {Promise<WebAssembly.Module> | undefined} */
 let compiled
 
-const decode = text => Uint8Array.fromBase64
+const decode = (/** @type {string} */ text) => Uint8Array.fromBase64
   ? Uint8Array.fromBase64(text)
   : Uint8Array.from(atob(text), c => c.charCodeAt(0))
 
-function integer(value, maximum, field) {
+function integer(/** @type {number} */ value, /** @type {number} */ maximum, /** @type {string} */ field) {
   if (!Number.isSafeInteger(value) || value < 0 || value > maximum) {
     throw new RangeError(`${field} must be an integer from 0 through ${maximum}`)
   }
   return value
 }
 
-export function readBoard(bytes) {
+export function readBoard(/** @type {unknown} */ bytes) {
   if (bytes instanceof ArrayBuffer) bytes = new Uint8Array(bytes)
   if (!(bytes instanceof Uint8Array) || bytes.length > 4096) throw new TypeError('Expected a Life board')
   const board = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   const width = board?.width, height = board?.height
   if (!Number.isSafeInteger(width) || width < 8 || width > 128 || !Number.isSafeInteger(height) || height < 8 ||
       height > 128 || !Array.isArray(board.seed) || board.seed.length > 64) throw new TypeError('Invalid Life board')
-  const seed = board.seed.map(op => {
+  const seed = board.seed.map((/** @type {number[]} checked here */ op) => {
     if (!Array.isArray(op) || op.length < 3 || op.length > 5) throw new TypeError('Invalid Life seed')
     return [integer(op[0], 11, 'op'), integer(op[1], width - 1, 'x'), integer(op[2], height - 1, 'y'),
       integer(op[3] ?? 0, width - 1, 'a'), integer(op[4] ?? 0, height - 1, 'b')]
@@ -53,7 +53,7 @@ export async function createEngine(/** @type {{ board?: unknown, seats?: number 
     const h = header()
     return { generation: h[3], paused: h[4] === 1, speed: h[6], alive: exports.alive() }
   }
-  const op = (input, field, maximum) => integer(input[field] ?? 0, maximum, field)
+  const op = (/** @type {Record<string, number | undefined>} */ input, /** @type {string} */ field, /** @type {number} */ maximum) => integer(input[field] ?? 0, maximum, field)
   return {
     width, height,
     tick(/** @type {{ inputs?: unknown, render?: boolean }} */ { inputs, render = true } = {}) {
@@ -66,7 +66,7 @@ export async function createEngine(/** @type {{ board?: unknown, seats?: number 
       if (render) exports.render()
     },
     save: () => new Uint8Array(exports.memory.buffer, 0, length).slice(),
-    restore(bytes) {
+    restore(/** @type {unknown} */ bytes) {
       if (!(bytes instanceof Uint8Array) || bytes.length !== length) throw new TypeError('Life state has the wrong size')
       const h = new Int32Array(bytes.slice(0, 32).buffer)
       if (h[0] !== MAGIC || h[1] !== width || h[2] !== height || h[3] < 0 || (h[4] !== 0 && h[4] !== 1) ||

@@ -375,7 +375,7 @@ export function createActivityTracker({
       if (detached) return;
       detached = true;
       subscriptions.delete(detach);
-      try { off?.(); } catch { /* ignore unsubscribe errors */ }
+      try { /** @type {(() => unknown) | undefined} */ (off)?.(); } catch { /* ignore unsubscribe errors */ }
       for (const key of refs.values()) transfers.delete(key);
       refs.clear();
       if (!transfers.size) implicitTransferHandle?.done();

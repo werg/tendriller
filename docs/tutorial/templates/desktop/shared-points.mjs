@@ -88,13 +88,13 @@ export async function writeChunked({ session, operationId, blob, wm, closed = ()
   const wmWithRef = wm?.arguments?.point && typeof wm.arguments.point === 'object'
     ? { ...wm, arguments: { ...wm.arguments, point: { ...wm.arguments.point, content: ref, ...(node && { node }) } } }
     : wm;
-  const op = await session.submit(/** @type {import('@chronolog/peer-session').LogSubmission} */ ({
+  const op = await session.submit(/** @type {import('@chronolog/peer-session').LogSubmission} */ (/** @type {unknown} */ ({
     operationId,
     attest: true,
     updates: [{ topic: 'wm', command: wmWithRef.command, input: wmWithRef }],
     ...(node && { content: [node] }),
     ...(preview && { preview: { ...preview, topic: 'wm' } }),
-  }));
+  })));
   if ((session.content.unpublished ?? 0) > 0 && typeof session.sync === 'function') {
     void session.sync().catch(() => {});
   }

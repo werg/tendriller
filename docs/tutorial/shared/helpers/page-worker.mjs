@@ -126,10 +126,12 @@ const compileWasm = async (/** @type {string | URL} */ url) => {
 // calls, so a long call never stalls sync, storage or signing). Those get the compiled modules
 // from the session and compile nothing themselves.
 const REDUCER_WORKER = isReducerWorkerScope(self);
+// A page build turns a `.wasm` import into its URL; reducer programs' types name a module
+const quickJsUrl = /** @type {string} */ (/** @type {unknown} */ (quickJsWasmUrl));
 // Only eager-compile QuickJS WASM inside a Worker scope (never when `@tendriller/kit`
 // re-exports `servePageWorker` on the main Window thread).
 const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'undefined';
-let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
 // Precompile ML-DSA-65 WASM eagerly alongside QuickJS so log open never stalls on crypto init.
 let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
 
@@ -397,7 +399,7 @@ export function servePageWorker({
             }
             return info;
           });
-          quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+          quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
           const [store, quickJsWasm] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise]);
           try {
@@ -465,8 +467,9 @@ export function servePageWorker({
             const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null, upstreams: { sandbox: () => new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
-            if (configuration.upstreamStart?.log && opened.app.can('admin')) {
-              void provisioned.then(() => page.methods['upstreams.start']({ ...configuration.upstreamStart, ...(configuration.config !== undefined ? { config: configuration.config } : {}) }))
+            const upstreamStart = /** @type {{ log?: unknown } | undefined} */ (configuration.upstreamStart);
+            if (upstreamStart?.log && opened.app.can('admin')) {
+              void provisioned.then(() => /** @type {Record<string, (options: object) => Promise<unknown>>} */ (/** @type {unknown} */ (page.methods))['upstreams.start']({ ...upstreamStart, ...(configuration.config !== undefined ? { config: configuration.config } : {}) }))
                 .then((/** @type {any} */ result) => { if (result.started) mark('worker:upstream-started', { commitSha: result.commitSha }); })
                 .catch(error => mark('worker:upstream-start-failed', { error: error?.code ?? String(error?.message ?? error) }));
             }
@@ -505,7 +508,8 @@ export function servePageWorker({
             /** @type {Set<unknown>} */
             const loadedPlugins = new Set();
             const extensionCtx = () => ({ app: opened.app, identity: opened.identity, names: opened.names, base, configuration, sandbox, builtins, warmRunLane: () => workerRunLane().warm?.() });
-            const attachRegistered = (/** @type {PageWorkerExtension | null | undefined | void} */ registered) => {
+            const attachRegistered = (/** @type {PageWorkerExtension | null | undefined | void} */ extension) => {
+              const registered = /** @type {PageWorkerExtension | null | undefined} */ (extension);
               if (registered?.methods) Object.assign(methods, registered.methods);
               if (registered?.access) Object.assign(access, registered.access);
               if (typeof registered?.close === 'function') dynamicClosers.push(registered.close);

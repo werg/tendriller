@@ -146,14 +146,15 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.match(srcSummary.head, /^[0-9a-f]{40}$/u);
 
   // The Desktop's live preview rebuilds when this changes, so it must follow every commit
-  const noDrive = { tree: () => ({ list: async () => [] }) };
+  /** @type {Parameters<typeof currentSourceHeadSha>[0]} */
+  const noDrive = fake({ tree: () => ({ list: async () => [] }) });
   assert.equal(await currentSourceHeadSha(noDrive, app, '/src'), srcSummary.head);
 
   // A private sandbox prints what its commands print, saved or not
   const branch = await app.branch({ domain: 'os' });
   try {
-    const sandbox = localVfsAdapter(branch, 'vfs', { osTopic: 'os/desktop' });
-    for (const mode of ['commit', 'ephemeral']) {
+    const sandbox = localVfsAdapter(/** @type {Parameters<typeof localVfsAdapter>[0]} a log branch answers these */ (/** @type {unknown} */ (branch)), 'vfs', { osTopic: 'os/desktop' });
+    for (const mode of /** @type {const} */ (['commit', 'ephemeral'])) {
       const ran = await sandbox.run('echo private; ls /nowhere', { mode, cwd: '/mnt' });
       assert.equal(ran.stdout, 'private\n', `${mode}: ${ran.stderr}`);
       assert.equal(ran.ok, false, mode);

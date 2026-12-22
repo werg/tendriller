@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { processScheduler, processWake, wakeableHere } from '../../docs/tutorial/shared/helpers/process-scheduler.mjs';
 import { nativeJets } from '../../docs/tutorial/shared/helpers/native-jets.mjs';
 import { bundleReceipt } from '../../tools/cli/lib/page-config.mjs';
+import { fake } from './helpers/fake.mjs';
+/** A process as the scheduler reads it. @typedef {import('../../docs/tutorial/shared/helpers/process-scheduler.mjs').ScheduledProc} ScheduledProc */
 
 test('a device wakes only the shared processes it shows or owns', async () => {
-  const due = (pid, owner, ownerKey) => ({ pid, owner, ownerKey, status: 'yielded', incarnation: 1, checkpointRoot: 'c',
-    pendingContinuation: { incarnation: 1, checkpointRoot: 'c', stepId: 's-' + pid } });
+  const due = (/** @type {string} */ pid, /** @type {string} */ owner, /** @type {string} */ ownerKey) => /** @type {ScheduledProc} */ (fake({ pid, owner, ownerKey, status: 'yielded', incarnation: 1, checkpointRoot: 'c',
+    pendingContinuation: { incarnation: 1, checkpointRoot: 'c', stepId: 's-' + pid } }));
   const procs = { mine: due('mine', 'acct:me', 'k-me'), shown: due('shown', 'acct:ada', 'k-ada'), background: due('background', 'acct:ada', 'k-ada'),
     account: due('account', 'acct:me', 'k-other-device'), job: due('job', 'acct:ada', 'k-ada') };
   procs.shown.children = ['job'];
@@ -27,14 +29,15 @@ test('a device wakes only the shared processes it shows or owns', async () => {
 });
 
 test('autonomous continuations sleep, fence replacements and resume exactly once on readiness', async () => {
-  const proc = {
+  /** @type {ScheduledProc} */
+  const proc = fake({
     pid: 'p',
     status: 'waiting',
     nextDeadlineMs: 50,
     incarnation: 2,
     checkpointRoot: 'head',
     pendingContinuation: { incarnation: 2, checkpointRoot: 'head', stepId: 'step' },
-  };
+  });
   const calls = [];
   let now = 40,
     timer;
@@ -51,10 +54,10 @@ test('autonomous continuations sleep, fence replacements and resume exactly once
   });
   lane.update({ p: proc });
   assert.equal(timer.ms, 10);
-  assert.equal(processWake({ ...proc, httpRequest: {} }, 50), null, 'HTTP is externally owned');
+  assert.equal(processWake({ ...proc, httpRequest: fake({}) }, 50), null, 'HTTP is externally owned');
   assert.equal(processWake({ ...proc, incarnation: 3 }, 50), null, 'incarnation must match');
   assert.equal(processWake({ ...proc, checkpointRoot: 'other' }, 50), null, 'checkpoint must match');
-  assert.equal(processWake({ ...proc, inbox: ['wake'] }, 50).args.deadlineMs, undefined, 'inbox wins');
+  assert.equal(processWake({ ...proc, inbox: [fake({})] }, 50).args.deadlineMs, undefined, 'inbox wins');
   now = 50;
   timer.cb();
   lane.update({});
@@ -104,13 +107,14 @@ test('publisher bundle receipts bind bytes, omit timestamps and reserve their ow
 });
 
 test('a refused wake is tried again on the next tick, and a closed scheduler tries nothing', async () => {
-  const proc = {
+  /** @type {ScheduledProc} */
+  const proc = fake({
     pid: 'p',
     status: 'yielded',
     incarnation: 1,
     checkpointRoot: 'head',
     pendingContinuation: { incarnation: 1, checkpointRoot: 'head', stepId: 'step' },
-  };
+  });
   const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
   const timers = [];
   const calls = [];

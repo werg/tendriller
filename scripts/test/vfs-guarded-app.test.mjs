@@ -18,6 +18,9 @@ class App {
   async submit(request) { this.submitted.push(request); return { ok: true }; }
 }
 
+/** A write with only what the wrapper reads or passes through. @param {Record<string, unknown>} fields */
+const write = fields => /** @type {Parameters<ReturnType<typeof vfsGuardedApp<Parameters<typeof vfsGuardedApp>[0]>>['submit']>[0]} */ (/** @type {unknown} */ (fields));
+
 test('the prewarm app reaches the real app: methods and getters that read private fields work through it', async () => {
   const app = new App();
   const guarded = vfsGuardedApp(app, 'desktop');
@@ -29,13 +32,13 @@ test('the prewarm app reaches the real app: methods and getters that read privat
 test('a Desktop write without assumes assumes vfs as it stands; others pass through unchanged', async () => {
   const app = new App();
   const guarded = vfsGuardedApp(/** @type {typeof fake<Parameters<typeof vfsGuardedApp>[0]>} */ (fake)(app), 'desktop');
-  await guarded.submit({ domain: 'desktop', op: 'spawn' });
+  await guarded.submit(write({ domain: 'desktop', op: 'spawn' }));
   assert.deepEqual(app.submitted.at(-1), { domain: 'desktop', op: 'spawn', assumes: [{ topic: 'vfs', lastOpId: 'op-7' }] });
   assert.equal(app.released, 1, 'the view read for the guard is released');
-  const own = { domain: 'desktop', op: 'spawn', assumes: [{ topic: 'wm', lastOpId: null }] };
+  const own = write({ domain: 'desktop', op: 'spawn', assumes: [{ topic: 'wm', lastOpId: null }] });
   await guarded.submit(own);
   assert.equal(app.submitted.at(-1), own);
-  const other = { domain: 'chat', op: 'say' };
+  const other = write({ domain: 'chat', op: 'say' });
   await guarded.submit(other);
   assert.equal(app.submitted.at(-1), other);
 });

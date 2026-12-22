@@ -824,6 +824,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   store?: Pick<import('@chronolog/peer-session').BytesStore, 'get' | 'put'> | null,
  *   verifier?: (() => Promise<Uint8Array>) | null,
  *   groups?: DeclaredGroups,
+ *   upstreams?: import('./log-upstreams.mjs').UpstreamReach,
  * }} [options]
  */
 export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null, upstreams: reach = undefined } = {}) {

@@ -20,8 +20,8 @@ import { sourceState } from './log-source.mjs';
 /**
  * @typedef {{ principalHex: string, accountId?: string | null, displayName?: string, capabilities: readonly string[] }} AskMember
  * @typedef {{ group: string, member: string, untilMs?: number }} ListMember
- * @typedef {{ relation: string, group: string, member: string, remove?: boolean }} ListChange
- * @typedef {{ group: string, label: string, topics: string[], policy: { subject: string, role: string }[] | null }} DeclaredGroup
+ * @typedef {Extract<import('@chronolog/peer-session/log-service').AuthorityAssertion, { relation: 'group_member' }>} ListChange
+ * @typedef {{ group: string, label: string, topics: string[], policy: import('./log-groups.mjs').KeyGroupPolicy }} DeclaredGroup
  * @typedef {{ label?: string, members?: string[], agents?: boolean, topics?: string[] }} GroupDeclarationInput
  */
 /**
@@ -118,18 +118,19 @@ export function groupAskExtensions(app, { admit }) {
   /** @returns {DeclaredGroup[]} */
   const declared = () => app.genesis.domains.flatMap(d => {
     const label = groupLabelOfDomain(d.domain), group = domainLabel(d);
-    return label && group !== 'public' ? [{ group, label, topics: [...d.topics], policy: groupPolicyOf(registersOf(app), group) }] : [];
+    return label && group && group !== 'public' ? [{ group, label, topics: [...d.topics], policy: groupPolicyOf(registersOf(app), group) }] : [];
   });
   /** @returns {Set<string>} the subjects on a list */
   const onList = (/** @type {string} */ list) => new Set((/** @type {ListMember[]} */ ([...(registersOf(app)?.groupMembers?.values() ?? [])])).filter(m => m.group === list).map(m => m.member));
   /** @returns {readonly AskMember[]} */
   const members = () => app.members();
   const mayAdmit = (/** @type {string} */ group) => {
-    const authority = app.session.authority?.latest();
-    return Boolean(authority) && app.session.authority.can(app.publicKeyHex, 'admit', keysTarget(group), app.session.authority.latestTimeMs) === true;
+    const authority = app.session.authority;
+    return Boolean(authority?.latest()) && authority?.can(app.publicKeyHex, 'admit', keysTarget(group), authority.latestTimeMs) === true;
   };
   /** @returns {ListChange[]} the changes that put `subject` on `to` (null: on neither list) */
   const moveTo = (/** @type {string} */ group, /** @type {string} */ subject, /** @type {string | null} */ to) => {
+    /** @type {ListChange[]} */
     const changes = [];
     if (to !== null && !onList(to).has(subject)) changes.push({ relation: 'group_member', group: to, member: subject });
     for (const list of [wantsList(group), declinedList(group)]) {
@@ -196,7 +197,8 @@ export function groupAskExtensions(app, { admit }) {
        * @returns {Promise<GroupAskOutcome>}
        */
       'groups.ask': async raw => {
-        const decl = normalizeGroupDeclaration(raw?.label, raw);
+        // It refuses a missing label
+        const decl = normalizeGroupDeclaration(/** @type {string} */ (raw?.label), raw);
         const g = declared().find(x => x.label === decl.label);
         if (!g) throw refused('GROUP_UNKNOWN', `This page has no group ${decl.label}; its groups are fixed when its log is created.`);
         const accountId = members().find(m => m.principalHex === app.publicKeyHex)?.accountId ?? '';
@@ -235,7 +237,7 @@ export function groupAskExtensions(app, { admit }) {
         }
         if (ask.unchecked) throw refused('GROUP_ASK_UNCHECKED', 'The page\'s own rules on who may read this could not be found or read, so it cannot be allowed here.');
         const granted = await governed(app, () => admit(group, member));
-        if (!granted.applied) return { proposed: granted.proposed };
+        if (granted.applied !== true) return { proposed: granted.proposed };
         await submitAssertions(app, moveTo(group, subject, null));
         // Hands the group's keys to the agent's devices
         await app.sync();

@@ -10,6 +10,7 @@ import { buildWorkspacePage, inspectPageBuildPlan } from '../../tools/cli/lib/pa
 import { changeUpstreams, composeWorkspacePage } from '../../tools/cli/lib/source-layers.mjs';
 import { network } from './helpers/page-network.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const manifest = (name, extra = {}) => JSON.stringify({ format: 'tendriller-page/v1', name, ...extra });
@@ -37,7 +38,7 @@ function workspaceOf(t) {
   const context = { page: { id: 'p12345678901', name: 'Mine', applicationId, pageUrl: 'https://mine.example/', page_url: 'https://mine.example/', directory: join(root, '.tendriller/pages/p12345678901') },
     signer: { publicKey }, application: { id: applicationId }, service: 'https://service.example',
     async readPrivate(name) { return name === 'prepared.json' ? { applicationId, publisherKey: publicKey } : null; } };
-  return { root, folder: join(root, 'pages/mine'), workspace: { root, pageContext: async () => context } };
+  return { root, folder: join(root, 'pages/mine'), workspace: /** @type {Parameters<typeof buildWorkspacePage>[0]} */ (fake({ root, pageContext: async () => context })) };
 }
 const write = (folder, files) => { for (const [path, content] of Object.entries(files)) { mkdirSync(dirname(join(folder, path)), { recursive: true }); writeFileSync(join(folder, path), content); } };
 

@@ -25,7 +25,7 @@ async function head(github, context, branch) {
     }
     return data.object.sha;
   } catch (error) {
-    if (error.status === 404) return null;
+    if (/** @type {{ status?: number }} */ (error).status === 404) return null;
     throw error;
   }
 }
@@ -204,7 +204,7 @@ async function retryTransient(operation, delay = ms => new Promise(resolve => se
   for (let attempt = 0; ; attempt++) {
     try { return await operation(); }
     catch (error) {
-      if (attempt >= 3 || ![429, 500, 502, 503, 504].includes(error.status)) throw error;
+      if (attempt >= 3 || ![429, 500, 502, 503, 504].includes(/** @type {{ status: number }} */ (error).status)) throw error;
       await delay(1000 * 2 ** attempt);
     }
   }

@@ -429,7 +429,7 @@ export async function invokeLogTool(session, {
       (topicState?.staged?.topics && Object.keys(topicState.staged.topics).length > 0)
     );
     if (ephemeral === 'always' || !modified) {
-      const latestResult = sim.outcomes?.[0]?.result?.result ?? null;
+      const latestResult = runResult(sim);
       return {
         preview: false,
         ephemeral: true,

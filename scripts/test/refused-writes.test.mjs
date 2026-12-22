@@ -199,7 +199,7 @@ test('a refused desktop write is told once, by the tray: its caller\'s error, a 
   };
   await wmCommand('closeWindow', { id: 'chess' }).catch(reportError);
   // A shared launch: the process and its window in one write (proc-operation.mjs)
-  await submitProcessWindow(followed, update('proc-tree/pi', 'spawn', { pid: 'pi' }), { id: 'win-pi', title: 'pi' }, 'proc.spawn.pi').catch(reportError);
+  await submitProcessWindow(fake(followed), update('proc-tree/pi', 'spawn', { pid: 'pi' }), { id: 'win-pi', title: 'pi' }, 'proc.spawn.pi').catch(reportError);
   await settle();
   assert.deepEqual(told, ['Closing a window', 'Open “pi”']);
   assert.deepEqual(reported, [], 'neither is told a second time');

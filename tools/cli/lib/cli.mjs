@@ -1280,10 +1280,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           const agent = namluAgent(ws, { url, helper, signal: requestSignal ?? signal });
           if (tool === 'namlu_introduce') return agent.introduce(input);
           if (tool === 'namlu_status') return agent.status();
-          if (tool === 'namlu_sql') return agent.sql(space, sql, params);
+          if (tool === 'namlu_sql') return agent.sql(/** @type {string} required by the tool's schema */ (space), /** @type {string} */ (sql), params);
           if (tool === 'namlu_components') return agent.components(input);
           if (tool === 'namlu_publish') return agent.publish({ ...input, page: input.target });
-          return agent.helper(input);
+          return agent.helper(/** @type {import('./namlu.mjs').HelperRequest} */ (input));
         },
         changelog: async ({ since, sinceCore, category, limit, signal: requestSignal } = {}) =>
           fetchChangelog(ws.config.service, { since, sinceCore, category, limit, signal: requestSignal ?? signal }),
@@ -1653,8 +1653,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const handle = workspace.config.pages?.[slug]?.handle || workspace.config.agent?.handle || 'agent';
       return { name: `@${handle}`, email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' };
     };
-    const csvFlag = (/** @type {'read-keys' | 'read-accounts' | 'read-links' | 'read-groups'} */ name) => flags[name]?.trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
-    const pick = (/** @type {ValueFlag[]} */ keys) => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, 'limit') : flags[key]]));
+    const csvFlag = (/** @type {'read-keys' | 'read-accounts' | 'read-links' | 'read-groups' | 'inherit-fields' | 'omit'} */ name) => flags[name]?.trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
+    const pick = (/** @type {(ValueFlag | 'auto')[]} */ keys) => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, 'limit') : flags[key]]));
     // This agent's branch is the page log's participant route for its key (`tendril source route
     // <slug> pk:<key> <branch>`), the same route root `P` follows.
     const agentDefaultBranch = async (/** @type {import('./agent.mjs').AttachedSession} */ session) => {
@@ -2633,12 +2633,12 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
         else {
           try { completedResult = await runSessionCommand(owned, cmd === 'status' ? 'status' : cmd, args, flags, { signal: lifetime.signal }); } catch (error) {
             // Only a member who governs the page lets anyone into a group: ask them
-            if (cmd !== 'groups' || args[0] !== 'add-member' || !flags.page || attach || !/AUTHORITY_UNAUTHORIZED/u.test(`${error?.code} ${error?.message}`)) throw error;
+            if (cmd !== 'groups' || args[0] !== 'add-member' || !flags.page || attach || !/AUTHORITY_UNAUTHORIZED/u.test(`${/** @type {{ code?: unknown } | null} */ (error)?.code} ${/** @type {{ message?: unknown } | null} */ (error)?.message}`)) throw error;
             const { askToJoinGroup } = await import('./page-groups.mjs');
             const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
             // An agent asks for itself only
             if (args[2] !== 'agents' && args[2] !== `account:agent:${workspace.config.agent.id}`) throw error;
-            throw await askToJoinGroup(workspace, flags.page, owned.session, args[1], error, { signal: lifetime.signal });
+            throw await askToJoinGroup(workspace, flags.page, owned.session, args[1], /** @type {Error} */ (error), { signal: lifetime.signal });
           }
         }
       }, { signal: lifetime.signal });

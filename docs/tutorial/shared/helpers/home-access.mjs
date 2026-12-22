@@ -196,8 +196,8 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
     const feedback = h('p', { role: 'status', style: 'margin:0;font-size:.88rem' });
     const agents = h('div');
     details.append(agents, body, feedback);
-    const asks = mountAgentAsks({ root: agents, title: page.title || page.id, agentName, list: () => call('homePages.asks', page.id),
-      answer: (ask, allow) => call('homePages.answerAsk', page.id, ask.group, ask.member, allow) });
+    const asks = mountAgentAsks({ root: agents, title: page.title || page.id, agentName, list: () => /** @type {Promise<import('./agent-asks-view.mjs').AgentAsk[]>} */ (call('homePages.asks', page.id)),
+      answer: (ask, allow) => /** @type {Promise<import('./agent-asks-view.mjs').AgentAskAnswer>} */ (call('homePages.answerAsk', page.id, ask.group, ask.member, allow)) });
     let loaded = false;
     async function load() {
       body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'Loading…'));

@@ -59,7 +59,7 @@ const SNAPSHOT_RING = 512;
 /** `count` ticks of one input. @typedef {[count: number, vector: SimVector]} SimRun */
 /**
  * A catalog entry's simulation block.
- * @typedef {{ hz: number, seats: number, fields: readonly (readonly (string | number)[])[], maxSeconds?: number, delay?: number, lag?: number, every?: number, segment?: number, window?: number, predict?: string, ringMiB?: number }} SimulationSpec
+ * @typedef {{ hz: number, seats: number, fields: readonly (readonly (string | number | undefined)[])[], maxSeconds?: number, delay?: number, lag?: number, every?: number, segment?: number, window?: number, predict?: string, ringMiB?: number }} SimulationSpec
  */
 /** @typedef {Readonly<{ hz: number, seats: number, maxSeconds: number | undefined, limit: number, delay: number, segment: number, lag: number, every: number, window: number, predict: 'repeat' | 'neutral', ringBytes: number, fields: readonly SimField[], neutral: SimVector }>} SimulationProfile */
 /** @typedef {{ seats: number, segment: number, lag: number, limit: number | null, bounds: [min: number, max: number][] }} LedgerProfile */

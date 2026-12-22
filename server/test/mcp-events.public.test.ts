@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { callbackUrl, deliveryDisposition, publicAddress, signedHeaders, webhookKey } from '../src/mcp-event-webhook';
 import { commandIsFor } from '../src/mcp-events';
-// @ts-expect-error: a plain JS kit module (no declarations)
-import { shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { shouldAgentRespond, type AgentMessage } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 
 const secret = (start = 0, length = 32) => 'whsec_' + btoa(String.fromCharCode(...Array.from({ length }, (_, i) => start + i)));
 
@@ -42,10 +41,10 @@ describe('MCP Events webhooks', () => {
 
 it('reads a person\'s message as the kit\'s shouldAgentRespond does', () => {
   const me = 'a'.repeat(3904), other = 'b'.repeat(3904), person = 'c'.repeat(3904);
-  const base = { channel: 'chat', to: [] as string[], text: 'hi' };
-  const messages = [
+  const base: Partial<AgentMessage> & { to: string[] } = { channel: 'chat', to: [], text: 'hi' };
+  const messages: (typeof base)[] = [
     base, { ...base, channel: 'agents' }, { ...base, room: 'side' }, { ...base, expectReply: false }, { ...base, hopCount: 5 }, { ...base, hopCount: 4 },
-    { ...base, ask: { kind: 'question' } }, { ...base, to: ['*'] }, { ...base, toHandles: ['*'], channel: 'agents' },
+    { ...base, ask: { kind: 'question', options: [] } }, { ...base, to: ['*'] }, { ...base, toHandles: ['*'], channel: 'agents' },
     { ...base, to: [me] }, { ...base, to: [me.toUpperCase()] }, { ...base, to: [other] }, { ...base, to: [me], channel: 'agents' },
     { ...base, toHandles: ['Chatgpt'] }, { ...base, toHandles: ['codex'] }, { ...base, toHandles: ['chatgpt'], to: [other] }, { ...base, toHandles: ['chatgpt', 'codex'], to: [me, other] },
   ];

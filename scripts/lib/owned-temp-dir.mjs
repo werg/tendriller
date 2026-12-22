@@ -16,15 +16,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const SIGNAL_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
+/** @type {Set<string>} */
 const owned = new Set();
 let removing = false;
 
-const alive = pid => {
+const alive = (/** @type {number} */ pid) => {
   try { process.kill(pid, 0); return true; } catch (error) { return /** @type {NodeJS.ErrnoException} */ (error).code === 'EPERM'; }
 };
 
 /** Removes the `<prefix><pid>-*` directories under `base` whose process has ended; returns their names. */
-export function sweepStale(prefix, { base = tmpdir(), isAlive = alive } = {}) {
+export function sweepStale(/** @type {string} */ prefix, { base = tmpdir(), isAlive = alive } = {}) {
   const swept = [];
   for (const name of readdirSync(base)) {
     const match = name.startsWith(prefix) && /^(\d+)-/.exec(name.slice(prefix.length));
@@ -41,7 +42,7 @@ const removeOwned = () => {
 };
 
 // One set of handlers for all of a process's directories, installed with the first
-function own(dir) {
+function own(/** @type {string} */ dir) {
   owned.add(dir);
   if (removing) return;
   removing = true;
@@ -58,7 +59,7 @@ function own(dir) {
  * directory instead (outside any run's private TMPDIR), named for no process, so neither this
  * process, nor its run, nor a later sweep removes it.
  */
-export function ownedTempDir(prefix, { keep = false } = {}) {
+export function ownedTempDir(/** @type {string} */ prefix, { keep = false } = {}) {
   if (keep) return mkdtempSync(join(process.env.OUTER_TMPDIR ?? tmpdir(), prefix));
   sweepStale(prefix);
   const dir = mkdtempSync(join(tmpdir(), `${prefix}${process.pid}-`));
@@ -72,7 +73,7 @@ export function ownedTempDir(prefix, { keep = false } = {}) {
  * OUTER_TMPDIR (for `keep`), and Node's compile cache and Playwright's transform cache, which
  * default to it and are meant to outlive a run, stay there.
  */
-export function privateTmpdir(prefix) {
+export function privateTmpdir(/** @type {string} */ prefix) {
   const outer = process.env.OUTER_TMPDIR ?? tmpdir();
   const dir = ownedTempDir(prefix);
   process.env.OUTER_TMPDIR = outer;

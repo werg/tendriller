@@ -726,6 +726,7 @@ export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool :
  * @property {(action: string, ref: string, signal?: AbortSignal) => Promise<unknown>} [lifecycle]
  * @property {(options?: Parameters<typeof import('./system-broadcasts.mjs').workspaceBroadcastFeed>[1]) => Promise<{ scope?: string, active?: unknown, releaseChannel?: { active?: unknown } }>} [broadcasts] an acknowledgement answers with its scope alone
  * @property {(options?: ChangelogQuery) => Promise<unknown>} [changelog]
+ * @property {(tool: string, args: ToolArguments, signal: AbortSignal) => Promise<unknown>} [namlu]
  * @property {string} [workspaceDir]
  * @property {(ref: string, signal?: AbortSignal) => Promise<import('./workspace.mjs').PageContext>} [buildContext]
  * @property {ReturnType<typeof import('./sandbox-build.mjs').workspaceRuntime>} [runtime]
@@ -742,7 +743,8 @@ export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool :
  *   minify: boolean, name: string, operationId: string, outDir: string, packet: unknown, page: string, pageDir: string, path: string | string[], payload: unknown,
  *   pinned: boolean, preview: boolean, commitSha: string, program: string, prover: string, publicKey: string, publish: boolean, publishBranch: string, query: string, ref: string,
  *   replyToUser: unknown, role: string, since: string, sinceCore: string, source: string, sourceFiles: Record<string, string>, sourcePage: string,
- *   stopOnError: boolean, tag: string, text: string, timeoutMinutes: number, timeoutMs: number, timeoutSeconds: number, title: string, to: string | string[],
+ *   stopOnError: boolean, tag: string, url: string, helper: string, space: string, sql: string, params: unknown[], target: string, spaces: string[], ttl: number, kind: string,
+ *   release: string, commit: string, apps: string[], cursor: string, app: string, description: string, text: string, timeoutMinutes: number, timeoutMs: number, timeoutSeconds: number, title: string, to: string | string[],
  *   topic: string, topics: unknown, treeRoot: string, ttlMs: number, wait: 'stored' | 'materialized' | 'finalized', withdraw: unknown, withdrawBy: string }>} ToolArguments
  * @typedef {{ command: string, input: unknown, operationId: string }} ToolCommand
  * @typedef {import('@chronolog/peer-session').LogOperation} ToolOperation
@@ -1100,7 +1102,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       if (name.startsWith('namlu_')) {
         if (typeof pages.namlu !== 'function') return toolErr('namlu_unavailable', 'Namlu is not available in this context');
         try { return toolOk(await pages.namlu(name, args, signal)); }
-        catch (error) { return toolErr(error.code ?? 'namlu_failed', error.message); }
+        catch (error) { const { code, message: text } = /** @type {Error & { code?: string }} */ (error); return toolErr(code ?? 'namlu_failed', text); }
       }
       if (name === 'pages_search') {
         if (typeof pages.search !== 'function') return toolErr('pages_search_unavailable', 'Page search is not available in this context');

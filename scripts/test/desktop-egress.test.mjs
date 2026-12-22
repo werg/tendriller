@@ -89,7 +89,7 @@ test('the journal keeps receipts across a reload and drops the oldest past its s
   let t = 0;
   const journal = storageJournal(storage, { keep: 2, now: () => ++t });
   await journal.set('a', { phase: 'dispatching' });
-  await journal.set('b', { phase: 'receipt', receipt: { id: 'r' } });
+  await journal.set('b', { phase: 'receipt', receipt: fake({ id: 'r' }) });
   assert.deepEqual(await storageJournal(storage).get('b'), { phase: 'receipt', receipt: { id: 'r' } });
   await journal.set('c', { phase: 'dispatching' });
   assert.equal(await journal.get('a'), null);
@@ -123,7 +123,7 @@ const waiting = (pid, owner, url) => ({
 test('the page session works as the gateway’s app: views are released, simulations are the shared ones', async () => {
   const session = fakeSession({});
   const calls = [];
-  const app = egressApp(fake(session), { simulate: (mode, submission) => { calls.push([mode, submission]); return { states: {} }; } });
+  const app = egressApp(fake(session), { simulate: async (mode, submission) => { calls.push([mode, submission]); return fake({ states: {} }); } });
   assert.deepEqual(await app.query('procs', { query: 'list', arguments: {} }), { procs: {} });
   assert.equal(session.released.length, 1);
   await app.simulate({ updates: [] });
@@ -139,7 +139,7 @@ test('a real gateway releases this owner’s approved request once, never anothe
   const asked = [];
   const egress = mountEgress({
     session: fake(session), storage: memoryStorage(), createEgressGateway,
-    simulate: async () => ({ states: {} }),
+    simulate: async () => fake({ states: {} }),
     ask: async request => { asked.push(request); return 'always'; },
     gatewayOptions: { fetchFn: async url => { fetched.push(url); return new Response('hello', { status: 200, headers: { 'content-type': 'text/plain' } }); } },
   });
@@ -166,7 +166,7 @@ test('Retry network (nudge) releases a request that no change announced', async 
   const session = fakeSession(procs);
   const fetched = [];
   const egress = mountEgress({
-    session: fake(session), storage: memoryStorage(), createEgressGateway, simulate: async () => ({ states: {} }),
+    session: fake(session), storage: memoryStorage(), createEgressGateway, simulate: async () => fake({ states: {} }),
     ask: async () => 'once',
     gatewayOptions: { fetchFn: async url => { fetched.push(url); return new Response('x'); } },
   });
@@ -184,7 +184,7 @@ test('nearest refused case: a denied request is delivered as a refusal and nothi
   const session = fakeSession({ mine: waiting('mine', 'acct-me', 'https://example.org/data.json') });
   const fetched = [];
   const egress = mountEgress({
-    session: fake(session), storage: memoryStorage(), createEgressGateway, simulate: async () => ({ states: {} }),
+    session: fake(session), storage: memoryStorage(), createEgressGateway, simulate: async () => fake({ states: {} }),
     ask: async () => 'deny',
     gatewayOptions: { fetchFn: async url => { fetched.push(url); return new Response('x'); } },
   });
@@ -203,7 +203,7 @@ test('desktop HTTP listeners follow this owner’s waiting trees independently o
       assert.equal(options.watchFiles, false);
       return {start() { events.push('+' + options.procTopic); }, stop() { events.push('-' + options.procTopic); }};
     }}));
-  const waiting = owner => ({child:{pid:'child', owner, httpRequest:{id:'r'}, status:'waiting'}});
+  const waiting = (/** @type {string} */ owner) => /** @type {Parameters<typeof egress.setTrees>[0][string]} */ (fake({child:{pid:'child', owner, httpRequest:{id:'r'}, status:'waiting'}}));
   const trees = {'proc-tree/a':waiting('me'), 'proc-tree/b':waiting('other')};
   egress.setTrees(trees);
   egress.setOwner('me');

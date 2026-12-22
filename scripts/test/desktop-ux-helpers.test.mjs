@@ -13,6 +13,7 @@ import {
   serializePrivateWindows,
 } from '../../docs/tutorial/templates/desktop/private-windows.mjs';
 import { fake } from './helpers/fake.mjs';
+/** @typedef {import('../../docs/tutorial/shared/helpers/local-sandbox.mjs').ProcRecord} ProcRecord a test's holds only what it reads */
 
 function makeStubEl() {
   const attrs = new Map();
@@ -246,7 +247,8 @@ test('localVfsAdapter tree.list handles array readdir responses and tree.walk sc
 
 test('provisional-proc cooked line-mode REPL rebases mid-typing echoOnly draft when a peer commits', async () => {
   const { createProvisionalProcController } = await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
-  let committed = {
+  /** @type {ProcRecord} */
+  let committed = fake({
     pid: 'py-1',
     incarnation: 1,
     step: 1,
@@ -256,7 +258,7 @@ test('provisional-proc cooked line-mode REPL rebases mid-typing echoOnly draft w
     status: 'waiting',
     waitReason: 'stdin',
     tty: { echo: true, raw: false },
-  };
+  });
   const committedCalls = [];
   const ctrl = createProvisionalProcController(fake({
     mode: 'shared',
@@ -404,13 +406,14 @@ test('PQ keyName, size-based Open App gating, terminal job status, and declutter
   assert.ok((appManifestOf('freedoom')?.assetBytes ?? 0) > 10 * 1024 * 1024);
 
   // 3. Generalized foreground terminal job status surfaces HTTP waits and compute steps
-  const npmWaiting = {
+  /** @type {ProcRecord} */
+  const npmWaiting = fake({
     argv: ['npm', 'install', 'lodash'],
     status: 'waiting',
     waitReason: 'http:req1',
     owner: pqKey,
     httpRequest: { id: 'req1', url: 'https://registry.npmjs.org/lodash' },
-  };
+  });
   assert.equal(
     describeRunningJob(npmWaiting, { pid: 'npm-1234', me: [pqKey] }),
     'npm · waiting for network access (registry.npmjs.org)…',
@@ -420,7 +423,7 @@ test('PQ keyName, size-based Open App gating, terminal job status, and declutter
     /^npm · waiting for .+ to allow network access \(registry\.npmjs\.org\)…$/u,
   );
   assert.equal(
-    describeRunningJob({ argv: ['npm', 'install', 'lodash'], status: 'yielded', step: 4 }, { pid: 'npm-1234' }),
+    describeRunningJob(fake({ argv: ['npm', 'install', 'lodash'], status: 'yielded', step: 4 }), { pid: 'npm-1234' }),
     'npm is running (step 4)…',
   );
 
@@ -439,7 +442,7 @@ test('PQ keyName, size-based Open App gating, terminal job status, and declutter
   const httpStall = diagnoseStalledJob(npmWaiting, { pid: 'npm-1', elapsedMs: 16_000, me: [pqKey] });
   assert.equal(httpStall?.action, 'retry-network');
   assert.match(httpStall?.message ?? '', /registry\.npmjs\.org.*Retry network/u);
-  const yieldStall = diagnoseStalledJob({ argv: ['npm', 'install', 'lodash'], status: 'yielded', step: 12 }, { pid: 'npm-1', elapsedMs: 25_000 });
+  const yieldStall = diagnoseStalledJob(fake({ argv: ['npm', 'install', 'lodash'], status: 'yielded', step: 12 }), { pid: 'npm-1', elapsedMs: 25_000 });
   assert.equal(yieldStall?.action, 'stop');
   assert.match(yieldStall?.message ?? '', /step 12/u);
   assert.match(friendlyError('PROC_PREPARE_TIMEOUT')?.title ?? '', /timed out/iu);

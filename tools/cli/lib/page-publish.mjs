@@ -71,12 +71,13 @@ const SOURCE_SEED_MAX_BYTES = 8 * 1024 * 1024;
  *   configuration: Record<string, unknown>, html: { params: Record<string, unknown>, pageName: string }, modules?: string[], copy?: string[], worker?: unknown }} BundleParams
  */
 /** @typedef {import('./page-derivation.mjs').CollectInputs} CollectInputs */
+/** The composed folder of a page that builds on others. @typedef {NonNullable<Awaited<ReturnType<typeof import('./source-layers.mjs').composeWorkspacePage>>>} ComposedPage */
 /**
  * How a page builds (see `pageBuildPlan`).
- * @typedef {{ mode: 'external', reason: string, source: PageSource, publication: PublicationOptions,
+ * @typedef {({ mode: 'external', reason: string, source: PageSource, publication: PublicationOptions,
  *     buildPage: (page: PageContext, options: Record<string, unknown>) => unknown, label?: undefined, params?: undefined, pageDir?: undefined, collect?: undefined }
  *   | { mode: 'copy', label: string, params: { root: string, entry?: undefined, workerEntry?: undefined, modules?: undefined, copy?: undefined, worker?: undefined, configuration?: undefined, html?: undefined }, source: PageSource, pageDir: string, publication?: undefined, collect?: undefined, reason?: undefined }
- *   | { mode: 'bundle', source: PageSource, pageDir: string, label: string, publication: PublicationOptions, params: BundleParams, collect: CollectInputs, reason?: undefined }} BuildPlan
+ *   | { mode: 'bundle', source: PageSource, pageDir: string, label: string, publication: PublicationOptions, params: BundleParams, collect: CollectInputs, reason?: undefined }) & { composed?: ComposedPage, ownDir?: string }} BuildPlan
  */
 /** The agent session a companion page is made for. @typedef {{ id: string, host?: string, cwd?: string, repo?: string, title?: string, startedAt?: Date }} NewSession */
 /** @typedef {Extract<BuildPlan, { mode: 'bundle' }>} BundlePlan */
@@ -166,7 +167,8 @@ async function pageSourceForDir(root, slug, dir) {
  */
 /**
  * @param {Workspace} workspace @param {string} slug @param {PageContext} context
- * @param {{ files?: BuildFiles, repo?: SourceRepo | null, signal?: AbortSignal }} [options]
+ * @param {string} [pageDir]
+ * @param {{ files?: CommitFiles, repo?: SourceRepo | null, signal?: AbortSignal }} [options]
  * @returns {Promise<BuildPlan>}
  */
 async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.root, 'pages', slug), { files, repo, signal } = {}) {
@@ -175,7 +177,8 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
   const composed = await composeWorkspacePage(workspace, slug, pageDir, { files, repo, signal });
   if (!composed) return folderBuildPlan(workspace, slug, context, pageDir);
   const plan = await folderBuildPlan(workspace, slug, context, composed.directory);
-  return { ...plan, composed, ownDir: pageDir, ...(plan.collect ? { collect: { ...plan.collect, confined: true } } : {}) };
+  if (plan.mode !== 'bundle') return { ...plan, composed, ownDir: pageDir };
+  return { ...plan, composed, ownDir: pageDir, collect: { ...plan.collect, confined: true } };
 }
 
 /**
@@ -841,7 +844,8 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
   }).catch(async (/** @type {Error & { code?: string }} */ error) => {
     if (error?.code !== 'private_release_group_not_held') throw error;
     const { askToJoinGroup } = await import('./page-groups.mjs');
-    throw await askToJoinGroup(workspace, page.page.slug, session, group, error);
+    throw await askToJoinGroup(workspace, page.page.slug,
+      /** @type {PublishSession & Required<Pick<PublishSession, 'extensions'>>} an owner's session, which published */ (session), group, error);
   });
   if (!paranoid) await checkpointSessionIfDue(session).catch(() => {});
   return { ...published, build: { mode: 'encrypted-two-layer', engine: built.receipt.engine, inLog, authority: built.receipt.authority, group, branch, paranoid, publicShellUpdated: publishPublicShell } };
@@ -870,7 +874,7 @@ async function scratchCas() {
  */
 export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal }) {
   const context = await workspace.pageContext(slug, { signal });
-  const plan = /** @type {any} */ (await pageBuildPlan(workspace, slug, context, pageDir, { files: commitFiles, repo, signal }));
+  const plan = await pageBuildPlan(workspace, slug, context, pageDir, { files: commitFiles, repo, signal });
   if (plan.composed) commitFiles = plan.composed.files;
   const target = publicationTarget(plan, { branch, group, mode: publicationMode });
   if (plan.mode !== 'external') {

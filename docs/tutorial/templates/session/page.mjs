@@ -45,7 +45,7 @@ if (!layout.includes('chat')) $('#chat-tab').hidden = true;
 
 let session = /** @type {Attachment['session'] | undefined} */ (undefined);
 let attachment = /** @type {Attachment | undefined} */ (undefined);
-let live = /** @type {import('@chronolog/peer-session').LiveView<SessionView, import('@chronolog/peer-session').LogRevision, import('@chronolog/peer-session').ReactiveStatus> | undefined} */ (undefined);
+let live = /** @type {import('@chronolog/peer-session').LiveView<SessionView, import('@chronolog/peer-session').ReactiveRevision, import('@chronolog/peer-session').LogApplicationStatus> | undefined} */ (undefined);
 let reads = /** @type {ReturnType<typeof currentSnapshotReads> | undefined} */ (undefined);
 let devices = /** @type {ReturnType<typeof mountDevices> | undefined} */ (undefined);
 let pageForks = /** @type {ReturnType<typeof mountPageForks> | undefined} */ (undefined);
@@ -241,7 +241,7 @@ async function connect() {
     devices = mountDevices({ root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
     // The cast: these reads announce a change with no arguments, which the live view does not read
-    live = createLiveView(/** @type {Parameters<typeof createLiveView<SessionView>>[0]} */ (/** @type {unknown} */ (current)), createSessionReader(), { persistKey: viewKey, storage: liveViewStorage(profileId), pauseWhenHidden: true, onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${/** @type {Error} */ (error).message}. The last snapshot stays on screen.`; } });
+    live = createLiveView(/** @type {Parameters<typeof createLiveView<SessionView>>[0]} */ (/** @type {unknown} */ (current)), /** @type {Parameters<typeof createLiveView<SessionView>>[1]} a read view answers `query` */ (/** @type {unknown} */ (createSessionReader())), { persistKey: viewKey, storage: liveViewStorage(profileId), pauseWhenHidden: true, onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${/** @type {Error} */ (error).message}. The last snapshot stays on screen.`; } });
     live.subscribe(render);
     watchPresence(session);
     await mountChat();

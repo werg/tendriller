@@ -41,7 +41,7 @@ declare global {
 
   interface Window {
     /** The runtime's boot configuration, inlined in the page's document (runtime/src/types.ts `TendrilConfig`). */
-    __TENDRIL__?: { base?: string; [key: string]: unknown };
+    __TENDRIL__: import('../../runtime/src/types').TendrilConfig;
     /** Set by the private app loader before it imports the app (private-app-loader.mjs). */
     __TENDRIL_PRIVATE__?: { configuration?: unknown; moduleBaseUrl?: string; registerDefinition?(definition: unknown): void; registerObservations?(observations: unknown): void; [key: string]: unknown };
     /** Tests (and a developer) set these to run the tunnel preview without the isolated preview origin (project-hub page). */

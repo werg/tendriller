@@ -58,7 +58,7 @@ const element = (tag, { dataset, ariaLabel, ...props } = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
   for (const [key, value] of Object.entries(dataset ?? {})) node.dataset[key] = value;
   if (ariaLabel) node.setAttribute('aria-label', ariaLabel);
-  node.append(...children.filter(child => child !== null && child !== undefined && child !== false)); return node;
+  node.append(...children.filter(/** @returns {child is string | Node} */ child => child !== null && child !== undefined && child !== false)); return node;
 };
 const adminBadge = () => { const node = badge('Admin', 'info', { dot: false }); node.classList.add('admin-badge'); node.title = 'Administrator: can approve and remove devices and change access settings'; return node; };
 // Device linking always uses the same gesture: the computer shows a code, the phone's own
@@ -281,8 +281,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   // Agents asking to publish and read a private area of the page (the owner answers)
   const agentsHost = element('div');
   const agentAsks = mountAgentAsks({ root: agentsHost, title: document.title || 'this page',
-    list: () => session.extensions.call('groups.asks', []),
-    answer: (ask, allow) => session.extensions.call('groups.answer', [ask.group, ask.member, { allow }]) });
+    list: () => /** @type {Promise<import('./agent-asks-view.mjs').AgentAsk[]>} */ (session.extensions.call('groups.asks', [])),
+    answer: (ask, allow) => /** @type {Promise<import('./agent-asks-view.mjs').AgentAskAnswer>} */ (session.extensions.call('groups.answer', [ask.group, ask.member, { allow }])) });
   let asksSeen = '';
   const summary = element('p', { className: 'admission-summary' });
 

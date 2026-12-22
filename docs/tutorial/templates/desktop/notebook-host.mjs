@@ -13,6 +13,8 @@ import { friendlyError } from './friendly-failures.mjs';
 
 /** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
 /** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelProc} KernelProc */
+/** A run as the process tree records it: `source` and `reply` are digests (Chronolog OS kernel-runs.mjs, which it does not export).
+ * @typedef {{ id: string, operation: string | null, author: string, fact: string, source: string, reply?: string }} RecordedRun */
 /** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelProcs} KernelProcs */
 /** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelName} KernelName */
 /** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelUpdate} KernelUpdate */
@@ -236,7 +238,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   const awaitedRuns = new Map();
   const AWAITED_RUNS_KEPT = 256;
   const runOf = async (/** @type {Mode} */ mode, /** @type {string} */ pid, /** @type {string} */ request) => {
-    const runs = /** @type {{ kernelRuns?: import('@chronolog/wasm-os/kernel-runs').KernelRun[] } | null | undefined} */ ((await read(mode, pid))?.proc)?.kernelRuns;
+    const runs = /** @type {{ kernelRuns?: RecordedRun[] } | null | undefined} */ ((await read(mode, pid))?.proc)?.kernelRuns;
     return (Array.isArray(runs) ? runs : []).find(item => item?.id === request) ?? null;
   };
   // Active local runs and ephemeral peer runs received over session.signals (Freedoom-style presence).

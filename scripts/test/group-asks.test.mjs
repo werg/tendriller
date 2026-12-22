@@ -15,6 +15,7 @@ import { privateReleaseExtensions } from '../../contract/private-publication.mjs
 import { askToJoinGroup } from '../../tools/cli/lib/page-groups.mjs';
 import { BASE, handKeys, imports as notesImports, openLogPage, pageHost, topics as notesTopics } from './helpers/log-page-host.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { fake } from './helpers/fake.mjs';
 
 /** @typedef {import('./helpers/log-page-host.mjs').TestPage} TestPage */
 /** @typedef {import('../../session/log-group-asks.mjs').GroupAsk} GroupAsk */
@@ -103,7 +104,7 @@ async function ownersHome(t, host, builtins) {
     return pageFetch(new URL(`_tendril/log/${sub}${url.search}`, BASE), { method: init.method, headers: init.headers, body: init.body });
   };
   let published = null;
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}),
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: fake(async () => ({})),
     inbox: async (/** @type {{ wrapKeyHex: string } | undefined} */ input) => { if (input) published = input.wrapKeyHex; return { wrapKeyHex: published }; },
     pages: homePageRoutes(HOME, /** @type {typeof fetch} */ (homeFetch)) }).methods;
   host.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);

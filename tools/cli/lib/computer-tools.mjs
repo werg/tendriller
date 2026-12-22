@@ -14,7 +14,7 @@ import { importWasmOsModule } from './wasm-os-runtime.mjs';
 /** @typedef {{ topic: string, command: string, input: unknown }} Update */
 /** A topic's state after a submit: what the command wrote and answered.
  * @typedef {{ driveOutput?: { commands?: { command?: string, action?: string, path?: string, arguments?: { path?: string } }[] }, results?: { result?: unknown }[] }} TopicState */
-/** @typedef {{ outcomes: readonly { outcome: string, reason?: string | null }[], accepted?: boolean, factId?: string, states?: Readonly<Record<string, unknown>> }} StagedResult */
+/** @typedef {{ outcomes: readonly { outcome: string, reason?: string | null, result?: unknown }[], accepted?: boolean, factId?: string, states?: Readonly<Record<string, unknown>> }} StagedResult */
 /** An in-memory fork of one log domain.
  * @typedef {{ pending: readonly { factId: string }[], publish(options: { attest: boolean }): Promise<readonly { operationId?: string, id?: string }[]>, close(): Promise<unknown>,
  *   query(topic: string, input: object): Promise<unknown>, submit(request: { updates: Update[] }): Promise<StagedResult> }} Fork query answers in the shape of its question */
@@ -316,7 +316,7 @@ async function run(session, key, args, entry, signal) {
       writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),
       writeCount: writes.length };
     entry.changes.push(change);
-    return { ...out, branchId, ...change, ...(key === 'page_branch_run' ? { result: result.outcomes[0]?.result?.result ?? null } : {}) };
+    return { ...out, branchId, ...change, ...(key === 'page_branch_run' ? { result: /** @type {{ result?: unknown } | null | undefined} */ (result.outcomes[0]?.result)?.result ?? null } : {}) };
   }
   return out;
 }

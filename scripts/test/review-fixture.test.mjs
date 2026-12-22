@@ -68,11 +68,12 @@ test('no attempted creation needs no cleanup, while failed deletion remains expl
 test('restoration verifies the actual paused state and preserves a concurrent read-only decision', () => {
   for (const initial of ['open', 'creation_paused', 'read_only']) {
     let mode = initial;
+    /** @type {Parameters<typeof restoreFixtureCreationMode>[0]} */
     const db = sql => {
       if (sql.startsWith('UPDATE')) {
         assert.match(sql, /WHERE id=1 AND mode='open'/);
         if (mode === 'open') mode = 'creation_paused';
-        return {};
+        return fake({});
       }
       return { results: [{ mode }] };
     };

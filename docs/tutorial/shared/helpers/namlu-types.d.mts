@@ -1,7 +1,6 @@
-/**
- * Shared Postgres databases ("Spaces") on Namlu, from a page. Space data is online only: offline,
- * calls reject with `code: 'offline'` and nothing is queued. See docs/NAMLU.md.
- */
+/** The shapes of the Namlu page client (namlu.mjs). */
+import type { NamluError } from './namlu.mjs';
+
 export interface NamluOptions {
   /** The Namlu service, e.g. `https://namlu.example`. */
   readonly url: string;
@@ -13,29 +12,12 @@ export interface NamluOptions {
   readonly platform?: Record<string, unknown>;
 }
 
-export class NamluError extends Error {
-  constructor(code: string, message?: string, details?: { status?: number; sqlstate?: string; payment?: NamluPaymentRef });
-  /**
-   * The service's `error` (`not_a_member`, `not_connected`, `statement_failed`, …) or the client's
-   * `offline`, `timeout`, `disconnected`, `window_closed`, `access_denied`, `superseded`,
-   * `unknown_space`, `ambiguous_space`.
-   */
-  readonly code: string;
-  readonly status?: number;
-  /** The SQLSTATE of a `statement_failed` query. */
-  readonly sqlstate?: string;
-  /** Set when a payment is still pending after its window closed. */
-  readonly payment?: NamluPaymentRef;
-}
-
 export interface NamluPaymentRef { readonly id: string; readonly approveUrl: string }
 export interface NamluSpaceRef { readonly id: string; readonly name: string }
 export type NamluStatus = 'online' | 'offline' | 'disconnected';
 export type NamluRows<T> = T[] & { readonly rowCount: number };
 
 export interface NamluStatement { readonly sql: string; readonly params: readonly unknown[] }
-export function statement(strings: TemplateStringsArray, ...values: unknown[]): NamluStatement;
-
 export interface NamluStop<T> {
   (): void;
   readonly rows: NamluRows<T> | undefined;
@@ -98,8 +80,7 @@ export type NamluReturned =
 
 export interface Namlu {
   readonly ready: Promise<NamluReturned | null>;
-  /** Call from a click: opens Namlu's window and resolves once connected. */
-  /** An already connected page passes straight through; `choose` shows the Space picker anyway. */
+  /** Call from a click: opens Namlu's window and resolves once connected. `choose` shows the Space picker even when already connected. */
   connect(request?: { app?: string; spaces?: string[]; choose?: boolean }): Promise<{ spaces: NamluSpaceRef[] }>;
   disconnect(): Promise<void>;
   readonly connected: boolean;
@@ -115,4 +96,26 @@ export interface Namlu {
   close(): void;
 }
 
-export function createNamlu(options: NamluOptions): Namlu;
+/** The window opened for Namlu. */
+export interface NamluWindow {
+  readonly closed: boolean;
+  readonly location: { href: string };
+  close?(): void;
+  focus?(): void;
+}
+
+/** The browser facilities the client uses; `NamluOptions.platform` replaces them. */
+export interface NamluPlatform {
+  fetch(input: string, init?: RequestInit): Promise<Response>;
+  readonly storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  readonly session: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  readonly location: Pick<Location, 'origin' | 'href' | 'assign'>;
+  open(url: string, name: string, features: string): NamluWindow | null;
+  readonly BroadcastChannel?: typeof BroadcastChannel;
+  readonly locks?: LockManager;
+  online(): boolean;
+  readonly window?: EventTarget;
+  readonly document?: EventTarget & { readonly visibilityState?: string };
+  prefersRedirect(): boolean;
+  strictPopups(): boolean;
+}

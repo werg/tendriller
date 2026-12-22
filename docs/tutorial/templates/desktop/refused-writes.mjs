@@ -131,7 +131,7 @@ export function followRefusals(session, { onRefused, explain } = {}) {
   const follow = (/** @type {Write} */ op, /** @type {Submission} */ submission, /** @type {Expected} */ expected = null) => {
     if (!op || typeof op.materialized !== 'function' || backgroundWrite(submission)) return op;
     followed.set(op, { submission, expected });
-    const materialized = op.materialized.bind(op);
+    const materialized = /** @type {() => Promise<Verdict>} */ (op.materialized.bind(op));
     void Promise.resolve().then(materialized).then(done => {
       if (done?.outcome === 'rejected') return tellsAtOnce(submission, done, expected) ? report(op, submission, done, false) : undefined;
       // A provisional acceptance: the service's verdict may still refuse it (a listener, never a wait)

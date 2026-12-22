@@ -26,22 +26,22 @@ export const REPEATABLE = new Set(["param"]);
 
 // The flags that take a value: a string (the parser refuses one given without), except the repeatable `param`.
 const VALUES = /** @type {const} */ ([
-  "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "app", "arg",
+  "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "app", "apps", "arg", "artifacts", "as",
   "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "budget", "by", "caption",
-  "category", "cell", "channel", "cli", "close", "cmd", "code", "command", "context", "credential", "cursor",
+  "category", "cell", "channel", "cli", "close", "cmd", "code", "command", "commit", "context", "credential", "cursor",
   "custody", "cwd", "data", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
   "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "from", "github",
-  "goal", "group", "handle", "harness", "head", "history", "hold", "host", "icon", "id", "idle-grace", "input",
+  "goal", "group", "handle", "harness", "head", "helper", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
   "kind", "kit", "label", "limit", "lock", "log-id", "machine", "max", "max-fact-bytes", "message", "meta",
-  "min-age-days", "min-entries", "name", "note", "notes", "operation", "operation-id", "operations", "options", "org",
-  "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "params", "path", "payload", "peers",
+  "min-age-days", "min-entries", "name", "namlu", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
+  "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "payload", "peers",
   "per-account", "per-key", "per-log", "phase", "pid", "policies", "policy", "port", "prefix", "preset",
   "preview-branch", "previous-kit", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
-  "read-groups", "read-keys", "read-links", "ref", "remote", "reply-to", "repo", "repos", "repro", "resolution",
+  "read-groups", "read-keys", "read-links", "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
   "role", "room", "rooms", "runs", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
-  "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spec", "state", "status",
+  "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spaces", "spec", "state", "status", "steps",
   "subdomain", "summary", "table", "tag", "target-date", "template", "text", "theme-color", "tier", "timeout",
-  "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "upstream", "url",
+  "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "update", "upstream", "url", "value",
   "vfs-path", "visibility", "wait", "window", "window-ms", "workers", "workspace",
 ]);
 /** @typedef {typeof VALUES[number]} ValueFlag */

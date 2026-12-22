@@ -116,7 +116,7 @@ export async function replicas(/** @type {{ root: string, url: string, count: nu
     if (trace && !trace.done) trace[key] ??= at(trace);
   };
   const socketFor = i => class extends LocalSocket {
-    constructor(...args) {
+    constructor(/** @type {ConstructorParameters<typeof LocalSocket>} */ ...args) {
       super(...args);
       this.addEventListener('message',({data})=>{
         mark(i,'firstSocketMs');

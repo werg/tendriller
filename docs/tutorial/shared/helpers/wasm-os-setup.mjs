@@ -380,7 +380,7 @@ export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vf
         initialState: tree.initialState ?? null,
         config: { ...treeConfig, derive: { ...(treeConfig?.derive ?? {}), descriptors: [...granted, ...missing] } },
       });
-      if (!done.ok) throw new Error(`OS_UPGRADE_REFUSED:${procTarget}:${done.code ?? 'refused'}`);
+      if (done.ok === false) throw new Error(`OS_UPGRADE_REFUSED:${procTarget}:${done.code ?? 'refused'}`);
       await app.sync?.();
       result = { ...result, upgraded: true, procTreeDescriptorsAdded: missing.length };
     }
@@ -627,7 +627,7 @@ export async function ensureProcTreeTopic(app, {
   const existing = app.session.authority?.latest().registers.bindings?.get(topic) ?? null;
   if (!existing) {
     const bound = await app.session.bindTopic(procTreeBinding({ topic, domain: resolvedDomain, module, std, descriptors, allowPublicWrite }));
-    if (!bound.ok) throw new Error(`PROC_TREE_BIND_FAILED:${bound.code ?? 'refused'}`);
+    if (bound.ok === false) throw new Error(`PROC_TREE_BIND_FAILED:${bound.code ?? 'refused'}`);
   } else {
     const config = /** @type {BindingConfig | undefined} */ (existing.config);
     const currentDescs = Array.isArray(config?.derive?.descriptors) ? config.derive.descriptors : [];
@@ -645,7 +645,7 @@ export async function ensureProcTreeTopic(app, {
           derive: { ...(config?.derive ?? {}), descriptors: merged },
         },
       });
-      if (!bound.ok) throw new Error(`PROC_TREE_REBIND_FAILED:${bound.code ?? 'refused'}`);
+      if (bound.ok === false) throw new Error(`PROC_TREE_REBIND_FAILED:${bound.code ?? 'refused'}`);
     }
   }
   return registeredApps;
@@ -668,7 +668,7 @@ export async function ensureSourceRepoTopic(app, { topic, domain = null, allowPu
       imports: std,
       config: { allowPublicPush },
     });
-    if (!bound.ok) throw new Error(`SOURCE_REPO_BIND_FAILED:${bound.code ?? 'refused'}`);
+    if (bound.ok === false) throw new Error(`SOURCE_REPO_BIND_FAILED:${bound.code ?? 'refused'}`);
   }
 }
 
@@ -726,7 +726,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     if (!missing.length) return;
     const results = await traceSpan('sandbox:bind-topics', () => app.session.bindTopics(missing.map(b => b.params)));
     for (const [i, bound] of results.entries()) {
-      if (!bound.ok) throw new Error(`${missing[i].code}:${missing[i].params.topic}:${bound.code ?? 'refused'}`);
+      if (bound.ok === false) throw new Error(`${missing[i].code}:${missing[i].params.topic}:${bound.code ?? 'refused'}`);
     }
   };
   const defer = binds.length > 0 && (bindings()?.has(drive) || (pageDrive && batchSeed)) && !bindings()?.has(osTopic(name));

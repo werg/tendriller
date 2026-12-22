@@ -129,6 +129,7 @@ export async function submitStep(session, win, client, args, {
   if (allowOrdered()) {
     // Use the ordinary signed step. Ordered mode accepts that the order may
     // change the result, so no comparison or extra engine run is required.
+    /** @type {StepWindow | undefined} */
     let next;
     try {
       const view=await session.readView();
@@ -156,6 +157,7 @@ export async function submitStep(session, win, client, args, {
   try {
     const known = await profile();
     const view = await session.readView();
+    /** @type {StepWindow | undefined} */
     let next;
     try { next = /** @type {{ windows: Record<string, StepWindow | undefined> }} */ (await view.query('wm',{query:'wm',arguments:{}})).windows[id]; }
     finally { view.release(); }

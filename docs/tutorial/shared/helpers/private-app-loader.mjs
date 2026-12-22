@@ -486,7 +486,7 @@ export function guardPrivateSwitch({ session, publication, group, branch, runnin
   };
   const retry = () => {
     if (stopped || !release) return;
-    void fetchNewest().then(() => { const done = release; release = null; done?.(); }, () => {});
+    void fetchNewest().then(() => { const done = /** @type {(() => unknown) | null} */ (release); release = null; done?.(); }, () => {});
   };
   const stopBefore = publication.onBeforeReload(async () => {
     const record = await newest().catch(() => null);
@@ -500,7 +500,7 @@ export function guardPrivateSwitch({ session, publication, group, branch, runnin
   const stopChange = session.onChange?.(retry);
   return () => {
     stopped = true;
-    stopBefore?.(); stopChange?.();
+    /** @type {(() => unknown) | undefined} */ (stopBefore)?.(); /** @type {(() => unknown) | undefined} */ (stopChange)?.();
     target?.removeEventListener?.('online', retry);
     const done = release; release = null; done?.();
   };
@@ -866,7 +866,7 @@ export async function bootPrivateApp({
   if (typeof window !== 'undefined') {
     window.__TENDRIL_PRIVATE__ = /** @type {Window['__TENDRIL_PRIVATE__']} */ (/** @type {unknown} */ (api));
     if (window.tendril && typeof window.tendril === 'object' && Object.isExtensible(window.tendril)) {
-      /** @type {{ privateApp?: PrivateAppApi }} */ (window.tendril).privateApp = api;
+      /** @type {{ privateApp?: PrivateAppApi }} */ (/** @type {unknown} */ (window.tendril)).privateApp = api;
     }
     const defaultBranchTarget = resolveEncryptedBranch({ publicationsByGroup, ...idCtx })?.branch ?? null;
     window.addEventListener('hashchange', () => {

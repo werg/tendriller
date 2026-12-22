@@ -6,11 +6,18 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** @typedef {import('@tendriller/core/source').SourceRepo} SourceRepo */
+/** @typedef {import('@tendriller/core/source-upstreams').UpstreamEntry} UpstreamEntry */
+/** @typedef {import('@tendriller/core/source-upstreams').SourceFile} SourceFile */
+/** @typedef {import('@tendriller/core/source-upstreams').SourceFiles} SourceFiles */
+/** A pin's files as cached on disk: `[path, mode, base64]`. @typedef {{ format: string, from: string, pin: string, tree: string, files: [string, string, string][] }} CachedUpstream */
+
 const CACHE_FORMAT = 'tendriller-upstream-files/v1';
 /** A composed folder no build used for this long is removed when the page is composed again. */
 const STALE_MS = 24 * 60 * 60 * 1000;
 
-/** Write through a rename, so a build beside this one never reads half a file or folder. */
+/** Write through a rename, so a build beside this one never reads half a file or folder. @param {string} target @param {(scratch: string) => Promise<unknown>} write */
 async function place(target, write) {
   const scratch = `${target}.${randomUUID().slice(0, 8)}.tmp`;
   try {
@@ -26,14 +33,15 @@ async function place(target, write) {
 /**
  * Resolve a pinned upstream's files: from this workspace's cache, the page's own copy (`repo`, its
  * attached repository), or the upstream page itself, checked against the pin.
+ * @param {Pick<Workspace, 'root'>} workspace @param {{ repo?: SourceRepo | null, signal?: AbortSignal }} from
  */
 function pinnedFiles(workspace, { repo, signal }) {
   const cache = join(workspace.root, '.tendriller', 'upstreams');
-  return async entry => {
+  return async (/** @type {UpstreamEntry} */ entry) => {
     const path = join(cache, `${entry.pin}-${entry.tree.slice(-16)}.json`);
-    const kept = await readFile(path, 'utf8').then(JSON.parse).catch(() => null);
+    const kept = /** @type {CachedUpstream | null} */ (await readFile(path, 'utf8').then(JSON.parse).catch(() => null));
     if (kept?.format === CACHE_FORMAT && kept.pin === entry.pin && kept.tree === entry.tree) {
-      return new Map(kept.files.map(([name, mode, text]) => [name, { mode, bytes: new Uint8Array(Buffer.from(text, 'base64')) }]));
+      return new Map(kept.files.map(([name, mode, text]) => /** @type {const} */ ([name, { mode, bytes: new Uint8Array(Buffer.from(text, 'base64')) }])));
     }
     const { readUpstreamCopy, fetchPinnedSource } = await import('@tendriller/core/source-upstreams');
     const files = (repo ? await readUpstreamCopy(repo, entry).catch(error => { if (error.code === 'upstream_copy_missing') return null; throw error; }) : null)
@@ -45,16 +53,18 @@ function pinnedFiles(workspace, { repo, signal }) {
   };
 }
 
-const usesLayers = bytes => { try { return Array.isArray(JSON.parse(Buffer.from(bytes).toString('utf8')).upstream); } catch { return false; } };
+const usesLayers = (/** @type {Uint8Array} */ bytes) => { try { return Array.isArray(JSON.parse(Buffer.from(bytes).toString('utf8')).upstream); } catch { return false; } };
 
 /**
  * The composed folder of a page that builds on others, `{ directory, files, layers }` (`files`:
  * `Map<path, bytes>`), or null for any other page. `files` are the page's own at the commit being
  * built (default: what a commit of `pageDir` would hold).
+ * @param {Pick<Workspace, 'root'>} workspace @param {string} slug @param {string} pageDir
+ * @param {{ files?: ReadonlyMap<string, Uint8Array | SourceFile | { bytes: Uint8Array }>, repo?: SourceRepo | null, signal?: AbortSignal }} [options]
  */
-export async function composeWorkspacePage(workspace, slug, pageDir, { files: given, repo, signal } = /** @type {any} */ ({})) {
+export async function composeWorkspacePage(workspace, slug, pageDir, { files: given, repo, signal } = {}) {
   const manifest = given ? given.get('tendril.json') : await readFile(join(pageDir, 'tendril.json')).catch(() => null);
-  if (!manifest || !usesLayers(manifest.bytes ?? manifest)) return null;
+  if (!manifest || !usesLayers('bytes' in manifest ? manifest.bytes : manifest)) return null;
   let own = given;
   if (!own) {
     const { collectDirectorySourceFiles } = await import('./source-git.mjs');
@@ -62,7 +72,7 @@ export async function composeWorkspacePage(workspace, slug, pageDir, { files: gi
     own = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
   }
   const { composeLayers } = await import('@tendriller/core/source-upstreams');
-  const composed = await composeLayers(new Map([...own].map(([path, file]) => [path, file.bytes ? file : { mode: '100644', bytes: file }])), pinnedFiles(workspace, { repo, signal }));
+  const composed = await composeLayers(new Map([...own].map(([path, file]) => /** @type {const} */ ([path, 'mode' in file ? file : { mode: '100644', bytes: 'bytes' in file ? file.bytes : file }]))), pinnedFiles(workspace, { repo, signal }));
   const hash = createHash('sha256');
   for (const [path, { bytes }] of composed.files) hash.update(`${path}\0${bytes.byteLength}\0`).update(bytes);
   // Beside pages/<slug>/ in depth, so `../../shared/` and node_modules/ resolve as they do from there
@@ -80,7 +90,7 @@ export async function composeWorkspacePage(workspace, slug, pageDir, { files: gi
     if (other === name || !other.startsWith(`layers-${slug}-`) || !/^[0-9a-f]{16}$/u.test(other.slice(`layers-${slug}-`.length))) continue;
     if (now - ((await stat(join(base, other)).catch(() => null))?.mtimeMs ?? now) > STALE_MS) await rm(join(base, other), { recursive: true, force: true });
   }
-  return { directory, files: new Map([...composed.files].map(([path, { bytes }]) => [path, bytes])), layers: composed.layers };
+  return { directory, files: new Map([...composed.files].map(([path, { bytes }]) => /** @type {const} */ ([path, bytes]))), layers: composed.layers };
 }
 
 /**
@@ -88,6 +98,9 @@ export async function composeWorkspacePage(workspace, slug, pageDir, { files: gi
  * `pages/<slug>/` folder follows it, file by file where the folder still held what the commit replaced
  * (`folder.kept`: files left alone because they were edited there), so pushing the folder later does
  * not undo the update. A Git checkout follows with `git pull`.
+ * @param {Parameters<typeof import('./source-git.mjs').commitDirectoryToSource>[0]} session @param {SourceRepo} repo @param {string} folder
+ * @param {{ author: import('@chronolog/peer-session').GitIdentity | undefined, run: (context: { author: import('@chronolog/peer-session').GitIdentity | undefined }) => Promise<unknown>, followFolder?: boolean }} options
+ * @returns {Promise<Record<string, unknown> & { next?: string, folder?: { updated: string[], kept?: string[], next?: string } }>}
  */
 export async function changeUpstreams(session, repo, folder, { author, run, followFolder = true }) {
   const isFolder = followFolder && existsSync(join(folder, 'tendril.json')), checkout = existsSync(join(folder, '.git'));
@@ -96,14 +109,17 @@ export async function changeUpstreams(session, repo, folder, { author, run, foll
     const { commitDirectoryToSource } = await import('./source-git.mjs');
     await commitDirectoryToSource(session, folder, { author, message: 'Initial page source\n' });
   }
+  /** @returns {Promise<{ commit: { sha: string } | null, files: ReadonlyMap<string, { bytes: Uint8Array }> }>} */
   const filesAt = async () => (await repo.isInitialized() && await repo.resolve(null, { peel: true })) ? repo.readAllFiles() : { commit: null, files: new Map() };
   const before = await filesAt();
-  const result = await run({ author });
+  // Every upstream change answers with an object
+  const result = /** @type {Record<string, unknown>} */ (await run({ author }));
   const after = await filesAt();
   if (!isFolder || before.commit?.sha === after.commit?.sha) return result;
   if (checkout) return { ...result, next: 'Run `git pull` in the page checkout to follow this commit.' };
+  /** @type {string[]} */
   const updated = [], kept = [];
-  const same = (a, b) => (a && b ? Buffer.compare(a, b) === 0 : !a && !b);
+  const same = (/** @type {Uint8Array | null | undefined} */ a, /** @type {Uint8Array | null | undefined} */ b) => (a && b ? Buffer.compare(a, b) === 0 : !a && !b);
   for (const path of new Set([...before.files.keys(), ...after.files.keys()])) {
     const old = before.files.get(path)?.bytes, next = after.files.get(path)?.bytes;
     if (same(old, next)) continue;

@@ -293,7 +293,8 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
     ...names.filter(n => !grouped.has(n) && topics?.[n]?.domain === undefined),
     ...(grouped.has(PAGE_SOURCE_TOPIC) ? [] : [PAGE_SOURCE_TOPIC]),
   ])].sort();
-  const privacy = { content: privateLog ? { group } : /** @type {const} */ ('public') };
+  // A private page names its key group
+  const privacy = { content: privateLog ? { group: /** @type {string} */ (group) } : /** @type {const} */ ('public') };
   return [
     { domain: 'app', privacy, isDefaultDomain: true, topics: defaults },
     ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, privacy, isDefaultDomain: false, topics: list.sort() })),
