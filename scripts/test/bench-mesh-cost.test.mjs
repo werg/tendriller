@@ -114,7 +114,8 @@ test('the finality guard fails an unlisted finalized() call and counts listed de
   writeFileSync(join(root, 'session/a.mjs'), 'export async function f(op) {\n  // await op.finalized() in a comment\n  return op.finalized();\n}\nexport const g = op => op.finalized();\nexport const h = op => op.finalized();\n');
   writeFileSync(join(root, 'session/test/a.test.mjs'), 'await op.finalized();\n');
   const sites = finalityCallSites(root);
-  assert.deepEqual(sites.map(site => site.key), ['session/a.mjs: return op.finalized();', 'session/a.mjs: export const g = op => op.finalized();', 'session/a.mjs: export const h = op => op.finalized();']);
+  assert.deepEqual(sites.map(site => site.line), [3, 5, 6], 'comments and tests are not listed');
+  assert.equal(new Set(sites.map(site => site.key)).size, 3, 'the same call three times in a file is three sites');
   const budgets = { finalityWaits: { maxDebt: 1, sites: { [sites[0].key]: { kind: 'debt', why: 'x' }, [sites[1].key]: { kind: 'opt-in', why: 'y' }, 'session/gone.mjs: op.finalized()': { kind: 'debt', why: 'z' } } } };
   const rows = checkFinality(root, budgets);
   assert.deepEqual(rows.filter(row => !row.ok).map(row => row.metric), ['session/a.mjs:6']);
