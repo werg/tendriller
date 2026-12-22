@@ -79,7 +79,7 @@ Workspace (one agent credential and signing key for many pages):
                                         pages/<slug>/instance.json records the template, version and params.
                                         --agent-session ID names the page after that agent session (slug and title)
   page sync-template [<slug>] [--template NAME] [--force] [--dry-run]  Rebuild and republish instances whose
-                                        template changed, rebinding changed topic programs through tendril agent run
+                                        template or runtime changed, rebinding changed topic programs through tendril agent run
   page groups <slug> [--apply]          Reconcile tendril.json "groups" (labels, person/role members, topics);
                                         removals (rotations) are planned until --apply; groups an excluded agent
                                         may not hold materialize on the owner's next visit

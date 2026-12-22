@@ -14,7 +14,7 @@
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { listInstances, loadTemplate } from './template-registry.mjs';
+import { instanceOutdated, listInstances, loadTemplate, workspaceRuntime } from './template-registry.mjs';
 import { evaluateBroadcastMatch } from '@tendriller/core/broadcasts';
 import { readReleaseAdvisoryCache, refreshReleaseAdvisories, workspaceReleaseChannel } from './release-channels.mjs';
 
@@ -104,13 +104,13 @@ async function detectTemplatesBehind(workspace) {
   } catch {
     return [];
   }
-  const behind = [];
+  const behind = [], runtime = await workspaceRuntime(workspace.root).catch(() => undefined);
   for (const instance of instances) {
     try {
       const template = await loadTemplate(workspace.root, instance.template, {
         repoRoot: instance.templateRepo ?? instance.session?.repo ?? undefined,
       });
-      if (template.digest !== instance.templateDigest) {
+      if (instanceOutdated(instance, template, runtime)) {
         behind.push({
           slug: instance.slug,
           template: template.name,
