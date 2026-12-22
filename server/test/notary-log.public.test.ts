@@ -919,7 +919,7 @@ it('a boot begun before a write cannot refill the invalidated entry', async () =
   expect(await (await read(async () => answer('new'))).text()).toBe('new');
 });
 
-it('a failed anchoring run stays owed and retries after an interval; a page without a log owes nothing', async () => {
+it('a failed anchoring run stays owed and retries, ever less often; a page without a log owes nothing', async () => {
   const { anchorDutyDue, noteAnchorDue, runAnchorDutyIfDue } = await import('../src/log-anchors');
   const h = await create();
   const failing = {
@@ -936,6 +936,24 @@ it('a failed anchoring run stays owed and retries after an interval; a page with
   expect(before).not.toBeNull();
   expect(after).not.toBeNull();
   expect(after!).toBeGreaterThan(before!);
+  // While it keeps failing the pauses grow, up to an hour; a new write asks at once again
+  const { pauses, afterWrite } = await inDO(h.id, async t => {
+    const pauses: number[] = [];
+    let now = 0;
+    try {
+      for (let i = 0; i < 9; i++) {
+        now = anchorDutyDue(t)!;
+        t.now = () => now;
+        await expect(runAnchorDutyIfDue(t, 'a'.repeat(64), failing as never, 'k')).rejects.toThrow(/R2 unavailable/u);
+        pauses.push(anchorDutyDue(t)! - now);
+      }
+      noteAnchorDue(t);
+      return { pauses, afterWrite: anchorDutyDue(t)! - now };
+    } finally { Reflect.deleteProperty(t, 'now'); }
+  });
+  expect(pauses.every((p, i) => i === 0 || p >= pauses[i - 1]!)).toBe(true);
+  expect(pauses.at(-1)).toBe(3_600_000);
+  expect(afterWrite).toBe(0);
   // Nearest rejected case: with no page log the duty is dropped, not retried
   expect(await inDO(h.id, async t => {
     noteAnchorDue(t);
