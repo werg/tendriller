@@ -1041,6 +1041,8 @@ async function exercisePeers(owner,visitor) {
     if(await lore.count())await lore.click();
     await first.getByText('welcome to NetHack!',{exact:false}).waitFor();
     if(await first.locator('.temporary-windows.backdrop').count())await key(owner,'Escape');
+    // The game's bundle is several MB: a visitor sees its card until they open it
+    await openObservedApp(window(visitor));
     await turn(visitor,1);
     await visitor.evaluate(()=>document.getElementById('open-nethack').click());
     assert.equal(await window(visitor).count(),1);
