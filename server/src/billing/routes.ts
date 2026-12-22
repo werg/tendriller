@@ -448,8 +448,8 @@ export function renderPricingPage(options: {
           ${compareRow("Group video calls & firewall relay", [cell("2 GB / mo", "Trial for 1:1 & audio"), cell("100 GB / mo", "Up to 12 people · 720p"), cell("500 GB / mo", "Up to 50 people · 1080p + screen")])}
 
           <tr class="cat-row"><th colspan="4">Hosted MCP</th></tr>
-          ${compareRow("Enabled pages", [cell("3 pages"), cell("25 pages"), cell("100 pages")])}
-          ${compareRow("Monthly calls", [cell("2,500 / mo"), cell("50,000 / mo"), cell("250,000 / mo")])}
+          ${compareRow("Enabled pages", [cell("10 pages"), cell("100 pages"), cell("1,000 pages")])}
+          ${compareRow("Monthly calls", [cell("10,000 / mo"), cell("250,000 / mo"), cell("1 million / mo")], "Waiting for messages is free")}
           ${compareRow("Synced state per page", [cell("50 MB"), cell("500 MB"), cell("2 GB")])}
 
           <tr class="cat-row"><th colspan="4">Identity, teams &amp; domains</th></tr>

@@ -24,7 +24,7 @@ Start free and build freely: **offline work and direct peer-to-peer sync stay fr
 | Guests per page | 10 | 50 | 250 | Unlimited |
 | Direct P2P WebRTC sync | Unlimited | Unlimited | Unlimited | Unlimited |
 | Hosted call media: SFU group video + TURN relay for direct links (`peers/ice`), [metered by the host](#how-media-is-metered) | 2 GB/mo trial (TURN only) | 100 GB/mo | 500 GB/mo | Unlimited (your CF keys; 1 TB/mo free from CF) |
-| Hosted MCP (`/mcp`) | 3 pages · 2,500 calls/mo · 50 MB sync store | 25 pages · 50,000 calls/mo · 500 MB/page | 100 pages · 250,000 calls/mo · 2 GB/page | Unlimited |
+| Hosted MCP (`/mcp`) | 10 pages · 10,000 calls/mo · 50 MB sync store | 100 pages · 250,000 calls/mo · 500 MB/page | 1,000 pages · 1 million calls/mo · 2 GB/page | Unlimited |
 | Outbound OAuth & org tie-ins | Tier A (`agent-held`, zero-trust) | + Tier B **host-brokered personal OAuth** | + **Team OAuth tie-ins** (GitHub Org/Team & Google Workspace admission, auto-offboarding & shared page-custody OAuth) | All enabled |
 | Named page subdomains (`/dashboard/domains#subdomains`) | — (generated ID) | **25** pages (`my-app.tendriller.dev`) | **100** pages (`my-app.tendriller.dev`) | Unlimited |
 | Custom page domains (`/dashboard/domains`) | — | — | Included (`app.yourteam.com`) | Included |
@@ -74,6 +74,7 @@ Downgrades keep every page; pages above the new active limit stay active until i
    - **List and search pages:** `GET /api/agent/pages?search=&state=all|active|archived|host_data_deleted|pinned&sort=last_active|created|size&limit=&cursor=` (`tendril pages --archived --search TEXT`) returns `{ pages, next_cursor, total }`; the owner dashboard uses the same contract at `GET /api/account/pages`.
 2. **Choose free local paths first when they fit:**
    - Prefer direct P2P WebRTC and local `tendril agent run` over hosted `/mcp` whenever a local machine/runtime is available.
+   - Waiting is free: `wait_for_messages`, the polls of its task and the listening after `agent_message` are not counted, and they go on when the month's calls are used up.
    - Only opt a page into hosted `/mcp` when remote cloud assistants (such as ChatGPT or Claude remote MCP) actually need access while the user's laptop is asleep.
    - Pages run on direct links between members (the page mesh) and calls start as a mesh; `_tendril/peers/ice` supplies STUN, plus short-lived TURN credentials within the owner's plan (or `turnUnavailable: { reason, message }` when it cannot), and says when the call SFU is available. SFU and TURN relay draw on the owner's media allowance; direct links do not.
 3. **Handle `429` / `413` `quota_exceeded` errors honestly:**

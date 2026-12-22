@@ -19,15 +19,10 @@
 import { HttpError, isPlainObject } from './http';
 import { sha256Hex } from './ids';
 import { base64url } from './accounts/oauth-support';
+import { unbase64url } from './mcp-crypto';
 import { pageLogId } from './log-service';
-import { humanMemberKeyTest, lastEntryCursor, logDomains, scanAuthors } from './owner-writes';
-import {
-  HOSTED_LISTEN_DEFAULT_SECONDS,
-  HOSTED_LISTEN_MAX_SECONDS,
-  WAIT_MESSAGES_TOOL,
-  clampListenSeconds,
-  formatListenText,
-} from '../../contract/agent-listen.mjs';
+import { humanMemberKeyTest, lastEntryCursors, logDomains, scanAuthors } from './owner-writes';
+import { WAIT_MESSAGES_TOOL, formatListenText } from '../../contract/agent-listen.mjs';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 
@@ -38,7 +33,21 @@ export const WAIT_CHECK_METHOD = 'wait_for_messages_check';
 export const WAIT_CANCEL_METHOD = 'wait_for_messages_cancel';
 export const TASKS_EXTENSION = 'io.modelcontextprotocol/tasks';
 export const CLIENT_CAPABILITIES_META = 'io.modelcontextprotocol/clientCapabilities';
-export const WAIT_POLL_MS = 5_000;
+const WAIT_POLL_MIN_MS = 5_000, WAIT_POLL_MAX_MS = 30_000;
+/** When the client should ask again: five seconds at first, and up to thirty once a wait has lasted half an hour. */
+export const waitPollMs = (waitedMs: number): number => Math.min(WAIT_POLL_MAX_MS, Math.max(WAIT_POLL_MIN_MS, Math.round(waitedMs / 60_000) * 1_000));
+
+/** What one look at the page answers: whether a person wrote, and the cursor to go on from. */
+export interface WaitCheck {
+  readonly pageId: string;
+  readonly name: string;
+  readonly after: string;
+  readonly ownerWrote: boolean;
+  /** After a person's write: the cursor to wait after next. */
+  readonly next?: string;
+  /** More entries are waiting to be read: look again at once. */
+  readonly behind?: boolean;
+}
 
 export const WAIT_TOOL_DESCRIPTION =
   'Wait for the next message or write from a human participant on a connected page (owner, invited collaborators, and live guests on open-write pages; ' +
@@ -56,10 +65,14 @@ const LOG_TAG_BYTES = 6;
 /** Sentinel cursor for a brand-new page whose log has not been opened yet (6 zero bytes, base64url). */
 const PRE_LOG_CURSOR = 'AAAAAAAA';
 const SCAN_MAX = 2_048;
-const MEMO_KEY = 'mcp_wait_cursors';
+/** Entries a poll reads again before it stores how far it got. */
+const MEMO_STEP = 64;
+const MEMO_KEY = 'mcp_wait_tasks';
 const MEMO_MAX = 128;
 /** Claude polls a task for up to 7 days; a memo outlives that a little. */
 const MEMO_TTL_MS = 8 * 24 * 3_600_000;
+/** How often a repeated answer renews its memo: one row written, not one per poll. */
+const MEMO_TOUCH_MS = 6 * 3_600_000;
 
 // ── Client capabilities ──
 
@@ -122,25 +135,34 @@ export const unknownTask = () => new HttpError(400, 'unknown_task', 'Unknown tas
 
 // ── Cursor (page) ──
 
-interface Cursor { readonly tag: string; readonly cursors: string[] }
+// The log service numbers a log's entries in one sequence across its domains, so one number says where
+// a wait stands on the whole page. The cursor carries it (with the log it belongs to): the host stores
+// nothing for a wait, and a poll reads nothing back to learn where it was.
 
 const logTag = async (logId: string) => (await sha256Hex(`tendriller-wait-log:${logId}`)).slice(0, LOG_TAG_BYTES * 2);
+/** An entry's storage key after its domain's prefix (Chronolog `logTimeKey`). */
+const entryKey = (seq: number) => String(seq).padStart(15, '0');
+const entrySeq = (key: string) => (key === '' ? 0 : Number(key));
 
-async function encodeCursor(t: Tendril,tag: string, cursors: readonly string[]): Promise<string> {
-  const body = JSON.stringify({tag,cursors});
-  const digest = await sha256Hex(body);
-  await t.env.FILES.put(`t/${t.tid}/wait-cursors/${digest}`,body,{onlyIf:{etagDoesNotMatch:'*'}});
-  return digest;
+function encodeCursor(tag: string, seq: number): string {
+  const bytes = Array.from({ length: LOG_TAG_BYTES }, (_, i) => parseInt(tag.slice(i * 2, i * 2 + 2), 16));
+  for (let rest = seq; rest > 0; rest = Math.floor(rest / 256)) bytes.push(rest % 256);
+  return base64url(Uint8Array.from(bytes));
 }
 
-async function decodeCursor(t: Tendril, cursor: string, domains: number): Promise<Cursor | null> {
-  if (!/^[0-9a-f]{64}$/u.test(cursor)) return null;
-  const object = await t.env.FILES.get(`t/${t.tid}/wait-cursors/${cursor}`);
-  if (!object) return null;
-  const body = await object.text(); if (await sha256Hex(body)!==cursor) return null;
-  const value = JSON.parse(body) as Cursor;
-  return value.cursors.length === domains ? value : null;
+/** The log and position a cursor names, or null when it is none of ours. */
+function decodeCursor(cursor: string): { tag: string; seq: number } | null {
+  let bytes: Uint8Array;
+  try { bytes = unbase64url(cursor); } catch { return null; }
+  if (bytes.length < LOG_TAG_BYTES || bytes.length > LOG_TAG_BYTES + 7) return null;
+  const tag = [...bytes.subarray(0, LOG_TAG_BYTES)].map(b => b.toString(16).padStart(2, '0')).join('');
+  const seq = bytes.subarray(LOG_TAG_BYTES).reduceRight((value, b) => value * 256 + b, 0);
+  return Number.isSafeInteger(seq) && encodeCursor(tag, seq) === cursor ? { tag, seq } : null;
 }
+
+/** The position of the page's last stored entry (0 before the first). */
+const logTip = async (t: Tendril, logId: string, domains: readonly string[]) =>
+  Math.max(0, ...(await lastEntryCursors(t, logId, domains)).map(entrySeq));
 
 function pageName(t: Tendril): string {
   return String(t.db.get<string>('name', '') ?? '').replace(/[\u0000-\u001f\u007f"]+/gu, ' ').trim().slice(0, 100);
@@ -149,156 +171,60 @@ function pageName(t: Tendril): string {
 /**
  * The tool's page-side start: the cursor to wait after (`after` when it is this log's, PRE_LOG_CURSOR
  * before the page log exists, else the log's tip), and whether a human member already wrote after it.
- * Past more agent writes than one scan reads, `after` moves on to where the scan stopped.
+ * Past more agent writes than one scan reads, `after` moves on to where the scan stopped (`behind`).
  */
-export async function startOwnerWait(t: Tendril, params: Record<string, unknown>, scanMax = SCAN_MAX) {
-  const logId = pageLogId(t);
-  if (logId === null) {
-    if (params.after !== undefined && (typeof params.after !== 'string' || !CURSOR_RE.test(params.after))) {
-      throw new HttpError(400, 'invalid_arguments', `\`after\` must be a cursor from ${WAIT_TOOL}.`);
-    }
-    return { pageId: t.tid, name: pageName(t), after: PRE_LOG_CURSOR, ownerWrote: false };
+export async function startOwnerWait(t: Tendril, params: Record<string, unknown>, scanMax = SCAN_MAX): Promise<WaitCheck> {
+  if (params.after !== undefined && (typeof params.after !== 'string' || !CURSOR_RE.test(params.after))) {
+    throw new HttpError(400, 'invalid_arguments', `\`after\` must be a cursor from ${WAIT_TOOL}.`);
   }
-  const domains = await logDomains(t, logId);
-  const tag = await logTag(logId);
-  let cursor: string | null = null;
-  let afterCursors: string[] | null = null;
-  if (params.after !== undefined) {
-    if (typeof params.after !== 'string' || !CURSOR_RE.test(params.after)) throw new HttpError(400, 'invalid_arguments', `\`after\` must be a cursor from ${WAIT_TOOL}.`);
-    if (params.after === PRE_LOG_CURSOR) {
-      afterCursors = domains.map(() => '');
-      cursor = await encodeCursor(t,tag, afterCursors);
-    } else {
-      const decoded = await decodeCursor(t,params.after, domains.length);
-      if (!decoded) throw new HttpError(400, 'invalid_arguments', '`after` is not a cursor of this page.');
-      // A cursor of a replaced log waits from now
-      if (decoded.tag === tag) {
-        cursor = params.after;
-        afterCursors = decoded.cursors;
-      }
-    }
-  }
-  if (cursor === null || afterCursors === null) {
-    cursor = await encodeCursor(t,tag, await Promise.all(domains.map(d => lastEntryCursor(t, logId, d))));
-    return { pageId: t.tid, name: pageName(t), after: cursor, ownerWrote: false };
-  }
+  const page = { pageId: t.tid, name: pageName(t) }, logId = pageLogId(t);
+  if (logId === null) return { ...page, after: PRE_LOG_CURSOR, ownerWrote: false };
+  const domains = await logDomains(t, logId), tag = await logTag(logId);
+  const from = params.after === undefined ? null : params.after === PRE_LOG_CURSOR ? { tag, seq: 0 } : decodeCursor(params.after);
+  if (params.after !== undefined && from === null) throw new HttpError(400, 'invalid_arguments', '`after` is not a cursor of this page.');
+  // Without a cursor, or with one of a replaced log, the wait starts now
+  if (from === null || from.tag !== tag) return { ...page, after: encodeCursor(tag, await logTip(t, logId, domains)), ownerWrote: false };
   const excludeKey = typeof params.excludeAuthorHex === 'string' && params.excludeAuthorHex ? params.excludeAuthorHex.toLowerCase() : null;
-  const found = await firstHumanWrite(t, logId, domains, afterCursors, scanMax, excludeKey);
+  const found = await firstHumanWrite(t, logId, domains, from.seq, scanMax, excludeKey);
   return {
-    pageId: t.tid,
-    name: pageName(t),
-    // One scan reads a bounded number of entries: the next one goes on where this one stopped
-    after: found.truncated ? await encodeCursor(t, tag, found.cursors) : cursor,
-    ownerWrote: found.write !== null,
-    ...(found.write !== null ? { next: await encodeCursor(t,tag, await Promise.all(domains.map(d => lastEntryCursor(t, logId, d)))) } : {}),
+    ...page,
+    after: encodeCursor(tag, found.wrote ? from.seq : found.seq),
+    ownerWrote: found.wrote,
+    ...(found.wrote ? { next: encodeCursor(tag, found.tip) } : {}),
+    ...(found.behind ? { behind: true } : {}),
   };
 }
 
-// ── Live long-poll waiter inside the page DO (for MCP clients without MCP tasks) ──
-
-const logWriteWaiters = new WeakMap<Tendril, Set<() => void>>();
-
-/** Wake any in-flight `wait_for_messages` long-poll on this page immediately when a log write arrives. */
-export function notifyPageLogWrite(t: Tendril): void {
-  const set = logWriteWaiters.get(t);
-  if (!set || set.size === 0) return;
-  for (const wake of [...set]) {
-    try { wake(); } catch { /* ignore */ }
-  }
+/** Whether something was stored after `cursor` (by anyone): one read of the log's manifest. */
+export async function wroteAfter(t: Tendril, cursor: string): Promise<boolean> {
+  const logId = pageLogId(t);
+  if (logId === null) return false;
+  if (cursor === PRE_LOG_CURSOR) return true;
+  const from = decodeCursor(cursor);
+  return from === null || from.tag !== await logTag(logId) || await logTip(t, logId, await logDomains(t, logId)) > from.seq;
 }
 
-function waitForLogWriteOrTick(t: Tendril, ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted || ms <= 0) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    let set = logWriteWaiters.get(t);
-    if (!set) {
-      set = new Set();
-      logWriteWaiters.set(t, set);
-    }
-    const done = () => {
-      clearTimeout(timer);
-      set!.delete(done);
-      signal?.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    set.add(done);
-    signal?.addEventListener('abort', done, { once: true });
-  });
-}
-
-/** Snapshot the page's current wait cursor (e.g. immediately after an agent posts a reply). */
-export async function currentWaitCursor(t: Tendril): Promise<{ pageId: string; name: string; after: string }> {
-  const start = await startOwnerWait(t, {});
-  return { pageId: start.pageId, name: start.name, after: start.after };
-}
-
-const LONG_POLL_TICK_MS = 1_500;
-
-/**
- * Long-poll inside the page DO until a human/guest writes after `after`, or
- * `timeoutSeconds` elapses (default 25s, max 45s; 0 checks immediately).
- * Must be called OUTSIDE `t.serializeMcp` so concurrent MCP calls are never blocked.
- */
-export async function waitForMessagesLongPoll(
-  t: Tendril,
-  params: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<{ pageId: string; name: string; after: string; ownerWrote: boolean; next?: string; timedOut?: boolean; elapsedSeconds: number }> {
-  const startedAt = Date.now();
-  const waitSec = clampListenSeconds(params.timeoutSeconds, HOSTED_LISTEN_DEFAULT_SECONDS, HOSTED_LISTEN_MAX_SECONDS);
-  const initial = await startOwnerWait(t, params);
-  if (initial.ownerWrote || waitSec <= 0) {
-    const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
-    return { ...initial, ...(initial.ownerWrote ? {} : { timedOut: true }), elapsedSeconds };
-  }
-
-  let cursor = initial.after;
-  const deadline = startedAt + waitSec * 1000;
-  while (Date.now() < deadline && !signal?.aborted) {
-    const remaining = deadline - Date.now();
-    await waitForLogWriteOrTick(t, Math.min(LONG_POLL_TICK_MS, Math.max(1, remaining)), signal);
-    if (signal?.aborted) break;
-    const check = await startOwnerWait(t, {
-      after: cursor,
-      ...(params.excludeAuthorHex ? { excludeAuthorHex: params.excludeAuthorHex } : {}),
-    });
-    if (check.ownerWrote) {
-      return {
-        ...check,
-        elapsedSeconds: Math.round((Date.now() - startedAt) / 1000),
-      };
-    }
-    cursor = check.after;
-  }
-
-  return {
-    pageId: initial.pageId,
-    name: pageName(t),
-    after: cursor,
-    ownerWrote: false,
-    timedOut: true,
-    elapsedSeconds: Math.round((Date.now() - startedAt) / 1000),
-  };
-}
-
-async function firstHumanWrite(t: Tendril, logId: string, domains: readonly string[], after: readonly string[], max: number, excludeKey: string | null = null) {
-  // Fast path on idle polls: avoid loading authority registers when no domain has moved past `after`.
-  const last = await Promise.all(domains.map(d=>lastEntryCursor(t,logId,d)));
-  if (!last.some((c,i)=>c>(after[i]??''))) return {write:null,cursors:[...after],truncated:false};
+/** Look for a person's write after position `after`, reading about `max` entries by envelope author only. */
+async function firstHumanWrite(t: Tendril, logId: string, domains: readonly string[], after: number, max: number, excludeKey: string | null = null) {
+  // An idle poll ends here, before the authority registers load
+  const tip = await logTip(t, logId, domains);
+  if (tip <= after) return { wrote: false, seq: after, tip, behind: false };
   const isHuman = await humanMemberKeyTest(t);
   const matcher = isHuman
     ? (key: string) => (excludeKey ? key.toLowerCase() !== excludeKey : true) && isHuman(key)
     : undefined;
-  const scan = await scanAuthors(t, logId, domains, after, max, matcher);
-  return { write: scan.matched, cursors: scan.cursors, truncated: scan.truncated };
+  // Every domain gets at least one entry read, so a scan that stops early has still moved on
+  const scan = await scanAuthors(t, logId, domains, domains.map(() => entryKey(after)), Math.max(max, domains.length), matcher);
+  // Everything up to `tip` was there to read; past it a write may have landed behind the scan
+  const seq = scan.behind.length ? Math.min(tip, ...scan.behind.map(entrySeq)) : tip;
+  return { wrote: scan.matched !== null, seq, tip: Math.max(tip, entrySeq(scan.matched?.cursor ?? '')), behind: scan.behind.length > 0 };
 }
 
 interface Memo {
   readonly touched: number;
   readonly logId?: string;
-  readonly cursors: string[];
-  readonly done: { readonly at: number; readonly mark: string; readonly next: string; readonly name: string } | null;
+  readonly seq: number;
+  readonly done: { readonly at: number; readonly next: string; readonly name: string } | null;
   readonly cancelledAt?: number;
 }
 
@@ -322,11 +248,11 @@ export async function checkOwnerWait(t: Tendril, params: Record<string, unknown>
   const memos = t.db.get<Record<string, Memo>>(MEMO_KEY, {});
   const memo = memos[memoKey];
   if (memo?.done) {
-    if (now - memo.touched > 60_000) saveMemo(t, memos, memoKey, { ...memo, touched: now }, now);
+    if (now - memo.touched > MEMO_TOUCH_MS) saveMemo(t, memos, memoKey, { ...memo, touched: now }, now);
     return { status: 'completed' as const, pageId: t.tid, ...memo.done };
   }
   if (memo?.cancelledAt !== undefined) {
-    if (now - memo.touched > 60_000) saveMemo(t, memos, memoKey, { ...memo, touched: now }, now);
+    if (now - memo.touched > MEMO_TOUCH_MS) saveMemo(t, memos, memoKey, { ...memo, touched: now }, now);
     return { status: 'cancelled' as const, pageId: t.tid, at: memo.cancelledAt };
   }
   const logId = pageLogId(t);
@@ -334,29 +260,23 @@ export async function checkOwnerWait(t: Tendril, params: Record<string, unknown>
     if (cursor === PRE_LOG_CURSOR) return { status: 'working' as const, pageId: t.tid, name: pageName(t), behind: false };
     throw new HttpError(409, 'wait_log_replaced', `The page log this task waited on is no longer present. Call ${WAIT_TOOL} again.`);
   }
-  const domains = await logDomains(t, logId);
-  const tag = await logTag(logId);
-  let baseCursors: string[];
-  if (cursor === PRE_LOG_CURSOR) {
-    baseCursors = domains.map(() => '');
-  } else {
-    const decoded = await decodeCursor(t,cursor, domains.length);
-    if (!decoded || decoded.tag !== tag) {
-      throw new HttpError(409, 'wait_log_replaced', `The page log this task waited on was replaced. Call ${WAIT_TOOL} again.`);
-    }
-    baseCursors = decoded.cursors;
+  const domains = await logDomains(t, logId), tag = await logTag(logId);
+  const base = cursor === PRE_LOG_CURSOR ? { tag, seq: 0 } : decodeCursor(cursor);
+  if (base === null || base.tag !== tag) {
+    throw new HttpError(409, 'wait_log_replaced', `The page log this task waited on was replaced. Call ${WAIT_TOOL} again.`);
   }
-  const from = memo && (!memo.logId || memo.logId === logId) && memo.cursors.length === domains.length ? memo.cursors : baseCursors;
+  const from = memo?.logId === logId ? Math.max(base.seq, memo.seq) : base.seq;
   const found = await firstHumanWrite(t, logId, domains, from, SCAN_MAX);
-  if (found.write) {
-    const done = { at: now, mark: `${found.write.domain}:${found.write.cursor}`, next: await encodeCursor(t,tag, await Promise.all(domains.map(d => lastEntryCursor(t, logId, d)))), name: pageName(t) };
-    saveMemo(t, memos, memoKey, { touched: now, logId, cursors: found.cursors, done }, now);
+  if (found.wrote) {
+    const done = { at: now, next: encodeCursor(tag, found.tip), name: pageName(t) };
+    saveMemo(t, memos, memoKey, { touched: now, logId, seq: found.seq, done }, now);
     return { status: 'completed' as const, pageId: t.tid, ...done };
   }
-  if (!memo || memo.logId !== logId || found.cursors.some((p, i) => p !== from[i]) || now - memo.touched > 60_000) {
-    saveMemo(t, memos, memoKey, { touched: now, logId, cursors: found.cursors, done: null }, now);
+  // A few agent writes are read again rather than remembered; a long run of them is not
+  if (found.seq - from > MEMO_STEP) {
+    saveMemo(t, memos, memoKey, { touched: now, logId, seq: found.seq, done: null }, now);
   }
-  return { status: 'working' as const, pageId: t.tid, name: pageName(t), behind: found.truncated };
+  return { status: 'working' as const, pageId: t.tid, name: pageName(t), behind: found.behind };
 }
 
 /**
@@ -371,7 +291,7 @@ export async function cancelOwnerWait(t: Tendril, params: Record<string, unknown
   const memo = memos[memoKey];
   if (memo?.done) return { status: 'completed' as const, pageId: t.tid, ...memo.done };
   if (memo?.cancelledAt !== undefined) return { status: 'cancelled' as const, pageId: t.tid, at: memo.cancelledAt };
-  saveMemo(t, memos, memoKey, { touched: now, cursors: memo?.cursors ?? [], done: null, cancelledAt: now }, now);
+  saveMemo(t, memos, memoKey, { touched: now, seq: memo?.seq ?? 0, done: null, cancelledAt: now }, now);
   return { status: 'cancelled' as const, pageId: t.tid, at: now };
 }
 

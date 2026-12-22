@@ -5,6 +5,7 @@ import { encodeCasNode, computeCasHash } from '@chronolog/peer-session/kernel';
 import { create, inDO, req } from './helpers';
 import { cancelAnonymousCreation, releaseAnonymousCreation, reopenAnonymousCreation, reserveAnonymousCreation, statusAnonymousCreation } from '../src/creation-gate';
 import { recordDoUsage, flushDoUsageNow } from '../src/do-quotas';
+import { PLANS } from '../src/billing/plans';
 import { clearIsolateCaches } from '../src/isolate-cache';
 import { writeBudgetOf, admitWrites, WRITE_BUDGET } from '../src/traffic-budget';
 import { createPureR2LogStore, INLINE_BYTES } from '../src/log-r2-store';
@@ -51,15 +52,15 @@ it('serializes competing creations in D1', async () => {
 });
 
 it('flushes daily account and global deltas and rejects the next over-quota request before opening a page stub', async () => {
-  const h = await create();
+  const h = await create(), daily = PLANS.free.quotas.doDailyRequests!;
   await inDO(h.id,async t => {
     await flushDoUsageNow(t);
     const host = {env:{ ...t.env, DO_GLOBAL_DAILY_ROWS_READ:'100' },ctx:t.ctx};
-    recordDoUsage(host,h.account!,{requests:15000, rowsRead:100, rowsWritten:30});
+    recordDoUsage(host,h.account!,{requests:daily, rowsRead:100, rowsWritten:30});
     await flushDoUsageNow(host);
   });
   const global = await env.ACCOUNTS.prepare("SELECT requests,rows_read,rows_written FROM account_daily_do_usage WHERE account_id='__global__'").first();
-  expect(global).toEqual({requests:15000,rows_read:100,rows_written:30});
+  expect(global).toEqual({requests:daily,rows_read:100,rows_written:30});
   clearIsolateCaches();
   const ns = noWake();
   const res = await route(new Request(h.page_url+'_tendril/info'),{ ...env,TENDRIL:ns } as unknown as Env);
@@ -70,11 +71,11 @@ it('flushes daily account and global deltas and rejects the next over-quota requ
       code: 'do_daily_quota_exceeded',
       scope: 'account',
       metric: 'do_daily_requests',
-      limit: 15000,
+      limit: daily,
       actionUrl: '/_tendril/manage',
     },
   });
-  expect(body429.error.used).toBeGreaterThanOrEqual(15000);
+  expect(body429.error.used).toBeGreaterThanOrEqual(daily);
   expect(ns.get).not.toHaveBeenCalled();
   const globalOnly = {...env, TENDRIL:ns, DO_GLOBAL_DAILY_ROWS_READ:'100'} as unknown as Env;
   const unowned = h.page_url.replace(h.id,'aaaaaaaaaaaa');
@@ -82,12 +83,22 @@ it('flushes daily account and global deltas and rejects the next over-quota requ
   expect(ns.get).not.toHaveBeenCalled();
 });
 
+it('writes a lone request\'s usage within seconds, so the page can sleep', async () => {
+  const h = await create();
+  const requests = () => env.ACCOUNTS.prepare('SELECT requests FROM account_daily_do_usage WHERE account_id=?').bind(h.account).first<number>('requests');
+  await inDO(h.id, t => flushDoUsageNow(t));
+  const before = await requests() ?? 0;
+  expect((await req(h.page_url + '_tendril/info')).status).toBe(200);
+  await expect.poll(requests, { timeout: 5_000 }).toBeGreaterThan(before);
+});
+
 it('attaches X-Tendril-Quota-Warning at 80% and 95% before blocking at 100%', async () => {
+  const daily = PLANS.free.quotas.doDailyRequests!;
   const h = await create();
   await inDO(h.id, async t => {
     await flushDoUsageNow(t);
     const host = { env: t.env, ctx: t.ctx };
-    recordDoUsage(host, h.account!, { requests: 12_500, rowsRead: 100, rowsWritten: 10 });
+    recordDoUsage(host, h.account!, { requests: Math.ceil(daily * 0.83), rowsRead: 100, rowsWritten: 10 });
     await flushDoUsageNow(host);
   });
   clearIsolateCaches();
@@ -96,11 +107,11 @@ it('attaches X-Tendril-Quota-Warning at 80% and 95% before blocking at 100%', as
   const warn80 = res80.headers.get('X-Tendril-Quota-Warning') ?? '';
   expect(warn80).toContain('level=80');
   expect(warn80).toContain('metric=do_daily_requests');
-  expect(warn80).toContain('limit=15000');
+  expect(warn80).toContain(`limit=${daily}`);
 
   await inDO(h.id, async t => {
     const host = { env: t.env, ctx: t.ctx };
-    recordDoUsage(host, h.account!, { requests: 2_000, rowsRead: 0, rowsWritten: 0 });
+    recordDoUsage(host, h.account!, { requests: Math.ceil(daily * 0.13), rowsRead: 0, rowsWritten: 0 });
     await flushDoUsageNow(host);
   });
   clearIsolateCaches();

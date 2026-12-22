@@ -70,25 +70,23 @@ export declare function buildAgentMessageInput(
   options?: { defaultHandle?: string | null; requireText?: boolean },
 ): BuiltAgentMessageInput;
 
-export declare function finalizeListenResult(options: {
-  waited: {
-    pageId: string;
-    name?: string;
-    ownerWrote: boolean;
-    timedOut?: boolean;
-    after: string;
-    next?: string;
-    elapsedSeconds: number;
-  };
-  readFeed: () => Promise<unknown | null>;
-  baselineKey: string | null;
-  selfKeys?: string[];
-  onLatestKey?: (key: string) => void;
+export interface ListenWords {
   pageLabel: string;
   targetArg?: string;
   waitTool?: string;
   replyTool?: string;
-}): Promise<{
+}
+
+export interface WaitedPage {
+  pageId: string;
+  ownerWrote: boolean;
+  timedOut?: boolean;
+  after: string;
+  next?: string;
+  elapsedSeconds: number;
+}
+
+export interface ListenOutcome {
   messages: IncomingFeedMessage[];
   nextAfter: string;
   status: 'timeout' | 'messages' | 'activity';
@@ -102,14 +100,24 @@ export declare function finalizeListenResult(options: {
     elapsedSeconds: number;
     messages: IncomingFeedMessage[];
   };
-}>;
+}
+
+export declare function listenOutcome(options: ListenWords & { waited: WaitedPage; messages: IncomingFeedMessage[] }): ListenOutcome;
+
+export declare function finalizeListenResult(options: ListenWords & {
+  waited: WaitedPage;
+  readFeed: () => Promise<unknown | null>;
+  baselineKey: string | null;
+  selfKeys?: string[];
+  onLatestKey?: (key: string) => void;
+}): Promise<ListenOutcome>;
 
 export declare function formatAgentMessageOutcome(options: {
   operationId: string;
   channel: 'chat' | 'agents';
   materialized: unknown;
   listened: boolean;
-  listenResult?: Awaited<ReturnType<typeof finalizeListenResult>>;
+  listenResult?: ListenOutcome;
   sentSummary?: string;
 }): {
   structured: Record<string, unknown>;

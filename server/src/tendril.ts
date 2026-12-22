@@ -19,6 +19,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
 import { mcpRequest } from './mcp-participant';
+import { acceptWaitSocket, isWaitSocket, WAIT_HEADER } from './mcp-wait-hold';
 import { bootstrapStewardPage } from './steward';
 import { handleUpstreamNotify, handleUpstreamSubscribe, readPublicUpstreamHead, registerDefaultUpstreamWatch } from './upstream-hints';
 import { requireWritesOpen } from './service-state';
@@ -266,7 +267,7 @@ export class Tendril extends DurableObject<Env> {
   private billedWrites = 0;
   private ephemeralWsFrames = 0;
   /** `handBack`: the internal caller charges this request's usage (returned) with its others, in its own row write. */
-  private meterEvent(principal: string | null, handBack = false, ephemeralWs = false) {
+  private meterEvent(principal: string | null, handBack = false, ephemeralWs = false, wait = false) {
     const beforeRead = this.db.rowsRead, beforeWritten = this.db.rowsWritten;
     const owner = this.db.get<string | null>('owner_account', null);
     return () => {
@@ -290,6 +291,9 @@ export class Tendril extends DurableObject<Env> {
         owner: owner ?? this.db.get<string | null>('owner_account', null),
         requests, rowsRead: deltaRead, rowsWritten: deltaWritten,
       };
+      // Listening is free, and writing a row for it would keep the object awake (mcp-wait-hold.ts):
+      // the few rows it read go with the next request's
+      if (wait) return { rowsRead, rowsWritten, charged };
       if (!handBack && (charged.requests > 0 || charged.rowsRead > 0 || charged.rowsWritten > 0)) {
         recordDoUsage(this, charged.owner, charged);
       }
@@ -325,7 +329,7 @@ export class Tendril extends DurableObject<Env> {
     // An internal caller (never a client: the Worker strips their x-tendril-* headers) that pushes to
     // many objects charges their usage itself, in one row write for the round
     const handBack = kind === "home-delegation" && req.headers.get(USAGE_TO_CALLER) === "1";
-    const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null, handBack);
+    const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null, handBack, false, req.headers.get(WAIT_HEADER) === '1');
     let res: Response;
     let charged: ChargedUsage | null = null;
     // The log service's queue (one run at a time, every request behind it): how long runs held it
@@ -494,8 +498,9 @@ export class Tendril extends DurableObject<Env> {
           activity: this.db.all("SELECT ts, kind, summary FROM activity ORDER BY seq DESC LIMIT 30") });
       }
       // An archived page serves no passive streams or hosted MCP calls until restored.
-      if (isArchived(this) && (kind === 'mcp' || (kind === 'hub' && url.pathname === '/hub/stream/open'))) throw archivedError(this);
+      if (isArchived(this) && (kind === 'mcp' || kind === 'mcp-wait' || (kind === 'hub' && url.pathname === '/hub/stream/open'))) throw archivedError(this);
       if (kind === 'hub' && req.method === 'POST') return await this.handleHubStream(req, url);
+      if (kind === 'mcp-wait') return await acceptWaitSocket(this, req, url);
       if (kind === 'mcp' && req.method === 'POST') { const response = await mcpRequest(this, req); noteActivity(this); return response; }
       if (kind === 'agent-grant') return await handleAgentGrants(this, req, url);
       if (kind === 'org-departure' && req.method === 'POST') {
@@ -788,6 +793,7 @@ export class Tendril extends DurableObject<Env> {
     try {
       try { admitReads(readBudgetOf(this), principal); admitWrites(writeBudgetOf(this), principal); }
       catch { ws.close(1013, 'Storage budget reached; reconnect shortly'); return; }
+      if (isWaitSocket(ws)) { ws.close(1008, 'Waits are receive-only'); return; }
       if (isSetupWatch(ws)) { ws.close(1008, 'Setup watch is receive-only'); return; }
       if (isPublicationWatch(ws)) { ws.close(1008, "Publication watch is receive-only"); return; }
       if (isLogSignalSocket(ws)) { await handleLogSignalMessage(this, ws, message); return; }
@@ -1866,7 +1872,7 @@ export class Tendril extends DurableObject<Env> {
   private scheduleCommittedAlarm(): Promise<void> | void {
     if (!this.exists()) return;
     const now = this.now(), times = [this.db.get<number>('next_cleanup', now + DAY)];
-    if (this.ctx.getWebSockets('log-signals').length) times.push(signalLeaseRenewAt(now));
+    if (this.ctx.getWebSockets('log-signals').length) times.push(signalLeaseRenewAt(this, now));
     const expires = this.expiresAt();
     const procDue = nextProcDeadline(this);
     if (procDue !== null) times.push(procDue);

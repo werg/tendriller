@@ -155,7 +155,7 @@ const serviceCalls = (id: string) => inDO(id, () => {
 /**
  * Finish an object's deferred setup writes before a measurement: its page summary (setup that runs
  * inside the object skips the request path that syncs it) and its debounced DO-usage row, so neither
- * lands in a later operation's count by timing (a 15 s timer, or the object's next request).
+ * lands in a later operation's count by timing (its timer, or the object's next request).
  */
 const settle = (id: string) => inDO(id, async t => {
   await (t as unknown as { syncSummaryChange(): Promise<void> }).syncSummaryChange();
@@ -163,7 +163,7 @@ const settle = (id: string) => inDO(id, async t => {
 });
 /**
  * Hold what would split an operation's count by timing: objects' DO-usage rows (written at its end,
- * not by their 15 s timer, nor early by size in whichever order concurrent work lands) and Home's
+ * not by their timers, nor early by size in whichever order concurrent work lands) and Home's
  * first retry of a page whose push was lost (the durable phase's), however long it runs on a slow
  * machine...
  */
@@ -171,7 +171,7 @@ const holdTimers = (id: string, hold: boolean) => inDO(id, async () => {
   const { doUsageDebounce } = await import('../../src/do-quotas');
   Object.assign(doUsageDebounce, hold
     ? { ms: 3_600_000, requests: Infinity, rowsRead: Infinity, rowsWritten: Infinity }
-    : { ms: 15_000, requests: 25, rowsRead: 1000, rowsWritten: 100 });
+    : { ms: 1_000, requests: 25, rowsRead: 1000, rowsWritten: 100 });
   (await import('../../src/home-delegation')).followerRetry.ms = hold ? 3_600_000 : 15_000;
 });
 /** ...then write the usage rows, so each object's one row counts in it. */
@@ -315,7 +315,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
       const held = await behind();
       if (moved + held.length >= pages && held.every(b => b.tries > 0)) break;
     }
-    // Each object's DO-usage row for this operation, written now rather than by its 15 s timer
+    // Each object's DO-usage row for this operation, written now rather than by its timer
     await flushUsage([home.id, ...pageIds]);
   });
   await holdTimers(home.id, false);

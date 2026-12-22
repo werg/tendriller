@@ -1,4 +1,4 @@
-import { lastNotaryKey, createPureR2LogStore } from './log-r2-store';
+import { createPureR2LogStore, lastNotaryKeys } from './log-r2-store';
 // Owner writes on the page log, read by envelope only.
 //
 // Who signed the page log's stored entries, and whether one of them was a device of the page's
@@ -20,16 +20,24 @@ import type { Tendril } from './tendril';
  * store layout): an unsigned paging order, which is all a wake-up scan needs.
  */
 const entryPrefix = (logId: string, domain: string) => `log/${logId}/d/${encodeURIComponent(domain)}/e/`;
-/** The page log's application domains (not `authority`), in genesis order. A genesis never changes. */
+const domainsOf = new WeakMap<Tendril, { logId: string; domains: string[] }>();
+/** The page log's application domains (not `authority`), in genesis order. A genesis never changes: it is read once. */
 export async function logDomains(t: Tendril, logId: string): Promise<string[]> {
+  const held = domainsOf.get(t);
+  if (held?.logId === logId) return held.domains;
   const genesis = await logServiceHost(t).service.genesisOf(logId);
-  return genesis.domains.map((d) => d.domain).filter((d) => d !== 'authority');
+  const domains = genesis.domains.map((d) => d.domain).filter((d) => d !== 'authority');
+  domainsOf.set(t, { logId, domains });
+  return domains;
 }
 
-/** Sortable storage cursor: the entry's zero-padded storage sequence (empty before the first entry). */
-export async function lastEntryCursor(t: Tendril, logId: string, domain: string): Promise<string> {
-  const prefix = entryPrefix(logId, domain);
-  return (await lastNotaryKey(t.env, t.tid, prefix))?.slice(prefix.length) ?? '';
+/**
+ * Each domain's last storage cursor: the entry's zero-padded storage sequence (empty before the
+ * first entry). All of them come from one snapshot, so they agree and cost one manifest read.
+ */
+export async function lastEntryCursors(t: Tendril, logId: string, domains: readonly string[]): Promise<string[]> {
+  const prefixes = domains.map(domain => entryPrefix(logId, domain));
+  return (await lastNotaryKeys(t.env, t.tid, prefixes)).map((key, i) => key?.slice(prefixes[i]!.length) ?? '');
 }
 
 const bytesHex = (bytes: unknown): string | null => {
@@ -67,8 +75,8 @@ export interface AuthorScan {
   readonly authors: readonly AuthorEntry[];
   /** First entry accepted by `match`, when provided and found; scan stops immediately upon match. */
   readonly matched: AuthorEntry | null;
-  /** True when the scan stopped at `max` entries before the log's tip. */
-  readonly truncated: boolean;
+  /** Where the scan stopped (at `max` entries) in each domain that holds more. */
+  readonly behind: readonly string[];
 }
 
 const SCAN_PAGE = 256;
@@ -113,7 +121,7 @@ export async function scanAuthors(
         if (key) {
           const item = { key, domain, cursor };
           authors.push(item);
-          if (match?.(key)) return { cursors, authors, matched: item, truncated: false };
+          if (match?.(key)) return { cursors, authors, matched: item, behind: [] };
         }
       }
       read += count;
@@ -121,10 +129,8 @@ export async function scanAuthors(
     }
     active = nextActive;
   }
-  const truncated = (
-    await Promise.all(active.map(async (i) => (await lastEntryCursor(t, logId, domains[i]!)) > cursors[i]!))
-  ).some(Boolean);
-  return { cursors, authors, matched: null, truncated };
+  const last = active.length ? await lastEntryCursors(t, logId, active.map(i => domains[i]!)) : [];
+  return { cursors, authors, matched: null, behind: active.filter((i, at) => last[at]! > cursors[i]!).map(i => cursors[i]!) };
 }
 
 /**
