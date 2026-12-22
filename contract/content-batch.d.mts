@@ -17,3 +17,7 @@ export declare function putContentBatch(
   items: readonly ContentBatchItem[],
   options: { readonly visibility: 'public' } | { readonly visibility: 'private'; readonly group?: string; readonly deduplicate: true },
 ): Promise<unknown[]>;
+
+/** How a page's source is stored: public only on a log with nothing private, else private under the source domain's group. */
+export declare function sourceContentOptions(privateLog: boolean, label?: string | null):
+  { readonly visibility: 'public' } | { readonly visibility: 'private'; readonly group?: string; readonly deduplicate: true };

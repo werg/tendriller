@@ -132,9 +132,9 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
     broadcastKeys: (options = {}) => fetchBroadcastKeys(origin, { ...options, fetch: fetcher }),
     changelog: (options = {}) => fetchChangelog(origin, { ...options, fetch: fetcher }),
     pages: Object.freeze({
-      list: ({ cursor, search, state, sort, limit, signal } = {}) => {
+      list: ({ cursor, search, state, sort, limit, scope, signal } = {}) => {
         const query = new URLSearchParams();
-        for (const [key, value] of Object.entries({ cursor, search, state, sort, limit })) if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+        for (const [key, value] of Object.entries({ cursor, search, state, sort, limit, scope })) if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
         const text = query.toString();
         return request('/pages' + (text ? '?' + text : ''), { signal }, 'agentPageList');
       },
@@ -152,6 +152,9 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
         body: { code: String(code ?? '').trim(), ...(handle !== undefined ? { handle } : {}), ...(bio !== undefined ? { bio } : {}) },
         signal,
       }, 'objectResponse'),
+    }),
+    actions: Object.freeze({
+      run: (action, params = {}, { signal } = {}) => request('/actions', { method: 'POST', body: { action, params }, signal }, 'objectResponse'),
     }),
     page,
     get hub() { return getHub(); },

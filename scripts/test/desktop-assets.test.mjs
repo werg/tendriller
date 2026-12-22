@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { assetUrl, pageScopeBase, unpackAsset } from '../../docs/tutorial/templates/desktop/app-assets.mjs';
+import { assetUrl, pageScopeBase, retryDropped, unpackAsset } from '../../docs/tutorial/templates/desktop/app-assets.mjs';
 import { EXTERNAL_DESKTOP_ASSETS } from '../../docs/tutorial/templates/desktop/desktop-assets.mjs';
 import { declaredDesktopAssets, ensureLocalDesktopAssets, publishDesktopAssets } from '../publish-runtime.mjs';
 
@@ -227,4 +227,17 @@ test('the browser e2e host (startPackedHost) puts the desktop assets in its own 
   assert.deepEqual(put, [[`assets/${sha256(bytes)}/chess.json`, bytes.toString(), 'application/json']]);
   assert.deepEqual(await seedDesktopAssets(host, { root: dir, directory }), { installed: 0, total: 1 });
   assert.equal(put.length, 1, 'a restart of the same host uploads nothing');
+});
+
+test('a dropped connection retries the download; an answer from the host is final', async () => {
+  let calls = 0;
+  const waits = [1, 1];
+  assert.equal(await retryDropped(async () => { if (++calls < 3) throw new TypeError('network error'); return 'bytes'; }, { waits }), 'bytes');
+  assert.equal(calls, 3);
+  calls = 0;
+  await assert.rejects(retryDropped(async () => { calls++; throw new TypeError('network error'); }, { waits }), TypeError);
+  assert.equal(calls, 3);
+  calls = 0;
+  await assert.rejects(retryDropped(async () => { calls++; throw Error('does not hold (404)'); }, { waits }), /404/);
+  assert.equal(calls, 1);
 });

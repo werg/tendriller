@@ -24,7 +24,6 @@ import {
 import { create, createPage, inDO, req, type Handle } from '../helpers';
 import { sha256Hex } from '../../src/ids';
 import type { Tendril } from '../../src/tendril';
-import { creatorOptions } from '../../../contract/log-creator.mjs';
 
 declare module 'vitest' {
   interface ProvidedContext { benchScenarios: string }
@@ -186,7 +185,7 @@ async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity, accountId:
   const key = generateEpochKey();
   const { issuerPublicKeyHex } = await service.info();
   const genesis = await createLog(service, {
-    ...creatorOptions(owner, accountId),
+    creator: owner, creatorAccountId: accountId,
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     trustedIssuers: [issuerPublicKeyHex], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],

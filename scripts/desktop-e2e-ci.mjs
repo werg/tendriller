@@ -35,6 +35,13 @@ export const VARIANTS = Object.freeze({
   coop: { file: WM, env: { DESKTOP_COOP: '1' }, build: true, scenario: 'Desktop WM E2E co-op, admission, replay and disconnect' },
   a11y: { file: WM, env: { DESKTOP_A11Y: '1' }, build: true, scenario: 'Desktop keyboard only (windows, terminal, help, panes, minimise, close, theme), then axe-core, 200% zoom and forced colours' },
   mobile: { file: WM, env: { DESKTOP_MOBILE: '1' }, build: true, scenario: "Desktop on a phone: one window at a time, swipes, and the key bar's Ctrl-C stops a program" },
+  direct: { file: WM, env: { DESKTOP_DIRECT: '1' }, build: true, scenario: 'Direct desktop previews, durable edits and reconnect' },
+  shell: { file: WM, env: { DESKTOP_SHELL: '1' }, build: true, scenario: 'Shared shell across two browsers' },
+  life: { file: WM, env: { DESKTOP_LIFE: '1' }, build: true, scenario: 'Life reconnect and writer handoff' },
+  excalidraw: { file: WM, env: { DESKTOP_GUI_RECONCILE: '1' }, build: true, scenario: 'Desktop GUI reconciliation and durable conflict recovery' },
+  nethack: { file: WM, env: { DESKTOP_DUNGEON: '1' }, build: true, scenario: 'Shared dungeon' },
+  pi: { file: WM, env: { DESKTOP_PI: '1' }, build: true, scenario: 'Desktop agent connection and shared Pi terminal' },
+  startup: { file: WM, env: { DESKTOP_STARTUP: '1' }, build: true, scenario: 'Desktop private startup, verified handoff and unavailable workspace' },
   'canvas-layout': { file: CANVAS, env: {}, build: false, scenario: null },
 });
 

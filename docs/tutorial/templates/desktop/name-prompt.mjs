@@ -44,6 +44,8 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
   // one), so refreshing it asks the page owner nothing again
   const lineCall = (name, ...args) => name === 'name.state' && state ? Promise.resolve(state) : call(name, ...args);
   const render = () => {
+    // A choice may be answered after close(): it is still reported (`onChange`), and nothing is mounted again
+    if (closed) return;
     // Visitors without an account are anonymous and cannot pick a name: nothing to show
     const show = Boolean(state && state.mode !== 'agent' && (state.signedIn || state.mode === 'member'));
     section.hidden = !show;
@@ -131,6 +133,7 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
   return {
     /** A fresh `name.state` answer: the popover line follows it; the first time it asks, the hint shows once. */
     update(next) {
+      if (closed) return;
       state = next ?? null;
       render();
       if (asked || !asksName(state)) { if (hint && !asksName(state)) closeHint(false); return; }

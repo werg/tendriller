@@ -16,7 +16,6 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { perfCounters, resetPerfCounters } from '@chronolog/peer-session/log-service';
 import { BASE, agentReq, create, createPage, inDO, req, type Handle } from './helpers';
 import { sha256Hex } from '../src/ids';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`}_tendril/log`;
 const bytesHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
@@ -56,7 +55,7 @@ async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnT
   const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
   const genesis = await createLog(host, {
-    ...creatorOptions(owner, accountId),
+    creator: owner, creatorAccountId: accountId,
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     trustedIssuers: [sequencer], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],

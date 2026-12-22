@@ -640,8 +640,13 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
     },
   };
   // Resolution only: no minification or metafile, which the output build alone needs.
+  // No tsconfig.json either: esbuild reads the nearest one to each importer and applies its `paths` to
+  // JavaScript importers too, so a kit that sits beside a type-checking project (docs/tutorial/tsconfig.json
+  // maps each `@tendriller/core/*` export to its `.d.mts`) resolved imports to declarations, which hold no
+  // exports. The pinned build reads none (it resolves through the lock), so the collection that makes the lock
+  // must not depend on where the workspace and its packages happen to sit.
   const seaNodeModules = process.env.TENDRIL_SEA_RUNTIME_DIR ? [join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules')] : [];
-  const options = { ...BUNDLER, minify: false, metafile: false, absWorkingDir: '/', outdir: '/dist', splitting: true, plugins: [plugin], nodePaths: [join(root, 'node_modules'), ...seaNodeModules] };
+  const options = { ...BUNDLER, minify: false, metafile: false, absWorkingDir: '/', outdir: '/dist', splitting: true, plugins: [plugin], nodePaths: [join(root, 'node_modules'), ...seaNodeModules], tsconfigRaw: '{}' };
   const entries = entriesOf({ root: vroot, entry, workerEntry });
   // The page and its Worker in one pass: they share most of their graph (the session SDK)
   await esbuild.build({ ...options, entryPoints: { page: entries.page, worker: entries.worker } });

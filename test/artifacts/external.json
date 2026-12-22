@@ -1,21 +1,21 @@
 [
   {
     "name": "@chronolog/pack",
-    "file": "chronolog-pack-0.2.8.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/pack/-/pack-0.2.8.tgz",
-    "sha256": "bbbbe5f6bb47a03755a4926401079a0be3ddf34dcc9049a9bd60f3043308fcfd"
+    "file": "chronolog-pack-0.2.11.tgz",
+    "url": "https://registry.npmjs.org/@chronolog/pack/-/pack-0.2.11.tgz",
+    "sha256": "a4c7b1ea4e254a49b462fba40d1f420dfad454892e12991c3da39f5279669d52"
   },
   {
     "name": "@chronolog/peer-session",
-    "file": "chronolog-peer-session-0.2.8.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/peer-session/-/peer-session-0.2.8.tgz",
-    "sha256": "f73cf0b6bf0d10ba7fc3d5138ed7769e5a60d61a30bba53a53ec511691029ead"
+    "file": "chronolog-peer-session-0.2.11.tgz",
+    "url": "https://registry.npmjs.org/@chronolog/peer-session/-/peer-session-0.2.11.tgz",
+    "sha256": "a8b89c211971875c2da6937080a490fb9be829bf8f5addbb96a3e8924a1a49b0"
   },
   {
     "name": "@chronolog/wasm-os",
-    "file": "chronolog-wasm-os-0.8.5.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/wasm-os/-/wasm-os-0.8.5.tgz",
-    "sha256": "39c3ec69e2ccd9e628415eebe07ed5971c990b69f21cd1b17b811e27cc0f31eb"
+    "file": "chronolog-wasm-os-0.8.8.tgz",
+    "url": "https://registry.npmjs.org/@chronolog/wasm-os/-/wasm-os-0.8.8.tgz",
+    "sha256": "853b4eec75a926eb990e77208568924fc4bc50761d36ffaae8d536340be86922"
   },
   {
     "name": "@chronolog/wasm-os-apps",
@@ -26,8 +26,8 @@
   {
     "name": "@chronolog/wasm-os-nixpkgs",
     "file": "chronolog-wasm-os-nixpkgs-0.1.0.tgz",
-    "url": "https://github.com/werg/chronolog-os/releases/download/os-set-8655db4925584792516bfa713a9225a270c2c5482f848f0d697f1128e901f9b1/chronolog-wasm-os-nixpkgs-0.1.0.tgz",
-    "sha256": "728d53c214fb53e9959a95a2ecfbeb9e17f223c56e98bd74995b032a7e76fc70"
+    "url": "https://github.com/werg/chronolog-os/releases/download/os-set-06b1eb3b2afaaf0e64832987c73436c39fafea94c07c5c6932070bcf794ac4cf/chronolog-wasm-os-nixpkgs-0.1.0.tgz",
+    "sha256": "3dc4e3a74164e89acb7b0a231b9d36f99e2ade51110e9d7e312951af882bd7d5"
   },
   {
     "name": "@chronolog/wasm-os-tools",

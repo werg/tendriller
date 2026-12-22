@@ -77,6 +77,7 @@ export async function bootPrivateShell({
     let unlockDevicesHost = null;
     let unlockRequested = false;
     let unlockDevicesLoading = null;
+    let mountingApp = false;
     const cleanupUnlockDevices = () => {
       unlockRequested = false;
       try { unlockDevicesHandle?.close?.(); } catch {}
@@ -85,6 +86,7 @@ export async function bootPrivateShell({
       unlockDevicesHost = null;
     };
     const maybeMountUnlockDevices = st => {
+      if (mountingApp) return;
       const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'waiting-keys' || st.phase === 'removed' ||
         (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true)));
       if (!needsUnlock) {
@@ -99,7 +101,7 @@ export async function bootPrivateShell({
       unlockRequested = true;
       if (unlockDevicesHandle || unlockDevicesLoading) return;
       unlockDevicesLoading = Promise.all([import('./devices-view.mjs'), import('./page-api.mjs')]).then(([{ mountDevices }, { pageApiBase }]) => {
-        if (!unlockRequested || attachment.session.signal?.aborted) return;
+        if (!unlockRequested || mountingApp || attachment.session.signal?.aborted) return;
         const shell = root.querySelector('#tendril-private-shell') || root;
         unlockDevicesHost = document.createElement('div');
         unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;padding:1.15rem;border-radius:16px;text-align:left;background:var(--ds-paper,#101113);border:1px solid var(--ds-line,rgba(255,255,255,.12));color:var(--ds-ink,#f1f1ef)';
@@ -125,12 +127,18 @@ export async function bootPrivateShell({
           continue;
         }
         try {
+          cleanupUnlockDevices();
           phase('release', 'Opening encrypted files and starting the app…');
+          // Prevent late admission events from calling setShellStatus() and overwriting
+          // document.body.innerHTML while bootPrivateApp hydrates and imports the app.
+          mountingApp = true;
           if (await bootPrivateApp({ session: attachment.session, attachment, configuration, root, publicationsByGroup })) {
             globalThis.performance?.mark?.('tendriller.private.mounted');
             return;
           }
+          mountingApp = false;
         } catch (error) {
+          mountingApp = false;
           if (!/CONTENT_KEY_MISSING/u.test(String(error?.message ?? error))) throw error;
           setShellStatus('Unlocking encrypted page…', 'Retrieving the keys for this release…');
         }

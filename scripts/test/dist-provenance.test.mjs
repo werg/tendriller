@@ -44,7 +44,7 @@ test('a dist built clean from this checkout, or from a commit that differs only 
   r.write('session/log-page.test.mjs', '// test\n');
   r.write('scripts/lib/test-inventory.mjs', 'export const tests = ["more"];\n');
   // A mutation catalogue, and dist as a link to another checkout's build (a link the ignored dist/ does not match)
-  r.write('scripts/desktop-mutations.mjs', 'export const sites = [];\n');
+  r.write('scripts/unrelated.mjs', 'export const sites = [];\n');
   const elsewhere = tempDir(t, 'dist-provenance-build-');
   renameSync(join(r.root, 'dist'), join(elsewhere, 'dist'));
   symlinkSync(join(elsewhere, 'dist'), join(r.root, 'dist'));

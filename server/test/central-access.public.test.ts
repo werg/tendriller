@@ -20,7 +20,6 @@ import { create, inDO, req, type Handle } from './helpers';
 // @ts-expect-error: a plain JS session module (no declarations)
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const OWNERS_FAST: SettlementPolicy = { signers: { roles: ['owner', 'admin'] }, quorum: 'majority', slackMs: 300, intervalMs: 20 };
 
@@ -42,7 +41,7 @@ async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string
   const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
   const genesis = await createLog(client(h), {
-    ...creatorOptions(owner, h.account!),
+    creator: owner, creatorAccountId: h.account!,
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     trustedIssuers: [page.issuerPublicKeyHex],
     grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
@@ -231,7 +230,7 @@ describe('central access (the host as a key courier on a private page log)', () 
 
   it('is only the owner\'s to change, and is not offered on a public page', async () => {
     const h = await create();
-    await createLog(client(h), { ...creatorOptions(createLogIdentity(), h.account!) });
+    await createLog(client(h), { creator: createLogIdentity(), creatorAccountId: h.account! });
     expect((await getJson(h, 'page')).body.centralAccess).toBeNull();
     expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'unavailable', reason: 'public' });
     const anonymous = await req(`${logBase(h)}/central-access`, { method: 'DELETE', anonymous: true, headers: { Origin: new URL(h.page_url).origin } });

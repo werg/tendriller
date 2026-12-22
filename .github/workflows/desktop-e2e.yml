@@ -1,9 +1,8 @@
 name: Desktop e2e matrix
 
 # The Desktop's browser scenarios (scripts/test/browser/desktop-wm-e2e.test.mjs, one variant per
-# DESKTOP_* flag, and desktop-canvas-layout.test.mjs), each in its own job on main: nightly, on
-# demand, and when the Desktop, the shared page helpers or the browser tests change. Work lands on
-# main directly, so a pull_request trigger would never run it.
+# DESKTOP_* flag, and desktop-canvas-layout.test.mjs), each in its own job on main: nightly and on
+# demand. A run per push took the runners a deploy was waiting for.
 #
 # A variant passes only on positive evidence (scripts/desktop-e2e-ci.mjs): a TAP summary that says
 # every test the file declares passed, none failed, skipped, todo or cancelled, the variant's own
@@ -15,27 +14,17 @@ name: Desktop e2e matrix
 #
 # Each job's summary names the step it failed in; the last job lists every variant and fails if any
 # failed or never reported. Failing jobs keep their logs, TAP and screenshots for a week.
-# desktop-peers.yml runs the chess, notebook and layout scenarios too, on the changes it lists.
 on:
   schedule:
     - cron: '31 4 * * *'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'docs/tutorial/templates/desktop/**'
-      - 'docs/tutorial/shared/**'
-      - 'scripts/test/browser/**'
-      - 'scripts/desktop-e2e-ci.mjs'
-      - '.github/workflows/desktop-e2e.yml'
 
 permissions:
   contents: read
 
 concurrency:
   group: desktop-e2e-${{ github.ref }}
-  # A run on main is evidence for that commit: the next push queues behind it rather than cancelling it
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 jobs:
   e2e:
@@ -46,7 +35,7 @@ jobs:
       # Every variant is its own evidence: one failing never hides the others
       fail-fast: false
       matrix:
-        variant: [default, notebook, chess, moderation, anon, coop, a11y, mobile, canvas-layout]
+        variant: [default, notebook, chess, moderation, anon, coop, a11y, mobile, direct, shell, life, excalidraw, nethack, pi, startup, canvas-layout]
     env:
       OUT: test-results/desktop-e2e-${{ matrix.variant }}
     steps:

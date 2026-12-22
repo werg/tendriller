@@ -10,7 +10,6 @@ import {
   SHARED_CALL_PLAIN_BYTES, SHARED_RANGE_GAP_BYTES, SHARED_RANGE_MAX_BYTES, admitSharedRoot, advanceSharedRoot, clearSharedContentCaches, putSharedNodes,
   readSharedNode, readSharedNodes, sharedContentSource,
 } from '../src/shared-content';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const T0 = Date.parse('2027-01-01T12:00:00Z');
 
@@ -94,7 +93,7 @@ describe('a content answer from the shared store', () => {
     const counted = countingPacks();
     clearSharedContentCaches();
     const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(), sharedContent: sharedContentSource(counted.env, () => T0) });
-    const { logId } = await createLog(host, { ...creatorOptions(createLogIdentity(), 'alice'), domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
+    const { logId } = await createLog(host, { creator: createLogIdentity(), creatorAccountId: 'alice', domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
     // Asked as a reader walking the root asks: its links, in order
     const asked = [...leaves].sort((p, q) => p.hash < q.hash ? -1 : 1);
     const before = counted.packReads();
@@ -171,7 +170,7 @@ describe('nodes at rest as Chronolog stores them', () => {
     expect(await readSharedNode(env, leaves[0]!.hash, T0)).toEqual(leaves[0]!.bytes);
     // A page's log service answers with the frames, which inflate to the nodes they are named by
     const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(), sharedContent: sharedContentSource(env, () => T0) });
-    const { logId } = await createLog(host, { ...creatorOptions(createLogIdentity(), 'alice'), domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
+    const { logId } = await createLog(host, { creator: createLogIdentity(), creatorAccountId: 'alice', domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
     const answer = await host.getContent(logId, [root.hash], { encodings: ['deflate-raw'], closure: true });
     expect(answer.nodes.length).toBe(41);
     for (const n of answer.nodes.slice(1)) {

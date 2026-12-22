@@ -4,7 +4,6 @@ import { readFile } from 'node:fs/promises';
 import { BOOLEAN, parseArgs } from '../lib/args.mjs';
 import { usePortableBuild } from '../lib/sandbox-build.mjs';
 import { importWasmOsModule, resolveWasmArtifact } from '../lib/wasm-os-runtime.mjs';
-import { creatorOptions } from '../../../contract/log-creator.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const decoder = new TextDecoder();
@@ -57,7 +56,7 @@ test('CLI --sandbox flag is a boolean switch and in-log Oxc Wasm build works on 
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
-    ...creatorOptions(owner, 'owner-private-build'),
+    creator: owner, creatorAccountId: 'owner-private-build',
     domains: [{
       domain: 'app',
       privacy: { content: { group: groupId } },
@@ -191,7 +190,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
-    ...creatorOptions(owner, 'owner-private-src'),
+    creator: owner, creatorAccountId: 'owner-private-src',
     domains: [{
       domain: 'app',
       privacy: { content: { group: groupId } },

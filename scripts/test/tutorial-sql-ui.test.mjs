@@ -6,7 +6,7 @@ import { buildPageDirectory, pageConfiguration } from '../../tools/cli/lib/page-
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
-const snapshot = () => ({ revision: { digest: 'reviewed', stateRoot: 'engine', basis: { state: 'settled' } }, value: { stock: [{ id: 'source', units: 10 }, { id: 'destination', units: 0 }] } });
+const snapshot = () => ({ revision: { digest: 'reviewed', stateRoot: 'engine', evidence: 'reviewed' }, value: { stock: [{ id: 'source', units: 10 }, { id: 'destination', units: 0 }] } });
 const reference = { applicationId: 'app', author: 'device', operationId: 'op', opId: 'proposal' };
 function retained() { return { ...transferIntent(snapshot(), { from: 'source', to: 'destination', units: 2 }, 'op'), reference }; }
 function session(stored = false) {

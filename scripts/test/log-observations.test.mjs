@@ -290,8 +290,14 @@ test('a non-member\'s attestation does not count: a writer outside the ballots g
   await friend.app.sync(); await first.app.sync();
   // Two signatures of the one statement, one member's: the quorum of two is not reached
   assert.equal((await first.app.query('chronolog.outbox', { attestations: 'tally', statement: digest })).length, 2);
-  await assert.rejects(a.methods['observations.share']('tally', { evidence: 'attested' }).then(shared => a.methods['observations.verify'](shared.packet)), /ineligible_signer/u);
-  await assert.rejects(a.methods['outbox.send']('tally', 'self', { evidence: 'attested' }), /ineligible_signer/u);
+  const shared = await a.methods['observations.share']('tally', { evidence: 'attested' });
+  // The certificate leaves the outsider's signature out, so it can neither count nor spoil the members' set
+  const attested = decodePageObservationPacket(shared.packet);
+  const signers = Buffer.from(attested.nodes.find(node => `cas:sha256-${node.hash}` === attested.certificate.page.attestationsRef).bytes);
+  assert.ok(signers.includes(Buffer.from(first.identity.publicKeyHex, 'hex')), 'the member signs');
+  assert.ok(!signers.includes(Buffer.from(friend.identity.publicKeyHex, 'hex')), 'the non-member does not');
+  await assert.rejects(a.methods['observations.verify'](shared.packet), /quorum_not_met/u);
+  await assert.rejects(a.methods['outbox.send']('tally', 'self', { evidence: 'attested' }), /quorum_not_met/u);
   await settle(500);
   await a.close(); await outsider.close();
   assert.deepEqual(await tallyDeliveries(first.app), []);

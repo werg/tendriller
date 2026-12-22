@@ -30,7 +30,7 @@ test('owned directories, directories under another base and comments are not', (
     ` * fails on a raw ${make('mkdtempSync', "join(tmpdir(), prefix)")}`,
     "const dir = ownedTempDir('tdesktop-');",
     "const dir = tempDir(t, 'tbc-');",
-    `const cwd = ${make('mkdtempSync', "join(root, '.desktop-mutations-')")};`,
+    `const cwd = ${make('mkdtempSync', "join(root, '.private-copy-')")};`,
     `const scratch = resolve(root, '.build');\nconst source = await ${make('mkdtemp', "resolve(scratch, 'preview-')")};`,
   ]) assert.deepEqual(rawTempDirCalls(source), [], source);
 });

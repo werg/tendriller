@@ -254,6 +254,7 @@ export function createCodeEditor(container, {
   onChange = null,
   onSave = null,
   lineWrapping = false,
+  label = 'Code editor',
 } = {}) {
   const doc = container.ownerDocument ?? document;
   const langCompartment = new Compartment();
@@ -269,6 +270,8 @@ export function createCodeEditor(container, {
     : [];
 
   const extensions = [
+    // A name for screen readers, and a Tab stop so the scrolling text can be reached by keyboard
+    EditorView.contentAttributes.of({ 'aria-label': label, tabindex: '0' }),
     lineNumbers(),
     highlightActiveLineGutter(),
     highlightSpecialChars(),

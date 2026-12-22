@@ -6,7 +6,6 @@ import { sessionMeasurement, verifyOperationHistory, verifiedAuthority, nativeMe
 import { StarterObserver, verifyBrowserPublication, verifyPublicationLineage, browserLocalMeasurement } from '../agent-acceptance/observer.mjs';
 import { loadObserverConfig, publicationAddress } from '../agent-acceptance/observer-data.mjs';
 import { Evidence } from '../agent-acceptance/evidence.mjs';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 // The observer's native proof verifies a page log's exported history (`exportHistory`, `verifyLogHistory`):
@@ -22,7 +21,7 @@ async function pageLog() {
   const agent = p.createLogIdentity(), browser = p.createLogIdentity();
   const group = 'e'.repeat(64), key = p.generateEpochKey();
   const genesis = await p.createLog(service, {
-    ...creatorOptions(agent, 'acct:agent'), domains: [{ domain: 'notes', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    creator: agent, creatorAccountId: 'acct:agent', domains: [{ domain: 'notes', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     initialGroups: [p.groupEpoch(group, key)],
   });
   const lockbox = await p.sealGroupLockbox({ logId: genesis.logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: browser.publicKeyHex, recipientWrapPublicKey: browser.wrapPublicKey });

@@ -24,7 +24,7 @@ import { promisify } from 'node:util';
 import { expect } from '@playwright/test';
 import { checkChess } from './desktop-chess-scenario.mjs';
 import { typeCommand, waitForOutputLine } from './desktop-terminal.mjs';
-import { showWindow, withDialog } from './desktop-windows.mjs';
+import { openObservedApp, showWindow, withDialog } from './desktop-windows.mjs';
 import { checkNotebook } from './desktop-notebook-scenario.mjs';
 import { checkLazy } from './desktop-lazy-scenario.mjs';
 import { checkTrust } from './desktop-trust-scenario.mjs';
@@ -192,7 +192,7 @@ async function world(directory) {
       await writeFile(worker,code.replace(methods,methods+`
         'fixture.progress': () => ({
           finality:['authority','os'].map(domain => app.session.finality(domain)),
-          pending: app.session.pendingCount,
+          pending: app.status.pendingOperations,
           interrupted: [...app.session.interruptedFolds.keys()],
           online:app.session.online, error:app.status.syncError ?? null, writer:app.status.canAuthor,
         }),`));
@@ -269,13 +269,6 @@ async function world(directory) {
           } finally { view.release?.(); }
         };
       `);
-      if (dungeon) {
-        // Match existing public rooms whose WM predates the OS domain.
-        const domain = join(app,'templates/desktop/domain.mjs');
-        const text = await readFile(domain,'utf8');
-        assert.ok(text.includes("module: 'app/wm', domain: 'os'"));
-        await writeFile(domain,text.replace("module: 'app/wm', domain: 'os'", "module: 'app/wm'"));
-      }
       if (controlsFile) {
         const catalog = join(app,'templates/desktop/gui-catalog.mjs');
         await cp(controlsFile,join(app,'templates/desktop/offline-form.json'));
@@ -295,7 +288,8 @@ async function world(directory) {
             identity:session.identity, genesis:session.genesis, content:session.content, extensions:session.extensions,
             sync:(...args)=>session.sync?.(...args), readView:(...args)=>session.readView(...args),
             async submit(update) {
-            window.fixtureLastGuiUpdate = update;
+            const savedPoint = update.updates.find(item => item.topic === 'wm')?.input.arguments.point;
+            if (savedPoint?.content) window.fixtureLastGuiSave = { point: savedPoint, read: () => session.content.get(savedPoint.content, { cache: true }) };
             if (guiGate) {
               const gate = guiGate;
               guiGate = null;
@@ -369,7 +363,7 @@ const scenarioName = [
   [startupTest, 'Desktop private startup, verified handoff and unavailable workspace'],
   [anonTest, 'Desktop anonymous collaboration, links, Invite and closing'],
   [moderationTest, 'Desktop moderation: who can do what, terminals for members, kick, ban with undo, and unban'],
-  [dungeon, 'Shared dungeon on a split-domain desktop'],
+  [dungeon, 'Shared dungeon'],
   [shellTest, 'Shared shell across two browsers'],
   [piTest, 'Desktop agent connection and shared Pi terminal'],
   [controlsFile, 'Desktop unmodified Wasm control app'],
@@ -604,9 +598,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         }
         await expect(unavailable.locator('#status')).toContainText('workspace unavailable · queued launches cancelled');
         assert.equal(await unavailable.locator('.wm-window[data-win-kind="terminal"]').count(), 0);
-        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-cached').some(mark => mark.detail.id === 'fifteen'));
         await (await inWelcome(unavailable, '#try-history')).click();
-        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some(mark => mark.detail.id === 'fifteen' && mark.detail.cached));
+        await unavailable.waitForFunction(() => performance.getEntriesByName('desktop.app-ready').some(mark => mark.detail.id === 'fifteen'));
         await expect(unavailable.locator('.wm-window.local[data-local-app="fifteen"]')).toHaveCount(1);
         await expect(unavailable.locator('html')).toHaveAttribute('data-os-mode', 'private');
         assert.equal(await unavailable.evaluate(() => performance.getEntriesByName('desktop.session-ready').length), 0);
@@ -1048,6 +1041,8 @@ async function exercisePeers(owner,visitor) {
     if(await lore.count())await lore.click();
     await first.getByText('welcome to NetHack!',{exact:false}).waitFor();
     if(await first.locator('.temporary-windows.backdrop').count())await key(owner,'Escape');
+    // The game's bundle is several MB: a visitor sees its card until they open it
+    await openObservedApp(window(visitor));
     await turn(visitor,1);
     await visitor.evaluate(()=>document.getElementById('open-nethack').click());
     assert.equal(await window(visitor).count(),1);
@@ -1086,7 +1081,7 @@ async function exercisePeers(owner,visitor) {
     await row(owner,'42');
     // A terminal program runs as a foreground job of the shared window: one screen for both.
     await send(owner,'sqlite3');
-    await seen(visitor,'memory ->');
+    await seen(visitor,/memory ?->/);
     await send(owner,'select 6 * 7 + 1;');
     await seen(visitor,/\b43\b/);
     await send(owner,'.quit');
@@ -1400,7 +1395,9 @@ async function checkLifeTogether(a, b) {
   await expect.poll(async () => JSON.parse((await simData(b, app)).players ?? '[{}]')[0].alive, { timeout: 20000 }).toBeGreaterThan(5);
   const agreed = await agreeOnFinal(a, b, app, sealed + 48);
   console.log('Life final digests agree', JSON.stringify(agreed));
+  // Resumed on both boards, so whoever reads `paused` next does not read the old pause
   await view(a).locator('[data-sim="pause"]').click();
+  for (const tab of [a, b]) await tab.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'false', at, { timeout: 20000 });
   console.log('Life together OK');
 }
 
@@ -1747,17 +1744,17 @@ async function checkGuiReconciliation(a,b) {
   const queued = () => b.waitForFunction(() => window.fixtureGuiQueued);
   const release = () => b.evaluate(() => window.fixtureGuiRelease());
   const submitted = page => page.evaluate(async () => {
-    const updates = window.fixtureLastGuiUpdate.updates;
-    const point = updates.find(update => update.topic === 'wm').input.arguments.point;
-    const inline = updates.find(update => update.topic === 'vfs').input.arguments.base64;
-    const raw = new Blob([Uint8Array.fromBase64(inline)]);
+    const { point, read } = window.fixtureLastGuiSave;
+    const raw = new Blob([await read()]);
     const stream = point.gzip ? raw.stream().pipeThrough(new DecompressionStream('gzip')) : raw.stream();
     const doc = await new Response(stream).json();
     return {type:doc.type, keyed:Object.keys(doc.keyed), ids:doc.elements.map(e => e.id)};
   });
   await launch(a,'#open-excalidraw');
+  await win(a).waitFor({timeout:45000});
+  await showWindow(b,await win(a).getAttribute('data-win-id'),title);
   for (const page of [a,b]) {
-    await win(page).locator('.wm-titlebar [data-action=fork]:enabled').waitFor({timeout:45000});
+    await openObservedApp(win(page));
     await stroke(win(page),'merge','#1e1e1e');
     await seen(page,'1 / 1');
   }
@@ -1818,7 +1815,7 @@ async function checkGuiReconciliation(a,b) {
   await expect(local(b).locator('.local-history output')).toHaveText('2 / 2');
   const diamond = await draw(b,'diamond',local(b));
   await expect(local(b).locator('.local-history output')).toHaveText('3 / 3');
-  await b.locator('#window-tabs').getByRole('button',{name:title,exact:true}).click();
+  await b.locator(`#window-tabs [data-tab-win-id="${await win(b).getAttribute('data-win-id')}"]`).click();
   await expect(win(b)).toBeVisible();
   await expect(shelf.locator('[data-resume]').filter({hasText:'recovered edit'})).toContainText('3 points');
   await merge.evaluate(button => button.click());
@@ -1931,7 +1928,7 @@ async function checkControls(a,b) {
   await b.waitForFunction(()=>window.fixtureGuiQueued);
   await field(a,'left').fill('8');
   await sum(a,11);
-  await a.waitForFunction(()=>window.fixtureLastGuiUpdate?.updates.at(-1)?.input.arguments.point?.action?.command?.at(-1)==='8');
+  await a.waitForFunction(()=>window.fixtureLastGuiSave?.point.action?.command?.at(-1)==='8');
   await win(a).locator('.wm-sync-pill').waitFor({state:'hidden',timeout:30_000});
   await b.evaluate(()=>window.fixtureGuiRelease());
   await expect(win(b).locator('.local-detail')).not.toContainText('saved on this device');

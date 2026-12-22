@@ -300,3 +300,48 @@ test('collecting a page and its Worker resolves each import once per directory, 
     assert.ok(events.some(event => event.step === 'build:collect' && event.modules >= 1), 'the collection reports progress');
   } finally { stop(); rmSync(root, { recursive: true, force: true }); }
 });
+
+// A package that ships a module and its declarations (`x.mjs`, `x.d.mts`), and a tsconfig beside the
+// kit that maps the package's subpath to the declarations, as the type-checking project docs/tutorial/tsconfig.json
+// maps each `@tendriller/core/*` export. esbuild applies a tsconfig's `paths` to JavaScript importers too,
+// so a collection that reads it resolved the import to `x.d.mts` ("No matching export in …sandbox-build.d.mts").
+for (const [engine, esbuildOf] of [
+  ['the pinned esbuild-wasm', () => builder.esbuild],
+  ['the native esbuild', () => createRequire(import.meta.url)('esbuild')],
+]) test(`a module with its declarations beside it resolves to the module at build time, whatever tsconfig sits beside the importer (${engine})`, async () => {
+  const root = ownedTempDir('tendril-build-d-');
+  const page = join(root, 'pages', 'typed');
+  mkdirSync(page, { recursive: true });
+  mkdirSync(join(root, 'node_modules', 'dual'), { recursive: true });
+  mkdirSync(join(root, 'shared', 'helpers'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), '{"name":"ws","private":true}\n');
+  writeFileSync(join(root, 'node_modules', 'dual', 'package.json'), JSON.stringify({ name: 'dual', exports: { './sub': { types: './sub.d.mts', import: './sub.mjs' }, './plain': './plain.mjs' } }));
+  for (const name of ['sub', 'plain']) {
+    writeFileSync(join(root, 'node_modules', 'dual', `${name}.mjs`), `export const ${name} = '${name} module';\n`);
+    writeFileSync(join(root, 'node_modules', 'dual', `${name}.d.mts`), `export declare const ${name}: string;\n`);
+  }
+  // The kit's type-checking project: each subpath through its declarations
+  writeFileSync(join(root, 'shared', 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: {
+    'dual/sub': ['../node_modules/dual/sub.d.mts'], 'dual/plain': ['../node_modules/dual/plain.d.mts'],
+  } } }));
+  writeFileSync(join(root, 'shared', 'helpers', 'typed.mjs'), "import { sub } from 'dual/sub';\nimport { plain } from 'dual/plain';\nimport { local } from './local.mjs';\nexport const text = [sub, plain, local].join(' + ');\n");
+  writeFileSync(join(root, 'shared', 'helpers', 'local.mjs'), "export const local = 'local module';\n");
+  writeFileSync(join(root, 'shared', 'helpers', 'local.d.mts'), 'export declare const local: string;\n');
+  writeFileSync(join(page, 'page.mjs'), "import { text } from '@tendriller/kit/helpers/typed';\nimport { sub } from 'dual/sub';\ndocument.title = text + sub;\n");
+  writeFileSync(join(page, 'worker.mjs'), "import { plain } from 'dual/plain';\nself.ready = plain;\n");
+  writeFileSync(join(page, 'index.html'), '<!doctype html><html><head></head><body></body></html>\n');
+  const collected = await collectPageBuild({ esbuild: esbuildOf(), workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') });
+  const resolutions = collected.lock.resolutions;
+  assert.equal(resolutions['page/page.mjs\0dual/sub'], 'node_modules/dual/sub.mjs');
+  assert.equal(resolutions['shared/helpers/typed.mjs\0dual/sub'], 'node_modules/dual/sub.mjs', 'the kit file beside the tsconfig resolves the export, not its declarations');
+  assert.equal(resolutions['shared/helpers/typed.mjs\0dual/plain'], 'node_modules/dual/plain.mjs');
+  assert.equal(resolutions['shared/helpers/typed.mjs\0./local.mjs'], 'shared/helpers/local.mjs');
+  assert.deepEqual(Object.values(resolutions).filter(path => /\.d\.[cm]?ts$/u.test(path)), [], 'no import resolves to a declaration file');
+  // The pinned build of the collection bundles the modules, not their declarations
+  const pageFiles = new Map(['page.mjs', 'worker.mjs', 'index.html'].map(path => [path, new Uint8Array(readFileSync(join(page, path)))]));
+  const prepared = await preparePageBuild({ pageFiles, mode: 'bundle', params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: { applicationId: 'a'.repeat(64), page_url: 'https://typed.example/' }, html: { params: {}, pageName: 'Typed' } },
+    collect: { workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') } });
+  const built = await runPreparedBuild(prepared);
+  const bundle = new TextDecoder().decode(built.get('page.mjs'));
+  for (const text of ['sub module', 'plain module', 'local module']) assert.ok(bundle.includes(text), `${text} is in the page`);
+});

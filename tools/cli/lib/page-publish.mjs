@@ -31,6 +31,7 @@ import {
   resolveParams,
   sessionIdentity,
   writeJson,
+  instanceOutdated, workspaceRuntime,
 } from './template-registry.mjs';
 
 const SOURCE_SEED_IGNORE = new Set(['dist', 'node_modules', '.git', '.DS_Store', 'origin.json', 'instance.json', 'template.json']);
@@ -1094,6 +1095,7 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   }, { signal }));
   const instance = prior ?? {
     format: INSTANCE_FORMAT, template: template.name, templateVersion: template.version, templateDigest: template.digest,
+    runtime: await workspaceRuntime(workspace.root),
     ...(template.repoRoot ? { templateRepo: template.repoRoot } : {}),
     params, ...(sessionRecord ? { session: sessionRecord } : {}), createdAt: new Date().toISOString(),
   };
@@ -1122,7 +1124,7 @@ export async function createPageFromTemplate(workspace, { template: name, preset
 
 /**
  * Bring instances up to date with their templates: rebuild and republish the UI when the
- * template digest changed (or `force`), and rebind the page log's topics to changed reducer
+ * template digest or the workspace's runtime changed (or `force`), and rebind the page log's topics to changed reducer
  * modules through the running agent program (`attach`) when the template's domain changed.
  * @param {any} workspace
  * @param {{ slug?: any, template?: any, force?: boolean, stdModules?: boolean, attach?: any, dryRun?: boolean, signal?: AbortSignal }} [options]
@@ -1130,10 +1132,10 @@ export async function createPageFromTemplate(workspace, { template: name, preset
 export async function syncTemplateInstances(workspace, { slug, template: only, force = false, stdModules = false, attach, dryRun = false, signal } = {}) {
   const instances = (await listInstances(workspace.root)).filter(item => (!slug || item.slug === slug) && (!only || item.template === only));
   if (slug && !instances.length) throw failure('page_instance_unknown', `pages/${slug} is not a template instance.`);
-  const results = [];
+  const results = [], runtime = await workspaceRuntime(workspace.root);
   for (const instance of instances) {
     const template = await loadTemplate(workspace.root, instance.template, { repoRoot: instance.templateRepo ?? instance.session?.repo ?? undefined });
-    const outdated = template.digest !== instance.templateDigest;
+    const outdated = instanceOutdated(instance, template, runtime);
     const entry = { slug: instance.slug, template: template.name, from: instance.templateVersion, to: template.version, outdated };
     if ((!outdated && !force && !stdModules) || dryRun) { results.push({ ...entry, action: outdated || stdModules ? 'would-sync' : 'current' }); continue; }
     if (!existsSync(join(workspace.paths.pages, (await workspace.page(instance.slug)).id, 'initialized.json'))) { results.push({ ...entry, action: 'skipped', reason: 'not_initialized' }); continue; }
@@ -1144,7 +1146,7 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
     const groups = attach && Object.keys(declared.groups).length
       ? (await pageGroups.pageGroupsCommand(workspace, instance.slug, { attach, declared, signal })).groups : [];
     const published = await buildAndPublishWorkspacePage(workspace, instance.slug, { attach, signal });
-    await writeJson(instancePath(workspace.root, instance.slug), { ...instance, slug: undefined, templateVersion: template.version, templateDigest: template.digest, syncedAt: new Date().toISOString() });
+    await writeJson(instancePath(workspace.root, instance.slug), { ...instance, slug: undefined, templateVersion: template.version, templateDigest: template.digest, runtime, syncedAt: new Date().toISOString() });
     results.push({ ...entry, action: 'synced', reducers, ...(groups.length ? { groups } : {}), publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion });
   }
   return { instances: results };

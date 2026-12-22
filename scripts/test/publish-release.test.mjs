@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import test from 'node:test';
 import { FIRST_APP_PROFILES } from '../release-composition.mjs';
 import { packTarGz } from '../../contract/archive.mjs';
 import { SEA_PLATFORMS, readSeaNodePin } from '../sea-node-pin.mjs';
 import { SEA_SENTINEL, seaFile, seaRole } from '../sea.mjs';
 import { adhocMachO } from './helpers/macho.mjs';
+import { copySourceClosure } from './helpers/source-closure.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 const fakeGh = `#!/usr/bin/env node
@@ -46,15 +47,9 @@ if(args[0]==='api'){
 
 function fixture(t) {
   const root = tempDir(t, 'release-test-');
-  for (const dir of ['bin', 'dist', 'publisher', 'remote/assets']) mkdirSync(join(root, dir), { recursive: true });
-  for (const file of ['publish-release.mjs', 'release-composition.mjs', 'onboarding.mjs', 'runtime-manifest.mjs', 'archive-metadata.mjs', 'session-pin.mjs', 'sea.mjs', 'sea-node-pin.mjs', 'sea-node.json', 'sea-codesign.mjs', 'sea-codesign.json', 'macho-signature.mjs'])
-    copyFileSync(new URL('../' + file, import.meta.url), join(root, 'publisher', file));
-  mkdirSync(join(root, 'contract'), { recursive: true });
-  for (const file of ['release-verify.mjs', 'archive.mjs']) copyFileSync(new URL('../../contract/' + file, import.meta.url), join(root, 'contract', file));
-  mkdirSync(join(root, 'plugin'), { recursive: true });
-  copyFileSync(new URL('../../plugin/build.mjs', import.meta.url), join(root, 'plugin/build.mjs'));
-  mkdirSync(join(root, 'scripts/review'), { recursive: true });
-  copyFileSync(new URL('../review/fixture.mjs', import.meta.url), join(root, 'scripts/review/fixture.mjs'));
+  for (const dir of ['bin', 'dist', 'remote/assets']) mkdirSync(join(root, dir), { recursive: true });
+  // The publisher, and whatever it really loads (its imports, transitively, and the pins it reads), at the paths it has in the repository
+  copySourceClosure(resolve(import.meta.dirname, '../..'), ['scripts/publish-release.mjs'], root);
   writeFileSync(join(root, 'bin/gh'), fakeGh); chmodSync(join(root, 'bin/gh'), 0o755);
   writeFileSync(join(root, 'bin/package.json'), '{"type":"module"}');
   writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3', devDependencies: { '@chronolog/pack': 'file:pack.tgz' } }));
@@ -105,7 +100,7 @@ function fixture(t) {
     ? readFileSync(join(root, 'remote/commands.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
   return {
     root, source, manifest, commands, files: artifacts.map(item => item.file), composition,
-    publish: (ref = 'refs/heads/main', extraFiles = [], env = {}) => spawnSync(process.execPath, [join(root, 'publisher/publish-release.mjs'), ref, ...extraFiles], {
+    publish: (ref = 'refs/heads/main', extraFiles = [], env = {}) => spawnSync(process.execPath, [join(root, 'scripts/publish-release.mjs'), ref, ...extraFiles], {
       encoding: 'utf8', env: { ...process.env, TMPDIR: root, PATH: `${join(root, 'bin')}:${process.env.PATH}`, TEST_RELEASE_ROOT: join(root, 'remote'), GITHUB_SHA: source, ...env },
     }),
     setTag: (sha = source, type = 'commit') => writeFileSync(join(root, 'remote/ref.json'), JSON.stringify({ ref: `refs/tags/source-${source}`, object: { type, sha } })),

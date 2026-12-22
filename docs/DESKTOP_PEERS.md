@@ -4,15 +4,13 @@ Run these commands from Tendriller with Chromium installed for the pinned Playwr
 
 ```sh
 npm run build:artifacts
-npm run test:desktop-peers
-npm run test:desktop-peers -- direct life excalidraw
+node scripts/desktop-e2e-ci.mjs run --variant life --out test-results/desktop-e2e-life
 ```
 
 Each integration scenario creates a new packed HTTPS service, page log, agent and browser profiles on loopback. A writer signs in using a separate account and key from the owner. The direct case admits the writer to the live channel and observes native RTCDataChannel sends. Other shared edits travel through the signed log and converge on browser replicas. The runner never writes to the public demo. Loopback exercises the actual protocol but cannot establish connectivity across arbitrary NATs.
 
 | Case | What to check |
 | --- | --- |
-| layout | Check canvas and footer bounds at wide and phone widths without a service. |
 | direct | Join the same Game of Life window on both devices. The pointer crosses the data channel as a cursor before any step is saved. Leaving previews still allows durable steps. Compare the board after reload. Join the Shared Terminal and write from the other device. |
 | shell | Switch writers across Python and the shell, change directory, append to a file and reopen. Check both transcripts for duplicate commands and failed folds. |
 | life | Clear Life, seed a glider, take a browser offline while advancing the board and continue from that device. |
@@ -21,11 +19,11 @@ Each integration scenario creates a new packed HTTPS service, page log, agent an
 | pi | Answer Pi from a scripted OpenAI-compatible endpoint the test serves and check the Pi terminal layout, file write and second transcript. No paid inference. |
 | startup | Hold configuration during a private puzzle edit, then release it. Check handoff, duplicate-launch prevention and private use during a permanent room failure. |
 
-The runner writes TAP logs, failure screenshots and results to a unique folder in `test-results/`. Failures do not suppress later scenarios. Missing, skipped and empty suites fail the run (the same rule holds for [the CI matrix](#the-browser-e2e-matrix-in-ci)). Set `DESKTOP_E2E_PORT` to an unused port for a second runner. To compare a compatible upstream peer archive with the default pinned session, repeat the same cases with an absolute `DESKTOP_TEST_SESSION` path and keep both reports.
+The runner writes TAP logs, failure screenshots and the result to `--out`. Set `DESKTOP_E2E_PORT` to an unused port for a second runner. To compare a compatible upstream peer archive with the default pinned session, repeat the same cases with an absolute `DESKTOP_TEST_SESSION` path and keep both reports.
 
 ## The browser e2e matrix in CI
 
-`.github/workflows/desktop-e2e.yml` runs `scripts/test/browser/desktop-wm-e2e.test.mjs` once per variant, and `desktop-canvas-layout.test.mjs`, each in its own job on main: nightly, on demand (`workflow_dispatch`), and on a push that changes `docs/tutorial/templates/desktop/`, `docs/tutorial/shared/` or `scripts/test/browser/`. One flag selects a variant (the test reads exactly one `DESKTOP_*` variable; none is the default scenario). To run one as CI does, after `npm run build:artifacts`:
+`.github/workflows/desktop-e2e.yml` runs `scripts/test/browser/desktop-wm-e2e.test.mjs` once per variant, and `desktop-canvas-layout.test.mjs`, each in its own job on main: nightly and on demand (`workflow_dispatch`). One flag selects a variant (the test reads exactly one `DESKTOP_*` variable; none is the default scenario). To run one as CI does, after `npm run build:artifacts`:
 
 ```sh
 node scripts/desktop-e2e-ci.mjs inputs --variant notebook
@@ -42,6 +40,13 @@ node scripts/desktop-e2e-ci.mjs run --variant notebook --out test-results/deskto
 | coop | `DESKTOP_COOP` | co-op, admission, replay and disconnect |
 | a11y | `DESKTOP_A11Y` | keyboard only, axe-core, 200% zoom and forced colours |
 | mobile | `DESKTOP_MOBILE` | a phone: one window at a time, swipes and the key bar |
+| direct | `DESKTOP_DIRECT` | direct previews, durable edits, reconnect |
+| shell | `DESKTOP_SHELL` | one shell across two browsers |
+| life | `DESKTOP_LIFE` | Life offline, reconnect and take-over |
+| excalidraw | `DESKTOP_GUI_RECONCILE` | merged drawings and a recovered conflict |
+| nethack | `DESKTOP_DUNGEON` | a shared dungeon |
+| pi | `DESKTOP_PI` | connecting an agent and a shared Pi terminal |
+| startup | `DESKTOP_STARTUP` | private start, handoff, an unavailable workspace |
 | canvas-layout | none (its own file) | the canvas, taskbar and history layout |
 
 A variant passes only on positive evidence: the TAP summary exists, every test the file declares passed, none failed, was cancelled, skipped or left todo, the variant's own scenario is among the passes (a flag that stops selecting its scenario cannot pass as the default one), and the process exited 0. A run that never finished, a file that declares no test and a variant that never reported all fail. The jobs use the OS packages pinned in `test/artifacts/external.json` and installed into `node_modules`; no sibling `chronolog-os` checkout is used, and the `inputs` step fails if the runtime would resolve from anywhere else. Each job's summary names the workflow step or scenario step it failed in, the last job lists every variant, and a failing job keeps its log, TAP and failure screenshots for seven days (`desktop-e2e-<variant>`). A new variant goes in `VARIANTS` in `scripts/desktop-e2e-ci.mjs` and in the workflow's matrix; a unit test fails until both agree.

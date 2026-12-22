@@ -6,15 +6,15 @@ import { currentSnapshotReads, zeroRecordState } from '../../docs/tutorial/share
 // The real public live view, with Worker-like read replies held at a deterministic boundary.
 // Each read captures its coherent revision/value before waiting; transport status and later
 // data may change while that older reply is in flight.
-function fixture(t, { history = 'catching-up', value = [], digest = 'empty', basis = 'settled' } = {}) {
-  const reads = [], waiting = new Map(), changes = new Set(), painted = [];
-  let current = { value, digest, basis }, shown;
+function fixture(t, { history = 'catching-up', value = [], digest = 'empty', pending = 0 } = {}) {
+  const reads = [], waiting = new Map(), changes = new Set(), statuses = new Set(), painted = [];
+  let current = { value, digest }, shown;
   const source = {
-    status: { database: 'ready', extensions: { history } },
-    onStatus: () => () => {},
+    status: { pendingOperations: pending, extensions: { history } },
+    onStatus(listener) { statuses.add(listener); return () => statuses.delete(listener); },
     onChange(listener) { changes.add(listener); return () => changes.delete(listener); },
     readView(options) {
-      const captured = current, revision = { digest: captured.digest, eventsFrom: 0, basis: { state: captured.basis } };
+      const captured = current, revision = { digest: captured.digest, eventsFrom: 0, evidence: 'unchanged' };
       let release;
       const promise = new Promise(resolve => { release = () => resolve({ revision, query: async () => captured.value, release() {} }); });
       reads.push({ options, release });
@@ -31,7 +31,8 @@ function fixture(t, { history = 'catching-up', value = [], digest = 'empty', bas
     get shown() { return shown; },
     get state() { return zeroRecordState(barrier.historyFor(shown)).kind; },
     history(next) { source.status.extensions.history = next; return barrier.updateHistory(next); },
-    data(value, digest, basis = 'settled') { current = { value, digest, basis }; },
+    data(value, digest) { current = { value, digest }; },
+    pending(count) { source.status = { ...source.status, pendingOperations: count }; for (const listener of statuses) listener(source.status); },
     changed() { for (const listener of changes) listener({ kind: 'materialized' }); },
     read(number) { return reads[number - 1] ? Promise.resolve(reads[number - 1]) : new Promise(resolve => waiting.set(number, resolve)); },
   };
@@ -87,8 +88,8 @@ test('a later history transition invalidates an in-flight current read and does 
   assert.equal(f.reads.length, 1);
 });
 
-test('a saved snapshot or a provisional presentation cannot certify current emptiness; a settled read can', { timeout: 5000 }, async t => {
-  const f = fixture(t, { basis: 'provisional' });
+test('a saved snapshot or a read taken while writes wait cannot certify current emptiness; one taken after they are sent can', { timeout: 5000 }, async t => {
+  const f = fixture(t, { pending: 1 });
   const first = await f.read(1);
   first.release();
   const saved = await f.live.ready();
@@ -98,14 +99,39 @@ test('a saved snapshot or a provisional presentation cannot certify current empt
   const refreshed = f.barrier.refresh(f.live);
   (await f.read(2)).release();
   (await f.read(3)).release();
-  assert.equal(await refreshed, undefined, 'a still-provisional presentation is not a settled read');
+  assert.equal(await refreshed, undefined, 'a read taken while a write waits certifies nothing');
   assert.equal(f.state, 'syncing');
-  // Verification completes: the next read is settled, and the basis change makes it a new revision.
-  f.data([], 'empty', 'settled');
-  f.changed();
+  // The last write is sent: no revision changes and no change is announced, yet the view is read again
+  f.pending(0);
   (await f.read(4)).release();
   for (let i = 0; i < 50 && f.state !== 'empty'; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.state, 'empty');
+  assert.equal(f.reads.length, 4);
+});
+
+test('a write authored or sent while a read is in flight keeps that read from certifying emptiness', { timeout: 5000 }, async t => {
+  for (const [before, after] of [[0, 1], [1, 0]]) {
+    const f = fixture(t, { history: 'current', pending: before });
+    const first = await f.read(1);
+    f.pending(after);
+    first.release();
+    const snapshot = await f.live.ready();
+    assert.equal(f.barrier.historyFor(snapshot), 'catching-up', `${before} waiting when the read began, ${after} when it ended`);
+  }
+});
+
+test('sending writes reads nothing again when the shown read was taken with none waiting', { timeout: 5000 }, async t => {
+  const f = fixture(t);
+  (await f.read(1)).release();
+  await f.live.ready();
+  f.history('current');
+  const refreshed = f.barrier.refresh(f.live);
+  (await f.read(2)).release();
+  await refreshed;
+  f.pending(1);
+  f.pending(0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.reads.length, 2);
 });
 
 test('a first nonempty reply remains visible until an unchanged revision certifies current history', { timeout: 5000 }, async t => {

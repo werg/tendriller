@@ -876,6 +876,38 @@ test("a cell's badge reads its run's record: the signer and fact come from the p
   assert.equal(asked[0].mine, true, "the run's signer is this device");
 });
 
+test('a run whose record arrives after the notebook that names it: the badge is asked for again', async () => {
+  const digest = text => createHash('sha256').update(text).digest('hex');
+  const desk = fakeDesktop();
+  desk.author = 'ada-key';
+  const ada = await notebookKernels(desk.deps)({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'a', source: 'hello' });
+  // Bo's tab has the notebook, and the kernel as it was before the run
+  let arrived = false;
+  const host = notebookKernels({ ...desk.deps, trust: async () => ({ state: 'signed', label: 'Signed' }), read: async (mode, pid) => {
+    const { proc } = await desk.deps.read(mode, pid);
+    return { proc: arrived || !proc ? proc : { ...proc, kernelRuns: [] } };
+  } });
+  desk.author = 'bo-key';
+  const bo = host({ id: 'w1' }, 'shared');
+  const epochs = [];
+  const stop = host.subscribeStatus('shared', ada.run.pid, status => epochs.push(status.trustEpoch ?? 0));
+  const settled = () => new Promise(resolve => setTimeout(resolve, 20));
+  const ask = () => bo({ op: 'trust', pid: ada.run.pid, request: ada.run.request, outputs: null, source: digest('hello') });
+  assert.equal((await ask()).label, 'No signed run found');
+  host.notifyProcessChange();
+  await settled();
+  assert.equal(epochs.at(-1) ?? 0, 0, 'a change that brings no awaited run asks for nothing');
+  arrived = true;
+  host.notifyProcessChange();
+  await settled();
+  assert.equal(epochs.at(-1), 1, 'the record arrived: the notebook is told to ask again');
+  assert.equal((await ask()).label, 'Signed');
+  host.notifyProcessChange();
+  await settled();
+  assert.equal(epochs.at(-1), 1, 'and once');
+  stop?.();
+});
+
 test('window-level subscription pushes live running status even on the very first run before any kernel pid exists', async () => {
   const desk = fakeDesktop();
   const listeners = new Map();

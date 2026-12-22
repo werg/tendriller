@@ -52,7 +52,7 @@ async function bundles() {
           const mode = { beforeSave: false, hold: false };
           const held = [];
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
-          const revision = () => ({ digest: 'revision-' + store.version, basis: { state: 'settled' } });
+          const revision = () => ({ digest: 'revision-' + store.version, evidence: 'e'.repeat(32) });
           const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); for (const fn of [...factListeners]) fn(); };
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,

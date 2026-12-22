@@ -8,7 +8,7 @@
 // "checked in your browser"), names who made each move from the signed history; a fork from an earlier move plays a second future, and the engine
 // continues both. Wired into desktop-wm-e2e.test.mjs as checkChess(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
-import { expectSameRenderedText, showWindow } from './desktop-windows.mjs';
+import { expectSameRenderedText, openObservedApp, showWindow } from './desktop-windows.mjs';
 
 export async function checkChess(a, b, { launch }) {
   await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
@@ -18,16 +18,6 @@ export async function checkChess(a, b, { launch }) {
   let winId;
   const original = page => windows(page).and(page.locator(`[data-win-id="${winId}"]`));
   const forked = page => page.locator(`.wm-window.shared[data-app-name="chess"]:not([data-win-id="${winId}"])`).first();
-  // Chess is a 2.6 MB bundle, so whoever is not part of a window sees its card, with Open App and no
-  // Fork, until they press Open App (observed-window.mjs); the app then loads and, for a writer, takes
-  // a free side. The window's opener has the app at once, with its Fork.
-  const ensureOpen = async window => {
-    const openBtn = window.locator('[data-action="open-observed"]:visible');
-    const forkBtn = window.locator('.wm-titlebar [data-action=fork]:not([hidden]):enabled');
-    await openBtn.or(forkBtn).first().waitFor({ timeout: 60_000 });
-    if (await openBtn.isVisible().catch(() => false)) await openBtn.click();
-    await forkBtn.waitFor({ timeout: 60_000 });
-  };
   const game = window => window.frameLocator('iframe[title="Chess"]:not([inert])').first();
   // The history bar is hidden until the window's ⋯ menu opens History; its counter counts all the same
   const seen = (window, text) => window.locator('.local-history output').filter({ hasText: text }).waitFor({ state: 'attached', timeout: 45_000 });
@@ -111,7 +101,7 @@ export async function checkChess(a, b, { launch }) {
   await expect(card.locator('.observed-facts')).toContainText(/ is playing · room for 1 more/u, { timeout: 60_000 });
   await expect(card).not.toContainText(/\bseats?\b/iu);
   for (const page of [a, b]) {
-    await ensureOpen(original(page));
+    await openObservedApp(original(page));
     await expect(game(original(page)).locator('#prompt strong')).toHaveText('Two Knights Defense');
     await expect(game(original(page)).locator('#status')).toHaveText('Black to move');
     await seen(original(page), '1 / 1');
@@ -204,7 +194,7 @@ export async function checkChess(a, b, { launch }) {
   // his taskbar with a notice while he plays (stage-arrivals.mjs); he looks at it from there
   await expect(windows(a)).toHaveCount(2, { timeout: 45_000 });
   await showWindow(b, await forked(a).getAttribute('data-win-id'), 'Chess');
-  for (const page of [a, b]) await ensureOpen(forked(page));
+  for (const page of [a, b]) await openObservedApp(forked(page));
   await expect(game(forked(b)).locator('#status')).toHaveText('Black to move', { timeout: 45_000 });
   await takeSides(forked(a), forked(b));
   await move(forked(b), 'f8', 'c5');
