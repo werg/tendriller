@@ -366,7 +366,7 @@ async function resolvePublicParents(env: Env, tid: string, firstParentId: string
 export async function relayAuthorityMark(env: Env, tid: string): Promise<string> {
   return (await env.ACCOUNTS.prepare('SELECT authority_mark FROM tendrils WHERE id=?').bind(tid).first<string | null>('authority_mark')) ?? '';
 }
-export async function setSignalLease(env: Env, tid: string, until: number | null) {
+export async function setSignalLease(env: Env, tid: string, until: number) {
   await env.ACCOUNTS.prepare('UPDATE tendrils SET signal_listeners_until=? WHERE id=?').bind(until, tid).run();
   invalidateNotaryPage(tid);
 }

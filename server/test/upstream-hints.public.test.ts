@@ -61,7 +61,7 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, `/auth/page?tendril=${home.id}&bare=1`);
 
     // 1. SSRF / private IP watches must be rejected with 400
-    for (const badUrl of ['http://169.254.169.254/latest/meta-data/', 'https://10.0.0.1/', 'javascript:alert(1)']) {
+    for (const badUrl of ['http://169.254.169.254/latest/meta-data/', 'https://10.0.0.1/', 'https://[fd00::1]/', 'javascript:alert(1)']) {
       const bad = await req(`${pageOrigin}/_tendril/upstream/watch`, {
         method: 'POST',
         headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
@@ -69,6 +69,19 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
       });
       expect(bad.status).toBe(400);
     }
+
+    // A name that starts like a private IPv6 address is a name
+    const named = await req(`${pageOrigin}/_tendril/upstream/watch`, {
+      method: 'POST',
+      headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'named', url: 'https://fdic.example.com/' }),
+    });
+    expect(named.status).toBe(200);
+    expect((await req(`${pageOrigin}/_tendril/upstream/watch`, {
+      method: 'DELETE',
+      headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'named' }),
+    })).status).toBe(200);
 
     // 2. Register same-host openRead template watch -> succeeds and returns untrusted hint!
     const templateUrl = `${new URL(template.page_url).origin}/`;

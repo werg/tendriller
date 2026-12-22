@@ -255,12 +255,30 @@ describe("Complimentary premium access", () => {
     expect(canConsumeMcpCall(ent)).toEqual({ allowed: true, isOverage: false });
     await reconcileBillingAndUsage(customEnv);
     expect(calls).toHaveLength(0);
-    await recordAccountUsage(env, id, { mcpCalls: 52_000, mediaBytes: 101 * GB });
+    await recordAccountUsage(env, id, { mcpCalls: planSpec("pro").quotas.mcpCallsPerMonth! + 2_000, mediaBytes: 101 * GB });
     await reconcileBillingAndUsage(customEnv);
     const events = calls.flatMap(call => call.events).filter(event => event.external_customer_id === id);
     expect(events).toHaveLength(2);
     expect(events.find(event => event.name === "mcp_overage_calls").metadata.calls).toBe(2000);
     expect(events.find(event => event.name === "media_egress_gb").metadata.megabytes).toBe(1000);
+  });
+
+  it("reports the overage of every pay-as-you-go account, however many there are", async () => {
+    const now = Date.now(), over = planSpec("pro").quotas.mcpCallsPerMonth! + 1_000;
+    const ids = Array.from({ length: 230 }, (_, i) => `payg-${String(i).padStart(4, "0")}-${crypto.randomUUID()}`);
+    for (let i = 0; i < ids.length; i += 50) {
+      await env.ACCOUNTS.batch(ids.slice(i, i + 50).flatMap(id => [
+        env.ACCOUNTS.prepare("INSERT INTO accounts (id, created_at, email, plan, payg_enabled) VALUES (?, ?, ?, 'pro', 1)").bind(id, now, `${id}@example.com`),
+        env.ACCOUNTS.prepare("INSERT INTO usage_periods (account_id, period, mcp_calls, media_bytes, updated_at) VALUES (?, ?, ?, 0, ?)").bind(id, new Date(now).toISOString().slice(0, 7), over, now),
+      ]));
+    }
+    const billed: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      billed.push(...(JSON.parse(String(init?.body)) as { events: { external_customer_id: string }[] }).events.map(event => event.external_customer_id));
+      return new Response("{}", { status: 200 });
+    });
+    await reconcileBillingAndUsage({ ...env, POLAR_ACCESS_TOKEN: "test-only", POLAR_API_BASE: "https://polar.mock.test" });
+    expect(billed.filter(id => id.startsWith("payg-")).sort()).toEqual([...ids].sort());
   });
 
   it("exempts usage authorized before a revoke even if recording is delayed", async () => {

@@ -8,6 +8,7 @@ import { activePremiumGrant, type PremiumGrant } from "./premium-grants";
 import { recordServiceUsage } from "../admin/analytics";
 import { TtlCache } from "../isolate-cache";
 
+const SAMPLED_CALLS = 25;
 export const PAST_DUE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_PAYG_SPEND_CAP_CENTS = 2500;
 
@@ -425,8 +426,10 @@ export async function recordAccountUsage(
     return;
   }
   if (!res.meta?.changes) return;
-  // Only fixed numeric counters cross into service analytics; never accountId.
-  try { await recordServiceUsage(env, { mcpCalls: delta.mcpCalls ?? 0, mediaBytes: delta.mediaBytes ?? 0 }, now); } catch { /* Analytics cannot fail an operation. */ }
+  // Only fixed numeric counters cross into service analytics; never accountId. Calls come one by one:
+  // a twenty-fifth of them are counted, as twenty-five each, rather than a second row for every call
+  const calls = delta.mcpCalls ?? 0, counted = Math.random() * SAMPLED_CALLS < 1 ? calls * SAMPLED_CALLS : 0;
+  try { await recordServiceUsage(env, { mcpCalls: counted, mediaBytes: delta.mediaBytes ?? 0 }, now); } catch { /* Analytics cannot fail an operation. */ }
 }
 
 export interface QuotaErrorInput {

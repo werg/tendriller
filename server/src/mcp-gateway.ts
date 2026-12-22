@@ -41,16 +41,19 @@ import { OWNED_WAIT_SCOPE, ownedPage, ownedWaitResult, requireOwnedPage } from '
 import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
 import {
   clientOffersTasks, completedText, openWaitTask, pageLabel, signWaitTask, TASKS_EXTENSION, unknownTask,
-  WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_POLL_MS, WAIT_TOOL, WAIT_TOOL_DESCRIPTION, waitMemoKey, waitTasksAvailable, type WaitTask,
+  WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, waitPollMs, WAIT_TOOL, WAIT_TOOL_DESCRIPTION, waitMemoKey, waitTasksAvailable, type WaitCheck, type WaitTask,
 } from './mcp-wait';
+import { holdWait, WAIT_HEADER } from './mcp-wait-hold';
 import {
   HOSTED_LISTEN_DEFAULT_SECONDS,
   HOSTED_LISTEN_MAX_SECONDS,
-  formatListenText,
+  clampListenSeconds,
+  formatReplyWithListen,
+  formatReplyWithoutListen,
   listenLoopInstructions,
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.mjs';
-import { ANNOUNCE_PRESENCE_PROPERTIES } from '../../contract/page-mcp.mjs';
+import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome } from '../../contract/page-mcp.mjs';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
 
 const PROTOCOL = '2025-11-25';
@@ -628,6 +631,8 @@ function stub(env: Env, id: string) {
   return env.TENDRIL.get(env.TENDRIL.idFromName(id));
 }
 
+const WAIT_METHODS: ReadonlySet<string> = new Set([WAIT_TOOL, WAIT_CHECK_METHOD, WAIT_CANCEL_METHOD]);
+
 async function pageMcpRequest(env: Env, pageId: string, req: Request, principal: McpPrincipal, applicationId: string, method: string, params: Record<string, unknown>) {
   const { wrapPrivateKey, ...rest } = principal;
   const response = await stub(env, pageId).fetch(new Request('https://tendril.internal/mcp', {
@@ -639,7 +644,7 @@ async function pageMcpRequest(env: Env, pageId: string, req: Request, principal:
       params,
     }),
     signal: req.signal,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(WAIT_METHODS.has(method) ? { [WAIT_HEADER]: '1' } : {}) },
   }));
   const body = await response.json<{ error?: Record<string, unknown> & { code: string; message: string; rpcCode?: number; reason?: string }; value?: unknown }>();
   if (!response.ok || body.error) {
@@ -716,27 +721,35 @@ const WAIT_TERMINAL = new Set(['application_not_connected', 'page_not_owned', 'p
 function taskFields(task: WaitTask, now: number, terminal = false) {
   return {
     resultType: 'complete', taskId: task.taskId, createdAt: iso(task.createdAt), lastUpdatedAt: iso(now), ttlMs: null,
-    ...(terminal ? {} : { pollIntervalMs: WAIT_POLL_MS }),
+    ...(terminal ? {} : { pollIntervalMs: waitPollMs(now - task.createdAt) }),
   };
 }
 
-type WaitStart = {
-  pageId: string;
-  name: string;
-  after: string;
-  ownerWrote: boolean;
-  next?: string;
-  timedOut?: boolean;
-  elapsedSeconds?: number;
-  messages?: IncomingFeedMessage[];
-};
+/** One look at the page: what was written, and the messages it brought when the connection may read them. */
+type Look = WaitCheck & { readonly messages?: IncomingFeedMessage[]; readonly baselineKey?: string | null };
+type Listened = Look & { readonly elapsedSeconds: number; readonly timedOut?: true };
+
+/** A task that waits on `start`'s page from `start`'s cursor. */
+async function waitTask(env: Env, principal: McpPrincipal, start: WaitCheck, statusMessage: string, owned = false) {
+  const now = Date.now(), task = await signWaitTask(env, principal.grant, start.pageId, start.after, now, owned);
+  return { ...taskFields(task, now), resultType: 'task', status: 'working', statusMessage };
+}
+
+/** Listen on a page for up to `seconds` after `start`, which already looked once. The Worker holds the time (mcp-wait-hold.ts). */
+async function listen(env: Env, req: Request, principal: McpPrincipal, applicationId: string, start: Look, seconds: unknown, extra: Record<string, unknown>): Promise<Listened> {
+  const { found, elapsedSeconds } = await holdWait<Look>(env, start.pageId, start,
+    clampListenSeconds(seconds, HOSTED_LISTEN_DEFAULT_SECONDS, HOSTED_LISTEN_MAX_SECONDS), req.signal,
+    async after => (await pageMcpRequest(env, start.pageId, req, principal, applicationId, WAIT_TOOL,
+      { ...extra, after, ...(start.baselineKey ? { baselineKey: start.baselineKey } : {}) })).value as Look);
+  return { ...found, elapsedSeconds, ...(found.ownerWrote ? {} : { timedOut: true }) };
+}
 
 /**
  * The `wait_for_messages` call:
  * - On clients with MCP tasks (`2026-07-28`) and no explicit `timeoutSeconds`: completes
  *   immediately if a human already wrote, else returns a long-lived `working` task.
  * - On all other MCP clients (Claude Code, Codex, Antigravity, Cursor, etc.): live long-polls
- *   inside the page DO for up to `timeoutSeconds` (default 25s, max 45s) and returns incoming
+ *   from the Worker for up to `timeoutSeconds` (default 25s, max 45s) and returns incoming
  *   chat messages directly, or a clear still-connected timeout nudge so the agent stays in the loop.
  */
 async function startWait(env: Env, req: Request, principal: McpPrincipal, args: Record<string, unknown>, tasks: boolean): Promise<Record<string, unknown>> {
@@ -761,95 +774,25 @@ async function startWait(env: Env, req: Request, principal: McpPrincipal, args: 
   }
   const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
   const canTask = tasks && waitTasksAvailable(env) && args.timeoutSeconds === undefined;
-  const { value } = await pageMcpRequest(
-    env,
-    connected.pageId,
-    req,
-    canTask ? { ...principal, wrapPrivateKey: null } : principal,
-    applicationId,
-    WAIT_TOOL,
-    {
-      ...(args.after === undefined ? {} : { after: args.after }),
-      ...(canTask ? {} : { longPoll: true, ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }) }),
-    },
-  );
-  const start = value as WaitStart;
-  const page = pageLabel(start.name, start.pageId);
-  if (start.ownerWrote) {
-    const nextAfter = start.next ?? start.after;
-    const messages = Array.isArray(start.messages) ? start.messages : [];
-    const status = messages.length > 0 ? 'messages' : 'activity';
-    const text = formatListenText({
-      status,
-      pageLabel: page,
-      targetArg: `applicationId: "${applicationId}"`,
-      messages,
-      after: nextAfter,
-      elapsedSeconds: start.elapsedSeconds ?? 0,
-      waitTool: WAIT_TOOL,
-      replyTool: 'agent_message',
-    });
-    return {
-      content: [{ type: 'text', text }],
-      structuredContent: {
-        status,
-        applicationId,
-        pageId: start.pageId,
-        ownerWrote: true,
-        after: nextAfter,
-        ...(messages.length > 0 ? { messages } : {}),
-      },
-      isError: false,
-    };
-  }
-  if (canTask) {
-    const now = Date.now();
-    const task = await signWaitTask(env, principal.grant, start.pageId, start.after, now);
-    return {
-      resultType: 'task', taskId: task.taskId, status: 'working', statusMessage: `Waiting for activity on page ${page}.`,
-      createdAt: iso(now), lastUpdatedAt: iso(now), ttlMs: null, pollIntervalMs: WAIT_POLL_MS,
-    };
-  }
-  const text = formatListenText({
-    status: 'timeout',
-    pageLabel: page,
-    targetArg: `applicationId: "${applicationId}"`,
-    after: start.after,
-    elapsedSeconds: start.elapsedSeconds ?? 0,
-    waitTool: WAIT_TOOL,
-    replyTool: 'agent_message',
-  });
-  return {
-    content: [{ type: 'text', text }],
-    structuredContent: {
-      status: 'timeout',
-      timedOut: true,
-      applicationId,
-      pageId: start.pageId,
-      ownerWrote: false,
-      after: start.after,
-      elapsedSeconds: start.elapsedSeconds ?? 0,
-    },
-    isError: false,
-  };
+  const extra = canTask ? {} : { messages: true };
+  const { value } = await pageMcpRequest(env, connected.pageId, req, canTask ? { ...principal, wrapPrivateKey: null } : principal, applicationId, WAIT_TOOL,
+    { ...extra, ...(args.after === undefined ? {} : { after: args.after }) });
+  const start = value as Look, page = pageLabel(start.name, start.pageId);
+  if (canTask && !start.ownerWrote) return waitTask(env, principal, start, `Waiting for activity on page ${page}.`);
+  const waited = canTask ? { ...start, elapsedSeconds: 0 } : await listen(env, req, principal, applicationId, start, args.timeoutSeconds, extra);
+  const { listen: outcome, listenText } = listenOutcome({ waited, messages: waited.messages ?? [], pageLabel: page, targetArg: `applicationId: "${applicationId}"` });
+  return { content: [{ type: 'text', text: listenText }], structuredContent: { ...outcome, applicationId }, isError: false };
 }
 
 /** `wait_for_messages({ page })` on a page this grant is not a participant of (mcp-owned-wait.ts). */
 async function startOwnedWait(env: Env, req: Request, principal: McpPrincipal, pageId: string, args: Record<string, unknown>, tasks: boolean): Promise<Record<string, unknown>> {
   const canTask = tasks && waitTasksAvailable(env) && args.timeoutSeconds === undefined;
-  const { value } = await pageMcpRequest(env, pageId, req, { ...principal, wrapPrivateKey: null }, '', WAIT_TOOL, {
-    owned: true,
-    ...(args.after === undefined ? {} : { after: args.after }),
-    ...(canTask ? {} : { longPoll: true, ...(args.timeoutSeconds === undefined ? {} : { timeoutSeconds: args.timeoutSeconds }) }),
-  });
-  const start = value as WaitStart;
-  if (start.ownerWrote) return ownedWaitResult('activity', start, start.next ?? start.after);
-  if (!canTask) return ownedWaitResult('timeout', start, start.after, start.elapsedSeconds ?? 0);
-  const now = Date.now(), task = await signWaitTask(env, principal.grant, start.pageId, start.after, now, true);
-  return {
-    resultType: 'task', taskId: task.taskId, status: 'working', statusMessage: `Waiting for a person on page ${pageLabel(start.name, start.pageId)}.`,
-    createdAt: iso(now), lastUpdatedAt: iso(now), ttlMs: null, pollIntervalMs: WAIT_POLL_MS,
-  };
+  const keyless = { ...principal, wrapPrivateKey: null };
+  const { value } = await pageMcpRequest(env, pageId, req, keyless, '', WAIT_TOOL, { owned: true, ...(args.after === undefined ? {} : { after: args.after }) });
+  const start = value as WaitCheck;
+  if (canTask && !start.ownerWrote) return waitTask(env, principal, start, `Waiting for a person on page ${pageLabel(start.name, start.pageId)}.`, true);
+  const waited = canTask ? { ...start, elapsedSeconds: 0 } : await listen(env, req, keyless, '', start, args.timeoutSeconds, { owned: true });
+  return ownedWaitResult(waited.ownerWrote ? 'activity' : 'timeout', waited, waited.next ?? waited.after, waited.elapsedSeconds);
 }
 
 /** The page a wait task follows, for a grant that may still follow it; or why it may not. */
@@ -962,6 +905,19 @@ export function renderConnectionsPageHtml(options: {
   });
 }
 
+/**
+ * An assistant's cloud sends everybody's calls from a few addresses, so an address that brings a
+ * token gets the wide allowance and each connection its own (`admitMcpGrant`).
+ */
+async function admitMcpAddress(env: Env, req: Request): Promise<void> {
+  const limiter = req.headers.has('Authorization') ? env.PAGE_RATE ?? env.AGENT_RATE : env.AGENT_RATE;
+  if (limiter && !(await limiter.limit({ key: 'mcp:' + (req.headers.get('CF-Connecting-IP') ?? 'unknown') })).success)
+    throw new HttpError(429, 'rate_limited');
+}
+async function admitMcpGrant(env: Env, grant: string): Promise<void> {
+  if (env.AGENT_RATE && !(await env.AGENT_RATE.limit({ key: 'mcp-grant:' + grant })).success) throw new HttpError(429, 'rate_limited');
+}
+
 export async function routeMcp(req: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname;
   const config = await mcpOAuth(env);
@@ -1008,13 +964,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
   }
 
   if (req.headers.has('Origin') && req.headers.get('Origin') !== config.issuer) throw new HttpError(403, 'invalid_origin');
-  // Keep high-frequency 2026-07-28 `tasks/get` polls in a separate bucket so shared cloud egress IPs
-  // cannot starve normal MCP tool calls (`Mcp-Method` is strictly matched against JSON-RPC method below).
-  const isWaitPoll = req.headers.get('Mcp-Protocol-Version') === '2026-07-28' && req.headers.get('Mcp-Method') === 'tasks/get';
-  const ip = req.headers.get('CF-Connecting-IP') ?? 'unknown';
-  const limiter = isWaitPoll ? (env.PAGE_RATE ?? env.AGENT_RATE) : env.AGENT_RATE;
-  if (limiter && !(await limiter.limit({ key: (isWaitPoll ? 'mcp-poll:' : 'mcp:') + ip })).success)
-    throw new HttpError(429, 'rate_limited');
+  await admitMcpAddress(env, req);
   const authorization = req.headers.get('Authorization');
   const challenge = () => json({ error: 'invalid_token' }, 401, {
     'WWW-Authenticate': `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource/mcp"`,
@@ -1041,6 +991,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     await ensureOAuthSchema(env);
     const access = await inspectAccessToken(env, config, token);
     if (!access) return challenge();
+    await admitMcpGrant(env, access.sid);
     principal = {
       account: access.sub,
       grant: access.sid,
@@ -1390,31 +1341,24 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           { commands, ...(stopOnError === undefined ? {} : { stopOnError }) }), modern));
       }
       if (selected.name === 'agent_message') {
-        const tasksSupported = clientOffersTasks(modern, _meta) && waitTasksAvailable(env);
-        const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, {
-          ...args,
-          ...(tasksSupported ? { _tasksSupported: true } : {}),
-        });
-        if (isPlainObject(value) && isPlainObject(value._startWaitTask)) {
-          const wt = value._startWaitTask as { pageId: string; name: string; after: string };
-          const now = Date.now();
-          const task = await signWaitTask(env, principal.grant, wt.pageId, wt.after, now);
-          return result(id, {
-            resultType: 'task',
-            taskId: task.taskId,
-            status: 'working',
-            statusMessage: `Message posted; waiting for the next message on page ${pageLabel(wt.name, wt.pageId)}.`,
-            createdAt: iso(now),
-            lastUpdatedAt: iso(now),
-            ttlMs: null,
-            pollIntervalMs: WAIT_POLL_MS,
-          });
+        const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
+        const { _listen, _text, ...posted } = value as Record<string, unknown> & { _listen?: Look & { sentSummary: string }; _text?: string };
+        if (!_listen) return complete(toolResult(posted, modern, _text));
+        const page = pageLabel(_listen.name, _listen.pageId);
+        if (args.timeoutSeconds === undefined && clientOffersTasks(modern, _meta) && waitTasksAvailable(env)) {
+          return result(id, await waitTask(env, principal, _listen, `Message posted; waiting for the next message on page ${page}.`));
         }
-        if (isPlainObject(value) && typeof value._text === 'string') {
-          const { _text, ...clean } = value;
-          return complete(toolResult(clean, modern, _text));
+        try {
+          const waited = await listen(env, req, principal, applicationId, _listen, args.timeoutSeconds, { messages: true });
+          const outcome = listenOutcome({ waited, messages: waited.messages ?? [], pageLabel: page, targetArg: `applicationId: "${applicationId}"` });
+          return complete(toolResult({ ...posted, listened: true, listen: { ...outcome.listen, applicationId } }, modern,
+            formatReplyWithListen({ sentSummary: _listen.sentSummary, listenText: outcome.listenText, waitTool: WAIT_TOOL })));
+        } catch (error) {
+          // The message is posted whatever becomes of the listening: an error here would have it sent twice
+          console.error('Listening after a posted message failed', error);
+          return complete(toolResult({ ...posted, listened: false }, modern,
+            formatReplyWithoutListen({ sentSummary: _listen.sentSummary, replyTool: 'agent_message', waitTool: WAIT_TOOL })));
         }
-        return complete(toolResult(value, modern));
       }
       const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
       if (isPlainObject(value) && typeof value._text === 'string') {
@@ -1442,8 +1386,7 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
   if (req.headers.has('Origin') && req.headers.get('Origin') !== config.issuer) throw new HttpError(403, 'invalid_origin');
   const match = /^\/v1\/apps\/([a-f0-9]{64})\/(commands(?:\/batch)?|operations\/([A-Za-z0-9_.:-]{1,200})|query|sql|events|agents)$/.exec(url.pathname);
   if (!match) throw new HttpError(404, 'not_found');
-  if (env.AGENT_RATE && !(await env.AGENT_RATE.limit({ key: 'mcp-http:' + (req.headers.get('CF-Connecting-IP') ?? 'unknown') })).success)
-    throw new HttpError(429, 'rate_limited');
+  await admitMcpAddress(env, req);
 
   const authorization = req.headers.get('Authorization');
   const token = authorization ? /^Bearer ([A-Za-z0-9_.-]{1,16384})$/i.exec(authorization)?.[1] : null;
@@ -1459,6 +1402,7 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
       'WWW-Authenticate': `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource/mcp"`,
     });
   }
+  await admitMcpGrant(env, access.sid);
   const principal: McpPrincipal = {
     account: access.sub,
     grant: access.sid,

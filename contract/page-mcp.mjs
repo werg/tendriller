@@ -319,53 +319,22 @@ export function buildAgentMessageInput(args, { defaultHandle = null, requireText
 }
 
 /**
- * Shared post-wait feed extraction + formatting helper for `wait_for_messages` and
- * `agent_message({ listenAfter: true })`.
+ * What one wait came to, in words and fields: new messages, other activity, or a timeout to go on from.
  * @param {{
  *   readonly waited: { readonly pageId: string, readonly name?: string, readonly ownerWrote: boolean, readonly timedOut?: boolean, readonly after: string, readonly next?: string, readonly elapsedSeconds: number },
- *   readFeed(): Promise<unknown>,
- *   readonly baselineKey: string | null,
- *   readonly selfKeys?: string[],
- *   onLatestKey?(key: string): void,
+ *   readonly messages: IncomingFeedMessage[],
  *   readonly pageLabel: string,
  *   readonly targetArg?: string,
  *   readonly waitTool?: string,
  *   readonly replyTool?: string,
  * }} options
- * @returns {Promise<ListenResult>}
+ * @returns {ListenResult}
  */
-export async function finalizeListenResult({
-  waited,
-  readFeed,
-  baselineKey,
-  selfKeys = [],
-  onLatestKey,
-  pageLabel,
-  targetArg = '',
-  waitTool = WAIT_MESSAGES_TOOL,
-  replyTool = 'agent_message',
-}) {
-  /** @type {IncomingFeedMessage[]} */
-  let messages = [];
-  if (waited.ownerWrote) {
-    const feed = await readFeed();
-    if (feed) {
-      const extracted = extractNewFeedMessages(feed, { afterKey: baselineKey, selfKeys });
-      messages = extracted.messages;
-      if (extracted.latestKey) onLatestKey?.(extracted.latestKey);
-    }
-  }
+export function listenOutcome({ waited, messages, pageLabel, targetArg = '', waitTool = WAIT_MESSAGES_TOOL, replyTool = 'agent_message' }) {
   const nextAfter = waited.next ?? waited.after;
   const status = waited.ownerWrote ? (messages.length > 0 ? 'messages' : 'activity') : 'timeout';
   const listenText = formatListenText({
-    status,
-    pageLabel,
-    targetArg,
-    messages,
-    after: nextAfter,
-    elapsedSeconds: waited.elapsedSeconds,
-    waitTool,
-    replyTool,
+    status, pageLabel, targetArg, messages, after: nextAfter, elapsedSeconds: waited.elapsedSeconds, waitTool, replyTool,
   });
   return {
     messages,
@@ -382,6 +351,29 @@ export async function finalizeListenResult({
       messages,
     },
   };
+}
+
+/**
+ * Shared post-wait feed extraction + formatting helper for `wait_for_messages` and
+ * `agent_message({ listenAfter: true })`.
+ * @param {{
+ *   readonly waited: { readonly pageId: string, readonly name?: string, readonly ownerWrote: boolean, readonly timedOut?: boolean, readonly after: string, readonly next?: string, readonly elapsedSeconds: number },
+ *   readFeed(): Promise<unknown>,
+ *   readonly baselineKey: string | null,
+ *   readonly selfKeys?: string[],
+ *   onLatestKey?(key: string): void,
+ *   readonly pageLabel: string,
+ *   readonly targetArg?: string,
+ *   readonly waitTool?: string,
+ *   readonly replyTool?: string,
+ * }} options
+ * @returns {Promise<ListenResult>}
+ */
+export async function finalizeListenResult({ waited, readFeed, baselineKey, selfKeys = [], onLatestKey, pageLabel, targetArg, waitTool, replyTool }) {
+  const feed = waited.ownerWrote ? await readFeed() : null;
+  const extracted = feed ? extractNewFeedMessages(feed, { afterKey: baselineKey, selfKeys }) : null;
+  if (extracted?.latestKey) onLatestKey?.(extracted.latestKey);
+  return listenOutcome({ waited, messages: extracted?.messages ?? [], pageLabel, targetArg, waitTool, replyTool });
 }
 
 /**

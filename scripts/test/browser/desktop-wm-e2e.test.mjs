@@ -613,7 +613,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       mark('0.4 Welcome and launchers ready');
       await anon.locator('#sb-session[data-mode="private"]', { hasText: 'Private VM' }).waitFor({ timeout: 15_000 });
       await (await inWelcome(anon, '.tour-hero h2')).waitFor();
-      await anon.locator('.tour-hero h2', { hasText: 'A rewindable UNIX OS in your browser.' }).waitFor({ timeout: 15_000 });
+      await anon.locator('.tour-hero h2', { hasText: 'A shared UNIX sandbox for agents and the apps you build.' }).waitFor({ timeout: 15_000 });
       await anon.locator('#launch-demo').waitFor({ timeout: 15_000 });
       await anon.waitForFunction(() => document.getElementById('open-pi')?.disabled === false, null, { timeout: 60_000 });
       // The primary scene for a visitor who cannot write here: a private terminal runs the example

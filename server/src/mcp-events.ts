@@ -18,7 +18,7 @@ import { callbackUrl, challengeCallback, deliveryDisposition, postCallback, rand
 import { CLIENT_CAPABILITIES_META } from './mcp-wait';
 import { APP_ID, fields, mcpOAuth, string, type McpPrincipal } from './mcp-shared';
 import { sealHostConfigSecret, unsealHostConfigSecret } from './oauth-outbound/crypto';
-import { entriesAfter, humanMemberKeyTest, lastEntryCursor, logDomains } from './owner-writes';
+import { entriesAfter, humanMemberKeyTest, lastEntryCursors, logDomains } from './owner-writes';
 import type { Tendril } from './tendril';
 
 /** An entry as the page log stores it. */
@@ -206,7 +206,7 @@ const hasLive = (t: Tendril) => t.db.one('SELECT 1 FROM mcp_event_subscriptions 
 async function startScan(t: Tendril): Promise<void> {
   const logId = pageLogId(t);
   if (logId === null || hasLive(t) && t.db.get<Scan | null>(SCAN_KEY, null)?.logId === logId) return;
-  const cursors = await Promise.all((await logDomains(t, logId)).map(domain => lastEntryCursor(t, logId, domain)));
+  const cursors = await lastEntryCursors(t, logId, await logDomains(t, logId));
   t.db.set(SCAN_KEY, { logId, cursors } satisfies Scan);
 }
 
@@ -305,7 +305,7 @@ async function scanWrites(t: Tendril): Promise<void> {
   // Everyone has an event: they read the page themselves, so what is there already needs no look
   if (!waiting.size) {
     more = false;
-    for (const [i, domain] of domains.entries()) cursors[i] = await lastEntryCursor(t, logId, domain);
+    cursors.splice(0, cursors.length, ...await lastEntryCursors(t, logId, domains));
   }
   t.db.set(SCAN_KEY, { logId, cursors } satisfies Scan);
   if (more) t.db.set(SCAN_DUE, t.now());

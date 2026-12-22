@@ -189,6 +189,15 @@ it('serves zero-install page-scoped anonymous MCP on write-anonymous pages with 
   expect(idle.body.result.content[0].text).toContain('wait_for_messages');
   expect(idle.body.result.content[0].text).toContain('keep listening');
 
+  // The Worker holds a wait: it lasts its time, and none of the page's internals reach the guest
+  const held = await callPublicMcp(origin, {
+    jsonrpc: '2.0', id: 61, method: 'tools/call',
+    params: { name: 'wait_for_messages', arguments: { after: idle.body.result.structuredContent.after, timeoutSeconds: 1 } },
+  }, { sessionId: sid1 });
+  expect(held.body).toMatchObject({ jsonrpc: '2.0', id: 61, result: { isError: false, structuredContent: { status: 'timeout', timedOut: true, ownerWrote: false } } });
+  expect(held.body.result.structuredContent.elapsedSeconds).toBeGreaterThanOrEqual(1);
+  expect(held.body.result.content[0].text).toContain('keep listening');
+
   // 7. Guest identity & label are deterministic and persist for the same Mcp-Session-Id
   const desc1 = await callPublicMcp(origin, {
     jsonrpc: '2.0', id: 7, method: 'tools/call',

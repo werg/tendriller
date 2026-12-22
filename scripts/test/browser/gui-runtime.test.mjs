@@ -651,7 +651,7 @@ test('the report example and the resume trace agree in both layouts',async t=>{
   }
 });
 
-test('Welcome intro states P2P eventually consistent UNIX on Wasm with uniform, uncluttered call-out grids',async t=>{
+test('Welcome intro presents a P2P UNIX sandbox for agents and apps, says the desktop is a demo, with uniform, uncluttered call-out grids',async t=>{
   const html=await readFile(new URL('index.html',desktop),'utf8');
   const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
   t.after(()=>browser.close());
@@ -666,8 +666,9 @@ test('Welcome intro states P2P eventually consistent UNIX on Wasm with uniform, 
     for(const el of document.querySelectorAll('#watch-history,#try-history,[data-picker],[data-studio]')) el.disabled=false;
   });
   const heroText=await page.locator('.tour-hero .hero-copy').innerText();
-  assert.match(heroText,/peer-to-peer|P2P/i);
-  assert.match(heroText,/rewindable UNIX OS|eventually consistent/i);
+  assert.match(heroText,/peer.to.peer|P2P/i);
+  assert.match(heroText,/UNIX sandbox for agents and the apps you build/i);
+  assert.match(heroText,/This desktop is a demo/i);
   assert.match(heroText,/POSIX|UNIX runtime/i);
   assert.match(heroText,/WebAssembly|Wasm/i);
   assert.equal(await page.locator('.tour-hero .history-invite').count(),0,'puzzle callout is not nested inside hero copy');
@@ -693,7 +694,18 @@ test('Welcome intro states P2P eventually consistent UNIX on Wasm with uniform, 
     const row = layout.cards.slice(i, i + 3);
     assert.ok(row.every(r=>Math.abs(r.top-row[0].top)<=1),'cards in a row share the same top');
   }
-  for(const width of [1440,860,390,320]){
+  // Between a phone and a full window the logo stays beside the text, and no card row has a hole
+  for(const width of [923,760]){
+    await page.setViewportSize({width,height:860});
+    const mid=await page.evaluate(()=>{
+      const box=q=>document.querySelector(q).getBoundingClientRect();
+      const rows=q=>Object.values(Object.groupBy([...document.querySelectorAll(q)].map(el=>Math.round(el.getBoundingClientRect().top)),top=>top)).map(row=>row.length);
+      return {copyRight:box('.hero-copy').right,artLeft:box('.brand-art').left,tries:rows('.try-list li')};
+    });
+    assert.ok(mid.artLeft>=mid.copyRight,`logo sits beside the hero text at ${width}px`);
+    assert.deepEqual(mid.tries,[3,3],`Things to try fills its rows at ${width}px`);
+  }
+  for(const width of [1440,923,860,760,700,390,320]){
     await page.setViewportSize({width,height:900});
     assert.equal(await page.locator('.welcome-scroll').evaluate(w=>[w,...w.querySelectorAll('*')].every(e=>!e.clientWidth||e.scrollWidth<=e.clientWidth+1)),true,`no overflow at ${width}px`);
   }

@@ -54,108 +54,113 @@ export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Prom
     const { period } = currentUsagePeriod(now);
     const meters = parsePolarMeters(env);
 
-    const rows = await env.ACCOUNTS.prepare(`SELECT u.account_id,
-      MAX(0, u.mcp_calls - u.complimentary_mcp_calls) AS mcp_calls,
-      MAX(0, u.media_bytes - u.complimentary_media_bytes) AS media_bytes,
-      u.reported_media_overage_mb, u.reported_mcp_overage_calls,
-      a.plan, a.payg_enabled, a.payg_spend_cap_cents, a.media_bytes_cap, a.mcp_call_cap
-      FROM usage_periods u
-      JOIN accounts a ON a.id = u.account_id
-      WHERE u.period = ? AND a.payg_enabled = 1 AND a.plan IN ('pro', 'team')
-      LIMIT 100`)
-      .bind(period).all<{
-        account_id: string;
-        mcp_calls: number;
-        media_bytes: number;
-        reported_media_overage_mb: number;
-        reported_mcp_overage_calls: number;
-        plan: string;
-        payg_enabled: number;
-        payg_spend_cap_cents: number | null;
-        media_bytes_cap: number | null;
-        mcp_call_cap: number | null;
-      }>();
+    // Every pay-as-you-go account, a hundred at a time: each page is reported before the next is read
+    for (let after = '';;) {
+      const rows = await env.ACCOUNTS.prepare(`SELECT u.account_id,
+        MAX(0, u.mcp_calls - u.complimentary_mcp_calls) AS mcp_calls,
+        MAX(0, u.media_bytes - u.complimentary_media_bytes) AS media_bytes,
+        u.reported_media_overage_mb, u.reported_mcp_overage_calls,
+        a.plan, a.payg_enabled, a.payg_spend_cap_cents, a.media_bytes_cap, a.mcp_call_cap
+        FROM usage_periods u
+        JOIN accounts a ON a.id = u.account_id
+        WHERE u.period = ? AND a.payg_enabled = 1 AND a.plan IN ('pro', 'team') AND u.account_id > ?
+        ORDER BY u.account_id LIMIT 100`)
+        .bind(period, after).all<{
+          account_id: string;
+          mcp_calls: number;
+          media_bytes: number;
+          reported_media_overage_mb: number;
+          reported_mcp_overage_calls: number;
+          plan: string;
+          payg_enabled: number;
+          payg_spend_cap_cents: number | null;
+          media_bytes_cap: number | null;
+          mcp_call_cap: number | null;
+        }>();
 
-    const events: PolarUsageEvent[] = [];
-    const updates: Array<{ accountId: string; addMediaMb: number; addMcpCalls: number }> = [];
+      const events: PolarUsageEvent[] = [];
+      const updates: Array<{ accountId: string; addMediaMb: number; addMcpCalls: number }> = [];
 
-    for (const r of rows.results) {
-      if (!isPlanId(r.plan)) continue;
-      const plan: PlanId = r.plan;
-      const q = planSpec(plan).quotas;
-      if (!q.paygAllowed) continue;
+      for (const r of rows.results) {
+        if (!isPlanId(r.plan)) continue;
+        const plan: PlanId = r.plan;
+        const q = planSpec(plan).quotas;
+        if (!q.paygAllowed) continue;
 
-      const mediaIncluded = r.media_bytes_cap ?? q.mediaBytesPerMonth ?? 0;
-      const mcpIncluded = r.mcp_call_cap ?? q.mcpCallsPerMonth ?? 0;
+        const mediaIncluded = r.media_bytes_cap ?? q.mediaBytesPerMonth ?? 0;
+        const mcpIncluded = r.mcp_call_cap ?? q.mcpCallsPerMonth ?? 0;
 
-      // Respect spend cap if user did not disable it (`payg_spend_cap_cents !== null`).
-      const est = estimateOverageCents(plan, { mediaBytes: r.media_bytes, mcpCalls: r.mcp_calls });
-      const cappedRatio =
-        r.payg_spend_cap_cents !== null && est.totalCents > r.payg_spend_cap_cents && est.totalCents > 0
-          ? r.payg_spend_cap_cents / est.totalCents
-          : 1;
+        // Respect spend cap if user did not disable it (`payg_spend_cap_cents !== null`).
+        const est = estimateOverageCents(plan, { mediaBytes: r.media_bytes, mcpCalls: r.mcp_calls });
+        const cappedRatio =
+          r.payg_spend_cap_cents !== null && est.totalCents > r.payg_spend_cap_cents && est.totalCents > 0
+            ? r.payg_spend_cap_cents / est.totalCents
+            : 1;
 
-      const rawMediaOverageMb = Math.floor(Math.max(0, r.media_bytes - mediaIncluded) / MB);
-      const billableMediaMb = Math.floor(rawMediaOverageMb * cappedRatio);
-      const unreportedMediaMb = billableMediaMb - r.reported_media_overage_mb;
-      const mediaChunkMb = unreportedMediaMb >= MEDIA_REPORT_CHUNK_MB
-        ? Math.floor(unreportedMediaMb / MEDIA_REPORT_CHUNK_MB) * MEDIA_REPORT_CHUNK_MB
-        : 0;
+        const rawMediaOverageMb = Math.floor(Math.max(0, r.media_bytes - mediaIncluded) / MB);
+        const billableMediaMb = Math.floor(rawMediaOverageMb * cappedRatio);
+        const unreportedMediaMb = billableMediaMb - r.reported_media_overage_mb;
+        const mediaChunkMb = unreportedMediaMb >= MEDIA_REPORT_CHUNK_MB
+          ? Math.floor(unreportedMediaMb / MEDIA_REPORT_CHUNK_MB) * MEDIA_REPORT_CHUNK_MB
+          : 0;
 
-      const rawMcpOverage = Math.max(0, r.mcp_calls - mcpIncluded);
-      const billableMcp = Math.floor(rawMcpOverage * cappedRatio);
-      const unreportedMcp = billableMcp - r.reported_mcp_overage_calls;
-      const mcpChunkCalls = unreportedMcp >= MCP_REPORT_CHUNK_CALLS
-        ? Math.floor(unreportedMcp / MCP_REPORT_CHUNK_CALLS) * MCP_REPORT_CHUNK_CALLS
-        : 0;
+        const rawMcpOverage = Math.max(0, r.mcp_calls - mcpIncluded);
+        const billableMcp = Math.floor(rawMcpOverage * cappedRatio);
+        const unreportedMcp = billableMcp - r.reported_mcp_overage_calls;
+        const mcpChunkCalls = unreportedMcp >= MCP_REPORT_CHUNK_CALLS
+          ? Math.floor(unreportedMcp / MCP_REPORT_CHUNK_CALLS) * MCP_REPORT_CHUNK_CALLS
+          : 0;
 
-      if (mediaChunkMb > 0) {
-        const newTotalMb = r.reported_media_overage_mb + mediaChunkMb;
-        events.push({
-          name: meters.media_egress_gb,
-          external_customer_id: r.account_id,
-          external_id: `tendriller:${period}:media:${r.account_id}:${newTotalMb}`,
-          timestamp: new Date(now).toISOString(),
-          metadata: {
-            period,
-            plan,
-            megabytes: mediaChunkMb,
-            gigabytes: Number((mediaChunkMb / 1024).toFixed(4)),
-            unit_cents_per_gb: q.paygMediaCentsPerGb,
-          },
-        });
+        if (mediaChunkMb > 0) {
+          const newTotalMb = r.reported_media_overage_mb + mediaChunkMb;
+          events.push({
+            name: meters.media_egress_gb,
+            external_customer_id: r.account_id,
+            external_id: `tendriller:${period}:media:${r.account_id}:${newTotalMb}`,
+            timestamp: new Date(now).toISOString(),
+            metadata: {
+              period,
+              plan,
+              megabytes: mediaChunkMb,
+              gigabytes: Number((mediaChunkMb / 1024).toFixed(4)),
+              unit_cents_per_gb: q.paygMediaCentsPerGb,
+            },
+          });
+        }
+        if (mcpChunkCalls > 0) {
+          const newTotalCalls = r.reported_mcp_overage_calls + mcpChunkCalls;
+          events.push({
+            name: meters.mcp_overage_calls,
+            external_customer_id: r.account_id,
+            external_id: `tendriller:${period}:mcp:${r.account_id}:${newTotalCalls}`,
+            timestamp: new Date(now).toISOString(),
+            metadata: {
+              period,
+              plan,
+              calls: mcpChunkCalls,
+              unit_cents_per_10k: q.paygMcpCentsPer10k,
+            },
+          });
+        }
+        if (mediaChunkMb > 0 || mcpChunkCalls > 0) {
+          updates.push({ accountId: r.account_id, addMediaMb: mediaChunkMb, addMcpCalls: mcpChunkCalls });
+        }
       }
-      if (mcpChunkCalls > 0) {
-        const newTotalCalls = r.reported_mcp_overage_calls + mcpChunkCalls;
-        events.push({
-          name: meters.mcp_overage_calls,
-          external_customer_id: r.account_id,
-          external_id: `tendriller:${period}:mcp:${r.account_id}:${newTotalCalls}`,
-          timestamp: new Date(now).toISOString(),
-          metadata: {
-            period,
-            plan,
-            calls: mcpChunkCalls,
-            unit_cents_per_10k: q.paygMcpCentsPer10k,
-          },
-        });
-      }
-      if (mediaChunkMb > 0 || mcpChunkCalls > 0) {
-        updates.push({ accountId: r.account_id, addMediaMb: mediaChunkMb, addMcpCalls: mcpChunkCalls });
-      }
-    }
 
-    if (events.length > 0) {
-      await ingestPolarUsageEvents(env, events);
-      flushedEvents = events.length;
-      for (const u of updates) {
-        await env.ACCOUNTS.prepare(`UPDATE usage_periods
-          SET reported_media_overage_mb = reported_media_overage_mb + ?,
-              reported_mcp_overage_calls = reported_mcp_overage_calls + ?,
-              updated_at = ?
-          WHERE account_id = ? AND period = ?`)
-          .bind(u.addMediaMb, u.addMcpCalls, now, u.accountId, period).run();
+      if (events.length > 0) {
+        await ingestPolarUsageEvents(env, events);
+        flushedEvents += events.length;
+        for (const u of updates) {
+          await env.ACCOUNTS.prepare(`UPDATE usage_periods
+            SET reported_media_overage_mb = reported_media_overage_mb + ?,
+                reported_mcp_overage_calls = reported_mcp_overage_calls + ?,
+                updated_at = ?
+            WHERE account_id = ? AND period = ?`)
+            .bind(u.addMediaMb, u.addMcpCalls, now, u.accountId, period).run();
+        }
       }
+      if (rows.results.length < 100) break;
+      after = rows.results.at(-1)!.account_id;
     }
   } catch (err) {
     console.error("Billing reconciliation error", err);

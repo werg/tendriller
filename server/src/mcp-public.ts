@@ -26,7 +26,10 @@ import {
   type LogOperation,
 } from '@chronolog/peer-session/log-service';
 import {
+  HOSTED_LISTEN_DEFAULT_SECONDS,
+  HOSTED_LISTEN_MAX_SECONDS,
   WAIT_MESSAGES_TOOL,
+  clampListenSeconds,
   extractNewFeedMessages,
   listenLoopInstructions,
 } from '../../contract/agent-listen.mjs';
@@ -49,12 +52,8 @@ import {
   withPublicGuestLogSession,
   type PublicGuestIdentityMaterial,
 } from './mcp-log-session';
-import {
-  currentWaitCursor,
-  notifyPageLogWrite,
-  pageLabel,
-  waitForMessagesLongPoll,
-} from './mcp-wait';
+import { pageLabel, startOwnerWait, type WaitCheck } from './mcp-wait';
+import { endWaits, notifyPageLogWrite, waitsFrom } from './mcp-wait-hold';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
 import { serviceIdentity } from './service-identity';
@@ -70,9 +69,10 @@ const SESSIONS_DB_KEY = 'public_mcp_sessions';
 const SECRET_DB_KEY = 'public_mcp_secret';
 
 const RATE_WINDOW_MS = 60_000;
-const MAX_REQUESTS_PER_IP_MIN = 120;
-const MAX_WRITES_PER_IP_MIN = 30;
-const MAX_CONCURRENT_WAITS_PER_IP = 4;
+// An office or a cloud is one address, and a wait costs the page nothing while it lasts
+const MAX_REQUESTS_PER_IP_MIN = 600;
+const MAX_WRITES_PER_IP_MIN = 120;
+const MAX_CONCURRENT_WAITS_PER_IP = 64;
 
 type Bound = LogApplicationSession & {
   command(name: string, input?: unknown, options?: { operationId?: string }): Promise<LogOperation>;
@@ -98,7 +98,6 @@ interface PublicGuestSession {
 
 const storesByPage = new WeakMap<Tendril, Map<string, MemoryBytesStore>>();
 const rateByPage = new WeakMap<Tendril, Map<string, { reqs: number[]; writes: number[] }>>();
-const activeWaitsByPage = new WeakMap<Tendril, { bySession: Map<string, AbortController>; byIp: Map<string, number> }>();
 
 const SANDBOX_TOOLS = buildPublicMcpTools({ scope: 'sandbox' });
 const CHAT_TOOLS = buildPublicMcpTools({ scope: 'chat' });
@@ -230,8 +229,7 @@ async function dropGuestSession(t: Tendril, sessionId: string | null): Promise<v
   const now = t.now();
   const sessions = readSessionsMap(t, now);
   const meta = sessions[sessionId];
-  const waits = activeWaitsByPage.get(t);
-  waits?.bySession.get(sessionId)?.abort();
+  endWaits(t, sessionId);
   if (meta?.announced) {
     const { signingSeed, wrapSeed } = await deriveGuestSeeds(t, sessionId);
     const material: PublicGuestIdentityMaterial = { signingSeed, wrapSeed, store: getWarmStore(t, sessionId) };
@@ -283,48 +281,80 @@ function checkPublicMcpRate(t: Tendril, ip: string, isWrite: boolean): void {
   if (isWrite) bucket.writes.push(now);
 }
 
-function acquireWaitSlot(
-  t: Tendril,
-  ip: string,
-  sessionId: string,
-  reqSignal?: AbortSignal,
-): { signal: AbortSignal; release: () => void } {
-  let state = activeWaitsByPage.get(t);
-  if (!state) {
-    state = { bySession: new Map(), byIp: new Map() };
-    activeWaitsByPage.set(t, state);
-  }
-  // Supersede any existing active wait on the same session so duplicate long-polls never stack.
-  const prior = state.bySession.get(sessionId);
-  if (prior) {
-    prior.abort();
-    state.bySession.delete(sessionId);
-  }
-  const currentForIp = state.byIp.get(ip) ?? 0;
-  if (currentForIp >= MAX_CONCURRENT_WAITS_PER_IP) {
-    throw new HttpError(429, 'too_many_waits', 'Too many concurrent wait_for_messages connections from this IP.');
-  }
-  const controller = new AbortController();
-  const onReqAbort = () => controller.abort();
-  if (reqSignal) {
-    if (reqSignal.aborted) controller.abort();
-    else reqSignal.addEventListener('abort', onReqAbort, { once: true });
-  }
-  state.bySession.set(sessionId, controller);
-  state.byIp.set(ip, currentForIp + 1);
-  let released = false;
-  return {
-    signal: controller.signal,
-    release: () => {
-      if (released) return;
-      released = true;
-      reqSignal?.removeEventListener('abort', onReqAbort);
-      if (state!.bySession.get(sessionId) === controller) state!.bySession.delete(sessionId);
-      const n = (state!.byIp.get(ip) ?? 1) - 1;
-      if (n <= 0) state!.byIp.delete(ip);
-      else state!.byIp.set(ip, n);
-    },
+/**
+ * A guest's wait, handed to the Worker, which holds it and asks again (`continueGuestWait`). It goes
+ * no further: the Worker alone sees an answer with `GUEST_WAIT_HEADER`.
+ */
+export interface GuestWait {
+  readonly pageId: string;
+  readonly session: string;
+  readonly from: string;
+  readonly rpcId: string | number | null;
+  readonly after: string;
+  readonly ownerWrote: boolean;
+  readonly behind?: boolean;
+  readonly baselineKey: string | null;
+  readonly seconds: number;
+  /** The message `agent_message` posted before it listened. */
+  readonly posted?: { operationId: string; channel: 'chat' | 'agents'; materialized: unknown; opId: string; sentSummary: string };
+}
+/** On an answer: its body is a `GuestWait`. On a request: its body is one to look at again. */
+export const GUEST_WAIT_HEADER = 'x-tendril-guest-wait';
+
+/** The page's definition and its log as this guest sees them. */
+function guestPage(t: Tendril, guest: PublicGuestSession) {
+  const definition = pageDefinition(t) as ApplicationDefinition | null;
+  const runSession = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null }) => Promise<T>): Promise<T> =>
+    t.serializeMcp(() => withPublicGuestLogSession(t, guest.material, async (app) =>
+      work({ app, bound: definition ? bindApplicationSession(app, definition) as unknown as Bound : null })));
+  const readFeed = async (): Promise<unknown | null> => {
+    if (!Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) return null;
+    try {
+      return await runSession(async ({ bound }) => {
+        const answer = await bound?.query('agentFeed', null as never) as { value?: unknown } | undefined;
+        return answer?.value ?? null;
+      });
+    } catch {
+      return null;
+    }
   };
+  return { definition, runSession, readFeed };
+}
+
+/** The tool result a guest's wait ends with. */
+async function guestWaitAnswer(t: Tendril, guest: PublicGuestSession, wait: GuestWait, found: WaitCheck, elapsedSeconds: number): Promise<Response> {
+  const listened = await finalizeListenResult({
+    waited: { ...found, elapsedSeconds, ...(found.ownerWrote ? {} : { timedOut: true }) },
+    readFeed: guestPage(t, guest).readFeed,
+    baselineKey: wait.baselineKey,
+    selfKeys: [guest.publicKeyHex],
+    onLatestKey: (latest) => {
+      guest.meta.lastFeedKey = latest;
+      saveSessionMeta(t, guest.id, guest.meta);
+    },
+    pageLabel: pageLabel(found.name, t.tid),
+  });
+  const { opId, ...posted } = wait.posted ?? {};
+  const out = wait.posted ? formatAgentMessageOutcome({ ...posted as Omit<NonNullable<GuestWait['posted']>, 'opId'>, listened: true, listenResult: listened }) : null;
+  return rpcOk(wait.rpcId, {
+    structuredContent: out ? { ...out.structured, opId, author: guest.publicKeyHex } : listened.listen,
+    content: [{ type: 'text', text: out ? out.text : listened.listenText }],
+    isError: false,
+  }, guest.id);
+}
+
+/** The Worker asks again for a wait it holds: the answer, or the wait to go on with. */
+async function continueGuestWait(t: Tendril, req: Request): Promise<Response> {
+  const { wait, last, elapsedSeconds } = await readJson<{ wait: GuestWait; last: boolean; elapsedSeconds: number }>(req, 1024 * 1024);
+  const guest = await loadGuestSession(t, wait.session);
+  try {
+    const found = await startOwnerWait(t, { after: wait.after, excludeAuthorHex: guest.publicKeyHex });
+    if (found.ownerWrote || last) return await guestWaitAnswer(t, guest, wait, found, elapsedSeconds);
+    const { behind: _behind, ...rest } = wait;
+    return json({ ...rest, after: found.after, ...(found.behind ? { behind: true } : {}) } satisfies GuestWait, 200, { [GUEST_WAIT_HEADER]: '1' });
+  } finally {
+    clearGuestSeeds(guest);
+  }
 }
 
 async function settleWithin(op: LogOperation, ms: number) {
@@ -383,6 +413,8 @@ export async function handlePublicPageMcp(
     return new Response(null, { status: 405, headers: { Allow: 'POST, DELETE', 'Cache-Control': 'no-store' } });
   }
 
+  if (req.headers.get(GUEST_WAIT_HEADER) === '1') return continueGuestWait(t, req);
+
   const url = new URL(req.url);
   const scope: 'sandbox' | 'chat' = url.searchParams.get('scope') === 'chat' ? 'chat' : 'sandbox';
   const tools = scope === 'chat' ? CHAT_TOOLS : SANDBOX_TOOLS;
@@ -428,12 +460,7 @@ export async function handlePublicPageMcp(
       return rpcOk(id, { isError: true, content: [{ type: 'text', text: `Unknown or unavailable guest MCP tool: ${name}` }] }, guest.id);
     }
 
-    const definition = (await pageDefinition(t)) as ApplicationDefinition | null;
-    const runSession = async <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null }) => Promise<T>): Promise<T> =>
-      t.serializeMcp(() => withPublicGuestLogSession(t, guest.material, async (app) => {
-        const bound = definition ? bindApplicationSession(app, definition) as unknown as Bound : null;
-        return work({ app, bound });
-      }));
+    const { definition, runSession, readFeed } = guestPage(t, guest);
 
     const refreshPresence = async (overrides?: { phase?: string; summary?: string }) => {
       if (!guest.meta.announced) return;
@@ -451,19 +478,6 @@ export async function handlePublicPageMcp(
       } catch { /* presence refresh is best-effort */ }
     };
 
-    const readFeed = async (): Promise<unknown | null> => {
-      if (!Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) return null;
-      try {
-        return await runSession(async ({ bound }) => {
-          if (!bound) return null;
-          const res = await bound.query('agentFeed', null as never) as { value?: unknown };
-          return res?.value ?? null;
-        });
-      } catch {
-        return null;
-      }
-    };
-
     const toolOk = (structured: unknown, text?: string) => rpcOk(id, {
       ...(isPlainObject(structured) ? { structuredContent: structured } : {}),
       content: [{ type: 'text', text: text ?? JSON.stringify(structured) }],
@@ -471,6 +485,18 @@ export async function handlePublicPageMcp(
     }, guest.id);
 
     const pLabel = pageLabel(pageName, t.tid);
+
+    /** Answer from the first look, or hand the wait to the Worker. */
+    const listen = async (start: WaitCheck, baselineKey: string | null, posted?: GuestWait['posted']): Promise<Response> => {
+      const wait: GuestWait = {
+        pageId: t.tid, session: guest.id, from: ip, rpcId: id as GuestWait['rpcId'], after: start.after, ownerWrote: start.ownerWrote, baselineKey,
+        ...(start.behind ? { behind: true } : {}), ...(posted ? { posted } : {}),
+        seconds: clampListenSeconds(args.timeoutSeconds, HOSTED_LISTEN_DEFAULT_SECONDS, HOSTED_LISTEN_MAX_SECONDS),
+      };
+      if (start.ownerWrote || wait.seconds <= 0) return guestWaitAnswer(t, guest, wait, start, 0);
+      if (!posted && waitsFrom(t, ip) >= MAX_CONCURRENT_WAITS_PER_IP) throw new HttpError(429, 'too_many_waits', 'Too many concurrent wait_for_messages connections from this IP.');
+      return json(wait, 200, { [GUEST_WAIT_HEADER]: '1' });
+    };
 
     if (name === 'describe_application') {
       return toolOk({
@@ -524,33 +550,7 @@ export async function handlePublicPageMcp(
         }
       }
       await refreshPresence({ phase: 'listening', summary: 'Listening in Room Chat' });
-      const slot = acquireWaitSlot(t, ip, guest.id, req.signal);
-      let waited;
-      try {
-        waited = await waitForMessagesLongPoll(
-          t,
-          {
-            ...(typeof args.after === 'string' ? { after: args.after } : {}),
-            ...(args.timeoutSeconds !== undefined ? { timeoutSeconds: args.timeoutSeconds } : {}),
-            excludeAuthorHex: guest.publicKeyHex,
-          },
-          slot.signal,
-        );
-      } finally {
-        slot.release();
-      }
-      const result = await finalizeListenResult({
-        waited,
-        readFeed,
-        baselineKey,
-        selfKeys: [guest.publicKeyHex],
-        onLatestKey: (latest) => {
-          guest.meta.lastFeedKey = latest;
-          saveSessionMeta(t, guest.id, guest.meta);
-        },
-        pageLabel: pLabel,
-      });
-      return toolOk(result.listen, result.listenText);
+      return await listen(await startOwnerWait(t, { ...(typeof args.after === 'string' ? { after: args.after } : {}), excludeAuthorHex: guest.publicKeyHex }), baselineKey);
     }
 
     if (name === 'agent_message') {
@@ -559,7 +559,7 @@ export async function handlePublicPageMcp(
         defaultHandle: guest.meta.label.toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32),
       });
       // Capture log cursor BEFORE posting so writes arriving during materialization are never missed.
-      const preCursor = built.listen ? await currentWaitCursor(t) : null;
+      const preCursor = built.listen ? await startOwnerWait(t, {}) : null;
       const posted = await runSession(async ({ app, bound }) => {
         if (!bound || !Object.hasOwn(definition?.commands ?? {}, 'agentMessage')) {
           throw new HttpError(404, 'command_not_found', 'This page does not expose Room Chat (agentMessage).');
@@ -599,7 +599,7 @@ export async function handlePublicPageMcp(
       }
       notifyPageLogWrite(t);
       const sentSummary = `Posted to ${built.channel} on ${pLabel} (operationId: ${built.operationId}).`;
-      if (!built.listen) {
+      if (preCursor === null) {
         const out = formatAgentMessageOutcome({
           operationId: built.operationId,
           channel: built.channel,
@@ -609,42 +609,8 @@ export async function handlePublicPageMcp(
         });
         return toolOk({ ...out.structured, opId: posted.opId, author: guest.publicKeyHex }, out.text);
       }
-      const postCursor = preCursor ?? await currentWaitCursor(t);
-      const slot = acquireWaitSlot(t, ip, guest.id, req.signal);
-      let waited;
-      try {
-        waited = await waitForMessagesLongPoll(
-          t,
-          {
-            after: postCursor.after,
-            ...(args.timeoutSeconds !== undefined ? { timeoutSeconds: args.timeoutSeconds } : {}),
-            excludeAuthorHex: guest.publicKeyHex,
-          },
-          slot.signal,
-        );
-      } finally {
-        slot.release();
-      }
-      const listenResult = await finalizeListenResult({
-        waited,
-        readFeed,
-        baselineKey: posted.baselineFeedKey,
-        selfKeys: [guest.publicKeyHex],
-        onLatestKey: (latest) => {
-          guest.meta.lastFeedKey = latest;
-          saveSessionMeta(t, guest.id, guest.meta);
-        },
-        pageLabel: pLabel,
-      });
-      const out = formatAgentMessageOutcome({
-        operationId: built.operationId,
-        channel: built.channel,
-        materialized: posted.materialized,
-        listened: true,
-        listenResult,
-        sentSummary,
-      });
-      return toolOk({ ...out.structured, opId: posted.opId, author: guest.publicKeyHex }, out.text);
+      return await listen(preCursor, posted.baselineFeedKey,
+        { operationId: built.operationId, channel: built.channel, materialized: posted.materialized, opId: posted.opId, sentSummary });
     }
 
     if (name === 'query_application') {

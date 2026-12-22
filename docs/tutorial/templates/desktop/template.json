@@ -3,7 +3,7 @@
   "name": "desktop",
   "version": "2.0.0",
   "title": "Chronolog Desktop",
-  "description": "Play a multiplayer Doom clone: real-time for up to 4 players, peer to peer. Also a shared terminal, Excalidraw, chess, Game of Life, puzzles and Room Chat. Rewind, verify or fork any of it.",
+  "description": "A desktop on top of the page's shared UNIX sandbox, where people and agents use the same terminal, files and apps. Comes with Python, Excalidraw, chess, puzzles, a multiplayer Doom clone and Room Chat. Rewind, verify or fork any of it.",
   "icon": "🖥️",
   "choose": [
     "a workspace that people can try privately before signing in to collaborate",

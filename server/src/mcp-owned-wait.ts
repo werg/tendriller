@@ -10,8 +10,7 @@
  * ownership at every poll, so a page that changes hands or a revoked grant ends it.
  */
 import { HttpError } from './http';
-import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
-import { cancelOwnerWait, checkOwnerWait, startOwnerWait, waitForMessagesLongPoll, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
+import { cancelOwnerWait, checkOwnerWait, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
 import { formatOwnedWaitText } from '../../contract/agent-listen.mjs';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
@@ -34,19 +33,10 @@ export async function ownedPage(env: Env, account: string, grant: string, page: 
 export const isOwnedWait = (method: string, params: Record<string, unknown>): boolean => params.owned === true && METHODS.has(method);
 
 /** The page's side. The caller has checked the page's owner, its paranoid mode and the live grant. */
-export async function ownedWaitRequest(t: Tendril, account: string, method: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+export async function ownedWaitRequest(t: Tendril, method: string, params: Record<string, unknown>): Promise<unknown> {
   if (method === WAIT_CHECK_METHOD) return checkOwnerWait(t, params);
   if (method === WAIT_CANCEL_METHOD) return cancelOwnerWait(t, params);
-  const at = t.now(), ent = await getAccountEntitlements(t.env, account, at);
-  if (!canConsumeMcpCall(ent).allowed) {
-    throw quotaError({
-      env: t.env, status: 429, quota: 'mcp_calls', plan: ent.plan, used: ent.usage.mcpCalls, limit: ent.quotas.mcpCallsPerMonth ?? 0,
-      resetsAt: ent.usage.resetsAt, message: `Monthly hosted MCP call allowance reached (${ent.usage.mcpCalls} on ${ent.plan}).`,
-      localAlternative: 'Listen from the workspace instead: `tendril listen <slug>` uses no hosted MCP calls.',
-    });
-  }
-  t.ctx.waitUntil(recordAccountUsage(t.env, account, { mcpCalls: 1 }, at, { mcpComplimentary: Boolean(ent.premiumGrant) }));
-  return params.longPoll === true ? waitForMessagesLongPoll(t, params, signal) : startOwnerWait(t, params);
+  return startOwnerWait(t, params);
 }
 
 export function requireOwnedPage(page: OwnedPage | null): asserts page is OwnedPage {

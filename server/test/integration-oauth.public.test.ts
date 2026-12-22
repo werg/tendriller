@@ -24,7 +24,8 @@ import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { advance, create, inDO, ownerHeaders, runAlarm } from './helpers';
 import { clearIsolateCaches } from '../src/isolate-cache';
-import { startOwnerWait } from '../src/mcp-wait';
+import { startOwnerWait, waitPollMs } from '../src/mcp-wait';
+import { PLANS } from '../src/billing/plans';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
 const REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -1550,6 +1551,42 @@ it('a long-poll on an owned page tells nothing once its grant is revoked', async
   const answer = JSON.stringify((await waiting).body);
   expect(answer).toContain('authorization_revoked');
   expect(answer).not.toContain('ownerWrote');
+});
+
+it('a wait leaves the page idle, ends on the write, and uses no hosted calls', async t => {
+  const w = await waitFixture(t), page = w.f.page.id;
+  // The month's calls are spent
+  const period = new Date().toISOString().slice(0, 7), spent = PLANS.free.quotas.mcpCallsPerMonth!;
+  await env.ACCOUNTS.prepare(`INSERT INTO usage_periods (account_id, period, mcp_calls, media_bytes, updated_at) VALUES (?1, ?2, ?3, 0, 0)
+    ON CONFLICT(account_id, period) DO UPDATE SET mcp_calls=?3`).bind(w.f.subject, period, spent).run();
+  expect(JSON.stringify((await w.call('agents_list')).body)).toContain('quota_exceeded');
+
+  // Count what the page's object reads and writes in R2 while a wait is open
+  const files = { used: 0 };
+  const real = await inDO(page, d => { const held = d.env.FILES; d.env.FILES = new Proxy(held, { get(target, name) {
+    const value = Reflect.get(target, name); return typeof value === 'function' ? (...args: unknown[]) => { files.used++; return value.apply(target, args); } : value;
+  } }); return held; });
+  t.onTestFinished(() => inDO(page, d => { d.env.FILES = real; }));
+  const sockets = () => inDO(page, d => d.ctx.getWebSockets('mcp-wait').filter(ws => ws.readyState === WebSocket.OPEN).length);
+  for (const args of [{ timeoutSeconds: 40 }, { page, timeoutSeconds: 40 }]) {
+    const waiting = w.wait(args, { tasks: false });
+    await expect.poll(sockets, { timeout: 5_000 }).toBe(1);
+    // Once the anchoring that follows a write is done, nothing runs
+    await expect.poll(async () => {
+      const before = files.used;
+      await new Promise(resolve => setTimeout(resolve, 3_000));
+      return files.used - before;
+    }, { timeout: 20_000 }).toBe(0);
+    const wrote = Date.now();
+    await w.ownerWrites();
+    expect((await waiting).result.structuredContent).toMatchObject({ pageId: page, ownerWrote: true });
+    expect(Date.now() - wrote).toBeLessThan(5_000);
+    await expect.poll(sockets, { timeout: 5_000 }).toBe(0);
+  }
+  expect((await w.wait()).result).toMatchObject({ resultType: 'task', status: 'working' });
+  expect(await env.ACCOUNTS.prepare('SELECT mcp_calls FROM usage_periods WHERE account_id=? AND period=?').bind(w.f.subject, period).first('mcp_calls')).toBe(spent);
+  // A task is asked about less often the longer it lasts
+  expect([0, 10, 60 * 24].map(minutes => waitPollMs(minutes * 60_000))).toEqual([5_000, 10_000, 30_000]);
 });
 
 it('a wait goes on past more agent writes than one scan reads', async t => {

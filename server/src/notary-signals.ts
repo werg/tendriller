@@ -13,8 +13,6 @@ export class NotarySignalRoom {
   readonly id = crypto.randomUUID();
   cursor = 0;
   private items: RelayedSignal[] = [];
-  /** Until when the page's D1 row says it has listeners (the Worker then pushes it `$log` notices). */
-  leaseUntil = 0;
 
   append(signal: RelayedSignal) {
     const item = { ...signal, seq: ++this.cursor };

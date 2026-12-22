@@ -6,7 +6,7 @@ import { getAccountBillingData } from "../src/billing/routes";
 import { archivePage, freeArchivedHostData, lifecycleUsage } from "../src/page-lifecycle";
 import { signStandardWebhook } from "../src/billing/polar";
 import { reconcileBillingAndUsage } from "../src/billing/usage-sync";
-import { GB } from "../src/billing/plans";
+import { GB, PLANS } from "../src/billing/plans";
 import { createPremiumGrant, revokePremiumGrant } from "../src/billing/premium-grants";
 import { BASE, create, req } from "./helpers";
 
@@ -154,7 +154,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(ent.plan).toBe("pro");
     expect(ent.quotas.activePages).toBe(100);
     expect(ent.quotas.residents).toBe(100);
-    expect(ent.quotas.mcpCallsPerMonth).toBe(50_000);
+    expect(ent.quotas.mcpCallsPerMonth).toBe(PLANS.pro.quotas.mcpCallsPerMonth);
     expect(ent.quotas.sfuEnabled).toBe(true);
 
     // Duplicate webhook-id -> ignored idempotently
@@ -352,10 +352,10 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(portalRes.status).toBe(303);
     expect(portalRes.headers.get("Location")).toBe("https://polar.sh/portal/sess_1");
 
-    // Record overage beyond Pro included 100 GB media + 50k MCP calls and flush to Polar
+    // Record overage beyond Pro's included 100 GB media and its MCP calls and flush to Polar
     await recordAccountUsage(billingEnv, h.account!, {
       mediaBytes: 100 * GB + 500 * 1024 * 1024, // 500 MB overage
-      mcpCalls: 52_500, // 2,500 overage calls -> reports 2,000 chunk
+      mcpCalls: PLANS.pro.quotas.mcpCallsPerMonth! + 2_500, // 2,500 overage calls -> reports 2,000 chunk
     });
     const synced = await reconcileBillingAndUsage(billingEnv);
     expect(synced.flushedEvents).toBe(2);

@@ -177,8 +177,9 @@ tendril page merge notes-next notes [--operations ID,…] [--dry-run]   # merge 
 
 A browser copy made with **Copy current data and keep following this page** (`mode: 'open'`) gets
 the parent's public address in its `forkHandoff` (`parentUrl`). While the copy is open on the
-device that made it, its Worker follows the parent once on open, every minute and when the page
-wakes, and the copy's panel has **Get the original's changes** (`forks.followParent`).
+device that made it, its Worker follows the parent once on open, when the page
+wakes, and in between (a minute after a round that brought something, up to ten when nothing
+comes); the copy’s panel has **Get the original’s changes** (`forks.followParent`).
 
 The copy reads the parent's log as anyone may read a public log: `openPublicLog`
 (`@tendriller/core/log-public-reader`) calls the parent's `/_tendril/log/<method>` across origins
