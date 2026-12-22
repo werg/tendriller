@@ -896,3 +896,7 @@ on a declared chat page without confirmed receiver presence. Use the attached
 `nextAction` to configure the matching harness, including the optional signed
 HTTPS consumer. See [Conversation delivery](../CONVERSATION_DELIVERY.md#local-delivery-diagnostics-and-signed-https-receivers)
 for the local route selector and the explicit passive-page opt-out.
+
+## Namlu Spaces
+
+`tendril namlu introduce|status|sql|url|helper` lets the workspace agent use [Namlu Spaces](../NAMLU.md).

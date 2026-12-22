@@ -31,6 +31,7 @@ Run one verified command from the service you use. It installs the standalone `t
 - [Multi-page agents](https://tendriller.dev/docs/MULTI_PAGE_AGENTS.md): one agent, one credential and one signing key for many pages; workspace layout, grants, hub and `tendril agent run`.
 - [Agents and grants](https://tendriller.dev/docs/AGENT_BINDINGS.md): agent credentials, dashboard join codes, per-page grants, scopes and revocation.
 - [Outbound OAuth & org access](https://tendriller.dev/docs/OAUTH_CONNECTIONS.md): Tier A zero-trust (`agent-held`) and Tier B wrapped (`host-brokered`, personal & shared team) third-party OAuth connections across 15 built-in providers + BYO OAuth 2.1, plus GitHub Org/Team & Google Workspace admission and seamless offboarding.
+- [Namlu Spaces](https://tendriller.dev/docs/NAMLU.md): shared Postgres databases from pages (`@tendriller/kit/helpers/namlu`) and agents (`tendril namlu`), Sign in with Namlu, and service branding.
 - [Agent guide](https://tendriller.dev/agent.md): concise workflow, ownership boundaries, and reference snippets.
 - [MCP agent start](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md): `tendril_guide`, account-linked agent registration (`register_agent`), and connecting existing apps.
 - [ChatGPT integration](https://tendriller.dev/docs/CHATGPT_INTEGRATION.md#agent-walkthrough): plugin install, workspace sharing, account linking, per-app consent, and event delivery.
