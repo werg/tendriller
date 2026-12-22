@@ -58,7 +58,7 @@ export async function uploadRuntimeFile(/** @type {{ bucket: string, key: string
       const stderr = String(error.stderr ?? '');
       const retryableRemote = remote && / - (?:429|50[0234]):|\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b|fetch failed/.test(stderr);
       // wrangler reaches its local store over a socket too
-      const retryableLocal = !remote && /statusCode = 500|Unspecified error|SQLITE_BUSY|EBUSY|fetch failed/.test(stderr);
+      const retryableLocal = !remote && /statusCode = 500|Unspecified error|SQLITE_BUSY|EBUSY|fetch failed|Network connection lost/.test(stderr);
       if (attempt === 4 || (!retryableRemote && !retryableLocal)) throw error;
       console.warn(`Retrying immutable upload for ${key} after an R2 error (${attempt}/3)`);
       await delay((remote ? 1000 : 250) * 2 ** (attempt - 1));

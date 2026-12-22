@@ -96,7 +96,7 @@ export async function disconnectHostedMcpGrant({
   const data = await res.json().catch(() => null);
   if (!res.ok) throw Error(data?.error?.message || `Could not disconnect hosted MCP (${res.status})`);
   if (typeof session?.extensions?.call === 'function') {
-    await session.extensions.call('admission.removeAccount', `mcp:${grantId}`).catch(() => {});
+    await session.extensions.call('admission.removeAccount', [`mcp:${grantId}`]).catch(() => {});
   }
   await runtime.agents?.refresh?.().catch(() => {});
   return data;
