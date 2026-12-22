@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ARCHIVE_METADATA } from './archive-metadata.mjs';
+import { packArchive } from './archive-metadata.mjs';
 import { verifyReleaseArtifacts } from './release-composition.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
@@ -16,8 +16,7 @@ const paths = ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tool
 export const isDeploymentPath = path => !path.split('/').includes('..') &&
   paths.some(prefix => path === prefix || path.startsWith(prefix + '/'));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const pack = (root, file, exclude = []) => execFileSync('tar', [...ARCHIVE_METADATA,
-  ...exclude.map(path => '--exclude=' + path), '-czf', file, '-C', root, ...paths]);
+const pack = (root, file, exclude = []) => packArchive(file, root, paths, { exclude });
 function previousRuntimePaths(root, current) {
   const prefix = 'server/public/_tendril/runtime', directory = join(root, prefix);
   return existsSync(directory) ? readdirSync(directory).filter(name => /^[a-f0-9]{64}$/.test(name) && name !== current)

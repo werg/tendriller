@@ -327,7 +327,10 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     // Bundled release broadcasts are automatically ML-DSA-65-signed and present for agents (not dashboard!).
     const agentFeedRes = await req("/api/broadcasts?audience=agents", { anonymous: true });
     expect(agentFeedRes.status).toBe(200);
-    const agentFeed = await agentFeedRes.json() as { keys: BroadcastPublicKey[]; broadcasts: SignedBroadcast[] };
+    const agentFeed = await agentFeedRes.json() as { latest_seq: number; keys: BroadcastPublicKey[]; broadcasts: SignedBroadcast[] };
+    // The newest release may be past the feed's first page: read on from the cursor, as clients do
+    for (let after = agentFeed.latest_seq, page; (page = await (await req(`/api/broadcasts?audience=agents&since=${after}`, { anonymous: true })).json() as typeof agentFeed).broadcasts.length; after = page.latest_seq)
+      agentFeed.broadcasts.push(...page.broadcasts);
     // A release entry may opt out of the broadcast (`broadcast: false`); take the newest feature that broadcasts.
     const releaseId = cl.entries.find(e => e.broadcast_id !== null)?.broadcast_id ?? null;
     expect(releaseId).toMatch(/^bc_[a-z2-7]{26}$/);

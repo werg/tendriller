@@ -12,6 +12,8 @@ Each workspace agent (`agents.delegation`) and Hosted MCP authorization (`integr
 | `review` | Singular approval bottleneck: every action proposed via `/api/agent/actions` (or MCP `account_action`) creates a pending request with a one-click `reviewUrl`. |
 | `trusted` | **Approval-free execution:** every delegatable host action executes immediately (including destructive ops like `page.delete`, `page.purge`, `team.delete`, `account.agent_revoke`, `page.display_link`, `page.guest_decision`, and `team.releases`). |
 
+Separately from the tier, an owner can let an agent see the names and addresses of all their pages (when approving `tendril connect`). It gives no access to any page, and the owner can stop it at `/connect`.
+
 ### Human-rooted boundary (two rules)
 
 1. **Monotonicity (no self-escalation):** Only the signed-in owner in a browser can raise an agent's delegation level (`POST /dashboard/agents/:id/delegation`, Home `Connected Agents`, `/review-agent/delegation`, or clicking **Approve and trust** on `/review-agent/:id`). An agent can only lower its own tier via `PATCH /api/agent/delegation` (`trusted → review → scoped`).

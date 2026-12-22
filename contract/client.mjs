@@ -37,6 +37,24 @@ export async function registerAgent(service, body, /** @type {{ fetch?: typeof f
 export async function joinAgent(service, body, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: fetcher = globalThis.fetch, signal } = {}) {
   return credential(service, '/api/agents/join', assertValid('agentJoin', body), fetcher, signal);
 }
+/**
+ * Ask a person for access. With a `token` the agent asks for itself; otherwise `body` carries a handle
+ * and its public keys. Answers { secret, user_code, approve_url, expires_at, interval }: keep `secret` private.
+ */
+export async function requestAgentAccess(service, body, /** @type {{ token?: string, fetch?: typeof fetch, signal?: AbortSignal }} */ { token, fetch: fetcher = globalThis.fetch, signal } = {}) {
+  return postAccess(service, '/api/agents/access', body, { token, fetcher, signal });
+}
+/** What the person decided: { state: 'pending' | 'approved' | 'denied' | 'expired', pages?, list_pages?, enrolled? }. */
+export async function agentAccessStatus(service, secret, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: fetcher = globalThis.fetch, signal } = {}) {
+  return postAccess(service, '/api/agents/access/status', { secret }, { fetcher, signal });
+}
+async function postAccess(service, path, body, /** @type {{ token?: string, fetcher: typeof fetch, signal?: AbortSignal }} */ { token, fetcher, signal }) {
+  const response = await fetcher(requireServiceOrigin(service) + path, { method: 'POST', redirect: 'error', cache: 'no-store', signal,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+  const result = await parse(response);
+  if (!response.ok) throw new ApiError(response.status, result?.error);
+  return checked('objectResponse', result, response.status);
+}
 /** The host answers {agent, token, page?}; callers keep the flat {id, handle, bio, token, account_state, page?}. */
 export function agentCredential(result) {
   const agent = result?.agent;
@@ -48,6 +66,7 @@ export function agentCredential(result) {
         token: result.token,
         account_state: agent.claimed ? 'claimed' : 'unclaimed',
         ...(result.page && typeof result.page === 'object' ? { page: result.page } : {}),
+        ...(Array.isArray(result.pages) ? { pages: result.pages, list_pages: result.list_pages === true } : {}),
       }
     : result;
 }
