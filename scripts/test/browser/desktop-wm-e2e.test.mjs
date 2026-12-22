@@ -295,7 +295,8 @@ async function world(directory) {
             identity:session.identity, genesis:session.genesis, content:session.content, extensions:session.extensions,
             sync:(...args)=>session.sync?.(...args), readView:(...args)=>session.readView(...args),
             async submit(update) {
-            window.fixtureLastGuiUpdate = update;
+            const savedPoint = update.updates.find(item => item.topic === 'wm')?.input.arguments.point;
+            if (savedPoint?.content) window.fixtureLastGuiSave = { point: savedPoint, read: () => session.content.get(savedPoint.content, { cache: true }) };
             if (guiGate) {
               const gate = guiGate;
               guiGate = null;
@@ -1748,10 +1749,8 @@ async function checkGuiReconciliation(a,b) {
   const queued = () => b.waitForFunction(() => window.fixtureGuiQueued);
   const release = () => b.evaluate(() => window.fixtureGuiRelease());
   const submitted = page => page.evaluate(async () => {
-    const updates = window.fixtureLastGuiUpdate.updates;
-    const point = updates.find(update => update.topic === 'wm').input.arguments.point;
-    const inline = updates.find(update => update.topic === 'vfs').input.arguments.base64;
-    const raw = new Blob([Uint8Array.fromBase64(inline)]);
+    const { point, read } = window.fixtureLastGuiSave;
+    const raw = new Blob([await read()]);
     const stream = point.gzip ? raw.stream().pipeThrough(new DecompressionStream('gzip')) : raw.stream();
     const doc = await new Response(stream).json();
     return {type:doc.type, keyed:Object.keys(doc.keyed), ids:doc.elements.map(e => e.id)};
@@ -1934,7 +1933,7 @@ async function checkControls(a,b) {
   await b.waitForFunction(()=>window.fixtureGuiQueued);
   await field(a,'left').fill('8');
   await sum(a,11);
-  await a.waitForFunction(()=>window.fixtureLastGuiUpdate?.updates.at(-1)?.input.arguments.point?.action?.command?.at(-1)==='8');
+  await a.waitForFunction(()=>window.fixtureLastGuiSave?.point.action?.command?.at(-1)==='8');
   await win(a).locator('.wm-sync-pill').waitFor({state:'hidden',timeout:30_000});
   await b.evaluate(()=>window.fixtureGuiRelease());
   await expect(win(b).locator('.local-detail')).not.toContainText('saved on this device');
