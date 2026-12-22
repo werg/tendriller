@@ -198,7 +198,7 @@ function defaultOsSettlement(info, overrides = {}) {
 
 /** @typedef {import('@tendriller/core/log-forks').ForkConfiguration} ForkConfiguration */
 /** @typedef {{ path?: unknown, bytes?: unknown }} ReleaseFile */
-/** What `privatePub.open` answers, as far as a release's Worker extensions are read. @typedef {{ files?: unknown, treeRoot?: string }} OpenedRelease */
+/** What `privatePub.open` answers, as far as a release's Worker extensions are read. @typedef {{ files?: unknown, lazy?: readonly { readonly path: string }[], treeRoot?: string }} OpenedRelease */
 /** @param {unknown} error */
 const codeOf = error => /** @type {{ code?: string } | null | undefined} */ (error)?.code;
 
@@ -554,6 +554,9 @@ export function servePageWorker({
                 } else if (res?.files && typeof res.files === 'object' && Object.hasOwn(res.files, extName)) {
                   extEntry = /** @type {Record<string, ReleaseFile | Uint8Array>} */ (res.files)[extName];
                 }
+                // A release opens with its small files only: a larger extension is read on demand
+                const large = extEntry ? null : res?.lazy?.find(f => f.path.replace(/^\.\//u, '') === extName);
+                if (res && large && !loadedPlugins.has(res.treeRoot ?? extName)) extEntry = await methods['privatePub.readFile']({ .../** @type {object | undefined} */ (args[0]), path: large.path });
                 if (res && extEntry && !loadedPlugins.has(res.treeRoot ?? extName)) {
                   loadedPlugins.add(res.treeRoot ?? extName);
                   const bytes = extEntry instanceof Uint8Array ? extEntry : extEntry.bytes instanceof Uint8Array ? extEntry.bytes : null;

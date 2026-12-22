@@ -200,6 +200,21 @@ for (const [variant, viewport, mobile, scheme] of VARIANTS) {
     } finally { await context.close(); }
   });
 
+  test(`${variant}: an invite is of the kind, role and duration its form shows`, async () => {
+    const { context, page, errors } = await open(browser, { viewport, mobile, scheme });
+    try {
+      await page.evaluate(() => { const root = document.createElement('div'); root.id = 'devices'; document.body.append(root); window.ui.mountDevices({ root, session: { extensions: window.extensions }, pageUrl: location.href }); });
+      const form = page.locator('.admission-invite'), pick = name => form.locator('label', { hasText: name }).locator('input').check({ force: true });
+      for (const name of ['One-time link', 'Can read', '1 day']) await pick(name);
+      await form.getByText('Whoever opens the link first gets in').waitFor();
+      assert.equal(await form.getByPlaceholder('friend@example.com').isVisible(), false);
+      await form.getByRole('button', { name: 'Create invite' }).click();
+      await page.waitForFunction(() => window.calls.some(c => c.method === 'admission.invite'));
+      assert.deepEqual(await page.evaluate(() => window.calls.find(c => c.method === 'admission.invite').args), [{ binding: { kind: 'open' }, role: 'reader', expiresInMs: 86_400_000 }]);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
   test(`${variant}: an invite screen for someone without an account: anonymous unless they type a name, before the join is signed`, async () => {
     const fragment = `invite=${'1'.repeat(64)}`;
     const { context, page, errors } = await open(browser, { viewport, mobile, scheme, hash: fragment, admission: waiting, name: visitorName });

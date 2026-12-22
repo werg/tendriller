@@ -137,9 +137,11 @@ document.getElementById('rpc-out').textContent = res.pong;
   await mkdir(privDir, { recursive: true });
   await writeFile(join(privDir, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'privext', title: '{{title}}' }, null, 2));
   await writeFile(join(privDir, 'domain.mjs'), domainSource);
-  await writeFile(join(privDir, 'worker-extensions.mjs'), `export default function register() {
+  // Larger than the files a release opens with (`EAGER_FILE_BYTES`), as an extension that carries its own wasm is
+  await writeFile(join(privDir, 'worker-extensions.mjs'), `const padding = '${'x'.repeat(600 * 1024)}';
+export default function register() {
   return {
-    methods: { 'secret.echo': async value => ({ echoed: 'cipher:' + String(value) }) },
+    methods: { 'secret.echo': async value => ({ echoed: (padding.length ? 'cipher:' : '') + String(value) }) },
     access: { 'secret.echo': 'read' },
   };
 }

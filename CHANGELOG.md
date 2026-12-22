@@ -28,6 +28,13 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   worker controls the page. `fetchRelease` and
   `releaseWorkerUrl` (`@tendriller/kit/helpers/release-url`) read a data file and start a worker; the
   Desktop's games use them.
+- **Fix: an invite has the kind, role and duration its form shows.** Since 2 December the Devices
+  view read each choice once, when it was drawn, so every invite was "By email", "Can edit" and one
+  week, whatever was picked: "Can read" gave edit rights, and a one-time or public link could not be
+  made. Check invites sent as "Can read" or "Administrator" since then.
+- **Fix: a large `worker-extensions.mjs` loads on encrypted pages.** A release opens with its files up
+  to 512 KiB; a larger extension was left out without an error, and its methods were "not available
+  here". The Worker now reads it on demand.
 - **Fix: facets work on encrypted pages.** `mountFacets` read facet files from the public release,
   where an encrypted page has none; they now come out of the opened private release.
 - **Fix: a page may contain Emscripten output.** The page builder looked for Node's built-in modules
