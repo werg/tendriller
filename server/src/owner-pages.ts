@@ -103,6 +103,7 @@ export async function createOwnerPage(
     activitySummary?: string;
     lifetime?: ForkLifetime;
     publicRead?: boolean;
+    useApp?: { from: string; log: string; config?: string };
   } = {},
 ): Promise<AllocatedOwnerPage> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
@@ -166,6 +167,7 @@ export async function createOwnerPage(
           defaultParanoid: Boolean(acctPref?.default_paranoid),
           authorityHint: options.authorityHint ?? null,
           ...(options.publicRead === true ? { publicRead: true } : {}),
+          ...(options.useApp ? { useApp: options.useApp } : {}),
           ...(ephemeral ? { lifetime: 'ephemeral', expiresAt } : {}),
           activitySummary: options.activitySummary ?? null,
         }),
@@ -205,6 +207,20 @@ export interface ForkAllocation {
   handoff?: Record<string, unknown>;
   /** Make the allocated fork publicly readable (`open_readers: true`, public log). */
   publicRead?: boolean;
+  /**
+   * "Use this app": a private page whose source builds on the source page (tendril.json `upstream`)
+   * instead of copying it. `config` is an opaque setting for the app, put in `configuration.config`.
+   */
+  use?: { config?: string };
+}
+
+/** The longest `config` a "use this app" link carries (contract/source-upstreams.mjs `MAX_APP_CONFIG`). */
+const APP_CONFIG_LIMIT = 2048;
+/** A link's `config` value, or undefined. */
+export function appConfig(value: string | null): string | undefined {
+  if (value === null || value === '') return undefined;
+  if (value.length > APP_CONFIG_LIMIT) throw new HttpError(400, 'app_config_invalid', `config may have at most ${APP_CONFIG_LIMIT} characters`);
+  return value;
 }
 
 /**
@@ -216,6 +232,7 @@ export interface ForkAllocation {
  */
 export async function allocateFork(env: Env, sourceId: string, request: ForkAllocation): Promise<AllocatedOwnerPage> {
   const source = await copySource(env, request.accountId, sourceId, { hasHandoff: Boolean(request.handoff) });
+  if (request.use) return useApp(env, source, request, request.use);
   return createOwnerPage(env, request.accountId, {
     name: (request.name?.trim() || `${source.name} (Fork)`).slice(0, 80),
     ...(request.applicationId ? { applicationId: request.applicationId } : {}),
@@ -226,6 +243,22 @@ export async function allocateFork(env: Env, sourceId: string, request: ForkAllo
     theme_color: source.theme_color ?? null,
     copyFrom: source,
     activitySummary: request.handoff ? `Prepared a page fork from ${source.id}` : `Forked the app of page ${source.id} (fresh isolated log)`,
+  });
+}
+
+/** A page over a public one: it opens on the app's current release at once, and its source follows the app's page. */
+function useApp(env: Env, source: CopySource, request: ForkAllocation, { config }: { config?: string }): Promise<AllocatedOwnerPage> {
+  const from = source.upstream?.url, log = source.upstream?.logId;
+  if (typeof from !== 'string' || typeof log !== 'string') throw new HttpError(409, 'app_not_public', 'Only a public page can be used as an app. Copy this one instead.');
+  if (!source.files.some(file => file.path === 'configuration.json')) throw new HttpError(409, 'app_configuration_missing', 'This page was published without a configuration. Copy it instead.');
+  return createOwnerPage(env, request.accountId, {
+    name: (request.name?.trim() || source.name).slice(0, 80),
+    lifetime: request.lifetime,
+    icon: source.icon ?? null,
+    theme_color: source.theme_color ?? null,
+    copyFrom: { ...source, upstream: null },
+    useApp: { from, log, ...(config !== undefined ? { config } : {}) },
+    activitySummary: `Started on the app of page ${source.id}`,
   });
 }
 

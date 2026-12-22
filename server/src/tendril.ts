@@ -153,7 +153,7 @@ async function readForkConfiguration(t: Tendril, sourceId: string, file: ForkFil
   if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
     throw new HttpError(409, "fork_configuration_invalid", "Expected a configuration object.");
   }
-  const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, ...rest } = decoded;
+  const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, upstreamStart: _s, ...rest } = decoded;
   return rest;
 }
 
@@ -901,6 +901,8 @@ export class Tendril extends DurableObject<Env> {
           typeof f.hash !== "string" || !/^[0-9a-f]{64}$/.test(f.hash) || typeof f.size !== "number" || typeof f.risk !== "number")))
       throw new HttpError(400, "invalid_copy_source");
     const entry = typeof copyFrom?.entry === "string" && copyFrom.entry ? copyFrom.entry : "index.html";
+    // "Use this app": the page's source will build on the app's page (its owner's device starts it)
+    const useApp = body.useApp && typeof body.useApp === "object" ? body.useApp as { from: string; log: string; config?: string } : null;
     const now = this.now();
     if (body.lifetime !== undefined && body.lifetime !== "ad_hoc" && body.lifetime !== "ephemeral") throw new HttpError(400, "bad_request", "lifetime must be ad_hoc or ephemeral");
     const expiresAt = body.lifetime === "ephemeral" ? body.expiresAt : null;
@@ -958,6 +960,13 @@ export class Tendril extends DurableObject<Env> {
         const forkUpstream = copyFrom.upstream && typeof copyFrom.upstream === "object" && !Array.isArray(copyFrom.upstream)
           ? copyFrom.upstream as Record<string, unknown>
           : null;
+        if (useApp) {
+          // The app's own page may have been opened with a setting, or follow a template: neither is this page's
+          delete appConfig.config;
+          delete existingParams.upstream;
+          Object.assign(appConfig, { privateLog: true, params: existingParams, ...(useApp.config !== undefined ? { config: useApp.config } : {}),
+            upstreamStart: { from: useApp.from, log: useApp.log, title: name } });
+        }
         const bytes = new TextEncoder().encode(JSON.stringify({
           ...appConfig,
           applicationId: appId,

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { base64ToBytes, bytesToBase64 } from '../../contract/source.mjs';
 import { addUpstream, fetchPinnedSource, listUpstreams, readBuildFiles, removeUpstream, startOnUpstream, updateUpstreams } from '../../contract/source-upstreams.mjs';
+import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { network } from './helpers/page-network.mjs';
 
 const decoder = new TextDecoder();
@@ -200,4 +201,27 @@ test('a pin is fetched by hash without its log, and nothing tampered with gets i
     return new Response(bytes, { headers: response.headers });
   };
   await assert.rejects(fetchPinnedSource(pin, net.context), /** @param {any} error */ error => /^upstream_/u.test(error.code));
+});
+
+test('the page session starts, lists and updates upstreams (`upstreams.*`), as a page made by "Use this app" does on open', { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const app = await net.page('app'), mine = await net.page('mine', { privateLog: true });
+  const { methods, access } = pageOwnerExtensions(mine.page.app, { upstreams: net.context });
+  const start = { from: app.address, log: app.log, title: 'Mine', config: 'space=42' };
+  // The app has no source yet, or another log answers at its address: nothing is written, and the next open tries again
+  await assert.rejects(methods['upstreams.start'](start), /** @param {any} error */ error => typeof error.code === 'string');
+  await app.push(APP);
+  await assert.rejects(methods['upstreams.start']({ ...start, log: mine.log }), { code: 'upstream_log_changed' });
+  assert.equal(await mine.repo.isInitialized() && Boolean(await mine.repo.resolve(null, { peel: true })), false);
+  // Two tabs at once start it once
+  const both = await Promise.all([methods['upstreams.start'](start), methods['upstreams.start'](start)]);
+  assert.equal(both[0].started, true);
+  assert.deepEqual(await methods['upstreams.start'](start), { started: false });
+  assert.deepEqual([...(await mine.repo.readAllFiles()).files.keys()], ['tendril.json']);
+  await app.push({ 'style.css': 'body { color: red }\n' });
+  assert.equal((await methods['upstreams.list']({ check: true })).upstreams[0].status, 'available');
+  assert.equal((await methods['upstreams.update']()).upstreams[0].status, 'updated');
+  assert.equal(texts((await readBuildFiles(mine.repo)).files)['style.css'], 'body { color: red }\n');
+  assert.deepEqual([access['upstreams.list'], access['upstreams.update'], access['upstreams.start']], ['read', 'write', 'write']);
 });

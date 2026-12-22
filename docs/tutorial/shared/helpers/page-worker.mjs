@@ -353,8 +353,9 @@ export function servePageWorker({
             // Browser-first lazy Chronolog OS setup: when the browser itself just created a brand-new
             // page log (and sandbox is not opted out), bind `source`, `vfs`, `procs`, and `os/dev`
             // referencing the host's shared OS image in the background (0 OS bytes uploaded).
+            let provisioned = Promise.resolve();
             if (opened.created && configuration.sandbox !== false && !effHome) {
-              void import('./browser-os-setup.mjs')
+              provisioned = import('./browser-os-setup.mjs')
                 .then(({ provisionBrowserOsFromHost }) => provisionBrowserOsFromHost(opened.app, { base }))
                 .then(res => { if (res?.provisioned) mark('worker:browser-os-provisioned', res); })
                 .catch(error => mark('worker:browser-os-skipped', { error: error?.code ?? String(error?.message ?? error) }));
@@ -367,7 +368,14 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: (/** @type {{ code?: string }} */ error) => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null, upstreams: { sandbox, builtins } });
+            // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
+            // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
+            if (configuration.upstreamStart?.log && opened.app.can('admin')) {
+              void provisioned.then(() => page.methods['upstreams.start']({ ...configuration.upstreamStart, ...(configuration.config !== undefined ? { config: configuration.config } : {}) }))
+                .then(result => { if (result.started) mark('worker:upstream-started', { commitSha: result.commitSha }); })
+                .catch(error => mark('worker:upstream-start-failed', { error: error?.code ?? String(error?.message ?? error) }));
+            }
             const local = typeof effLocalSandbox === 'function'
               ? effLocalSandbox({ app: opened.app, names: opened.names })
               : effLocalSandbox === true
