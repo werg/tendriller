@@ -77,6 +77,19 @@
       "broadcast": null
     },
     {
+      "slug": "2026-12-22-invite-form",
+      "date": "2026-12-22",
+      "category": "security",
+      "core_version": "0.3.0-rc.17",
+      "title": "Invites have the role, kind and duration their form shows",
+      "summary": "Since 2 December every invite made in a page's Devices view was an email invite with edit rights for one week, whatever was picked. Republish pages to fix their form, and check who was invited as \"Can read\".",
+      "body": "The Devices view read each choice once, when it was drawn. \"Can read\" therefore gave edit rights, \"Administrator\" gave a writer, and a one-time or public link could not be made. Invites made with `tendril page invite` were not affected.\n\n**What to do.** A page carries its own copy of the form: run `tendril workspace upgrade --republish`, or `tendril workspace upgrade` and then `tendril page publish <slug>`. Then look at the people and open invites in the page's Devices view and correct anyone who was invited as \"Can read\" or \"Administrator\" since 2 December.\n\nAlso fixed: a `worker-extensions.mjs` over 512 KiB now loads on encrypted pages. It used to be left out without an error.",
+      "docs_path": "/docs/CHANGELOG.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-22-build-on-pages",
       "date": "2026-12-22",
       "category": "feature",
