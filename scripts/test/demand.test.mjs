@@ -90,6 +90,33 @@ test('this device runs others\' steps only when its user acts or the policy pick
   assert.equal(costs.foldedFacts, null, 'a counter the session does not report is null, not zero');
 });
 
+test('a Verify or proof check ending tells onChecked, found or failed, from a view or without one; the answer is passed on', async () => {
+  const session = nativeSession();
+  session.demand.checkProof = async () => ({ checked: 2, failed: 0 });
+  const demand = createDemand({ session, document: fakeDocument() });
+  let ended = 0;
+  const stop = demand.onChecked(() => { ended++; });
+  const view = demand.view('chess', { target: { topic: 'wm' } });
+
+  assert.deepEqual(await demand.verify({ factId: 'f'.repeat(64) }), { verified: 3, overturned: 0 }, "Verify's answer is passed on");
+  assert.equal(ended, 1, 'a Verify without a view ended');
+  assert.deepEqual((await view.verify()).session, { verified: 3, overturned: 0 });
+  assert.equal(ended, 2, "a view's Verify ended");
+  assert.deepEqual(await demand.checkProof({ topic: 'wm' }), { checked: 2, failed: 0 }, "checkProof's answer is passed on");
+  assert.equal(ended, 3, 'a proof check ended');
+
+  session.demand.verify = async () => { throw Error('offline'); };
+  await assert.rejects(demand.verify({ topic: 'wm' }), /offline/u, 'a failed Verify still fails');
+  assert.equal(ended, 4, 'a Verify that failed ended too');
+  const noTarget = demand.view('bare');
+  await noTarget.verify();
+  assert.equal(ended, 4, 'a view with nothing to check checked nothing');
+
+  stop();
+  await demand.verify({ topic: 'wm' }).catch(() => {});
+  assert.equal(ended, 4, 'a stopped watcher hears nothing');
+});
+
 test('a page Worker without the demand methods leaves the stand-in: leases kept here, Verify says unavailable, costs from lazy counters', async () => {
   const calls = [];
   // An older page Worker: it serves `lazy.counters` and refuses the rest by name, as the log owner does

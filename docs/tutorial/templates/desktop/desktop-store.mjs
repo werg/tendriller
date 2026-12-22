@@ -107,11 +107,11 @@ function snapshotState(osTopic, draftCache, session, onError) {
   let activeNeedFileVersions = false;
   let activeAllTrees = false;
   let activeTreeTopics = new Set();
-  let prevWmKey = null;
   let prevVfsKey = null;
   let processReadsVal = null;
   let prevNeedFileVersions = false;
 
+  /** @type {Array<{ topic: string, key?: string, input?: unknown, project?: (raw: any) => any, fallback?: any, cacheFallback?: boolean, optional?: boolean }>} */
   const baseSpecs = [
     { topic: 'wm', key: 'wm', input: { query: 'wm', arguments: {} }, project: raw => raw ?? { windows: {}, list: [], apps: {} } },
     { topic: osTopic, key: 'os:env', input: { query: 'environment' } },
@@ -152,9 +152,9 @@ function snapshotState(osTopic, draftCache, session, onError) {
     assemble: async (view, values, info) => {
       const wm = values.get('wm') ?? { windows: {}, list: [], apps: {} };
       const osState = values.get('os:env') ?? null;
-      const jobs = values.get('os:jobs');
+      const jobs = /** @type {{ names?: any, descriptors?: any }} */ (values.get('os:jobs'));
       const journals = values.get('os/journals') ?? null;
-      const db = activeInspect ? (values.get('db') ?? null) : null;
+      const db = /** @type {{ dbRoot?: any } | null} */ (activeInspect ? (values.get('db') ?? null) : null);
       const dbRoot = activeInspect ? (db?.dbRoot ?? null) : null;
 
       const wantedTreeTopics = wantedTreesFor(view, wm, activeAllTrees);
@@ -184,7 +184,6 @@ function snapshotState(osTopic, draftCache, session, onError) {
       }
 
       activeTreeTopics = wantedTreeTopics;
-      prevWmKey = safeTopicKey(view, 'wm');
       prevVfsKey = nextVfsKey;
       prevNeedFileVersions = activeNeedFileVersions;
 

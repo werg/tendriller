@@ -66,6 +66,7 @@ export function parseTendrilRemoteUrl(rawUrl) {
 }
 
 /** Parse Chronolog-as-Git release push options (`-o ci`, `-o propose`, `-o stage=<stream>`, `-o publish`). */
+/** @param {Iterable<any>} [rawOptions] */
 export function parseReleasePushOptions(rawOptions = []) {
   let ci = false, propose = false, publish = false, stageStream = null;
   for (const raw of rawOptions) {
@@ -90,6 +91,7 @@ export function formatTendrilRemoteUrl(target) {
 }
 
 /** Env scrubbed of outer Git variables so fresh-repo commands stay safe inside Git hooks. */
+/** @param {Record<string, string>} [extra] */
 function cleanGitEnv(extra = {}) {
   const env = { ...process.env, ...extra };
   delete env.GIT_DIR;
@@ -111,7 +113,8 @@ const git = (cwd, args, options = {}) => {
     throw error;
   }
 };
-const gitText = (cwd, args, options) => git(cwd, args, { encoding: 'utf8', ...options }).trim();
+// execFileSync returns a string when `encoding` is set; the options spread hides that from its overloads.
+const gitText = (cwd, args, options) => /** @type {string} */ (/** @type {unknown} */ (git(cwd, args, { encoding: 'utf8', ...options }))).trim();
 
 /** Run git against a remote without letting a credential in its URL reach an error message. */
 async function gitRemote(cwd, args, url, options = {}) {
@@ -140,7 +143,7 @@ function createStreamReader(child, label) {
     ended = true;
     wake();
   });
-  const wait = () => new Promise((resolveWait, rejectWait) => {
+  const wait = () => new Promise(/** @param {(value?: any) => void} resolveWait */ (resolveWait, rejectWait) => {
     if (streamError) return rejectWait(streamError);
     if (ended) return rejectWait(fail('git_process_eof', `${label} closed unexpectedly`));
     waiters.push(() => {
@@ -196,6 +199,8 @@ function createStreamReader(child, label) {
  * A local Git object database: verified reads through persistent `git cat-file --batch` and
  * `--batch-check` processes, and loose-object writes (exact bytes, so signatures, annotated tags
  * and mergetags survive).
+ * @param {any} cwd
+ * @param {{ env?: any }} [options]
  */
 export async function openGitObjects(cwd, { env } = {}) {
   const gitOpts = env ? { env } : {};
@@ -209,6 +214,7 @@ export async function openGitObjects(cwd, { env } = {}) {
   const checkChild = spawn('git', ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { cwd, stdio: ['pipe', 'pipe', 'inherit'], ...gitOpts });
   const checkReader = createStreamReader(checkChild, 'git cat-file --batch-check');
 
+  /** @type {Promise<any>} */
   let readQueue = Promise.resolve();
   const readObj = sha => (readQueue = readQueue.then(async () => {
     batchChild.stdin.write(`${sha}\n`);
@@ -292,7 +298,14 @@ async function allRefs(repo, prefix) {
   return { defaultBranch, refs };
 }
 
-/** Copy the commits/tags/trees/blobs reachable from `tips` and missing locally into the local database. */
+/**
+ * Copy the commits/tags/trees/blobs reachable from `tips` and missing locally into the local database.
+ * @param {any} repo
+ * @param {any} objects
+ * @param {any} tips
+ * @param {any} cwd
+ * @param {{ cloning?: boolean, env?: any, onProgress?: any }} [options]
+ */
 async function exportToLocal(repo, objects, tips, cwd, { cloning = false, env, onProgress } = {}) {
   const localTips = cloning
     ? []
@@ -324,7 +337,13 @@ function parseTagTarget(raw) {
   return obj && type ? { targetSha: obj[1], targetType: type[1] } : null;
 }
 
-/** Store local commits (and annotated tags) reachable from `sha` and move `ref`. */
+/**
+ * Store local commits (and annotated tags) reachable from `sha` and move `ref`.
+ * @param {any} repo
+ * @param {any} objects
+ * @param {any} cwd
+ * @param {{ ref?: any, sha?: any, expectedOldSha?: any, force?: any, cas?: boolean, allowUnignored?: boolean, dryRun?: boolean, operationId?: any, env?: any, onProgress?: any }} options
+ */
 async function importFromLocal(repo, objects, cwd, {
   ref, sha, expectedOldSha, force, cas = false, allowUnignored = false, dryRun = false, operationId, env, onProgress,
 }) {
@@ -423,11 +442,12 @@ export function readGitReleaseEntries(cwd, commitSha) {
 export async function stageGitRelease(session, stream, entries) {
   const { ReleaseChannelClient } = await import('@chronolog/pack');
   if (typeof ReleaseChannelClient !== 'function') throw fail('release_stage_unavailable', 'Install the release-channel Chronolog package to stage a release.');
-  const release = new ReleaseChannelClient({
+  // The client calls only these three methods of a session.
+  const release = new ReleaseChannelClient(/** @type {ConstructorParameters<typeof ReleaseChannelClient>[0]} */ (/** @type {unknown} */ ({
     query: (topic, input) => session.query(topic, input),
     submit: input => session.submit(input),
     sync: async () => { await session.sync?.(); },
-  });
+  })));
   await release.stage(stream, entries);
 }
 
@@ -673,6 +693,10 @@ export async function runGitRemoteHelper({
   });
 }
 
+/**
+ * @param {any} dir
+ * @param {{ originUrl?: any, upstreamUrl?: any, workspaceRoot?: any }} [options]
+ */
 export function configureSourceRemotes(dir, { originUrl, upstreamUrl = null, workspaceRoot = null } = {}) {
   if (!existsSync(join(dir, '.git'))) throw new Error('Open an existing Git checkout before configuring Tendril remotes.');
   const env = cleanGitEnv();
@@ -694,7 +718,12 @@ export function configureSourceRemotes(dir, { originUrl, upstreamUrl = null, wor
   return { directory: dir, originUrl, upstreamUrl };
 }
 
-/** Materialize the page repository into an empty directory with standard Git tracking refs and remotes. */
+/**
+ * Materialize the page repository into an empty directory with standard Git tracking refs and remotes.
+ * @param {any} session
+ * @param {any} targetDir
+ * @param {{ originUrl?: any, upstreamUrl?: any, workspaceRoot?: any, branch?: any }} [options]
+ */
 export async function checkoutSourceToDirectory(session, targetDir, { originUrl, upstreamUrl = null, workspaceRoot = null, branch = null } = {}) {
   const dir = resolve(targetDir);
   await mkdir(dir, { recursive: true });
@@ -918,7 +947,12 @@ export async function exportSourceToDirectory(session, targetDir, { branch = nul
   return { directory: dir, ref: resolvedRef, branch: branch || summary.defaultBranch || 'main', commitSha, fileCount, git: false };
 }
 
-/** Commit a local directory to the page repository (`tendril source push`). */
+/**
+ * Commit a local directory to the page repository (`tendril source push`).
+ * @param {any} session
+ * @param {any} dir
+ * @param {{ message?: string, ref?: any, allowUnignored?: boolean, author?: any, skipIfUnchanged?: boolean, operationId?: any, onProgress?: any }} [options]
+ */
 export async function commitDirectoryToSource(session, dir, { message = 'Update Tendril source\n', ref, allowUnignored = false, author, skipIfUnchanged = true, operationId, onProgress = null } = {}) {
   const { createSourceRepo } = await loadSourceCore();
   const { files, fileModes } = await collectDirectorySourceFiles(dir, { allowUnignored });

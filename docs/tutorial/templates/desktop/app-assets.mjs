@@ -34,6 +34,8 @@ const externalDigest = (file, externalAssets = EXTERNAL_DESKTOP_ASSETS) => {
  * puzzles) only in the host's content-addressed store, `_tendril/assets/<sha256>/<name>.json`;
  * every other one beside the release's modules. An external asset is never in the release (build.mjs
  * leaves it out), so there is nothing to fall back on.
+ * @param {any} name
+ * @param {{ externalAssets?: any, moduleUrl?: any, pageHref?: any }} [options]
  */
 export function assetUrl(name, { externalAssets = EXTERNAL_DESKTOP_ASSETS, moduleUrl = import.meta.url, pageHref } = {}) {
   const file = name + '.json';
@@ -55,6 +57,10 @@ async function readResponseBytes(response, progress) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+/**
+ * @param {any} name
+ * @param {(...args: any[]) => any} [progress]
+ */
 async function asset(name, progress = () => {}) {
   const file = name + '.json';
   const expected = externalDigest(file);
@@ -69,8 +75,13 @@ async function asset(name, progress = () => {}) {
 }
 // `report(text, progress)`: progress is download-progress.mjs's reading (bytes so far, and of how
 // many once every part's size is known)
+/**
+ * @param {any} name
+ * @param {number} [parts] how many numbered parts follow the manifest; a one-file pack (the Doom source) names none
+ * @param {(...args: any[]) => any} [report]
+ */
 export async function unpackAsset(name, parts, report = () => {}) {
-  const tally = downloadProgress({ files: parts + 1 });
+  const tally = downloadProgress({ files: (parts ?? 0) + 1 });
   const fetchPart = part => asset(part, (received, total) => {
     const progress = tally.update(part, received, total);
     report(progress.text, progress);
@@ -104,6 +115,10 @@ async function load(spec,report) {
   const profile = spec.profile ? await asset(spec.profile).catch(() => null) : null;
   return { ...spec, build: digest, document: new TextDecoder().decode(bytes), profile };
 }
+/**
+ * @param {string} [id]
+ * @param {(...args: any[]) => any} [report]
+ */
 export async function builtin(id = 'fifteen', report = () => {}) {
   const spec = catalog.find((app) => app.id === id);
   if (!spec) throw Error('This build does not include that application.');
@@ -146,6 +161,10 @@ export async function warmLinkedApp(link) {
 // Keep only the most recent simulation payload across window mounts and
 // recordings. Each window must match its own manifest before using it.
 let recent;
+/**
+ * @param {any} app
+ * @param {(...args: any[]) => any} [report]
+ */
 export async function simulationData(app, report = () => {}) {
   let job = recent;
   if (!job || job.id !== app.id || job.parts !== app.parts) {

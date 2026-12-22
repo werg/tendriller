@@ -51,6 +51,9 @@ const STYLE = `
  * A small status mark for one change: `mark.update(state, { reason })` re-renders it in place.
  * A rejected change can carry its reason. The mark's CSS installs itself; rows can take
  * `finality-provisional` / `finality-superseded` to fade with it.
+ * @param {any} container
+ * @param {string} [state]
+ * @param {{ reason?: any }} [options]
  */
 export function mountFinality(container, state = 'unknown', { reason } = {}) {
   useStyle('finality-style', STYLE);
@@ -77,6 +80,8 @@ export function mountFinality(container, state = 'unknown', { reason } = {}) {
  * `onPending(local)` gets the local outcome at once, to show as pending; the promise resolves
  * with the final outcome once the page log's signer has anchored the write (minutes, by default),
  * or rejects on `signal`. `final.outcome` may differ from the local one: an earlier claim won.
+ * @param {any} op
+ * @param {{ onPending?: any, signal?: AbortSignal }} [options]
  */
 export async function confirmTransaction(op, { onPending, signal } = {}) {
   const local = await op.materialized();

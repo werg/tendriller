@@ -53,6 +53,7 @@ export function matchStarted(sim) {
  *   first free one, never an idle player's; -1 while it plays, may not write, or the game is full.
  *   `returning` says it is this device's own.
  * - `watching`: how many people watch, this tab included while it watches.
+ * @param {{ seats?: any[], sim?: any, me?: any, canWrite?: boolean, stale?: (...args: any[]) => any, labels?: any, live?: any, gated?: boolean, viewers?: any[] }} options
  */
 export function lobbyView({ seats = [], sim = null, me, canWrite = false, stale = () => false, labels = null, live = new Set(),
   gated = true, viewers = [] }) {
@@ -173,6 +174,7 @@ export const LIFE_SPEEDS = Object.freeze({ 1: 'Fast', 2: 'Normal', 4: 'Slow', 8:
  * A board's activity log: `add(facts)` takes [seat, tick, vector] input facts (live frames, this
  * seat's own inputs or sealed segments, in any order and repeated) and keeps each (seat, tick)
  * once. `entries()` lists the newest `limit`, newest first, with who did it.
+ * @param {{ seats?: (...args: any[]) => any, labels?: (...args: any[]) => any, limit?: number }} [options]
  */
 export function lifeActivity({ seats = () => [], labels = () => null, limit = 8 } = {}) {
   const seen = new Map();

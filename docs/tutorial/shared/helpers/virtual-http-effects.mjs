@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { canonicalJson } from '@chronolog/peer-session/browser';
 
-const limits = { maxBytes: 32 * 1024, maxNodes: 32768, maxDepth: 32 };
+// The most canonical JSON a virtual request, a response or a receipt may take (`canonicalJson`'s byte cap).
+const MAX_BYTES = 32 * 1024;
 const idPattern = /^[A-Za-z0-9._-]{1,80}$/u;
 const hex = data => Array.from(new Uint8Array(data), n => n.toString(16).padStart(2, '0')).join('');
 async function hash(text) {
@@ -16,7 +17,7 @@ export async function virtualHttpEffect(proc) {
   if (typeof request?.id !== 'string' || !idPattern.test(request.id) || request.method !== 'POST'
     || request.url !== 'http://llm.local/v1/chat/completions') return null;
   try {
-    const text = canonicalJson(request, limits);
+    const text = canonicalJson(request, MAX_BYTES);
     const digest = await hash(text);
     const id = await hash(canonicalJson([proc.pid, proc.incarnation, digest]));
     return { id, pid: proc.pid, incarnation: proc.incarnation, text, request: JSON.parse(text) };
@@ -26,7 +27,7 @@ export async function virtualHttpEffect(proc) {
 export function matchesVirtualHttpEffect(proc, effect) {
   if (!proc || proc.incarnation !== effect.incarnation || proc.status === 'killed' || proc.status === 'exited'
     || proc.frame?.format !== 'chronolog-virtual-http/v1' || proc.frame.request?.id !== effect.request.id) return false;
-  try { return canonicalJson(proc.frame.request, limits) === effect.text; } catch { return false; }
+  try { return canonicalJson(proc.frame.request, MAX_BYTES) === effect.text; } catch { return false; }
 }
 
 let opened;
@@ -68,7 +69,7 @@ function observedResponse(effect, response) {
     || typeof response.body !== 'string') return failure;
   const clean = { type: 'http_response', id: effect.request.id, status: response.status, body: response.body,
     ...(response.error ? { error: failure.error } : {}) };
-  try { return JSON.parse(canonicalJson(clean, limits)); }
+  try { return JSON.parse(canonicalJson(clean, MAX_BYTES)); }
   catch { return { ...failure, error: 'The model response exceeded the process receipt limit.' }; }
 }
 
@@ -76,10 +77,13 @@ function observedResponse(effect, response) {
 // trial queue, evidence store and WM operation.
 export async function virtualReceipt(effect, response, claimToken) {
   return { id:effect.id, incarnation:effect.incarnation, claimToken, requestId:effect.request.id,
-    receiptDigest:await hash(canonicalJson(response,limits)) };
+    receiptDigest:await hash(canonicalJson(response, MAX_BYTES)) };
 }
 
-/** A final log claim authorizes one dispatch. Recovery only releases a retained receipt. */
+/**
+ * A final log claim authorizes one dispatch. Recovery only releases a retained receipt.
+ * @param {{ scope?: any, author?: any, journal?: any, submit?: any, invoke?: any, live?: any, notice?: any, onReceipt?: any }} options
+ */
 export function createVirtualHttpEffects({ scope, author, journal = virtualHttpJournal, submit, invoke, live, notice, onReceipt }) {
   const running = new Map();
   async function attempt(effect, allowDispatch) {

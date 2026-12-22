@@ -21,12 +21,16 @@ function waitOwned(task, signal) {
     observed.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
 }
+/**
+ * @param {{ analyze?: any, commit?: any, onChange?: any, signal?: AbortSignal, maxBytes?: number }} [options]
+ */
 export function createReviewedInput({ analyze, commit, onChange, signal, maxBytes = 8 * 1024 * 1024 } = {}) {
   if (typeof analyze !== 'function' || typeof commit !== 'function') throw TypeError('Provide explicit analyze and commit functions.');
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw TypeError('maxBytes must be a positive safe integer.');
   const lifetime = new AbortController();
   const owned = AbortSignal.any([lifetime.signal, ...[signal].filter(Boolean)]);
   let closed = false, work, revision = 0, dispatched = false;
+  /** @type {Readonly<{ phase: string, candidate: any, analysis: any, reviewed: any, operationId: any, result: any, error: any }>} */
   let snapshot = Object.freeze({ phase: 'idle', candidate: null, analysis: null,
     reviewed: null, operationId: null, result: null, error: null });
   const update = value => {
@@ -44,6 +48,9 @@ export function createReviewedInput({ analyze, commit, onChange, signal, maxByte
     return { version: ++revision, signal: AbortSignal.any([owned, work.signal, ...[external].filter(Boolean)]) };
   }
   const stillCurrent = job => { job.signal.throwIfAborted(); if (closed || job.version !== revision) throw Error('Review work was superseded.'); };
+  /**
+   * @param {{ blob?: any, context?: any, signal?: AbortSignal }} [options]
+   */
   async function capture({ blob, context, signal: external } = {}) {
     assertEditable();
     if (!(blob instanceof Blob) || !blob.size) throw TypeError('Capture needs a nonempty immutable Blob.');
@@ -62,6 +69,9 @@ export function createReviewedInput({ analyze, commit, onChange, signal, maxByte
       throw error;
     }
   }
+  /**
+   * @param {{ signal?: AbortSignal }} [options]
+   */
   async function runAnalysis({ signal: external } = {}) {
     assertEditable();
     const candidate = snapshot.candidate;
@@ -87,6 +97,9 @@ export function createReviewedInput({ analyze, commit, onChange, signal, maxByte
     work?.abort(Error('Explicit editing superseded pending analysis.')); revision++;
     update({ phase: 'reviewing', reviewed, error: null }); return reviewed;
   }
+  /**
+   * @param {{ operationId?: any, signal?: AbortSignal }} [options]
+   */
   async function submit({ operationId, signal: external } = {}) {
     assertEditable();
     if (!snapshot.candidate || snapshot.reviewed === null) throw Error('Explicitly review the candidate before committing it.');

@@ -47,7 +47,7 @@ export async function readChunks(point, session) {
   return new Blob([bytes]);
 }
 
-export async function readPoint(os, build, branch, point, session = null) {
+export async function readPoint(build, branch, point, session = null) {
   if (build !== branch.build) throw Error('Application build mismatch.');
   return decodePoint(await readChunks(point, session), point);
 }
@@ -57,6 +57,7 @@ export async function readPoint(os, build, branch, point, session = null) {
  * `link(ref)`, when given, puts a CAS node linking the blob and other content and resolves to its
  * hash: the point names it (`node`) and the write declares it, so the log holds it with the write.
  * Resolves to the submitted operation annotated with `{ contentRef }`.
+ * @param {{ session?: any, operationId?: any, blob?: any, wm?: any, closed?: (...args: any[]) => any, preview?: any, visibility?: any, link?: any }} options
  */
 export async function writeChunked({ session, operationId, blob, wm, closed = () => false, preview = null, visibility = null, link = null }) {
   const ref = await putContentBlob(session, blob, visibility);
@@ -78,7 +79,6 @@ export async function writeChunked({ session, operationId, blob, wm, closed = ()
   return Object.assign(op, { contentRef: ref });
 }
 export async function writePoint({
-  os,
   session,
   win,
   branch,
@@ -116,7 +116,7 @@ export async function writePoint({
     })
   );
   if (JSON.stringify(point).length > 4096) point.action = { summary: label, verdict: 'saved' };
-  const op = await writeChunked({ os, session, operationId:'gui.' + id, file:id, blob, closed, preview, visibility, wm:{
+  const op = await writeChunked({ session, operationId:'gui.' + id, blob, closed, preview, visibility, wm:{
     command: 'saveGui',
     arguments: {
       id: win.id,

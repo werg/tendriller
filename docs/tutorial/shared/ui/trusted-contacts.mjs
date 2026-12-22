@@ -74,7 +74,12 @@ function requestCard(request, call, onChange) {
     el('div.row', cancel));
 }
 
-/** Notices for pending recovery requests of other devices (from `admission.state().recovery`), for any live device of the owner. */
+/**
+ * Notices for pending recovery requests of other devices (from `admission.state().recovery`), for any live device of the owner.
+ * @param {any} recovery
+ * @param {any} call
+ * @param {{ onChange?: any }} [options]
+ */
 export function recoveryRequestNotices(recovery, call, { onChange } = {}) {
   return (recovery?.requests ?? []).filter(r => !r.self).map(r => requestCard({ ...r, principalHex: r.principalHex ?? r.publicKey }, call, onChange));
 }
@@ -110,6 +115,9 @@ const dismissed = new Set();
 /**
  * The trusted-contacts section of Home's settings: the owner's contacts and invitations, any M of
  * N on Home's log, pending requests with Cancel, and the people this account helps.
+ * @param {any} container
+ * @param {any} call
+ * @param {{ onChange?: any }} [options]
  */
 export async function mountTrustedContacts(container, call, { onChange } = {}) {
   styled(container);
@@ -211,6 +219,9 @@ export async function mountTrustedContacts(container, call, { onChange } = {}) {
  * On a device that lost access: ask the trusted contacts, show the code and when the request is
  * ready, and finish by itself once enough contacts approved (polling every `pollMs`; the request
  * is on Home's log, so mounting again after a reload resumes it). Resolves `onRecovered(result)`.
+ * @param {any} container
+ * @param {any} call
+ * @param {{ onRecovered?: any, pollMs?: number, label?: any }} [options]
  */
 export function mountRecoveryRequest(container, call, { onRecovered, pollMs = 30_000, label = defaultLabel() } = {}) {
   styled(container);
@@ -275,6 +286,9 @@ function defaultLabel() {
 /**
  * Recovery with trusted contacts on any page: who can help, other devices' requests with Cancel,
  * and, on a device that is not a member yet or already asked, its request (`mountRecoveryRequest`).
+ * @param {any} container
+ * @param {any} call
+ * @param {{ onRecovered?: any }} [options]
  */
 export async function mountPageRecovery(container, call, { onRecovered } = {}) {
   styled(container);

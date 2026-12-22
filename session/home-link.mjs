@@ -25,6 +25,8 @@ function secureOrigin(raw) {
  * Open Home in a pop-up for `purpose` (`connect` or `unlock`) and answer it from this page:
  * `onSecret(secret)` enrolls or unlocks with the secret Home sends, then Home is told it is done.
  * Returns `{ ready, close }`; `ready` settles when Home confirmed (or failed, or closed).
+ * @param {any} win
+ * @param {{ homeUrl?: any, purpose?: any, logId?: any, pageId?: any, onSecret?: any, onState?: (...args: any[]) => any }} options
  */
 function askHome(win, { homeUrl, purpose, logId, pageId, onSecret, onState = () => {} }) {
   const home = new URL(homeUrl);
@@ -96,6 +98,9 @@ export async function pageHome(configuration, win = globalThis) {
  * Ask Home to open this page on this device (it waits for keys; the page is linked to Home).
  * `pageId`: this page's id, which Home checks with the host for a page linked while Home was closed.
  * `logId`: this page's log, when the caller knows it (Home then opens at once).
+ * @param {any} session
+ * @param {any} homeUrl
+ * @param {{ onState?: any, pageId?: any, logId?: any, win?: any }} [options]
  */
 export function requestHomeUnlock(session, homeUrl, { onState, pageId, logId = null, win = globalThis } = {}) {
   const ask = id => askHome(win, { homeUrl, purpose: 'unlock', logId: id, pageId, onState,

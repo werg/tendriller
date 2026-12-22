@@ -42,7 +42,11 @@ export function pageStatus(session, status = session.status) {
   });
 }
 
-/** Change notices as an async iterable, until `signal` aborts or the session closes. */
+/**
+ * Change notices as an async iterable, until `signal` aborts or the session closes.
+ * @param {any} session
+ * @param {{ signal?: AbortSignal }} [options]
+ */
 export function changeStream(session, { signal } = {}) {
   return {
     async *[Symbol.asyncIterator]() {
@@ -80,6 +84,9 @@ export function unavailableSignals(session) {
     delivery: 'none',
     async send() { throw refused(); },
     async join() { throw refused(); },
+    /**
+     * @param {{ signal?: AbortSignal }} [options]
+     */
     subscribe({ signal } = {}) {
       return {
         async *[Symbol.asyncIterator]() {

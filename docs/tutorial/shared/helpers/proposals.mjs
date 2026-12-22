@@ -34,7 +34,7 @@ export default withSqlProposals(program, ${JSON.stringify({ sqlTopic, workflowTo
  * Run speculative SQL mutations inside an isolated zero-copy branch, compute the exact row diff
  * and automatic row-version preconditions, and submit a reviewable proposal into a workflow topic.
  *
- * @param {object} session - Open Chronolog session with both a chronolog/sql topic and a chronolog/workflow topic
+ * @param {any} session - Open Chronolog session with both a chronolog/sql topic and a chronolog/workflow topic
  * @param {object} options
  * @param {string} options.sqlTopic - Name of the chronolog/sql topic (e.g. 'db')
  * @param {string} [options.workflowTopic='proposals'] - Name of the chronolog/workflow topic

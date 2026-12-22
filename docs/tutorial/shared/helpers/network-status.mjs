@@ -35,6 +35,7 @@
  *                  data is encrypted for members, null when unknown (then nothing is claimed)
  * Returns `{ state, label, detail, direct, relayed, pending }`; `state` is one of 'offline',
  * 'paused', 'host-off', 'alone', 'direct', 'mixed', 'relay'.
+ * @param {{ people?: any[], links?: any[], meshEnabled?: boolean, network?: any, hostOnline?: boolean, signalStream?: any, browserOnline?: boolean, pending?: number, hostCanRead?: any }} [options]
  */
 export function networkSummary({ people = [], links = [], meshEnabled = false, network, hostOnline = true, signalStream, browserOnline = true, pending = 0, hostCanRead = null } = {}) {
   const net = network === 'online' || network === 'offline' || network === 'paused' ? network : (hostOnline ? 'online' : 'offline');

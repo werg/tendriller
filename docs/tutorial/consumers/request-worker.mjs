@@ -167,6 +167,9 @@ export async function main(args = process.argv.slice(2)) {
   try {
     const workspace = await openWorkspace({ root: resolve(values.workspace) });
     const page = await workspace.page(values.page), client = await workspace.client();
+    /**
+     * @param {{ signal?: AbortSignal }} [options]
+     */
     const roster = async ({ signal } = {}) => {
       const info = await client.page(page.id).request('', { signal });
       return { primary_agent_id: info?.primary_agent_id ?? null, is_primary: Boolean(info?.is_primary),

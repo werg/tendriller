@@ -101,6 +101,9 @@ function inferMimeType(path) {
  *
  * Unchanged files deduplicate cleanly; returns one compact `manifestRef` that can be stored in
  * any Chronolog reducer and mounted live in browsers without rebuilding or republishing the page's release.
+ * @param {any} session
+ * @param {any} files
+ * @param {{ visibility?: any, group?: any, deduplicate?: boolean }} [options]
  */
 export async function publishAssetTree(session, files, { visibility, group, deduplicate = true } = {}) {
   if (!session?.content?.put) throw Error('ASSET_TREE_CONTENT_API_REQUIRED');
@@ -297,7 +300,7 @@ export async function loadToolModule(session, tool, { runtime = typeof window !=
     if (swMounted && typeof location !== 'undefined') {
       modUrl = new URL(`_tendril/private/${mountId}/view.mjs`, location.href).href;
     } else {
-      modUrl = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript; charset=utf-8' }));
+      modUrl = URL.createObjectURL(new Blob([/** @type {Uint8Array<ArrayBuffer>} */ (bytes)], { type: 'text/javascript; charset=utf-8' }));
       revoke = () => { try { URL.revokeObjectURL(modUrl); } catch {} };
     }
     try {
@@ -340,6 +343,8 @@ const opUuid = prefix => `${prefix}-${globalThis.crypto.randomUUID()}`;
  * Allows any tool module to read and write its own dynamically-bound Chronolog topic (`tool/<id>`)
  * AND atomically notify a targeted `@handle` in Project Hub chat (`submitAndNotify`) without
  * editing `project-hub/domain.mjs` or spinning up a separate workspace/inbox.
+ * @param {any} session
+ * @param {{ toolId?: any, topic?: string, defaultRoom?: string, defaultTargetHandle?: any }} [options]
  */
 export function createToolSessionBridge(session, {
   toolId,
@@ -350,6 +355,10 @@ export function createToolSessionBridge(session, {
   if (!session) throw Error('TOOL_BRIDGE_SESSION_REQUIRED');
   if (!toolId) throw Error('TOOL_BRIDGE_ID_REQUIRED');
 
+  /**
+   * @param {any} updates
+   * @param {{ operationId?: any }} [options]
+   */
   const submitUpdates = (updates, { operationId } = {}) => {
     const id = operationId ?? opUuid(`tool-${toolId}`);
     if (typeof session.submit === 'function') {
@@ -367,6 +376,10 @@ export function createToolSessionBridge(session, {
     }
   };
 
+  /**
+   * @param {any} input
+   * @param {{ operationId?: any }} [options]
+   */
   const submit = (input, { operationId } = {}) =>
     submitUpdates([{ topic, input }], { operationId });
 
@@ -374,6 +387,8 @@ export function createToolSessionBridge(session, {
    * Atomically commit a tool topic update AND post a structured notification message to chat
    * targeting only `toHandles` (so Claude Code, Codex, Antigravity, or `tendril hub wait`
    * wake the exact responsible agent with a clickable deep link back into this tool).
+   * @param {any} input
+   * @param {{ text?: any, room?: any, toHandles?: any, data?: any, channel?: any, operationId?: any }} [options]
    */
   const submitAndNotify = (input, {
     text,
@@ -398,6 +413,11 @@ export function createToolSessionBridge(session, {
     return submitUpdates([{ topic, input }, applicationCommand(route, msgInput)], { operationId });
   };
 
+  /**
+   * @param {any} action
+   * @param {Record<string, any>} [payload]
+   * @param {{ targetMachine?: any, operationId?: any }} [options]
+   */
   const requestHostAction = (action, payload = {}, { targetMachine, operationId } = {}) => {
     const actionId = opUuid(`tool-${toolId}`);
     const body = { ...payload, tool: toolId, action };

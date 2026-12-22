@@ -15,7 +15,7 @@ async function normalizeInputBytes(input, fallbackType = 'application/octet-stre
     return {
       bytes: new Uint8Array(await input.arrayBuffer()),
       mediaType: input.type || fallbackType,
-      name: typeof input.name === 'string' && input.name ? input.name : null,
+      name: 'name' in input && typeof input.name === 'string' && input.name ? input.name : null,
     };
   }
   throw Object.assign(new TypeError('Expected Uint8Array, ArrayBuffer, Blob, or File'), { code: 'MEDIA_INPUT_INVALID' });
@@ -24,6 +24,9 @@ async function normalizeInputBytes(input, fallbackType = 'application/octet-stre
 /**
  * Store media bytes on the page log (`session.content.put`): on this device now, on the log
  * service at the next sync. Returns a compact JSON-serializable `MediaRef` safe to keep in app state.
+ * @param {any} session
+ * @param {any} input
+ * @param {{ visibility?: any, deduplicate?: boolean, mediaType?: any, name?: any, pin?: boolean, group?: any, signal?: AbortSignal }} [options]
  */
 export async function putMedia(session, input, {
   visibility,
@@ -95,6 +98,9 @@ export function unpinMedia(session, mediaRefOrTarget) {
 /**
  * Resolve a `MediaRef`, raw `BlobReference`, or 64-hex SHA-256 hash into verified bytes,
  * from this device first and from the page's log service on a miss.
+ * @param {any} session
+ * @param {any} mediaRefOrTarget
+ * @param {{ signal?: AbortSignal, cache?: boolean }} [options]
  */
 export async function getMediaBytes(session, mediaRefOrTarget, { signal, cache = true } = {}) {
   if (typeof session?.content?.get !== 'function') {
@@ -147,6 +153,10 @@ export function createMediaUrlCache(session, { maxEntries = 64 } = {}) {
     try { URL.revokeObjectURL(url); } catch {}
   };
 
+  /**
+   * @param {any} mediaRef
+   * @param {{ signal?: AbortSignal }} [options]
+   */
   async function resolve(mediaRef, { signal } = {}) {
     if (closed) throw Object.assign(new Error('Media cache closed'), { code: 'MEDIA_CACHE_CLOSED' });
     const key = mediaCacheKey(mediaRef);
@@ -191,6 +201,7 @@ export function createMediaUrlCache(session, { maxEntries = 64 } = {}) {
 
 /**
  * Lightweight accessible attachment/media gallery widget using `putMedia` and `createMediaUrlCache`.
+ * @param {{ root?: any, session?: any, refs?: any[], onUpload?: any, onRemove?: any, accept?: string, visibility?: any }} [options]
  */
 export function mountMediaGallery({
   root,

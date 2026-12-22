@@ -211,7 +211,7 @@ export const topics = {
 // Home's access directory is the owner's alone (and its recovery code's): agents never hold it
 export const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['homeAccess'] } };
 
-const homeAccessId = {type:'string',pattern:'^[0-9a-f]{64}$',minLength:64,maxLength:64};
+const homeAccessId = /** @type {const} */ ({type:'string',pattern:'^[0-9a-f]{64}$',minLength:64,maxLength:64});
 
 export const definition = defineApplication({
   id: 'home',

@@ -179,6 +179,7 @@ const delta = (before, after) => Object.freeze(Object.fromEntries(PROGRESS_COUNT
  * the fuel the check used (the session's answer, else the counters' difference, else null) and `outcome` is
  * `matched` (ran at least one step again, all matched), `overturned`, `nothing` (nothing here was
  * taken on trust), `unavailable` (this browser's session cannot run steps again yet) or `failed`.
+ * @param {{ verify?: any, costs?: (...args: any[]) => any, evidence?: (...args: any[]) => any, onProgress?: (...args: any[]) => any, intervalMs?: number, now?: (...args: any[]) => any, setTimer?: (...args: any[]) => any, clearTimer?: (...args: any[]) => any }} [options]
  */
 export async function runVerify({ verify, costs = async () => null, evidence = async () => [], onProgress = () => {}, intervalMs = 250,
   now = () => Date.now(), setTimer = (fn, ms) => setInterval(fn, ms), clearTimer = id => clearInterval(id) } = {}) {
@@ -224,7 +225,10 @@ export function formatBytes(n) {
 
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
-/** One line for a check in progress: "Fetched 1.2 MB · ran 2 steps · 1.4 s". */
+/**
+ * One line for a check in progress: "Fetched 1.2 MB · ran 2 steps · 1.4 s".
+ * @param {{ spent?: { bytes?: number, executedSteps?: number, verifiedSteps?: number, fuel?: number }, elapsedMs?: number }} [progress]
+ */
 export function progressText({ spent = {}, elapsedMs = 0 } = {}) {
   const parts = [];
   if (Number.isFinite(spent.bytes)) parts.push(`fetched ${formatBytes(spent.bytes)}`);
@@ -402,6 +406,8 @@ const bareHash = value => {
  * (`onBuild`), `claimers` naming who claimed it when the session says. The match is decided here
  * from the two hashes, never from a caller's flag. Returns `{ state, tone, text }`, state `alone`
  * (no claim for these inputs yet), `matches` or `differs`; null without a hash of its own.
+ * @param {{ sha256?: any, claimed?: any, path?: any, claimers?: any[] }} [options]
+ * @param {{ name?: any }} [options2]
  */
 export function buildMatch({ sha256, claimed = null, path = null, claimers = [] } = {}, { name = shortKey } = {}) {
   const mine = bareHash(sha256);

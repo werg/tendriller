@@ -21,6 +21,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
  * `id` when the fork has a name others know (its record). `make({ id, open })` opens a known fork
  * with `open()` instead, once: opening it again gives the same entry. `onChange(list)` hears
  * every change.
+ * @param {{ fork?: any, onChange?: (...args: any[]) => any, max?: any, now?: (...args: any[]) => any }} options
  */
 export function createForkShelf({ fork, onChange = () => {}, max = MAX_FORKS, now = () => Date.now() }) {
   const forks = [];

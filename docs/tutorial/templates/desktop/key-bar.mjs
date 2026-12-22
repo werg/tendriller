@@ -26,7 +26,7 @@ export const KEY_BAR_KEYS = Object.freeze([
   { id: 'tilde', label: '~', name: 'Tilde' },
   { id: 'slash', label: '/', name: 'Slash' },
   { id: 'dash', label: '-', name: 'Dash' },
-].map(Object.freeze));
+].map(key => Object.freeze(key)));
 
 const ARROWS = { up: 'A', down: 'B', right: 'C', left: 'D' };
 const TEXT = { pipe: '|', tilde: '~', slash: '/', dash: '-' };

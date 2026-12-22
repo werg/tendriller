@@ -21,8 +21,41 @@ export const AXE_EXCEPTIONS = [
 const excepted = (violation, node) => AXE_EXCEPTIONS.some(e => e.rule === violation.id &&
   (!e.where || node.target.join(' ').includes(e.where)));
 
-/** Run axe in `target` (a page or frame); returns the serious/critical findings not excepted. */
+/**
+ * Waits for `target` (a page or frame) to stop moving: the animations and transitions that end (a window
+ * opening or closing, a theme change) finish, up to 5 s, and two frames are painted. axe works a text
+ * colour out through every layer above it, and a window still fading is partly transparent, so a check
+ * taken then reads a contrast nobody sees. Animations that never end (a spinner) are left running.
+ * Returns what it waited for and how many ending animations were still running when it gave up.
+ */
+export const settle = target => target.evaluate(async () => {
+  const ending = () => document.getAnimations().filter(animation => (animation.playState === 'running' || animation.pending) &&
+    Number.isFinite(animation.effect?.getComputedTiming().endTime));
+  const name = animation => {
+    const element = animation.effect?.target;
+    return `${animation.animationName ?? `transition ${animation.transitionProperty}`} on ${String(element?.className?.baseVal ?? element?.className) || element?.tagName}`;
+  };
+  const waited = new Set();
+  const deadline = performance.now() + 5000;
+  for (let left = ending(); left.length && performance.now() < deadline; left = ending()) {
+    left.forEach(animation => waited.add(name(animation)));
+    await Promise.race([Promise.allSettled(left.map(animation => animation.finished)), new Promise(resolve => setTimeout(resolve, 250))]);
+  }
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  return { waited: [...waited], left: ending().length };
+});
+
+/** What axe measured for a contrast finding, so a failing run says which colours it read: " · #9ea298 on #17251f = 6.13:1, needs 4.5". */
+export function contrastNote(finding) {
+  const data = finding.checks?.find(check => check.id === 'color-contrast')?.data;
+  if (!data) return '';
+  return ` · ${data.fgColor} on ${data.bgColor} = ${Number(data.contrastRatio).toFixed(2)}:1, needs ${data.expectedContrastRatio}`;
+}
+
+/** Run axe in `target` (a page or frame) once it has stopped moving; returns the serious/critical findings not excepted. */
 export async function axeFindings(target, name) {
+  const { waited, left } = await settle(target);
+  if (waited.length) console.log('DESKTOP_A11Y settled', name, 'after', waited.join(', '), left ? `(${left} still running)` : '');
   if (!await target.evaluate(() => typeof window.axe === 'object').catch(() => false)) {
     // Inline scripts are allowed in the app frames; the top page takes the source by evaluation
     await target.addScriptTag({ content: AXE }).catch(() => {});
@@ -32,9 +65,10 @@ export async function axeFindings(target, name) {
     resultTypes: ['violations'], iframes: false,
     runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] },
   }).then(r => r.violations.map(v => ({ id: v.id, impact: v.impact, help: v.help,
-    nodes: v.nodes.map(n => ({ target: n.target.map(String), impact: n.impact, html: n.html.slice(0, 160) })) }))));
+    nodes: v.nodes.map(n => ({ target: n.target.map(String), impact: n.impact, html: n.html.slice(0, 160),
+      checks: [...n.any, ...n.all, ...n.none].map(c => ({ id: c.id, data: c.data })) })) }))));
   const all = result.flatMap(v => v.nodes.map(node => ({ where: name, rule: v.id, impact: node.impact ?? v.impact, help: v.help, ...node })));
-  for (const f of all) console.log('DESKTOP_A11Y axe', f.impact, f.where, f.rule, f.target.join(' '), '·', f.help);
+  for (const f of all) console.log('DESKTOP_A11Y axe', f.impact, f.where, f.rule, f.target.join(' '), '·', f.help + contrastNote(f));
   return all.filter(f => (f.impact === 'serious' || f.impact === 'critical') && !excepted({ id: f.rule }, f));
 }
 

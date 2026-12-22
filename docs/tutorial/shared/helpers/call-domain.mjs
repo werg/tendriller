@@ -3,6 +3,7 @@ import { pinApplicationInterface } from './pinned-interface.mjs';
 import { RETAINED_FEED_IMPORTS, retainedFeedInput } from './retained-feed.mjs';
 import callProgram from './programs/call-source.mjs';
 
+/** A bounded string schema, as the application schema language states it (`type` stays the literal). @param {number} minLength @param {number} maxLength @returns {{ type: 'string', minLength: number, maxLength: number }} */
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
 
 export const callTopics = Object.freeze(['call']);

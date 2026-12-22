@@ -329,7 +329,7 @@ export async function openHomeRecoveryDialog(options) {
         if (addAccountWithPasskey) return save({hosted:true}, {passkey:prf});
         return save({passkey:prf}, methods.hosted ? {hosted:true} : readCode());
       }, opening ? recovered : stored),
-      onError: (reason, error) => { status.textContent = error?.message || (reason === 'cancelled' ? 'Passkey request cancelled.' : 'This passkey could not unlock Home.'); },
+      onError: (reason, error) => { status.textContent = /** @type {Error | undefined} */ (error)?.message || (reason === 'cancelled' ? 'Passkey request cancelled.' : 'This passkey could not unlock Home.'); },
     });
     buttons.append(passkey.element);
   }

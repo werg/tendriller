@@ -65,10 +65,10 @@ function formatTransferText({ received, total, fraction }) {
  *   tickMs?: number,
  *   throttleMs?: number,
  *   now?: () => number,
- *   setTimeoutFn?: typeof setTimeout,
- *   clearTimeoutFn?: typeof clearTimeout,
- *   setIntervalFn?: typeof setInterval,
- *   clearIntervalFn?: typeof clearInterval,
+ *   setTimeoutFn?: (handler: () => void, ms?: number) => any,
+ *   clearTimeoutFn?: (id: any) => void,
+ *   setIntervalFn?: (handler: () => void, ms?: number) => any,
+ *   clearIntervalFn?: (id: any) => void,
  *   onChange?: (snapshot: ReturnType<ReturnType<typeof createActivityTracker>['snapshot']>) => void,
  * }} [options]
  */
@@ -77,9 +77,9 @@ export function createActivityTracker({
   tickMs = 250,
   throttleMs = 80,
   now = () => Date.now(),
-  setTimeoutFn = (...args) => globalThis.setTimeout(...args),
+  setTimeoutFn = (handler, ms) => globalThis.setTimeout(handler, ms),
   clearTimeoutFn = id => globalThis.clearTimeout(id),
-  setIntervalFn = (...args) => globalThis.setInterval(...args),
+  setIntervalFn = (handler, ms) => globalThis.setInterval(handler, ms),
   clearIntervalFn = id => globalThis.clearInterval(id),
   onChange = null,
 } = {}) {
@@ -211,7 +211,7 @@ export function createActivityTracker({
   function start(title, options = {}) {
     const label = String(title ?? '').trim() || 'Working';
     if (destroyed) {
-      return { id: 'noop', get active() { return false; }, update() {}, done() {}, fail() {} };
+      return { id: 'noop', get active() { return false; }, update() {}, done() {}, fail(_error) {} };
     }
     const id = `act-${++seq}`;
     const taskDelay = Number.isFinite(options.delayMs) ? Math.max(0, options.delayMs) : defaultDelayMs;
@@ -263,7 +263,7 @@ export function createActivityTracker({
         if (cur.revealed) emit();
       },
       done() { finishTask(id); },
-      fail() { finishTask(id); },
+      fail(_error) { finishTask(id); },
     };
   }
 
@@ -354,6 +354,8 @@ export function createActivityTracker({
  * Uses vanilla DOM (`textContent` only), stays hidden whenever no task has
  * crossed the reveal threshold, moves cleanly into fullscreen elements, and
  * uses `pointer-events: none` so it never intercepts clicks or typing.
+ * @param {any} tracker
+ * @param {{ getRoot?: (...args: any[]) => any, className?: string }} [options]
  */
 export function mountActivityHud(tracker, {
   getRoot = () => document.fullscreenElement ?? document.body,

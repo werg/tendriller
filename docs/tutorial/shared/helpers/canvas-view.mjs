@@ -439,6 +439,10 @@ function button(label, handler) {
 }
 
 // Drawing tools: pen, line, rectangle and circle, with undo and clear.
+/**
+ * @param {any} container
+ * @param {{ onAction?: any, onCursor?: any, onDraftOverlay?: any, authorLabel?: string }} [options]
+ */
 export function createCanvasAppView(container, { onAction, onCursor = null, onDraftOverlay = null, authorLabel = 'peer' } = {}) {
   let tool = 'pen';
   let history = [];

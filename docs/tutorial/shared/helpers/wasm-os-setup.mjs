@@ -241,6 +241,11 @@ function resolveSandboxDomain(app, explicitDomain, drive = 'vfs', osTopicName = 
   return 'app';
 }
 
+/**
+ * @param {any} app
+ * @param {{ name?: any, domain?: any, drive?: string, exceptions?: any }} [options]
+ * @param {{ callerDir?: any, host?: any }} [options2]
+ */
 export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vfs', exceptions } = {}, { callerDir = null, host = null } = {}) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
   const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
@@ -304,6 +309,9 @@ export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vf
  * Bring the bound mail ledger and sudo vote of `os/<name>` to the installed wasm-os sources and to
  * `rules` (`voters`, `minQuorum`), keeping their state: a page bound before a fix gets it. Binds
  * nothing when they already match. Returns `{ upgraded: [topics] }`.
+ * @param {any} app
+ * @param {{ name?: any, mail?: string, sudo?: string, [key: string]: any }} [options]
+ * @param {{ callerDir?: any }} [options2]
  */
 export async function upgradeWasmOsServices(app, { name, mail = 'mail', sudo = 'sudo', ...rules } = {}, { callerDir = null } = {}) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
@@ -352,6 +360,11 @@ async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdk
   return inputs;
 }
 
+/**
+ * @param {any} app
+ * @param {{ name?: any, procs?: any, domain?: string, drive?: string, claimedAccounts?: boolean, anonymousNames?: string, installBuilder?: boolean, installSdk?: boolean, sdkReleaseChannel?: any, tools?: any[], exceptions?: any, callerDir?: any, host?: any, allowMinimalShell?: boolean, alsoBind?: any, policy?: Record<string, any> }} options
+ * @param {{ preparedPackages?: any, preparedImage?: any }} [options2]
+ */
 async function prepareWasmOsTopic(app, {
   name, procs,
   domain = 'os',

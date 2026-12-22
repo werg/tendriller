@@ -76,7 +76,10 @@ export function savesData(connection = globalThis.navigator?.connection) {
   return Boolean(connection?.saveData) || ['slow-2g', '2g'].includes(connection?.effectiveType);
 }
 
-/** Whether a prefetch of `bytes` may start: a known size within `maxBytes`, a shown page, no data saver. */
+/**
+ * Whether a prefetch of `bytes` may start: a known size within `maxBytes`, a shown page, no data saver.
+ * @param {{ bytes?: any, visible?: boolean, connection?: any, maxBytes?: any }} [options]
+ */
 export function canPrefetch({ bytes, visible = !globalThis.document?.hidden, connection = globalThis.navigator?.connection, maxBytes = PREFETCH_MAX_BYTES } = {}) {
   return visible && !savesData(connection) && Number.isSafeInteger(bytes) && bytes > 0 && bytes <= Math.min(maxBytes, PREFETCH_MAX_BYTES);
 }
@@ -84,6 +87,9 @@ export function canPrefetch({ bytes, visible = !globalThis.document?.hidden, con
 /**
  * Start `load` once, when the user shows intent: a pointer resting on one of `elements` for
  * `delayMs`, or keyboard focus. Skipped when `canPrefetch` refuses `bytes`. Returns `stop()`.
+ * @param {any} elements
+ * @param {any} load
+ * @param {{ bytes?: any, delayMs?: number, maxBytes?: any, connection?: any }} [options]
  */
 export function prefetchOnIntent(elements, load, { bytes, delayMs = 180, maxBytes, connection } = {}) {
   const targets = (Array.isArray(elements) ? elements : [elements]).filter(Boolean);
@@ -109,6 +115,7 @@ export function prefetchOnIntent(elements, load, { bytes, delayMs = 180, maxByte
 /**
  * The page's views and what their user does with them. `session` (or a function giving it) gives the leases, Verify,
  * attestation and costs (`sessionDemand`); `policy()` the verification policy, read at each check.
+ * @param {{ session?: any, document?: Document, policy?: (...args: any[]) => any, pageVisible?: (...args: any[]) => any }} [options]
  */
 export function createDemand({
   session = null,
@@ -127,6 +134,13 @@ export function createDemand({
   const views = new Map();
   const watchers = new Set();
   const notify = view => { for (const fn of watchers) fn(view); };
+  // A Verify or proof check is done, whatever it found: what this browser has checked may have changed
+  const checkedWatchers = new Set();
+  const afterCheck = work => Promise.resolve(work()).finally(() => {
+    for (const fn of [...checkedWatchers]) {
+      try { fn(); } catch (error) { reportError(error); }
+    }
+  });
   const onPage = () => { for (const view of views.values()) view.refresh(); };
   document?.addEventListener?.('visibilitychange', onPage);
 
@@ -136,6 +150,10 @@ export function createDemand({
     return a.topic === b.topic && a.domain === b.domain && a.factId === b.factId;
   };
 
+  /**
+   * @param {string} id
+   * @param {{ target?: any, [meta: string]: any }} [options]
+   */
   function view(id, { target = null, ...meta } = {}) {
     if (views.has(id)) return views.get(id).update({ target, ...meta });
     const state = { visible: false, interacting: false };
@@ -204,7 +222,7 @@ export function createDemand({
       onVerify(fn) { verifiers.add(fn); return () => verifiers.delete(fn); },
       /** The user pressed Verify: the session re-runs the claimed steps behind the target, and the app its own. */
       async verify() {
-        const [checked, ...apps] = await Promise.all([target ? backend().verify(target) : null, ...[...verifiers].map(fn => fn())]);
+        const [checked, ...apps] = await Promise.all([target ? afterCheck(() => backend().verify(target)) : null, ...[...verifiers].map(fn => fn())]);
         return { session: checked, apps };
       },
       /** How the target's value was obtained (`{ claimed, verified, claimers, … }`), or null if unknown. May be a promise. */
@@ -249,7 +267,10 @@ export function createDemand({
   return {
     view,
     get: id => views.get(id) ?? null,
-    /** Every view, or those matching `test(view)`. */
+    /**
+     * Every view, or those matching `test(view)`.
+     * @param {(...args: any[]) => any} [test]
+     */
     views: (test = () => true) => [...views.values()].filter(test),
     /** The `meta[key]` of each visible view (the pids of the windows on screen, say). */
     shown(key = 'id') {
@@ -263,7 +284,7 @@ export function createDemand({
     /** How a target's value was obtained, without a view (no lease: a badge or panel reads it). May be a promise. */
     attestation: target => backend().attestation(target),
     /** The user's Verify on a target with no view of its own (a terminal result, a file, `{ factId }`). */
-    verify: target => backend().verify(target),
+    verify: target => afterCheck(() => backend().verify(target)),
     /**
      * One result's badge: what its fact's fold rests on, as the counts `trustBadge` reads, with its
      * `basis`, `claimers` and any `proofRef`. Null when this session did not fold the fact (it lies
@@ -271,15 +292,18 @@ export function createDemand({
      */
     factAttestation: async factId => (typeof factId === 'string' && factId ? factCounts(await backend().attestation({ factId })) : null),
     /** The user's "check the proof": adopt every proof behind the target again here. */
-    checkProof: target => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true }),
+    checkProof: target => afterCheck(() => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true })),
     /** Overturns and disputes the session saw: what differed when a check failed. */
     evidence: async () => (await backend().evidence?.()) ?? [],
     /** `fn(view)` when any view changes. Returns `stop()`. */
     onChange(fn) { watchers.add(fn); return () => watchers.delete(fn); },
+    /** `fn()` when a Verify or proof check ends (a view's too), whether it found anything or failed. Returns `stop()`. */
+    onChecked(fn) { checkedWatchers.add(fn); return () => checkedWatchers.delete(fn); },
     close() {
       document?.removeEventListener?.('visibilitychange', onPage);
       for (const v of [...views.values()]) v.close();
       watchers.clear();
+      checkedWatchers.clear();
     },
   };
 }

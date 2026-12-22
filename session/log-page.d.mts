@@ -51,8 +51,35 @@ export interface OpenLogPageOptions {
   readonly compute?: 'worker' | 'audit';
   /** The device's heavy-builtin runtime (`createBuiltinRuntime`); default: the session's own. */
   readonly builtins?: unknown;
+  /** Where this device runs reducer programs (a browser or Node WASI run lane); default: the session's own. */
+  readonly runLane?: unknown;
+  /** The process-proof options the session's derive step takes. */
+  readonly processProofs?: unknown;
   /** Builtins to prefetch at boot, or `false` to turn prefetch hints off. */
   readonly prefetch?: readonly string[] | false;
+  /** Builtins to prefetch once the device is idle, or `false` for none. */
+  readonly idlePrefetch?: readonly string[] | false;
+  /** Topics whose state stays resident in memory once read. */
+  readonly residentTopics?: readonly string[];
+  /** Per-topic read affinity (which topics load together). */
+  readonly topicAffinity?: unknown;
+  /** Native jets for the session's reducers (`nativeJets()`). */
+  readonly jetRegistry?: unknown;
+  /** The session's explicit derive policy (else `compute`, else the page default). */
+  readonly derive?: unknown;
+  /** Checkpoint cadence and trust (default: the page's own, `PAGE_CHECKPOINTS`). */
+  readonly checkpoints?: { readonly publishEvery?: number; readonly minIntervalMs?: number; readonly [key: string]: unknown };
+  /** Bind the page's topics after the open instead of before it (a creator with no seed or builders). */
+  readonly deferInitialBindings?: boolean;
+  /** Hand the log over to the page's owner after the open instead of during it. */
+  readonly deferHandover?: boolean;
+  /** Binds a log invite to an email address on the host (default: the page origin's `_tendril/log/invite-email`). */
+  readonly inviteEmail?: (body: unknown) => Promise<unknown>;
+  /** Seals this device's Home keys to the host (default: the page origin's route). */
+  readonly homeSeal?: (body: unknown) => Promise<unknown>;
+  /** Where Home's delegation and the roster are read from (default: the page origin's routes). */
+  readonly homeSource?: unknown;
+  readonly rosterSource?: unknown;
   readonly sandbox?: unknown;
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
@@ -111,6 +138,8 @@ export interface OpenedLogPage {
   readonly offline?: boolean;
   bindTopics(): Promise<void>;
   refreshRoles(): Promise<void>;
+  /** Binds a log invite to an email address on the host (`admission.invite` with an email binding). */
+  inviteEmail(body: unknown): Promise<unknown>;
   /**
    * The housekeeping the open left running once the device was open: on a device that kept the
    * page, its catch-up sync; then its name, the agents' and owner's roles, the Home link and cuts,

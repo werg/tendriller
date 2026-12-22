@@ -85,7 +85,6 @@ async function readPrivateList(session) {
 }
 
 function resolveIdentityContext(session, ctx = {}, explicit = {}) {
-  const runtimeIdentity = typeof window !== 'undefined' ? window.tendril?.identity : null;
   const selfPublicKey = explicit.selfPublicKey ?? ctx.selfPublicKey
     ?? (typeof session?.identity?.publicKey === 'string' ? session.identity.publicKey : undefined);
   // The account the page Worker reads off the log (`privatePub.list`), unless the caller names one
@@ -95,11 +94,8 @@ function resolveIdentityContext(session, ctx = {}, explicit = {}) {
     ...(explicit.selfInviteId ? [explicit.selfInviteId] : []),
     ...(Array.isArray(ctx.selfInviteIds) ? ctx.selfInviteIds : []),
     ...(ctx.selfInviteId ? [ctx.selfInviteId] : []),
-    ...(typeof runtimeIdentity?.invite === 'string' && runtimeIdentity.invite ? [runtimeIdentity.invite] : []),
   ])];
-  const selfLinkId = explicit.selfLinkId
-    ?? (typeof runtimeIdentity?.linkId === 'string' ? runtimeIdentity.linkId : undefined)
-    ?? (typeof runtimeIdentity?.link === 'string' ? runtimeIdentity.link : undefined);
+  const selfLinkId = explicit.selfLinkId;
   return {
     selfPublicKey,
     selfAccountId,
@@ -127,6 +123,8 @@ export async function readDecryptedPublications(session) {
 /**
  * Wait until at least one decrypted publication is available in the group's `tendriller.releases` topic
  * (or until `timeoutMs` elapses). Emits status hints via `onStatus` while waiting for admission/sync.
+ * @param {any} session
+ * @param {{ timeoutMs?: number, onStatus?: any }} [options]
  */
 export async function waitForEncryptedPublication(session, { timeoutMs = 60_000, onStatus } = {}) {
   return new Promise(resolve => {
@@ -299,6 +297,7 @@ export const PRIVATE_RELEASE_PENDING = 'Waiting to fetch the new private release
  * fetched (its eager files, as a boot reads them; lazy files stay lazy); while it is not on the
  * device the switch is held, and the fetch is retried when the device is back online or the log
  * changes. Returns a stop function.
+ * @param {{ session?: any, publication?: any, group?: any, branch?: any, running?: any, newest?: (...args: any[]) => any, fetchRelease?: (...args: any[]) => any, target?: any }} options
  */
 export function guardPrivateSwitch({ session, publication, group, branch, running, newest = async () => {
   const resolved = resolveEncryptedBranch({ publicationsByGroup: await readDecryptedPublications(session), fragmentBranch: branch });
@@ -415,6 +414,9 @@ function resolveAbsoluteBase(rawBase) {
   }
 }
 
+/**
+ * @param {{ session?: any, attachment?: any, configuration?: any, root?: any, baseUrl?: any, sharedModules?: Record<string, any>, context?: Record<string, any>, publicationsByGroup?: any, selfPublicKey?: any, selfAccountId?: any, selfInviteId?: any, selfInviteIds?: any, selfLinkId?: any }} [options]
+ */
 export async function bootPrivateApp({
   session,
   attachment = null,

@@ -326,6 +326,7 @@ export function createRollback({ profile, engine, tick = 0, state = null, finals
  * sender's not yet acknowledged inputs (so a lost frame costs nothing), the sender's current tick
  * and, per seat, the newest tick up to which it holds every input. `packet()` builds the next
  * frame; `receive()` turns a peer's frame into facts.
+ * @param {{ profile?: any, seat?: any, now?: (...args: any[]) => any, maxBatch?: number, peerMs?: number }} options
  */
 export function createLiveLink({ profile, seat, now = () => Date.now(), maxBatch = 64, peerMs = 2500 }) {
   const own = new Map();
@@ -392,6 +393,10 @@ export function createLiveLink({ profile, seat, now = () => Date.now(), maxBatch
  * inputs in (`active(k)`), standing for the idle ones before it, and one for the stretch's last
  * idle segment when it ends idle. A segment the seat already covers on the log (`covered(k)`, from
  * before a reload) is skipped. `[{ k, from }]`, oldest first: one fact, however long the stretch.
+ * @param {any} from
+ * @param {any} through
+ * @param {any} active
+ * @param {(...args: any[]) => any} [covered]
  */
 export function seatFacts(from, through, active, covered = () => false) {
   const facts = [];

@@ -186,6 +186,7 @@ function defaultMakeId() {
 
 /**
  * Create a provisional-to-cascade input controller for one interactive process (`pid`).
+ * @param {{ pid?: any, mode?: string, topic?: string, authorId?: any, authorLabel?: string, signals?: any, canWrite?: (...args: any[]) => any, getCommittedProc?: any, getDraftReads?: any, draftPaths?: (...args: any[]) => any, stagedEditor?: boolean, previewProvisional?: any, resolveConflict?: any, commitUpdates?: any, operationJournal?: any, prepareOperation?: any, orderedInput?: boolean, rebaseLineMode?: boolean | (() => boolean), allowOrdered?: (...args: any[]) => any, holdForBarrier?: boolean, refreshCommitted?: any, onDisplayProc?: any, onStatus?: any, onRemoteDraft?: any, onError?: any, debounceMs?: number, maxWaitMs?: number, previewDebounceMs?: number, previewMaxWaitMs?: number, maxOpsPerBatch?: number, signalThrottleMs?: number, remoteTtlMs?: number, noticeTtlMs?: number, prepareTimeoutMs?: number, prepareMaxTimeoutMs?: any, sendTimeoutMs?: number, now?: (...args: any[]) => any, makeId?: any }} [options]
  */
 export function createProvisionalProcController({
   pid,
@@ -699,7 +700,7 @@ export function createProvisionalProcController({
     return 'Timed out preparing input · retry or discard';
   };
 
-  const abortableDelay = (ms, signal) => new Promise((resolve, reject) => {
+  const abortableDelay = (ms, signal) => new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason ?? Object.assign(new Error('Commit cancelled.'), { name: 'AbortError', code: 'PROC_COMMIT_CANCELLED', cancelled: true, userNotice: 'Commit cancelled · retry or discard' }));
       return;
@@ -989,7 +990,7 @@ export function createProvisionalProcController({
     // preview. Give its signed update time to arrive before choosing a base.
     // The preview itself cannot advance our checkpoint or block us indefinitely.
     if (batch.waitForPeer && getCommittedProc?.()?.step === batch.baseStep) {
-      await new Promise(resolve => {
+      await new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
         const done = () => {
           clearTimeout(timer);
           releasePeerWait = null;

@@ -402,6 +402,9 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       }
       return { ok: true };
     },
+    /**
+     * @param {{ abortToken?: any }} [options]
+     */
     'sandbox.abort': ({ abortToken } = {}) => {
       const controller = aborts.get(abortToken);
       if (controller) {
@@ -410,6 +413,9 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       }
       return { ok: true };
     },
+    /**
+     * @param {{ domain?: any, updates?: any[], authorTimeMs?: any, assumes?: any, processBase?: any, abortToken?: any }} [options]
+     */
     'sandbox.submit': async ({ domain = null, updates = [], authorTimeMs, assumes, processBase, abortToken } = {}) => {
       return traced(trace, 'sandbox:submit', updates, () => withAbort(abortToken, async signal => {
         const branch = await get(domain);
@@ -432,6 +438,9 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         return { ...receipt, processRows: rows, processToken: token };
       }));
     },
+    /**
+     * @param {{ domain?: any, mode?: string, updates?: any[], operationId?: any, authorTimeMs?: any, assumes?: any, selectProcess?: any, processBase?: any, abortToken?: any }} [options]
+     */
     'sandbox.simulate': async ({ domain = null, mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess, processBase, abortToken } = {}) => {
       return traced(trace, 'sandbox:simulate', updates, () => withAbort(abortToken, async signal => {
         // The process planner checks every outcome and any staged drive effects.
@@ -480,6 +489,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
      * or the private scratchpad branch in a single Worker RPC, without writing any log fact.
      * On the 1-batch shared fast path with an authorable identity, uses `app.simulate` so
      * Chronolog caches the exact Wasm derivation answer for the upcoming debounced commit.
+     * @param {{ domain?: any, mode?: string, pid?: any, topic?: string, batches?: any[] }} [options]
      */
     'sandbox.previewProvisional': async ({ domain = null, mode = 'shared', pid, topic = 'procs', batches = [] } = {}) => {
       const local = mode === 'private' ? await get(domain) : null;
@@ -529,7 +539,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         await probe?.close();
       }
     },
-    /** Probe the exact cumulative batch with a single continuation quantum. */
+    /**
+     * Probe the exact cumulative batch with a single continuation quantum.
+     * @param {{ domain?: any, mode?: string, pid?: any, topic?: string, opUpdates?: any[], authorTimeMs?: any, dependencies?: any[] }} [options]
+     */
     'sandbox.resolveConflict': async ({ domain = null, mode = 'shared', pid, topic = 'procs', opUpdates = [], authorTimeMs, dependencies = [] } = {}) => {
       const probe = mode === 'private' ? await get(domain) :
         await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: !await canAuthorShared([topic]) });
@@ -567,7 +580,13 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         if (mode !== 'private') await probe.close();
       }
     },
+    /**
+     * @param {{ domain?: any, topic?: any, input?: any }} [options]
+     */
     'sandbox.query': async ({ domain = null, topic, input } = {}) => (await get(domain)).query(topic, input),
+    /**
+     * @param {{ domain?: any, topic?: any }} [options]
+     */
     'sandbox.topicState': async ({ domain = null, topic } = {}) => (await get(domain)).topicState?.(topic) ?? null,
     'sandbox.info': async ({ domain = null } = {}) => {
       const branch = await get(domain);
@@ -594,6 +613,9 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       resets.set(resolved, reset);
       return reset;
     },
+    /**
+     * @param {{ sourcePid?: any, sourceTopic?: any, window?: any, control?: string }} [options]
+     */
     'sandbox.shareDesktopProcess': async ({ sourcePid, sourceTopic, window, control = 'source' } = {}) => {
       const domain = defaultDomain();
       const guests = guestsOf(app);

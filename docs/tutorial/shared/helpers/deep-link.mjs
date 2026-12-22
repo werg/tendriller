@@ -101,7 +101,7 @@ export function replaceDeepLink(link, { location: loc = globalThis.location, his
   if (!loc || !hist) return null;
   const route = parseRouteHash(loc.hash, { defaultPath });
   if (route.reserved) return null;
-  const query = Object.fromEntries(Object.entries(route.query).filter(([key]) => !Object.values(DEEP_LINK_KEYS).includes(key)));
+  const query = Object.fromEntries(Object.entries(route.query).filter(([key]) => !Object.values(DEEP_LINK_KEYS).includes(/** @type {any} */ (key))));
   Object.assign(query, link ? deepLinkQuery(link) : {});
   const hash = formatRouteHash(route.path, { branch: route.branch, query, defaultPath });
   const next = hash === '#/' ? loc.pathname + loc.search : loc.pathname + loc.search + hash;

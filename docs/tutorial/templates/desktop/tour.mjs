@@ -204,7 +204,7 @@ export function startTour(ctx, { from = 0 } = {}) {
  * `subscribe(listener)` notification; rejects when `signal` aborts.
  */
 export function waitForState(read, subscribe, test, signal) {
-  return new Promise((resolve, reject) => {
+  return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
     let off = () => {};
     const check = () => {

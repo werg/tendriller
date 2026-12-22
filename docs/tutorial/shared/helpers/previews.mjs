@@ -42,6 +42,9 @@ export async function previewOfWrite(previews, topic, factId) {
  * Show `preview` in `img`, reading its bytes the first time `shown()` is true, and again only
  * for another preview. Call `refresh()` when visibility may have changed. Nothing is read while
  * hidden. Returns `{ refresh, set(preview), stop }`; `stop` revokes the picture's URL.
+ * @param {any} img
+ * @param {any} preview
+ * @param {{ read?: any, shown?: (...args: any[]) => any, onShown?: (...args: any[]) => any }} [options]
  */
 export function showPreview(img, preview, { read, shown = () => true, onShown = () => {} } = {}) {
   let current = preview ?? null, loaded = null, url = null, reading = null, stopped = false;

@@ -3,7 +3,7 @@ import { pinApplicationInterface } from './pinned-interface.mjs';
 /** Shared topic-owned event storage; application programs choose commands and projections. */
 export const RETAINED_FEED_MODULE = 'tendriller/retained-feed';
 
-export const retainedFeedInput = { type: 'object', properties: { cursor: { type: 'string', pattern: '^[0-9]+$', maxLength: 32 }, limit: { type: 'integer', minimum: 1, maximum: 256 } }, additionalProperties: false };
+export const retainedFeedInput = /** @type {const} */ ({ type: 'object', properties: { cursor: { type: 'string', pattern: '^[0-9]+$', maxLength: 32 }, limit: { type: 'integer', minimum: 1, maximum: 256 } }, additionalProperties: false });
 
 export const RETAINED_FEED_REDUCER_SOURCE = pinApplicationInterface(String.raw`
 import { withDb } from 'chronolog/sqlite-helpers';
@@ -120,4 +120,4 @@ export function contentResourceRoots(values) {
 }
 
 export const feedResourceRoots = (view, topics) => view.query('agent/message', { query: 'forkResources', arguments: { topics } });
-export const forkResourcesInput = { type: 'object', properties: { topics: { type: 'array', items: { type: 'string' } } }, required: ['topics'], additionalProperties: false };
+export const forkResourcesInput = /** @type {const} */ ({ type: 'object', properties: { topics: { type: 'array', items: { type: 'string' } } }, required: ['topics'], additionalProperties: false });

@@ -54,6 +54,10 @@ export const SHARED_IMAGE_WAIT_MS = 5 * 60_000;
  * receiving its images is waited for, with a progress line, at most `waitMs`. Null when the OS
  * should pin its image in the page as before: no host, an older wasm-os or host, or an image the
  * host's release does not admit.
+ * @param {any} app
+ * @param {any} os
+ * @param {any} host
+ * @param {{ exceptions?: any, preferHost?: any, upload?: boolean, waitMs?: any, pollMs?: number, log?: (...args: any[]) => any }} [options]
  */
 export async function sharedOsImage(app, os, host, { exceptions, preferHost = globalThis.process?.env?.TENDRIL_DESKTOP_HOST_IMAGE === '1', upload = true, waitMs = SHARED_IMAGE_WAIT_MS, pollMs = 5_000, log = message => console.error(message) } = {}) {
   if (host === null || typeof os.osImageRoot !== 'function') return null;

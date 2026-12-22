@@ -217,6 +217,10 @@ export async function createDerivationDescriptor({
   return { drv, drvHash };
 }
 
+/**
+ * @param {any} os
+ * @param {{ name?: any, title?: any, language?: string, sourcePath?: any, kind?: string, width?: number, height?: number, stateBytes?: number, buttons?: any[], builds?: Record<string, any>, consumer?: any, operationId?: any, onProgress?: (...args: any[]) => any }} [options]
+ */
 export async function compileAppInSandbox(
   os,
   {
@@ -580,6 +584,9 @@ export async function stageOutputs(os, files, signal) {
   return pending.length;
 }
 
+/**
+ * @param {{ os?: any, wmCommand?: any, compiled?: any, existingPackages?: Record<string, any>, prefix?: string, operationId?: any, signal?: AbortSignal, onProgress?: (...args: any[]) => any }} options
+ */
 export async function publishCompiledRoomApp({
   os,
   wmCommand,

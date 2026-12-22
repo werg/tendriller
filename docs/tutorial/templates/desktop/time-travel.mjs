@@ -412,6 +412,10 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
 
   // ─────────────────────────────────────────────── machines: files, compare, restore
   // A drive as a list to browse: search, folders that open, a file's start, actions for what is chosen
+  /**
+   * @param {any} machine
+   * @param {{ label?: any, missing?: any, actions?: any, current?: (...args: any[]) => any, onSelect?: (...args: any[]) => any }} options
+   */
   function filesBrowser(machine, { label, missing, actions, current = () => null, onSelect = () => {} }) {
     const list = el(doc, 'ul', { 'aria-label': label });
     const detail = el(doc, 'div', { role: 'region', 'aria-label': 'Selected file' });
@@ -772,7 +776,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       },
       act: { label: 'Delete it for me', run: async ctx => { await ctx.runShared?.('rm -rf ~/project && ls ~'); void open(); } },
       // Done on a real restore or fork; on a page that cannot read the past yet, on viewing an earlier moment
-      done: (ctx, signal) => new Promise(resolve => {
+      done: (_ctx, signal) => new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
         const offs = [on('restored', () => finish()), on('forked', () => finish()),
           on('viewed', state => { if (state.pastError?.code === 'TIME_TRAVEL_UNAVAILABLE') finish(); })];
         function finish() { for (const off of offs) off(); resolve(); }

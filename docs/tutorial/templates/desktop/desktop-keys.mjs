@@ -24,6 +24,7 @@ const RESERVED = new Set(['Ctrl+KeyW', 'Ctrl+KeyT', 'Ctrl+KeyN', 'Ctrl+KeyQ', 'C
   'Ctrl+Shift+KeyT', 'Ctrl+Shift+KeyN', 'Ctrl+Shift+KeyQ', 'Ctrl+Shift+KeyI', 'Ctrl+Shift+KeyJ', 'Ctrl+Shift+KeyC', 'Ctrl+KeyL',
   'Meta+KeyW', 'Meta+KeyT', 'Meta+KeyN', 'Meta+KeyQ', 'Meta+Shift+KeyW', 'Meta+Shift+KeyT', 'Meta+KeyL', 'Alt+F4', 'F5', 'Ctrl+KeyR', 'Meta+KeyR', 'F12']);
 
+/** @param {Navigator & { userAgentData?: { platform?: string } }} [nav] */
 export const isMacPlatform = (nav = globalThis.navigator) =>
   /Mac|iPhone|iPad/u.test(nav?.userAgentData?.platform ?? nav?.platform ?? '');
 

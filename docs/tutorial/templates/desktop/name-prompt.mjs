@@ -29,9 +29,11 @@ export function keepChoice(state) {
  * name line goes; `chip`: the session chip the hint points at; `call(name, ...args)`: the page
  * owner's `name.*` methods; `openPopover()`: opens the session popover; `onChange(state)`: a choice
  * was made (here or in the hint).
+ * @param {{ section?: any, line?: any, chip?: any, call?: any, openPopover?: any, onChange?: (...args: any[]) => any, doc?: Document, delay?: any, hint?: boolean }} options
  */
 export function mountNameHome({ section, line, chip, call, openPopover, onChange = () => {}, doc = document, delay = NAME_HINT_MS, hint: forceHint = false }) {
   let nameLine = null;
+  /** @type {(HTMLDivElement & { timer?: any, escape?: (event: KeyboardEvent) => void }) | null} */
   let hint = null;
   let asked = false;
   let state = null;
@@ -70,7 +72,7 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     const rect = chip?.getBoundingClientRect?.();
     if (!rect?.width) return null;
     const { name, anonymous } = nameLineText(state);
-    const node = doc.createElement('div');
+    const node = /** @type {NonNullable<typeof hint>} */ (doc.createElement('div'));
     node.className = 'sb-coach name-hint';
     node.id = 'name-hint';
     // A group of buttons, said once as it shows (a live region inserted with its text may stay silent)

@@ -31,11 +31,11 @@ function countReceived(cas) {
   if (received.has(cas)) return received.get(cas);
   const tally = { nodes: 0, bytes: 0 };
   received.set(cas, tally);
-  for (const [name, size] of [
+  for (const [name, size] of /** @type {Array<[string, (args: any[]) => number]>} */ ([
     ['putRaw', args => args[1]?.byteLength ?? 0],
     ['putVerified', args => args[1]?.byteLength ?? 0],
     ['putManyVerified', args => (args[0] ?? []).reduce((n, item) => n + (item?.bytes?.byteLength ?? 0), 0)],
-  ]) {
+  ])) {
     const put = cas[name];
     if (typeof put !== 'function') continue;
     cas[name] = function (...args) {

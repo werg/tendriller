@@ -30,7 +30,7 @@ export function inferenceError(code) {
     invalid: 'The inference request is invalid or exceeds its limits.', source: 'The immutable evidence bytes do not match this request.',
     conflict: 'This request identity was already used with different inputs.', provider: 'The selected inference provider failed. Check the private native process.',
     closed: 'The inference connection is closed.', unavailable: 'The inference peer is unavailable. Keep the candidate and try again deliberately.' };
-  const error = Error(messages[code] ?? 'Analysis could not finish.'); error.code = code; return error;
+  return Object.assign(Error(messages[code] ?? 'Analysis could not finish.'), { code });
 }
 export async function sha256(bytes) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(value => value.toString(16).padStart(2, '0')).join('');

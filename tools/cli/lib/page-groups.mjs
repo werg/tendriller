@@ -61,7 +61,12 @@ export async function reconcilePageGroups(session, declared, { apply = false } =
   return results;
 }
 
-/** `tendril page groups <slug> [--apply]`: reconcile, or report status when nothing is declared. */
+/**
+ * `tendril page groups <slug> [--apply]`: reconcile, or report status when nothing is declared.
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ apply?: boolean, attach?: any, signal?: AbortSignal, declared?: any }} [options]
+ */
 export async function pageGroupsCommand(workspace, slug, { apply = false, attach, signal, declared } = {}) {
   declared ??= await pageGroupDeclarations(workspace.root, slug);
   const owned = await attach(slug, { signal });

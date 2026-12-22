@@ -78,6 +78,7 @@ const HOLDERS_OF_ROLE = { owner: 'holders:govern', admin: 'holders:admit' };
  * of the administrators (`roles: ['admin']`), or of the named `accounts` (the members of
  * `grp:approvers`). Changes that need `govern` wait for it. Returns `{ quorum, members }`:
  * `members`, the accounts `grp:approvers` must hold (null: the quorum counts by role).
+ * @param {{ threshold?: any, roles?: any[], accounts?: any[] }} [options]
  */
 export function quorumConfig({ threshold, roles = ['owner'], accounts = [] } = {}) {
   const n = Number(threshold);

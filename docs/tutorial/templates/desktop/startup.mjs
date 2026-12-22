@@ -67,6 +67,12 @@ export async function desktopSnapshot(view, osTopic, inspect, draftCache = null,
 }
 
 // A single PID needs one worker query on the reader the caller selected.
+/**
+ * @param {any} reader
+ * @param {any} pid
+ * @param {any} [topic]
+ * @param {{ history?: any }} [options]
+ */
 export function readDesktopProcess(reader, pid, topic = processTreeTopic(pid), { history } = {}) {
   const args = history ? { pid, history } : { pid };
   return reader.query(topic, { query: 'get', arguments: args });

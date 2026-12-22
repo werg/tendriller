@@ -443,7 +443,7 @@ export function mountLocalApp(body, win, focus) {
   // Playback runs in a disposable copy. The live app stays mounted throughout.
   let preview, abortOpen, previewIndex = -1;
   function openPreview(point, bytes, token) {
-    return new Promise((resolve,reject) => {
+    return new Promise(/** @param {(value?: any) => void} resolve */ (resolve,reject) => {
       const timer = setTimeout(() => abortOpen?.(), 35000);
       abortOpen = () => { clearTimeout(timer); reject(Error('Playback interrupted.')); };
       const view = createAppFrame(stage, app, crypto.randomUUID(), point.path, {

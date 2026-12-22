@@ -26,6 +26,7 @@ export function bareUrlForPage(page) {
 /**
  * Clear URL sharing guidance for public pages (`read`, `write`, `write-anonymous`),
  * distinguishing `bare_url`, `open_url`, and keyed `page_url`.
+ * @param {{ access?: any, bareUrl?: any, hasOpenUrl?: boolean }} [options]
  */
 export function publicUrlGuidance({ access, bareUrl, hasOpenUrl = true } = {}) {
   const mode = isPublicAccess(access) ? access : 'public';

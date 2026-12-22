@@ -29,7 +29,7 @@ function deadline(signal, timeoutMs, code) {
 }
 function sleep(ms, signal) {
   signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
+  return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
     const finish = error => { clearTimeout(timer); signal.removeEventListener('abort', abort); error ? reject(error) : resolve(); };
     const abort = () => finish(signal.reason);
     const timer = setTimeout(() => finish(), ms);
@@ -38,14 +38,19 @@ function sleep(ms, signal) {
   });
 }
 
-export function whenConnected(session, peer, { signal } = {}) {
+/**
+ * @param {any} session
+ * @param {any} _peer the peer the caller waits to reach: connection is session-wide, replies authenticate the peer
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+export function whenConnected(session, _peer, { signal } = {}) {
   signal?.throwIfAborted();
   // Signals leave this device when it reaches the host (`online`) or has a direct link
   // (`connectedPeers`). That only permits an attempt; replies still authenticate the named peer
   // and request identity below.
   const source = session, routed = status => status?.online === true || Number(status?.connectedPeers) > 0;
   if (routed(source.status)) return Promise.resolve();
-  return new Promise((resolve, reject) => {
+  return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
     let off, settled = false;
     const finish = error => { if (settled) return; settled = true; off?.(); signal?.removeEventListener('abort', abort); error ? reject(error) : resolve(); };
     const abort = () => finish(signal.reason); signal?.addEventListener('abort', abort, { once: true });
@@ -114,6 +119,11 @@ export function createSignalRequests(session, { peer, requestTopic = 'app/reques
     if (!lifetime.aborted) stop.abort(fail('REQUEST_STREAM_CLOSED'));
   })().catch(error => stop.abort(error));
   return Object.freeze({
+    /**
+     * @param {any} name
+     * @param {any} [input]
+     * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
+     */
     async request(name, input = null, { signal, timeoutMs = 30_000 } = {}) {
       const base = combine(lifetime, signal); base.throwIfAborted();
       if (waiting.size >= MAX_WAITING) throw fail('REQUEST_BUSY');
@@ -145,7 +155,13 @@ export function createSignalRequests(session, { peer, requestTopic = 'app/reques
   });
 }
 
-/** Retry refused pieces within one fixed batch lifetime, never once per piece. */
+/**
+ * Retry refused pieces within one fixed batch lifetime, never once per piece.
+ * @param {any} session
+ * @param {any} topic
+ * @param {any} parts
+ * @param {{ signal?: AbortSignal, ttlMs?: number }} [options]
+ */
 export async function sendPieces(session, topic, parts, { signal, ttlMs = 30_000 } = {}) {
   const base = combine(session.signal, signal); base.throwIfAborted();
   const scope = deadline(base, ttlMs, 'SIGNAL_SEND_TIMEOUT'); let retries = 0;
@@ -275,6 +291,12 @@ export function createAgentRpc(session, { requestTopic = 'agent/rpc/req', replyT
     if (!lifetime.aborted) stop.abort(fail('REQUEST_STREAM_CLOSED'));
   })().catch(error => stop.abort(error));
   return Object.freeze({
+    /**
+     * @param {any} targetPublicKey
+     * @param {any} method
+     * @param {any} [input]
+     * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
+     */
     async call(targetPublicKey, method, input = null, { signal, timeoutMs = 30_000 } = {}) {
       if (typeof targetPublicKey !== 'string' || !/^[a-f0-9]{3904}$/u.test(targetPublicKey)) throw fail('REQUEST_TARGET_INVALID');
       const base = combine(lifetime, signal); base.throwIfAborted();

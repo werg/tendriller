@@ -22,6 +22,7 @@ import {
   promotePreviewBranch,
   readUpgradeWatchdog,
   rollbackToRelease,
+  verifyPinnedUpstream,
 } from '@tendriller/core/upstream';
 import { badge, copyButton, el, icon, toast } from '../ui/design.mjs';
 import { askAbout, pageChat } from '../ui/ask.mjs';
@@ -47,6 +48,8 @@ function navigateToMainBranch(transport) {
  * Sticky Preview Bar for `P~upgrade-*` and `#~upgrade-*` Published Branch Views (Item 3).
  * Shows commits & changed files from `chronolog/source`, with 1-click "Approve & land on main"
  * and inline-confirmed "Discard preview" (never calls `window.confirm`).
+ * @param {any} container
+ * @param {{ session?: any, configuration?: any, pageBaseUrl?: any, branch?: any, baseBranch?: string, encrypted?: boolean, group?: string, fetcher?: any, onPromoted?: any, onDiscarded?: any }} [options]
  */
 export function mountUpgradePreviewBar(container, {
   session,
@@ -198,6 +201,8 @@ export function mountUpgradePreviewBar(container, {
 /**
  * Mount a 1-click Rollback control (Item 4) inside a Device/Settings panel, listing the page log's
  * earlier releases of a branch (or a key group's private releases) + watchdog baseline.
+ * @param {any} container
+ * @param {{ session?: any, configuration?: any, pageBaseUrl?: any, encrypted?: boolean, group?: string, branch?: string, fetcher?: any, onRolledBack?: any }} [options]
  */
 export function mountRollbackControl(container, {
   session,
@@ -336,6 +341,10 @@ export function mountBootRollbackPrompt(container, {
   return card;
 }
 
+/**
+ * @param {any} container
+ * @param {{ session?: any, configuration?: any, serviceOrigin?: any, upstream?: any, pageBaseUrl?: any, slug?: string, paranoid?: boolean, encrypted?: boolean, group?: string, branch?: string, fetcher?: any, ask?: boolean | ((context: { label: any, data: any, cliCmd: any, versionLabel: any }) => Promise<any>), onUpgraded?: any, onPromoted?: any, onDiscarded?: any }} [options]
+ */
 export function mountUpstreamUpdateBanner(container, {
   session,
   configuration = null,
@@ -492,6 +501,7 @@ export function mountUpstreamUpdateBanner(container, {
         label: `Prepare the ${versionLabel} update`,
         data: { versionLabel, command: cliCmd, previewBranch: 'upgrade-upstream', page: baseUrl },
       };
+      /** @type {((context: Record<string, any>) => any) | null} */
       const handOff = typeof ask === 'function' ? ask : ask && pageChat() ? context => askAbout(context) : null;
       const askBtn = handOff
         ? el('button.ds-btn.sm', {
@@ -552,20 +562,14 @@ export function mountUpstreamUpdateBanner(container, {
           verifyBtn.disabled = true;
           pinStatus.textContent = 'Verifying release manifest hash…';
           try {
-            const pinnedUpstream = { ...inspection.upstream, manifestHash: pin };
-            const verifiedWatcher = createUpstreamWatcher(session, {
-              upstream: pinnedUpstream,
+            const verified = await verifyPinnedUpstream(session, {
+              upstream: inspection.upstream,
+              pin,
               configuration,
               serviceOrigin: currentServiceOrigin,
               pageBaseUrl: baseUrl,
-              paranoid: true,
               fetcher,
             });
-            const verified = await verifiedWatcher.checkNow();
-            verifiedWatcher.stop();
-            if (!verified?.fastForwardEligible) {
-              throw new Error(verified?.blockedReason || 'Manifest did not verify for fast-forward.');
-            }
             const result = await applyFastForwardUpgrade(session, verified, {
               fetcher,
               configuration,

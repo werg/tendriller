@@ -13,6 +13,10 @@ import {describeReadiness,requireCreationReady} from '@tendriller/core';
 import {buildAndPublishWorkspacePage,buildWorkspacePage,copyTemplateToPage,initializeWorkspacePage,listTemplates,loadTemplate,pageSource} from '@tendriller/tools/templates';
 import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from '@tendriller/kit/local';
 const sourceModule=async(slug,name)=>import(pathToFileURL(join((await pageSource(workspaceRoot,slug)).directory,name)).href);
+/**
+ * @param {any} slug
+ * @param {{ template?: string, name?: any, icon?: any, "theme-color"?: any, "agent-handle"?: any, "agent-bio"?: any, handle?: any, bio?: any }} [options]
+ */
 export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor,'agent-handle':agentHandleOpt,'agent-bio':agentBioOpt,handle,bio}={}) {
  requireSlug(slug);
  const names=(await listTemplates(workspaceRoot)).map(item=>item.name);

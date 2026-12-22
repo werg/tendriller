@@ -19,6 +19,7 @@ function abortable(task, signal) {
  * may instead pass () => import('@tendriller/runtime/voice'). Neither path uses
  * the types-only @tendriller/core/voice entry.
  * onDraft receives a candidate; let the person edit/review it before a command.
+ * @param {{ runtime?: any, consent?: any, consentMode?: any, onDraft?: any, onStatus?: (...args: any[]) => any, loadVoice?: (...args: any[]) => any }} options
  */
 export function createVoiceController({ runtime, consent, consentMode = consent ? 'session' : 'auto', onDraft, onStatus = () => {},
   loadVoice = () => (typeof runtime.loadVoice === 'function' ? runtime.loadVoice() : import(runtime.assetUrl('voice.mjs'))) }) {
@@ -91,6 +92,10 @@ export function createVoiceController({ runtime, consent, consentMode = consent 
         phase = 'idle'; notify();
       } catch (failure) { failed(failure, current); }
     },
+    /**
+     * @param {any} event
+     * @param {{ context?: any, language?: any }} [options]
+     */
     async start(event, { context, language } = {}) {
       if (context === undefined) throw Error('Capture the task context before starting asynchronous voice input.');
       const captured = structuredClone(context), current = begin(event);

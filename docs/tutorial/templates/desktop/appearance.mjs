@@ -126,7 +126,7 @@ export function mountAppearance(doc = document) {
     else delete root.dataset.accent;
     if (chrome && chrome !== 'glass') root.dataset.chrome = chrome;
     else delete root.dataset.chrome;
-    const meta = doc.querySelector('meta[name=theme-color]');
+    const meta = /** @type {HTMLMetaElement | null} */ (doc.querySelector('meta[name=theme-color]'));
     if (meta) meta.content = dark ? PALETTE.dark.paper : PALETTE.light.paper;
     if (motion === 'system') delete root.dataset.motion; else root.dataset.motion = motion;
   }

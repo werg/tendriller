@@ -500,10 +500,100 @@ export const sites = [
     'docs/tutorial/templates/desktop/shared-gui.mjs', [
       [":mergedNotice(merged)};", ":'Independent edits merged.'};", 'the notice says both versions are kept'],
     ]],
+  // `cargo add` says exactly what it checked of a crate (pkg-registry.mjs cargoCheckText, shell-window.mjs)
+  ['scripts/test/cargo-add-check.test.mjs', 'cargo add says what it checked: the index checksum it compared, the store entry it linked, or that the index had none',
+    'docs/tutorial/shared/helpers/pkg-registry.mjs', [
+      ["verification: !resolved.cksum ? 'none' : linkedFromStore ? 'store' : 'index',", "verification: linkedFromStore ? 'store' : 'index',", 'an index with no checksum verifies nothing'],
+      ["verification: !resolved.cksum ? 'none' : linkedFromStore ? 'store' : 'index',", "verification: !resolved.cksum ? 'none' : 'index',", 'a store hit is not verified against the index now'],
+      ['`SHA-256 ${sha}, from the local store (checked when first fetched)`', '`SHA-256 ${sha} verified against the index`', 'a store hit says it came from the store'],
+      ["      : 'index has no checksum: not verified';", '      : `SHA-256 ${sha} verified against the index`;', 'a crate with no index checksum says it is not verified'],
+      ["[count('none'), 'not verified: the index has no checksum']", "[0, 'not verified: the index has no checksum']", 'a dependency with no index checksum says it is not verified'],
+    ]],
+  ['scripts/test/cargo-add-check.test.mjs', 'cargo add says what it checked: the index checksum it compared, the store entry it linked, or that the index had none',
+    'docs/tutorial/templates/desktop/shell-window.mjs', [
+      ['lines.push(...cargoAddLines(info));', 'lines.push(`+ ${info.name} (SHA-256 ${info.sha256.slice(0, 12)} verified)`);', 'the terminal prints the line that names the check'],
+    ]],
+  // A recording of another window is held to that window's sealed digests while the window is in the log (sim-tape.mjs recordedMatch)
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/sim-tape.mjs', [
+      ['  const other = windowOf(recording.windowId);', '  const other = null;', "another open window's recording is held to that window's record"],
+      ['other.appName === appId ? other : null;', 'true ? other : null;', "a window of another app is not this recording's match"],
+      ['  return other?.sim && other.id === recording.windowId &&', '  return other && other.id === recording.windowId &&', 'a window with no match has no ledger'],
+      ['other.id === recording.windowId && other.appName', 'other.appName', 'a record under another id is not the recorded window'],
+    ]],
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/recording-ui.mjs', [
+      ['recordedMatch(recording, { current, windowOf, appId: app.id })', 'recordedMatch(recording, { current, appId: app.id })', 'the recording buttons look the match up'],
+    ]],
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/simulation-view.mjs', [
+      ['adopt, windowOf,\n', 'adopt,\n', 'the simulation window passes it to the recording buttons'],
+    ]],
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/shared-gui.mjs', [
+      ['adopt: recording => launch(app, null, null, { recording }),\n            windowOf,\n', 'adopt: recording => launch(app, null, null, { recording }),\n', 'the shared GUI passes it to the simulation window'],
+    ]],
+  ['scripts/test/sim-recording.test.mjs', "a recording of another window is held to that window's sealed digests while the window is in the log, and says so when it is not",
+    'docs/tutorial/templates/desktop/page.mjs', [
+      ['windowOf:id=>snapshot.wm?.list?.find(w=>w.id===id)??null,', '', 'the page names the log window list as the look-up'],
+    ]],
+  // A notebook asks for its trust badges again when what this browser checked changes (notebook-host.mjs trustEpoch, createTrustWatch; demand.mjs onChecked)
+  ['scripts/test/notebook-trust-refresh.test.mjs', 'what this browser checked changing reaches a notebook window as a higher trustEpoch in the status it holds',
+    'docs/tutorial/templates/desktop/notebook-host.mjs', [
+      ['    trustEpoch++;\n    kernelFor.notifyProcessChange();', '    kernelFor.notifyProcessChange();', 'a window is told what this browser checked has changed'],
+      ['return { ...(await kernelStatus(mode, pid, winId)), trustEpoch };', 'return await kernelStatus(mode, pid, winId);', 'a window with no kernel yet is told the epoch too'],
+      ['running: currentRunner(mode, null, winId), trustEpoch,', 'running: currentRunner(mode, null, winId),', 'a window with no kernel yet is told the epoch too'],
+    ]],
+  ['scripts/test/notebook-trust-refresh.test.mjs', 'a Verify or proof check ending, or a folded step this browser ran or checked, tells the notebook; a claimed step does not',
+    'docs/tutorial/templates/desktop/notebook-host.mjs', [
+      ['    trustWatch?.poke();\n', '', 'a step this browser ran again changes the badges that read it'],
+      ['checks?.onChecked?.(() => trustWatch?.checked());', 'checks?.onChecked?.(() => {});', 'a Verify that ends tells the notebook, found or not'],
+    ]],
+  ['scripts/test/notebook-trust-refresh.test.mjs', 'a Verify or proof check ending, or a folded step this browser ran or checked, tells the notebook; a claimed step does not',
+    'docs/tutorial/templates/desktop/page.mjs', [
+      ['      checks: { costs: () => demand.costs(), onChecked: fn => demand.onChecked(fn) },\n', '', 'the page hands the notebook host its checks'],
+    ]],
+  ['scripts/test/notebook-trust-refresh.test.mjs', 'the watch looks once the log has been quiet, only at what a badge reads, and never before it has a baseline',
+    'docs/tutorial/templates/desktop/notebook-host.mjs', [
+      ["const CHECK_COUNTERS = ['executedSteps', 'verifiedSteps',", "const CHECK_COUNTERS = ['executedSteps',", 'verifiedSteps: a badge reads it'],
+      ["'overturnedSteps', 'pendingSteps'];", "'overturnedSteps', 'pendingSteps', 'trustedSteps'];", 'trustedSteps: no badge reads it'],
+      ['if (was !== null && was !== now && !stopped) onChange();', 'if (was !== now && !stopped) onChange();', 'pokes while the log changes are one look, and the first look is a baseline'],
+      ['      onChange();\n      // What the check changed', '      // What the check changed', 'a check that ended tells at once'],
+      ['void read().then(now => { mark = now; }, () => {});', 'void 0;', 'what the check changed is read once, not told again'],
+    ]],
+  ['scripts/test/demand.test.mjs', 'a Verify or proof check ending tells onChecked, found or failed, from a view or without one; the answer is passed on',
+    'docs/tutorial/shared/helpers/demand.mjs', [
+      ['verify: target => afterCheck(() => backend().verify(target)),', 'verify: target => backend().verify(target),', 'a Verify without a view ended'],
+      ['target ? afterCheck(() => backend().verify(target)) : null', 'target ? backend().verify(target) : null', "a view's Verify ended"],
+      ['checkProof: target => afterCheck(() => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true })),',
+        'checkProof: target => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true }),', 'a proof check ended'],
+      ['Promise.resolve(work()).finally(() => {', 'Promise.resolve(work()).then(() => {', "Verify's answer is passed on"],
+    ]],
+  // DESKTOP_A11Y's axe-core run: a window title keeps 4.5:1 on its title bar in every state (an unfocused one was dimmed with
+  // opacity, 3.86:1 in the light theme), and the audit reads the page only once it has stopped moving
+  ['scripts/test/desktop-design.test.mjs', 'a window title keeps 4.5:1 on its title bar in every state: focused or not, in both themes, with and without more contrast',
+    'docs/tutorial/templates/desktop/index.html', [
+      ['.wm-window:not(.focused) .wm-title { color: var(--deck-muted); }', '.wm-window:not(.focused) :is(.wm-title, .wm-titlebar .app-icon) { opacity: .62; }', 'an unfocused title is not dimmed with opacity'],
+      ['.wm-window:not(.focused) .wm-title { color: var(--deck-muted); }', '.wm-window:not(.focused) .wm-title { color: var(--deck-line-strong); }', "an unfocused window's title keeps 4.5:1 on its title bar"],
+      ['background: linear-gradient(var(--deck-surface), var(--deck-surface-2));', 'background: linear-gradient(var(--deck-surface), var(--mint));', "a focused window's title keeps 4.5:1 on its title bar"],
+      ['.welcome-bar .wm-title { flex: 0 1 auto; color: var(--deck-ink); }', '.welcome-bar .wm-title { flex: 0 1 auto; color: var(--deck-subtle); }', 'the Welcome title is the plain ink'],
+    ]],
+  ['scripts/test/desktop-a11y-audit.test.mjs', 'the audit waits for the animations that end, leaves the ones that never end, and paints two frames before it reads',
+    'scripts/test/browser/desktop-a11y-audit.mjs', [
+      ['Number.isFinite(animation.effect?.getComputedTiming().endTime));', 'true);', 'it says what it waited for'],
+      ['requestAnimationFrame(() => requestAnimationFrame(resolve))', 'requestAnimationFrame(resolve)', 'two frames are painted after the last animation'],
+    ]],
+  ['scripts/test/desktop-a11y-audit.test.mjs', 'axe runs only after the page has settled, and a contrast finding says which colours axe read',
+    'scripts/test/browser/desktop-a11y-audit.mjs', [
+      ['const { waited, left } = await settle(target);', 'const { waited, left } = { waited: [], left: 0 };', 'axe runs after the page has settled'],
+      ['${Number(data.contrastRatio).toFixed(2)}:1', '${Number(data.contrastRatio).toFixed(0)}:1', 'the finding is logged with the colours axe read'],
+    ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/templates/verified-poll', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
-  'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs', 'scripts/desktop-e2e-ci.mjs'];
+  'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs', 'scripts/desktop-e2e-ci.mjs',
+  // The design test's contrast helper and the audit it and its test read
+  'docs/tutorial/shared/ui', 'scripts/test/browser/desktop-a11y-audit.mjs'];
 // The committed counts the list above must still satisfy (scripts/lib/mutation-ledger.mjs):
 // node scripts/desktop-mutations.mjs --update-inventory records the list's current counts
 export const inventory = 'scripts/desktop-mutations.inventory.json';

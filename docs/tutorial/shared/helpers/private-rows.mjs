@@ -17,7 +17,11 @@ export async function listPrivateGroups(session) {
   return held.filter(Boolean);
 }
 
-/** Create a private group sealed to `members` (public keys; the author is always included). */
+/**
+ * Create a private group sealed to `members` (public keys; the author is always included).
+ * @param {any} session
+ * @param {{ members?: any[], admins?: any }} [options]
+ */
 export async function createPrivateGroup(session, { members = [], admins } = {}) {
   const created = await session.groups.create({ ...registry, members: [...members], ...(admins ? { admins: [...admins] } : {}) });
   await created.operation.materialized?.();

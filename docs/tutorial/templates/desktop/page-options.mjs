@@ -16,6 +16,9 @@ export function pageOptionsLabel(status) {
   };
 }
 
+/**
+ * @param {{ hostUi?: any, row?: any, button?: any, dot?: any, gear?: any, gearDot?: any, closeSettings?: (...args: any[]) => any }} options
+ */
 export function mountPageOptions({ hostUi, row, button, dot, gear, gearDot, closeSettings = () => {} }) {
   if (!row || !button) return () => {};
   if (!hostUi) { row.hidden = true; return () => {}; }

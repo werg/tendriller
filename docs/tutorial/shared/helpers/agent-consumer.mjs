@@ -105,6 +105,8 @@ async function classifyStaleOwner(owner, env) {
  * Recovers locks left behind by a reboot, crash, or reused PID without touching the checkpoint
  * file (preserving pending/uncertain admissions for explicit reconciliation), while failing closed
  * with AGENT_CONSUMER_LOCKED whenever a live owner or unverifiable lock is present.
+ * @param {any} path
+ * @param {{ scope?: any, onRecoveredStaleLock?: any, _lockEnv?: any }} [options]
  */
 export async function openConsumerCheckpoint(path, { scope, onRecoveredStaleLock, _lockEnv } = {}) {
   if (typeof path !== 'string' || !path || scope === undefined) throw Error('AGENT_CONSUMER_CHECKPOINT_OPTIONS_INVALID');
@@ -274,6 +276,8 @@ function feedBatch(events, at, last, hasMore) {
  * adapter reconciles by stable request references and its own durable records (`commitBatch`
  * must be idempotent for work it already handled). The old cursor is never translated, and
  * `onCursorReset` lets the adapter retain evidence of the reset.
+ * @param {any} session
+ * @param {{ topics?: any, loadCursor?: any, commitBatch?: any, signal?: AbortSignal, onReady?: any, onCursorReset?: any }} options
  */
 export async function consumeNativeEvents(session, {
   topics, loadCursor, commitBatch, signal, onReady, onCursorReset,

@@ -466,6 +466,9 @@ export function mountTunnelPreview(container, session, {
   else renderOffline();
 
   return Object.freeze({
+    /**
+     * @param {{ tunnels?: any, tunnel?: any, targetHandle?: any }} [options]
+     */
     update({ tunnels: nextTunnels, tunnel: nextTunnel, targetHandle: nextHandle } = {}) {
       if (nextHandle !== undefined) targetHandle = nextHandle;
       if (Array.isArray(nextTunnels)) activeTunnels = [...nextTunnels];

@@ -58,6 +58,7 @@ function readPoint(point) {
  *   until      the last sealed tick covered (a segment boundary)
  *   finals     [[tick, digest]] the boundary digests the match sealed (those in (base.tick, until] are kept)
  *   people     the players' names; savedBy, savedAtMs, title
+ * @param {{ app?: any, profile?: any, windowId?: any, base?: any, segments?: any, until?: any, finals?: any[], people?: any[], savedBy?: any, savedAtMs?: any, title?: any }} options
  */
 export function captureRecording({ app, profile, windowId, base, segments, until, finals = [], people = [], savedBy, savedAtMs = Date.now(), title }) {
   const S = profile.segment;
@@ -146,6 +147,8 @@ export function readRecording(value, { profiles }) {
 /**
  * What a recording is called wherever it shows. It always starts with "Recording": a recording is
  * never shown as people playing now.
+ * @param {any} recording
+ * @param {{ locale?: any, timeZone?: any }} [options]
  */
 export function recordingTitle(recording, { locale, timeZone } = {}) {
   const when = new Date(recording.savedAtMs).toLocaleString(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(timeZone ? { timeZone } : {}) });
@@ -261,7 +264,9 @@ export function workerPlayback({ call, spec, bytes, recording, state = null, sea
   const check = createDigestCheck(recording, { sealed });
   const durable = { sealed: recording.until, segments: recording.segments };
   const start = { state: recording.base.point ? state : null, digest: recording.base.digest ?? undefined, tick: recording.base.tick };
-  let tick = null, chain = Promise.resolve(), wanted = null;
+  /** @type {Promise<unknown>} */
+  let chain = Promise.resolve();
+  let tick = null, wanted = null;
   async function to(t) {
     if (tick === null) {
       await call('boot', { spec, seat: -1, bytes, ...start });

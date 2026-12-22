@@ -82,6 +82,9 @@ export function usePortableBuild(plan) {
     pubOk;
 }
 
+/**
+ * @param {{ workspaceRoot?: any, plan?: any, context?: any, commitFiles?: any, signal?: AbortSignal, writeOutput?: boolean, allowEncrypted?: boolean }} options
+ */
 export async function buildPortablePage({ workspaceRoot, plan, context, commitFiles, signal, writeOutput = true, allowEncrypted = false }) {
   const source = await import('@tendriller/core/source');
   const wasm = createWasmPageExecutor(undefined, workspaceRoot);
@@ -175,6 +178,7 @@ export async function packageEncryptedPlanBuild(plan, built, { commitFiles = nul
  * Offline/local Oxc Wasm two-layer encrypted build: compiles with `buildPortablePage` (zero esbuild)
  * and packages into `{ publicFiles, encryptedFiles, externalBlobs, entry, css, encryptedParams, receipt }`
  * via the shared `packageEncryptedPlanBuild` helper.
+ * @param {{ workspaceRoot?: any, plan?: any, context?: any, commitFiles?: any, paranoid?: boolean, sourceDerivation?: any, signal?: AbortSignal }} options
  */
 export async function buildPortableEncryptedPage({ workspaceRoot, plan, context, commitFiles, paranoid = false, sourceDerivation = null, signal }) {
   const portable = await buildPortablePage({ workspaceRoot, plan, context, commitFiles, signal, writeOutput: false, allowEncrypted: true });
@@ -186,6 +190,9 @@ export async function buildPortableEncryptedPage({ workspaceRoot, plan, context,
   return { ...packaged, protocol: portable.protocol, compilerRef: portable.compilerRef, runtimeRoot: portable.runtimeRoot };
 }
 
+/**
+ * @param {{ commitFiles?: any, runtime?: any, context?: any, source?: any, wasm?: any, signal?: AbortSignal, configuration?: any, cache?: any, allowEncrypted?: boolean }} options
+ */
 export async function buildPublicSnapshot({ commitFiles, runtime, context, source, wasm, signal, configuration: prepared, cache, allowEncrypted = false }) {
   source.assertPublicSourceSafe(commitFiles.keys());
   for (const path of ['build.mjs', 'publish.mjs', 'instance.json']) {

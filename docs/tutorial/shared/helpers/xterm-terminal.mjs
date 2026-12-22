@@ -98,6 +98,8 @@ function stripAnsi(text) {
 
 /**
  * Mount a web-only `@xterm/xterm` terminal inside `container`.
+ * @param {any} container
+ * @param {{ mode?: string, rawKeys?: boolean, historyKey?: any, prompt?: (...args: any[]) => any, onSubmit?: any, onRawData?: any, onComplete?: any, onInterrupt?: any, onResize?: any, onOpenPath?: any, onDropFiles?: any, predictMinCol?: number, predictStyled?: boolean, frameLayout?: string, getSharedGrid?: any, getLineTty?: any }} [options]
  */
 export function createXtermTerminal(container, {
   mode = 'shell',
@@ -474,6 +476,9 @@ export function createXtermTerminal(container, {
     if (speak) sayOutput(delta);
   };
 
+  /**
+   * @param {{ command?: any, text?: any, error?: boolean, meta?: string, promptLabel?: any }} [options]
+   */
   const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
     clearRunningLine();
     const wasPrompt = promptActive;

@@ -70,7 +70,8 @@ export interface NativeAttachedSession { readonly signal: AbortSignal; detach():
 export interface NativeOperationScope { readonly scopeOperationId:(localOperationId:string)=>string }
 export function attachNativeSession<Session extends NativeAttachedSession>(options: {
   directory: string; token: string;
-  connect(endpoint: NativeEndpoint, options: { applicationId: string;
+  /** How to reach the owner at `endpoint` (default: the page owner's own connection). */
+  connect?(endpoint: NativeEndpoint, options: { applicationId: string;
     context?: NativeAttachmentPolicy['context']; timeoutMs?: number; signal?: AbortSignal }): Promise<Session>;
   applicationId: string;
   /** Required for a workspace supervisor; omitted for a single-profile supervisor. */

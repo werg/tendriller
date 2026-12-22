@@ -15,7 +15,7 @@ export interface PeerHolds {
 export declare function peerHolds(app: LogApplicationSession): PeerHolds;
 
 /** `peers.connect` / `peers.release` / `peers.ice` / `peers.iceConfiguration` owner extensions. */
-export declare function logPeerExtensions(app: LogApplicationSession, options: { ice: IcePolicy }): {
+export declare function logPeerExtensions(app: LogApplicationSession, options: { ice: IcePolicy; /** The page's tab-side link endpoint, when the tab holds the connections. */ endpoint?: unknown }): {
   methods: Record<string, (...args: never[]) => unknown>;
   access: Record<string, 'read'>;
   subscribe(emit: (notice: { readonly topic: 'peers.ice'; readonly status: IcePolicyStatus }) => void): () => void;

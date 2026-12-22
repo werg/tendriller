@@ -99,12 +99,14 @@ export const HOME_INBOX_PAGE = 'home-inbox';
 const RESERVED_ENTRIES = new Set([HOME_INBOX_ENTRY, HOME_GUARDIAN_ENTRY]);
 /** The inbox key pair a 32-byte inbox seed derives; the caller zeroes `privateKey`. */
 async function inboxKeyPair(seedHex) {
-  const material = await crypto.subtle.importKey('raw', hexToBytes(seedHex), 'HKDF', false, ['deriveBits']);
+  const material = await crypto.subtle.importKey('raw', keyBytes(seedHex), 'HKDF', false, ['deriveBits']);
   const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0),
     info: new TextEncoder().encode('tendriller/home-inbox/v1/ML-KEM-768') }, material, 512));
   try { return await createWrapKeyPair(seed); } finally { seed.fill(0); }
 }
 const HEX64 = /^[0-9a-f]{64}$/u;
+/** `hexToBytes` as the fresh, exactly sized buffer Web Crypto takes. */
+const keyBytes = hex => /** @type {Uint8Array<ArrayBuffer>} */ (hexToBytes(hex));
 const refused = (code, message) => Object.assign(new Error(message), { code });
 
 /** The 32 bytes of a recovery code given as bytes or 64 hex (dashes and spaces ignored); the caller zeroes them. */
@@ -120,10 +122,10 @@ const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fil
 
 async function passkeyCipher(prf, logId, enrollment) {
   if (!HEX64.test(prf ?? '')) throw refused('HOME_RECOVERY_PASSKEY_INVALID', 'The passkey could not unlock its recovery copy.');
-  const raw = hexToBytes(prf);
+  const raw = keyBytes(prf);
   try {
     const material = await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey']);
-    return await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: hexToBytes(logId),
+    return await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: keyBytes(logId),
       info: new TextEncoder().encode('home-passkey-recovery/' + enrollment) }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   } finally { raw.fill(0); }
 }
@@ -186,7 +188,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     const { sealed } = await backup({ action: 'open-passkey', enrollment });
     if (!/^[0-9a-f]{120}$/u.test(sealed ?? '')) throw refused('HOME_RECOVERY_COPY_INVALID', 'The passkey recovery copy is invalid.');
     const key = await passkeyCipher(prf, app.logId, enrollment);
-    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: hexToBytes(sealed.slice(0, 24)) }, key, hexToBytes(sealed.slice(24))));
+    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: keyBytes(sealed.slice(0, 24)) }, key, keyBytes(sealed.slice(24))));
   }
   /** Open Home on this device with a recovery code: take the keys sealed to its keyring. */
   async function open(seed) {
@@ -321,7 +323,11 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     'homePages.decline': (pageId, publicKey) => actOn(pageId, ({ page }) => page.declineJoin(publicKey)).then(() => true),
     /** Remove a device (or decline its request); the page's keys rotate. */
     'homePages.remove': (pageId, publicKey) => actOn(pageId, ({ adm }) => adm['admission.remove'](publicKey)).then(r => (r?.proposed ? { proposed: r.proposed } : true)),
-    /** An invite on the page's log that carries its keys (email-bound when an address is given). */
+    /**
+     * An invite on the page's log that carries its keys (email-bound when an address is given).
+     * @param {any} pageId
+     * @param {{ role?: string, email?: any, expiresInMs?: any }} [options]
+     */
     'homePages.invite': (pageId, { role = 'writer', email = null, expiresInMs } = {}) => actOn(pageId, async ({ adm }) => {
       const invite = await adm['admission.invite']({ role, ...(expiresInMs ? { expiresInMs } : {}), binding: email ? { kind: 'email', email } : { kind: 'open' } });
       return { inviteId: invite.inviteId, role: invite.role, expiresAtMs: invite.expiresAtMs, fragment: invite.fragment, carriesKeys: invite.carriesKeys, binding: invite.binding, ...(invite.link ? { link: invite.link } : {}) };
@@ -332,6 +338,9 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     /**
      * Let Home's list give roles on the page (up to `maxRole`, administrator by default), or stop:
      * the page then keeps only the access its own log grants.
+     * @param {any} pageId
+     * @param {any} on
+     * @param {{ maxRole?: any }} [options]
      */
     'homePages.follow': (pageId, on, { maxRole } = {}) => actOn(pageId, async ({ page }) => {
       if (on !== true) return stopFollowingHome(page);
@@ -430,7 +439,11 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         return setCentralAccess(app, central, on === true);
       },
       'homeRecovery.methods': () => backup(),
-      /** Turn on (or replace) recovery with a new code, and keep it with the account or a passkey too. */
+      /**
+       * Turn on (or replace) recovery with a new code, and keep it with the account or a passkey too.
+       * @param {any} seed
+       * @param {{ hosted?: boolean, passkey?: any, expectedEnrollment?: any }} [options]
+       */
       'homeRecovery.enable': async (seed, { hosted = false, passkey = null, expectedEnrollment } = {}) => {
         manager();
         return withCode(seed, async (bytes, keyring) => {
