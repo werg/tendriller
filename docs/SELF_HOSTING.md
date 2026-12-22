@@ -30,7 +30,7 @@ tendril host run
 caddy run --config ~/.local/share/tendriller/host/Caddyfile
 ```
 
-The service listens only on `127.0.0.1`. [Caddy](https://caddyserver.com) gets the certificates, one for each page when it is first visited. To start at boot, use [`deploy/tendriller-host.service`](../deploy/tendriller-host.service) for the host and Caddy's own service for Caddy.
+The service listens only on `127.0.0.1`. [Caddy](https://caddyserver.com) gets the certificates, one for each page when it is first visited. To start at boot, use [`deploy/tendriller-host.service`](https://github.com/werg/tendriller/blob/main/deploy/tendriller-host.service) for the host and Caddy's own service for Caddy.
 
 If you use another proxy, it must set `CF-Connecting-IP` to the address the visitor connected from and replace any value the visitor sent: rate limits trust that header. It must also pass WebSockets through and keep the `Host` header.
 
