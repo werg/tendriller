@@ -846,12 +846,13 @@ async function startOwnedWait(env: Env, req: Request, principal: McpPrincipal, p
 
 /** The page a wait task follows, for a grant that may still follow it; or why it may not. */
 async function waitTaskPage(env: Env, principal: McpPrincipal, task: WaitTask): Promise<{ applicationId: string; state: string } | { code: string; message: string }> {
+  // A token may be narrowed after the wait began: following it needs what starting it needs
+  if (!principal.scopes.includes('applications:read')) return { code: 'insufficient_scope', message: 'This connection can no longer read pages.' };
   if (task.owned) {
     if (!principal.scopes.includes(OWNED_WAIT_SCOPE)) return { code: 'insufficient_scope', message: 'This connection can no longer list pages.' };
     const page = await ownedPage(env, principal.account, principal.grant, task.pageId);
     return page ? { applicationId: '', state: page.state } : { code: 'page_not_owned', message: 'The linked account no longer owns this page, so the wait ended.' };
   }
-  if (!principal.scopes.includes('applications:read')) return { code: 'insufficient_scope', message: 'This connection can no longer read pages.' };
   const row = await env.ACCOUNTS.prepare(`SELECT c.application_id, t.state FROM mcp_connections c JOIN tendrils t ON t.id=c.page_id
     WHERE c.page_id=? AND c.grant_id=? AND c.account_id=? AND t.owner_account=c.account_id`)
     .bind(task.pageId, principal.grant, principal.account).first<{ application_id: string; state: string }>();

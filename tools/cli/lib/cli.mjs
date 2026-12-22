@@ -25,7 +25,7 @@ import { sessionCommand } from './companion.mjs';
 import { hubCommand } from './hub.mjs';
 import { tunnelCommand } from './tunnel.mjs';
 import { actionCommand, homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
-import { attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './page-publish.mjs';
+import { alreadyInitialized, attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './page-publish.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
 import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
@@ -1372,9 +1372,9 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         ...(publicAccess ? { access: effectiveAccess } : {}),
         ...(bareUrl ? { bare_url: bareUrl } : {}),
         listening,
-        next: publicAccess
+        next: (listening.next ? `${listening.next} Then ` : '') + (publicAccess
           ? `tendril page publish ${slug}. ${publicUrlGuidance({ access: effectiveAccess, bareUrl, hasOpenUrl: Boolean(page?.open_url) })} ${runNote}`
-          : `tendril page publish ${slug}, then give the owner open_url (owner-only first-open link; it lands on keyed page_url). ${runNote}`,
+          : `tendril page publish ${slug}, then give the owner open_url (owner-only first-open link; it lands on keyed page_url). ${runNote}`),
       };
     }
     if (action === 'build' && args.length === 2) {
@@ -1418,8 +1418,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           throw invalid('Use page publish --init for the configured main publication, or run page init and page publish separately to override the build or branch.');
         const listener = pageListening(workspace, { flags, signal }), created = await workspace.page(slug);
         listening = await listener.begin(created);
-        ({ published: result } = await initializeAndPublishWorkspacePage(workspace, slug, { genesis: genesisFlags(flags), signal }));
-        listening = await listener.confirm(created, listening);
+        const heard = async () => { listening = await listener.confirm(created, listening); };
+        ({ published: result } = await initializeAndPublishWorkspacePage(workspace, slug, { genesis: genesisFlags(flags), signal,
+          confirm: listening.state === 'open' && !flags['browser-first'] ? heard : null }));
+        if (listening.state === 'open' && !listening.confirmed) await heard();
       } else if (flags.bootstrap) {
         if (flags['all-branches'] || explicitBranch || pubMode || pubGroup)
           throw invalid('Use page publish --bootstrap alone to publish the initial owner-setup UI before the page log exists.');
@@ -2037,21 +2039,6 @@ function genesisFlags(flags) {
     out.finality = flags.finality;
   }
   return out;
-}
-
-/**
- * `page init` again on a page the agent program already holds open (page creation starts it): there
- * is nothing left to initialize, and the page's store belongs to that program. Settings named on
- * this call are changed through it instead.
- */
-async function alreadyInitialized(workspace, slug, genesis, error) {
-  if (error?.code !== 'BYTES_STORE_IN_USE') throw error;
-  const marker = await (await workspace.pageContext(slug)).readPrivate('initialized.json', true).catch(() => null);
-  if (!marker) throw error;
-  if (Object.keys(genesis).length) {
-    throw Object.assign(Error(`pages/${slug} is initialized and open in tendril agent run, so nothing was changed. Change its settings there: tendril page access ${slug} <level>, tendril page paranoid ${slug} on|off, tendril page owner-grant ${slug} <role>.`), { code: 'page_already_initialized' });
-  }
-  return { creator: marker.creator, initialized: true, resumed: true };
 }
 
 async function pageFromTemplate(workspace, slug, flags, signal) {

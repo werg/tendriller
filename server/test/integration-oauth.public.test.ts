@@ -1249,6 +1249,20 @@ it('a linked connection waits on any page the account owns, with no per-page con
   expect((await w.get(next, token)).result).toMatchObject({ status: 'failed', error: { data: { code: 'page_not_owned' } } });
 });
 
+it('a token narrowed after a wait began no longer follows it', async t => {
+  const w = await waitFixture(t), linked = await tokens(w.f);
+  const made = await w.rpc('tools/call', { name: 'wait_for_messages', arguments: { page: w.f.page.id } }, { token: linked.access_token });
+  const taskId = made.result.taskId as string;
+  let refresh = linked.refresh_token;
+  for (const scope of ['tendrils:list', 'tendrils:list']) {
+    const answer = await serviceForm('/oauth/token', { grant_type: 'refresh_token', refresh_token: refresh, client_id: 'chatgpt', resource: RESOURCE, scope }, w.f.settings);
+    expect(answer.status, await answer.clone().text()).toBe(200);
+    const narrow = await answer.json() as { access_token: string; refresh_token: string };
+    refresh = narrow.refresh_token;
+    expect((await w.get(taskId, narrow.access_token)).result).toMatchObject({ status: 'failed', error: { data: { code: 'insufficient_scope' } } });
+  }
+});
+
 it('a wait on an owned page needs the scope that lists pages, and a cancel holds', async t => {
   const w = await waitFixture(t), page = w.f.page.id;
   const reader = await tokens(w.f, 'applications:read');
