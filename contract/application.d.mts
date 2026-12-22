@@ -46,22 +46,10 @@ export interface ApplicationOperations {
   retry(operationId: string): Promise<ApplicationOperation>;
   subscribe(options: { readonly operationId: string; readonly signal?: AbortSignal }): AsyncIterable<ApplicationOperationInspection>;
 }
-export interface ApplicationEvent {
-  readonly id: string;
-  readonly opId: string;
-  readonly operationId: string;
-  readonly author: string;
-  readonly authorTimestampMs: string;
-  readonly topic: string;
-  readonly payload: unknown;
-}
-/** A page of a retained feed (`tendriller/retained-feed`); cursors are bound to the feed's order. */
-export interface ApplicationEventBatch { readonly revision: ApplicationRevisionState; readonly events: readonly ApplicationEvent[]; readonly cursor: string; readonly hasMore: boolean }
-export interface ApplicationEventReadOptions { readonly cursor?: string; readonly topics?: readonly string[]; readonly limit?: number; readonly signal?: AbortSignal }
 export interface ApplicationEvents {
   publish(topic: string, payload: unknown, options?: ApplicationSubmitOptions): Promise<ApplicationOperation>;
-  /** Absent on a page log: a topic keeps its events in a retained feed, read with its `feed` query. */
-  read?(options?: ApplicationEventReadOptions): Promise<ApplicationEventBatch>;
+  // A topic keeps its events in a retained feed, read with its `feed` query (`tendriller/retained-feed`): an
+  // event page of the backend itself is not part of what the page runtime asks of it.
 }
 export type ApplicationView = 'local' | 'final';
 /** One coherent read of the page log at a revision. */
@@ -84,12 +72,13 @@ export interface ApplicationStatus {
   readonly canAuthor: boolean;
   readonly phase: 'ready' | 'awaiting-keys' | 'closed';
   readonly database: 'idle' | 'opening' | 'ready' | 'failed' | 'closed';
-  /** Devices this session is linked to directly (peer mesh), one per device; the log service is not counted. */
-  readonly connectedPeers: number;
+  /** Devices this session is linked to directly (peer mesh), one per device; the log service is not counted. A backend that does not mesh (Chronolog's own status) leaves it out. */
+  readonly connectedPeers?: number;
   /** Whether the session reaches the page's log service. */
   readonly online?: boolean;
   readonly pendingOperations: number;
-  readonly materializationError: string | null;
+  /** The reason local materialization failed (`database` is then `failed`); a backend that never reports one leaves it out. */
+  readonly materializationError?: string | null;
 }
 export interface ApplicationTopicUpdate {
   readonly topic: string;

@@ -232,6 +232,8 @@ function buildCasRefWriteFileUpdate(vfsTopic, item, entry = null) {
  *   like `zod`), overwriting existing directories safely without `prollyRange` fuel exhaustion,
  *   and individual large files (`>= minCasSingleFileBytes`, even guarded with `expectedVersion` /
  *   `expectedPageRoot`).
+ * @param {any} entries
+ * @param {{ putBlob?: any, vfsTopic?: string, existingDirs?: any, checkDirExists?: any, maxTreeFiles?: any, maxUpdatesPerFact?: any, maxContentIds?: any, maxFactBytes?: number, minCasSingleFileBytes?: any, concurrency?: number, signal?: AbortSignal }} [options]
  */
 export async function buildVfsCasWriteFacts(entries, {
   putBlob,

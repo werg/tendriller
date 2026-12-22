@@ -25,6 +25,7 @@ import {
   promotePreviewBranch,
   readUpgradeWatchdog,
   rollbackToRelease,
+  verifyPinnedUpstream,
 } from '../../session/upstream.mjs';
 import { officialTemplateCreateArgs, buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
 import { publicationFileHash } from '../../session/publication.mjs';
@@ -467,6 +468,28 @@ test('Item 6: the upstream watcher wakes on explicit hints and subscribes to no 
   }
   assert.ok(requests > 0, 'a Tendril page upstream is read from its page log');
   assert.equal(subscribed, false, 'no host-pushed upstream_hint stream exists to subscribe to');
+});
+
+// `checkNow()` resolves to nothing (the outcome is the watcher's `snapshot()`), so the banner's
+// manual-pin flow, which read the inspection off its result, always failed with "did not verify".
+test('a manifest digest the person pinned verifies an upstream for fast-forward, and a wrong one is refused with why', async () => {
+  const htmlBytes = enc('<!doctype html><p>v2</p>');
+  const htmlHash = await publicationFileHash(htmlBytes);
+  const manifest = JSON.stringify({
+    format: 'tendriller-home-bundle/v1', version: '0.3.0-rc.18', sourceCommit: '1'.repeat(40), bundleHash: '2'.repeat(64), entry: 'index.html',
+    files: [{ path: 'index.html', type: 'text/html; charset=utf-8', size: htmlBytes.byteLength, sha256: htmlHash }], definition: 'definition.json',
+  });
+  const fetcher = async url => String(url).endsWith('manifest.json') ? new Response(manifest, { headers: { 'Content-Type': 'application/json' } }) : new Response('Not found', { status: 404 });
+  const manifestHash = await publicationFileHash(enc(manifest));
+  const upstream = { name: 'official-home', kind: 'home-bundle', url: 'https://tendriller.dev/_tendril/home-bundle/manifest.json', bundleHash: '0'.repeat(64) };
+  const configuration = { applicationId: 'd'.repeat(64), serviceOrigin: 'https://tendriller.dev', params: { title: 'My Home', scope: 'account', upstream } };
+  const options = { upstream, configuration, serviceOrigin: 'https://tendriller.dev', fetcher };
+
+  const verified = await verifyPinnedUpstream(null, { ...options, pin: manifestHash });
+  assert.equal(verified.status, 'fast-forward');
+  assert.equal(verified.fastForwardEligible, true);
+
+  await assert.rejects(verifyPinnedUpstream(null, { ...options, pin: 'f'.repeat(64) }), /does not match the independently pinned artifact hash/u, 'a digest that is not the manifest\'s does not verify, and says why');
 });
 
 test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', () => {

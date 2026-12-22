@@ -58,7 +58,9 @@ export declare function parentFollower(app: LogApplicationSession, options: {
   readonly store: unknown;
   readonly fetch?: typeof fetch;
 }): ParentFollower;
-export declare function forkExtensions(app: LogApplicationSession, options?: { readonly configuration?: unknown; readonly store?: unknown; readonly fetch?: typeof fetch }): {
+export declare function forkExtensions(app: LogApplicationSession, options?: { readonly configuration?: unknown; readonly store?: unknown; readonly fetch?: typeof fetch;
+  /** Exports the private topics a copy carries (`fork.prepare`); without it a copy takes none. */
+  readonly exportPrivateTopics?: unknown }): {
   readonly methods: Record<string, (...args: any[]) => unknown>;
   readonly access: Record<string, 'read' | 'write' | 'admin'>;
   /** Set on a copy that follows its parent (`forkHandoff.mode` 'open'), given the device's store. */
