@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pinMatcher, pinnedTasks } from '../../docs/tutorial/templates/desktop/task-stacks.mjs';
 import { createLaunchQueue } from '../../docs/tutorial/templates/desktop/launch-queue.mjs';
-import { mountPageOptions, pageOptionsLabel } from '../../docs/tutorial/templates/desktop/page-options.mjs';
+import { hostDock, mountPageOptions, pageOptionsLabel } from '../../docs/tutorial/templates/desktop/page-options.mjs';
 import { asksName, keepChoice } from '../../docs/tutorial/templates/desktop/name-prompt.mjs';
 import { mountOsUpdate, OS_UPDATE_COMMAND } from '../../docs/tutorial/templates/desktop/os-update.mjs';
 import { miniDocument, withDocument } from './helpers/mini-dom.mjs';
@@ -130,6 +130,18 @@ test('Page options lives in Settings: the row opens it and the gear carries its 
   mountPageOptions({ hostUi: null, row: fake(bare), button: fake(fakeElement('button')) });
   assert.equal(bare.hidden, true);
   assert.deepEqual(pageOptionsLabel({ attention: true, reason: null, tone: 'danger' }), { gear: 'Settings, needs attention', row: 'Page options: Needs attention' });
+});
+
+test('signed in, Tendriller\'s own dock has Chat and Page options; signed out, Settings has them', () => {
+  const layers = [], chat = [], root = { on: false, toggleAttribute(_name, on) { this.on = on; } }, row = fakeElement(), gearDot = fakeElement('span');
+  const hostUi = { status: () => ({ attention: true, tone: 'update', reason: 'New version available' }), onStatus: () => () => {}, openPageOptions() {},
+    configure(layer) { layers.push(layer); return () => { layers.splice(layers.indexOf(layer), 1); }; } };
+  const show = hostDock({ hostUi, chat: { configure: patch => chat.push(patch.hidden) }, root, options: { row, button: fakeElement('button'), gearDot } });
+  const seen = () => ({ options: layers.map(layer => layer.pageOptions), hidden: chat.at(-1), row: !row.hidden, gearDot: !gearDot.hidden, dock: root.on });
+  const signedOut = { options: ['page'], hidden: true, row: true, gearDot: true, dock: false };
+  show(false); assert.deepEqual(seen(), signedOut);
+  show(true); assert.deepEqual(seen(), { options: ['floating'], hidden: false, row: false, gearDot: false, dock: true });
+  show(false); assert.deepEqual(seen(), signedOut);
 });
 
 test('the name hint asks only a signed-in member who has not answered, and keeping keeps the shown name', () => {

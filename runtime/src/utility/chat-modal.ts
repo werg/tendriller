@@ -7,7 +7,7 @@ import type {
   RuntimeChatStream,
 } from "../../../contract/index.mjs";
 import { createChatFeed } from "../../../session/chat-feed.mjs";
-import { chatView } from "../chat";
+import { chatView, mentionName } from "../chat";
 import { admissionMember, openToRead } from "../transport";
 import { relayedAnswer, directedRequest, RELAY_LABELS } from "../../../session/chat-relay.mjs";
 import type { ChatFeed, ChatFeedSnapshot, ChatReadiness } from "../../../session/chat-feed.mjs";
@@ -388,6 +388,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       return `anon-${selfKey.slice(0, 4)}`;
     }
     return localUserHandle;
+  };
+
+  /** What other people's pages may call this reader: the page's name for them, their admitted name, or their key's. */
+  const selfNames = (): string[] => {
+    const key = currentSelfKey();
+    if (!key) return [];
+    const member = admissionMember(api.transport, key) as { displayName?: unknown } | null;
+    return [resolveAuthorLabel(key, true), resolveAuthorLabel(key, false), cleanAuthorLabel(member?.displayName), `anon-${key.slice(0, 4)}`]
+      .filter(name => name !== null);
   };
 
   const currentTarget = () => chatSnap()?.targetId ?? localTarget;
@@ -1484,7 +1493,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       sessionSeeded = true;
       sessionMessages = msgs;
       sessionActivity = acts;
-      view?.setMessages(msgs);
+      view?.setMessages(msgs, selfNames());
       view?.setActivity(acts);
       // Reconcile a send retained from before a reload or a closed endpoint.
       const retained = feedFor().pending;
@@ -1919,9 +1928,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       out.push({ handle: selfHandle, kind: "person", badge: "You", meta: "Person" });
     }
     if (group) for (const msg of chatSnap()?.messages ?? []) {
-      const handle = msg.senderHandle;
-      if (!handle || !/^[a-z][a-z0-9_-]{1,31}$/i.test(handle) || seen.has(handle.toLowerCase())) continue;
-      seen.add(handle.toLowerCase());
+      const handle = mentionName(msg.role === "user" ? messageHandle(msg) : msg.senderHandle ?? "");
+      if (!handle || seen.has(handle)) continue;
+      seen.add(handle);
       out.push({ handle, kind: msg.role === "agent" ? "agent" : "person" });
     }
     if (out.length > 1) {
@@ -1958,7 +1967,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const updateMentionMenu = () => {
     const caret = textarea.selectionStart ?? textarea.value.length;
     const before = textarea.value.slice(0, caret);
-    const match = /(?:^|\s)@([a-z0-9_-]*)$/i.exec(before);
+    const match = /(?:^|\s)@([\p{L}\p{M}\p{N}_-]*)$/u.exec(before);
     if (!match) { closeMentionMenu(); return; }
     const query = (match[1] ?? "").toLowerCase();
     const leading = before.slice(0, caret - (match[1]?.length ?? 0) - 1).trim() === "";
@@ -2178,13 +2187,13 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         open.addEventListener("click", () => selectThread(root, msg.id));
         actions.append(open);
       }
-      if (!msg.isSelf && msg.role === "user" && roomAuthor(msg).startsWith("@")) {
+      if (!msg.isSelf && msg.role === "user" && mentionName(messageHandle(msg))) {
         const ping = btn("Ping", "room-text-button");
         ping.disabled = Boolean(disabled);
         ping.setAttribute("aria-label", "Ping " + roomAuthor(msg));
         ping.addEventListener("click", () => {
           conversation = null;
-          textarea.value = roomAuthor(msg) + " " + textarea.value;
+          textarea.value = `@${mentionName(messageHandle(msg))} ${textarea.value}`;
           textarea.dispatchEvent(new Event("input", { bubbles: true }));
           textarea.focus();
         });

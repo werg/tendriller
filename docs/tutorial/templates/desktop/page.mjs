@@ -53,7 +53,7 @@ import { arrivalNotice, arrivalPlace, windowInUse } from './stage-arrivals.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, mountOsUpdate } from './os-update.mjs';
 import { mountNameHome } from './name-prompt.mjs';
-import { mountPageOptions } from './page-options.mjs';
+import { hostDock } from './page-options.mjs';
 import { createLaunchQueue } from './launch-queue.mjs';
 import { hasAccount, mayAuthor, showSignIn } from './visitor-access.mjs';
 import { desktopBuildClaims } from './build-note.mjs';
@@ -292,14 +292,15 @@ const bytesToBase64 = (/** @type {Uint8Array} */ bytes) => {
 
 // Tokens and accent for the kit parts inside the desktop; the desktop keeps its own chrome.
 adoptTokens(document, { page: false });
-// The runtime's own chrome gets one home each in the status bar: Page options in Settings (with its
-// attention dot on the gear) and the name question in the session popover (name-prompt.mjs).
+// The name question lives in the session popover (name-prompt.mjs). Tendriller's own dock appears
+// once the page knows its visitor is signed in (page-options.mjs, `renderStatus`).
 /** What the host puts on the page. */
 const host = /** @type {{ tendril?: Window['tendril'], __TENDRIL__?: { id?: string, application?: { id?: string } } }} */ (/** @type {unknown} */ (globalThis));
-host.tendril?.hostUi?.configure({ pageOptions: 'page', nameNotice: 'page' });
-mountPageOptions({ hostUi: host.tendril?.hostUi, row: $('page-options-row'), button: $('settings-page-options'),
-  dot: $('page-options-dot'), gear: $('sb-settings'), gearDot: $('sb-settings-dot'),
-  closeSettings: () => { try { $('settings-pop').hidePopover(); } catch { /* Not open */ } } });
+host.tendril?.hostUi?.configure({ nameNotice: 'page' });
+const showHostDock = hostDock({ hostUi: host.tendril?.hostUi, chat: host.tendril?.chat, root: document.documentElement,
+  options: { row: $('page-options-row'), button: $('settings-page-options'), dot: $('page-options-dot'), gear: $('sb-settings'), gearDot: $('sb-settings-dot'),
+    closeSettings: () => { try { $('settings-pop').hidePopover(); } catch { /* Not open */ } } } });
+showHostDock(false);
 const appearance = mountAppearance();
 mountDesktopShell();
 // A first visitor chooses a scene in Welcome. Don't start a second scene
@@ -2240,7 +2241,6 @@ const boot = async () => {
     const sandboxPill = $('sandbox-pill');
     if (sandboxPill) sandboxPill.hidden = canWrite();
     // The scope first: the status below reads it (a stale 'private' hid Sign in on a Shared VM)
-    const prevScope = vmScope;
     vmScope = !canWrite()
       ? 'private'
       : isTransitoryRoom()
@@ -2251,7 +2251,8 @@ const boot = async () => {
           ? 'private'
           : 'shared';
     syncScopeButtons();
-    if (vmScope !== prevScope) syncRoomChat();
+    showHostDock(signed);
+    syncRoomChat();
     // A visitor who has not signed in always has a Sign in link: it is the one way in once the
     // status bar keeps no scope switch. Who you are shows in the session popover; the status bar
     // keeps no other standing text.
@@ -2996,6 +2997,7 @@ const boot = async () => {
     ({ createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup } = runtime);
     await untilLocalOpen();
     configuration = openedConfiguration;
+    if (configuration.params?.demoMode === true) for (const link of document.querySelectorAll('[data-demo-only]')) link.hidden = false;
     const key = /\/s\/([a-z0-9]+)\//.exec(location.pathname)?.[1] ?? null;
     signInUrl = configuration.serviceOrigin && configuration.pageId
       ? new URL(`/auth/page?tendril=${encodeURIComponent(configuration.pageId)}${key ? `&key=${key}&host=${encodeURIComponent(location.hostname)}` : '&bare=1'}`, configuration.serviceOrigin).href : null;
@@ -3232,10 +3234,7 @@ const boot = async () => {
     const chat = window.tendril?.chat ?? null;
     roomAgent = roomAgents({ configuration, onChange(relays) { chat?.configure({ relays: /** @type {ChatRelays} */ (relays) }); } });
     let cloudChecked = false;
-    // The taskbar's Chat (and the session popover's Open chat) is the one way in: the runtime floats
-    // no chat button of its own over the Desktop (`hidden` hides only that trigger; open() still works)
     chat?.configure({
-      hidden: true,
       title: 'Chat',
       relays: /** @type {ChatRelays} a relay this tab asks */ (roomAgent.relays()),
       saveFile: reviewedSharedFile({session, submit: submitShared, canWrite}),
@@ -3253,11 +3252,12 @@ const boot = async () => {
       || (window.tendril?.agents?.snapshot?.()?.agents?.length ?? 0) > 0
       || Boolean(roomAgent?.relays?.()?.cloud);
     syncRoomChat = () => {
-      if (!sharedScope()) {
+      // Someone signed in talks on the page itself too, outside a Shared VM
+      if (!sharedScope() && !accountHolder()) {
         if (roomNotice !== 'private') {
           roomNotice = 'private';
           chat?.close?.();
-          chat?.configure({ hidden: true, notice: { message: 'Chat is available inside Shared VMs.', disableComposer: true } });
+          chat?.configure({ notice: { message: 'Chat is available inside Shared VMs.', disableComposer: true } });
         }
         return;
       }
@@ -3265,7 +3265,7 @@ const boot = async () => {
         ? 'loading'
         : !(member || accountHolder() || anonymousWrite)
           ? 'signin'
-          : hasAnsweringAgent()
+          : hasAnsweringAgent() || !sharedScope()
             ? 'open'
             : 'no-agent';
       if (next === roomNotice) return;
@@ -3288,7 +3288,7 @@ const boot = async () => {
     let customPageTitle = document.title;
     const showRoomPings = (/** @type {{ pingIds?: readonly unknown[] | null, unreadCount?: number | null }} */ { pingIds, unreadCount }) => {
       const count = sharedScope() ? (pingIds?.length ?? 0) : 0;
-      // The taskbar's Chat is the one way in, so it carries what the floating button did: pings, else unread
+      // The taskbar's Chat carries what the dock's button does: pings, else unread
       const unread = sharedScope() ? Math.max(0, unreadCount ?? 0) : 0;
       const pin = $('tb-chat-tag');
       if (pin) {
