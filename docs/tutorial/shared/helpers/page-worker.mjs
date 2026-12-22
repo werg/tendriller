@@ -38,7 +38,8 @@ import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, 
 // send), then one `wasm` message per URL with its module (null when the document failed).
 const PRESTART_NAME = 'tendriller-prestart', PRESTART_PROTOCOL = 'tendriller/prestart';
 /** How often an open copy that follows its parent takes the parent's later commands. */
-const FOLLOW_INTERVAL_MS = 60_000;
+/** How long after a round that brought something a copy asks its parent again. Rounds that bring nothing double it, up to ten minutes; a tab that comes back asks at once (`onWake`). */
+const FOLLOW_INTERVAL_MS = 60_000, FOLLOW_IDLE_MS = 10 * 60_000;
 const documentWasm = (() => {
   if (self.name !== PRESTART_NAME) return null;
   const modules = new Map();
@@ -384,10 +385,16 @@ export function servePageWorker({
             // Which heavy builtin a fold waits on, for the tab's loading line
             const loading = builtinExtensions(opened.app);
             if (forks.follower && opened.app.can('admin')) {
-              const follow = () => void forks.follower.follow().catch(error => mark('worker:follow-failed', { error: error?.code ?? 'follow_failed' }));
-              follow();
-              const timer = setInterval(follow, FOLLOW_INTERVAL_MS);
-              stopFollowing = () => clearInterval(timer);
+              /** @type {ReturnType<typeof setTimeout> | undefined} */
+              let timer;
+              let wait = FOLLOW_INTERVAL_MS, stopped = false;
+              const follow = async () => {
+                const round = await forks.follower.follow().catch(error => { mark('worker:follow-failed', { error: error?.code ?? 'follow_failed' }); return null; });
+                wait = round?.imported ? FOLLOW_INTERVAL_MS : Math.min(wait * 2, FOLLOW_IDLE_MS);
+                if (!stopped) timer = setTimeout(follow, wait);
+              };
+              void follow();
+              stopFollowing = () => { stopped = true; clearTimeout(timer); };
             }
             // Links the tab holds beside the mesh's own (a call's participants), and the ICE policy
             const rtc = logPeerExtensions(opened.app, { ice: opened.ice, endpoint: configuration.rtc === false ? null : rtcEndpoint });
