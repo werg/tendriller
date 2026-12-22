@@ -156,7 +156,7 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
       '--config', '/mnt/config.json', '--importmap', '/mnt/importmap.json'];
     const run = await branch.submit({ updates: [{ topic: 'os/build', command: 'run', input: { command: { argv } } }] });
     const state = run.states?.['os/build'];
-    const result = state?.results?.at(-1)?.result;
+    const result = run.outcomes?.[0]?.result?.result;
     if (!run.accepted || result?.exitCode !== 0) throw error(result?.stderr || run.outcomes[0]?.reason || 'Compiler refused the page.');
     const report = JSON.parse(result.stdout);
     if (report.ok !== true || report.protocol !== WASM_PAGE_PROTOCOL) throw error('Unexpected compiler report.');
