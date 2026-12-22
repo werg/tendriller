@@ -652,8 +652,12 @@ export function mountLocalApp(body, win, focus) {
     settling: () => busy || playing || !!candidate,
     validateCheckpoint,
     async mergeRecovery(recovered) {
-      if (staged || !saves.mergeRecovered || !ready || !current || disposed || busy || playing || candidate || selected !== branch.entries.length - 1)
-        throw Error('Wait for the latest shared checkpoint to open before merging.');
+      if (staged || !saves.mergeRecovered) throw Error('This window cannot take a recovered copy.');
+      const settled = () => ready && current && !busy && !playing && !candidate;
+      // The shared app may still be opening behind the recovered copy
+      for (let tries = 80; tries && !disposed && !settled(); tries--) await new Promise(resolve => setTimeout(resolve, 250));
+      if (disposed || !settled()) throw Error('The shared app is still opening. Try merging again in a moment.');
+      if (selected !== branch.entries.length - 1) throw Error('Go to the latest step of the shared window before merging.');
       const active = interacted || document.activeElement === current.frame;
       const epoch = version;
       busy = true;

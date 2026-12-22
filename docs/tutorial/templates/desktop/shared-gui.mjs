@@ -689,8 +689,9 @@ export function sharedGui({
         });
     }
     sync();
-    function reconcile(recovered) {
-      if (!controller?.mergeRecovery || !app || closed) throw Error('Open the original shared app before merging.');
+    async function reconcile(recovered) {
+      for (let tries = 80; tries && !closed && !(controller && app); tries--) await new Promise(resolve => setTimeout(resolve, 250));
+      if (!controller?.mergeRecovery || !app || closed) throw Error('The original shared app did not open. The recovered copy is still available in Apps.');
       return controller.mergeRecovery(recovered);
     }
     reconcilers.set(win.id,reconcile);

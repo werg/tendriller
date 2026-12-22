@@ -3097,7 +3097,12 @@ const boot = async () => {
           }
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))
             localFocusedId = restoreFocus;
-          localApps.setMergeRecovery(record => gui.reconcileRecovery(record));
+          localApps.setMergeRecovery(record => {
+            // A window shown as a picture opens its app first, as Open does
+            const id = record.recovery?.window, controller = mounted.get(id)?.controller;
+            if (controller?.live === false) { openedHere.add(id); controller.start(); }
+            return gui.reconcileRecovery(record);
+          });
           $('open-room-chat').disabled = !window.tendril?.chat;
           document.removeEventListener('click', queueLaunch, true);
           performance.mark('desktop.session-ready');
