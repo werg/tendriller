@@ -55,6 +55,22 @@ it.each([APEX, SERVICE])('a granted agent opens, writes and follows the page log
   expect(new Set(net.asked)).toEqual(new Set([new URL(origin).hostname]));
 });
 
+it('tells a granted agent what a private page stores, as its keyed page address does, and nobody without the grant', async () => {
+  const h = await create(), asked = encodeLogWire(['c'.repeat(64)]) as BodyInit;
+  const ask = (url: string, headers: HeadersInit = {}) => raw(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: asked });
+  const keyed = await ask(`${h.page_url}_tendril/log/hasCasNode`);
+  expect(keyed.status).toBe(200);
+  const answer = await keyed.text();
+  for (const origin of [APEX, SERVICE]) {
+    const granted = await ask(origin + logPath(h, 'hasCasNode'), { Authorization: `Bearer ${h.token}` });
+    expect(granted.status, origin).toBe(200);
+    expect(await granted.text()).toBe(answer);
+    expect((await ask(origin + logPath(h, 'hasCasNode'))).status).toBe(401);
+  }
+  // The page's address without its key still refuses the question
+  expect((await ask(`${new URL(h.page_url).origin}/_tendril/log/hasCasNode`)).status).toBe(403);
+});
+
 it('answers only a live credential with a grant on that page', async () => {
   const h = await create(), other = await create({ name: 'Other' });
   const stranger = await createAgent(`stranger-${crypto.randomUUID()}@example.com`, 'stranger');
