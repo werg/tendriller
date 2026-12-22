@@ -1,3 +1,4 @@
+import { brand, brandImgSrc, configureBrand } from "./brand";
 import { reviewAction } from './agent-actions';
 import { releaseRoute } from './team-releases';
 import { enforcePreDoQuota, QUOTA_WARNING_HEADER } from './do-quotas';
@@ -233,6 +234,7 @@ async function publicDocText(env: Env, url: URL, path: string): Promise<string |
 }
 
 export async function route(req: Request, env: Env, context?: CacheContext): Promise<Response> {
+  configureBrand(env);
   const reqUrl = new URL(req.url);
   if (isTunnelPreviewHost(reqUrl, env)) {
     return routeTunnelPreview(req, reqUrl);
@@ -293,7 +295,7 @@ async function friendlyErrorPage(res: Response): Promise<Response> {
   const headers = new Headers(res.headers);
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Cache-Control", "no-store");
-  headers.set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.set("Content-Security-Policy", `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'${brandImgSrc()}; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`);
   headers.delete("Content-Length");
   return new Response(renderErrorPage(res.status, detail), { status: res.status, headers });
 }
@@ -320,12 +322,12 @@ async function routeInner(
   let pageHost: { id: string; customHost: string | null; hostKind: "custom_domain" | "subdomain" | "id" } | null = null;
   if (customDomain) {
     if (!customDomain.entitlementOk) {
-      return errorResponse(402, "plan_required", "This custom domain is paused because the account is no longer on the Team plan. Open the page from your Tendriller dashboard.");
+      return errorResponse(402, "plan_required", `This custom domain is paused because the account is no longer on the Team plan. Open the page from your ${brand().name} dashboard.`);
     }
     pageHost = { id: customDomain.record.tendril_id, customHost: customDomain.record.hostname, hostKind: "custom_domain" };
   } else if (customSubdomain) {
     if (!customSubdomain.entitlementOk) {
-      return errorResponse(402, "plan_required", "This named subdomain is paused because the account is no longer on a paid plan. Open the page from your Tendriller dashboard.");
+      return errorResponse(402, "plan_required", `This named subdomain is paused because the account is no longer on a paid plan. Open the page from your ${brand().name} dashboard.`);
     }
     pageHost = { id: customSubdomain.record.tendril_id, customHost: customSubdomain.host, hostKind: "subdomain" };
   } else if (onPagesDomain) {
@@ -618,7 +620,7 @@ async function routeInner(
     const fromId = url.searchParams.get("from") ?? "";
     if (!TENDRIL_ID_RE.test(fromId)) return errorResponse(400, "invalid_fork_source", "Expected ?from=<12-char page id>.");
     if (req.method === "POST" && req.headers.get("Origin") !== url.origin) {
-      return errorResponse(403, "bad_origin", "Request must originate from the Tendriller service");
+      return errorResponse(403, "bad_origin", `Request must originate from the ${brand().name} service`);
     }
     const session = env.ACCOUNTS ? await serviceSession(req, env).catch(() => null) : null;
     if (!session) {
@@ -877,6 +879,9 @@ async function routeInner(
     return response;
   }
   if (path === "/contract/v3.json") return json(schemaDocument);
+  // The operator's own terms and privacy policy, so every link to these paths reaches them.
+  const policy = path === "/terms" ? brand().terms : path === "/privacy" ? brand().privacy : null;
+  if (policy) return Response.redirect(policy, 302);
   if (["/terms", "/privacy", "/acceptable-use", "/copyright", "/law-enforcement"].includes(path)) {
     const raw = await asset(env, url, `/legal${path}.html`, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
     if (!raw.ok) return raw;

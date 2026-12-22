@@ -1,3 +1,4 @@
+import { brand } from "../brand";
 import { identityForReview } from './required-identity';
 import { afterSignIn, safeReturn, type AccessMode } from "./access";
 import { servicePage } from "./ui";
@@ -244,7 +245,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       if (!account || account.deleting_at) return errorResponse(403, "unavailable", "This account is unavailable");
     }
     if (pending.link_account && existing && pending.link_account !== existing.account_id) {
-      return errorResponse(409, "identity_in_use", "That provider account belongs to another Tendriller account");
+      return errorResponse(409, "identity_in_use", `That provider account belongs to another ${brand().name} account`);
     }
     let accountId = existing?.account_id;
     if (!accountId) {
@@ -287,7 +288,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     // navigate here, and the person's confirmation submits the form from this origin. A GET
     // never ends a session.
     const returnTo = escapeCopyHtml(safeLogoutReturn(url.searchParams.get("return_to")));
-    return servicePage("Sign out", `<section class="card"><span class="eyebrow">Account</span><h1>Sign out of Tendriller?</h1><p class="lead">This signs this browser out of your Tendriller account. Your page data stays on this device.</p><form method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${returnTo}"><div class="actions"><button type="submit">Sign out of Tendriller account</button><a class="button secondary" href="/dashboard">Cancel</a></div></form></section>`);
+    return servicePage("Sign out", `<section class="card"><span class="eyebrow">Account</span><h1>Sign out of ${brand().name}?</h1><p class="lead">This signs this browser out of your ${brand().name} account. Your page data stays on this device.</p><form method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${returnTo}"><div class="actions"><button type="submit">Sign out of ${brand().name} account</button><a class="button secondary" href="/dashboard">Cancel</a></div></form></section>`);
   }
   if (path === "/auth/logout" && req.method === "POST") {
     if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin", "Invalid logout origin");

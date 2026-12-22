@@ -7,7 +7,7 @@ import { renderQrSvg } from "../qr";
 import { requireWritesOpen } from "../service-state";
 import { accountNav, icon, renderShell, servicePage } from "./ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
-import { brandBase, brandMark } from "../brand";
+import { brandMark } from "../brand";
 import { checkSubdomainAvailability, setPageSubdomain } from "../subdomains";
 import { allocateFork, forkLifetime } from "../owner-pages";
 import { createJoinCode, revokeAgent, setAgentGrant, setPagePrimaryAgent } from "../agents";
@@ -157,7 +157,7 @@ export function renderRecoveryBody(view: RecoveryView): { body: string; script: 
 
 export function renderRecoveryHtml(view: RecoveryView): string {
   const { body, script } = renderRecoveryBody(view);
-  return renderShell({ title: "Home recovery", body, script, brand: brandMark(brandBase, "/?home=1") });
+  return renderShell({ title: "Home recovery", body, script, brand: brandMark(undefined, "/?home=1") });
 }
 
 export async function dashboard(req: Request, env: Env, url: URL): Promise<Response> {
@@ -278,7 +278,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       activePages: listing.pages,
       homeArchived,
     });
-    return servicePage("Home recovery", body, script, 200, { brand: brandMark(brandBase, "/?home=1") });
+    return servicePage("Home recovery", body, script, 200, { brand: brandMark(undefined, "/?home=1") });
   }
 
   if (url.pathname === "/dashboard/recovery/restore" && req.method === "POST") {

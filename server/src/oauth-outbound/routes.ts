@@ -1,3 +1,4 @@
+import { brand } from '../brand';
 /**
  * Outbound third-party OAuth 2.1 routes (Issue #136):
  * - Tier A (`agent-held`): zero-trust ML-KEM-768 sealed handoff to agent wrapKey + stateless confidential refresh broker.
@@ -547,7 +548,7 @@ export async function handleOutboundCallback(req: Request, env: Env, url: URL, p
   } catch { /* keep default continueHref */ }
 
   const keyBlock = oneTimeConnectionKey
-    ? `<div class="card" style="margin-top:1rem"><h2>One-time connection wrap key</h2><p class="muted">Tendriller stores only wrapped ciphertext and never retains this key. Your page can receive it automatically, or copy it now:</p><pre><code id="tendril-kconn">${escapeHtml(oneTimeConnectionKey)}</code></pre><div class="actions tight" style="margin-top:.75rem"><button class="button secondary sm" type="button" id="tendril-copy-kconn">Copy key</button><span class="muted" id="tendril-handoff-status" aria-live="polite"></span></div></div>`
+    ? `<div class="card" style="margin-top:1rem"><h2>One-time connection wrap key</h2><p class="muted">${brand().name} stores only wrapped ciphertext and never retains this key. Your page can receive it automatically, or copy it now:</p><pre><code id="tendril-kconn">${escapeHtml(oneTimeConnectionKey)}</code></pre><div class="actions tight" style="margin-top:.75rem"><button class="button secondary sm" type="button" id="tendril-copy-kconn">Copy key</button><span class="muted" id="tendril-handoff-status" aria-live="polite"></span></div></div>`
     : `<p class="muted">Your token was sealed directly to your agent’s ML-KEM-768 wrap key. If <code>tendril agent run</code> is active, it pulls automatically; otherwise run <code>tendril connection pull</code>.</p>`;
 
   const safeJson = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');

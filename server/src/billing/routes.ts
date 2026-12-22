@@ -1,3 +1,4 @@
+import { brand } from "../brand";
 /**
  * Public `/pricing`, `/self-host`, authenticated `/dashboard/billing*`, and `/api/webhooks/polar` routes.
  * Renders cleanly on desktop and 320px phone widths using Tendriller's shared `servicePage` shell.
@@ -578,7 +579,7 @@ export function renderSelfHostBody(origin: string, editable = false): string {
 
 export function renderSelfHostPageHtml(origin: string, options?: { editable?: boolean }): string {
   return renderShell({
-    title: "Self-host Tendriller",
+    title: `Self-host ${brand().name}`,
     body: renderSelfHostBody(origin, Boolean(options?.editable)),
     width: "medium",
   });
@@ -588,7 +589,7 @@ export function renderSelfHostPageHtml(origin: string, options?: { editable?: bo
 export async function selfHostPage(req: Request, env: Env): Promise<Response> {
   if (req.method !== "GET" && req.method !== "HEAD") return errorResponse(405, "method_not_allowed");
   const origin = publicBase(env);
-  const response = servicePage("Self-host Tendriller", renderSelfHostBody(origin), "", 200, { medium: true });
+  const response = servicePage(`Self-host ${brand().name}`, renderSelfHostBody(origin), "", 200, { medium: true });
   return req.method === "HEAD" ? new Response(null, response) : response;
 }
 

@@ -1,3 +1,4 @@
+import { configureBrand } from "./brand";
 /**
  * One AgentHub Durable Object per agent multiplexes its control traffic: setup
  * notices become virtual streams backed by stateless DO-to-DO POSTs to page objects.
@@ -85,6 +86,7 @@ export class AgentHub extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    configureBrand(env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
   }
 
