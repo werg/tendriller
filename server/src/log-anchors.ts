@@ -31,6 +31,10 @@ const ANCHOR_DUE_KEY = 'log_anchor_due';
 const ANCHOR_RAN_KEY = 'log_anchor_ran';
 /** A write was reported since the last run: others may have been held back, so one more run follows. */
 const ANCHOR_WROTE_KEY = 'log_anchor_wrote';
+/** Runs that failed in a row. */
+const ANCHOR_FAILED_KEY = 'log_anchor_failed';
+/** The longest pause between retries of a duty that keeps failing; a write asks again at once. */
+const MAX_RETRY_MS = 3_600_000;
 
 /** Chronolog's default for a policy that does not name one (`DEFAULT_SETTLEMENT`). */
 const DEFAULT_INTERVAL_MS = 60_000;
@@ -169,15 +173,19 @@ export async function runAnchorDutyIfDue(
     if (!hostAnchorsLog(genesis, keyHex)) return 0;
     const signed = await service.anchor(logId);
     const next = await service.nextAnchorAt(logId);
+    t.db.del(ANCHOR_FAILED_KEY);
     // A run that signed nothing (nothing new yet) does not hold the next write back
     if (signed.length > 0) t.db.set(ANCHOR_RAN_KEY, now);
     if (wrote || signed.some(s => s.covers.length > 0)) scheduleAnchorDuty(t, now + hostInterval(genesis, keyHex));
     if (next !== null) scheduleAnchorDuty(t, next);
     return signed.length;
   } catch (error) {
-    // The duty stays owed: a failed run retries after an interval instead of waiting for a next write
+    // The duty stays owed: a failed run retries after an interval instead of waiting for a next write,
+    // and after ever longer ones while it keeps failing, so a broken log does not wake its object forever
+    const failed = t.db.get<number>(ANCHOR_FAILED_KEY, 0);
+    t.db.set(ANCHOR_FAILED_KEY, failed + 1);
     if (wrote) t.db.set(ANCHOR_WROTE_KEY, true);
-    scheduleAnchorDuty(t, now + DEFAULT_INTERVAL_MS);
+    scheduleAnchorDuty(t, now + Math.min(MAX_RETRY_MS, DEFAULT_INTERVAL_MS * 2 ** Math.min(failed, 10)));
     throw error;
   }
 }
