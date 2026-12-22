@@ -20,7 +20,7 @@ import { mountCanvasDescription } from './game-descriptions.mjs';
 import { recordingButtons } from './recording-ui.mjs';
 import { linkTapes, simTape, stretchCheck } from './sim-tape.mjs';
 import { myLabel } from './presence-ui.mjs';
-import { releaseUrl } from './release-url.mjs';
+import { releaseWorkerUrl } from './release-url.mjs';
 import { addWindowCommand } from './window-menu.mjs';
 
 // A shared real-time simulation without a host: every viewer runs the engine, every player sends
@@ -44,24 +44,30 @@ const LIFE_TOOL_TITLES = { draw: 'Drag on the board to draw · right-drag erases
   soup: 'Click to scatter random cells' };
 
 function engineWorker() {
-  const worker = new Worker(releaseUrl('./sim/simulation-worker.mjs', import.meta.url), { type: 'module' });
+  /** @type {Worker | null} */
+  let worker = null;
+  let closed = false;
   const calls = new Map();
   let next = 0;
   const failAll = error => { for (const call of calls.values()) call.reject(error); calls.clear(); };
-  worker.onmessage = ({ data }) => {
-    const call = calls.get(data.id);
-    if (!call) return;
-    calls.delete(data.id);
-    if (data.error) call.reject(Error(data.error)); else call.resolve(data.result);
-  };
-  worker.onerror = e => failAll(Error(e.message || 'Simulation worker stopped'));
+  const started = releaseWorkerUrl('./sim/simulation-worker.mjs', import.meta.url).then(url => {
+    if (closed) return;
+    worker = new Worker(url, { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      const call = calls.get(data.id);
+      if (!call) return;
+      calls.delete(data.id);
+      if (data.error) call.reject(Error(data.error)); else call.resolve(data.result);
+    };
+    worker.onerror = e => failAll(Error(e.message || 'Simulation worker stopped'));
+  });
   return {
     call: (op, args = {}, transfer = []) => new Promise((resolve, reject) => {
       const id = ++next;
       calls.set(id, { resolve, reject });
-      worker.postMessage({ id, op, ...args }, transfer);
+      started.then(() => worker?.postMessage({ id, op, ...args }, transfer)).catch(reject);
     }),
-    close() { worker.terminate(); failAll(Error('Simulation closed')); },
+    close() { closed = true; worker?.terminate(); failAll(Error('Simulation closed')); },
   };
 }
 

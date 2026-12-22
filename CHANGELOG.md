@@ -14,6 +14,21 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   provision the release authority before enabling these jobs. See [release administration](docs/RELEASE_ADMINISTRATION.md).
 
 - Standalone binary upgrades require a pinned release log for every channel, including production. A host checksum alone can no longer authorize an update.
+- **Fix: encrypted pages with more than 2 MiB of files start, and open everything they load later.**
+  A private release opens with its first small files; an app that imported a module past that limit
+  stopped with "Failed to fetch dynamically imported module". The loader now reads what a module
+  imports before it runs, and reads modules, images and CSS backgrounds the page asks for later from
+  the release. `import()` of a file of the page also failed on a first visit, before the service
+  worker controls the page. `fetchRelease` and
+  `releaseWorkerUrl` (`@tendriller/kit/helpers/release-url`) read a data file and start a worker; the
+  Desktop's games use them.
+- **Fix: facets work on encrypted pages.** `mountFacets` read facet files from the public release,
+  where an encrypted page has none; they now come out of the opened private release.
+- **Fix: a page may contain Emscripten output.** The page builder looked for Node's built-in modules
+  behind a dynamic `import("module")` that no browser reaches, and refused the build.
+- **Fix: the Desktop's name prompt no longer answers after it was closed.**
+- **The Desktop has a Shared Browser window**: everyone with it open uses the same live website. See
+  its `AGENTS.md`.
 - **Fix: a role given by another member's device takes effect at once.** A page's owner who signed
   in while its agent ran stayed read-only: the agent gave the owner's account its role, the fact
   arrived over their direct link, and Chronolog takes link-carried facts without a sync, while a

@@ -29,6 +29,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
   if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'File Explorer', 'file-explorer'); };
   if ($('open-preview')) $('open-preview').onclick = () => { setTour(false); openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview'); };
+  if ($('open-shared-browser')) $('open-shared-browser').onclick = () => { setTour(false); openLocalWorkspaceApp('local-browser', 'Shared Browser', 'shared-browser'); };
   const openForksGallery = () => {
     setTour(false);
     closeDesktopDock();

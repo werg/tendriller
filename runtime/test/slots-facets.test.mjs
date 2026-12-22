@@ -413,3 +413,36 @@ test('mountFacets resolves role, formFactor, invite defaultView, defaultFor, and
   assert.deepEqual(catalogSnapshots.at(-1), [], 'Catalog clears on dispose');
   vipMgr.close();
 });
+
+test('facets of a private release come from its decrypted files, and an update reloads the page', async () => {
+  // The public manifest lists only the shell
+  const shell = pub(1, [['index.html', 'h_html'], ['shell.mjs', 'h_shell']]);
+  const next = pub(2, [['index.html', 'h_html'], ['shell.mjs', 'h_shell']]);
+  let currentServer = { version: 1, publication: shell };
+  const manifest = { default: 'stage', facets: [
+    { id: 'stage', title: 'Stage', module: 'facets/stage.mjs' }, { id: 'browser', title: 'Browser', module: 'facets/browser.mjs' }] };
+  const release = {
+    files: ['facets.json', 'facets/stage.mjs', 'facets/browser.mjs'],
+    readAsset: async path => path === 'facets.json' ? new TextEncoder().encode(JSON.stringify(manifest)) : null,
+    moduleUrl: async path => `private:${path}`,
+  };
+  let privateRelease = release;
+  const cfg = cfgFor(1, shell);
+  const imported = [];
+  const manager = mod.createSlotManager(cfg, {
+    latest: async () => currentServer,
+    privateRelease: () => privateRelease,
+    href: () => 'https://app.example/s/demo/?view=browser',
+    importModule: async url => { imported.push(url); return { mount() {} }; },
+  });
+  const options = { fetch: async () => { throw new Error('nothing is asked of the host'); }, href: () => 'https://app.example/s/demo/?view=browser', pushUrl() {}, onPopState: () => () => {} };
+  const facets = await mod.mountFacets(manager, cfg, fakeContainer(), options);
+  assert.equal(facets.current.id, 'browser');
+  assert.deepEqual(imported, ['private:facets/browser.mjs']);
+  currentServer = { version: 2, publication: next };
+  assert.deepEqual(await manager.handlePublicationChange(2), { handled: false, kind: 'reload' });
+  await facets.dispose();
+  // Without a private release, a file the manifest does not list stays an error
+  privateRelease = null;
+  await assert.rejects(mod.mountFacets(manager, cfg, fakeContainer(), options), { code: 'asset_not_found' });
+});

@@ -114,7 +114,10 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       publication: info?.publication ?? null,
     };
   };
-  const slotManager = createSlotManager(cfg, { latest: fetchLatestPublication });
+  const slotManager = createSlotManager(cfg, {
+    latest: fetchLatestPublication,
+    privateRelease: () => (window as { __TENDRIL_PRIVATE__?: import("./slots").PrivateReleaseFiles }).__TENDRIL_PRIVATE__ ?? null,
+  });
   // If the user already opted into offline caching, mirror hot-swapped publications
   // into the existing Service Worker cache in the background (never registers a new SW).
   const syncHotSwappedOfflineCache = (publication: import("../../contract/index.mjs").PublicationManifest | null | undefined) => {
