@@ -39,6 +39,7 @@ import type { RoomStyle, RoomVisibility } from './owner-pages';
 import { HttpError, json, readJson } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
+import { agentLogUrls } from './agent-log-route';
 import { publicBase } from './urls';
 import { keyringIdentity } from '../../contract/keyring.mjs';
 import { notifyPageLogWrite } from './mcp-wait';
@@ -1174,6 +1175,8 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     catchUpTeamRoster(tendril);
     return json({
       logId, ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', creatorProfile: true, ...(logId === null ? { nowMs: Date.now() } : {}),
+      // Where this agent reaches the log when its network does not reach the page's own host
+      agentLogUrls: agentLogUrls(tendril.env, tendril.tid),
       // An agent appears under its handle on the page, with no prompt
       name: agentNameInfo(tendril, agent.agentId),
       // A lost log is restored from a device that holds it, never replaced by a new one

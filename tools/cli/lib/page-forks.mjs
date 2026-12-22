@@ -60,9 +60,9 @@ export async function copyForkSource(workspace, sourceSlug, targetSlug, provenan
  * can read to this agent, the copy keeps it in its private directory, and the agent seeds the
  * copy's new log from it when it first opens the page. Build and publish the copy.
  */
-export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @type {{ name?: string, description?: string, mode?: string, starter?: string, announce?: boolean, keepParentWriters?: boolean, publish?: boolean, signal?: AbortSignal, attach?: any, agentHandle?: string, genesis?: any }} */ {
+export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @type {{ name?: string, description?: string, mode?: string, starter?: string, announce?: boolean, keepParentWriters?: boolean, publish?: boolean, signal?: AbortSignal, attach?: any, agentHandle?: string, genesis?: any, listen?: ((page: any) => Promise<any>) | null, confirm?: ((page: any, listening: any) => Promise<any>) | null }} */ {
   name, description, mode = 'closed', starter = 'state', announce = false, keepParentWriters = false, publish = true, signal,
-  attach, agentHandle, genesis = {},
+  attach, agentHandle, genesis = {}, listen = null, confirm = null,
 } = {}) {
   signal?.throwIfAborted();
   if (!SLUG.test(targetSlug ?? '') || !['closed', 'open'].includes(mode)) throw fail('invalid_fork_request', 'Use page fork SOURCE NEW-SLUG, optionally --clean.');
@@ -108,6 +108,8 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @t
   // The copy's genesis and first data (its log opens with the sealed seed): the agent opens, and a
   // publication signs, only an initialized page
   let initialized = null;
+  // This agent hears the copy before anything of it is published (page-listening.mjs)
+  let listening = listen ? await listen({ ...page, slug: targetSlug }) : null;
   if (!await context.readPrivate('initialized.json', true)) initialized = await initializeWorkspacePage(workspace, targetSlug, { context, genesis, signal, resume: true });
   let publication, announced;
   if (publish) publication = await buildAndPublishWorkspacePage(workspace, targetSlug, { context, attach, signal });
@@ -118,6 +120,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @t
     name: request.name,
     ...(trimmedDesc ? { description: trimmedDesc } : {}),
   }, signal);
+  if (listening && confirm) listening = await confirm({ ...page, slug: targetSlug }, listening);
   const bareUrl = bareUrlForPage(page);
   const effectiveAccess = initialized?.access ?? genesis?.access;
   const publicAccess = isPublicAccess(effectiveAccess);
@@ -127,7 +130,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, /** @t
     ...(bareUrl ? { bare_url: bareUrl } : {}),
     ...(publicAccess ? { access: effectiveAccess } : {}),
     application: page.application, mode, starter, skipped: kept.skipped ?? [],
-    published: Boolean(publication), ...(publication ? { publication } : {}), ...(announced ? { announced } : {}),
+    ...(listening ? { listening } : {}), published: Boolean(publication), ...(publication ? { publication } : {}), ...(announced ? { announced } : {}),
     next: publish
       ? publicAccess
         ? `${publicUrlGuidance({ access: effectiveAccess, bareUrl, hasOpenUrl: Boolean(page.open_url) })} Your agent creates its log with the copied data when it first opens it (tendril agent run).${mode === 'open' ? ` Then run tendril page follow ${targetSlug} to take the parent's later changes.` : ''}`

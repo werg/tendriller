@@ -44,9 +44,11 @@ export const WAIT_TOOL_DESCRIPTION =
   'Wait for the next message or write from a human participant on a connected page (owner, invited collaborators, and live guests on open-write pages; ' +
   'your own replies and other agents’ writes do not count). Works everywhere: returns a long-lived MCP task on clients with MCP tasks (`2026-07-28`), ' +
   'or blocks via live long-poll (default 25s, max 45s) on all other MCP clients and returns new chat messages directly. ' +
+  'Pass `page` (an id from list_pages) instead of `applicationId` to wait on any page the linked account owns, connected or not: the result then only says that a person wrote, and the workspace that made the page reads and answers it. ' +
   'Note that `agent_message` already keeps listening by default (`listenAfter: true`), so call this to start listening before speaking, after an idle timeout (keep calling it — do not end your turn), or after a `listenAfter: false` turn.';
 
-const TASK_ID_RE = /^tw1\.([a-z2-7]{12})\.([0-9a-z]{1,11})\.([A-Za-z0-9_-]{8,78})\.([A-Za-z0-9_-]{22})$/u;
+/** `tw1`: a connected page. `tw2`: the content-free wait on a page the account owns (mcp-owned-wait.ts). */
+const TASK_ID_RE = /^tw[12]\.([a-z2-7]{12})\.([0-9a-z]{1,11})\.([A-Za-z0-9_-]{8,78})\.([A-Za-z0-9_-]{22})$/u;
 export const CURSOR_RE = /^[A-Za-z0-9_-]{8,78}$/u;
 /** Clients before Claude Code v2.1.332 took task ids of at most 128 characters. */
 const TASK_ID_MAX = 128;
@@ -86,17 +88,17 @@ async function mac(env: Env, grant: string, body: string): Promise<string> {
 /** The host can sign wait tasks. */
 export const waitTasksAvailable = (env: Env): boolean => keyMaterial(env) !== null;
 
-export interface WaitTask { readonly taskId: string; readonly pageId: string; readonly createdAt: number; readonly cursor: string }
+export interface WaitTask { readonly taskId: string; readonly pageId: string; readonly createdAt: number; readonly cursor: string; readonly owned: boolean }
 
 /** A task id for `grant` waiting on `pageId` after `cursor`. */
-export async function signWaitTask(env: Env, grant: string, pageId: string, cursor: string, createdAt: number): Promise<WaitTask> {
+export async function signWaitTask(env: Env, grant: string, pageId: string, cursor: string, createdAt: number, owned = false): Promise<WaitTask> {
   if (!Number.isSafeInteger(createdAt) || createdAt < 0) throw new HttpError(400, 'invalid_arguments', 'Invalid task creation timestamp.');
-  const body = `tw1.${pageId}.${createdAt.toString(36)}.${cursor}`;
+  const body = `${owned ? 'tw2' : 'tw1'}.${pageId}.${createdAt.toString(36)}.${cursor}`;
   const taskId = `${body}.${await mac(env, grant, body)}`;
   if (taskId.length > TASK_ID_MAX || !TASK_ID_RE.test(taskId)) {
     throw new HttpError(409, 'wait_cursor_too_large', 'This page log has too many domains to wait on with an MCP task.');
   }
-  return { taskId, pageId, createdAt, cursor };
+  return { taskId, pageId, createdAt, cursor, owned };
 }
 
 /** The task `taskId` names, when it is well formed and was made for `grant` on this host; else null. */
@@ -112,7 +114,7 @@ export async function openWaitTask(env: Env, grant: string, taskId: unknown): Pr
   if (diff !== 0) return null;
   const createdAt = parseInt(match[2]!, 36);
   if (!Number.isSafeInteger(createdAt) || createdAt < 0 || match[2] !== createdAt.toString(36)) return null;
-  return { taskId, pageId: match[1]!, createdAt, cursor: match[3]! };
+  return { taskId, pageId: match[1]!, createdAt, cursor: match[3]!, owned: taskId.startsWith('tw2.') };
 }
 
 /** An unknown task: JSON-RPC -32602, as the tasks extension reads it. */
