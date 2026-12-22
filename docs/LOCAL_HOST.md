@@ -158,11 +158,15 @@ The [build guide](BUILD_AN_APP.md) describes these normal connection steps.
 Add a note in the browser. From another terminal in the same workspace
 directory, verify the agent program can read it:
 
+<!-- npm-route -->
+This walkthrough runs the release's own npm kit, on Node 24+, in this terminal only:
+
 ```sh
 export NODE_OPTIONS="--import $TENDRILLER_DEV_STATE/local-network.mjs"
 cd "$TENDRILLER_APP" && export PATH="$PWD/node_modules/.bin:$PATH"
 tendril --page notes query notes null
 ```
+<!-- /npm-route -->
 
 Also submit a native command and observe it in the browser, reload the browser,
 and check that the original notes remain. Inspect the signed publication with
@@ -180,12 +184,16 @@ agent, signer, browser profile and data; record that scope in the review.
 Seed data through the real domain commands while the agent program runs.
 For the unmodified Shared Notes kit, one retained example is:
 
+<!-- npm-route -->
+This walkthrough runs the release's own npm kit, on Node 24+, in this terminal only:
+
 ```sh
 export NODE_OPTIONS="--import $TENDRILLER_DEV_STATE/local-network.mjs"
 cd "$TENDRILLER_APP" && export PATH="$PWD/node_modules/.bin:$PATH"
 tendril --page notes command addNote \
   '{"text":"A realistic local review note"}' --operation local-ux-note-1
 ```
+<!-- /npm-route -->
 
 Use stable operation IDs for exact retries. For an adapted domain, use its
 declared commands and input rather than writing a fixture directly into storage.
