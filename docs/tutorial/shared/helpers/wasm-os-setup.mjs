@@ -24,7 +24,7 @@ import {
   WASI_PROC_V3_PROFILE,
 } from '@chronolog/peer-session/kernel';
 import { sharedOsImage } from './shared-os-image.mjs';
-import { extractLibZip, putAllUnlessHostHolds, putAppProgram, putToolLib, putToolWasm, putUnlessHostHolds } from './kit-content.mjs';
+import { extractLibZip, putAllUnlessHostHolds, putAppProgram, putToolLib, putToolWasm, putUnlessHostHolds, withImageJob } from './kit-content.mjs';
 
 // A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
 // when no tracer is installed (every normal run, browsers included), else timed and nested by it.
@@ -428,10 +428,12 @@ async function prepareWasmOsTopic(app, {
     const { packages = {} } = await app.query(topic, null);
     const inputs = preparedPackages ?? await preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdkReleaseChannel, tools }, packages);
     for (const input of inputs) {
-      const { replace, ...installInput } = input;
+      const { replace, ...tool } = input;
+      const installInput = withImageJob(tool, app.session.authority?.latest().registers.bindings?.get(topic)?.config);
       const existing = packages[installInput.name];
       const existingRef = typeof existing === 'string' ? existing : existing?.ref;
-      if (!existing || (replace && existingRef !== installInput.ref)) {
+      const lostJob = existingRef === installInput.ref && installInput.job !== undefined && existing?.job === undefined;
+      if (!existing || lostJob || (replace && existingRef !== installInput.ref)) {
         updates.push({ topic, command: 'installPackage', input: installInput });
       }
     }
