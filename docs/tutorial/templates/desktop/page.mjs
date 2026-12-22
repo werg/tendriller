@@ -2701,6 +2701,7 @@ const boot = async () => {
     ({ createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup } = runtime);
     await untilLocalOpen();
     configuration = openedConfiguration;
+    if (configuration.params?.demoMode === true) for (const link of document.querySelectorAll('[data-demo-only]')) link.hidden = false;
     const key = /\/s\/([a-z0-9]+)\//.exec(location.pathname)?.[1] ?? null;
     signInUrl = configuration.serviceOrigin && configuration.pageId
       ? new URL(`/auth/page?tendril=${encodeURIComponent(configuration.pageId)}${key ? `&key=${key}&host=${encodeURIComponent(location.hostname)}` : '&bare=1'}`, configuration.serviceOrigin).href : null;
