@@ -15,6 +15,12 @@ export function webhookDestination(value) {
   return url.href;
 }
 
+/**
+ * @param {any} destination
+ * @param {any} secret
+ * @param {any} message
+ * @param {{ fetch?: any, now?: any, signal?: AbortSignal }} [options]
+ */
 export async function postSignedWebhook(destination, secret, message, {
   fetch = globalThis.fetch, now = Date.now, signal,
 } = {}) {
@@ -40,6 +46,8 @@ export async function postSignedWebhook(destination, secret, message, {
 /**
  * The cursor accelerates reads within one revision; the durable identity ledger
  * is the checkpoint across revisions, including ones created by our receipts.
+ * @param {any} session
+ * @param {{ destination?: any, secret?: any, page?: any, consumerId?: any, checkpoint?: any, ownerAndRoster?: any, init?: boolean, signal?: AbortSignal, fetch?: any, now?: any, hooks?: any }} options
  */
 export async function runSignedWebhook(session, {
   destination, secret, page, consumerId, checkpoint, ownerAndRoster, init = false, signal,

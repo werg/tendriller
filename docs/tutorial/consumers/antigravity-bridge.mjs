@@ -50,7 +50,7 @@ const isUnknownQueryError = error => error?.code === 'APPLICATION_QUERY_UNKNOWN'
   || /\bAPPLICATION_QUERY_UNKNOWN\b/u.test(error?.message ?? '');
 
 function sleepMs(ms, signal) {
-  return new Promise((resolvePromise, rejectPromise) => {
+  return new Promise(/** @param {(value?: any) => void} resolvePromise */ (resolvePromise, rejectPromise) => {
     if (signal?.aborted) { rejectPromise(signal.reason); return; }
     const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolvePromise(); }, ms);
     const onAbort = () => { clearTimeout(t); rejectPromise(signal.reason); };
@@ -82,6 +82,9 @@ export function resolveAgyBinary(env = process.env) {
   return 'agy';
 }
 
+/**
+ * @param {{ mode?: string, conversationId?: any, cwd?: any, conversationCwd?: any, requestTopics?: any[], agentApiBin?: any, agyBin?: any, lsAddress?: any, csrfToken?: any, interactiveConversationId?: any, model?: string, effort?: string, profile?: string, agentName?: string, executionMode?: string, sandbox?: boolean, titlePrefix?: string, timeoutMs?: number, waitTimeoutMs?: number, coalesceMs?: number, cancellingWaitMs?: number, cancellingPollMs?: number, lsLossThreshold?: number, unsupportedPages?: string, execute?: any, spawnProcess?: any, fetchImpl?: any }} [options]
+ */
 function optionsFor({
   mode = 'agentapi',
   conversationId,
@@ -475,6 +478,8 @@ const SOFT_DENY_PATTERN = /\b(?:soft[- ]denied|permission denied|requires (?:int
  * Warm headless CLI streaming driver (`agy --input-format stream-json --output-format stream-json`).
  * Pipes `agent_response` text deltas to `onTextDelta`, detects headless soft-denied tool notices
  * on stderr/step_update instead of trusting exit code 0, and resolves on each turn's `result`.
+ * @param {any} options
+ * @param {{ onState?: (...args: any[]) => any }} [options2]
  */
 export function createHeadlessStreamDriver(options, { onState = () => {} } = {}) {
   const selected = optionsFor({ ...options, mode: 'headless-stream' });
@@ -587,6 +592,10 @@ export function createHeadlessStreamDriver(options, { onState = () => {} } = {})
     isAlive: () => alive && !closed,
     isBusy: () => busy,
     conversationId: () => currentConversationId,
+    /**
+     * @param {any} prompt
+     * @param {{ onTextDelta?: any, signal?: AbortSignal }} [options]
+     */
     async sendTurn(prompt, { onTextDelta, signal } = {}) {
       signal?.throwIfAborted();
       if (activeTurn) throw fail('ANTIGRAVITY_HEADLESS_BUSY', 'Headless stream driver accepts one turn at a time.');
@@ -628,7 +637,7 @@ export function createHeadlessStreamDriver(options, { onState = () => {} } = {})
       try { proc?.stdin?.end(); } catch { /* ignore */ }
       try { rl?.close(); } catch { /* ignore */ }
       if (proc && proc.exitCode === null) {
-        await new Promise(resolvePromise => {
+        await new Promise(/** @param {(value?: any) => void} resolvePromise */ resolvePromise => {
           const t = setTimeout(() => { try { proc.kill('SIGTERM'); } catch { /* ignore */ } resolvePromise(); }, 2000);
           proc.once('exit', () => { clearTimeout(t); resolvePromise(); });
         });
@@ -779,6 +788,15 @@ function readBroadcastCheckpoint(checkpoint) {
   return state;
 }
 
+/**
+ * @param {any} rows
+ * @param {any} noticeText
+ * @param {any} title
+ * @param {any} selected
+ * @param {any} save
+ * @param {AbortSignal} signal
+ * @param {{ onState?: any, headlessDriver?: any, streamTarget?: any }} [options]
+ */
 async function deliverRows(rows, noticeText, title, selected, save, signal, { onState, headlessDriver, streamTarget } = {}) {
   if (selected.mode === 'agentapi') {
     await waitWhileCancelling(selected, { signal, onState });
@@ -952,6 +970,7 @@ async function deliverRows(rows, noticeText, title, selected, save, signal, { on
  * One selected page's bounded durable consumer for Google Antigravity.
  * - `agentapi` / `new-conversation` / `headless-stream`: runs continuously.
  * - `wait`: returns as soon as >=1 unhandled request is observed so the process exits 0.
+ * @param {{ page?: any, session?: any, checkpoint?: any, roster?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onWaitMatch?: any, onPendingChange?: any, headlessDriver?: any, handle?: string, admissionGate?: (...args: any[]) => any, [key: string]: any }} options
  */
 export async function consumeAntigravityRequests({
   page,
@@ -1156,6 +1175,7 @@ export async function consumeAntigravityRequests({
  * Deliver verified, applicable Tendriller platform broadcasts to Antigravity.
  * Re-verifies ML-DSA-65 signatures, matches installed versions/expiry, deduplicates by ID,
  * and NEVER auto-acknowledges (`broadcastAcknowledged: false`).
+ * @param {{ broadcastSource?: any, checkpoint?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onWaitMatch?: any, headlessDriver?: any, admissionGate?: (...args: any[]) => any, verifySignature?: any, evaluateMatch?: any, now?: (...args: any[]) => any, [key: string]: any }} options
  */
 export async function consumeAntigravityBroadcasts({
   broadcastSource,
@@ -1322,7 +1342,7 @@ export async function consumeAntigravityBroadcasts({
     if (!unsubscribe || lifetime.aborted) return { matched: matchedWaitItems ?? [] };
     while (!lifetime.aborted) {
       if (queue.length === 0) {
-        await new Promise((resolvePromise, rejectPromise) => {
+        await new Promise(/** @param {(value?: any) => void} resolvePromise */ (resolvePromise, rejectPromise) => {
           if (lifetime.aborted) { rejectPromise(lifetime.reason); return; }
           const onAbort = () => { wake = null; rejectPromise(lifetime.reason); };
           wake = () => { lifetime.removeEventListener('abort', onAbort); resolvePromise(); };
@@ -1348,6 +1368,7 @@ export async function consumeAntigravityBroadcasts({
  * Conversation-owned liveness probe for Google Antigravity.
  * In `agentapi` mode, invokes `onPermanentLoss` after `lsLossThreshold` consecutive LS failures
  * so a CLI bridge cleanly releases its checkpoint lock when the old `agy` session exits.
+ * @param {{ sessions?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onPermanentLoss?: any, headlessDriver?: any, probeIntervalMs?: number, handle?: string, bio?: string, capabilities?: any[], isPrimary?: boolean, [key: string]: any }} options
  */
 export function createAntigravityConversationLiveness({
   sessions,
@@ -1542,6 +1563,7 @@ export function createAntigravityConversationLiveness({
 /**
  * Read-only Antigravity environment, sandbox, and Tendriller connectivity doctor (`--doctor`).
  * Detects terminal sandbox network blocks and outputs exact copy-paste `permissions.allow` rules.
+ * @param {{ cwd?: any, conversationCwd?: any, conversationId?: any, serviceOrigin?: string, agentApiBin?: any, agyBin?: any, lsAddress?: any, csrfToken?: any, lsVersion?: any, execute?: any, fetchImpl?: any, signal?: AbortSignal }} [options]
  */
 export async function runAntigravityDoctor({
   cwd,
@@ -1723,6 +1745,7 @@ async function attachWithRetry(page, { signal, attachWaitMs = 30_000, attachRetr
 
 /**
  * Attach all selected pages to Google Antigravity; never opens a second signer.
+ * @param {{ pages?: any, stateDirectory?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onOpened?: (...args: any[]) => any, onClosed?: (...args: any[]) => any, broadcastSource?: any, announceLiveness?: boolean, livenessOptions?: Record<string, any>, attachWaitMs?: number, attachRetryMs?: number, _lockEnv?: any, [key: string]: any }} options
  */
 export async function runAntigravityBridge({
   pages,
@@ -2079,6 +2102,9 @@ export async function runAntigravityBridge({
 
 function createWorkspaceBroadcastSource(workspace, client, { detectWorkspaceVersions, readBroadcastState, pollIntervalMs = 5 * 60_000 }) {
   const serviceOrigin = new URL(workspace.config.service).origin;
+  /**
+   * @param {{ signal?: AbortSignal }} [options]
+   */
   const read = async ({ signal } = {}) => {
     const [versions, cached] = await Promise.all([
       detectWorkspaceVersions(workspace.root, workspace.config.kit),
@@ -2206,6 +2232,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const pages = await Promise.all(values.get('--pages').split(',').map(async slug => {
         if (!SLUG.test(slug)) throw Error(usage);
         const page = await workspace.page(slug);
+        /**
+         * @param {{ signal?: AbortSignal }} [options]
+         */
         const roster = async ({ signal } = {}) => {
           const info = await client.page(page.id).request('', { signal });
           return {

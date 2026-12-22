@@ -40,12 +40,10 @@ let activeTab = 'pages';
 let activePagesCursor = null;
 let archivedPagesCursor = null;
 let upstreamBanner = null;
-let rollbackControl = null;
 
 // Eagerly mounted Devices & Access and Native Authority hosts so #invite=, #admit=, and
 // controller governance stay neatly inside systemSheet instead of appending raw cards to body.
 const eagerDevicesHost = el('div');
-let eagerDevicesHandle = null;
 let latestDiagnosticsStatus = null;
 let activeDiagnosticsHandle = null;
 
@@ -152,7 +150,7 @@ function pageCardIcon(item) {
 }
 
 function brandIconNode(fallback = 'home', size = 34) {
-  const src = document.querySelector('link[rel="icon"]')?.href;
+  const src = document.querySelector('link[rel="icon"]')?.getAttribute('href');
   if (!src) return icon(fallback);
   return el('img.home-brand-img', {
     src,
@@ -209,6 +207,7 @@ syncThemeToggle();
 themeMq?.addEventListener?.('change', () => { if (!document.documentElement.dataset.theme) syncThemeToggle(); });
 
 function buildShellMenu(origin) {
+  /** @type {Array<string | Record<string, any>>} */
   const items = [
     { section: 'This Home' },
     { label: 'Devices & access', hint: 'Invite people, add your phone, passkeys', icon: 'devices', run: () => systemSheet.open('devices') },
@@ -270,7 +269,7 @@ const systemSheet = mountSheet({
       return () => handle.close();
     }
     if (id === 'forks') {
-      const handle = mountPageForks({ root: body, session, pageUrl: configuration?.page_url ? pageApiBase(configuration) : location.href, configuration });
+      const handle = mountPageForks({ root: body, session, configuration });
       return () => handle?.close?.();
     }
     if (id === 'diagnostics') {
@@ -376,7 +375,7 @@ const pageSheet = mountSheet({
       const editWrap = el('div', { style: 'margin-top:.5rem' });
       mountFieldEditor(editWrap, {
         submitLabel: 'Save changes',
-        initial: {
+        value: {
           title: item.title || '',
           folder: item.folder || 'General',
           notes: item.notes || '',
@@ -445,7 +444,7 @@ const pageSheet = mountSheet({
       const canBrowserEnroll = Boolean(admissionState?.administrator) && /^[0-9a-f]{64}$/u.test(candidateLogId);
       if (canBrowserEnroll) {
         const enrollLabel = item.log_id ? 'Renew instant unlock' : 'Enable instant unlock';
-        const enrollBtn = connectPageButton(item, candidateLogId, enrollLabel);
+        const enrollBtn = connectPageButton(item, enrollLabel);
         stack.append(el('div.sheet-kv',
           el('small', 'Unlock from your devices'),
           el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'Opens this page. Choose “Connect to Home” there; Home can then open it on your other devices.'),
@@ -966,7 +965,6 @@ function renderHero() {
   const acct = accountOverview?.account ?? null;
   const limits = acct?.limits ?? {};
   const usage = acct?.usage ?? {};
-  const origin = serviceOriginUrl();
 
   const rawEmail = String(acct?.email || '').trim();
   const firstRaw = rawEmail ? rawEmail.split('@')[0].split(/[._+-]/)[0] : '';
@@ -1539,7 +1537,7 @@ async function refreshTrustedContacts() {
   await mountTrustedContacts(host, homeCall, { onChange: () => void refreshAccountOverview() });
 }
 
-function connectPageButton(item, logId, label) {
+function connectPageButton(item, label) {
   // A page connects itself: its administrator's tab offers "Connect to Home" and asks this Home
   const button = el('button.ds-btn.secondary.sm', {type:'button', dataset:{action:'enroll-home-unlock'}, onclick:() => {
     const page = window.open(item.url, '_blank');
@@ -2304,7 +2302,7 @@ function renderAccountTab() {
     teamsCard,
     accountCard,
   );
-  deletionFocus?.focus({ preventScroll: true });
+  /** @type {HTMLElement | null} */ (deletionFocus)?.focus({ preventScroll: true });
 }
 
 function renderExtraPageSections() {
@@ -2561,7 +2559,7 @@ function rebuildMergedPages() {
     const buttonSlot = el('span');
     const selectPage = () => {
       const item = candidates.find(row => row.id === select.value);
-      buttonSlot.replaceChildren(connectPageButton(item, item.accountPage.summary.log_id, 'Connect to Home'));
+      buttonSlot.replaceChildren(connectPageButton(item, 'Connect to Home'));
     };
     select.addEventListener('change', selectPage);
     selectPage();
@@ -2600,6 +2598,11 @@ async function refreshAccountOverview() {
   } catch (error) { console.warn('Home account overview did not render', error); }
 }
 
+/**
+ * @param {any} container
+ * @param {any} detail
+ * @param {{ apiBase?: any, onRefresh?: any, onDeleted?: any }} [options]
+ */
 function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDeleted } = {}) {
   const tm = detail?.team;
   if (!tm) {
@@ -3173,7 +3176,7 @@ try {
   });
 
   // Eagerly mount Devices & Access so #invite=, #admit=, and pending approval attention fire right away.
-  eagerDevicesHandle = mountDevices({
+  mountDevices({
     root: eagerDevicesHost,
     session,
     storage: pageStorage,
@@ -3216,7 +3219,7 @@ try {
   // Load update-check & rollback controls lazily after Home is interactive so the 3 MB
   // release-channel verifier never blocks first paint.
   void loadUpstreamUpgrade().then(({ mountRollbackControl, mountUpstreamUpdateBanner }) => {
-    rollbackControl = mountRollbackControl(rollbackControlSlot, {
+    mountRollbackControl(rollbackControlSlot, {
       session,
       configuration,
       pageBaseUrl: pageApiUrl('./'),
@@ -3237,7 +3240,7 @@ try {
   document.getElementById('boot')?.remove();
   const missing = err?.code === 'boot_resource_missing';
   const unreserved = err?.code === 'HOME_NATIVE_ROOT_REQUIRED';
-  const origin = unreserved && serviceOriginUrl(document.querySelector('meta[name="tendriller-service-origin"]')?.content);
+  const origin = unreserved && serviceOriginUrl(document.querySelector('meta[name="tendriller-service-origin"]')?.getAttribute('content'));
   const detail = unreserved ? err.message : missing
     ? 'This version of Home is missing a required file. Reload to check for an update. If this continues, share the technical details with the service operator.'
     : accessFeedback(err, 'Home could not finish opening. Try again or reconnect an existing device through Home recovery.');

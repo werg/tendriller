@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, watch as watchFiles } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -23,6 +22,9 @@ const MAX_DELIVERED = 1024;
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/u;
 const CHANNELS = new Set(['chat', 'agents']);
 
+/**
+ * @param {{ threadId?: string, cwd?: string, threadCwd?: string, requestTopics?: string[], remote?: string, remoteAuthTokenEnv?: string, timeoutMs?: number, unsupportedPages?: 'skip' | 'fail', execute?: (...args: any[]) => Promise<any>, connect?: (...args: any[]) => Promise<any>, [key: string]: any }} options
+ */
 function optionsFor({ threadId, cwd, threadCwd = cwd, requestTopics, remote = 'unix://', remoteAuthTokenEnv,
   timeoutMs = 30_000, unsupportedPages = 'skip', execute = executeFile, connect = openCodexRpc }) {
   if (!UUID.test(threadId ?? '') || !isAbsolute(cwd ?? '') || !isAbsolute(threadCwd ?? '') || !Array.isArray(requestTopics)
@@ -228,6 +230,7 @@ async function readThreadObservation(rpc, selected) {
   };
 }
 
+/** @returns {Promise<{ kind: string, turnId?: string, resume?: boolean, priorTurnId?: string }>} */
 async function readAdmissionRoute(rpc, selected) {
   const obs = await readThreadObservation(rpc, selected);
   return obs.kind === 'steer'
@@ -249,6 +252,8 @@ const validIdleWake = state => state && state.version === 1
  * turn that was latest at that moment; the wake is verified only once a later probe observes a
  * NEW turn on that thread that completed. A reachable status probe or active-turn steering is
  * never evidence of idle wake. Verification survives restarts of the bridge.
+ * @param {any} checkpoint
+ * @param {{ now?: (...args: any[]) => any }} [options]
  */
 export function idleWakeEvidence(checkpoint, { now = () => Date.now() } = {}) {
   let state = checkpoint.read() ?? { version: 1, pending: null, verified: null };
@@ -348,6 +353,7 @@ async function admitRequest(row, selected, rpc, save, signal, idleWake = null) {
 /**
  * One selected page's bounded durable outbox. An admission acknowledgement is not a
  * worker receipt, answer, or proof of wake. Unknown enqueue outcomes stop here.
+ * @param {{ page?: any, session?: any, checkpoint?: any, roster?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, admissionGate?: (...args: any[]) => any, idleWake?: any, [key: string]: any }} options
  */
 export async function consumeCodexRequests({ page, session, checkpoint, roster, signal, onState = () => {},
   admissionGate = async operation => operation(), idleWake = null, ...options }) {
@@ -516,6 +522,7 @@ function readBroadcastCheckpoint(checkpoint) {
  * Deliver verified, applicable Tendriller broadcasts to the SAME connected conversation.
  * Persists delivery state by broadcast identity across restarts, rejects invalid signatures,
  * respects audience/version/expiry, delivers informational broadcasts too, and NEVER auto-acknowledges.
+ * @param {{ broadcastSource?: any, checkpoint?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, admissionGate?: (...args: any[]) => any, verifySignature?: any, evaluateMatch?: any, now?: (...args: any[]) => any, idleWake?: any, [key: string]: any }} options
  */
 export async function consumeCodexBroadcasts({
   broadcastSource,
@@ -673,7 +680,7 @@ export async function consumeCodexBroadcasts({
     if (!unsubscribe) return;
     while (!lifetime.aborted) {
       if (queue.length === 0) {
-        await new Promise((resolve, reject) => {
+        await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
           if (lifetime.aborted) { reject(lifetime.reason); return; }
           const onAbort = () => { wake = null; reject(lifetime.reason); };
           wake = () => { lifetime.removeEventListener('abort', onAbort); resolve(); };
@@ -697,6 +704,7 @@ export async function consumeCodexBroadcasts({
  * durable evidence that a notice queued to the idle thread started a follow-up turn that completed.
  * If the receiver fails or refuses direct input while the native owner and bridge stay up,
  * liveness immediately transitions to stopped and expires instead of staying falsely green.
+ * @param {{ sessions?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, probeIntervalMs?: number, handle?: string, bio?: string, capabilities?: any[], isPrimary?: boolean, idleWake?: any, [key: string]: any }} options
  */
 export function createCodexConversationLiveness({
   sessions,
@@ -839,7 +847,7 @@ async function attachWithRetry(page, { signal, attachWaitMs = 30_000, attachRetr
       if (!retryable || Date.now() >= deadline) throw error;
       onState({ page: page.slug, pageId: page.id, state: 'waiting_for_owner', code: error.code });
       const waitMs = Math.min(attachRetryMs, Math.max(10, deadline - Date.now()));
-      await new Promise((resolve, reject) => {
+      await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
         if (signal?.aborted) { reject(signal.reason); return; }
         const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, waitMs);
         const onAbort = () => { clearTimeout(t); reject(signal.reason); };
@@ -849,7 +857,10 @@ async function attachWithRetry(page, { signal, attachWaitMs = 30_000, attachRetr
   }
 }
 
-/** Attach all selected pages to one known conversation; no additional signer. */
+/**
+ * Attach all selected pages to one known conversation; no additional signer.
+ * @param {{ pages?: any, stateDirectory?: any, signal?: AbortSignal, onState?: (...args: any[]) => any, onOpened?: (...args: any[]) => any, onClosed?: (...args: any[]) => any, broadcastSource?: any, announceLiveness?: boolean, livenessOptions?: Record<string, any>, attachWaitMs?: number, attachRetryMs?: number, _lockEnv?: any, [key: string]: any }} options
+ */
 export async function runCodexQueueBridge({ pages, stateDirectory, signal, onState = value => console.log(JSON.stringify(value)),
   onOpened = () => {}, onClosed = () => {}, broadcastSource = null, announceLiveness = false, livenessOptions = {},
   attachWaitMs = 30_000, attachRetryMs = 500, _lockEnv, ...options }) {
@@ -1009,6 +1020,9 @@ export async function runCodexQueueBridge({ pages, stateDirectory, signal, onSta
 
 function createWorkspaceBroadcastSource(workspace, client, { detectWorkspaceVersions, readBroadcastState, pollIntervalMs = 5 * 60_000 }) {
   const serviceOrigin = new URL(workspace.config.service).origin;
+  /**
+   * @param {{ signal?: AbortSignal }} [options]
+   */
   const read = async ({ signal } = {}) => {
     const [versions, cached] = await Promise.all([
       detectWorkspaceVersions(workspace.root, workspace.config.kit),
@@ -1083,6 +1097,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const pages = await Promise.all(values.get('--pages').split(',').map(async slug => {
         if (!SLUG.test(slug)) throw Error(usage);
         const page = await workspace.page(slug);
+        /**
+         * @param {{ signal?: AbortSignal }} [options]
+         */
         const roster = async ({ signal } = {}) => {
           const info = await client.page(page.id).request('', { signal });
           return { primary_agent_id: info?.primary_agent_id ?? null, is_primary: Boolean(info?.is_primary),

@@ -27,7 +27,10 @@ async function catchUp(session, signal) {
   } finally { subscription[Symbol.dispose](); }
 }
 
-/** Reconcile only the explicitly selected, locally retained native page. */
+/**
+ * Reconcile only the explicitly selected, locally retained native page.
+ * @param {{ workspace?: any, page?: any, mode?: any, checkpoint?: any, waitMs?: number, deadline?: any, trace?: (...args: any[]) => any, signal?: AbortSignal, rescanMs?: number }} options
+ */
 export async function readOwnerInbox({ workspace, page, mode, checkpoint,
   waitMs = 0, deadline = Date.now() + waitMs + 22_000,
   trace = () => {}, signal: outerSignal, rescanMs = 5000 }) {
