@@ -21,14 +21,14 @@ async function buildChaosHomeBundle() {
   const resolvePkg = (dir, pkg, subpath) => {
     const key = subpath ? `./${subpath}` : '.';
     const direct = pkg.exports?.[key];
-    const target = typeof direct === 'string' ? direct : direct?.import;
+    const target = typeof direct === 'string' ? direct : direct?.default;
     if (target) return join(dir, target);
     for (const [pattern, val] of Object.entries(pkg.exports ?? {})) {
       if (!pattern.includes('*')) continue;
       const [prefix, suffix] = pattern.split('*');
       if (key.startsWith(prefix) && key.endsWith(suffix)) {
         const match = key.slice(prefix.length, suffix ? -suffix.length : undefined);
-        const mapped = (typeof val === 'string' ? val : val?.import)?.replace('*', match);
+        const mapped = (typeof val === 'string' ? val : val?.default)?.replace('*', match);
         if (mapped) return join(dir, mapped);
       }
     }

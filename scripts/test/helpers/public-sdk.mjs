@@ -10,7 +10,7 @@ registerHooks({
     if (specifier === '@tendriller/core' || specifier.startsWith('@tendriller/core/')) {
       const path = specifier === '@tendriller/core' ? '.' : `.${specifier.slice('@tendriller/core'.length)}`;
       const entry = publicExports[path];
-      const target = typeof entry === 'string' ? entry : entry?.import;
+      const target = typeof entry === 'string' ? entry : entry?.default;
       if (target) return nextResolve(new URL(target, root).href, context);
     }
     return nextResolve(specifier, context);

@@ -2477,7 +2477,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                   <div class="hero-copy">
                     <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span><span data-copy="welcome.hero.pill">Peer to peer · WebAssembly · Open source</span></span>
                     <h2 data-copy="welcome.hero.title">A shared UNIX sandbox for agents and the apps you build.</h2>
-                    <p class="tour-lead"><span data-copy="welcome.hero.lead">Chronolog OS gives an agent a POSIX shell, files, Python, SQLite and Git without a cloud VM. It runs on WebAssembly in a browser tab or in Node. Its history is a signed log, so you can rewind it, fork a running program, or work in it together with other people and agents.</span></p>
+                    <p class="tour-lead"><span data-copy="welcome.hero.lead">Chronolog OS gives an agent a POSIX shell, files, Python, Git, SQLite, a C compiler and packages from Nix, without a cloud VM. It runs on WebAssembly in a browser tab or in Node. Its history is a signed log, so you can rewind it, fork a running program, or work in it together with other people and agents.</span></p>
                     <p class="tour-lead"><span data-copy="welcome.hero.demo">This desktop is a demo. It puts windows, games and a notebook on top of the sandbox so you can see for yourself what it can do.</span></p>
                     <div class="tour-actions">
                       <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome><span data-copy="welcome.hero.cta.enter" data-private-only>Open the demo desktop</span><span data-copy="welcome.hero.cta.enter_shared" data-shared-only>Enter Shared Desktop</span></button>
@@ -2487,7 +2487,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                       <a href="https://github.com/werg/chronolog-os" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg><span><strong>Chronolog OS on GitHub ↗</strong><small data-copy="welcome.hero.github">Source code and docs</small></span></a>
                       <a href="https://tendriller.dev/" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 21V9M12 13c0-4 3-6 8-6 0 4-3 6-8 6zM12 10C12 6 9 4 4 4c0 4 3 6 8 6z"/></svg><span><strong>tendriller.dev ↗</strong><small data-copy="welcome.hero.tendriller">Build and share your own page</small></span></a>
                     </div>
-                    <p class="tour-links"><a href="#build-your-own" class="inline-anchor">Use it in your own app ↓</a><a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
+                    <p class="tour-links"><a href="#building-tools" class="inline-anchor">Developer tools ↓</a><a href="#build-your-own" class="inline-anchor">Use it in your own app ↓</a><a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                   </div>
                   <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" loading="lazy" decoding="async" />
                 </div>
@@ -2507,7 +2507,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <div class="proof-item">
                   <span class="proof-num" data-copy="welcome.proof.1.kicker">01 · No cloud VM</span>
                   <strong data-copy="welcome.proof.1.title">Runs where your app runs</strong>
-                  <p data-copy="welcome.proof.1.body">The shell, Python, SQLite and Git run on WebAssembly in the browser or in Node. When a program needs real Linux, there are RISC-V and ARM64 machines too.</p>
+                  <p data-copy="welcome.proof.1.body">The shell, Python, Git and the C compiler run on WebAssembly in the browser or in Node. When a program needs real Linux, there are RISC-V and ARM64 machines too.</p>
                 </div>
                 <div class="proof-item">
                   <span class="proof-num" data-copy="welcome.proof.2.kicker">02 · Rewind and fork</span>
@@ -2679,14 +2679,28 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 
       <section id="building-tools" class="explain-block explain-pair">
         <div class="crdt-head">
-          <h3 data-copy="welcome.build.title">Building the tools</h3>
-          <p data-copy="welcome.build.p1">The project uses Nix to pin the sources and compilers for UNIX tools. Here’s how to build <code>cmark</code>, a Markdown parser, on a development machine.</p>
+          <h3 data-copy="welcome.dev.title">Develop inside the sandbox</h3>
+          <p data-copy="welcome.dev.p1">Write, compile and run code in the terminal. <code>cc</code> builds C and C++ with Clang. <code>pip install</code> has NumPy, pandas, SciPy and Matplotlib built for WebAssembly, and <code>npm install</code> and <code>cargo add</code> fetch what a project needs. Git keeps the history.</p>
           <div class="nix-cmd">
-            <pre>$ nix build .#wasi.cmark</pre>
-            <button type="button" class="copy-cmd-btn" data-copy-cmd="nix build .#wasi.cmark" data-stay-welcome>Copy</button>
+            <pre>$ pip install pandas</pre>
+            <button type="button" class="copy-cmd-btn" data-copy-cmd="pip install pandas" data-stay-welcome>Copy</button>
           </div>
-          <p data-copy="welcome.build.p2">A build record identifies the source, compiler and output. A peer can accept a trusted builder’s signed result or rebuild and compare hashes.</p>
+          <p data-copy="welcome.dev.p2">An agent can try an upgrade in a fork and throw it away if the tests fail. What it installs in a Shared VM is there for everyone in it.</p>
+          <p><a class="inline-anchor" href="https://github.com/werg/chronolog-os/blob/main/docs/AGENTIC_SANDBOX_GUIDE.md" target="_blank" rel="noopener">Sandbox guide ↗</a></p>
         </div>
+        <div class="crdt-head">
+          <h3 data-copy="welcome.nix.title">Bring packages from Nix</h3>
+          <p data-copy="welcome.nix.p1">More than 40 packages here come from nixpkgs, among them <code>nano</code>, <code>sqlite3</code>, <code>gawk</code>, <code>less</code> and <code>xz</code>. A converter compiles the nixpkgs build to WebAssembly, optimizes it for size and checks that it starts. The programs run as WebAssembly, not in an emulator, and together take about 33 MB.</p>
+          <div class="nix-cmd">
+            <pre>$ node scripts/nix-autoport.mjs convert figlet</pre>
+            <button type="button" class="copy-cmd-btn" data-copy-cmd="node scripts/nix-autoport.mjs convert figlet" data-stay-welcome>Copy</button>
+          </div>
+          <p data-copy="welcome.nix.p2">Run the converter on a computer with Nix, in a checkout of Chronolog OS, then publish the package for a sandbox to install. Many command-line tools need no recipe of their own. <code>check</code> tells you beforehand whether a package is likely to work. Some that need real Linux can run in a RISC-V machine instead.</p>
+          <p><a class="inline-anchor" href="https://github.com/werg/chronolog-os/blob/main/docs/NIX_DERIVATION_ARCHITECTURE.md#packages-from-nixpkgs" target="_blank" rel="noopener">Packages from nixpkgs ↗</a></p>
+        </div>
+      </section>
+
+      <section id="running-together" class="explain-block">
         <div class="crdt-head">
           <h3 data-copy="welcome.run.title">Running the shared computer</h3>
           <p><a class="inline-anchor" href="https://tendriller.dev/">Tendriller</a> <span data-copy="welcome.run.p1">hosts the page, connects people and agents, and manages access. Chronolog replicates the history. Chronolog OS runs the programs. Each browser draws its own windows. The shield in the top bar lists what your browser downloaded, ran and checked.</span></p>

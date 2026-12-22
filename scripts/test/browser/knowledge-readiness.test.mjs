@@ -78,7 +78,7 @@ const bundle = await build({
     builder.onResolve({ filter: /^@tendriller\/core\/authority$/ }, () => ({ path: resolve(root, 'contract/authority.mjs') }));
     builder.onResolve({ filter: /^@tendriller\/core\// }, args => {
       const target = sdk.exports['./' + args.path.slice('@tendriller/core/'.length)];
-      return { path: resolve(root, 'dist/sdk', typeof target === 'string' ? target : target.import) };
+      return { path: resolve(root, 'dist/sdk', typeof target === 'string' ? target : target.default) };
     });
     builder.onResolve({ filter: /^@tendriller\/kit\// }, args => ({ path: resolve(root, 'docs/tutorial/shared', args.path.slice('@tendriller/kit/'.length) + '.mjs') }));
     builder.onResolve({ filter: /^@chronolog\/peer-session(\/browser)?$/ }, args => ({ path: args.path, namespace: 'real-session' }));

@@ -14,7 +14,7 @@
 //
 // Pure: no DOM, so the parsing and planning are tested in Node.
 
-export const WELCOME_ANCHORS = Object.freeze(['overview', 'featured-apps', 'chronolog-crdt', 'process-reducer', 'shared-input', 'building-tools']);
+export const WELCOME_ANCHORS = Object.freeze(['overview', 'featured-apps', 'chronolog-crdt', 'process-reducer', 'shared-input', 'building-tools', 'build-your-own']);
 /** The moves `?demo=replay` plays when the link names none. */
 export const FIFTEEN_REPLAY = Object.freeze([9, 13, 11]);
 
