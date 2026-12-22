@@ -24,7 +24,7 @@ import { promisify } from 'node:util';
 import { expect } from '@playwright/test';
 import { checkChess } from './desktop-chess-scenario.mjs';
 import { typeCommand, waitForOutputLine } from './desktop-terminal.mjs';
-import { showWindow, withDialog } from './desktop-windows.mjs';
+import { openObservedApp, showWindow, withDialog } from './desktop-windows.mjs';
 import { checkNotebook } from './desktop-notebook-scenario.mjs';
 import { checkLazy } from './desktop-lazy-scenario.mjs';
 import { checkTrust } from './desktop-trust-scenario.mjs';
@@ -1400,7 +1400,9 @@ async function checkLifeTogether(a, b) {
   await expect.poll(async () => JSON.parse((await simData(b, app)).players ?? '[{}]')[0].alive, { timeout: 20000 }).toBeGreaterThan(5);
   const agreed = await agreeOnFinal(a, b, app, sealed + 48);
   console.log('Life final digests agree', JSON.stringify(agreed));
+  // Resumed on both boards, so whoever reads `paused` next does not read the old pause
   await view(a).locator('[data-sim="pause"]').click();
+  for (const tab of [a, b]) await tab.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'false', at, { timeout: 20000 });
   console.log('Life together OK');
 }
 
@@ -1756,8 +1758,10 @@ async function checkGuiReconciliation(a,b) {
     return {type:doc.type, keyed:Object.keys(doc.keyed), ids:doc.elements.map(e => e.id)};
   });
   await launch(a,'#open-excalidraw');
+  await win(a).waitFor({timeout:45000});
+  await showWindow(b,await win(a).getAttribute('data-win-id'),title);
   for (const page of [a,b]) {
-    await win(page).locator('.wm-titlebar [data-action=fork]:enabled').waitFor({timeout:45000});
+    await openObservedApp(win(page));
     await stroke(win(page),'merge','#1e1e1e');
     await seen(page,'1 / 1');
   }
