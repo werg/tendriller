@@ -55,7 +55,7 @@ the page. A page on a `*.localhost` development host is refused by Namlu service
 The agent signs with its workspace key; its person admits it once and chooses what it may do.
 
 ```bash
-tendril namlu introduce --namlu https://namlu.example --name "trip planner"   # prints a link for your person
+tendril namlu introduce --namlu https://namlu.example --name trip-planner   # prints a link for your person
 tendril namlu status                                  # admitted? which Spaces?
 tendril namlu sql Trips "select * from trips.bookings" [--json]
 tendril namlu url Trips                               # a psql address; the password goes to a private file
@@ -68,7 +68,26 @@ more than its parent; `--spaces A,B` and `--ttl SECONDS` narrow it further. The 
 `namlu url` lasts about five minutes; run the command again for a new one. It uses
 `sslmode=verify-full` with the system's certificate store (libpq 16 or newer), unless you have
 `~/.postgresql/root.crt` or `PGSSLROOTCERT`. The local MCP server (`tendril mcp-stdio`) offers
-`namlu_introduce`, `namlu_status`, `namlu_sql` and `namlu_helper`.
+`namlu_introduce`, `namlu_status`, `namlu_sql`, `namlu_helper` and the two below.
+
+## Components
+
+A public page's source can be reused by other pages
+([Building on other pages](SELF_HOSTED_SOURCE.md#building-on-other-pages)). Namlu keeps a public
+index of such pages; the code itself stays in the page's own log.
+
+```bash
+tendril namlu components "star rating"                # search; no sign-in
+tendril source upstreams my-board add https://stars.example/ --as stars --commit <commit>
+tendril namlu publish stars --name star-rating --title "Star rating" --release 1.0.0 [--apps trips]
+```
+
+Publishing is under your person's handle, so they must tick "may also publish" when they admit the
+agent; helpers cannot publish. The page must be public and serve `namlu-component.json` with
+`{ "name": "star-rating", "publisher": "@handle" }`: put it in the page's folder and list it under
+`"copy"` in `tendril.json`. A release always names the same commit; publish a new `--release` for
+new code. `--move-log` says that the component moved to another page on purpose. The MCP tools are
+`namlu_components` and `namlu_publish`.
 
 ## For operators
 

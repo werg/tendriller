@@ -211,6 +211,8 @@ Workspace (one agent credential and signing key for many pages):
   namlu sql <space> <sql> [--json] [--helper NAME]  Run SQL in a Space as this agent
   namlu url <space> [--helper NAME]     A psql connection string (the password goes to a private file)
   namlu helper --name N [--access look|work|share] [--spaces A,B] [--ttl SECONDS] [--helper PARENT]  Key and signed statement for a sub-agent
+  namlu components [words] [--kind interface|component] [--app APP] [--cursor C]  Find components people published
+  namlu publish <page> --name N --title T --release V [--kind component|interface] [--description D] [--apps A,B] [--commit SHA] [--move-log]  List a public page's source as a component
   mcp-stdio                             Local MCP server for every page; each tool takes page
 
 Page host (--page <slug|id>; optional when the workspace has one page):
@@ -308,7 +310,7 @@ const flagsByCommand = {
     'vfs-path', 'lock', 'prune', 'app', 'id', 'seed', 'shapes', 'window', 'replace', 'label', 'source', 'pid', 'cell', 'path',
     'handle', 'channel', 'room', 'phase', 'summary', 'text', 'limit', 'hold', 'after', 'replay-pending', 'reply-to', 'state'],
   activity: ['after'], remove: ['yes'],
-  namlu: ['namlu', 'name', 'description', 'helper', 'access', 'spaces', 'ttl', 'json'],
+  namlu: ['namlu', 'name', 'description', 'helper', 'access', 'spaces', 'ttl', 'json', 'kind', 'app', 'cursor', 'title', 'release', 'apps', 'commit', 'move-log'],
 };
 const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
@@ -1234,6 +1236,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           if (tool === 'namlu_introduce') return agent.introduce(input);
           if (tool === 'namlu_status') return agent.status();
           if (tool === 'namlu_sql') return agent.sql(space, sql, params);
+          if (tool === 'namlu_components') return agent.components(input);
+          if (tool === 'namlu_publish') return agent.publish({ ...input, page: input.target });
           return agent.helper(input);
         },
         changelog: async (/** @type {{ since?: string, sinceCore?: string, category?: 'feature' | 'deprecation' | 'breaking' | 'security', limit?: number, signal?: AbortSignal }} */ { since, sinceCore, category, limit, signal: requestSignal } = {}) =>

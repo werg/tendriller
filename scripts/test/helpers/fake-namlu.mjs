@@ -23,6 +23,8 @@ export function fakeNamlu() {
     allowance: 0, ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [],
     /** What a person does on Namlu's screen: 'allow', 'deny', 'close' or 'wait'. */
     decide: 'allow',
+    /** The handle an admitted agent may publish under; undefined: it may not. */
+    publisher: undefined, components: new Map(), pageFiles: new Map(),
 
     issue() {
       const access = `at-${randomUUID()}`, refresh = `rt-${randomUUID()}`;
@@ -45,10 +47,18 @@ export function fakeNamlu() {
       if (url.pathname === '/.well-known/namlu.json') {
         return json(200, { issuer: SERVICE, gateway: GATEWAY, authorize: `${SERVICE}/oauth/authorize`, token: `${SERVICE}/oauth/token`, approve: `${SERVICE}/approve` });
       }
+      if (server.pageFiles.has(url.href)) return json(200, server.pageFiles.get(url.href));
+      if (url.origin !== SERVICE && url.origin !== GATEWAY) return json(404, { error: 'not_found' });
       if (url.pathname === '/oauth/token') return server.token(body);
+      if (url.pathname === '/catalog/components') return json(200, { components: [...server.components.values()].filter(item => item.title.includes(url.searchParams.get('q') ?? '')), next: 'more' });
       if (url.pathname.startsWith('/agents')) return server.agents(url, method, body);
       if (!server.access.has(bearer)) return json(401, { error: 'invalid_token' });
       if (url.pathname === '/spaces') return json(200, { spaces: server.spaces });
+      if (url.pathname.startsWith('/catalog/components/') && method === 'PUT') {
+        const name = url.pathname.split('/').pop();
+        server.components.set(name, { name, publisher: server.publisher, ...body });
+        return json(201, server.components.get(name));
+      }
       const space = /^\/spaces\/([^/]+)\/(query|changes|token)$/.exec(url.pathname);
       if (space) {
         const [, id, what] = space;
@@ -164,7 +174,7 @@ export function fakeNamlu() {
       server.signIns.push({ name, access, chain: chain.length });
       const token = `agent-${randomUUID()}`;
       server.access.set(token, true);
-      return json(200, { access_token: token, token_type: 'Bearer', expires_in: 300, agent: { id: name, name } });
+      return json(200, { access_token: token, token_type: 'Bearer', expires_in: 300, agent: { id: name, name, ...(server.publisher !== undefined && !chain.length ? { publisher: server.publisher } : {}) } });
     },
 
     stream(space, signal) {
