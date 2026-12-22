@@ -595,6 +595,13 @@ export async function runSandboxPageBuild(session, {
   const started = Date.now();
   const osTopic = await resolveOsTopic(session, topic);
   const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
+  // A page that builds on others (tendril.json "upstream") is staged composed: `/src` holds its own files only
+  const fromSource = !sourceFiles && /^(?:auto|\/src\/?)$/u.test(pageDir);
+  if (sourceFiles || fromSource) {
+    const { composeSessionFiles } = await import('./source-upstreams.mjs');
+    sourceFiles = await composeSessionFiles(session, sourceFiles, { head: fromSource });
+    if (fromSource && sourceFiles) pageDir = '/mnt/src';
+  }
   const target = preview ? await session.branch({ domain: resolvedDomain }) : session;
   try {
     if (sourceFiles && typeof sourceFiles === 'object' && Object.keys(sourceFiles).length > 0) {

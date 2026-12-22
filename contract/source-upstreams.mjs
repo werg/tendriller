@@ -91,6 +91,44 @@ export async function readBuildFiles(repo, ref) {
 /** As `readBuildFiles`, for files that are not committed (a working folder): `files` over `repo`'s copies. */
 export const composeBuildFiles = (repo, files) => composeLayers(files, copyLoader(repo));
 
+/**
+ * `sourceFiles` (`{ path: bytes | text }`) as a build reads them: over the session's copies when their
+ * tendril.json lists upstreams, else as they are. Null for null, unless `head`: then the committed
+ * files of a page that builds on others.
+ */
+export async function composeSessionFiles(session, sourceFiles, { head = false } = {}) {
+  const asBytes = value => (typeof value === 'string' ? encoder.encode(value) : value);
+  let own = sourceFiles && Object.keys(sourceFiles).length ? sourceFiles : null;
+  if (!own && !head) return sourceFiles;
+  if (own ? !listsUpstreams(asBytes(own[PAGE_MANIFEST_FILE])) : typeof session?.extensions?.call !== 'function' || typeof session.content?.get !== 'function') return sourceFiles;
+  const repo = createSourceRepo(session);
+  if (!own) {
+    const manifest = await repo.read(null, PAGE_MANIFEST_FILE).catch(() => null);
+    if (!manifest || !listsUpstreams(manifest.bytes)) return sourceFiles;
+    own = Object.fromEntries([...(await repo.readAllFiles()).files].map(([path, file]) => [path, file.bytes]));
+  }
+  const { files } = await composeBuildFiles(repo, new Map(Object.entries(own).map(([path, value]) => [path, { mode: '100644', bytes: asBytes(value) }])));
+  return Object.fromEntries([...files].map(([path, file]) => [path, file.bytes]));
+}
+
+function listsUpstreams(bytes) {
+  try { return Array.isArray(JSON.parse(decoder.decode(bytes)).upstream); } catch { return false; }
+}
+
+/**
+ * The upstreams' files as they lie beneath the page's own, which is what a page copies to change one:
+ * `{ commitSha, files: [{ path, size, overridden? }] }`, or with `path` that file's
+ * `{ commitSha, path, bytes, overridden }`.
+ */
+export async function readUpstreamFiles(repo, { ref, path } = /** @type {any} */ ({})) {
+  const { head, own, manifest } = await pageState(repo, ref);
+  const { files } = await layersUnder(manifest, copyLoader(repo));
+  if (path === undefined) return { commitSha: head, files: [...files].map(([name, file]) => ({ path: name, size: file.bytes.byteLength, ...(own.has(name) ? { overridden: true } : {}) })).sort((a, b) => (a.path < b.path ? -1 : 1)) };
+  const file = files.get(path);
+  if (!file) throw failure('source_path_not_found', `No upstream has ${path}.`);
+  return { commitSha: head, path, bytes: file.bytes, overridden: own.has(path) };
+}
+
 // ---- fetching a pin ----------------------------------------------------------------------------
 
 const readBounded = async (response, limit) => {

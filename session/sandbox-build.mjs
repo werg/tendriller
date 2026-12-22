@@ -708,6 +708,11 @@ async function readSourceFilesForBuild(session, ref) {
   }
 }
 
+async function upstreamFile(session, path) {
+  const [{ createSourceRepo }, { readUpstreamFiles }] = await Promise.all([import('../contract/source.mjs'), import('../contract/source-upstreams.mjs')]);
+  return readUpstreamFiles(createSourceRepo(session), { path }).then(file => file.bytes, () => undefined);
+}
+
 /**
  * Autonomous self-evolving page workflow: applies optional `/src` edits (or reads current `/src`),
  * lints `domain.mjs`, builds with Oxc Wasm on an ephemeral `preview: true` branch, optionally
@@ -746,7 +751,8 @@ export async function proposeUiBranch(session, {
       if (typeof edit.content === 'string') {
         mergedFiles[cleanPath] = encoder.encode(edit.content);
       } else if (typeof edit.oldText === 'string' && typeof edit.newText === 'string') {
-        const curRaw = mergedFiles[cleanPath];
+        // An edit of an upstream's file makes it the page's own
+        const curRaw = mergedFiles[cleanPath] ?? await upstreamFile(session, cleanPath);
         const curText = curRaw instanceof Uint8Array ? dec.decode(curRaw) : typeof curRaw === 'string' ? curRaw : null;
         if (curText === null || !curText.includes(edit.oldText)) {
           throw Object.assign(new Error(`Edit target not found in ${cleanPath}`), { code: 'edit_target_not_found' });

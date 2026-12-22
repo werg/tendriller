@@ -2,50 +2,13 @@
 // (helpers/log-page-host.mjs): pins fetched by hash, copies kept, updates merged, refusals.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
-import { base64ToBytes, bytesToBase64, createSourceRepo } from '../../contract/source.mjs';
+import { base64ToBytes, bytesToBase64 } from '../../contract/source.mjs';
 import { addUpstream, fetchPinnedSource, listUpstreams, readBuildFiles, removeUpstream, startOnUpstream, updateUpstreams } from '../../contract/source-upstreams.mjs';
-import { admissionExtensions } from '../../session/log-admission.mjs';
-import { sourceExtensions } from '../../session/log-source.mjs';
-import { imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
+import { network } from './helpers/page-network.mjs';
 
-const builtins = createBuiltinRuntime();
 const decoder = new TextDecoder();
 const manifest = (name, extra = {}) => JSON.stringify({ format: 'tendriller-page/v1', name, ...extra });
 const texts = files => Object.fromEntries([...files].map(([path, file]) => [path, decoder.decode(file.bytes)]));
-
-/** Pages by address. `net.fetch` is an anonymous visitor's network; `net.requests` what it asked. */
-function network() {
-  const hosts = new Map(), opened = [], requests = [];
-  let tamper = null;
-  const fetch = async (input, init = {}) => {
-    const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
-    requests.push(`${url.hostname} ${url.pathname.split('/').at(-1)}`);
-    const host = hosts.get(url.hostname);
-    if (!host) throw new TypeError('fetch failed');
-    const response = await host.fetchAs(null)(input, init);
-    return tamper ? tamper(url, response) : response;
-  };
-  return {
-    fetch, requests, hosts,
-    context: { fetch, builtins },
-    set tamper(value) { tamper = value; },
-    async page(name, { privateLog = false } = {}) {
-      const host = pageHost(), address = `https://${name}.pages.test/`, store = new MemoryBytesStore();
-      hosts.set(`${name}.pages.test`, host);
-      const page = await openLogPage({ base: address, store, imports, topics, privateLog, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
-      if (!privateLog) await admissionExtensions(page.app).methods['admission.access']('read');
-      opened.push(page);
-      const methods = sourceExtensions(page.app).methods;
-      const session = { identity: { publicKey: page.app.publicKeyHex }, content: page.app.content, query: (topic, input) => page.app.query(topic, input), submit: params => page.app.submit(params),
-        extensions: { call: async (method, args = []) => methods[method](...args) } };
-      const repo = createSourceRepo(/** @type {any} */ (session));
-      const push = async (patch, options = {}) => { const done = await repo.commit({ patch, message: 'change', ...options }); await page.app.sync(); return done; };
-      return { address, host, page, repo, push, log: page.app.logId };
-    },
-    async close() { for (const page of opened) await page.app.close().catch(() => {}); },
-  };
-}
 
 const RULES = 'export default { reduce(state) { return { ok: true, state }; } };\n';
 const APP = { 'tendril.json': manifest('app', { title: 'App', entry: 'page.mjs', reducers: { board: './rules.mjs' } }), 'page.mjs': 'one\ntwo\nthree\nfour\nfive\n', 'style.css': 'body {}\n', 'rules.mjs': RULES, 'docs/a.md': 'a\n' };

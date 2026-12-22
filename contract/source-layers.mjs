@@ -34,7 +34,7 @@ const BUILD_FIELDS = Object.freeze(['entry', 'html', 'worker', 'modules', 'copy'
 const HOST_CONFIGURATION = new Set(['applicationId', 'page_url', 'pageId', 'authority', 'blueprint', 'forkHandoff', 'expiresAt', 'privateLog', 'privateApp',
   'serviceOrigin', 'params', 'upstreamUrl', 'starter', 'worker', 'upstreamStart']);
 /** Root files that run on, or steer, the machine that builds the page: a build script, a template's inputs. */
-const WITHHELD_FILES = new Set(['tendril.json', 'build.mjs', 'publish.mjs', 'instance.json', 'template.json', 'origin.json', 'package-lock.json']);
+const WITHHELD_FILES = new Set(['tendril.json', 'build.mjs', 'publish.mjs', 'setup.mjs', 'agent.mjs', 'instance.json', 'template.json', 'origin.json', 'package-lock.json']);
 
 const HEX40 = /^[0-9a-f]{40}$/u;
 const HEX64 = /^[0-9a-f]{64}$/u;
@@ -173,10 +173,23 @@ const isAuthority = (field, value) => INHERITABLE_FIELDS.includes(field) && !(fi
 /** The authority fields a base layer's manifest offers. */
 const offeredFields = manifest => INHERITABLE_FIELDS.filter(field => manifest[field] !== undefined && manifest[field] !== null && isAuthority(field, manifest[field]));
 
+/** A build field as a base layer may set it: its paths stay inside the page's folder. */
+function buildField(field, value) {
+  if (field === 'sharedRuntime' || field === 'compactPage') return value === true;
+  if (field === 'kit') return String(value);
+  if (field !== 'modules' && field !== 'copy') return value ? inside(value) : value;
+  if (!Array.isArray(value)) throw failure('upstream_manifest_invalid', `The upstream's "${field}" is not a list.`);
+  return value.map(inside);
+}
+const inside = path => {
+  try { return normalizeSourcePath(String(path).replace(/^\.\//u, '')); }
+  catch { throw failure('upstream_path_invalid', `The upstream's tendril.json names an unsafe path: ${JSON.stringify(String(path).slice(0, 200))}`); }
+};
+
 /** What a page takes of a base layer's manifest: build fields, and the authority it named. */
 function inheritedFields(manifest, inherit) {
   const out = {};
-  for (const field of BUILD_FIELDS) if (manifest[field] !== undefined && !isAuthority(field, manifest[field])) out[field] = manifest[field];
+  for (const field of BUILD_FIELDS) if (manifest[field] !== undefined && !isAuthority(field, manifest[field])) out[field] = buildField(field, manifest[field]);
   for (const field of offeredFields(manifest)) {
     if (!inherit.includes(field)) continue;
     out[field] = field === 'configuration'
