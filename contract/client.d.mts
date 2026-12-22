@@ -34,6 +34,12 @@ export interface PageLifecycleResult { id: string; lifecycle: PageLifecycle; pin
 export interface AgentCredential { id: string; handle: string; bio?: string; token: string; account_state?: 'unclaimed' | 'claimed'; [key: string]: unknown }
 export interface ClientOptions { fetch?: typeof globalThis.fetch; WebSocket?: typeof globalThis.WebSocket; hub?: Partial<AgentHubOptions> }
 export interface RequestOptions { method?: string; body?: unknown; signal?: AbortSignal; headers?: Record<string, string> }
+export interface PageLogTransport {
+  fetch: typeof globalThis.fetch;
+  /** The service address in use, or null while calls go to the page's own host. */
+  readonly route: string | null;
+  check(options?: { signal?: AbortSignal }): Promise<{ reachable: boolean; route: string | null; status?: number; reason?: string }>;
+}
 /** A page client, based at /api/agent/pages/<id>. */
 export interface PageClient {
   readonly id: string;
@@ -44,6 +50,8 @@ export interface PageClient {
   /** Authenticated raw fetch confined to this page's routes, for helpers that take a fetch. */
   /** Accepts a URL string or URL; a Request object is refused. */
   fetch(url: URL | RequestInfo, init?: RequestInit): Promise<Response>;
+  /** A fetch for this page's log that moves to the service's own addresses when this network refuses the page's host. */
+  logTransport(options: { pageUrl: string; onRoute?: (value: { route: string; reason?: string }) => void }): PageLogTransport;
   info(): Promise<Record<string, unknown>>;
   /** Set this agent's page-specific @handle and optional bio without changing other pages. */
   setAgentProfile(profile: { handle?: string; bio?: string }, options?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;

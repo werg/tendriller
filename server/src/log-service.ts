@@ -40,6 +40,7 @@ import type { RoomStyle, RoomVisibility } from './owner-pages';
 import { HttpError, json, readJson } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
+import { agentLogUrls } from './agent-log-route';
 import { publicBase } from './urls';
 import { keyringIdentity } from '../../contract/keyring.mjs';
 import { notifyPageLogWrite } from './mcp-wait';
@@ -1191,6 +1192,8 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     catchUpTeamRoster(tendril);
     return json({
       logId, ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', creatorProfile: true, ...(logId === null ? { nowMs: Date.now() } : {}),
+      // Where this agent reaches the log when its network does not reach the page's own host
+      agentLogUrls: agentLogUrls(tendril.env, tendril.tid),
       // An agent appears under its handle on the page, with no prompt
       name: agentNameInfo(tendril, agent.agentId),
       // A lost log is restored from a device that holds it, never replaced by a new one
@@ -1389,6 +1392,15 @@ export async function pagePrincipal(tendril: Tendril, req: Request) {
 }
 
 const LOG_SERVICE_ALLOWED = new Set<string>(LOG_SERVICE_METHODS);
+/**
+ * Whether `rest` (what follows `/api/agent/pages/<id>/`) is a page-log call this Worker answers a
+ * granted agent itself (agent-log-route.ts). `openLog` opens the log through the page's object, as
+ * `log/page` reads from it.
+ */
+export function isAgentLogCall(rest: string): boolean {
+  const method = rest.startsWith('log/') ? rest.slice('log/'.length) : '';
+  return method === 'capabilities' || method === 'getBlob' || (method !== 'openLog' && LOG_SERVICE_ALLOWED.has(method));
+}
 export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'info',
   'boot',

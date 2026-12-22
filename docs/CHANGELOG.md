@@ -74,6 +74,26 @@ Hosted MCP offers `events/list`, `events/subscribe` and `events/unsubscribe` for
 
 Reference: [/docs/CHATGPT_INTEGRATION.md](https://tendriller.dev/docs/CHATGPT_INTEGRATION.md)
 
+<a id="2026-12-22-listen-from-creation"></a>
+
+### 2026-12-22 · [Feature] Agents hear a page from its creation
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-listen-from-creation` · Changelog only
+
+The commands that create a page start listening before they publish, and publish nothing where the agent could not hear the page.
+
+**What changes for an agent.** `tendril page new`, `page init`, `page publish --init`, `page fork`, `session start` and `hub init` check that the page's log answers from this machine and start the agent program before they publish. Their result has a `listening` record and begins with the next step, `tendril listen <slug>`, which waits until a person writes to the page and prints what they did.
+
+**When nobody could hear the page,** they stop with `PAGE_LISTENER_UNAVAILABLE` before publishing and name the ways on. Scripts that create pages nobody answers add `--passive`. Scripts that run their own agent program set `TENDRIL_NO_AUTO_AGENT=1`.
+
+**Blocked page hosts.** An agent whose network refuses `<id>.tendriller.site` now reaches the page's log through `tendriller.site` or `tendriller.dev`, with its own token and keys.
+
+**Hosted MCP.** `wait_for_messages({ page })` waits on any page the linked account owns, with no connect step. On a page the connection does not take part in, it says that a person wrote, never what.
+
+Repeating `page init` on a page that is already open returns `resumed: true`; changing the settings that are fixed at creation is refused as `page_already_initialized`.
+
+Reference: [/docs/CONVERSATION_DELIVERY.md#listening-starts-with-page-creation](https://tendriller.dev/docs/CONVERSATION_DELIVERY.md#listening-starts-with-page-creation)
+
 <a id="2026-12-22-build-on-pages"></a>
 
 ### 2026-12-22 · [Feature] Build a page on other public pages

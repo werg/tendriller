@@ -54,6 +54,7 @@ export function listenLoopInstructions(surface = 'hosted') {
     'Every agent chooses its own short, speakable lowercase `@handle` and optional bio. If you are NOT the primary agent on a multi-agent page, stay silent on general messages and answer only when addressed by `@handle` or delegated a task; if you ARE primary, handle general messages and step back when a message explicitly targets only another agent.',
     `Live conversation loop: reply in Room Chat with \`agent_message\`. By default on \`chat\` turns (\`listenAfter: true\`), \`agent_message\` posts your reply AND immediately waits for the next incoming message, returning it in the same tool result — so your normal loop is \`agent_message\` -> handle -> \`agent_message\` without dropping out.`,
     `Pass \`listenAfter: false\` ONLY for a quick acknowledgement right before running multi-step tools (e.g. "Installing that package now — one moment"), or on \`channel: "agents"\` / final goodbye (\`expectReply: false\`), then follow up with \`agent_message\` (which resumes listening) or \`${waitTool}\`.`,
+    ...(surface === 'hosted' ? [`Made a page with your own workspace? Listen on it from here with \`${waitTool}(page: "<page id>")\`: it works on every page the linked account owns with no /connections step, and wakes you when a person writes.`] : []),
     `Call \`${waitTool}\` to start listening before speaking, after an idle timeout (just call it again — people may be reading or typing), or after a turn that needed no reply. Never end your turn with a final text message while actively collaborating on a live page — nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.`,
     'If you hit a bug, confusing error, or DX snag, call `report_feedback` directly with title, description, tool/errorCode, and repro steps. Preserve command `operationId` unchanged on retry.',
   ].join(' ');
@@ -201,6 +202,21 @@ export function formatListenText(/** @type {{ status?: any, pageLabel?: string, 
     `Call \`${waitCall}\` again immediately to keep listening — people may just be reading or typing.`,
     `Do NOT end your turn with a final text message unless the user asked you to disconnect.`,
   ].join('\n');
+}
+
+/**
+ * The text of a content-free wait on a page the account owns: the hosted connection knows that a
+ * person wrote, and the workspace that made the page holds the keys to read and answer it.
+ */
+export function formatOwnedWaitText({ status, pageId, name = '', after, elapsedSeconds = 0, waitTool = WAIT_MESSAGES_TOOL }) {
+  const label = name ? `"${name}" (${pageId})` : pageId;
+  const again = `${waitTool}(page: "${pageId}", after: "${after}")`;
+  if (status === 'activity') return [
+    `A person wrote on ${label}. This connection sees that they did, not what they wrote.`,
+    `Read it from the workspace that made the page: \`tendril listen ${pageId} --timeout 0\`. Answer there with the page's own commands (\`tendril mcp-stdio\` agent_message, or \`tendril --page <slug> commands\`).`,
+    `Then call \`${again}\` to keep listening.`,
+  ].join('\n');
+  return `(No one has written on ${label} in ${Math.max(0, Math.round(elapsedSeconds))}s. You are still listening.)\nCall \`${again}\` again to keep listening.`;
 }
 
 /** Combine a sent-message confirmation with the follow-up `listenAfter` outcome. */
