@@ -88,6 +88,12 @@ test('a page may decline its agent, once, and every later command knows it', asy
   assert.equal((await listeningStatus(ws, page, { env })).state, 'opted-out');
   assert.equal((await beginListening(workspace(t), page, { env, publishOnly: true, ensure: running(calls) })).reason, 'publish-only');
   assert.deepEqual([calls, ws.checks], [[], []]);
+  // It replaces an earlier choice
+  const changed = workspace(t), record = join(changed.root, 'pages/kitchen/conversation-delivery.json');
+  await mkdir(join(changed.root, 'pages/kitchen'), { recursive: true });
+  await writeFile(record, JSON.stringify({ mode: 'listen', route: 'codex' }));
+  assert.equal((await beginListening(changed, page, { env, flags: { passive: true }, ensure: running(calls) })).state, 'opted-out');
+  assert.deepEqual(JSON.parse(await readFile(record, 'utf8')), { mode: 'passive' });
 });
 
 test('with automatic start off nothing is started, and nothing is claimed', async t => {

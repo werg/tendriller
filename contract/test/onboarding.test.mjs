@@ -12,7 +12,8 @@ test('onboarding identifies its canonical service and keeps every setup route on
       descriptor.capabilities, ...Object.values(descriptor.documentation), descriptor.interfaces.service_descriptor,
       descriptor.interfaces.readiness, descriptor.interfaces.contract, descriptor.interfaces.create_page.url];
     for (const target of targets) assert.equal(new URL(target).origin, origin, target);
-    assert.equal(descriptor.workflow[0].id, 'create');
+    // How the agent hears the page is settled before the page exists
+    assert.deepEqual(descriptor.workflow.slice(0, 2).map(step => step.id), ['route', 'create']);
     assert(descriptor.workflow.findIndex(step => step.id === 'publish') < descriptor.workflow.findIndex(step => step.id === 'claim'));
     assert.equal(descriptor.interfaces.readiness, origin + '/api/readiness');
     assert.equal(descriptor.documentation.multi_page_agents, origin + '/docs/MULTI_PAGE_AGENTS.md');
