@@ -4,7 +4,7 @@ import { encodeLogWire, decodeLogWire } from '@chronolog/peer-session/log-servic
 import { encodeCasNode, computeCasHash } from '@chronolog/peer-session/kernel';
 import { create, inDO, req } from './helpers';
 import { cancelAnonymousCreation, releaseAnonymousCreation, reopenAnonymousCreation, reserveAnonymousCreation, statusAnonymousCreation } from '../src/creation-gate';
-import { recordDoUsage, flushDoUsageNow } from '../src/do-quotas';
+import { recordDoUsage, usageSample } from '../src/do-quotas';
 import { PLANS } from '../src/billing/plans';
 import { clearIsolateCaches } from '../src/isolate-cache';
 import { writeBudgetOf, admitWrites, WRITE_BUDGET } from '../src/traffic-budget';
@@ -54,10 +54,8 @@ it('serializes competing creations in D1', async () => {
 it('flushes daily account and global deltas and rejects the next over-quota request before opening a page stub', async () => {
   const h = await create(), daily = PLANS.free.quotas.doDailyRequests!;
   await inDO(h.id,async t => {
-    await flushDoUsageNow(t);
     const host = {env:{ ...t.env, DO_GLOBAL_DAILY_ROWS_READ:'100' },ctx:t.ctx};
-    recordDoUsage(host,h.account!,{requests:daily, rowsRead:100, rowsWritten:30});
-    await flushDoUsageNow(host);
+    await recordDoUsage(host,h.account!,{requests:daily, rowsRead:100, rowsWritten:30});
   });
   const global = await env.ACCOUNTS.prepare("SELECT requests,rows_read,rows_written FROM account_daily_do_usage WHERE account_id='__global__'").first();
   expect(global).toEqual({requests:daily,rows_read:100,rows_written:30});
@@ -83,23 +81,33 @@ it('flushes daily account and global deltas and rejects the next over-quota requ
   expect(ns.get).not.toHaveBeenCalled();
 });
 
-it('writes a lone request\'s usage within seconds, so the page can sleep', async () => {
-  const h = await create();
-  const requests = () => env.ACCOUNTS.prepare('SELECT requests FROM account_daily_do_usage WHERE account_id=?').bind(h.account).first<number>('requests');
-  await inDO(h.id, t => flushDoUsageNow(t));
-  const before = await requests() ?? 0;
-  expect((await req(h.page_url + '_tendril/info')).status).toBe(200);
-  await expect.poll(requests, { timeout: 5_000 }).toBeGreaterThan(before);
+it('counts small usage by sampling: few rows, and the right total', async () => {
+  const h = await create(), account = crypto.randomUUID();
+  // An even spread of draws stands in for chance: what is written adds up to what was used
+  let draw = 0;
+  const { random } = usageSample;
+  usageSample.random = () => (draw++ * 0.618034) % 1;
+  let rows = 0;
+  try {
+    await inDO(h.id, async t => {
+      const db = t.env.ACCOUNTS;
+      const host = { ctx: t.ctx, env: { ...t.env, ACCOUNTS: { prepare: (sql: string) => { rows++; return db.prepare(sql); } } as unknown as D1Database } };
+      for (let i = 0; i < 2_000; i++) await recordDoUsage(host, account, { requests: 1, rowsRead: 12, rowsWritten: 1 });
+    });
+  } finally { usageSample.random = random; }
+  const total = await env.ACCOUNTS.prepare('SELECT requests, rows_read, rows_written FROM account_daily_do_usage WHERE account_id=?').bind(account).first<Record<string, number>>();
+  for (const [name, used] of [['requests', 2_000], ['rows_read', 24_000], ['rows_written', 2_000]] as const) {
+    expect(Math.abs(total![name]! - used) / used, name).toBeLessThan(0.05);
+  }
+  expect(rows).toBeLessThan(100);
 });
 
 it('attaches X-Tendril-Quota-Warning at 80% and 95% before blocking at 100%', async () => {
   const daily = PLANS.free.quotas.doDailyRequests!;
   const h = await create();
   await inDO(h.id, async t => {
-    await flushDoUsageNow(t);
     const host = { env: t.env, ctx: t.ctx };
-    recordDoUsage(host, h.account!, { requests: Math.ceil(daily * 0.83), rowsRead: 100, rowsWritten: 10 });
-    await flushDoUsageNow(host);
+    await recordDoUsage(host, h.account!, { requests: Math.ceil(daily * 0.83), rowsRead: 100, rowsWritten: 10 });
   });
   clearIsolateCaches();
   const res80 = await req(h.page_url + '_tendril/info');
@@ -111,8 +119,7 @@ it('attaches X-Tendril-Quota-Warning at 80% and 95% before blocking at 100%', as
 
   await inDO(h.id, async t => {
     const host = { env: t.env, ctx: t.ctx };
-    recordDoUsage(host, h.account!, { requests: Math.ceil(daily * 0.13), rowsRead: 0, rowsWritten: 0 });
-    await flushDoUsageNow(host);
+    await recordDoUsage(host, h.account!, { requests: Math.ceil(daily * 0.13), rowsRead: 0, rowsWritten: 0 });
   });
   clearIsolateCaches();
   const res95 = await req(h.page_url + '_tendril/info');

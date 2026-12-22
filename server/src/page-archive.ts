@@ -64,7 +64,7 @@ export function noteActivity(t: Tendril): void {
     .bind(now, t.tid).run().then(() => undefined, () => undefined));
 }
 
-function lastActiveAt(t: Tendril): number {
+export function lastActiveAt(t: Tendril): number {
   return Math.max(t.db.get<number>(REPORTED, 0), t.db.get<number>('last_access', 0));
 }
 

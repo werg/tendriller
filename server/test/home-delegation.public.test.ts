@@ -333,8 +333,6 @@ describe("Home's list of people and the team's roster, followed by the account's
       for (const a of apps.splice(0)) await a.close();
       const { removeTeamMember } = await import('../src/teams');
       const objectEnvs = await Promise.all([homeHandle, p, q].map(h => inDO(h.id, t => t.env as unknown as { ACCOUNTS: D1Database; TENDRIL: DurableObjectNamespace })));
-      const flushPageUsage = () => Promise.all([p, q].map(page => inDO(page.id, async t => (await import('../src/do-quotas')).flushDoUsageNow(t))));
-      await flushPageUsage();
       const worker = { ...env } as typeof env;
       const traffic = recordTraffic([worker as never, ...objectEnvs]);
       resetPerfCounters();
@@ -342,7 +340,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       finally { traffic.stop(); }
       // Each following page takes one request, the push, which also withdraws the member's sessions;
       // the withdrawals are read and acknowledged in one statement each for every page, and no page
-      // reads the directory, writes its own usage row or boots its keyring to deliver keys
+      // reads the directory or boots its keyring to deliver keys
       for (const page of [p, q]) {
         expect(traffic.requests.filter(r => r.startsWith(`${page.id} `))).toEqual([`${page.id} /home-delegation/advance`]);
         expect(await inDO(page.id, t => t.db.one("SELECT 1 FROM page_sessions WHERE hash = 'member-session'"))).toBeNull();
@@ -353,9 +351,6 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect(traffic.sql.filter(s => s.startsWith('DELETE FROM page_session_revocations'))).toHaveLength(1);
       expect(await db.prepare('SELECT COUNT(*) AS n FROM page_session_revocations WHERE account_id = ?').bind(member).first('n')).toBe(0);
       expect(perfCounters()['mldsa65.sign:chronolog/boot-auth/v3'] ?? 0).toBe(0);
-      const pageRows = recordTraffic(objectEnvs.slice(1));
-      try { await flushPageUsage(); } finally { pageRows.stop(); }
-      expect(pageRows.sql).toEqual([]);
       const roleOn = (id: string, logId: string, key: string) => inDO(id, async t => {
         const { logServiceHost } = await import('../src/log-service');
         const { pageRoleOf } = await import('@chronolog/peer-session');

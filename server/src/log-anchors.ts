@@ -16,6 +16,7 @@
 // debounce) and once when the window behind the last listed fact passes, which signs the closing
 // statement. After that the log costs nothing until the next write.
 
+import { cachedGenesis } from './log-authority';
 import type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from './notary-log';
 import type { Env } from './env';
 import { HttpError, json, readJson } from './http';
@@ -160,7 +161,7 @@ export async function runAnchorDutyIfDue(
   if (logId === null) { t.db.del(ANCHOR_CLOSE_KEY); return 0; }
   let genesis: DomainLogGenesis, signed: readonly Pick<AnchorStatement, 'atMs' | 'covers'>[];
   try {
-    genesis = await service.genesisOf(logId);
+    genesis = await cachedGenesis(service, logId);
     if (!hostAnchorsLog(genesis, keyHex)) { t.db.del(ANCHOR_CLOSE_KEY); return 0; }
     signed = await service.anchor(logId);
   } catch (error) {

@@ -154,28 +154,21 @@ const serviceCalls = (id: string) => inDO(id, () => {
 
 /**
  * Finish an object's deferred setup writes before a measurement: its page summary (setup that runs
- * inside the object skips the request path that syncs it) and its debounced DO-usage row, so neither
- * lands in a later operation's count by timing (its timer, or the object's next request).
+ * inside the object skips the request path that syncs it), so it does not land in a later
+ * operation's count.
  */
 const settle = (id: string) => inDO(id, async t => {
   await (t as unknown as { syncSummaryChange(): Promise<void> }).syncSummaryChange();
-  await (await import('../../src/do-quotas')).flushDoUsageNow(t);
 });
 /**
- * Hold what would split an operation's count by timing: objects' DO-usage rows (written at its end,
- * not by their timers, nor early by size in whichever order concurrent work lands) and Home's
- * first retry of a page whose push was lost (the durable phase's), however long it runs on a slow
- * machine...
+ * Hold what would split an operation's count by timing or chance: objects' sampled usage rows, and
+ * Home's first retry of a page whose push was lost (the durable phase's), however long it runs on a
+ * slow machine.
  */
 const holdTimers = (id: string, hold: boolean) => inDO(id, async () => {
-  const { doUsageDebounce } = await import('../../src/do-quotas');
-  Object.assign(doUsageDebounce, hold
-    ? { ms: 3_600_000, requests: Infinity, rowsRead: Infinity, rowsWritten: Infinity }
-    : { ms: 1_000, requests: 25, rowsRead: 1000, rowsWritten: 100 });
+  (await import('../../src/do-quotas')).usageSample.random = hold ? () => 1 : Math.random;
   (await import('../../src/home-delegation')).followerRetry.ms = hold ? 3_600_000 : 15_000;
 });
-/** ...then write the usage rows, so each object's one row counts in it. */
-const flushUsage = (ids: readonly string[]) => Promise.all(ids.map(id => inDO(id, async t => (await import('../../src/do-quotas')).flushDoUsageNow(t))));
 
 /** A private page log made on the page's own service, as its owner's device would (no HTTP round trips). */
 async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity, accountId: string) {
@@ -315,8 +308,6 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
       const held = await behind();
       if (moved + held.length >= pages && held.every(b => b.tries > 0)) break;
     }
-    // Each object's DO-usage row for this operation, written now rather than by its timer
-    await flushUsage([home.id, ...pageIds]);
   });
   await holdTimers(home.id, false);
   // The member's session withdrawals: pending only on the pages whose push was lost, until Home's retry

@@ -1,7 +1,7 @@
 import { NotarySignalRoom } from './notary-signals';
 import { openStatelessLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
-import { createPureR2LogStore, notaryLogBytes } from './log-r2-store';
+import { createPureR2LogStore, createReadOnlyR2LogStore, notaryLogBytes } from './log-r2-store';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
 // Page-owner, attestation and ephemeral relay operations beside the Worker/R2 log service.
@@ -165,8 +165,8 @@ const opening = new WeakSet<Tendril>();
 
 // ── The relay, served from the page object's memory without a log transaction per call ──
 
-/** How long the relay host trusts its copy of the log's head before reading it again from R2. */
-const SIGNAL_HEAD_TTL_MS = 10 * 60_000;
+/** How long the relay host trusts its copy of the log's head before reading it again from R2: less than the grace its files keep once replaced (Chronolog, 10 minutes). */
+const SIGNAL_HEAD_TTL_MS = 8 * 60_000;
 interface SignalHost { host: LogServiceHost; loadedAt: number; mark: string | undefined; appended: WeakMap<Uint8Array, RelayedSignal> }
 const signalHosts = new WeakMap<Tendril, SignalHost>();
 /** The latest authority mark the Worker named (`relayAuthorityMark`): a relay host loaded under another is stale. */
@@ -228,7 +228,8 @@ function signalHost(tendril: Tendril): SignalHost {
   const cache = new Map<string, Uint8Array | null>();
   const host = openLogServiceHost({
     identity: serviceIdentityForPage(tendril.env, tendril.tid),
-    store: cachedHeadStore(createPureR2LogStore(tendril.env, tendril.tid), cache),
+    // One snapshot of the log for this host's life, so its keys cost one read of the manifest, not one each
+    store: cachedHeadStore(createReadOnlyR2LogStore(tendril.env, tendril.tid, 'store'), cache),
     casStore: createPureR2LogStore(tendril.env, tendril.tid, 'casStore'),
     now: () => tendril.now(),
     autoAnchor: false,
@@ -343,9 +344,13 @@ function signalSocketState(tendril: Tendril, ws: WebSocket): SignalSocketState |
   return value?.kind === SIGNAL_TAG && typeof value.signerHex === 'string' ? value : null;
 }
 
-/** How long a page's D1 row says it has listeners (the Worker pushes it `$log` notices meanwhile), and when the object renews it. */
-export const SIGNAL_LEASE_MS = 30 * 60_000;
-const SIGNAL_LEASE_RENEW_MS = 10 * 60_000;
+/**
+ * How long a page's D1 row says it has listeners (the Worker pushes it `$log` notices meanwhile), and
+ * how long before its end the object renews it. The last listener to leave does not end it: a page
+ * opened many times a day would write it each time. The first notice nobody hears does (`pushSignal`).
+ */
+export const SIGNAL_LEASE_MS = 12 * 60 * 60_000;
+const SIGNAL_LEASE_RENEW_MS = 2 * 60 * 60_000;
 
 const SIGNAL_LEASE_KEY = 'signal_lease_until';
 
@@ -359,6 +364,15 @@ export async function holdSignalLease(tendril: Tendril): Promise<void> {
   const until = now + SIGNAL_LEASE_MS;
   await setSignalLease(tendril.env, tendril.tid, until);
   tendril.db.set(SIGNAL_LEASE_KEY, until);
+}
+
+/** A notice found nobody listening: writers stop sending them until someone listens again. */
+async function endSignalLease(tendril: Tendril): Promise<void> {
+  if (openWaits(tendril) || tendril.ctx.getWebSockets(SIGNAL_TAG).length) return;
+  const until = tendril.db.get<number>(SIGNAL_LEASE_KEY, 0) || Date.now() + SIGNAL_LEASE_MS - 1;
+  tendril.db.del(SIGNAL_LEASE_KEY);
+  // Only the lease seen here: one a new listener takes meanwhile ends later
+  await tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET signal_listeners_until=NULL WHERE id=? AND signal_listeners_until<=?').bind(tendril.tid, until).run();
 }
 
 /** When the object next renews its listener lease while sockets are open. */
@@ -393,7 +407,10 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
       const state = signalSocketState(tendril, ws);
       if (state && state.logId === logId && forSignalSocket(item, state.signerId)) listeners.push({ ws, key: state.signerHex });
     }
-    if (!listeners.length) return;
+    if (!listeners.length) {
+      if (signal.topic === '$log') await endSignalLease(tendril).catch(() => undefined);
+      return;
+    }
     const relay = signalHost(tendril);
     const checked = await signalViews(relay.host.service, logId, listeners.map(listener => listener.key), item);
     if (signalHosts.get(tendril) === relay) views = checked;
@@ -494,10 +511,6 @@ export async function syncForkStatusToParent(
 export function closeLogSignalSocket(tendril: Tendril, ws: WebSocket, code = 1000, reason = 'closed'): void {
   const prev = signalSocketState(tendril, ws);
   ws.serializeAttachment(null);
-  if (!openWaits(tendril) && !tendril.ctx.getWebSockets(SIGNAL_TAG).some(other => other !== ws && other.readyState === WebSocket.READY_STATE_OPEN)) {
-    tendril.db.del(SIGNAL_LEASE_KEY);
-    tendril.ctx.waitUntil(setSignalLease(tendril.env,tendril.tid,null));
-  }
   if (prev?.signerId && tendril.db.get<string | null>('parent_id', null)) {
     const { activeSigners } = roomParticipantInfo(tendril, ws);
     if (!activeSigners.has(prev.signerId)) {
@@ -1461,7 +1474,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
         genesisWire = cached.wire;
       } else {
         try {
-          genesisWire = encodeLogWire(await logServiceHost(tendril).service.genesisOf(logId));
+          genesisWire = encodeLogWire(await cachedGenesis(logServiceHost(tendril).service, logId));
           cachedGenesisWire.set(tendril, { logId, wire: genesisWire });
         } catch { /* restoreLogId / missing store handled downstream */ }
       }
@@ -1919,7 +1932,7 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
   if (path === '/log/anchor-due') {
     const logId = pageLogId(t);
     if (logId !== null) {
-      const genesis = await logServiceHost(t).service.genesisOf(logId);
+      const genesis = await cachedGenesis(logServiceHost(t).service, logId);
       if (hostAnchorsLog(genesis, serviceKeys(t).anchorKeyHex)) noteAnchorDue(t, hostInterval(genesis));
     }
     return json({ok:true});

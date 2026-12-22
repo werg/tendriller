@@ -1,6 +1,6 @@
 import { accountIsPageMember, currentPrincipal, type PagePrincipal } from './access';
 import { getAccountEntitlements } from './billing/entitlements';
-import { openReads, openRolesOf, openWrites } from './log-authority';
+import { cachedGenesis, openReads, openRolesOf, openWrites } from './log-authority';
 import { PLANS } from './billing/plans';
 import type { Env } from './env';
 import { HttpError, json, readBody } from './http';
@@ -69,7 +69,7 @@ async function publicPage(t: Tendril): Promise<PublicPage | null> {
   const owner = t.db.get<string | null>('owner_account', null);
   if (!logId || !owner) return null;
   const { service } = logServiceHost(t);
-  const [authority, genesis] = await Promise.all([service.authorityRegisters(logId), service.genesisOf(logId)]);
+  const [authority, genesis] = await Promise.all([service.authorityRegisters(logId), cachedGenesis(service, logId)]);
   if (pageLogId(t) !== logId || owner !== t.db.get<string | null>('owner_account', null) || authority.admissionMode === 'approval' ||
       !openReads(openRolesOf(authority)) || !genesis.domains.length || genesis.domains.some(domain => domain.privacy.content !== 'public')) return null;
   return { owner, openWriters: openWrites(openRolesOf(authority)) };
