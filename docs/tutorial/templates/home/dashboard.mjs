@@ -1,3 +1,4 @@
+import { brandName, branded } from '@tendriller/kit/helpers/brand';
 import {observeAdmission} from '@tendriller/kit/connection';
 import {openHome} from './home-session.mjs';
 import {accountGet, accountNameCall, accountPost, pageApiUrl} from './account-api.mjs';
@@ -177,7 +178,7 @@ const siteHomeLink = el('a.home-site-pill', {
   target: '_blank',
   rel: 'noopener',
   dataset: { action: 'tendriller-homepage' },
-}, el('span', 'Tendriller.dev'), icon('external'));
+}, el('span', brandName() === 'Tendriller' ? 'Tendriller.dev' : brandName()), icon('external'));
 
 // Light / dark theme toggle matching server/src/accounts/ui.ts
 const themeMq = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -218,8 +219,8 @@ function buildShellMenu(origin) {
   if (origin) {
     items.push(
       '-',
-      { section: 'Tendriller' },
-      { label: 'Tendriller homepage', hint: 'About Tendriller & overview', icon: 'external', href: `${origin}/` },
+      { section: branded('Tendriller') },
+      { label: branded('Tendriller homepage'), hint: branded('About Tendriller & overview'), icon: 'external', href: `${origin}/` },
       { label: 'Pricing & plans', hint: 'Compare Free, Pro & Team', icon: 'sliders', href: `${origin}/pricing` },
       { label: 'Platform guides', hint: 'Connect Claude, Codex & more', icon: 'sparkles', href: `${origin}/agents` },
       { label: 'Service status', icon: 'pulse', href: `${origin}/status` },
@@ -793,7 +794,7 @@ const addSheet = mountSheet({
   render(_id, body) {
     const origin = accountOverview?.serviceOrigin || configuration?.serviceOrigin || '';
     const promptText = accountOverview?.starterPrompt
-      || `Read ${origin || 'https://tendriller.dev'}/agent.md and build me an app on Tendriller.`;
+      || `Read ${origin || 'https://tendriller.dev'}/agent.md and build me an app on ${brandName()}.`;
     const stack = el('div.sheet-stack');
 
     // 1. Starter prompt for an AI agent
@@ -815,7 +816,7 @@ const addSheet = mountSheet({
 
     stack.append(el('div.sheet-kv',
       el('small', 'Build a new app with an AI agent'),
-      el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'Paste this starter prompt into Claude Code, Codex, Antigravity, or any coding agent to create a new Tendril app.'),
+      el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, branded('Paste this starter prompt into Claude Code, Codex, Antigravity, or any coding agent to create a new Tendril app.')),
       el('div.home-code-row', el('pre', promptText), copyButton(promptText, { label: 'Copy prompt' })),
       el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
         inviteAgentBtn,
@@ -899,7 +900,7 @@ const navHomeLink = el('a.home-nav-link', {
   target: '_blank',
   rel: 'noopener',
   dataset: { action: 'nav-tendriller-home' },
-}, el('span', 'Tendriller.dev'), icon('external'));
+}, el('span', brandName() === 'Tendriller' ? 'Tendriller.dev' : brandName()), icon('external'));
 const scopeBadge = badge('Personal Home', 'accent');
 const navEnd = el('div.home-nav-end', navHomeLink, scopeBadge);
 navBar.append(tabList, navEnd);
@@ -936,7 +937,7 @@ function refreshSiteChrome() {
     navHomeLink.hidden = false;
     shell.setMenu(buildShellMenu(origin));
     homeFooter.replaceChildren(
-      el('a.home-footer-brand', { href: homeHref, target: '_blank', rel: 'noopener' }, brandIconNode('leaf', 22), el('span', 'Tendriller')),
+      el('a.home-footer-brand', { href: homeHref, target: '_blank', rel: 'noopener' }, ...(brandName() === 'Tendriller' ? [brandIconNode('leaf', 22)] : []), el('span', brandName())),
       el('span.home-footer-links',
         el('a', { href: homeHref, target: '_blank', rel: 'noopener' }, 'About'),
         el('a', { href: `${origin}/pricing`, target: '_blank', rel: 'noopener' }, 'Pricing'),
@@ -953,7 +954,7 @@ function refreshSiteChrome() {
     siteHomeLink.hidden = true;
     navHomeLink.hidden = true;
     homeFooter.replaceChildren(
-      el('span.home-footer-brand', brandIconNode('leaf', 22), el('span', 'Tendriller')),
+      el('span.home-footer-brand', ...(brandName() === 'Tendriller' ? [brandIconNode('leaf', 22)] : []), el('span', brandName())),
       el('span.home-footer-links',
         el('span', 'End-to-end encrypted Home'),
       ),
@@ -1385,7 +1386,7 @@ const linksCollection = mountCollection(pagesWrap, {
   empty: {
     icon: 'home',
     title: 'No pages here yet',
-    body: 'Copy a starter prompt for your AI agent to build your first app, or bookmark any Tendril URL here.',
+    body: branded('Copy a starter prompt for your AI agent to build your first app, or bookmark any Tendril URL here.'),
     action: { label: 'Build or link a page', icon: 'plus', run: () => addSheet.open('new') },
   },
 });
@@ -1530,7 +1531,7 @@ async function refreshTrustedContacts() {
   trustedContactsSlot.replaceChildren(
     el('div.ds-section-head',
       el('strong', 'Trusted contacts'),
-      whatsThis('People you trust who use Tendriller. If you lose every device and passkey, enough of them together can let a new device of yours in, after a day any of your devices can use to cancel. They never see your data.'),
+      whatsThis(branded('People you trust who use Tendriller. If you lose every device and passkey, enough of them together can let a new device of yours in, after a day any of your devices can use to cancel. They never see your data.')),
     ),
     host,
   );
@@ -1541,7 +1542,7 @@ function connectPageButton(item, label) {
   // A page connects itself: its administrator's tab offers "Connect to Home" and asks this Home
   const button = el('button.ds-btn.secondary.sm', {type:'button', dataset:{action:'enroll-home-unlock'}, onclick:() => {
     const page = window.open(item.url, '_blank');
-    if (!page) return toast('Allow pop-ups to open this Tendril.', {tone:'danger'});
+    if (!page) return toast(branded('Allow pop-ups to open this Tendril.'), {tone:'danger'});
     toast(`Choose “Connect to Home” on ${item.title}.`);
     pageSheet.close();
   }}, icon('key'), el('span', label));
@@ -1667,7 +1668,7 @@ function accountDeletionPanel(accountId, origin) {
   const panel = el('details.home-disclosure', { dataset: { deleteAccount: accountId, deleteAccountOrigin: origin } },
     el('summary', 'Danger zone · Delete account'),
     el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
-      el('p.ds-muted', { style: 'margin:0;font-size:.85rem' }, 'Permanently removes your Tendriller account and all hosted copies of your pages. Cancel any active subscription in Billing first.'),
+      el('p.ds-muted', { style: 'margin:0;font-size:.85rem' }, branded('Permanently removes your Tendriller account and all hosted copies of your pages. Cancel any active subscription in Billing first.')),
       el('div.home-inline-form', confirmation, submit),
     ),
   );
@@ -2263,7 +2264,7 @@ function renderAccountTab() {
   // Account sign-out is confirmed on the service origin before its POST: the service refuses a
   // logout whose Origin is this page's, so a form posted from here would never sign anyone out.
   const signOutLink = origin
-    ? el('a.ds-btn.secondary.sm', { href: `${origin}/auth/logout`, dataset: { action: 'account-sign-out' } }, 'Sign out of Tendriller account')
+    ? el('a.ds-btn.secondary.sm', { href: `${origin}/auth/logout`, dataset: { action: 'account-sign-out' } }, branded('Sign out of Tendriller account'))
     : null;
 
   // Billing, domains and connections can refresh while the confirmation is being typed.
@@ -2554,7 +2555,7 @@ function rebuildMergedPages() {
     linksCollection.setEmpty({
       icon: 'home',
       title: 'No pages here yet',
-      body: 'Copy a starter prompt for your AI agent to build your first app, or bookmark any Tendril URL here.',
+      body: branded('Copy a starter prompt for your AI agent to build your first app, or bookmark any Tendril URL here.'),
       action: { label: 'Build or link a page', icon: 'plus', run: () => addSheet.open('new') },
     });
   }
@@ -2563,7 +2564,7 @@ function rebuildMergedPages() {
   const candidates = mergedPages.filter(item => !item.isCurrentHome && !item.log_id && /^[0-9a-f]{64}$/u.test(item.accountPage?.summary?.log_id ?? ''));
   connectionsSlot.replaceChildren();
   if (accountOverview?.account?.accessMode === 'unified' && admissionState?.administrator && candidates.length) {
-    const select = el('select.ds-input', {ariaLabel:'Tendril to connect'}, candidates.map(item => el('option', {value:item.id}, item.title)));
+    const select = el('select.ds-input', {ariaLabel:branded('Tendril to connect')}, candidates.map(item => el('option', {value:item.id}, item.title)));
     const buttonSlot = el('span');
     const selectPage = () => {
       const item = candidates.find(row => row.id === select.value);

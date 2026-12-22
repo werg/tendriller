@@ -1,3 +1,4 @@
+import { branded } from './brand.mjs';
 import { el, toast, copyButton } from '../ui/design.mjs';
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
 
@@ -195,8 +196,8 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
         el('div.home-access-more-body',
           option('Trusted contacts', 'Let people you trust help you back in if you lose your devices.', trustedContacts, {compact:true}),
           el('div.home-access-notes',
-            el('p', el('strong', 'Automatic: '), 'Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though the service itself could theoretically open that backup.'),
-            el('p', el('strong', 'Only I hold the key: '), 'Only your devices hold the key (passkey or recovery code). Tendriller cannot read your private pages and cannot help if you lose both.'),
+            el('p', el('strong', 'Automatic: '), branded('Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though the service itself could theoretically open that backup.')),
+            el('p', el('strong', 'Only I hold the key: '), branded('Only your devices hold the key (passkey or recovery code). Tendriller cannot read your private pages and cannot help if you lose both.')),
             el('p', el('strong', 'Trusted contacts: '), 'Any two people you choose can approve a new device after a 24-hour cancel window, and never see your data.')))));
   }
   async function load() {
@@ -295,9 +296,9 @@ export async function openHomeRecoveryDialog(options) {
   catch { status.textContent = 'Account storage is unavailable. You can still use a saved code.'; }
   if (!dialog.open) return;
   accountInfo.textContent = methods?.hosted
-    ? 'Account recovery is on. Tendriller can restore full Home management and read the private content linked to recovery. You can delete the account copy below.'
+    ? branded('Account recovery is on. Tendriller can restore full Home management and read the private content linked to recovery. You can delete the account copy below.')
     : !methods?.accountStorage ? 'Save a recovery code to open this Home on a new device.'
-    : 'Account recovery lets Tendriller restore full Home management and read the private content linked to recovery. Use a passkey or a saved code to keep the recovery key private.';
+    : branded('Account recovery lets Tendriller restore full Home management and read the private content linked to recovery. Use a passkey or a saved code to keep the recovery key private.');
   if (opening) {
     if (methods?.hosted) buttons.append(button('Recover with my account', () => call('openHosted', inboxOnly), recovered));
     buttons.append(button('Use my saved code', () => call('open', readCode(), inboxOnly), recovered));

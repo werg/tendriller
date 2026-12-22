@@ -892,7 +892,7 @@ sw.addEventListener("push", rawEvent => {
   } catch {
     try { payload = { body: event.data?.text() }; } catch { /* ignore */ }
   }
-  const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim().slice(0, 120) : "Tendriller";
+  const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim().slice(0, 120) : "New activity";
   const body = typeof payload.body === "string" ? payload.body.slice(0, 500) : "";
   const tag = typeof payload.tag === "string" && payload.tag.trim() ? payload.tag.trim().slice(0, 64) : undefined;
   let targetUrl = SCOPE;

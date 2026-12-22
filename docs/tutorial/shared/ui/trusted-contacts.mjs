@@ -13,6 +13,7 @@
 // `call(name, ...args)` calls the page owner (`session.extensions.call(name, args)`): Home's
 // `homeGuardians.*` / `homeGuardian.*` (session/log-home-guardians.mjs) and the page owner's
 // `recovery.*` (session/log-recovery.mjs).
+import { branded } from '../helpers/brand.mjs';
 import { adoptDesign, badge, confirmInPlace, copyButton, el, icon, toast, whatsThis } from './design.mjs';
 import { useStyle } from './foundation.mjs';
 
@@ -124,7 +125,7 @@ export async function mountTrustedContacts(container, call, { onChange } = {}) {
   const rerender = () => { void mountTrustedContacts(container, call, { onChange }); onChange?.(); };
   let state;
   try { state = await call('homeGuardians.status'); } catch (error) {
-    container.replaceChildren(el('p.hint', error?.code === 'HOME_GUARDIANS_UNAVAILABLE' ? 'Trusted contacts need your Home on a Tendriller host.' : 'Trusted contacts are available once Home finishes syncing.'));
+    container.replaceChildren(el('p.hint', error?.code === 'HOME_GUARDIANS_UNAVAILABLE' ? branded('Trusted contacts need your Home on a Tendriller host.') : 'Trusted contacts are available once Home finishes syncing.'));
     return;
   }
   const g = state.recovery?.guardians ?? null;
@@ -136,7 +137,7 @@ export async function mountTrustedContacts(container, call, { onChange } = {}) {
 
   nodes.push(el('p.hint', g
     ? `${g.threshold} of ${g.contacts.length} contacts can restore your Home. ${tradeOff(g.threshold, g.delayMs)}`
-    : 'Choose people you trust who also use Tendriller. If you lose every device and passkey, enough of them together can let a new device of yours in. ',
+    : branded('Choose people you trust who also use Tendriller. If you lose every device and passkey, enough of them together can let a new device of yours in. '),
   g ? null : whatsThis('Each contact keeps one locked piece of a spare key on their own Home. Fewer pieces than you choose reveal nothing, and no contact can read your data.', { title: 'How trusted contacts work' })));
 
   // Contacts and invitations

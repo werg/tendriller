@@ -1,6 +1,6 @@
 import { hostFromBase } from "./agent-platforms";
 import { darkCss, icon, renderShell } from "./accounts/ui";
-import { brand, brandLogo, supportLink } from "./brand";
+import { brand, branded, brandLogo, supportLink } from "./brand";
 import { copyAttrs, escapeCopyHtml as escapeHtml, renderCopyPlain, renderCopyText, SITE_COPY } from "./site-copy";
 
 /**
@@ -545,7 +545,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
   const editable = Boolean(options?.editable);
   const signedIn = Boolean(options?.signedIn);
   const homeHref = "/home";
-  const homeLabel = signedIn ? options?.homeUrl ? "Open my Home" : "Open my Tendrils" : "Get started";
+  const homeLabel = signedIn ? options?.homeUrl ? "Open my Home" : branded("Open my Tendrils") : "Get started";
   const base = escapeHtml(publicBase);
   const rawHost = hostFromBase(publicBase);
   const vars = { host: rawHost, base: publicBase };
@@ -590,7 +590,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     ? `<section class="home-welcome-banner" aria-label="Your ${brand().name} account">` +
       `<div class="home-welcome-copy">` +
       `<span class="home-welcome-kicker"><span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>Signed in${options?.email ? ` · ${escapeHtml(options.email)}` : ""}</span>` +
-      `<strong>${options?.homeUrl ? "Your Personal Home" : "Your Tendrils"}</strong>` +
+      `<strong>${options?.homeUrl ? "Your Personal Home" : branded("Your Tendrils")}</strong>` +
       `<p>${options?.homeUrl ? "Open Home to manage pages, connected devices, and recovery." : "Open your pages or choose how to manage access."}</p>` +
       `</div>` +
       `<div class="home-welcome-actions">` +

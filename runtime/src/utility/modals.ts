@@ -1,3 +1,4 @@
+import { branded } from "../brand";
 import { chatView } from "../chat";
 import type { CapabilityReport, RuntimeApi } from "../../../contract/index.mjs";
 import { MCP_DISCONNECT_NEEDS_ADMIN } from "../agents";
@@ -79,20 +80,20 @@ function buildExistingAgentHandoffPrompt(
   const roleDesc = roleLabelForPrompt(agent.role);
   const needsChat = agent.role !== "operator";
   return [
-    `Please connect to my running Tendriller page: "${shared.pageName}"`,
+    `${branded("Please connect to my running Tendriller page")}: "${shared.pageName}"`,
     `- Service:  ${origin}`,
     ...(pageUrl ? [`- Page URL: ${pageUrl}`] : []),
     ...(pageId ? [`- Page ID:  ${pageId}`] : []),
     `- Agent:    @${agent.handle} (already granted access to this page)`,
     `- Access:   ${roleDesc}`,
     ``,
-    `If you are new to Tendriller, start with ${origin}/agent.md and ${origin}/agents.md.`,
+    `If you are new to ${branded("Tendriller")}, start with ${origin}/agent.md and ${origin}/agents.md.`,
     `First check what your actual runtime supports (do not assume from a product name):`,
     ``,
     `Route A — Hosted MCP or ephemeral/restricted sandbox (no persistent local filesystem, no shell,`,
     `or blocked HTTPS egress to ${origin} or ${pageOrigin}):`,
     `- Prefer Hosted MCP (${origin}/mcp) instead of storing private agent keys in an ephemeral container.`,
-    `- If Tendriller MCP tools are available here, inspect page ${pageId || "(from list_pages)"} and follow ${origin}/docs/CONVERSATION_DELIVERY.md.`,
+    `- If ${branded("Tendriller")} MCP tools are available here, inspect page ${pageId || "(from list_pages)"} and follow ${origin}/docs/CONVERSATION_DELIVERY.md.`,
     ``,
     `Route B — Local shell with HTTPS egress to ${origin} and ${pageOrigin}:`,
     `1. Connect to this page as @${agent.handle} (reuses your agent store and starts the local daemon on demand):`,
@@ -744,7 +745,7 @@ export function createAgentsModal(
 
   const newAgentBox = el("div", undefined, "card-box highlight");
   const newAgentHeading = el("strong", "Invite an agent to this page");
-  const newAgentLead = el("p", "One click creates paste-ready instructions with a 10-minute join code that automatically grants this page — works even if the agent knows nothing about Tendriller.", "muted");
+  const newAgentLead = el("p", branded("One click creates paste-ready instructions with a 10-minute join code that automatically grants this page — works even if the agent knows nothing about Tendriller."), "muted");
   const inviteRoleField = el("div", undefined, "field");
   inviteRoleField.append(el("label", "Access level"));
   const inviteRoleSelect = el("select", undefined, "select");
@@ -1017,7 +1018,7 @@ export function createAgentsModal(
     newAgentHeading.textContent = bringOwn ? "Invite your agent to this page" : "Invite an agent to this page";
     newAgentLead.textContent = bringOwn
       ? "One click creates paste-ready instructions with a 10-minute join code. Your agent joins this page's conversation as a writer under your name — no publish or admin access."
-      : "One click creates paste-ready instructions with a 10-minute join code that automatically grants this page — works even if the agent knows nothing about Tendriller.";
+      : branded("One click creates paste-ready instructions with a 10-minute join code that automatically grants this page — works even if the agent knows nothing about Tendriller.");
     const visibleAccountAgents = (!shared.canManage && !canInvite)
       ? shared.accountAgents.filter(a => a.granted)
       : shared.accountAgents;

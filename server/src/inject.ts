@@ -1,3 +1,4 @@
+import { pageBrand } from "./brand";
 import runtimeRelease from "./runtime-release.json";
 import type { RuntimeArtifactFeatures } from "../../contract/index.mjs";
 import { brand, brandAssets, brandHead, brandStyle } from "./brand";
@@ -82,6 +83,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
     ...(cfg.boot ? { boot: cfg.boot } : {}),
     ...(cfg.paranoia ? { paranoia: cfg.paranoia } : {}),
+    ...(pageBrand() ? { brand: pageBrand()! } : {}),
     features: { ...cfg.features, ...publication?.runtime.features }, ...(publication ? { publication } : {}) };
   return (
     `<base href="${attr(documentBase)}">` +

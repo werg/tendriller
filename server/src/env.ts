@@ -44,6 +44,8 @@ export interface Env {
   GITHUB_CLIENT_SECRET?: string;
   /** Branding (brand.ts); unset keeps Tendriller's. */
   BRAND_NAME?: string;
+  /** What people call a page, one word (`dub`); unset: Tendril. */
+  BRAND_PAGE_WORD?: string;
   BRAND_ASSET_BASE?: string;
   BRAND_SUPPORT_URL?: string;
   BRAND_TERMS_URL?: string;

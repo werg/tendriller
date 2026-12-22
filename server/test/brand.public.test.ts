@@ -2,12 +2,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import type { Env } from '../src/env';
 import { route } from '../src/router';
-import { configureBrand } from '../src/brand';
+import { branded, configureBrand, pageBrand } from '../src/brand';
+import { runtimeTags, type InjectConfig } from '../src/inject';
 import { pageIcons } from '../src/pwa';
 import { BASE } from './helpers';
 
 const acme = {
-  ...env, BRAND_NAME: 'Acme Pages', BRAND_ASSET_BASE: 'https://cdn.acme.example/brand',
+  ...env, BRAND_NAME: 'Acme Pages', BRAND_PAGE_WORD: 'dub', BRAND_ASSET_BASE: 'https://cdn.acme.example/brand',
   BRAND_SUPPORT_URL: 'mailto:help@acme.example', BRAND_TERMS_URL: 'https://acme.example/terms',
   GITHUB_CLIENT_ID: 'h', GITHUB_CLIENT_SECRET: 'h',
 } as Env;
@@ -40,6 +41,18 @@ describe('branding', () => {
     }
     const terms = await get('/terms', acme);
     expect([terms.status, terms.headers.get('Location')]).toEqual([302, 'https://acme.example/terms']);
+  });
+
+  it('has its own word for a page, and tells each page both names', async () => {
+    expect(pageBrand()).toBeNull();
+    configureBrand(acme);
+    expect(branded('Open my Tendrils on Tendriller. Fork this Tendril with `tendril page fork`.')).toBe('Open my Dubs on Acme Pages. Fork this Dub with `tendril page fork`.');
+    const config = { id: 'a', base: '/', version: 0, features: {}, application: {}, publication: null, documentPath: null } as unknown as InjectConfig;
+    expect(runtimeTags(config)).toContain('"brand":{"name":"Acme Pages","page":"Dub"}');
+    configureBrand({ ...acme, BRAND_PAGE_WORD: '<b>' } as Env);
+    expect(pageBrand()).toEqual({ name: 'Acme Pages', page: 'Tendril' });
+    configureBrand(env as Env);
+    expect(runtimeTags(config)).not.toContain('"brand"');
   });
 
   it('ignores a name or address that is not safe to show', async () => {
