@@ -225,7 +225,9 @@ async function startSession(workspace, flags, signal) {
  */
 export async function tellPeople(workspace, page, kind = 'ask', /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   try {
-    const result = await (await workspace.client()).page(page.id).request('/attention', { method: 'POST', body: { kind }, signal });
+    // A session's companion ref names only the slug.
+    const id = page.id ?? (await workspace.page(page.slug)).id;
+    const result = await (await workspace.client()).page(id).request('/attention', { method: 'POST', body: { kind }, signal });
     return { notified: result?.notified ?? 0 };
   } catch { return { notified: 0 }; }
 }
