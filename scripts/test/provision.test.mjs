@@ -60,6 +60,19 @@ test('a production candidate gets an explicit route in the service zone behind i
   ]);
 });
 
+test('a named deployment serves its own domains, brand and Namlu sign-in', () => {
+  const env = { PRODUCTION_PUBLIC_BASE: 'https://pages.example.com', PRODUCTION_PAGE_BASE_DOMAIN: 'example-pages.com', BRAND_NAME: 'Namlu', NAMLU_ISSUER_URL: 'https://example.com', UNRELATED: 'x' };
+  const plan = deploymentPlan('production', { name: 'namlu-pages', fresh: true }, env);
+  const config = deploymentConfig(plan, 'id', 'account');
+  assert.deepEqual(config.routes, [{ pattern: 'pages.example.com', custom_domain: true }, { pattern: '*.example-pages.com/*', zone_name: 'example-pages.com' }]);
+  assert.deepEqual(config.vars, { PUBLIC_BASE: 'https://pages.example.com', PAGE_BASE_DOMAIN: 'example-pages.com', CLOUDFLARE_ACCOUNT_ID: 'account', BRAND_NAME: 'Namlu', NAMLU_ISSUER_URL: 'https://example.com' });
+  // One zone for both: the service's own route goes ahead of the wildcard
+  const shared = deploymentPlan('production', { name: 'namlu-pages' }, { PRODUCTION_PUBLIC_BASE: 'https://app.example.co.uk', PRODUCTION_PAGE_BASE_DOMAIN: 'example.co.uk', PRODUCTION_PAGE_ZONE: 'example.co.uk' });
+  assert.deepEqual(deploymentConfig(shared, 'id', 'account').routes[1], { pattern: 'app.example.co.uk/*', zone_name: 'example.co.uk' });
+  assert.throws(() => deploymentPlan('production', {}, env), /Page domain must be in|explicit --name/);
+  assert.throws(() => deploymentPlan('production', { name: 'namlu-pages' }, { ...env, PRODUCTION_PAGE_ZONE: 'other.com' }), /Page domain must be in other.com/);
+});
+
 test('fresh provisioning refuses configured resources and either reused origin', () => {
   assert.throws(()=>deploymentPlan('staging',{fresh:true},environment,current),/new explicit/);
   assert.throws(()=>deploymentPlan('staging',/** @type {any} */ ({name:current.name,fresh:true}),environment,current),/new explicit/);

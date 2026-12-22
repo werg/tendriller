@@ -22,6 +22,8 @@ PRODUCTION_PAGE_BASE_DOMAIN=pages.yourdomain.com \
 node scripts/provision.mjs production --name my-tendriller --fresh
 ```
 
+The page domain's Cloudflare zone is taken to be its last two labels; set `PRODUCTION_PAGE_ZONE` when it is not (`example.co.uk`). `BRAND_*` and `NAMLU_*` variables set for this command go into the config ([branding and Sign in with Namlu](NAMLU.md#for-operators)).
+
 ## 2. Apply D1 migrations and set unlimited caps
 
 ```sh

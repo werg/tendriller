@@ -9,6 +9,9 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { assetRouting, observability } from './deployment-defaults.mjs';
 
+/** Optional settings a deployment takes from the environment into its config (docs/NAMLU.md). */
+const SERVICE_VARS = ['BRAND_NAME', 'BRAND_ASSET_BASE', 'BRAND_SUPPORT_URL', 'BRAND_TERMS_URL', 'BRAND_PRIVACY_URL', 'NAMLU_ISSUER_URL', 'NAMLU_CLIENT_ID'];
+
 export function deploymentPlan(stage, /** @type {{ name?: string, fresh?: boolean }} */ { name, fresh = false } = {}, env = process.env, current = {}) {
   if (stage !== 'production' && stage !== 'staging') throw Error('Pass production or staging');
   const defaultName = `tendriller-${stage}`, worker = name ?? defaultName;
@@ -18,8 +21,13 @@ export function deploymentPlan(stage, /** @type {{ name?: string, fresh?: boolea
   if (serviceURL.protocol !== 'https:' || serviceURL.pathname !== '/' || serviceURL.search || serviceURL.hash || serviceURL.username || serviceURL.password || serviceURL.port)
     throw Error('The service base must be an HTTPS origin without a path, port or credentials.');
   const service = serviceURL.hostname;
-  const zone = stage === 'production' ? 'tendriller.site' : 'tendriller.dev';
-  const pages = env[`${prefix}_PAGE_BASE_DOMAIN`] ?? zone;
+  const ownZone = stage === 'production' ? 'tendriller.site' : 'tendriller.dev';
+  const pages = env[`${prefix}_PAGE_BASE_DOMAIN`] ?? ownZone;
+  // A deployment of its own (--name) may serve pages from any Cloudflare zone; by default the page
+  // domain's last two labels, which <STAGE>_PAGE_ZONE corrects for a zone like example.co.uk.
+  const inOwn = pages === ownZone || pages.endsWith(`.${ownZone}`);
+  const zone = env[`${prefix}_PAGE_ZONE`] ?? (name && !inOwn ? pages.split('.').slice(-2).join('.') : ownZone);
+  if (!name && zone !== ownZone) throw Error('Another page zone needs an explicit --name.');
   const suffix = env[`${prefix}_PAGE_HOST_SUFFIX`] ?? '';
   if (pages !== zone && !pages.endsWith(`.${zone}`)) throw Error(`Page domain must be in ${zone}`);
   if (!pages.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) throw Error('Invalid page domain');
@@ -31,11 +39,12 @@ export function deploymentPlan(stage, /** @type {{ name?: string, fresh?: boolea
     if (current.d1_databases?.some(binding => binding.database_name === database) || current.r2_buckets?.some(binding => binding.bucket_name === bucket))
       throw Error('A fresh deployment cannot reuse configured storage resources.');
     const oldService = current.vars?.PUBLIC_BASE ?? (stage === 'production' ? 'https://tendriller.dev' : 'https://staging.tendriller.dev');
-    const oldPages = current.vars?.PAGE_BASE_DOMAIN ?? zone, oldSuffix = current.vars?.PAGE_HOST_SUFFIX ?? '';
+    const oldPages = current.vars?.PAGE_BASE_DOMAIN ?? ownZone, oldSuffix = current.vars?.PAGE_HOST_SUFFIX ?? '';
     if (serviceURL.origin === new URL(oldService).origin || (pages === oldPages && suffix === oldSuffix))
       throw Error('--fresh requires separate service and page origins; set the stage PUBLIC_BASE and PAGE_HOST_SUFFIX or PAGE_BASE_DOMAIN.');
   }
-  return { stage, worker, database, bucket, service, pages, suffix, zone, fresh,
+  const vars = Object.fromEntries(SERVICE_VARS.filter(key => env[key]).map(key => [key, env[key]]));
+  return { stage, worker, database, bucket, service, pages, suffix, zone, fresh, vars,
     configPath: `server/wrangler.${name ?? stage}.jsonc` };
 }
 
@@ -63,7 +72,7 @@ export function provisionResources(plan, wrangler) {
 }
 
 export function deploymentConfig(plan, databaseId, account) {
-  const serviceZone = ['tendriller.dev', 'tendriller.site'].find(zone => plan.service.endsWith(`.${zone}`));
+  const serviceZone = [plan.zone, 'tendriller.dev', 'tendriller.site'].find(zone => plan.service.endsWith(`.${zone}`));
   return {
     $schema: '../node_modules/wrangler/config-schema.json', name: plan.worker,
     main: '../dist/engine/worker.mjs', compatibility_date: '2026-11-01', compatibility_flags: ['nodejs_compat'],
@@ -77,7 +86,7 @@ export function deploymentConfig(plan, databaseId, account) {
       ['ACCOUNT_RATE', '108', 6000], ['AUTH_RATE', '104', 20],
       ['FAILED_AUTH_RATE', '105', 20], ['REPORT_RATE', '106', 5], ['SHARED_RATE', '109', 3000],
     ].map(([name, namespace_id, limit]) => ({ name, namespace_id, simple: { limit, period: 60 } })),
-    vars: { PUBLIC_BASE: `https://${plan.service}`, PAGE_BASE_DOMAIN: plan.pages, ...(plan.suffix ? { PAGE_HOST_SUFFIX: plan.suffix } : {}), CLOUDFLARE_ACCOUNT_ID: account },
+    vars: { PUBLIC_BASE: `https://${plan.service}`, PAGE_BASE_DOMAIN: plan.pages, ...(plan.suffix ? { PAGE_HOST_SUFFIX: plan.suffix } : {}), CLOUDFLARE_ACCOUNT_ID: account, ...plan.vars },
     routes: [{ pattern: plan.service, custom_domain: true },
       // A wildcard page route can otherwise intercept the service hostname
       // before Cloudflare evaluates its Custom Domain.
