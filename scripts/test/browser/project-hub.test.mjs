@@ -556,6 +556,9 @@ test('phone 390px layout surfaces project title, sync indicator, branch switcher
 
   // Emitting a short-TTL live ephemeral hub/machine signal marks it online with 0 durable ops,
   // and once the signal expires it flips AUTOMATICALLY back to Offline (never falling back to saved flag!).
+  // The page's clock is held, so the signal expires when the test says, however slow the machine.
+  await page.clock.install({ time: Date.now() });
+  await page.clock.pauseAt(Date.now() + 60_000);
   const callsBefore = await page.evaluate(() => window.fixture.calls.length);
   // Another topic's signal that happens to carry an `id` is no machine
   await page.evaluate(() => window.fixture.emitOtherSignal({ id: 'not-a-machine' }));
@@ -572,7 +575,8 @@ test('phone 390px layout surfaces project title, sync indicator, branch switcher
   assert.equal(await page.evaluate(() => window.fixture.calls.length), callsBefore, 'ephemeral machine telemetry writes zero durable ops');
 
   // After the 350ms TTL expires, presence must honestly flip back to Offline (0 runners online).
-  await page.waitForFunction(() => document.querySelector('#view-sub')?.textContent === '0 runners online' && document.querySelector('#view-root')?.textContent?.includes('Offline'), undefined, { timeout: 3000 });
+  await page.clock.runFor(500);
+  await page.waitForFunction(() => document.querySelector('#view-sub')?.textContent === '0 runners online' && document.querySelector('#view-root')?.textContent?.includes('Offline'));
   assert.deepEqual(errors, []);
 });
 

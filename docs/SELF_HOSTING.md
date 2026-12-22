@@ -83,6 +83,7 @@ Requires Node 24+ and a Cloudflare account with your service and page domains ac
 ```sh
 git clone https://github.com/werg/tendriller.git
 cd tendriller
+node scripts/fetch-artifacts.mjs   # large files `npm ci` installs from
 npm ci
 npm run build
 
@@ -103,9 +104,15 @@ npx wrangler d1 execute ACCOUNTS --remote --config server/wrangler.my-tendriller
 
 When `service_state` caps are `NULL`, every account on your host automatically gets unlimited pages, residents, storage, workspace agents, guests, hosted MCP calls, and host relay time.
 
-### 3. Configure secrets and deploy
+### 3. Publish the runtime, configure secrets and deploy
 
-At minimum, configure your host attestation signing identity and one sign-in method (GitHub/Google OAuth or single-owner passphrase `LOCAL_PASSWORD_HASH` + `LOCAL_OWNER_EMAIL`):
+Copy the built runtime, and the speech model that voice input needs, into your R2 bucket. Run it again after every upgrade: pages keep the runtime they were published with.
+
+```sh
+node scripts/publish-runtime.mjs --config server/wrangler.my-tendriller.jsonc
+```
+
+At minimum, configure your host attestation signing identity and one sign-in method (GitHub/Google OAuth, [Sign in with Namlu](NAMLU.md#for-operators), or single-owner passphrase `LOCAL_PASSWORD_HASH` + `LOCAL_OWNER_EMAIL`):
 
 ```sh
 # Required: host attestation key (see docs/OPERATIONS.md)
