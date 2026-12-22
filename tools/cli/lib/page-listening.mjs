@@ -21,13 +21,35 @@ import { ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLea
 
 // A small or busy machine takes its time. Only an agent program that ended is given up on sooner.
 const AGENT_START_MS = 120_000, PAGE_OPEN_MS = 120_000;
-const fail = (code, message, extra = {}) => Object.assign(Error(message), { code, ...extra });
-const quoted = value => /^[A-Za-z0-9_@%+=:,./-]+$/u.test(value) ? value : `'${String(value).replaceAll("'", "'\\''")}'`;
+/** @typedef {import('./workspace.mjs').Workspace} Workspace */
+/** @typedef {import('./args.mjs').Flags} Flags */
+/** @typedef {import('./agent.mjs').AttachedSession} AttachedSession */
+/** The page a creation or `listen` command is about. @typedef {{ slug: string, id: string, page_url: string, handle?: string, bio?: string }} ListenPage */
+/**
+ * What a command reports about hearing a page: the `listening` field of its result.
+ * @typedef {{ state: 'open' | 'opted-out' | 'not-started' | 'unavailable' | 'awaiting-owner', reason?: string, note?: string, since?: 'before-publication',
+ *   log?: 'unreachable' | 'service-route' | 'page-host', host?: string, holds?: string, idleWake?: 'not-established',
+ *   agent?: { mode?: string, started?: boolean }, confirmed?: boolean, now?: string, next?: string }} Listening
+ */
+/** How this process's host hears a listener. @typedef {{ host: string, holds: string, route: string }} ListeningHost */
+/** One change of a heard write. @typedef {{ topic: string, command: unknown, input: unknown }} HeardChange */
+/** What a person did, as `tendril listen` returns it. @typedef {{ id: string, author: string, account?: string, at: string | null, changes: HeardChange[] }} HeardEvent */
+/** A listen result. @typedef {{ slug: string, id: string, heard: HeardEvent[], timedOut: boolean, earlier?: HeardEvent[], next: string }} Heard */
+/** A command as a history read delivers it. @typedef {import('@tendriller/core/history-events').HistoryEvent & { readonly credentialAccount?: string }} HeardCommand */
+/** Where `listen` reads up to, as the workspace keeps it. @typedef {{ pageId?: string, from: string, acked: string | null, next: string | null, rejected?: string[], ackedRejected?: string[], earlier?: HeardEvent[] }} ListenState */
+/** Opens (or lends) a page's session only to see that it opens. @typedef {(ref: string, options: { signal?: AbortSignal, autoStart?: boolean }) => Promise<{ detach(): Promise<unknown> }>} ProbePage */
+/** Opens (or lends) the session `listen` reads. @typedef {(ref: string, options: { signal?: AbortSignal, autoStart?: boolean, waitMs?: number }) => Promise<{ session: AttachedSession, detach(): Promise<unknown> }>} ListenAttach */
+/** Shows the page's people that an agent listens, until closed. @typedef {(session: AttachedSession, options: { signal: AbortSignal }) => Promise<{ close?(): unknown } | null | void | undefined> | null | void} Announce */
+
+const fail = (/** @type {string} */ code, /** @type {string} */ message, extra = {}) => Object.assign(Error(message), { code, ...extra });
+const quoted = (/** @type {string} */ value) => /^[A-Za-z0-9_@%+=:,./-]+$/u.test(value) ? value : `'${String(value).replaceAll("'", "'\\''")}'`;
 
 /**
  * How this process's host hears a listener, from what the host itself states in its environment.
  * `holds` is how long a waiting command lasts there: `background` (its exit starts the conversation
  * again) or `turn` (only while the agent is working).
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {ListeningHost}
  */
 export function listeningHost(env = process.env) {
   if (env.CLAUDE_CODE_REMOTE === 'true') return { host: 'claude-cloud', holds: 'turn', route: 'mcp-task' };
@@ -38,20 +60,23 @@ export function listeningHost(env = process.env) {
 }
 
 /** What the agent does now to hear the page, and what its host still needs to be woken when idle. */
-export function listeningSteps({ host, holds }, { slug, id, service, command = `tendril listen ${slug}` }) {
-  const wake = {
+export function listeningSteps(/** @type {Pick<ListeningHost, 'host' | 'holds'>} */ { host, holds }, /** @type {{ slug: string, id: string, service: string, command?: string }} */ { slug, id, service, command = `tendril listen ${slug}` }) {
+  /** @type {Record<string, string>} */
+  const wakes = {
     'claude-cloud': `This cloud session pauses when it is idle, which ends any command here. To be woken, use the Tendriller connector (${service}/mcp, added once in claude.ai connector settings): call wait_for_messages({"page":"${id}"}) before you end your turn. Where it answers with a task, the task ending can start the session again; confirm that once on this host before you rely on it.`,
     'claude-code': `Its exit starts this conversation again with what the person wrote.`,
     codex: 'To be woken after the turn ends, supervise consumers/codex-queue.mjs (docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge).',
     antigravity: 'To be woken after the turn ends, supervise consumers/antigravity-bridge.mjs (docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge).',
-  }[host] ?? `To be woken after the turn ends, use the Tendriller connector (${service}/mcp) and wait_for_messages({"page":"${id}"}), or the route for your host in docs/CONVERSATION_DELIVERY.md.`;
+  };
+  const wake = wakes[host] ?? `To be woken after the turn ends, use the Tendriller connector (${service}/mcp) and wait_for_messages({"page":"${id}"}), or the route for your host in docs/CONVERSATION_DELIVERY.md.`;
   const now = holds === 'background'
     ? `Run \`${command}\` now as a background command, before you give anyone the page.`
     : `Run \`${command} --timeout 45\` now and again after each answer while you work, before you give anyone the page.`;
   return { now, wake };
 }
 
-const statePath = (workspace, pageId) => join(workspace.paths.agent, 'listening', `${pageId}.json`);
+const statePath = (/** @type {Workspace} */ workspace, /** @type {string} */ pageId) => join(workspace.paths.agent, 'listening', `${pageId}.json`);
+/** @param {Workspace} workspace @param {string} pageId @returns {Promise<ListenState | null>} */
 async function readState(workspace, pageId) {
   try {
     const path = statePath(workspace, pageId), info = await lstat(path);
@@ -60,6 +85,7 @@ async function readState(workspace, pageId) {
     return value?.pageId === pageId ? value : null;
   } catch { return null; }
 }
+/** @param {Workspace} workspace @param {string} pageId @param {ListenState} value */
 async function writeState(workspace, pageId, value) {
   const path = statePath(workspace, pageId), tmp = `${path}.${randomUUID()}.tmp`;
   await mkdir(join(workspace.paths.agent, 'listening'), { recursive: true, mode: 0o700 });
@@ -70,16 +96,16 @@ async function writeState(workspace, pageId, value) {
 }
 
 /** Record that a page wants no agent: every later command reads this file as its policy. */
-export async function declarePassive(root, slug) {
+export async function declarePassive(/** @type {string} */ root, /** @type {string} */ slug) {
   const directory = join(root, 'pages', slug);
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, 'conversation-delivery.json'), '{"mode":"passive"}\n');
 }
 
 const PASSIVE_WAY = 'If nobody should answer this page, create it with --passive.';
-const noAutoAgent = (flags, env) => Boolean(flags['no-auto-agent']) || env.TENDRIL_NO_AUTO_AGENT === '1';
+const noAutoAgent = (/** @type {Flags} */ flags, /** @type {Record<string, string | undefined>} */ env) => Boolean(flags['no-auto-agent']) || env.TENDRIL_NO_AUTO_AGENT === '1';
 
-function unavailable(slug, reason, message, ways) {
+function unavailable(/** @type {string} */ slug, /** @type {string} */ reason, /** @type {string} */ message, /** @type {string[]} */ ways) {
   const text = `Nothing was published: this agent could not listen to pages/${slug}. ${message} ${ways.map((way, i) => `(${i + 1}) ${way}`).join(' ')}`;
   return fail('PAGE_LISTENER_UNAVAILABLE', text, { reason, page: slug, nextActions: ways });
 }
@@ -88,11 +114,11 @@ function unavailable(slug, reason, message, ways) {
  * Make sure this agent hears a page it is creating, before anything of it is published. Returns the
  * `listening` record a creation command reports. With `required`, a page nobody here could hear
  * throws `PAGE_LISTENER_UNAVAILABLE`; without it (a page with no source yet) the record says so.
- * @param {any} workspace
- * @param {any} page
- * @param {{ flags?: Record<string, any>, env?: Record<string, any>, required?: boolean, publishOnly?: boolean, command?: string, signal?: AbortSignal,
- *   ensure?: any, sessionId?: string | null }} [options]
- * @returns {Promise<any>} state: open | opted-out | not-started | unavailable
+ * @param {Workspace} workspace
+ * @param {ListenPage} page
+ * @param {{ flags?: Flags, env?: Record<string, string | undefined>, required?: boolean, publishOnly?: boolean, command?: string, signal?: AbortSignal,
+ *   ensure?: (workspace: Workspace, options: NonNullable<Parameters<typeof ensureAgentRunning>[1]>) => Promise<{ running: boolean, mode?: string, spawned?: boolean } | null | undefined>, sessionId?: string | null }} [options]
+ * @returns {Promise<Listening>} state: open | opted-out | not-started | unavailable
  */
 export async function beginListening(workspace, page, { flags = {}, env = process.env, required = true, publishOnly = false, command, signal, ensure = ensureAgentRunning, sessionId = null } = {}) {
   const { slug, id } = page;
@@ -103,7 +129,8 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
 
   const service = String(workspace.config.service ?? '').replace(/\/+$/u, '');
   const host = listeningHost(env), steps = listeningSteps(host, { slug, id, service, ...(command ? { command } : {}) });
-  const refuse = (reason, message, ways) => {
+  /** @returns {Listening} */
+  const refuse = (/** @type {string} */ reason, /** @type {string} */ message, /** @type {string[]} */ ways) => {
     const error = unavailable(slug, reason, message, [...ways, PASSIVE_WAY]);
     if (required) throw error;
     return { state: 'unavailable', reason, note: message, next: [...ways, PASSIVE_WAY].join(' ') };
@@ -131,17 +158,20 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
   }
   // What people write from now on is new to the first `tendril listen`, even if this process ends first
   if (!await readState(workspace, id)) await writeState(workspace, id, { from: 'creation', acked: null, next: null });
-  const heard = { log: !reach.reachable ? 'unreachable' : reach.route ? 'service-route' : 'page-host', host: host.host, holds: host.holds, idleWake: 'not-established' };
+  const heard = { log: /** @type {Listening['log']} */ (!reach.reachable ? 'unreachable' : reach.route ? 'service-route' : 'page-host'), host: host.host, holds: host.holds, idleWake: /** @type {const} */ ('not-established') };
   if (supervised) return { state: 'not-started', ...heard,
     note: `Nothing here follows this page: automatic start is off.${reach.reachable ? '' : ` Its log is not reachable from here either (${reach.reason ?? `HTTP ${reach.status}`}).`}`,
     now: 'Start `tendril agent run` under your supervisor.', next: `Start \`tendril agent run\` under your supervisor${reach.reachable ? '' : ', on a machine that reaches the page'}. ${steps.now} ${steps.wake}` };
 
   // 2. The agent program that holds the page open, started here unless one already runs
   await touchLease(workspace, sessionId ?? `page:${slug}`, { create: true, host: host.host === 'claude-cloud' ? 'claude-code' : host.host === 'unknown' ? 'agent' : host.host, slug }).catch(() => {});
-  let agent, failure;
+  /** @type {{ running: boolean, mode?: string, spawned?: boolean } | null | undefined} */
+  let agent;
+  /** @type {{ code?: string, message?: string } | undefined} */
+  let failure;
   reportProgress({ step: 'listen' });
   try { agent = found ?? await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: AGENT_START_MS, signal }); }
-  catch (error) { signal?.throwIfAborted(); failure = error; }
+  catch (error) { signal?.throwIfAborted(); failure = /** @type {NodeJS.ErrnoException} */ (error); }
   if (!agent?.running) {
     return refuse('agent-not-running', `Its agent program did not start${failure ? ` (${failure.code ?? failure.message})` : ''}; see .tendriller/agent/on-demand.log.`, [
       `Run \`tendril agent run\` yourself to see why, leave it running, then run the same command again.`,
@@ -156,11 +186,11 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
  * open. One that does not throws `PAGE_LISTENER_UNAVAILABLE`. A `browser-first` page has no log
  * until its owner's first visit, so nobody can hear it before that, and the record says so.
  */
-export async function confirmListening(page, listening, /** @type {{ attach: any, signal?: AbortSignal, waitMs?: number, browserFirst?: boolean }} */ { attach, signal, waitMs = PAGE_OPEN_MS, browserFirst = false }) {
+export async function confirmListening(/** @type {ListenPage} */ page, /** @type {Listening} */ listening, /** @type {{ attach: ProbePage, signal?: AbortSignal, waitMs?: number, browserFirst?: boolean }} */ { attach, signal, waitMs = PAGE_OPEN_MS, browserFirst = false }) {
   if (listening?.state !== 'open') return listening;
   if (browserFirst) {
     const { now: _now, next: _next, ...record } = listening;
-    return { ...record, state: 'awaiting-owner', note: `The page has no log until its owner opens it in a browser. The agent program is running and joins at that moment; \`tendril listen ${page.slug}\` works from then on.` };
+    return { ...record, state: /** @type {const} */ ('awaiting-owner'), note: `The page has no log until its owner opens it in a browser. The agent program is running and joins at that moment; \`tendril listen ${page.slug}\` works from then on.` };
   }
   reportProgress({ step: 'listen' });
   const deadline = Date.now() + waitMs;
@@ -169,7 +199,7 @@ export async function confirmListening(page, listening, /** @type {{ attach: any
     try { const owned = await attach(page.slug, { signal, autoStart: false }); await owned.detach(); return { ...listening, confirmed: true }; }
     catch (error) {
       signal?.throwIfAborted();
-      if (Date.now() >= deadline) throw unavailable(page.slug, 'page-not-opened', `The agent program is running but did not open the page (${error?.code ?? 'unknown'}); see .tendriller/agent/on-demand.log.`, [
+      if (Date.now() >= deadline) throw unavailable(page.slug, 'page-not-opened', `The agent program is running but did not open the page (${/** @type {NodeJS.ErrnoException} */ (error)?.code ?? 'unknown'}); see .tendriller/agent/on-demand.log.`, [
         'Resolve what the log names, then run the same command again: it goes on with the same page.', PASSIVE_WAY]);
       await new Promise(resolve => setTimeout(resolve, 300));
     }
@@ -180,13 +210,13 @@ export async function confirmListening(page, listening, /** @type {{ attach: any
  * What a command that creates a page does with this module: `begin(page)` before anything of the
  * page is published, `confirm(page, listening)` once it has a log, still before it is published.
  */
-export function pageListening(workspace, /** @type {{ flags?: Record<string, any>, signal?: AbortSignal }} */ { flags = {}, signal } = {}) {
+export function pageListening(/** @type {Workspace} */ workspace, /** @type {{ flags?: Flags, signal?: AbortSignal }} */ { flags = {}, signal } = {}) {
   return Object.freeze({
-    begin: async (page, options = {}) => {
+    begin: async (/** @type {ListenPage} */ page, /** @type {NonNullable<Parameters<typeof beginListening>[2]>} */ options = {}) => {
       const { sessionIdFrom } = await import('./companion.mjs');
       return beginListening(workspace, page, { flags, signal, sessionId: sessionIdFrom(flags), ...options });
     },
-    confirm: (page, listening) => confirmListening(page, listening, { signal, browserFirst: Boolean(flags['browser-first']),
+    confirm: (/** @type {ListenPage} */ page, /** @type {Listening} */ listening) => confirmListening(page, listening, { signal, browserFirst: Boolean(flags['browser-first']),
       attach: async (ref, options) => (await import('./agent.mjs')).attachPage(workspace, ref, options) }),
   });
 }
@@ -196,6 +226,7 @@ export function pageListening(workspace, /** @type {{ flags?: Record<string, any
  * may happen on another machine than the one that serves the page, and a second agent program there
  * would take over its connection.
  */
+/** @param {Workspace} workspace @param {ListenPage} page @param {{ env?: Record<string, string | undefined> }} [options] @returns {Promise<Listening>} */
 export async function listeningStatus(workspace, page, { env = process.env } = {}) {
   const policy = await pageConversationPolicy(workspace.root, page.slug, env);
   if (policy.passive) return { state: 'opted-out', reason: 'passive' };
@@ -207,15 +238,15 @@ export async function listeningStatus(workspace, page, { env = process.env } = {
 }
 
 /** The agent program that runs here now, whoever started it; null when none does. */
-async function runningAgent(workspace) {
+async function runningAgent(/** @type {Workspace} */ workspace) {
   if (!await isAgentSocketReachable(workspace)) return null;
   const daemon = await readDaemonState(workspace);
   return { running: true, mode: daemon?.alive ? daemon.mode : 'standing' };
 }
 
 /** Hex keys of every agent on the page: their writes never wake anyone. */
-async function agentKeys(workspace, page, signal) {
-  const info = await (await workspace.client()).page(page.id).request('', { signal }).catch(() => null);
+async function agentKeys(/** @type {Workspace} */ workspace, /** @type {ListenPage} */ page, /** @type {AbortSignal} */ signal) {
+  const info = /** @type {{ agents?: { public_key?: unknown }[] } | null} */ (await (await workspace.client()).page(page.id).request('', { signal }).catch(() => null));
   return new Set((Array.isArray(info?.agents) ? info.agents : []).flatMap(agent => typeof agent?.public_key === 'string'
     ? [/^[0-9a-f]{3904}$/iu.test(agent.public_key) ? agent.public_key.toLowerCase() : Buffer.from(agent.public_key, 'base64url').toString('hex')] : []));
 }
@@ -224,6 +255,8 @@ async function agentKeys(workspace, page, signal) {
  * What a person did, as one line of a listen result. Null: an agent's write, or no new write at all.
  * `rejected` holds the writes seen so far that were not accepted: one of them may still be, when a
  * write authored earlier arrives, and that is the first time it is heard.
+ * @param {HeardCommand | null | undefined} command @param {ReadonlySet<string>} ignored @param {Set<string>} [rejected]
+ * @returns {HeardEvent | null}
  */
 export function heardEvent(command, ignored, rejected = new Set()) {
   if (command?.refused || command?.withdrawn) rejected.delete(command.factId);
@@ -232,9 +265,9 @@ export function heardEvent(command, ignored, rejected = new Set()) {
   if (!parts.length) { rejected.add(command.factId); return null; }
   rejected.delete(command.factId);
   return { id: command.factId, author: command.authorHex.slice(0, 16), ...(command.credentialAccount ? { account: command.credentialAccount } : {}),
-    at: command.authorTimeMs === null ? null : new Date(command.authorTimeMs).toISOString(),
+    at: command.authorTimeMs == null ? null : new Date(command.authorTimeMs).toISOString(),
     changes: parts.map(part => {
-      const wrapped = part.input && typeof part.input === 'object' && Object.hasOwn(part.input, 'arguments') ? /** @type {any} */ (part.input) : null;
+      const wrapped = part.input && typeof part.input === 'object' && Object.hasOwn(part.input, 'arguments') ? /** @type {{ arguments: unknown, command?: unknown }} */ (part.input) : null;
       return { topic: part.topic, command: wrapped?.command ?? part.command ?? null, input: wrapped ? wrapped.arguments : part.input ?? null };
     }) };
 }
@@ -242,9 +275,10 @@ export function heardEvent(command, ignored, rejected = new Set()) {
 const EARLIER = 20;
 
 /** Read everything after `cursor` once: what people did, and where the next read starts. */
-async function readHeard(session, cursor, ignored, rejected, signal) {
+async function readHeard(/** @type {AttachedSession} */ session, /** @type {string | null} */ cursor, /** @type {ReadonlySet<string>} */ ignored, /** @type {Set<string>} */ rejected, /** @type {AbortSignal} */ signal) {
   // Creating a page loads this module too, and reads nothing
   const { decodeHistoryEventsCursor, readHistoryEvents } = await import('@tendriller/core/history-events');
+  /** @type {HeardEvent[]} */
   const events = [];
   let next = cursor ?? undefined;
   for (;;) {
@@ -269,7 +303,7 @@ async function readHeard(session, cursor, ignored, rejected, signal) {
  * kept in the workspace, so nothing written between two calls is missed; `--replay-pending` returns
  * the last batch again for a caller whose output was lost.
  */
-export async function listenToPage(workspace, page, flags, /** @type {{ signal?: AbortSignal, env?: Record<string, any>, attach?: any, ensure?: typeof ensureAgentRunning, sessionId?: string | null, announce?: any }} */ { signal, env = process.env, attach, ensure = ensureAgentRunning, sessionId = null, announce } = {}) {
+export async function listenToPage(/** @type {Workspace} */ workspace, /** @type {ListenPage} */ page, /** @type {Flags} */ flags, /** @type {{ signal?: AbortSignal, env?: Record<string, string | undefined>, attach: ListenAttach, ensure?: typeof ensureAgentRunning, sessionId?: string | null, announce?: Announce }} */ { signal, env = process.env, attach, ensure = ensureAgentRunning, sessionId = null, announce }) {
   const requested = flags.timeout === undefined ? 1800 : Number(flags.timeout);
   if (!Number.isFinite(requested) || requested < 0 || requested > 86_400) throw fail('invalid_arguments', '--timeout must be between 0 and 86400 seconds (a day)');
   const once = requested === 0, timeout = AbortSignal.timeout((once ? 120 : requested) * 1000);
@@ -283,7 +317,9 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
   const heartbeat = setInterval(() => { void keep(); }, 60_000);
   heartbeat.unref?.();
   const steps = listeningSteps(listeningHost(env), { slug: page.slug, id: page.id, service: String(workspace.config.service ?? '').replace(/\/+$/u, '') });
-  let owned, card, before = {};
+  let owned, card;
+  /** @type {{ earlier?: HeardEvent[] }} */
+  let before = {};
   try {
     if (!noAutoAgent(flags, env)) await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: AGENT_START_MS, signal: lifetime });
     owned = await attach(page.slug, { signal: lifetime, autoStart: !noAutoAgent(flags, env), waitMs: PAGE_OPEN_MS });

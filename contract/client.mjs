@@ -121,16 +121,16 @@ const LOG_ROUTE_DISCOVERY_MS = 20_000;
 
 const LOG_ROUTE_REFUSED = new Set([301, 302, 303, 307, 308]);
 /** A filtering proxy's own web page in place of the page log, which answers errors as JSON. */
-const isBlockPage = answer => [403, 407, 451].includes(answer.status) && /^text\/html/iu.test(answer.headers.get('Content-Type') ?? '');
+const isBlockPage = (/** @type {Response} */ answer) => [403, 407, 451].includes(answer.status) && /^text\/html/iu.test(answer.headers.get('Content-Type') ?? '');
 /** The page log answers itself: a redirect (never followed) or a filter's page means that this address does not reach it. */
-const notTheLog = answer => LOG_ROUTE_REFUSED.has(answer.status) || isBlockPage(answer);
+const notTheLog = (/** @type {Response} */ answer) => LOG_ROUTE_REFUSED.has(answer.status) || isBlockPage(answer);
 /** Why an address did not answer, as a code where there is one (a proxy that refuses the host gives none). */
-const unreachableReason = error => [error?.cause?.code, error?.code].find(code => typeof code === 'string' && code) ?? 'connection refused or blocked by this network';
+const unreachableReason = (/** @type {{ code?: unknown, cause?: { code?: unknown } } | null | undefined} */ error) => [error?.cause?.code, error?.code].find(/** @returns {code is string} */ code => typeof code === 'string' && code !== '') ?? 'connection refused or blocked by this network';
 /**
  * The addresses `log/page` named that this client may send its token to: this page's log path, over
  * HTTPS, on the service itself or on the bare domain the page's own host lives under.
  */
-function agentLogRoutes(urls, { id, origin, pageUrl }) {
+function agentLogRoutes(/** @type {unknown} */ urls, /** @type {{ id: string, origin: string, pageUrl: string }} */ { id, origin, pageUrl }) {
   const pageHost = new URL(pageUrl).hostname, service = new URL(origin);
   return (Array.isArray(urls) ? urls.slice(0, 4) : []).filter(value => {
     let url;
@@ -213,17 +213,21 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
      * in `log/page`). An answer from the page, an error included, is never retried elsewhere, and a
      * redirect is never followed. `onRoute({ route, reason })` hears each change.
      */
-    const logTransport = (/** @type {{ pageUrl: string, onRoute?: (value: { route: string, reason?: string }) => void }} */ { pageUrl, onRoute = () => {} }) => {
+    /** @type {PageClient['logTransport']} */
+    const logTransport = ({ pageUrl, onRoute = () => {} }) => {
       const prefix = new URL('_tendril/log/', pageUrl.endsWith('/') ? pageUrl : `${pageUrl}/`).href;
-      let route = null, finding = null;
-      const at = (target, method, init) => {
+      /** @type {string | null} */
+      let route = null;
+      /** @type {Promise<string | null> | null} */
+      let finding = null;
+      const at = (/** @type {string} */ target, /** @type {string} */ method, /** @type {RequestInit} */ init) => {
         const headers = new Headers(init.headers); headers.set('Authorization', `Bearer ${token}`);
         return fetcher(`${target}/${method}`, { ...init, credentials: 'omit', headers, redirect: 'manual' });
       };
       // Every waiting call shares one discovery, so it stops at its own deadline and not at one caller's
       const discover = async () => {
         const signal = AbortSignal.timeout(LOG_ROUTE_DISCOVERY_MS);
-        const info = await pageRequest('/log/page', { signal });
+        const info = /** @type {{ agentLogUrls?: unknown } | null} */ (await pageRequest('/log/page', { signal }));
         for (const target of agentLogRoutes(info?.agentLogUrls, { id, origin, pageUrl })) {
           try {
             const answer = await at(target, 'capabilities', { method: 'GET', signal });
@@ -234,17 +238,18 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
         }
         return null;
       };
-      const find = signal => {
+      /** @returns {Promise<string | null>} */
+      const find = (/** @type {AbortSignal | null | undefined} */ signal) => {
         finding ??= discover().catch(() => null).finally(() => { finding = null; });
         if (!signal) return finding;
         return new Promise((resolve, reject) => {
           const abort = () => reject(signal.reason);
           if (signal.aborted) { abort(); return; }
           signal.addEventListener('abort', abort, { once: true });
-          finding.then(resolve).finally(() => signal.removeEventListener('abort', abort));
+          /** @type {Promise<string | null>} set just above */ (finding).then(resolve).finally(() => signal.removeEventListener('abort', abort));
         });
       };
-      const logFetch = async (input, init = {}) => {
+      const logFetch = async (/** @type {Parameters<typeof globalThis.fetch>[0]} */ input, /** @type {RequestInit} */ init = {}) => {
         const url = typeof input === 'string' || input instanceof URL ? new URL(input).href : null;
         if (url === null || !url.startsWith(prefix)) return fetcher(input, init);
         const method = url.slice(prefix.length);
@@ -270,7 +275,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
         const found = await find(init.signal);
         if (!found) { if (blocked) return blocked; throw failure; }
         await blocked?.body?.cancel();
-        if (route !== found) { route = found; onRoute({ route: found, reason: blocked ? `HTTP ${blocked.status}` : unreachableReason(failure) }); }
+        if (route !== found) { route = found; onRoute({ route: found, reason: blocked ? `HTTP ${blocked.status}` : unreachableReason(/** @type {Parameters<typeof unreachableReason>[0]} */ (failure)) }); }
         return at(found, method, init);
       };
       return Object.freeze({ fetch: logFetch, get route() { return route; },
@@ -282,7 +287,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
             return { reachable: answer.ok, route, ...(answer.ok ? {} : { status: answer.status }) };
           } catch (error) {
             signal?.throwIfAborted();
-            return { reachable: false, route: null, reason: unreachableReason(error) };
+            return { reachable: false, route: null, reason: unreachableReason(/** @type {Parameters<typeof unreachableReason>[0]} */ (error)) };
           }
         } });
     };

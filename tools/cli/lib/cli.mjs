@@ -1479,6 +1479,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
 
       let result;
       let extraBranches = null;
+      /** @type {import('./page-listening.mjs').Listening | null} */
       let listening = null;
       if (!flags.init) {
         // An update may be published from another machine than the one serving the page, so this
@@ -1491,7 +1492,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           throw invalid('Use page publish --init for the configured main publication, or run page init and page publish separately to override the build or branch.');
         const listener = pageListening(workspace, { flags, signal }), created = await workspace.page(slug);
         listening = await listener.begin(created);
-        const heard = async () => { listening = await listener.confirm(created, listening); };
+        const heard = async () => { listening = await listener.confirm(created, /** @type {import('./page-listening.mjs').Listening} begun above */ (listening)); };
         ({ published: result } = await initializeAndPublishWorkspacePage(workspace, slug, { genesis: genesisFlags(flags), signal,
           confirm: listening.state === 'open' && !flags['browser-first'] ? heard : null }));
         if (listening.state === 'open' && !listening.confirmed) await heard();

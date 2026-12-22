@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Type-check every authored file: the server, runtime and contract projects, and JavaScript with
-// JSDoc types in three projects: tutorial (browser and kit code under docs/tutorial), tools (the CLI,
-// session, contract and scripts) and tests. Incremental: each project's
+// JSDoc types in four projects: tutorial (browser and kit code under docs/tutorial), tools (the CLI,
+// session, contract and scripts), tests, and strict (all shipped JavaScript, with null checks). Incremental: each project's
 // .tsbuildinfo under .cache/tsc/ records the files and their versions it last checked, so tsc
 // re-checks only what changed and what depends on it (CI caches the directory with the build
 // cache). TENDRILLER_BUILD_CACHE=0 checks everything from scratch.
@@ -24,6 +24,7 @@ const projects = [
   { name: 'tutorial', config: 'docs/tutorial/tsconfig.check.json', cached: false },
   { name: 'tools', config: 'tsconfig.tools.json', cached: false },
   { name: 'tests', config: 'tsconfig.tests.json', cached: false },
+  { name: 'strict', config: 'tsconfig.strict.json', cached: false },
 ];
 for (const { name, config, cached } of projects) {
   const args = [tsc, '-p', config, '--noEmit',

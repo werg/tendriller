@@ -8,17 +8,21 @@ import { beginListening, confirmListening, heardEvent, listeningHost, listeningS
 import { alreadyInitialized, createPageFromTemplate } from '../lib/page-publish.mjs';
 import { sweepLeases } from '../lib/session-leases.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { fake } from '../../../scripts/test/helpers/fake.mjs';
+
+/** @typedef {import('../lib/page-listening.mjs').Listening} Listening */
 
 const page = { slug: 'kitchen', id: 'abcdefghijkl', page_url: `https://abcdefghijkl.pages.test/s/${'k'.repeat(26)}/` };
 const hex = letter => letter.repeat(3904), base64url = key => Buffer.from(key, 'hex').toString('base64url');
 
-/** A workspace whose service answers the page log as `reach` says. */
+/** A workspace whose service answers the page log as `reach` says.
+ * @returns {import('../lib/workspace.mjs').Workspace & { checks: [string, string][] }} */
 function workspace(t, /** @type {any} */ { reach = { reachable: true, route: null }, handle = { ok: true, handle: 'cook' }, agents = [] } = {}) {
   const root = tempDir(t, 'page-listening-'), secret = join(root, '.tendriller'), checks = [];
-  return { root, checks, paths: { secret, agent: join(secret, 'agent'), owner: join(secret, 'agent', 'owner') }, config: { service: 'https://service.test', agent: { handle: 'cook' } },
+  return fake({ root, checks, paths: { secret, agent: join(secret, 'agent'), owner: join(secret, 'agent', 'owner') }, config: { service: 'https://service.test', agent: { handle: 'cook' } },
     resolvePageHandle: async () => handle,
     client: async () => ({ page: id => ({ request: async () => ({ agents }),
-      logTransport: ({ pageUrl }) => ({ check: async () => { checks.push([id, pageUrl]); return reach; } }) }) }) };
+      logTransport: ({ pageUrl }) => ({ check: async () => { checks.push([id, pageUrl]); return reach; } }) }) }) });
 }
 const running = calls => async (_workspace, options) => { calls.push(options); return { running: true, spawned: true, mode: 'on-demand', pid: 7 }; };
 const env = {};
@@ -139,6 +143,7 @@ test('with automatic start off nothing is started, and nothing is claimed', asyn
 });
 
 test('listening is confirmed by the open page, never assumed', async () => {
+  /** @type {Listening} */
   const open = { state: 'open', next: 'x' };
   let tries = 0, detached = 0;
   assert.equal((await confirmListening(page, open, { attach: async (_slug, options) => {
@@ -152,6 +157,7 @@ test('listening is confirmed by the open page, never assumed', async () => {
   const owner = await confirmListening(page, { ...open, now: 'x' }, { browserFirst: true, attach: async () => assert.fail('there is no log yet') });
   assert.equal(owner.state, 'awaiting-owner');
   assert.deepEqual([owner.now, owner.next], [undefined, undefined], 'nothing says to listen before there is a log');
+  /** @type {Listening} */
   const passive = { state: 'opted-out' };
   assert.equal(await confirmListening(page, passive, { attach: async () => assert.fail('nothing to attach') }), passive);
 });
@@ -168,6 +174,7 @@ test('each host is told how long its listener lasts, and none is told that it wi
   assert.match(cloud.wake, /confirm that once on this host before you rely on it/u);
 });
 
+/** @returns {import('../lib/page-listening.mjs').HeardCommand} */
 const command = (author, text, extra = {}) => ({ factId: `f-${text}`, domain: 'app', authorHex: hex(author), authorTimeMs: 1, final: false, parts: [{ kind: 'command', topic: 'stock', command: 'add', input: { command: 'add', arguments: { text } }, outcome: 'accepted' }], ...extra });
 
 test('only a new write by a person is heard', () => {
@@ -184,12 +191,13 @@ test('a write that is accepted only after an earlier one arrives is heard then, 
   assert.equal(heardEvent(command('b', 'x', { revised: true, final: true }), new Set(), rejected), null);
 });
 
-/** A page session over a list of commands, as `history()` answers: final ones by place, no tail. */
+/** A page session over a list of commands, as `history()` answers: final ones by place, no tail.
+ * @returns {import('../lib/agent.mjs').AttachedSession & { push(...commands: ReturnType<typeof command>[]): void }} */
 function pageSession(log) {
   const waiting = new Set();
-  return { identity: { publicKey: hex('a') }, push(...commands) { log.push(...commands); for (const wake of waiting) wake(); },
+  return fake({ identity: { publicKey: hex('a') }, push(...commands) { log.push(...commands); for (const wake of waiting) wake(); },
     history: async ({ final, limit, cursor }) => { const from = Number(cursor ?? 0), commands = final ? log.slice(from, from + limit) : []; return { commands, next: String(from + commands.length), more: final === true && from + commands.length < log.length }; },
-    async *changes({ signal }) { await new Promise((resolve, reject) => { waiting.add(resolve); signal.addEventListener('abort', () => reject(signal.reason), { once: true }); }); yield {}; } };
+    async *changes({ signal }) { await new Promise((resolve, reject) => { waiting.add(resolve); signal.addEventListener('abort', () => reject(signal.reason), { once: true }); }); yield {}; } });
 }
 
 test('tendril listen returns what people did since creation, misses nothing between calls, and can repeat a lost batch', async t => {
@@ -245,11 +253,12 @@ test('more unsettled writes than one cursor holds are returned, not read over an
   const ws = workspace(t), log = Array.from({ length: 2_100 }, (_, i) => command('b', `w${i}`));
   let reads = 0;
   // Nothing settles: the final history stays empty and every write is in the tail
-  const session = { identity: { publicKey: hex('a') }, history: async ({ final, limit, cursor }) => {
+  /** @type {import('../lib/agent.mjs').AttachedSession} */
+  const session = fake({ identity: { publicKey: hex('a') }, history: async ({ final, limit, cursor }) => {
     reads++;
     const from = Number(cursor ?? 0), commands = final ? [] : log.slice(from, from + limit);
     return { commands, next: String(from + commands.length), more: !final && from + commands.length < log.length };
-  }, async *changes() { yield {}; } };
+  }, async *changes() { yield {}; } });
   await beginListening(ws, page, { env, ensure: running([]) });
   const result = await listenToPage(ws, page, { timeout: '30' }, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async () => ({ session, detach: async () => {} }) });
   assert.equal(result.heard.length, 2_048);
@@ -260,10 +269,11 @@ test('a refused write that is not settled yet is remembered past any number of s
   const ws = workspace(t), refusal = [{ kind: 'command', topic: 'stock', outcome: 'rejected' }];
   const settled = [], tail = [command('b', 'waits for an earlier one', { parts: refusal })];
   let changed = () => {};
-  const session = { identity: { publicKey: hex('a') }, history: async ({ final, limit, cursor }) => {
+  /** @type {import('../lib/agent.mjs').AttachedSession} */
+  const session = fake({ identity: { publicKey: hex('a') }, history: async ({ final, limit, cursor }) => {
     const from = Number(cursor ?? 0), all = final ? settled : [...settled, ...tail], commands = all.slice(from, from + limit);
     return { commands, next: String(from + commands.length), more: from + commands.length < all.length };
-  }, async *changes({ signal }) { await new Promise((resolve, reject) => { changed = () => resolve(undefined); signal.addEventListener('abort', () => reject(signal.reason), { once: true }); }); yield {}; } };
+  }, async *changes({ signal }) { await new Promise((resolve, reject) => { changed = () => resolve(undefined); signal.addEventListener('abort', () => reject(signal.reason), { once: true }); }); yield {}; } });
   const listen = () => listenToPage(ws, page, { timeout: '30' }, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async () => ({ session, detach: async () => {} }) });
   const texts = result => result.heard.map(event => event.id);
   await beginListening(ws, page, { env, ensure: running([]) });
@@ -281,7 +291,8 @@ test('repeating a creation the agent program already holds needs the settings th
   const ws = /** @type {any} */ (workspace(t)), inUse = Object.assign(Error('in use'), { code: 'BYTES_STORE_IN_USE' });
   ws.pageContext = async () => ({ readPrivate: async () => ({ creator: 'agent' }) });
   const state = { access: 'read', ownerGrant: 'admin', paranoid: false };
-  const attach = async () => ({ session: { extensions: { call: async name => { assert.equal(name, 'admission.state'); return state; } } }, detach: async () => {} });
+  /** @type {import('../lib/page-publish.mjs').AttachPage} */
+  const attach = fake(async () => ({ session: { extensions: { call: async name => { assert.equal(name, 'admission.state'); return state; } } }, detach: async () => {} }));
   const again = (genesis, options = {}) => alreadyInitialized(ws, 'kitchen', genesis, inUse, { attach, waitMs: 0, ...options });
   for (const same of [{}, { access: 'read' }, { access: 'read', paranoid: false, ownerGrant: 'admin' }]) assert.equal((await again(same)).resumed, true);
   await assert.rejects(again({ access: 'read', paranoid: true }), { code: 'page_already_initialized', message: /paranoid is false/u });
