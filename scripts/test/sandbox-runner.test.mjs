@@ -47,11 +47,10 @@ function fakeSession({ files = {}, run = (_update) => ({ exitCode: 0, stdout: ''
     ran.push(...updates);
     const reason = refuse?.(updates);
     if (reason) return { accepted: false, outcomes: [{ outcome: 'rejected', reason: 'ATOMIC_FACT_ROLLED_BACK' }, { outcome: 'rejected', reason }], states: {} };
-    const os = updates.find(u => u.command === 'run');
-    return { accepted: true, outcomes: [], states: os ? { [os.topic]: { results: [{ result: run(os) }] } } : {} };
+    return { accepted: true, outcomes: updates.map(update => ({ outcome: 'accepted', ...(update.command === 'run' ? { result: { result: run(update) } } : {}) })), states: {} };
   };
   // As a real branch: it cannot branch again, and does not name its page's topics
-  const session = { ...reader, async simulate(submission) { const { outcomes, states } = await submit(submission); return { outcomes: outcomes.length ? outcomes : [{ outcome: 'accepted' }], states }; },
+  const session = { ...reader, async simulate(submission) { const { outcomes, states } = await submit(submission); return { outcomes, states }; },
     async branch() { return { query: reader.query, submit, async close() {} }; } };
   return { session: /** @type {typeof fake<Parameters<typeof runSandboxTestSuite>[0]>} */ (fake)(session), ran };
 }

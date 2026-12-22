@@ -126,6 +126,9 @@ export interface AgentHub {
   close(): void;
 }
 export type { ServiceDescriptor };
+/** What `requestAgentAccess` answers; `secret` stays on this machine. */
+export interface AgentAccessRequest { request_id: string; secret: string; user_code: string; approve_url: string; connect_url: string; expires_at: number; interval: number }
+export interface AgentAccessStatus { state: 'pending' | 'approved' | 'denied' | 'expired'; handle: string; expires_at: number; enrolled?: boolean; role?: string; list_pages?: boolean; pages?: { id: string }[] }
 export interface ServiceReadiness {
   schemaVersion: 1;
   serviceOrigin: string;

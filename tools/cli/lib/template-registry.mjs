@@ -585,20 +585,23 @@ export function hasPageModule(/** @type {string} */ root, /** @type {string} */ 
 }
 
 
+/**
+ * Where a kit module resolves: the workspace's own install first, then the standalone binary's, then
+ * the kit installed beside this CLI (the global agent store of a machine that only connected has none).
+ * @param {string} root @param {string} subpath
+ */
+export function resolveKit(root, subpath) {
+  const spec = `@tendriller/kit/${subpath}`, sea = process.env.TENDRIL_SEA_RUNTIME_DIR;
+  let missing;
+  for (const from of [join(root, 'package.json'), ...(sea ? [join(sea, 'package.json')] : []), import.meta.url]) {
+    try { return createRequire(from).resolve(spec); } catch (error) { missing ??= error; }
+  }
+  throw missing;
+}
+
 export async function importSharedKitModule(/** @type {string} */ root, /** @type {string} */ subpath) {
   const local = join(root, 'shared', subpath);
-  if (existsSync(local)) return import(pathToFileURL(local).href);
-  const spec = `@tendriller/kit/${subpath.replace(/\.mjs$/u, '')}`;
-  try {
-    const require = createRequire(join(root, 'package.json'));
-    return await import(pathToFileURL(require.resolve(spec)).href);
-  } catch (error) {
-    if (process.env.TENDRIL_SEA_RUNTIME_DIR) {
-      const seaRequire = createRequire(join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'package.json'));
-      return import(pathToFileURL(seaRequire.resolve(spec)).href);
-    }
-    throw error;
-  }
+  return import(pathToFileURL(existsSync(local) ? local : resolveKit(root, subpath.replace(/\.mjs$/u, ''))).href);
 }
 
 

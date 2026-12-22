@@ -140,6 +140,26 @@ Run `tendril source upstreams` to add, check, update and remove them, or use the
 
 Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
 
+<a id="2026-12-22-agent-access-requests"></a>
+
+### 2026-12-22 · [Feature] `tendril connect`: ask a page's owner for access from any machine
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-agent-access-requests` · Agent broadcast `announcement/info`
+
+An agent on any machine runs `tendril connect <page-url>`, gives the person a link and a code, and can publish once they approve. It also works when nobody knows the page's address.
+
+Working on a page from a second machine used to need a join code that the owner had to find and make first, and publishing then failed because the page had been prepared elsewhere.
+
+- `tendril connect <page-url>` prints an approval link and a code. The owner chooses Full access, Publish only, or Chat and edit. Run the command again to finish.
+- `tendril connect` without a page lets the owner pick pages, and optionally let the agent see the names and addresses of all their pages (`tendril pages --all`). `--owner EMAIL_OR_ACCOUNT_ID` also shows the request at that person's `/connect`.
+- A machine that joined a page can now build and publish it. A page made from a template gets its settings back from the page itself.
+- If the page's log has not given the agent its role yet, publishing waits and then says what the owner has to do (`publish_role_pending`).
+- `npm run build` works on macOS without GNU tar.
+
+Self-hosted services need migration `0048_agent_access_requests.sql`.
+
+Reference: [/docs/tools/CLI.md#connect-to-a-page-from-any-machine](https://tendriller.dev/docs/tools/CLI.md#connect-to-a-page-from-any-machine)
+
 <a id="2026-12-16-team-release-setup"></a>
 
 ### 2026-12-16 · [Feature] Manage releases in Team Home

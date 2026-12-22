@@ -1,4 +1,4 @@
-import { ARCHIVE_METADATA } from './archive-metadata.mjs';
+import { packArchive } from './archive-metadata.mjs';
 // Optional Node artifacts consume the built public packages. They are never
 // imported by the Worker or the browser runtime.
 import { createBuildCache } from './lib/build-cache.mjs';
@@ -83,7 +83,7 @@ const libraries = { 'runtime-bundle': 'cli/lib/runtime-bundle', preview: 'previe
   workspace: 'cli/lib/workspace', templates: 'cli/lib/page-publish', 'source-git': 'cli/lib/source-git' };
 for (const [name, source] of Object.entries(libraries)) await bundle(`tools/${source}.mjs`, `lib/${name}.mjs`);
 writeEntryTypes({ root, sdk: join(dist, 'sdk'), project: 'tools/tsconfig.types.json', source: 'tools', entries: Object.values(libraries).map(source => source + '.d.mts'), out });
-const libraryExports = Object.fromEntries(Object.entries(libraries).map(([name, source]) => ['./' + name, { types: `./types/${source}.d.mts`, import: `./lib/${name}.mjs` }]));
+const libraryExports = Object.fromEntries(Object.entries(libraries).map(([name, source]) => ['./' + name, { types: `./types/${source}.d.mts`, default: `./lib/${name}.mjs` }]));
 await bundle('tools/cli/lib/node-version.mjs', 'lib/node-version.mjs');
 // The workspace upgrader runs before the optional OS and session peers are installed.
 // Keep their static imports in the terminal entry, behind the CLI's dynamic import.
@@ -122,7 +122,7 @@ writeJson(join(out, 'package.json'), { name: '@tendriller/tools', version: pkg.v
 });
 writeJson(join(dist, 'tools-inputs.json'), [...inputs].sort());
 const archive = `tendriller-tools-${pkg.version}.tgz`;
-execFileSync('tar', [...ARCHIVE_METADATA, '-czf', join(dist, archive), '-C', out, '.']);
+packArchive(join(dist, archive), out, ['.']);
 const bytes = readFileSync(join(dist, archive));
 writeJson(join(dist, 'tools-manifest.json'), { format: 'tendriller-tools', version: pkg.version, source_commit: sourceCommit,
   source_tree: sourceTree, dirty,

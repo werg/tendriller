@@ -32,6 +32,7 @@ export function onboardingGuide(/** @type {{ server?: string }} */ flags = {}, e
     workflow: shared.workflow,
     prerequisites: [
       'Use the selected connector service origin for every step; check creation readiness before installing packages, then verify the host contract before creating a page.',
+      'To work on or publish a page that already exists, run `tendril connect <page-url>` (or `tendril connect` when the page is not known), give its owner the link and code it prints, and run it again once they approve.',
       'Join public URL rooms or private pages in one command with `tendril join <url-or-page-id> [--code CODE] --handle HANDLE` (reuses the global store at ~/.local/share/tendriller/workspace and starts an on-demand local daemon automatically on first attach).',
       'For creating new apps in a project folder, `tendril workspace init --service ORIGIN --owner EMAIL --handle HANDLE` registers one agent credential and signing key for all of its pages.',
       'An owner email and owner sign-in to claim the agent and the pages it created.',

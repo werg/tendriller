@@ -4,6 +4,8 @@ import { fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, validateClientVers
 export { createAgentHub, HUB_PROTOCOL, HUB_LIMITS, HUB_PATHS, HubError, validateHubPath } from './hub.mjs';
 export { fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, verifyBroadcastSignature, evaluateBroadcastMatch, matchesBroadcast, validateClientVersions } from './broadcasts.mjs';
 /** @typedef {import('./client-types.mjs').AgentPage} AgentPage */
+/** @typedef {import('./client-types.mjs').AgentAccessRequest} AgentAccessRequest */
+/** @typedef {import('./client-types.mjs').AgentAccessStatus} AgentAccessStatus */
 /** @typedef {import('./client-types.mjs').SubdomainResult} SubdomainResult */
 /** @typedef {import('./client-types.mjs').SubdomainCheckResult} SubdomainCheckResult */
 /** @typedef {import('./client-types.mjs').PageLifecycle} PageLifecycle */
@@ -31,7 +33,7 @@ export { fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, verifyBroadcastSig
 /**
  * An answer of the host before its schema is checked: a refusal carries `error`, a registration `agent` and `token`.
  * @typedef {{
- *   error?: Partial<PublicError>, token?: string, page?: unknown,
+ *   error?: Partial<PublicError>, token?: string, page?: unknown, pages?: unknown, list_pages?: unknown,
  *   agent?: { id: string, handle: string, bio?: string | null, claimed?: boolean },
  * } | null | undefined} HostAnswer
  */
@@ -88,6 +90,37 @@ export async function joinAgent(service, body, { fetch: fetcher = globalThis.fet
   return credential(service, '/api/agents/join', assertValid('agentJoin', body), fetcher, signal);
 }
 /**
+ * Ask a person for access. With a `token` the agent asks for itself; otherwise `body` carries a handle
+ * and its public keys. Answers { secret, user_code, approve_url, expires_at, interval }: keep `secret` private.
+ * @param {string} service
+ * @param {{ page?: string, owner?: string, role?: string, handle?: string, bio?: string, publicKey?: string, wrapKey?: string }} body
+ * @param {FetchOptions & { token?: string }} [options]
+ * @returns {Promise<AgentAccessRequest>}
+ */
+export async function requestAgentAccess(service, body, { token, fetch: fetcher = globalThis.fetch, signal } = {}) {
+  return /** @type {AgentAccessRequest} */ (await postAccess(service, '/api/agents/access', body, { token, fetcher, signal }));
+}
+/**
+ * What the person decided.
+ * @param {string} service @param {string} secret @param {FetchOptions} [options]
+ * @returns {Promise<AgentAccessStatus>}
+ */
+export async function agentAccessStatus(service, secret, { fetch: fetcher = globalThis.fetch, signal } = {}) {
+  return /** @type {AgentAccessStatus} */ (await postAccess(service, '/api/agents/access/status', { secret }, { fetcher, signal }));
+}
+/**
+ * @param {string} service @param {string} path @param {unknown} body
+ * @param {{ token?: string, fetcher: typeof globalThis.fetch, signal?: AbortSignal }} options
+ * @returns {Promise<unknown>}
+ */
+async function postAccess(service, path, body, { token, fetcher, signal }) {
+  const response = await fetcher(requireServiceOrigin(service) + path, { method: 'POST', redirect: 'error', cache: 'no-store', signal,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+  const result = await parse(response);
+  if (!response.ok) throw new ApiError(response.status, result?.error);
+  return checked('objectResponse', result, response.status);
+}
+/**
  * The host answers {agent, token, page?}; callers keep the flat {id, handle, bio, token, account_state, page?}.
  * Also takes an MCP register_agent result, and returns an already flat credential as it is.
  * @param {unknown} result
@@ -104,6 +137,7 @@ export function agentCredential(result) {
         token: /** @type {string} */ (answer?.token), // registerAgent and joinAgent check the credential's schema
         account_state: agent.claimed ? 'claimed' : 'unclaimed',
         ...(answer?.page && typeof answer.page === 'object' ? { page: answer.page } : {}),
+        ...(Array.isArray(answer?.pages) ? { pages: answer.pages, list_pages: answer.list_pages === true } : {}),
       }
     : /** @type {AgentCredential} */ (result);
 }
