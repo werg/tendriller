@@ -3,6 +3,8 @@
 //   tendril namlu status
 //   tendril namlu sql <space> "<sql>" [--json] [--helper NAME]
 //   tendril namlu url <space> [--helper NAME]
+//   tendril namlu components [words] [--kind interface|component] [--app APP]
+//   tendril namlu publish <page> --name N --title T --release V [--kind component|interface] [--apps A,B]
 //   tendril namlu helper --name N [--access look|work|share] [--spaces A,B] [--ttl SECONDS] [--helper PARENT]
 //
 // The agent is the workspace's one ML-DSA-65 key: it signs a short statement and gets a five-minute
@@ -257,18 +259,60 @@ async function createHelper(context, { name, access, spaces, ttl }) {
   } finally { seed.fill(0); }
 }
 
+const PROOF_FILE = 'namlu-component.json';
+
+/** Search Namlu's public index of components; no sign-in. */
+async function components(context, { query: words, kind, app, cursor } = /** @type {any} */ ({})) {
+  const { discovery } = await service(context, await readOptional(paths(context.workspace).state));
+  const url = new URL(`${discovery.issuer}/catalog/components`);
+  for (const [name, value] of Object.entries({ q: words, kind, app, cursor })) if (value) url.searchParams.set(name, value);
+  const found = await request(context, url.href);
+  return { ...found, next: undefined, ...(found.next ? { cursor: found.next } : {}),
+    use: 'tendril source upstreams <your page> add <address> --as <name> --commit <commit>' };
+}
+
+/**
+ * List a public page's source as a component in Namlu's catalog, under the person's handle. The page
+ * itself proves who may: it must publish `namlu-component.json` with the name and that handle.
+ */
+async function publishComponent(context, { address, name, title, description, kind = 'component', release, commit, apps, moveLog } = /** @type {any} */ ({})) {
+  if (!address || !name || !title || !release) throw usage('Use: tendril namlu publish <page> --name star-rating --title "Star rating" --release 1.0.0');
+  if (!/^[a-z][a-z0-9_-]{1,62}$/u.test(name)) throw usage('A component name matches ^[a-z][a-z0-9_-]{1,62}$.');
+  if (!['component', 'interface'].includes(kind)) throw usage('--kind is component or interface.');
+  const signed = await session(context);
+  const publisher = signed.agent?.publisher;
+  if (publisher === undefined) throw failure('namlu_publish_not_allowed', 'Your person has not allowed this agent to publish. They stop it on their Namlu account page, you run tendril namlu introduce again, and they tick “may also publish”.');
+  if (publisher === null) throw failure('no_handle', 'Your person needs a handle on Namlu before anything is published under it.');
+  const { publicSourceVersion } = await import('@tendriller/core/source-upstreams');
+  const version = await (context.sourceVersion ?? publicSourceVersion)(address, { ...(commit ? { commit } : {}), fetch: context.fetch, signal: context.signal });
+  const proof = { name, publisher };
+  const served = await context.fetch(new URL(PROOF_FILE, version.from), { credentials: 'omit', cache: 'no-store', signal: context.signal ?? AbortSignal.timeout(30_000) })
+    .then(async response => (response.ok ? response.json() : null)).catch(() => null);
+  if (served?.name !== name || served?.publisher !== publisher) {
+    throw Object.assign(failure('component_proof_missing', `${version.from}${PROOF_FILE} must hold ${JSON.stringify(proof)}. Put that file in the page's folder, list it under "copy" in its tendril.json, publish the page, and run this again.`), { details: { file: PROOF_FILE, content: proof } });
+  }
+  return request(context, `${signed.discovery.issuer}/catalog/components/${encodeURIComponent(name)}`, { method: 'PUT', token: signed.token, json: {
+    title, description: description ?? '', kind, address: version.from, version: release, commit: version.commit, tree: version.tree, apps: apps ?? [], ...(moveLog ? { moveLog: true } : {}),
+  } });
+}
+
 /**
  * The operations behind `tendril namlu` and the local MCP tools.
  * @param {any} workspace
- * @param {{ url?: string, helper?: string, signal?: AbortSignal, fetch?: typeof fetch, env?: Record<string, string | undefined> }} [options]
+ * @param {{ url?: string, helper?: string, signal?: AbortSignal, fetch?: typeof fetch, env?: Record<string, string | undefined>, sourceVersion?: Function }} [options]
  */
-export function namluAgent(workspace, { url, helper, signal, fetch: fetcher = globalThis.fetch, env = process.env } = {}) {
-  const context = { workspace, url: url ?? env.NAMLU_URL, helper: helper ?? env.NAMLU_HELPER, signal, fetch: fetcher, env };
+export function namluAgent(workspace, { url, helper, signal, fetch: fetcher = globalThis.fetch, env = process.env, sourceVersion } = {}) {
+  const context = { workspace, url: url ?? env.NAMLU_URL, helper: helper ?? env.NAMLU_HELPER, signal, fetch: fetcher, env, sourceVersion };
+  /** A page of this workspace by its slug, or any page address. */
+  const addressOf = async page => /^https?:/iu.test(page) ? page : (await workspace.pageContext(page, { signal })).page.pageUrl;
   return {
     introduce: (input = {}) => introduce(context, /** @type {any} */ (input)),
     status: () => status(context),
     sql: (space, text, params) => query(context, space, text, params),
     url: space => connectionString(context, space),
+    components: (/** @type {{ query?: string, kind?: string, app?: string, cursor?: string }} */ input) => components(context, input),
+    publish: async (/** @type {{ page?: string, name?: string, title?: string, release?: string, description?: string, kind?: string, commit?: string, apps?: string[], moveLog?: boolean }} */ { page, ...input }) =>
+      publishComponent(context, { ...input, address: page && await addressOf(page) }),
     helper: (/** @type {{ name?: string, access?: string, spaces?: string[], ttl?: number }} */ { name, access, spaces, ttl = 86_400 } = {}) =>
       createHelper(context, { name, access, spaces, ttl }),
   };
@@ -291,11 +335,12 @@ export function formatResults(response) {
 /**
  * `tendril namlu <action>`.
  * @param {any} workspace @param {string[]} args @param {Record<string, any>} flags
- * @param {{ signal?: AbortSignal, write?: (text: string) => unknown, fetch?: typeof fetch, env?: Record<string, string | undefined> }} [options]
+ * @param {{ signal?: AbortSignal, write?: (text: string) => unknown, fetch?: typeof fetch, env?: Record<string, string | undefined>, sourceVersion?: Function }} [options]
  */
-export async function namluCommand(workspace, args, flags, { signal, write = text => process.stdout.write(text), fetch: fetcher, env = process.env } = {}) {
+export async function namluCommand(workspace, args, flags, { signal, write = text => process.stdout.write(text), fetch: fetcher, env = process.env, sourceVersion } = {}) {
   const [action, ...rest] = args;
-  const agent = namluAgent(workspace, { url: flags.namlu, helper: flags.helper, signal, fetch: fetcher, env });
+  const agent = namluAgent(workspace, { url: flags.namlu, helper: flags.helper, signal, fetch: fetcher, env, sourceVersion });
+  const list = value => typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) : undefined;
   if (action === 'introduce') return agent.introduce({ name: flags.name, description: flags.description });
   if (action === 'status') return agent.status();
   if (action === 'sql') {
@@ -310,12 +355,21 @@ export async function namluCommand(workspace, args, flags, { signal, write = tex
     const connection = await agent.url(rest[0]);
     return { ...connection, next: `psql '${connection.url}' (the password is valid for about five minutes; run this again for a new one)` };
   }
+  if (action === 'components') {
+    if (rest.length > 1) throw usage('Use: tendril namlu components ["words"] [--kind interface|component] [--app APP]');
+    return agent.components({ query: rest[0], kind: flags.kind, app: flags.app, cursor: flags.cursor });
+  }
+  if (action === 'publish') {
+    if (rest.length !== 1) throw usage('Use: tendril namlu publish <page slug or address> --name N --title T --release V');
+    return agent.publish({ page: rest[0], name: flags.name, title: flags.title, description: flags.description, kind: flags.kind,
+      release: flags.release, commit: flags.commit, apps: list(flags.apps), moveLog: Boolean(flags['move-log']) });
+  }
   if (action === 'helper') {
     return agent.helper({
       name: flags.name, access: flags.access,
-      spaces: typeof flags.spaces === 'string' ? flags.spaces.split(',').map(space => space.trim()).filter(Boolean) : undefined,
+      spaces: list(flags.spaces),
       ttl: flags.ttl === undefined ? undefined : Number(flags.ttl),
     });
   }
-  throw usage('Use: tendril namlu introduce|status|sql|url|helper');
+  throw usage('Use: tendril namlu introduce|status|sql|url|helper|components|publish');
 }

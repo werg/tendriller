@@ -54,6 +54,16 @@ const TOOL_SPECS = [
     inputSchema: { type: 'object', properties: { name: { type: 'string', minLength: 2, maxLength: 32 }, access: { type: 'string', enum: ['look', 'work', 'share'] }, spaces: { type: 'array', items: { type: 'string' } } }, required: ['name'], additionalProperties: false },
   },
   {
+    name: 'namlu_components',
+    description: 'Search the components and interfaces people published in Namlu\'s catalog. Build on one with source_upstream_add, passing its address and commit.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string', maxLength: 100 }, kind: { type: 'string', enum: ['interface', 'component'] }, app: { type: 'string', maxLength: 63 }, cursor: { type: 'string', maxLength: 128 } }, additionalProperties: false },
+  },
+  {
+    name: 'namlu_publish',
+    description: 'List a public page\'s source in Namlu\'s catalog under your person\'s handle. `target` is one of your page slugs or an address. The page must publish namlu-component.json; without it the error says what to put there.',
+    inputSchema: { type: 'object', properties: { target: { type: 'string', maxLength: 512 }, name: { type: 'string', minLength: 2, maxLength: 63 }, title: { type: 'string', minLength: 1, maxLength: 100 }, description: { type: 'string', maxLength: 2000 }, kind: { type: 'string', enum: ['component', 'interface'] }, release: { type: 'string', minLength: 1, maxLength: 64 }, commit: { type: 'string', pattern: '^[0-9a-f]{40}$' }, apps: { type: 'array', maxItems: 20, items: { type: 'string' } } }, required: ['target', 'name', 'title', 'release'], additionalProperties: false },
+  },
+  {
     name: 'pages_list',
     description: 'List the workspace pages this agent serves, with their slugs, ids and whether the agent program runs them.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -675,7 +685,7 @@ const TOOL_SPECS = [
 ];
 // Every page-scoped tool takes `page`; the agent program attaches to that page only.
 const GLOBAL_TOOLS = new Set([
-  'namlu_introduce', 'namlu_status', 'namlu_sql', 'namlu_helper',
+  'namlu_introduce', 'namlu_status', 'namlu_sql', 'namlu_helper', 'namlu_components', 'namlu_publish',
   'pages_list', 'pages_search', 'page_archive', 'page_restore', 'page_pin',
   'system_broadcasts', 'platform_changelog', 'report_feedback',
 ]);
