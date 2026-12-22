@@ -572,7 +572,7 @@ notification. `canRetry` is true only for a selected operation that the journal
 actually stored (or that this page saved), and never for an excluded one. Disconnection
 does not block **Save**: with no peer reachable, the signed attempt is stored locally
 and materialized locally at once; peers receive it when the agent program or another
-peer returns, so never gate Save on retention. Retry of an uncertain operation stays
+peer returns, so never gate Save on a peer. Retry of an uncertain operation stays
 available for its exact retained original.
 
 Do not move release ahead of refresh to force a data render. The current release

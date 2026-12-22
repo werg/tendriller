@@ -515,7 +515,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   }
 
   // Restore `path` from a source (a moment, a fork) into the present, in one operation
-  async function restore(source, path, onConflict = 'refuse') {
+  async function restore(source, path, onConflict = /** @type {'refuse' | 'replace' | 'keep-both'} */ ('refuse')) {
     // A moment with a change this device never ran shows how things were just before it: say so first
     if (onConflict === 'refuse' && source.machine?.at?.pending?.some(p => p.domain === resolveDesktopDomain(deps.session))) {
       const { closed } = openDialog({
@@ -532,7 +532,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
         onConflict, label: source.label,
         operationId: await restoreOperationId(source.key, path, onConflict),
       });
-      const done = result.operation ? await result.operation.materialized() : { outcome: 'accepted' };
+      const done = /** @type {{ outcome: string, rejectionCode?: string | null }} */ (result.operation ? await result.operation.materialized() : { outcome: 'accepted' });
       if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode === 'vfs:version_conflict'
         ? 'Someone changed it while you restored. Nothing was restored; try again.' : 'The restore was refused: ' + (done.rejectionCode ?? 'unknown reason')), { code: done.rejectionCode });
       const count = result.created.length + result.replaced.length + result.kept.length;

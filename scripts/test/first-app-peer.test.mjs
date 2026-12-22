@@ -31,7 +31,6 @@ const files = {
   const signal = new AbortController().signal;
   const operation = (operationId, input) => ({ id: 'p'.repeat(64), operationId,
     materialized: async () => ({ outcome: 'accepted', operationId, text: input.text }),
-    retained: async () => { throw Error('Local commands must not wait for peer retention'); },
     finalized: async () => { throw Error('Local commands must not wait for finality'); } });
   const session = { applicationId: ${JSON.stringify(APPLICATION)}, identity: { publicKey: ${JSON.stringify(native)} }, signal, get status() { return status; },
     onStatus(listener) { listener(status); return () => {}; },

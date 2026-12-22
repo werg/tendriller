@@ -48,7 +48,7 @@ import { validStep } from './step-program.mjs';
 import { fingerprint } from './app-saves.mjs';
 
 export function stepExperiments(app) {
-  let tail = Promise.resolve(), queued = 0;
+  let tail = /** @type {Promise<unknown>} */ (Promise.resolve()), queued = 0;
   return async input => {
     if (queued >= 8) throw Error('Comparison queue full.');
     queued++;
@@ -100,7 +100,7 @@ async function compare(app, { id, build, base, args, head, predict = false }) {
     }
     const {swaps,...result} = await reconcileHistory({
       history, observer, proposal:{ scope:id, build, basis:first.digest, id:'proposal', intent:args },
-      load:entry => view.query('wm',{query:'image', arguments:{id,point:entry.parent}}),
+      load:(/** @type {(typeof history)[number]} */ entry) => view.query('wm',{query:'image', arguments:{id,point:entry.parent}}),
       step:async (state, command) => {
         const header = btoa(String.fromCharCode(...command.map(n => n & 255)));
         const output = await run(header + state);

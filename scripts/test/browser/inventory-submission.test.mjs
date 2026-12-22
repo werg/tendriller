@@ -61,7 +61,7 @@ async function bundles() {
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
-            retained: [], finalized: false, excluded: false });
+            finalized: false, excluded: false });
           const handle = op => ({ id: op.opId, operationId: op.operationId, stored: true, inspect: () => inspection(op) });
           // A tiny deterministic domain: only the commands the page issues in these scenarios.
           const run = op => {

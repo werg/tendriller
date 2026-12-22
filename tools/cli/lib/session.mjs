@@ -103,7 +103,7 @@ async function inspection(session, id) {
 }
 async function observe(operation, options, signal) {
   if (options.wait !== undefined) {
-    if (!['materialized', 'retained', 'finalized'].includes(options.wait)) throw Error('Use --wait materialized, retained, or finalized');
+    if (!['materialized', 'finalized'].includes(options.wait)) throw Error('Use --wait materialized or finalized');
     await operation[options.wait]({ signal });
   }
   return operation.inspect();

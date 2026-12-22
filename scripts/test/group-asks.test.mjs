@@ -4,8 +4,7 @@
 // `owner` group nor the `private` one (`agents: false`).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MemoryBytesStore, createBuiltinRuntime, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { groupExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
@@ -15,6 +14,7 @@ import { createSourceRepo } from '../../contract/source.mjs';
 import { privateReleaseExtensions } from '../../contract/private-publication.mjs';
 import { askToJoinGroup } from '../../tools/cli/lib/page-groups.mjs';
 import { BASE, handKeys, imports as notesImports, openLogPage, pageHost, topics as notesTopics } from './helpers/log-page-host.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 /** @typedef {import('./helpers/log-page-host.mjs').TestPage} TestPage */
 /** @typedef {import('../../session/log-group-asks.mjs').GroupAsk} GroupAsk */
@@ -227,8 +227,8 @@ test('a page that saved no declaration: only the group its app is published to c
 test('the tendril CLI turns the refusal into one request, tells the owner once, and keeps the refusal', { timeout: 240_000 }, async t => {
   const { agent, openOwner, settle } = await agentMadePage();
   const owner = await openOwner();
-  const root = await mkdtemp(join(tmpdir(), 'group-asks-'));
-  t.after(async () => { await owner.app.close(); await agent.app.close(); await rm(root, { recursive: true, force: true }); });
+  const root = ownedTempDir('group-asks-');
+  t.after(async () => { await owner.app.close(); await agent.app.close(); });
   await settle(owner, agent);
   const directory = join(root, 'pages/anchor');
   await mkdir(directory, { recursive: true });

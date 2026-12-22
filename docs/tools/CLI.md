@@ -536,7 +536,7 @@ Use `tendril shell --timings --wait observed` to connect one independent reader 
 | `finalized` | The final outcome has been checked and accepted. |
 | `observed` | A fresh guest on the public page has read the same operation, fact and complete OS result. This measures one independent replica. It cannot tell when a person saw the update. |
 
-Pending means the writer still sees a provisional operation. A reader can already see that result. Unconfirmed means inspection provided no publication evidence. Page logs issue no peer retention receipts, so Desktop exec rejects `--wait retained` before submitting. Signer acceptance and finality depend on the page settlement window and can take minutes. Their default timeout is 360 seconds. For the self-signed loopback fixture use `--local` with observation through an explicit workspace. Managed projects select this automatically.
+Pending means the writer still sees a provisional operation. A reader can already see that result. Unconfirmed means inspection provided no publication evidence. Signer acceptance and finality depend on the page settlement window and can take minutes. Their default timeout is 360 seconds. For the self-signed loopback fixture use `--local` with observation through an explicit workspace. Managed projects select this automatically.
 
 After an interruption, check `tendril inspect --operation ID` or `tendril operation ID` in the original workspace. If retry is needed, `tendril retry ID` reuses the saved signed operation. Never substitute a new ID for an uncertain write.
 
@@ -610,7 +610,7 @@ Opt into a bounded observation explicitly:
 tendril --page notes command addNote '{"text":"review"}' --operation note-review-2 --wait materialized
 ```
 
-`--wait materialized` observes a **revisable** coherent local outcome. `--wait finalized` waits until an anchor statement covers the write; use it only for a genuine transaction. No device reports peer retention on a page log (the service is the only peer), so `--wait retained` adds no evidence. Interrupted waits preserve the original stored operation for inspection. `--timeout` is in **seconds** (default 30) and cancels observation, not a stored signed attempt; errors keep the timeout/action cause separate from local cleanup failures. `--pretty` formats JSON.
+`--wait materialized` observes a **revisable** coherent local outcome. `--wait finalized` waits until an anchor statement covers the write; use it only for a genuine transaction. Interrupted waits preserve the original stored operation for inspection. `--timeout` is in **seconds** (default 30) and cancels observation, not a stored signed attempt; errors keep the timeout/action cause separate from local cleanup failures. `--pretty` formats JSON.
 
 `command-batch` accepts 0..64 objects `{operationId,command,input,authorTimestampMs?}`; author timestamps, if supplied, are decimal strings. It validates all envelopes before dispatch, then stores individual commands in order of local invocation. This is not an atomic SQL program or global ordering mechanism. It stops on uncertainty with original IDs/facts and a next index; no hidden replay queue exists.
 

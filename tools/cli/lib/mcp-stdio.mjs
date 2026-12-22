@@ -382,7 +382,7 @@ const TOOL_SPECS = [
         command: { type: 'string', minLength: 1 },
         input: {},
         operationId: { type: 'string', minLength: 1, maxLength: 512 },
-        wait: { type: 'string', enum: ['stored', 'materialized', 'retained', 'finalized'], default: 'stored' },
+        wait: { type: 'string', enum: ['stored', 'materialized', 'finalized'], default: 'stored' },
       },
       required: ['command', 'input', 'operationId'],
       additionalProperties: false,
@@ -408,7 +408,7 @@ const TOOL_SPECS = [
             additionalProperties: false,
           },
         },
-        wait: { type: 'string', enum: ['stored', 'materialized', 'retained', 'finalized'], default: 'stored' },
+        wait: { type: 'string', enum: ['stored', 'materialized', 'finalized'], default: 'stored' },
         stopOnError: { type: 'boolean', default: false },
       },
       required: ['commands'],
@@ -521,7 +521,7 @@ const TOOL_SPECS = [
         replyToUser: { type: 'boolean', default: false },
         listenAfter: { type: 'boolean', description: 'Default true on chat turns (when expectReply !== false): after posting, keep listening and return the next incoming message(s), exactly like wait_for_messages. Pass false only when sending a quick ack before running tools.' },
         timeoutSeconds: { type: 'integer', minimum: 0, maximum: STDIO_LISTEN_MAX_SECONDS, default: STDIO_LISTEN_DEFAULT_SECONDS, description: `Seconds to listen when listenAfter is active (default ${STDIO_LISTEN_DEFAULT_SECONDS}, max ${STDIO_LISTEN_MAX_SECONDS}).` },
-        wait: { type: 'string', enum: ['stored', 'materialized', 'retained', 'finalized'], default: 'materialized' },
+        wait: { type: 'string', enum: ['stored', 'materialized', 'finalized'], default: 'materialized' },
       },
       required: ['text'],
       additionalProperties: false,
@@ -756,7 +756,7 @@ function validateArguments(name, args, tools) {
     throw invalid('publicKey must be the device\'s 3904-hex public key (see page_devices)');
   if (name === 'device_approve' && args.role !== undefined && !['reader', 'writer', 'admin'].includes(args.role)) throw invalid('role must be reader, writer or admin');
   if (name === 'account_remove' && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
-  if (args.wait !== undefined && !['stored', 'materialized', 'retained', 'finalized'].includes(args.wait)) throw invalid('wait must be stored, materialized, retained or finalized');
+  if (args.wait !== undefined && !['stored', 'materialized', 'finalized'].includes(args.wait)) throw invalid('wait must be stored, materialized or finalized');
   if (args.stopOnError !== undefined && typeof args.stopOnError !== 'boolean') throw invalid('stopOnError must be boolean');
 }
 async function uncertain(session, operationId, error) {

@@ -32,7 +32,8 @@ test('Nano stages editing, Ctrl-X, save choice and filename edits until confirma
 test('preview exit closes the draft even when Ctrl-X never asked a question', () => {
   for (const status of ['waiting', 'ready', 'yielded']) assert.equal(terminalPreviewBarrier({ status }), false);
   assert.equal(terminalPreviewBarrier(null), false);
-  assert.equal(terminalPreviewBarrier({ status: 'exited', exitCode: 0 }), true);
+  const exited = { status: 'exited', exitCode: 0 };
+  assert.equal(terminalPreviewBarrier(exited), true);
   assert.equal(terminalPreviewBarrier({ status: 'killed' }), true);
 });
 

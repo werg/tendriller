@@ -319,7 +319,7 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
     await ensureProcTreeTopic(app, { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os') });
     await app.caughtUp();
     const [, apply] = terminalJobUpdates(/** @type {any} */ ({ topic: 'os/desktop', pid: 'guard', argv: ['nano', 'file.txt'], cwd: '/mnt/shared', tty: TTY }));
-    assert.equal(apply.input.arguments.protectFile, '/shared/file.txt');
+    assert.equal(/** @type {{ arguments: { protectFile?: string } }} */ (apply.input).arguments.protectFile, '/shared/file.txt');
     // Without a staged OS launch the reducer must refuse. A stale package
     // rejects the guard in schema validation before reaching the reducer.
     const op = await app.submit({ domain: 'os', updates: [apply] });

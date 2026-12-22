@@ -43,7 +43,7 @@ async function fixture(t, { native = true, settle = true } = {}) {
   const applicationId = log.genesis.logId, opId = written.factId;
   const state = {
     applicationId, opId, operationId, author: root.publicKey, authorTimestampMs: String(written.fact.authorTime), stored: true, pending: null,
-    materialized: { opId, revision, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }, retained: [], finalized: false, excluded: false,
+    materialized: { opId, revision, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }, finalized: false, excluded: false,
   };
   const rows = [{ operationId, author: root.publicKey, text: 'Observer marker' }];
   const event = { id: opId + ':0', opId, operationId, author: root.publicKey, authorTimestampMs: '123', topic: 'note', payload: { text: 'Observer marker' } };
@@ -164,7 +164,6 @@ test('measurement uses get/inspect, coherent top-level applicationId and indepen
   assert.equal(p.computeFactId(p.decodeSignedFact(Buffer.from(measured.operation.fact.record, 'hex'))), f.state.opId);
   assert.equal(measured.operation.state.stored, true);
   assert.equal(measured.operation.state.finalized, false);
-  assert.deepEqual(measured.operation.state.retained, []);
   assert.equal(JSON.stringify(measured).includes('privateKey'), false);
   assert.equal(JSON.stringify(measured).includes('signingSeed'), false);
   f.session.query = async () => ({ applicationId: '00'.repeat(32), revision, value: [] });
@@ -348,10 +347,10 @@ test('the proof hash is the signed fact: unchanged once the service settles the 
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /signed-operation-fact/);
 });
 
-test('the log\'s signed entry, not a peer retention record, makes the write durable, independently of finality', async t => {
+test('the log\'s signed entry makes the write durable, independently of finality', async t => {
   const f = await fixture(t), options = { operationId: f.state.operationId, author: f.root.publicKey };
   const measured = await sessionMeasurement(f.session, f.loaded, p, options);
-  assert.equal(measured.operation.state.finalized, false); assert.deepEqual(measured.operation.state.retained, []);
+  assert.equal(measured.operation.state.finalized, false);
   assert.equal(measured.operation.settlement.domain, 'notes'); assert.match(measured.operation.settlement.entryId, /^[0-9a-f]{64}$/u);
   const forge = change => { f.session.exportHistory = async request => { const history = await f.log.session.exportHistory(request); change(history); return history; }; };
   // The entry the log holds is signed by its author: a changed signature is no entry of this log

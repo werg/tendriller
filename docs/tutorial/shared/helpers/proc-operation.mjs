@@ -340,9 +340,12 @@ export function templateForkUpdates({ procTopic, templatePid, childPid, permissi
   // Cooked line-mode REPLs (e.g. Python, SQLite, JS) never redraw on SIGWINCH; resizing with
   // `signal: false` applies the pane dimensions without waking a wasted post-fork quantum.
   if (tty && !tty.raw) {
-    return updates.map(u => (u?.command === 'resize' && u.input?.arguments
-      ? { ...u, input: { ...u.input, arguments: { pid: u.input.arguments.pid, cols: u.input.arguments.cols, rows: u.input.arguments.rows, signal: false } } }
-      : u));
+    return updates.map(u => {
+      const input = /** @type {{ arguments?: Record<string, unknown> } | undefined} */ ('input' in u ? u.input : undefined);
+      return 'command' in u && u.command === 'resize' && input?.arguments
+        ? { ...u, input: { ...input, arguments: { pid: input.arguments.pid, cols: input.arguments.cols, rows: input.arguments.rows, signal: false } } }
+        : u;
+    });
   }
   return updates;
 }
