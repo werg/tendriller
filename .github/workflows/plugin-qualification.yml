@@ -54,10 +54,6 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Install native build tools
-        run: |
-          apt-get update
-          apt-get install --yes --no-install-recommends build-essential python3
       - uses: ./.github/actions/external-artifacts
       - run: npm ci
       - name: Check selected host source and readiness before restoring the release
