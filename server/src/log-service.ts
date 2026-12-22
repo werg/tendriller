@@ -444,7 +444,8 @@ export async function syncForkStatusToParent(
   }> = {},
 ): Promise<void> {
   const parentId = tendril.db.get<string | null>('parent_id', null);
-  if (!parentId || !tendril.tid) return;
+  // A socket that closes while the room is deleted must not list it again
+  if (!parentId || !tendril.tid || tendril.deleting) return;
   // As the room's own metadata reports it (page.ts `handleRoomMeta`): a page nobody may read
   // anonymously is closed, whether or not it ever set a room visibility (an ordinary private copy)
   const visibility: RoomVisibility = overrides.visibility

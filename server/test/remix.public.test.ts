@@ -33,11 +33,11 @@ describe('One-click Remix / Fork isolation', () => {
 
     // Non-owner CANNOT remix a private page
     await expect(
-      allocateFork(env, h.id, { accountId: 'acct_stranger_123', lifetime: 'ad_hoc' }),
+      allocateFork(env, h.id, { accountId: 'acct_stranger_123' }),
     ).rejects.toMatchObject({ status: 403 });
 
     // Owner remixes cleanly via helper (same path as POST /dashboard/t/:id/fork)
-    const remixed = await allocateFork(env, h.id, { accountId: ownerAccount, lifetime: 'ad_hoc', name: 'My Fork' });
+    const remixed = await allocateFork(env, h.id, { accountId: ownerAccount, name: 'My Fork' });
     expect(remixed.id).not.toBe(h.id);
     expect(remixed.application.id).not.toBe(h.application.id);
     expect(remixed.version).toBe(1);
@@ -73,7 +73,7 @@ describe('One-click Remix / Fork isolation', () => {
     // Enabling open_readers allows another signed-in user to remix the public page cleanly
     await inDO(h.id, t => { t.db.set('open_readers', true); });
     await env.ACCOUNTS.prepare('INSERT OR IGNORE INTO accounts (id, email, created_at) VALUES (?, ?, ?)').bind('acct_stranger_123', 'stranger@example.com', Date.now()).run();
-    const publicRemix = await allocateFork(env, h.id, { accountId: 'acct_stranger_123', lifetime: 'ad_hoc' });
+    const publicRemix = await allocateFork(env, h.id, { accountId: 'acct_stranger_123' });
     expect(publicRemix.id).not.toBe(h.id);
     expect(publicRemix.version).toBe(1);
   });
@@ -128,11 +128,11 @@ describe('One-click Remix / Fork isolation', () => {
     });
 
     await expect(
-      allocateFork(env, h.id, { accountId: ownerAccount, lifetime: 'ad_hoc' }),
+      allocateFork(env, h.id, { accountId: ownerAccount }),
     ).rejects.toMatchObject({ status: 409, code: 'encrypted_remix_requires_page' });
 
     // A client-driven fork with a handoff is still permitted.
-    const withHandoff = await allocateFork(env, h.id, { accountId: ownerAccount, lifetime: 'ad_hoc', handoff: { requestId: 'req-1' } });
+    const withHandoff = await allocateFork(env, h.id, { accountId: ownerAccount, handoff: { requestId: 'req-1' } });
     expect(withHandoff.id).not.toBe(h.id);
   });
 });

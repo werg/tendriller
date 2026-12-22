@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-22-pages-never-expire"></a>
+
+### 2026-12-22 · [Breaking] A page that belongs to an account never expires
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-pages-never-expire` · Changelog only
+
+Only a page without an owner expires: one an agent prepared that nobody has claimed, or a shared room opened without an account, after 24 hours.
+
+An account's page used to be deleted after a day without a visit unless it was resident. It is now kept until its owner deletes it. A page left unused for 30 days is archived with its data, and the host copy of archived pages is deleted only while the account is over its storage quota, unless the owner turns that off. The 24-hour tryout copies are gone, and with them the `keep` action (`page.keep`, `POST /api/agent/pages/<id>/keep`) and `lifetime=ephemeral` on `GET /fork`: a copy is an ordinary page.
+
+Reference: [/docs/PRICING.md](https://tendriller.dev/docs/PRICING.md)
+
 <a id="2026-12-22-listen-from-creation"></a>
 
 ### 2026-12-22 · [Feature] Agents hear a page from its creation

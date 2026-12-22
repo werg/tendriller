@@ -4,7 +4,9 @@ import { evictDurableObject } from 'cloudflare:test';
 import type { Tendril } from '../src/tendril';
 import { changeLifetime, lifetimeChangePending } from '../src/lifetime';
 import { advance, api, apiJson, create, inDO, runAlarm, signInAsOwner, stub } from './helpers';
-import { AD_HOC_IDLE, HOUR } from '../src/limits';
+import { getAccountHomes, setHomeTendril } from '../src/home-tendrils';
+import { DAY, HOUR } from '../src/limits';
+import { createOwnerPage } from '../src/owner-pages';
 
 async function resident() {
   const page = await create({ listener: false, application: { id: '45'.repeat(32) } });
@@ -70,7 +72,7 @@ it('does not delete an expired ad-hoc page while its resident upgrade is unresol
     });
     try {
       await expect(changeLifetime(t, 'resident')).rejects.toMatchObject({ code: 'lifetime_pending' });
-      t.skew += AD_HOC_IDLE + 60_000;
+      t.skew += DAY + 60_000;
       await t.alarm();
       expect(t.exists()).toBe(true);
       expect(lifetimeChangePending(t)).toBe(true);
@@ -104,9 +106,9 @@ it('continues alarm work and schedules bounded retries while account recovery st
   expect(await inDO(page.id, t => lifetimeChangePending(t))).toBe(false);
 });
 
-it.each([false, true])('starts a full inactivity window when an old resident page becomes ad-hoc (recovery=%s)', async interrupted => {
+it.each([false, true])('keeps an old resident page that becomes ad-hoc (recovery=%s)', async interrupted => {
   const page = await resident();
-  await advance(page.id, 2 * AD_HOC_IDLE);
+  await advance(page.id, 2 * DAY);
   let beforeCommit = await inDO(page.id, t => t.now());
   if (interrupted) {
     await inDO(page.id, async t => {
@@ -136,7 +138,7 @@ it.each([false, true])('starts a full inactivity window when an old resident pag
     expect(t.db.get('lifetime', '')).toBe('ad_hoc');
     const last = t.db.get<number>('last_access', 0);
     expect(last).toBeGreaterThanOrEqual(beforeCommit);
-    expect(t.expiresAt()).toBe(last + AD_HOC_IDLE);
+    expect(t.expiresAt()).toBeNull();
     expect(lifetimeChangePending(t)).toBe(false);
   });
 });
@@ -155,7 +157,7 @@ it('skips unused inactivity state when a released resident page becomes ad-hoc',
   });
 });
 
-it('retains a late first claim for a full idle window without a subsequent page load', async () => {
+it('keeps a page claimed late, without a subsequent page load', async () => {
   const email = `late-claim-${crypto.randomUUID()}@example.test`, account = crypto.randomUUID();
   const page = await create({ claim: false, listener: false, owner: email });
   const originalExpiry = await inDO(page.id, t => t.expiresAt()!);
@@ -168,18 +170,17 @@ it('retains a late first claim for a full idle window without a subsequent page 
   // An interrupted redirect must not leave its new owner with the old expiry.
   await signInAsOwner(page, account, email);
   const saved = await inDO(page.id, t => {
-    const last = t.db.get('last_access', 0), expires = t.expiresAt();
+    const last = t.db.get('last_access', 0);
     expect(t.db.get('owner_account', '')).toBe(account);
     expect(last).toBeGreaterThanOrEqual(beforeClaim);
-    expect(expires).toBe(last + AD_HOC_IDLE);
-    expect(expires!).toBeGreaterThanOrEqual(beforeClaim + AD_HOC_IDLE);
-    return { last, expires, skew: t.skew };
+    expect(t.expiresAt()).toBeNull();
+    return { last, skew: t.skew };
   });
   await evictDurableObject(stub(page.id));
   await inDO(page.id, t => {
     t.skew = saved.skew;
     expect(t.db.get('last_access', 0)).toBe(saved.last);
-    expect(t.expiresAt()).toBe(saved.expires);
+    expect(t.expiresAt()).toBeNull();
   });
   await advance(page.id, 2 * HOUR);
   expect(await runAlarm(page.id)).toBe(true);
@@ -188,6 +189,21 @@ it('retains a late first claim for a full idle window without a subsequent page 
     expect(t.exists()).toBe(true);
     expect(t.db.get('owner_account', '')).toBe(account);
     expect(t.db.get('last_access', 0)).toBe(saved.last);
-    expect(t.expiresAt()).toBe(saved.expires);
+    expect(t.expiresAt()).toBeNull();
   });
+});
+
+it("keeps an account's Home that nobody opens for two months; a page without an owner goes after a day", async () => {
+  const account = crypto.randomUUID();
+  await env.ACCOUNTS.prepare('INSERT INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(account, Date.now(), `home-${account}@example.test`).run();
+  const home = await createOwnerPage(env, account, { name: 'My Home' });
+  await setHomeTendril(env, { accountId: account, agentId: null, pageId: home.id });
+  const unclaimed = await create({ claim: false, listener: false });
+  for (const id of [home.id, unclaimed.id]) {
+    await advance(id, 60 * DAY);
+    await runAlarm(id);
+  }
+  expect(await inDO(home.id, t => ({ exists: t.exists(), expires: t.expiresAt() }))).toEqual({ exists: true, expires: null });
+  expect((await getAccountHomes(env, account)).account?.id).toBe(home.id);
+  expect(await inDO(unclaimed.id, t => t.exists())).toBe(false);
 });

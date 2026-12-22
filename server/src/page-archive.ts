@@ -23,7 +23,6 @@ import { addActivity } from './activity';
 import { closeAllHubSubscribers } from './hub-streams';
 import { notifyGrantedAgents } from './agent-grants';
 import { reserveActiveSlot } from './page-lifecycle';
-import { keepLocal } from './lifetime';
 import { DEFAULT_BRANCH } from './branch-delivery';
 import { notaryLogBytes } from './log-r2-store';
 import { abandonLostLog, evictLogServiceHost, pageLogId, pageLogRegisters } from './log-service';
@@ -269,7 +268,6 @@ export async function handleLifecycle(t: Tendril, req: Request, url: URL): Promi
   if (url.pathname === '/lifecycle/archive') return archive(t, body);
   if (url.pathname === '/lifecycle/purge') return purge(t, body);
   if (url.pathname === '/lifecycle/restore') return json({ id: t.tid, ...restoreLocal(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner') });
-  if (url.pathname === '/lifecycle/keep') return json(await keepLocal(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner'));
   if (url.pathname === '/lifecycle/start-over') return json(await startOver(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner'));
   throw new HttpError(404, 'not_found');
 }

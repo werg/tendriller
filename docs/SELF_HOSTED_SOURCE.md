@@ -342,9 +342,9 @@ sealed to its account, never binds the `source` topic itself, and pushes only wh
 its account publish (`bind`). Until then, or to initialize the repository, use the local tools
 (`tendril mcp-stdio`, `tendril source`, `git-remote-tendril`).
 
-## 6. Public starters and temporary forks
+## 6. Public starters and forks
 
-Any `openRead` Tendril can be tried and forked by **any** visitor into their own private encrypted Tendril:
+Any `openRead` Tendril can be tried and forked by **any** visitor into their own private encrypted Tendril.
 
 Mount `mountPublicStarterBar` from `@tendriller/kit/starter-bar` with the
 page configuration and browser session. Pass `pageId` and `serviceOrigin` for
@@ -361,9 +361,8 @@ bounded handoff use a separate Git export/import; see [page forks](PAGE_FORKS.md
 Further source changes use the fork's Git remotes. A copy of a page with a public log can
 keep following its parent: a browser copy reads the parent's public page log, and
 `tendril page follow` takes the parent's later commands in an agent workspace. A private
-page's copies are independent. With **Try with agent**, the closed page expires after 24
-hours unless the owner uses **Keep this Tendril** to make it resident. The
-service's `/fork` confirmation also offers a standalone copy of the published
+page's copies are independent. A copy is an ordinary page of the visitor's account and
+never expires. The service's `/fork` confirmation also offers a standalone copy of the published
 app files.
 
 

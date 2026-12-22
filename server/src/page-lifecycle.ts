@@ -54,8 +54,6 @@ export interface PageIndexRow {
   subdomain: string | null;
   /** Paranoid mode as the page's blind replica last saw it (NULL: not known yet). */
   paranoid: number | null;
-  /** An ephemeral page's deletion time (NULL for any other lifetime). */
-  expires_at: number | null;
 }
 
 export interface ListedPage {
@@ -65,10 +63,8 @@ export interface ListedPage {
   subdomain: string | null;
   application_id: string | null;
   lifecycle: Lifecycle;
-  /** `ephemeral` | `ad_hoc` | `resident` (lifetime.ts). */
+  /** `ad_hoc` | `resident` (lifetime.ts). */
   lifetime: string;
-  /** When an ephemeral page is deleted, archived or not; null for any other lifetime. */
-  expires_at: number | null;
   pinned: boolean;
   created_at: number;
   last_active_at: number;
@@ -93,7 +89,7 @@ export function lifecycleOf(row: Pick<PageIndexRow, 'state' | 'host_data_deleted
 export function listedPage(row: PageIndexRow): ListedPage {
   return {
     id: row.id, name: row.name, slug: row.slug, subdomain: row.subdomain, application_id: row.application_id,
-    lifecycle: lifecycleOf(row), lifetime: row.expires_at ? 'ephemeral' : row.lifetime, expires_at: row.expires_at ?? null, pinned: row.pinned === 1,
+    lifecycle: lifecycleOf(row), lifetime: row.lifetime, pinned: row.pinned === 1,
     created_at: row.created_at, last_active_at: row.last_active_at ?? row.created_at,
     archived_at: row.archived_at, archive_reason: row.archive_reason,
     host_data_deleted_at: row.host_data_deleted_at, restored_at: row.restored_at,
@@ -103,7 +99,7 @@ export function listedPage(row: PageIndexRow): ListedPage {
 }
 
 const SELECT_ROW = `SELECT t.id, t.owner_account, t.name, t.slug, t.application_id, t.state, t.lifetime, t.created_at,
-  t.last_active_at, t.archived_at, t.archive_reason, t.host_data_deleted_at, t.restored_at, t.pinned, t.reserved, t.host_bytes, t.paranoid, t.expires_at,
+  t.last_active_at, t.archived_at, t.archive_reason, t.host_data_deleted_at, t.restored_at, t.pinned, t.reserved, t.host_bytes, t.paranoid,
   (SELECT s.subdomain FROM page_subdomains s WHERE s.tendril_id = t.id) AS subdomain FROM tendrils t`;
 
 const SORTS: Record<LifecycleSort, string> = {
@@ -359,27 +355,9 @@ async function activate(env: Env, id: string): Promise<void> {
     last_active_at = ? WHERE id = ? AND state = 'archived'`).bind(Date.now(), Date.now(), id).run();
 }
 
-/**
- * Keep an ephemeral page: it becomes resident in place, in the active slot it already holds
- * (lifetime.ts `keepLocal`). A page that is not ephemeral is returned unchanged.
- */
-export async function keepPage(env: Env, accountId: string, id: string, by: string): Promise<ListedPage> {
-  const row = await ownedRow(env, accountId, id);
-  if (row.state === 'held') throw new HttpError(409, 'held', 'A held page cannot be kept');
-  if (!row.expires_at) return listedPage(row);
-  const response = await pageCall(env, id, 'keep', { by });
-  if (!response.ok) throw await failure(response);
-  await response.body?.cancel();
-  return listedPage(await ownedRow(env, accountId, id));
-}
-
-/**
- * Pin or unpin: pinned pages are never archived or deleted automatically. Pinning an
- * ephemeral page keeps it first (a pin never coexists with a scheduled deletion).
- */
-export async function setPinned(env: Env, accountId: string, id: string, pinned: boolean, by = `owner:${accountId}`): Promise<ListedPage> {
-  const row = await ownedRow(env, accountId, id);
-  if (pinned && row.expires_at) await keepPage(env, accountId, id, by);
+/** Pin or unpin: a pinned page is never archived, nor its host copy freed, automatically. */
+export async function setPinned(env: Env, accountId: string, id: string, pinned: boolean): Promise<ListedPage> {
+  await ownedRow(env, accountId, id);
   await env.ACCOUNTS.prepare('UPDATE tendrils SET pinned = ? WHERE id = ?').bind(pinned ? 1 : 0, id).run();
   return listedPage(await ownedRow(env, accountId, id));
 }
@@ -405,14 +383,13 @@ function isActiveLimit(error: unknown): boolean {
  * archive the least recently active idle, unpinned page and retry; otherwise throw a
  * structured `quota_exceeded` with quota `active_pages` and an archive hint.
  */
-export async function reserveActiveSlot<T>(env: Env, accountId: string | null, insert: () => Promise<T>,
-  { makeRoom = true }: { makeRoom?: boolean } = {}): Promise<T> {
+export async function reserveActiveSlot<T>(env: Env, accountId: string | null, insert: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await insert();
     } catch (error) {
       if (!isActiveLimit(error) || !accountId) throw error;
-      if (makeRoom && attempt < 3 && await archiveForHeadroom(env, accountId)) continue;
+      if (attempt < 3 && await archiveForHeadroom(env, accountId)) continue;
       throw await activeLimitError(env, accountId, String(error).includes('account_residents_full') ? 'residents' : 'active_pages');
     }
   }
@@ -565,8 +542,8 @@ export async function freeArchivedHostData(
 /** Bulk archive / restore / start over / delete / pin / unpin for the dashboard and APIs (at most 100 ids). */
 export async function bulkLifecycle(env: Env, accountId: string, action: string, ids: unknown, by: string,
   remove: (id: string) => Promise<void>): Promise<BulkResult[]> {
-  if (!['archive', 'restore', 'start_over', 'keep', 'delete', 'delete_host_data', 'pin', 'unpin'].includes(action))
-    throw new HttpError(400, 'invalid_action', 'action must be archive, restore, start_over, keep, delete, delete_host_data, pin or unpin');
+  if (!['archive', 'restore', 'start_over', 'delete', 'delete_host_data', 'pin', 'unpin'].includes(action))
+    throw new HttpError(400, 'invalid_action', 'action must be archive, restore, start_over, delete, delete_host_data, pin or unpin');
   if (!Array.isArray(ids) || ids.length === 0 || ids.length > PAGE_LIST_MAX || ids.some(id => typeof id !== 'string'))
     throw new HttpError(400, 'invalid_ids', `ids must be 1–${PAGE_LIST_MAX} page ids`);
   const results: BulkResult[] = [];
@@ -576,9 +553,8 @@ export async function bulkLifecycle(env: Env, accountId: string, action: string,
       if (action === 'archive') page = await archivePage(env, accountId, id, { reason: 'owner', by });
       else if (action === 'restore') page = await restorePage(env, accountId, id, by);
       else if (action === 'start_over') page = await startOverPage(env, accountId, id, by);
-      else if (action === 'keep') page = await keepPage(env, accountId, id, by);
       else if (action === 'delete_host_data') page = await deleteHostData(env, accountId, id, by);
-      else if (action === 'pin' || action === 'unpin') page = await setPinned(env, accountId, id, action === 'pin', by);
+      else if (action === 'pin' || action === 'unpin') page = await setPinned(env, accountId, id, action === 'pin');
       else { await ownedRow(env, accountId, id); await remove(id); }
       results.push({ id, ok: true, ...(page ? { lifecycle: page.lifecycle } : {}) });
     } catch (error) {
