@@ -291,7 +291,6 @@ export function createFileExplorer(container, {
   filterInput.setAttribute('aria-label', 'Filter files');
   const treeEl = document.createElement('div');
   treeEl.className = 'fe-tree';
-  treeEl.setAttribute('role', 'tree');
   const treeFoot = document.createElement('div');
   treeFoot.className = 'fe-tree-foot';
   const overview = makeSurfaceOverview('paths');
@@ -415,7 +414,7 @@ export function createFileExplorer(container, {
       const edHost = document.createElement('div');
       edHost.className = 'fe-editor-host';
       viewerBody.replaceChildren(edHost);
-      editor = editorModule.createCodeEditor(edHost, { value: outText, language: isMutating ? 'result.sql' : 'result.json', readOnly: true, lineWrapping: true });
+      editor = editorModule.createCodeEditor(edHost, { value: outText, language: isMutating ? 'result.sql' : 'result.json', readOnly: true, lineWrapping: true, label: `View ${filePathEl.textContent}` });
     } catch (err) {
       const msg = String(err?.message ?? err);
       fileSubEl.textContent = `SQL error: ${msg}`;
@@ -550,10 +549,16 @@ export function createFileExplorer(container, {
       btn.type = 'button';
       btn.className = `fe-node${item.path === selectedPath ? ' selected' : ''}${item.kind === 'dir' && item.path === currentDir ? ' active-dir' : ''}`;
       btn.dataset.fePath = item.path;
+      btn.setAttribute('role', 'treeitem');
+      btn.setAttribute('aria-level', String(item.depth + 1));
+      btn.setAttribute('aria-selected', String(item.path === selectedPath));
+      // A filtered list is flat: its folders do not open in place
+      if (item.kind === 'dir' && !q) btn.setAttribute('aria-expanded', String(expanded.has(item.path)));
       btn.style.paddingLeft = `${10 + item.depth * 14}px`;
 
       const twist = document.createElement('span');
       twist.className = 'fe-twist';
+      twist.setAttribute('aria-hidden', 'true');
       twist.textContent = item.kind === 'dir' ? (expanded.has(item.path) ? '▾' : '▸') : '';
 
       const badge = fileBadge(item.name, item.kind);
@@ -592,6 +597,14 @@ export function createFileExplorer(container, {
       treeEl.replaceChildren(empty);
     } else {
       treeEl.replaceChildren(...rows);
+    }
+    // A tree must hold items: while loading or empty this is a plain box
+    if (rows.length) {
+      treeEl.setAttribute('role', 'tree');
+      treeEl.setAttribute('aria-label', 'Files');
+    } else {
+      treeEl.removeAttribute('role');
+      treeEl.removeAttribute('aria-label');
     }
     const fileCount = listed.filter(e => e.kind === 'file').length;
     const dirCount = listed.filter(e => e.kind === 'dir').length;
@@ -730,6 +743,7 @@ export function createFileExplorer(container, {
       editor = createCodeEditor(edHost, {
         value: text,
         language: path,
+        label: `${editable ? 'Edit' : 'View'} /${activeMount}${path}`,
         readOnly: !editable,
         lineWrapping: true,
         ...(editable ? {
@@ -844,6 +858,7 @@ export function createFileExplorer(container, {
     editor = createCodeEditor(edHost, {
       value: text ?? '',
       language: path,
+      label: `${canWrite() ? 'Edit' : 'View'} ${path}`,
       readOnly: !canWrite(),
       lineWrapping: true,
       onChange: () => {
