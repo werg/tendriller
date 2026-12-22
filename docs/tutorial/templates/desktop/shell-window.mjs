@@ -48,6 +48,15 @@ export function describeRunningJob(proc, { pid = '', me = [], who = keyName } = 
 const NON_INTERACTIVE_JOB_PROGS = new Set(['npm', 'pip', 'pip3', 'curl', 'wget', 'git-https', 'pytest', 'cargo']);
 
 /**
+ * `sqlite3` and `sqlite3 <file>` open its prompt. With SQL or options it answers once, through the
+ * command that also writes `/db`, so it runs as an ordinary command.
+ */
+export function sqliteOnce(effect) {
+  const args = effect.program === 'sqlite3' ? effect.argv?.slice(1) ?? [] : [];
+  return args.length > 1 || args[0]?.startsWith('-') ? { ...effect, mode: 'oneshot', effects: [] } : effect;
+}
+
+/**
  * Diagnose a foreground job that has made no observable progress for `elapsedMs`.
  * Returns `null` for healthy or interactive-stdin processes, or an actionable plain-English
  * notice `{ message, action }` so stalled network/compute jobs never leave a blank silent terminal.
@@ -258,7 +267,7 @@ export function createShellWindowMounter(ctx) {
         try {
           const availableJobs = snapshot.jobs ?? [];
           const effect = classifyEffectCommand
-            ? classifyEffectCommand(cmd, availableJobs)
+            ? sqliteOnce(classifyEffectCommand(cmd, availableJobs))
             : (() => {
                 const a = foregroundArgv(cmd);
                 const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;
