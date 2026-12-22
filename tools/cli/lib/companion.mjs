@@ -14,7 +14,8 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { attachPage } from './agent.mjs';
 import {
-  acquireLease, ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, sweepLeases, touchLease,
+  acquireLease, ensureAgentRunning, isAgentSocketReachable, isStandaloneBinary, readDaemonState, releaseLease, sweepLeases, touchLease,
+  writeCliLaunchers,
 } from './session-leases.mjs';
 import { createPageFromTemplate, detectRepoRoot, findSessionInstance, listInstances, listTemplates, rawParams } from './page-publish.mjs';
 import { collectUpgradeAdvisories, formatUpgradeAdvisoriesNotice } from './upgrade-advisories.mjs';
@@ -604,11 +605,12 @@ export async function harnessHook(workspace, event, flags = {}, /** @type {{ sig
         seenAt: new Date().toISOString(),
         ...(instance ? { slug: instance.slug } : {}),
       });
-      // Claude Code: export TENDRIL_WORKSPACE and local node_modules/.bin to later Bash calls.
+      // Claude Code: later Bash calls get this workspace and this same CLI, on the runtime it runs on now.
       if (harness === 'claude-code' && process.env.CLAUDE_ENV_FILE) {
+        const launchers = await writeCliLaunchers(workspace, { ...(flags.cli ? { cli: flags.cli } : {}) });
         await writeFile(
           process.env.CLAUDE_ENV_FILE,
-          `export TENDRIL_WORKSPACE=${JSON.stringify(workspace.root)}\nexport PATH=${JSON.stringify(join(workspace.root, 'node_modules', '.bin'))}:"$PATH"\n`,
+          `export TENDRIL_WORKSPACE=${JSON.stringify(workspace.root)}\n${launchers ? `export PATH=${JSON.stringify(launchers)}:"$PATH"\n` : ''}`,
           { flag: 'a' },
         );
       }
@@ -731,10 +733,9 @@ function buildHookCommand(workspace, /** @type {{ harness?: string, event?: stri
     return `command -v tendril >/dev/null 2>&1 || exit 0; tendril session hook${harnessFlag} ${event}${eagerFlag} || exit 0`;
   }
   const defaultMjs = join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
-  const isSea = process.env.TENDRILLER_SEA === '1' || /[/\\]tendril(?:-[^/\\]+)?(?:\.exe)?$/iu.test(process.execPath);
-  const resolvedCli = cli ?? (existsSync(defaultMjs) ? defaultMjs : (isSea ? process.execPath : defaultMjs));
+  const resolvedCli = cli ?? (isStandaloneBinary() ? process.execPath : defaultMjs);
   if (!cli && !existsSync(resolvedCli)) throw fail('tendril_cli_missing', `${resolvedCli} is missing; run npm ci --ignore-scripts in the workspace, pass --cli PATH, or use --portable.`, 1);
-  const runner = /\.[mc]?js$/iu.test(resolvedCli) ? `node ${JSON.stringify(resolvedCli)}` : JSON.stringify(resolvedCli);
+  const runner = /\.[mc]?js$/iu.test(resolvedCli) ? `${JSON.stringify(process.execPath)} ${JSON.stringify(resolvedCli)}` : JSON.stringify(resolvedCli);
   return `${runner} --workspace ${JSON.stringify(workspace.root)} session hook${harnessFlag} ${event}${eagerFlag}`;
 }
 

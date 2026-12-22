@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from '../../lib/esbuild.mjs';
@@ -16,6 +18,15 @@ const bundle = async (contents, sourcefile) => (await build({ stdin: { contents,
   bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false, plugins: [plugin] })).outputFiles[0].text;
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
 test.after(() => browser.close());
+
+/** An HTTP server on a free loopback port, which a browser treats as a secure origin. */
+async function listen(handler) {
+  const server = createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+  return { origin: `http://127.0.0.1:${port}`, close: () => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); } };
+}
 
 // The private loader and the helpers it imports, as a page serves them
 const helper = name => readFile(new URL(`../../../docs/tutorial/shared/helpers/${name}`, import.meta.url), 'utf8');
@@ -102,7 +113,7 @@ for (const worker of [false, true]) test(`a release with more modules than it op
   assert.deepEqual(await reads('.mjs'), ['late.mjs', 'later.mjs', 'sub/deep.mjs', 'sub/more.mjs']);
   // A worker brings everything it may import along: it cannot ask the page
   assert.deepEqual(await page.evaluate(async () => {
-    const worker = new Worker(await window.__TENDRIL_PRIVATE__.workerUrl('./sim/worker.mjs'), { type: 'module' });
+    const worker = new Worker(await /** @type {any} */ (window).__TENDRIL_PRIVATE__.workerUrl('./sim/worker.mjs'), { type: 'module' });
     return new Promise((resolve, reject) => { worker.onmessage = e => resolve(e.data); worker.onerror = e => reject(Error(e.message || 'did not start')); worker.postMessage('one'); });
   }), ['engine deep', 'object', '/x']);
   // Its images too, those it did not open with included, and the network is never asked for them

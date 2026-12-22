@@ -1755,7 +1755,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return {
           ...checked,
           ...(nestedWarning ? { warning: nestedWarning } : {}),
-          ...(!gitHelperOnPath ? { hint: 'git-remote-tendril is not on PATH; run `tendril git ...` or add node_modules/.bin to PATH.' } : {}),
+          ...(!gitHelperOnPath ? { hint: 'git-remote-tendril is not on PATH; run `tendril git ...`, or install the standalone tendril binary, which links it: https://tendriller.dev/docs/tools/CLI.md#install' } : {}),
         };
       }
       if (action === 'push') {
@@ -2224,15 +2224,15 @@ export async function main(argv, /** @type {{ attach?: (options: any) => Promise
     process.stdout.write(jsonText({ tendril: CORE_RELEASE, contract: CONTRACT_VERSION }) + '\n');
     return;
   }
-  // Raw Git passthrough: prepend workspace `node_modules/.bin` + our bin dir to PATH and set TENDRIL_WORKSPACE.
+  // Raw Git passthrough: Git finds this CLI's own git-remote-tendril, on the runtime it is running on, and TENDRIL_WORKSPACE.
   if (argv[0] === 'git') {
     const { spawnSync } = await import('node:child_process');
-    const { delimiter, dirname, join, resolve } = await import('node:path');
+    const { delimiter, dirname, resolve } = await import('node:path');
     const { fileURLToPath } = await import('node:url');
     const ws = process.env.TENDRIL_WORKSPACE || findWorkspace({ cwd: process.cwd() });
     const binDirs = [
       ...(process.env.TENDRIL_SEA_BIN_DIR ? [process.env.TENDRIL_SEA_BIN_DIR] : []),
-      ...(ws ? [join(resolve(ws), 'node_modules', '.bin')] : []),
+      ...(ws ? [await import('./session-leases.mjs').then(({ writeCliLaunchers }) => writeCliLaunchers({ root: resolve(ws) }))] : []),
       resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin'),
     ];
     const env = {

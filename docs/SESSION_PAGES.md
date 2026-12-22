@@ -70,8 +70,9 @@ Tendriller supports two first-class workflows — pick whichever fits your team:
 
 ### 1. One-time machine setup
 
-Ensure `tendril` is on `PATH` (the standalone binary that the [install command](tools/CLI.md#install)
-puts at `~/.local/bin/tendril`; with the npm kit on Node 24+, the workspace's `node_modules/.bin` directory) and point your
+Install the standalone `tendril` binary with the [install command](tools/CLI.md#install), which puts it at
+`~/.local/bin/tendril` and needs no Node. Do not put an npm copy ahead of it on your shell path
+([why](tools/CLI.md#one-tendril-per-shell)). Then point your
 machine default at your initialized Tendriller workspace:
 
 ```sh

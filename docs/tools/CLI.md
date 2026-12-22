@@ -33,6 +33,16 @@ The npm kit also carries the CLI, for developers who already run Node 24+ and pr
 [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24). Node 22 is not supported: an npm-installed
 `tendril` on an older Node refuses to start and points here.
 
+### One `tendril` per shell
+
+`tendril --version` and `command -v tendril` should name the binary you installed. An npm copy that comes
+earlier on the shell path hides it, and runs on whichever `node` that shell finds, so it fails with `node_unsupported`
+where the binary would have worked. Keep npm copies off the shell path and out of shell profiles, hooks and services.
+The installer warns about a copy that hides the binary, and the `node_unsupported` error names the binary when one is
+installed. The Claude Code session hook gives later shell commands the same CLI and runtime that ran the hook
+(launchers in the workspace's private `.tendriller/bin/`). A script that starts `tendril` again should do the same:
+start its own executable, not a name looked up on the path.
+
 ## The standalone binary
 
 - **Nothing else to install:** runs with **no Node, `npm`, `node_modules`, `tar`, or `which`**. On first run it unpacks its content-addressed embedded runtime (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` with `quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC, and `esbuild-wasm`) into a versioned private cache directory and runs directly.

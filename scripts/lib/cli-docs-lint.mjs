@@ -9,6 +9,8 @@ export const NPM_CLI_PATTERNS = Object.freeze([
   { name: 'npx tendril', pattern: /\bnpx\s+(?:--\S+\s+)*tendril\b/u },
   { name: 'node …/tendril.mjs', pattern: /\bnode\s+(?:--\S+\s+)*\S*tendril\.mjs\b/u },
   { name: 'node_modules/.bin/tendril', pattern: /node_modules\/\.bin\/tendril\b/u },
+  // An npm copy at the front of PATH runs on whichever Node the shell has, and hides the standalone binary.
+  { name: 'node_modules/.bin on PATH', pattern: /\bPATH\b[^\n]*node_modules[^\n]{0,8}\.bin\b|node_modules\/\.bin\b[^\n]*\bPATH\b/u },
   { name: 'workspace npm script', pattern: /\bnpm\s+run\s+(?:page:new|init|deploy|agent|status|logs)\b/u },
   { name: 'npm install of the tools package', pattern: /\bnpm\s+(?:install|i|ci|add)\b[^\n]*(?:tendriller-tools|@tendriller\/tools)/u },
   { name: 'node tendriller-bootstrap', pattern: /\bnode\s+\S*tendriller-bootstrap\.mjs\b/u },
@@ -24,12 +26,14 @@ const OPEN = '<!-- npm-route -->', CLOSE = '<!-- /npm-route -->';
 
 /** User-facing documentation and onboarding: every Markdown guide, README and skill, and the host's served copy. */
 export function cliDocumentFiles(root) {
-  const markdown = globSync(['*.md', 'docs/**/*.md', 'plugin/**/*.md', 'tools/**/*.md', 'scripts/bootstrap/*.md'], { cwd: root })
+  const markdown = globSync(['*.md', 'docs/**/*.md', '.tendriller/templates/**/*.md', 'plugin/**/*.md', 'tools/**/*.md', 'scripts/bootstrap/*.md'], { cwd: root })
     .filter(file => !file.includes('node_modules/'))
     // The changelogs record what earlier releases said.
     .filter(file => !['CHANGELOG.md', 'docs/CHANGELOG.md'].includes(file));
   const served = ['server/src/landing.ts', 'server/src/site-copy.json', 'server/src/agent-platforms.ts', 'server/src/capability-catalog.ts',
-    'server/src/mcp-guide.ts', 'contract/onboarding.mjs', 'contract/cli-install.mjs', 'plugin/antigravity/hooks/session-start.mjs'];
+    'server/src/mcp-guide.ts', 'contract/onboarding.mjs', 'contract/cli-install.mjs', 'plugin/antigravity/hooks/session-start.mjs',
+    // What the CLI itself tells people to do
+    'tools/cli/lib/cli.mjs', 'tools/cli/lib/companion.mjs'];
   return [...markdown, ...served.filter(file => existsSync(join(root, file)))].sort();
 }
 
