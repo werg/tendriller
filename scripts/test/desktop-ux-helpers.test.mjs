@@ -300,6 +300,12 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.equal((heroActions.match(/<button\b/gu) ?? []).length, 2, 'hero has exactly 2 primary CTAs');
   assert.match(heroActions, /id="hero-enter-desktop"[^>]*btn-hero-primary/u);
   assert.match(heroActions, /id="hero-try-shared-vm" class="btn-hero-sec"/u, 'green is reserved for the one primary action');
+  // The projects are one click away: in the hero, and in the top bar of the demo only
+  const projects = ['https://github.com/werg/chronolog-os', 'https://tendriller.dev/'];
+  const heroProjects = html.slice(html.indexOf('<div class="hero-projects">'), html.indexOf('</div>', html.indexOf('<div class="hero-projects">')));
+  assert.deepEqual([...heroProjects.matchAll(/<a href="([^"]+)" target="_blank" rel="noopener">/gu)].map(m => m[1]), projects);
+  assert.deepEqual([...html.matchAll(/<a class="sb-project" href="([^"]+)" target="_blank" rel="noopener"[^>]*data-demo-only hidden>/gu)].map(m => m[1]), projects, 'hidden on a desktop that is not the demo');
+  assert.match(pageSrc, /demoMode === true\) for \(const link of document\.querySelectorAll\('\[data-demo-only\]'\)\) link\.hidden = false/u);
   const tryList = html.slice(html.indexOf('<section id="welcome-try"'), html.indexOf('</section>', html.indexOf('<section id="welcome-try"')));
   assert.deepEqual([...tryList.matchAll(/data-try="([a-z]+)"/gu)].map(m => m[1]), ['agent', 'rewind', 'fork', 'invite', 'verify', 'build'], 'Things to try: Connect an agent first, then Rewind, Fork, Invite, Check the work, Use it in your app');
   // Use it in your app leads to its section: Remix, the sandbox guide, Tendriller's guide and both repositories, opening in a new tab
