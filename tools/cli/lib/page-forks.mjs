@@ -10,6 +10,8 @@ import { withSession } from './session.mjs';
 
 /** @typedef {import('./workspace.mjs').Workspace} Workspace */
 /** @typedef {import('./page-publish.mjs').Attach} Attach */
+/** @typedef {import('./page-listening.mjs').ListenPage} ListenPage */
+/** @typedef {import('./page-listening.mjs').Listening} Listening */
 /** @typedef {import('@tendriller/core/log-forks').FamilyPlace} FamilyPlace */
 /** @typedef {{ factId: string, fact: string }} FamilyFact a signed command, hex encoded */
 /** `fork-follow.json`. @typedef {{ parent: string, after: FamilyPlace, admitAuthors?: boolean }} FollowState */

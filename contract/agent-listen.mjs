@@ -252,6 +252,8 @@ export function formatListenText({
 /**
  * The text of a content-free wait on a page the account owns: the hosted connection knows that a
  * person wrote, and the workspace that made the page holds the keys to read and answer it.
+ * @param {{ status: 'activity' | 'timeout', pageId: string, name?: string, after: string, elapsedSeconds?: number, waitTool?: string }} options
+ * @returns {string}
  */
 export function formatOwnedWaitText({ status, pageId, name = '', after, elapsedSeconds = 0, waitTool = WAIT_MESSAGES_TOOL }) {
   const label = name ? `"${name}" (${pageId})` : pageId;

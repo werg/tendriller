@@ -60,7 +60,10 @@ const SOURCE_SEED_MAX_BYTES = 8 * 1024 * 1024;
  * }} PublishSession
  */
 /** @typedef {{ session: PublishSession, detach(): Promise<unknown> }} OwnedSession */
-/** Opens (or lends) the session of the page `slug`. @typedef {(slug: string, options?: { signal?: AbortSignal }) => Promise<OwnedSession>} Attach */
+/** Opens (or lends) the session of the page `slug`. @typedef {(slug: string, options?: { signal?: AbortSignal, autoStart?: boolean }) => Promise<OwnedSession>} Attach */
+/** The same, as `page init` uses it to ask the open page its settings. @typedef {Attach} AttachPage */
+/** @typedef {import('./page-listening.mjs').ListenPage} ListenPage */
+/** @typedef {import('./page-listening.mjs').Listening} Listening */
 /**
  * What a new page's log and host are told at genesis.
  * @typedef {{ access?: import('./template-registry.mjs').TemplateAccess, ownerGrant?: string, paranoid?: boolean, browserFirst?: boolean,
@@ -1116,9 +1119,9 @@ async function publishBuildPlan(workspace, slug, page, plan, {
 }
 
 /** The creation settings in `genesis` that the open page does not have, as `name value`; null when no agent program here answers for it. */
-async function otherSettings(workspace, slug, genesis, /** @type {{ signal?: AbortSignal, attach?: any, waitMs?: number }} */ { signal, attach, waitMs = 120_000 } = {}) {
+async function otherSettings(/** @type {Workspace} */ workspace, /** @type {string} */ slug, /** @type {GenesisOptions} */ genesis, /** @type {{ signal?: AbortSignal, attach?: AttachPage, waitMs?: number }} */ { signal, attach, waitMs = 120_000 } = {}) {
   // Who anchors the log is checked by the host itself; browser-first says who creates the log, which exists
-  const wanted = ['access', 'ownerGrant', 'paranoid'].filter(name => genesis[name] !== undefined && genesis[name] !== null);
+  const wanted = /** @type {const} */ (['access', 'ownerGrant', 'paranoid']).filter(name => genesis[name] !== undefined && genesis[name] !== null);
   if (!wanted.length) return [];
   attach ??= async (ref, options) => (await import('./agent.mjs')).attachPage(workspace, ref, options);
   const deadline = Date.now() + waitMs;
@@ -1133,7 +1136,7 @@ async function otherSettings(workspace, slug, genesis, /** @type {{ signal?: Abo
       continue;
     }
     try {
-      const current = await owned.session.extensions.call('admission.state', []);
+      const current = /** @type {Record<string, unknown>} */ (await /** @type {NonNullable<typeof owned.session.extensions>} an agent program's session has them */ (owned.session.extensions).call('admission.state', []));
       return wanted.filter(name => current[name] !== genesis[name]).map(name => `${name} is ${current[name]}`);
     } finally { await owned.detach(); }
   }
@@ -1144,9 +1147,9 @@ async function otherSettings(workspace, slug, genesis, /** @type {{ signal?: Abo
  * is nothing left to initialize, and the page's store belongs to that program. Settings named on
  * this call must be the ones the page has; others are changed through that program instead.
  */
-export async function alreadyInitialized(/** @type {Workspace} */ workspace, /** @type {string} */ slug, /** @type {GenesisOptions} */ genesis, /** @type {any} */ error, /** @type {{ signal?: AbortSignal, attach?: AttachPage, waitMs?: number }} */ options = {}) {
+export async function alreadyInitialized(/** @type {Workspace} */ workspace, /** @type {string} */ slug, /** @type {GenesisOptions} */ genesis, /** @type {NodeJS.ErrnoException} */ error, /** @type {{ signal?: AbortSignal, attach?: AttachPage, waitMs?: number }} */ options = {}) {
   if (error?.code !== 'BYTES_STORE_IN_USE') throw error;
-  const marker = await (await workspace.pageContext(slug)).readPrivate('initialized.json', true).catch(() => null);
+  const marker = /** @type {{ creator?: string } | null} */ (await (await workspace.pageContext(slug)).readPrivate('initialized.json', true).catch(() => null));
   if (!marker) throw error;
   const other = await otherSettings(workspace, slug, genesis, options);
   if (other === null) throw error;
@@ -1236,7 +1239,7 @@ const CREATION_STARTED = 'creation-started.json', CREATION_FINISHED = 'creation-
  *   subdomain?: string, agentHandle?: string, agentBio?: string, publishOnly?: boolean, repoRoot?: string, genesis?: GenesisOptions, publish?: boolean, signal?: AbortSignal,
  *   listen?: ((page: ListenPage, options: { publishOnly: boolean }) => Promise<Listening>) | null, confirm?: ((page: ListenPage, listening: Listening) => Promise<Listening>) | null }} [options]
  * @returns {Promise<{ slug: string, id: string, page_url: string | null | undefined, template: string, session?: import('./template-registry.mjs').InstanceSession, open_url?: string,
- *   bare_url?: string, resumed?: boolean, params?: Record<string, unknown>, [key: string]: unknown }>}
+ *   bare_url?: string, resumed?: boolean, params?: Record<string, unknown>, listening?: Listening, next?: string, [key: string]: unknown }>}
  */
 export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, publishOnly = false, repoRoot: givenRepoRoot, genesis = {}, publish = true, listen = null, confirm = null, signal } = {}) {
   if (name === 'home') throw Object.assign(new Error('Home requires an account reservation. Run `tendril home init` for the owner setup link.'), {code:'home_setup_required', exit:64});
