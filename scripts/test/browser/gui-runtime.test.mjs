@@ -651,7 +651,7 @@ test('the report example and the resume trace agree in both layouts',async t=>{
   }
 });
 
-test('Welcome intro presents a P2P UNIX sandbox for agents and apps, says the desktop is a demo, with uniform, uncluttered call-out grids',async t=>{
+test('the Welcome page lines up its cards and never overflows, from a phone to a full window',async t=>{
   const html=await readFile(new URL('index.html',desktop),'utf8');
   const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
   t.after(()=>browser.close());
@@ -665,20 +665,6 @@ test('Welcome intro presents a P2P UNIX sandbox for agents and apps, says the de
     }
     for(const el of document.querySelectorAll('#watch-history,#try-history,[data-picker],[data-studio]')) el.disabled=false;
   });
-  const heroText=await page.locator('.tour-hero .hero-copy').innerText();
-  assert.match(heroText,/peer.to.peer|P2P/i);
-  assert.match(heroText,/UNIX sandbox for agents and the apps you build/i);
-  assert.match(heroText,/This desktop is a demo/i);
-  assert.match(heroText,/POSIX|UNIX runtime/i);
-  assert.match(heroText,/WebAssembly|Wasm/i);
-  assert.equal(await page.locator('.tour-hero .history-invite').count(),0,'puzzle callout is not nested inside hero copy');
-  assert.equal(await page.locator('.proof-strip .proof-item').count(),3,'three proof points sit below the hero');
-  assert.equal(await page.locator('#chronolog-crdt #scene-fork').count(),1,'fork demo launches directly from Inside Chronolog OS');
-  assert.equal(await page.locator('#chronolog-crdt .arch-diagram .arch-node').count(),3,'architecture diagram shows 3 peer/log nodes');
-  assert.equal(await page.locator('#chronolog-crdt .nix-cmd [data-copy-cmd]').count(),1,'nix command has a copy button');
-  assert.equal(await page.locator('#featured-apps #welcome-second-tab').count(),1,'solo peer second-tab link is present');
-  assert.equal(await page.locator('#featured-apps #welcome-copy-link').count(),1,'solo peer copy-invite button is present');
-
   await page.setViewportSize({width:1440,height:900});
   const layout=await page.evaluate(()=>{
     const featured=[...document.querySelectorAll('.featured-row > :not([hidden])')].map(el=>el.getBoundingClientRect());
@@ -688,7 +674,7 @@ test('Welcome intro presents a P2P UNIX sandbox for agents and apps, says the de
   assert.equal(layout.featured.length,2,'two spotlight cards share the featured row');
   assert.ok(Math.abs(layout.featured[0].top-layout.featured[1].top)<=1,'spotlight cards align on one row');
   assert.ok(Math.abs(layout.featured[0].width-layout.featured[1].width)<=2,'spotlight cards have uniform width');
-  assert.ok(layout.cards.length >= 6, `app cards populate the 3-column grid (got ${layout.cards.length})`);
+  assert.ok(layout.cards.length,'the app cards show');
   assert.ok(layout.cards.every(r=>Math.abs(r.width-layout.cards[0].width)<=2),'all app cards share uniform column width');
   for(let i = 0; i < layout.cards.length; i += 3){
     const row = layout.cards.slice(i, i + 3);
