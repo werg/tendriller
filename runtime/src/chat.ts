@@ -26,7 +26,8 @@ function sanitizeHandle(raw: string): string {
  * chat; it cannot inject messages beside the conversation.
  */
 export interface ChatView {
-  setMessages(messages: readonly RuntimeChatMessage[]): void;
+  /** `selfNames`: the names other people see this reader under, each of which a mention may use. */
+  setMessages(messages: readonly RuntimeChatMessage[], selfNames?: readonly string[]): void;
   setStreams(streams: readonly RuntimeChatStream[]): void;
   setActivity(items: readonly RuntimeChatActivity[]): void;
   setPeople(people: readonly PagePersonEntry[]): void;
@@ -122,10 +123,11 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
 
   const view: ChatView = {
     get options() { return options; },
-    setMessages(next) {
+    setMessages(next, selfNames = []) {
       const byId = new Map(next.map(m => [m.id, m]));
       for (const id of pings) if (!byId.has(id)) pings.delete(id);
-      const handle = (people.find(p => p.is_self)?.handle ?? (userHandle === "you" ? "" : userHandle)).toLowerCase();
+      const mine = new Set([people.find(p => p.is_self)?.handle ?? (userHandle === "you" ? "" : userHandle), ...selfNames]
+        .map(name => name.toLowerCase()));
       let incoming = 0;
       for (const msg of next) {
         if (seenIds.has(msg.id)) continue;
@@ -133,8 +135,8 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
         if (!seeded || msg.isSelf || msg.role === "system") continue;
         const parent = msg.replyTo && byId.get(msg.replyTo);
         const prose = msg.text.replace(/`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*`/g, "");
-        const mentioned = handle && Array.from(prose.matchAll(/(?:^|[^\w@.+-])@([a-z0-9_-]+)(?![a-z0-9_-])/gi))
-          .some(match => match[1]!.toLowerCase() === handle);
+        const mentioned = Array.from(prose.matchAll(/(?:^|[^\w@.+-])@([a-z0-9_-]+)(?![a-z0-9_-])/gi))
+          .some(match => mine.has(match[1]!.toLowerCase()));
         // A mention, a reply to me, or an open ask waits for me until I look at it
         if (mentioned || (parent && parent.isSelf) || (msg.ask && !msg.ask.decision && msg.ask.forMe)) pings.add(msg.id);
         if (!modalVisible) incoming++;
